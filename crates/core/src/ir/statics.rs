@@ -100,6 +100,7 @@ impl Statics {
         output: &mut Program,
         packed: &[Packed],
         header: super::cell::Header,
+        compact_buffers: bool,
     ) -> Result<Self, String> {
         let word_bits = header.word_bits();
         let order = reached(source);
@@ -114,7 +115,8 @@ impl Statics {
             .collect();
         let mut places = HashMap::new();
         if !plain.is_empty() {
-            let ObjectLayout { bytes, offsets, .. } = lay(source, packed, header, &plain);
+            let ObjectLayout { bytes, offsets, .. } =
+                lay(source, packed, header, &plain, compact_buffers);
             pad(output, Origin::Data, word_bits);
             let datum = output.intern(&bytes);
             places.extend(locations(source, header, datum, offsets));
@@ -125,7 +127,24 @@ impl Statics {
                 ..Self::default()
             });
         }
-        let layout = lay(source, packed, header, &arena_objects.order);
+        let layout = lay(
+            source,
+            packed,
+            header,
+            &arena_objects.order,
+            compact_buffers,
+        );
+        Self::with_arena(source, output, header, layout, places)
+    }
+
+    fn with_arena(
+        source: &Program,
+        output: &mut Program,
+        header: super::cell::Header,
+        layout: ObjectLayout,
+        mut places: HashMap<KnownId, StaticLocation>,
+    ) -> Result<Self, String> {
+        let word_bits = header.word_bits();
         if u32::try_from(layout.bytes.len()).is_err() {
             return Err("the known objects do not fit the target".into());
         }
@@ -258,6 +277,7 @@ fn lay(
     packed: &[Packed],
     header: super::cell::Header,
     order: &[KnownId],
+    compact_buffers: bool,
 ) -> ObjectLayout {
     let word_bits = header.word_bits();
     let word = u64::from(word_bits / 8);
@@ -267,6 +287,7 @@ fn lay(
         header,
         word_bits,
         word,
+        compact_buffers,
         bytes: Vec::new(),
         places: Vec::new(),
         naturals: HashMap::new(),
@@ -346,6 +367,7 @@ struct Laying<'a> {
     header: super::cell::Header,
     word_bits: u16,
     word: u64,
+    compact_buffers: bool,
     bytes: Vec<u8>,
     /// Where each address an object holds lies, in bytes into the arena.
     places: Vec<u64>,
@@ -365,8 +387,8 @@ impl Laying<'_> {
         } else if known.tag.is_some() {
             self.header.fields() + packed.size
         } else {
-            let header = super::ListForm::Slice.header(packed).words();
-            header * self.word + u64::from(known.count) * packed.size
+            let header = super::ListForm::Slice.header(packed, self.compact_buffers);
+            header.bytes(self.word) + u64::from(known.count) * packed.size
         };
         laid.next_multiple_of(self.word)
     }
@@ -397,9 +419,11 @@ impl Laying<'_> {
             self.cell_header(at, tag, packed.size == 0 && self.header.is_in_address());
             (at + self.header.fields(), 0)
         } else {
-            let header = super::ListForm::Slice.header(packed);
-            self.words(at, &header.known(u64::from(known.count), self.word_bits));
-            (at + header.words() * self.word, packed.size)
+            let header = super::ListForm::Slice.header(packed, self.compact_buffers);
+            let bytes = header.known(u64::from(known.count), self.word_bits);
+            let first = usize::try_from(at).expect("an offset fits");
+            self.bytes[first..first + bytes.len()].copy_from_slice(&bytes);
+            (at + header.bytes(self.word), packed.size)
         };
         let source = self.source;
         let classes = source.shaped(known.shape);

@@ -37,7 +37,7 @@ impl StepCost {
     /// large for a word. A short buffer of numbers asks `seq.small` first,
     /// and counts twice where that has no free slot, as a cell sharing its
     /// size's word asks `nat.cell` first, and counts twice where no block
-    /// of its size is free. Runs and buffer extents are allocator backing.
+    /// of its size is free. Runs provide backing for the allocator.
     pub(crate) fn allocations(&self) -> u64 {
         let count = |called: &Called| {
             called.calls_to("nat.allocate")
@@ -46,7 +46,7 @@ impl StepCost {
                 + called.calls_to("cell.take")
                 + called.calls_to("buffer.allocate")
                 - called.calls_to("cell.run")
-                - called.calls_to("buffer.extent")
+                - called.calls_to("buffer.run")
         };
         count(&self.many).saturating_sub(count(&self.few))
     }

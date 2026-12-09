@@ -3,9 +3,9 @@
 use std::rc::Rc;
 
 use crate::ir::cell::{byte_offset, number};
-use crate::ir::natural::{Counted, Library};
+use crate::ir::cell::Claims;
 use crate::ir::packing::Packed;
-use crate::ir::{Binary, BufferSlice, Builder, Class, Direction, Offset, TypeId, ValueId, Width};
+use crate::ir::{Binary, BufferSlice, Builder, Class, Offset, TypeId, ValueId, Width};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ListForm {
@@ -70,10 +70,15 @@ impl ListForm {
         }
     }
 
-    pub(in crate::ir) fn header(self, element: &Packed) -> Header {
-        match self {
-            Self::Slice if element.managed().next().is_some() => Header::Described,
-            Self::Slice => Header::Scalar,
+    pub(in crate::ir) fn header(self, element: &Packed, compact: bool) -> Header {
+        let described = element.managed().next().is_some();
+        match (self, compact, described) {
+            (Self::Slice, false, false) => Header::Scalar,
+            (Self::Slice, false, true) => Header::Described,
+            (Self::Slice, true, false) => {
+                Header::CompactScalar(4u64.next_multiple_of(element.align))
+            }
+            (Self::Slice, true, true) => Header::CompactDescribed,
         }
     }
 
@@ -86,93 +91,75 @@ impl ListForm {
 
 pub(in crate::ir) const CAPACITY: i32 = 2;
 
-/// What lies before a buffer's elements. The release knows no layout, so the
-/// top bit of the capacity says which header a buffer has. No buffer is half
-/// the address space, so no capacity needs that bit.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What lies before a buffer's elements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::ir) enum Header {
     /// The allocator's size and count, and the capacity.
     Scalar,
     /// Those, the slots counted as holding claims, and the variant.
     Described,
+    /// A four-byte count and padding for the elements' alignment.
+    CompactScalar(u64),
+    /// The compact count, the live bounds and the variant, in whole words.
+    CompactDescribed,
 }
 
 impl Header {
-    pub(in crate::ir) const fn fields(self, grouped: bool) -> &'static str {
-        match (self, grouped) {
-            (Self::Scalar, false) => "block size, count, capacity",
-            (Self::Scalar, true) => "block size or group marker, count, capacity",
-            (Self::Described, false) => {
+    pub(in crate::ir) const fn fields(self) -> &'static str {
+        match self {
+            Self::Scalar => "block size, count, capacity",
+            Self::Described => {
                 "block size, count, capacity and flag, first live slot, end of live slots, variant"
             }
-            (Self::Described, true) => {
-                "block size or group marker, count, capacity and flag, first live slot, end of live slots, variant"
-            }
+            Self::CompactScalar(_) => "count",
+            Self::CompactDescribed => "count, first live slot, end of live slots, variant",
         }
     }
 
-    pub(in crate::ir) const fn words(self) -> u64 {
+    pub(in crate::ir) const fn bytes(self, word: u64) -> u64 {
         match self {
-            Self::Scalar => 3,
-            Self::Described => 6,
+            Self::Scalar => 3 * word,
+            Self::Described => 6 * word,
+            Self::CompactScalar(bytes) => bytes,
+            Self::CompactDescribed => 4 * word,
         }
     }
 
-    /// The header of a buffer laid out in the image holding `count`
-    /// elements: immortal, so nothing writes it, frees it or reads its
-    /// variant.
-    pub(in crate::ir) fn known(self, count: u64, word_bits: u16) -> Vec<u64> {
+    /// The header in the image. An immortal buffer is never written, freed
+    /// or asked which variant it holds.
+    pub(in crate::ir) fn known(self, count: u64, word_bits: u16) -> Vec<u8> {
+        let word = usize::from(word_bits / 8);
         let immortal = u64::MAX >> (64 - word_bits);
-        match self {
+        let words = match self {
             Self::Scalar => vec![0, immortal, count],
             Self::Described => {
                 let capacity = count | 1 << (word_bits - 1);
                 vec![0, immortal, capacity, 0, count, 0]
             }
-        }
-    }
-
-    pub(in crate::ir) fn capacity(
-        self,
-        b: &mut Builder<'_>,
-        buffer: ValueId,
-        word_bits: u16,
-    ) -> ValueId {
-        let word = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
-        match self {
-            Self::Scalar => word,
-            Self::Described => {
-                let mask = number(b, (1 << (word_bits - 1)) - 1);
-                b.binary(Binary::And, word, mask)
-            }
-        }
-    }
-
-    pub(in crate::ir) fn store_capacity(
-        self,
-        b: &mut Builder<'_>,
-        buffer: ValueId,
-        capacity: ValueId,
-        word_bits: u16,
-    ) {
-        let word = match self {
-            Self::Scalar => capacity,
-            Self::Described => {
-                let mark = number(b, 1 << (word_bits - 1));
-                b.binary(Binary::Or, capacity, mark)
+            Self::CompactScalar(_) | Self::CompactDescribed => {
+                let len = usize::try_from(self.bytes(u64::from(word_bits / 8))).expect("a header");
+                let mut data = vec![0; len];
+                data[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+                return data;
             }
         };
-        b.store(Width::Word, buffer, Offset::Words(CAPACITY), word);
+        words
+            .iter()
+            .flat_map(|value| value.to_le_bytes()[..word].to_vec())
+            .collect()
     }
 
-    pub(in crate::ir) fn is_described(
-        b: &mut Builder<'_>,
-        buffer: ValueId,
-        word_bits: u16,
-    ) -> ValueId {
-        let word = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
-        b.shift(Class::Word, Direction::Down, word, word_bits - 1)
+    pub(in crate::ir) const fn field(self, legacy: i32) -> Offset {
+        match self {
+            Self::CompactDescribed => Offset::Words(legacy - 2),
+            _ => Offset::Words(legacy),
+        }
     }
+
+    pub(in crate::ir) const fn compact(self) -> bool {
+        matches!(self, Self::CompactScalar(_) | Self::CompactDescribed)
+    }
+
 }
 
 impl ListForm {
@@ -182,11 +169,11 @@ impl ListForm {
         buffer: ValueId,
         element: &Packed,
         index: ValueId,
-        word_bits: u16,
+        (word_bits, compact): (u16, bool),
     ) -> ValueId {
         let stride = number(b, self.step(element));
         match self {
-            Self::Slice => element_at(b, buffer, self.header(element), stride, index, word_bits),
+            Self::Slice => element_at(b, buffer, self.header(element, compact), stride, index, word_bits),
         }
     }
 }
@@ -198,7 +185,7 @@ pub(in crate::ir) fn element_at(
     index: ValueId,
     word_bits: u16,
 ) -> ValueId {
-    let header = number(b, header.words() * u64::from(word_bits / 8));
+    let header = number(b, header.bytes(u64::from(word_bits / 8)));
     let skipped = b.binary(Binary::Mul, index, stride);
     let bytes = b.binary(Binary::Add, header, skipped);
     byte_offset(b, object, bytes)
@@ -217,21 +204,21 @@ impl ListForm {
         }
     }
 
-    pub(in crate::ir) fn claim(self, b: &mut Builder, library: &Library, buffer: ValueId) {
+    pub(in crate::ir) fn claim(self, b: &mut Builder, claims: Claims, buffer: ValueId) {
         match self {
-            Self::Slice => library.retain_object(b, Counted::block(buffer)),
+            Self::Slice => claims.take_buffer(b, buffer),
         }
     }
 
     pub(in crate::ir) fn release(
         self,
         b: &mut Builder,
-        library: &Library,
+        claims: Claims,
         buffer: ValueId,
         last: crate::ir::FunctionId,
     ) {
         match self {
-            Self::Slice => library.release_object(b, Counted::block(buffer), last),
+            Self::Slice => claims.give_buffer(b, buffer, last),
         }
     }
 }

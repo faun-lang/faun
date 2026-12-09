@@ -24,7 +24,7 @@ use heap::{
     Arena, CountRoutines, Rover, SizeClasses, cell_blocks, counting, growing, marked_cell_blocks,
 };
 pub(super) use heap::{
-    CellBlocks, KeptHeap, KeptRuns, Maintenance, RunsHeap, SizeWord, block_bytes, most_block_bytes,
+    CellBlocks, KeptHeap, KeptRuns, RunsHeap, SizeWord, block_bytes, most_block_bytes,
 };
 mod owned;
 use owned::allocator;
@@ -232,6 +232,7 @@ pub(super) enum Inline {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Counting {
     immortal: u64,
+    width: Width,
 }
 
 #[derive(Clone, Copy)]
@@ -259,9 +260,33 @@ impl Counted {
             passed: at,
         }
     }
+
+    pub(super) const fn buffer(at: ValueId) -> Self {
+        Self {
+            at,
+            count: Offset::Words(0),
+            passed: at,
+        }
+    }
 }
 
 impl Counting {
+    pub(super) const fn buffer() -> Self {
+        Self {
+            immortal: 0xffff_ffff,
+            width: Width::Bits32,
+        }
+    }
+
+    fn span(self, least: u64) -> u64 {
+        let span = self.immortal - 2;
+        if self.width == Width::Bits32 {
+            span - least
+        } else {
+            span
+        }
+    }
+
     /// The inline count accepts one through two below the immortal count.
     pub(super) fn take(self, b: &mut Builder<'_>, object: Counted, retain: FunctionId) {
         self.count(b, object, Claim::Take, retain);
@@ -276,10 +301,10 @@ impl Counting {
     /// so the call is the routine's last and can be a jump: a release
     /// recursing into its last child holds no frame for it.
     pub(super) fn give_and_return(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
-        let refs = b.load(Width::Word, object.at, object.count);
+        let refs = b.load(self.width, object.at, object.count);
         let two = number(b, 2);
         let above = sub(b, refs, two);
-        let span = number(b, self.immortal - 2);
+        let span = number(b, self.span(2));
         let here = lt(b, above, span);
         b.exit_unless(here, |b| {
             b.call(last, &[object.passed]);
@@ -287,7 +312,7 @@ impl Counting {
         });
         let one = number(b, 1);
         let next = add(b, above, one);
-        b.store(Width::Word, object.at, object.count, next);
+        b.store(self.width, object.at, object.count, next);
         b.ret(&[]);
     }
 
@@ -306,15 +331,15 @@ impl Counting {
         claim: Claim,
         otherwise: impl FnOnce(&mut Builder<'_>),
     ) {
-        let refs = b.load(Width::Word, base, count);
+        let refs = b.load(self.width, base, count);
         let (least, then) = match claim {
             Claim::Take => (1, 2),
             Claim::Give => (2, 1),
         };
         // An unsigned comparison covers both bounds because low counts wrap.
-        let least = number(b, least);
-        let above = sub(b, refs, least);
-        let span = number(b, self.immortal - 2);
+        let first = number(b, least);
+        let above = sub(b, refs, first);
+        let span = number(b, self.span(least));
         let here = lt(b, above, span);
         b.if_(
             here,
@@ -322,7 +347,7 @@ impl Counting {
             |b| {
                 let then = number(b, then);
                 let next = add(b, above, then);
-                b.store(Width::Word, base, count, next);
+                b.store(self.width, base, count, next);
                 b.yield_(&[]);
             },
             |b| {
@@ -355,6 +380,7 @@ impl SmallPaths {
 pub(super) struct Library {
     pub retain: FunctionId,
     pub release: FunctionId,
+    pub fail: FunctionId,
     /// Sharing one call reduces code size at sites that retain naturals.
     keep: FunctionId,
     drop: FunctionId,
@@ -895,7 +921,7 @@ pub(super) fn append(
     config: Config,
     needs: Needs,
     cells: Option<SizeWord>,
-    maintenance: Maintenance,
+    sweep: Option<FunctionId>,
 ) -> Result<Library, String> {
     let sizes = cells.unwrap_or_default();
     let (word, max) = config.checked()?;
@@ -906,7 +932,7 @@ pub(super) fn append(
     });
     let classes = config
         .size_classes
-        .then(|| SizeClasses::append(program, word, max, sizes, config.heap, maintenance));
+        .then(|| SizeClasses::append(program, word, max, sizes, config.heap, sweep));
     let (
         CountRoutines {
             retain,
@@ -918,11 +944,14 @@ pub(super) fn append(
     let mut library = Library {
         retain,
         release,
+        fail,
         keep: unless_small(program, "nat.keep", retain),
         drop: unless_small(program, "nat.drop", release),
         small_paths: SmallPaths::from_config(config),
-        counting: (config.reference_counts == ReferenceCounts::Inline)
-            .then_some(Counting { immortal: max }),
+        counting: (config.reference_counts == ReferenceCounts::Inline).then_some(Counting {
+            immortal: max,
+            width: Width::Word,
+        }),
         half,
         shared_cell: None,
         rover: None,

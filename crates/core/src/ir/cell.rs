@@ -674,6 +674,7 @@ pub(super) struct Claims {
     pub naturals: FunctionId,
     /// How a claim is counted where it is taken or given up, where it is.
     pub counting: Option<Counting>,
+    pub buffers: Option<super::sequence::BufferClaims>,
 }
 
 impl Claims {
@@ -696,7 +697,7 @@ impl Claims {
             }
             BUFFER => {
                 let value = b.convert(A, value);
-                self.give(b, Counted::block(value), last.routine);
+                self.give_buffer(b, value, last.routine);
             }
             _ => {}
         }
@@ -732,7 +733,7 @@ impl Claims {
             }
             BUFFER => {
                 let value = b.convert(A, value);
-                self.take(b, Counted::block(value));
+                self.take_buffer(b, value);
             }
             _ => {}
         }
@@ -745,6 +746,28 @@ impl Claims {
                 b.call(self.retain, &[object.passed]);
             }
         }
+    }
+
+    pub(super) fn take_buffer(self, b: &mut Builder<'_>, buffer: ValueId) {
+        if let Some(claims) = self.buffers {
+            claims.take(b, buffer);
+        } else {
+            self.take(b, Counted::block(buffer));
+        }
+    }
+
+    pub(super) fn give_buffer(self, b: &mut Builder<'_>, buffer: ValueId, last: FunctionId) {
+        if let Some(claims) = self.buffers {
+            claims.give(b, buffer, self.buffer_release(last));
+        } else {
+            self.give(b, Counted::block(buffer), last);
+        }
+    }
+
+    pub(super) fn buffer_release(self, last: FunctionId) -> FunctionId {
+        self.buffers
+            .filter(|_| last == self.naturals)
+            .map_or(last, |claims| claims.release)
     }
 
     /// The object of the natural whose handle is `value`, which names it
@@ -783,12 +806,14 @@ pub(super) fn append(
     program: &mut Program,
     naturals: &NaturalLibrary,
     cells: Cells<'_>,
+    buffers: Option<super::sequence::BufferClaims>,
 ) -> Library {
     let claims = Claims {
         header: cells.header,
         retain: naturals.retain,
         naturals: naturals.release,
         counting: naturals.counting,
+        buffers,
     };
     Library {
         allocate: naturals.require(Helper::Allocate),

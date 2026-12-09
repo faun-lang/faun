@@ -283,7 +283,7 @@ impl Pass<'_> {
                 let object = self.shapes.header.counted(b, value, code, true);
                 self.library.retain_object(b, object);
             }
-            Class::Buffer(_) => self.list_form(old).claim(b, &self.library, value),
+            Class::Buffer(_) => self.buffers().take(b, value),
             _ => {}
         }
     }
@@ -303,7 +303,7 @@ impl Pass<'_> {
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
-        let own = sequence::Library::own_front(b, onto, from);
+        let own = sequences.own_front(b, onto, from);
         let joined = b.if_(
             own,
             &[Class::Address, Class::Word],
@@ -318,8 +318,7 @@ impl Pass<'_> {
                     return;
                 }
                 // Held twice now, the front is not turned where it lies.
-                self.library
-                    .retain_object(b, natural::Counted::block(onto.buffer));
+                sequences.take(b, onto.buffer);
                 let joined = sequences.prepend_copied(b, element, onto, from);
                 b.yield_(&joined);
             },
@@ -342,11 +341,20 @@ impl Pass<'_> {
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
+        let form = self.list_form(old);
+        let packed = self.shapes.packed(shape);
         sequence::Element {
-            form: self.list_form(old),
-            packed: self.shapes.packed(shape),
+            form,
+            header: sequences.header(form, packed),
+            packed,
             held: sequences.held(self.families.of_value(old), shape),
         }
+    }
+
+    const fn buffers(&self) -> &sequence::Library {
+        self.sequences
+            .as_ref()
+            .expect("buffer helpers were requested")
     }
 
     fn list_form(&self, buffer: ValueId) -> super::ListForm {
@@ -379,10 +387,7 @@ impl Pass<'_> {
             }
             Class::Buffer(_) => {
                 let last = self.last(family).routine;
-                let form = family
-                    .and_then(|family| self.families.list_form(family))
-                    .unwrap_or_default();
-                form.release(b, &self.library, value, last);
+                self.buffers().give(b, value, last);
             }
             _ => {}
         }
@@ -645,13 +650,7 @@ impl Pass<'_> {
             .as_ref()
             .expect("buffer helpers were requested");
         let [room, front] = sequences.room(b, element, sequence);
-        let at = element.form.read(
-            b,
-            room,
-            element.packed,
-            front,
-            self.shapes.header.word_bits(),
-        );
+        let at = element.address(b, room, front, self.shapes.header.word_bits());
         element.form.write(b, at, element.packed, claimed);
         [room, front]
     }
@@ -826,7 +825,7 @@ impl Pass<'_> {
             }
             End::Back => (start, b.binary(Binary::Add, start, len)),
         };
-        let element = form.read(b, buffer, packed, at, self.shapes.header.word_bits());
+        let element = form.read(b, buffer, packed, at, (self.shapes.header.word_bits(), self.buffers().compact()));
         form.write(b, element, packed, claimed);
         vec![buffer, front]
     }
@@ -848,10 +847,9 @@ impl Pass<'_> {
             packed.size, 1,
             "lowering repeats only an element of one byte"
         );
-        let stride = b.constant(Class::Word, 1);
-        let fresh = sequences.allocate(b, stride, count);
+        let fresh = sequences.allocate(b, packed, count);
         let zero = b.constant(Class::Word, 0);
-        let first = form.read(b, fresh, packed, zero, self.shapes.header.word_bits());
+        let first = form.read(b, fresh, packed, zero, (self.shapes.header.word_bits(), self.buffers().compact()));
         let byte = packed
             .units
             .first()
@@ -873,7 +871,7 @@ impl Pass<'_> {
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
         let [left, right] = runs.map(|(BufferPosition { buffer, start }, form)| {
-            form.read(b, buffer, packed, start, self.shapes.header.word_bits())
+            form.read(b, buffer, packed, start, (self.shapes.header.word_bits(), self.buffers().compact()))
         });
         let size = b.constant(Class::Word, packed.size);
         let bytes = b.binary(Binary::Mul, count, size);
@@ -899,7 +897,7 @@ impl Pass<'_> {
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
         let start = word(b, start);
-        let element = form.read(b, buffer, packed, start, self.shapes.header.word_bits());
+        let element = form.read(b, buffer, packed, start, (self.shapes.header.word_bits(), self.buffers().compact()));
         self.load_leaf(
             b,
             old_result,
@@ -1267,6 +1265,9 @@ impl Pass<'_> {
                     let block = self.shapes.header.counted(b, field, code, true).passed;
                     b.call(self.library.retain, &[block]);
                 }
+                Class::Buffer(_) if self.buffers().compact() => {
+                    self.buffers().take(b, self.value(value));
+                }
                 _ => {
                     b.call(self.library.retain, &[self.value(value)]);
                 }
@@ -1482,14 +1483,13 @@ impl Pass<'_> {
                     .sequences
                     .as_ref()
                     .expect("buffer helpers were requested");
-                let size = self.shapes.packed(shape).size;
+                let packed = self.shapes.packed(shape);
                 let storage = self
                     .read_room
                     .as_ref()
-                    .filter(|room| size == 1 && room.bounds.contains_key(&count));
+                    .filter(|room| packed.size == 1 && room.bounds.contains_key(&count));
                 let count = word(b, v(count));
-                let stride = b.constant(Class::Word, size);
-                let fresh = |b: &mut Builder| sequences.allocate(b, stride, count);
+                let fresh = |b: &mut Builder| sequences.allocate(b, packed, count);
                 if let Some(storage) = storage {
                     sequence::acquire_input(b, storage.data, storage.capacity, fresh)
                 } else {
@@ -1507,7 +1507,7 @@ impl Pass<'_> {
                     v(buffer),
                     self.shapes.packed(shape),
                     start,
-                    self.shapes.header.word_bits(),
+                    (self.shapes.header.word_bits(), self.buffers().compact()),
                 )
             }
             Op::BufferDifference { operands, shape } => {

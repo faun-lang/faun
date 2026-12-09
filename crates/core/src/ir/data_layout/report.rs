@@ -639,7 +639,8 @@ fn describe_shape(
         Holds::Elements(form) => {
             let reason = packing_reason(plan.packing[shape.shape.index()], &mut rejected);
             (
-                form.header(packed).words() * word,
+                form.header(packed, super::grouped_buffers(config))
+                    .bytes(word),
                 "none".to_owned(),
                 reason,
             )
@@ -753,7 +754,7 @@ fn header_fields(
     config: Config,
 ) -> &'static str {
     match holds {
-        Holds::Elements(form) => form.header_fields(packed, config, shape.storage),
+        Holds::Elements(form) => form.header(packed, super::grouped_buffers(config)).fields(),
         Holds::Cells if shape.storage == CellForm::NullableRegion => "none",
         Holds::Cells if shape.storage == CellForm::Region => {
             if plan.tags.header.is_in_address() {

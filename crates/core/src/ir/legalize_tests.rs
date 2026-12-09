@@ -2059,6 +2059,40 @@ fn frees_a_buffer_that_is_one_of_three_elements() {
     }
 }
 
+#[test]
+fn freeing_a_middle_slice_gives_up_elements_on_both_sides() {
+    let (mut source, main) = test_support::program_with_params("main", &[("value", Class::Word)]);
+    source.define(main, |b, args| {
+        let field = b.shape(&[Class::Word]);
+        let element = b.shape(&[Class::Cell(CELLS)]);
+        let zero = b.constant(Class::Word, 0);
+        let one = b.constant(Class::Word, 1);
+        let two = b.constant(Class::Word, 2);
+        let empty = b.buffer_empty(BUFFERS, element);
+        let tail = b.cell(CELLS, 0, field, &[args[0]]);
+        let [list, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), element, &[tail]);
+        let value = b.binary(Binary::Add, args[0], one);
+        let mid = b.cell(CELLS, 0, field, &[value]);
+        let [list, start] = b.buffer_push(BufferSlice::new(list, start, one), element, &[mid]);
+        let first = b.cell(CELLS, 0, field, &[zero]);
+        let [list, start] = b.buffer_push(BufferSlice::new(list, start, two), element, &[first]);
+        let middle = b.binary(Binary::Add, start, one);
+        let at = BufferPosition::new(list, middle);
+        let chosen = b.buffer_field(Class::Cell(CELLS), element, at, 0);
+        let result = b.cell_field(Class::Word, field, chosen, 0);
+        b.ret(&[result]);
+    });
+    let config = Config {
+        heap: Heap::Requested { first_bytes: 65536 },
+        size_classes: true,
+        ..fixed_heap(64, 8192)
+    };
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[12u8.into()], config.word_bits);
+    assert_eq!(evaluation.returned().unwrap(), &[13u8.into()]);
+    assert_eq!(natural::live_objects(&legalized, &evaluation), Some(0));
+}
+
 /// A cell holding no claim has no release routine: where its last claim
 /// goes, its block is freed.
 #[test]

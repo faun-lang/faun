@@ -114,20 +114,14 @@ fn legalize_objects(
     }
     let runtime = mapped_where_buffers(source, config);
     let sweep = Sweeps::declare(&mut output, &cells, source, runtime);
-    let library = natural::append(
-        &mut output,
-        runtime,
-        needs,
-        cells.size_word(),
-        sweep.maintenance(),
-    )?;
+    let library = natural::append(&mut output, runtime, needs, cells.size_word(), sweep.all)?;
     let runs = sweep
         .cells
         .map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits));
     let allocator = sweep
         .buffers
-        .map(|hooks| sequence::Allocator::append(&mut output, &library, runtime, hooks));
-    let planned = cells.lay_out(source, &mut output, config.word_bits, runs)?;
+        .map(|sweep| sequence::Allocator::append(&mut output, &library, runtime, sweep));
+    let planned = cells.lay_out(source, &mut output, config, runs)?;
     let build = sequence::Build { config, allocator };
     let pass = prepare_pass(source, &mut output, build, library, divisors, planned)?;
     pass.define_bodies(&mut output);
@@ -139,7 +133,7 @@ fn legalize_objects(
 struct Sweeps {
     all: Option<super::FunctionId>,
     cells: Option<super::FunctionId>,
-    buffers: Option<sequence::AllocatorHooks>,
+    buffers: Option<super::FunctionId>,
 }
 
 impl Sweeps {
@@ -150,8 +144,8 @@ impl Sweeps {
             .ok()
             .map(|_| output.declare("cell.sweep", &[], &[Class::Word]));
         let buffers = (grouped_buffers(config) && has_class(source, Class::is_buffer))
-            .then(|| sequence::AllocatorHooks::declare(output));
-        let all = match (cells, buffers.map(|hooks| hooks.sweep)) {
+            .then(|| output.declare("buffer.sweep", &[], &[Class::Word]));
+        let all = match (cells, buffers) {
             (Some(cells), Some(buffers)) => {
                 let all = output.declare("nat.sweep", &[], &[Class::Word]);
                 output.define(all, |b, _| {
@@ -168,13 +162,6 @@ impl Sweeps {
             all,
             cells,
             buffers,
-        }
-    }
-
-    fn maintenance(&self) -> natural::Maintenance {
-        natural::Maintenance {
-            sweep: self.all,
-            free_buffer: self.buffers.map(|hooks| hooks.free),
         }
     }
 }
@@ -291,7 +278,7 @@ fn input_storage(
     config: Config,
     shapes: &Shapes,
 ) -> Option<InputStorage> {
-    if !config.heap.is_requested() || config.word_bits != 64 {
+    if !config.heap.is_requested() || config.word_bits != 64 || grouped_buffers(config) {
         return None;
     }
     let mut bounds = BTreeMap::new();
@@ -346,7 +333,8 @@ fn managed_runtime(
 ) -> ManagedRuntime {
     let has_buffers = has_class(source, Class::is_buffer);
     let has_cells = has_class(source, Class::is_object);
-    let cells = has_cells.then(|| cell::append(output, library, shapes.cells(families)));
+    let claims = build.allocator.map(|allocator| allocator.claims);
+    let cells = has_cells.then(|| cell::append(output, library, shapes.cells(families), claims));
     let sequences = cells.as_ref().filter(|_| has_buffers).map(|cells| {
         let objects = sequence::Objects {
             families,
@@ -381,14 +369,10 @@ fn skeleton(source: &Program) -> Program {
 }
 
 /// An empty buffer of elements of `packed`, as the data holds it.
-fn empty(packed: &Packed, word_bits: u16) -> Vec<u8> {
-    let word = usize::from(word_bits / 8);
+fn empty(packed: &Packed, config: Config) -> Vec<u8> {
     ListForm::Slice
-        .header(packed)
-        .known(0, word_bits)
-        .iter()
-        .flat_map(|value: &u64| value.to_le_bytes()[..word].to_vec())
-        .collect()
+        .header(packed, grouped_buffers(config))
+        .known(0, config.word_bits)
 }
 
 /// A count as a word, however narrow it was held.
@@ -457,7 +441,7 @@ fn empties(
     source: &Program,
     output: &mut Program,
     packed: &[Packed],
-    word_bits: u16,
+    config: Config,
 ) -> Vec<Option<DataId>> {
     let empty_shapes = shapes_of(source, |op| match op {
         Op::BufferEmpty { shape } => Some(shape),
@@ -467,7 +451,7 @@ fn empties(
         .map(|at| {
             empty_shapes
                 .contains(&ShapeId::at(at))
-                .then(|| output.intern(&empty(&packed[at], word_bits)))
+                .then(|| output.intern(&empty(&packed[at], config)))
         })
         .collect()
 }
@@ -478,7 +462,7 @@ impl CellPlan {
         self,
         source: &Program,
         output: &mut Program,
-        word_bits: u16,
+        config: Config,
         runs: Option<cell::Runs>,
     ) -> Result<Planned, String> {
         let Self {
@@ -498,7 +482,7 @@ impl CellPlan {
             runs,
         };
         Ok(Planned {
-            shapes: Shapes::of(source, output, word_bits, laid)?,
+            shapes: Shapes::of(source, output, config, laid)?,
             plan,
             owned,
             families,
@@ -578,7 +562,7 @@ impl Shapes {
     fn of(
         source: &Program,
         output: &mut Program,
-        word_bits: u16,
+        config: Config,
         Laid {
             packed,
             header,
@@ -586,6 +570,7 @@ impl Shapes {
             runs,
         }: Laid,
     ) -> Result<Self, String> {
+        let word_bits = config.word_bits;
         // What any object holds lies past a header of six words at most,
         // and what a target reaches from an address is an `i32` away.
         let most_header = 6 * u64::from(word_bits / 8);
@@ -595,9 +580,15 @@ impl Shapes {
         {
             return Err("an object's fields do not fit the target".into());
         }
-        let empties = empties(source, output, &packed, word_bits);
+        let empties = empties(source, output, &packed, config);
         let bare = bare(source, output, header);
-        let statics = super::statics::Statics::lay_out(source, output, &packed, header)?;
+        let statics = super::statics::Statics::lay_out(
+            source,
+            output,
+            &packed,
+            header,
+            grouped_buffers(config),
+        )?;
         Ok(Self {
             word_bytes: u64::from(word_bits / 8),
             packed,
