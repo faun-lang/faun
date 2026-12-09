@@ -1051,7 +1051,11 @@ impl<H: Host> Machine<'_, H> {
         })))
     }
 
-    fn concat_bytes(&mut self, operands: Range, dynamic: u32) -> Result<Number, Error> {
+    fn concat_bytes(
+        &mut self,
+        operands: Range,
+        format: super::ConcatFormat,
+    ) -> Result<Number, Error> {
         let mut elements = Vec::new();
         let values = self.ids(operands)?;
         for (at, (part, source)) in values
@@ -1059,31 +1063,63 @@ impl<H: Host> Machine<'_, H> {
             .zip(self.program.values(operands).chunks_exact(3))
             .enumerate()
         {
-            let magnitude = if self.program.class(source[0]).is_number() {
-                Some(part[0])
-            } else if dynamic & (1 << at) != 0
-                && self
-                    .value(part[2])?
-                    .small()
-                    .is_some_and(|len| len & super::sequence::DECIMAL_TAG != 0)
-            {
-                Some(part[1])
-            } else {
-                None
-            };
-            if let Some(magnitude) = magnitude {
-                let number = self
-                    .value(magnitude)?
-                    .small()
-                    .ok_or_else(|| invalid("decimal word"))?;
-                let text = number.to_string();
-                elements.extend(text.bytes().map(|byte| vec![Number::from(u64::from(byte))]));
-            } else {
-                elements.extend_from_slice(self.elements(Sequence::read(part))?);
-            }
+            self.concat_piece(
+                part,
+                self.program.class(source[0]).is_number(),
+                format,
+                at,
+                &mut elements,
+            )?;
         }
         self.buffers.push(elements);
         Ok(Number::from(self.buffers.len()))
+    }
+
+    fn concat_piece(
+        &self,
+        part: &[ValueId],
+        is_word: bool,
+        format: super::ConcatFormat,
+        at: usize,
+        elements: &mut Vec<Vec<Number>>,
+    ) -> Result<(), Error> {
+        use super::sequence::{DECIMAL_FLAGS, DECIMAL_TAG, NEGATIVE_TAG};
+        let dynamic = format.dynamic & (1 << at) != 0;
+        let raw = if dynamic {
+            self.value(part[2])?
+                .small()
+                .ok_or_else(|| invalid("decimal length"))?
+        } else {
+            0
+        };
+        let negative = format.signed && raw & NEGATIVE_TAG != 0;
+        if negative {
+            elements.push(vec![Number::from(u64::from(b'-'))]);
+        }
+        let magnitude = if is_word {
+            Some(part[0])
+        } else if raw & DECIMAL_TAG != 0 {
+            Some(part[1])
+        } else {
+            None
+        };
+        if let Some(magnitude) = magnitude {
+            let number = self
+                .value(magnitude)?
+                .small()
+                .ok_or_else(|| invalid("decimal word"))?;
+            let text = number.to_string();
+            elements.extend(text.bytes().map(|byte| vec![Number::from(u64::from(byte))]));
+        } else if dynamic {
+            let count = (raw & !DECIMAL_FLAGS)
+                .checked_sub(u64::from(negative))
+                .and_then(|count| usize::try_from(count).ok())
+                .ok_or_else(|| invalid("decimal length"))?;
+            elements.extend_from_slice(self.elements_count(part[0], part[1], count)?);
+        } else {
+            elements.extend_from_slice(self.elements(Sequence::read(part))?);
+        }
+        Ok(())
     }
 
     #[expect(
@@ -1242,8 +1278,8 @@ impl<H: Host> Machine<'_, H> {
                 return self.bind(results, &sequence);
             }
             Op::BufferConcat {
-                operands, dynamic, ..
-            } => self.concat_bytes(operands, dynamic)?,
+                operands, format, ..
+            } => self.concat_bytes(operands, format)?,
             Op::BufferField {
                 buffer,
                 start,
@@ -1328,15 +1364,24 @@ impl<H: Host> Machine<'_, H> {
     }
 
     fn elements(&self, Sequence { buffer, start, len }: Sequence) -> Result<&[Vec<Number>], Error> {
+        let len = self
+            .value(len)?
+            .index()
+            .ok_or_else(|| invalid("buffer length"))?;
+        self.elements_count(buffer, start, len)
+    }
+
+    fn elements_count(
+        &self,
+        buffer: ValueId,
+        start: ValueId,
+        len: usize,
+    ) -> Result<&[Vec<Number>], Error> {
         let elements = self.buffer(buffer)?;
         let start = self
             .value(start)?
             .index()
             .ok_or_else(|| invalid("buffer start"))?;
-        let len = self
-            .value(len)?
-            .index()
-            .ok_or_else(|| invalid("buffer length"))?;
         start
             .checked_add(len)
             .and_then(|end| elements.get(start..end))

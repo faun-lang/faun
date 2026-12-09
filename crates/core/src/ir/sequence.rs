@@ -51,6 +51,8 @@ const LOW: i32 = 3;
 const HIGH: i32 = 4;
 const VARIANT: i32 = 5;
 pub(super) const DECIMAL_TAG: u64 = 1 << 63;
+pub(super) const NEGATIVE_TAG: u64 = 1 << 62;
+pub(super) const DECIMAL_FLAGS: u64 = DECIMAL_TAG | NEGATIVE_TAG;
 
 /// A minimum capacity avoids repeated copies of very short sequences.
 const MINIMUM_CAPACITY: u64 = 8;
@@ -123,7 +125,7 @@ pub(super) enum ByteConcat {
     Unused,
     Bounded,
     Checked,
-    Decimal { checked: bool },
+    Decimal { checked: bool, signed: bool },
 }
 
 impl ByteConcat {
@@ -137,11 +139,11 @@ impl ByteConcat {
             Self::Unused => None,
             Self::Bounded => Some(define_concat(program, runtime, None, None)),
             Self::Checked => Some(define_concat(program, runtime, Some(fail), None)),
-            Self::Decimal { checked } => Some(define_concat(
+            Self::Decimal { checked, signed } => Some(define_concat(
                 program,
                 runtime,
                 checked.then_some(fail),
-                Some(DECIMAL_TAG),
+                Some(if signed { DECIMAL_FLAGS } else { DECIMAL_TAG }),
             )),
         }
     }

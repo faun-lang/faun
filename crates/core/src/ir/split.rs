@@ -1100,13 +1100,13 @@ impl Split {
             Op::BufferConcat {
                 operands,
                 shape,
-                dynamic,
+                format,
                 maximum,
             } => {
                 let shape = split(b, shape)?.shape;
                 let operands = rebuild.args(operands);
                 let parts: Vec<_> = operands.chunks_exact(3).map(BufferSlice::read).collect();
-                vec![b.buffer_concat(&parts, shape, dynamic, maximum)]
+                vec![b.buffer_concat(&parts, shape, format, maximum)]
             }
             Op::BufferRepeat { operands, shape } => {
                 let split = split(b, shape)?.shape;

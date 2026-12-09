@@ -10,6 +10,7 @@ use super::super::{
     RegionId, ShapeId, TypeId, ValueId,
 };
 use super::decimal::{self, Decimal};
+use super::signed::Signed;
 
 #[derive(Default)]
 pub(super) struct Joins {
@@ -53,6 +54,29 @@ impl Joins {
         self.decimal_length = Some(length);
     }
 
+    pub(super) fn signed(&self, results: &[ValueId]) -> Option<(Signed, FunctionId)> {
+        let &[buffer, _, _] = results else {
+            return None;
+        };
+        match self.decimals.get(&buffer)? {
+            Decimal::Signed(signed) => Some((*signed, self.decimal_length?)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn finish_signed(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder<'_>,
+        results: &[ValueId],
+        piece: BufferSlice,
+    ) {
+        self.prepared.insert(results[0], piece);
+        let mask = b.constant(Class::Word, !super::super::sequence::DECIMAL_FLAGS);
+        let length = b.binary(Binary::And, piece.len, mask);
+        rebuild.stands_for(results[2], length);
+    }
+
     pub(super) fn write_decimal(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -90,6 +114,7 @@ impl Joins {
                 let mask = b.constant(Class::Word, !super::super::sequence::DECIMAL_TAG);
                 b.binary(Binary::And, piece.len, mask)
             }
+            Decimal::Signed(_) => return false,
         };
         rebuild.stands_for(len, length);
         true
@@ -112,20 +137,29 @@ impl Joins {
     ) -> bool {
         if let Some(concat) = self.joined.get(&results[0]) {
             let mut dynamic = 0;
+            let mut signed = false;
             let mut parts = Vec::with_capacity(concat.pieces.len());
             for (at, piece) in concat.pieces.iter().enumerate() {
                 if let Piece::Decimal {
                     part,
-                    decimal: Decimal::Natural { .. },
+                    decimal: Decimal::Natural { .. } | Decimal::Signed(_),
                 } = piece
                 {
                     dynamic |= 1 << at;
+                    signed |= matches!(
+                        piece,
+                        Piece::Decimal {
+                            decimal: Decimal::Signed(_),
+                            ..
+                        }
+                    );
                     parts.push(self.prepared[&part.buffer]);
                 } else {
                     parts.push(piece.write(rebuild, b, shape));
                 }
             }
-            let written = b.buffer_concat(&parts, shape, dynamic, concat.maximum);
+            let format = super::super::model::ConcatFormat { dynamic, signed };
+            let written = b.buffer_concat(&parts, shape, format, concat.maximum);
             concat.keep_anchors(rebuild, b);
             let start = b.constant(Class::Word, 0);
             rebuild.stands_for(results[0], written);
@@ -148,13 +182,29 @@ impl Joins {
     }
 
     fn keeps_join(&self, source: &Program) -> bool {
+        let prefixed: rustc_hash::FxHashSet<_> = self
+            .joined
+            .values()
+            .flat_map(|concat| &concat.pieces)
+            .filter_map(|piece| match piece {
+                Piece::Decimal {
+                    decimal: Decimal::Signed(signed),
+                    ..
+                } => Some(signed.prefix),
+                _ => None,
+            })
+            .collect();
         // Even other shapes can share the same packed join routine.
         source
             .functions()
             .iter()
             .filter_map(super::super::Function::body)
             .flat_map(|body| source.walk_within(body))
-            .any(|(op, results)| matches!(*op, Op::BufferExtend { .. }) && !self.covers(results[0]))
+            .any(|(op, results)| {
+                matches!(*op, Op::BufferExtend { .. })
+                    && !self.covers(results[0])
+                    && !prefixed.contains(&results[0])
+            })
     }
 
     fn region(
@@ -339,6 +389,24 @@ impl Scan<'_> {
             && let Some(written) = self.decimal_call(function, args, results)
         {
             self.decimals.insert(written.bytes.buffer, written);
+        }
+        if self.decimal_words
+            && let Op::If {
+                then_region,
+                else_region,
+                ..
+            } = op
+            && let &[buffer, start, len] = results
+            && let Some(signed) = Signed::read(self.source, self.uses, then_region, else_region)
+        {
+            self.decimals.insert(
+                buffer,
+                WrittenDecimal {
+                    bytes: BufferSlice::new(buffer, start, len),
+                    decimal: Decimal::Signed(signed),
+                    run: self.run,
+                },
+            );
         }
         self.wrote.extend(results.iter().map(|&value| (value, op)));
     }

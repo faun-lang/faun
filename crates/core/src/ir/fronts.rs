@@ -27,6 +27,7 @@
 
 mod decimal;
 mod joins;
+mod signed;
 
 use super::{BufferMove, BufferSlice};
 use rustc_hash::FxHashMap as HashMap;
@@ -139,6 +140,11 @@ impl rewrite::Pass for Fronts {
     ) -> bool {
         match op {
             Op::Call { .. } if self.joins.write_decimal(rebuild, b, results) => true,
+            Op::If { condition, .. } if let Some((signed, length)) = self.joins.signed(results) => {
+                let piece = signed.write(rebuild, b, condition, length, self);
+                self.joins.finish_signed(rebuild, b, results, piece);
+                true
+            }
             // Built where it is joined, if it is built at all.
             Op::BufferPush { .. } | Op::BufferAppend { .. }
                 if self.found.contains_key(&results[0]) =>

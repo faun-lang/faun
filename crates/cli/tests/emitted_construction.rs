@@ -155,6 +155,37 @@ fn unbounded_decimal_selects_its_writer_at_runtime() {
     assert_eq!(main.count("call nat.from_word(9223372036854775808)"), 0);
 }
 
+const SIGNED_DECIMAL: &str = r#"
+    main!(host) -> (
+      n = Int.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+      piece = n.to_str()
+      host.print!("[${piece} units]")
+      host.exit!(0)
+    )
+"#;
+
+#[test]
+fn a_signed_decimal_is_written_in_the_join() {
+    let emitted = Emitted::of(Stage::Target, SIGNED_DECIMAL);
+    let main = emitted.function("main!");
+    assert_eq!(main.count("call seq.decimal_length("), 1);
+    assert_eq!(main.count("call nat_decimal_onto("), 1);
+    assert_eq!(main.count("call seq.concat_bytes("), 1);
+}
+
+#[test]
+fn a_signed_decimal_with_a_second_reader_is_materialized() {
+    let source = SIGNED_DECIMAL.replace(
+        "piece = n.to_str()",
+        "piece = n.to_str()\n      host.print!(piece)",
+    );
+    let emitted = Emitted::of(Stage::Target, &source);
+    assert_eq!(
+        emitted.function("main!").count("call seq.decimal_length("),
+        0
+    );
+}
+
 #[test]
 fn decimal_pieces_with_another_reader_stay_materialized() {
     let source = DECIMAL.replace(

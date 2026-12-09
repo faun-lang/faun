@@ -442,17 +442,19 @@ fn concat_check(source: &Program, word_bits: u16) -> ByteConcat {
     let mut found = false;
     let mut checked = false;
     let mut decimal = false;
+    let mut signed = false;
     for op in &source.ops {
         if let Op::BufferConcat {
             operands,
             maximum,
-            dynamic,
+            format,
             ..
         } = *op
         {
             found = true;
             checked |= maximum.is_none_or(|maximum| maximum.get() > most);
-            decimal |= dynamic != 0
+            signed |= format.signed;
+            decimal |= format.dynamic != 0
                 || source
                     .values(operands)
                     .iter()
@@ -462,7 +464,7 @@ fn concat_check(source: &Program, word_bits: u16) -> ByteConcat {
     }
     match (found, decimal, checked) {
         (false, _, _) => ByteConcat::Unused,
-        (true, true, checked) => ByteConcat::Decimal { checked },
+        (true, true, checked) => ByteConcat::Decimal { checked, signed },
         (true, false, true) => ByteConcat::Checked,
         (true, false, false) => ByteConcat::Bounded,
     }

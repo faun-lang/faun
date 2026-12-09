@@ -389,6 +389,12 @@ pub struct BufferPosition {
     pub start: ValueId,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConcatFormat {
+    pub(super) dynamic: u32,
+    pub(super) signed: bool,
+}
+
 impl BufferPosition {
     #[must_use]
     pub const fn new(buffer: ValueId, start: ValueId) -> Self {
@@ -493,7 +499,7 @@ pub enum Op {
         operands: Range,
         shape: ShapeId,
         /// These parts have a buffer owner, a start or magnitude, and a tagged length.
-        dynamic: u32,
+        format: ConcatFormat,
         /// Sum of the bounds on the lengths, where each is known.
         maximum: Option<NonZeroU64>,
     },

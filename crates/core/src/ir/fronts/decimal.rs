@@ -15,6 +15,7 @@ pub(super) enum Decimal {
         number: ValueId,
         seed: ValueId,
     },
+    Signed(super::signed::Signed),
 }
 
 impl Decimal {
@@ -29,7 +30,7 @@ impl Decimal {
     pub(super) fn maximum(self) -> Option<u64> {
         match self {
             Self::Word { high, .. } => Some(digits(high)),
-            Self::Natural { .. } => None,
+            Self::Natural { .. } | Self::Signed(_) => None,
         }
     }
 }

@@ -1881,10 +1881,10 @@ impl Pass<'_> {
             Op::BufferConcat {
                 operands,
                 shape,
-                dynamic,
+                format,
                 ..
             } => {
-                return vec![self.concat(b, operands, shape, dynamic)];
+                return vec![self.concat(b, operands, shape, format.dynamic)];
             }
             Op::BufferExtend { operands, shape } => {
                 let operands = self.source.values(operands);

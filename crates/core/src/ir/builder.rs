@@ -342,7 +342,7 @@ impl Builder<'_> {
         &mut self,
         parts: &[BufferSlice],
         shape: ShapeId,
-        dynamic: u32,
+        format: super::model::ConcatFormat,
         maximum: Option<std::num::NonZeroU64>,
     ) -> ValueId {
         let values: Vec<_> = parts.iter().flat_map(|part| part.operands()).collect();
@@ -351,7 +351,7 @@ impl Builder<'_> {
             Op::BufferConcat {
                 operands,
                 shape,
-                dynamic,
+                format,
                 maximum,
             },
             self.class(parts[0].buffer),
