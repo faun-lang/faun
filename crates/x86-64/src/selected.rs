@@ -57,6 +57,7 @@ fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Extra {
     EpollWait,
+    ScaledAdd,
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
@@ -82,6 +83,7 @@ impl Machine for X86<'_> {
     const GPRS: RegSet = GPRS;
     const SCALARS: RegSet = SCALARS;
     const INDEX_DISPLACEMENT: bool = true;
+    const SCALED_ADD: Option<Extra> = Some(Extra::ScaledAdd);
 
     fn external(
         selector: &mut Selector<'_, Self>,
@@ -609,6 +611,43 @@ mod tests {
             inst.opcode == Opcode::Store
                 && selected.operands[inst.operands.range()][1] == vreg(byte)
         }));
+    }
+
+    #[test]
+    fn a_scaled_add_absorbs_only_a_shift_with_one_use() {
+        for shared in [false, true] {
+            let (mut program, main) = Program::new("main");
+            let data = program.intern(&[7, 5]);
+            program.define(main, |b, _| {
+                let address = b.address_of(data);
+                let base = b.load(Width::Byte, address, Offset::Bytes(0));
+                let index = b.load(Width::Byte, address, Offset::Bytes(1));
+                let small = Class::fixed(16);
+                let scaled = b.shift(small, faun_core::ir::Direction::Up, index, 2);
+                let sum = b.binary_at(small, Binary::Add, base, scaled);
+                let sum = if shared {
+                    b.binary_at(small, Binary::Add, sum, scaled)
+                } else {
+                    sum
+                };
+                let answer = b.convert(Class::Word, sum);
+                b.ret(&[answer]);
+            });
+            let allocated = select_and_allocate(&program).unwrap();
+            let code = allocated.instructions();
+            assert_eq!(
+                code.iter()
+                    .filter(|inst| matches!(inst, crate::machine::Inst::ScaledAdd { scale: 2, .. }))
+                    .count(),
+                usize::from(!shared)
+            );
+            assert_eq!(
+                code.iter()
+                    .filter(|inst| matches!(inst, crate::machine::Inst::Shift { .. }))
+                    .count(),
+                usize::from(shared)
+            );
+        }
     }
 
     #[test]
