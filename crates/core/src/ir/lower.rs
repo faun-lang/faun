@@ -859,6 +859,7 @@ struct Round {
 enum ReturnTo {
     Entry,
     Function(Vec<Class>),
+    Count(Class),
 }
 
 /// The entry's implicit status is a host word, not a request for modulo.
@@ -894,14 +895,26 @@ fn returned(
                 .collect();
             b.ret(&values);
         }
+        (ReturnValue::Value(lowered), ReturnTo::Count(class)) => {
+            returned_count(b, lowered.one(), *class);
+        }
         (ReturnValue::Nothing, ReturnTo::Entry) => {
             let status = b.constant(Class::Word, 0);
             b.ret(&[status]);
         }
-        (ReturnValue::Nothing, ReturnTo::Function(_)) => b.ret(&[]),
+        (ReturnValue::Nothing, ReturnTo::Function(_) | ReturnTo::Count(_)) => b.ret(&[]),
         (ReturnValue::Never, _) => (),
     }
     Ok(())
+}
+
+fn returned_count(b: &mut super::Builder, value: ValueId, class: Class) {
+    let fit = if matches!(b.class(value), Class::Word | Class::Bounded(_)) {
+        b.fit_word(class, value)
+    } else {
+        met(b, value, class)
+    };
+    b.ret(&[fit]);
 }
 
 #[derive(Clone, Copy)]
@@ -1146,11 +1159,19 @@ impl Lowering<'_> {
             return ReturnTo::Entry;
         }
         let result = self.barb.function(id).result;
-        ReturnTo::Function(
-            self.carries[result.index()]
-                .representation(self.facts.result_bounds(id))
-                .map_or_else(Vec::new, |carried| self.classes(&carried).to_vec()),
-        )
+        let carried = self.carries[result.index()].representation(self.facts.result_bounds(id));
+        if let Some(Carried::One(class @ Class::Bounded(_))) = carried
+            && self.word_bytes == 8
+            && peeled(self.barb, result).is_some_and(|ty| {
+                matches!(
+                    barb::type_shape(self.barb, ty),
+                    barb::TypeShape::Natural { .. }
+                )
+            })
+        {
+            return ReturnTo::Count(class);
+        }
+        ReturnTo::Function(carried.map_or_else(Vec::new, |carried| self.classes(&carried).to_vec()))
     }
 
     /// The source parameters, as the machine ones hold them. Erased and
