@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use super::{Atom, Body, Constant, ConstantView, CtorId, Expr, Facts, FnId, Program, Range};
+use super::{
+    Atom, Body, Constant, ConstantView, CtorId, Expr, FnId, Program, Range, SequenceOperation,
+};
 use super::{TypeId, TypeShape, type_shape};
 
 #[cfg(test)]
@@ -19,7 +21,8 @@ pub struct ResultField {
     pub index: usize,
 }
 
-/// A list result, or field of a result, that keeps an argument's buffer.
+/// A list result, or field of a result, that is a slice of an argument.
+/// A slice has at most as many elements as the argument.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReturnedPiece {
     /// Empty when the result is itself the list.
@@ -28,11 +31,14 @@ pub struct ReturnedPiece {
     pub parameter: usize,
 }
 
-pub(super) fn analyze(program: &Program, facts: &Facts) -> Vec<Vec<ReturnedPiece>> {
+pub(super) fn analyze(
+    program: &Program,
+    sequence_operation: &dyn Fn(FnId) -> Option<SequenceOperation>,
+) -> Vec<Vec<ReturnedPiece>> {
     let calls = super::calls::graph(program);
     let mut analysis = Analysis {
         program,
-        facts,
+        sequence_operation,
         results: vec![Origin::Never; calls.len()],
     };
     for round in super::calls::rounds(&calls) {
@@ -164,7 +170,7 @@ fn merge_fields(cases: &mut BTreeMap<CtorId, Vec<Origin>>, ctor: CtorId, fields:
 
 struct Analysis<'a> {
     program: &'a Program,
-    facts: &'a Facts,
+    sequence_operation: &'a dyn Fn(FnId) -> Option<SequenceOperation>,
     results: Vec<Origin>,
 }
 
@@ -188,7 +194,7 @@ impl Analysis<'_> {
     fn function(&self, id: FnId) -> Origin {
         use super::SequenceOperation::{Drop, Take};
 
-        if matches!(self.facts.sequence_operation(id), Some(Drop | Take)) {
+        if matches!((self.sequence_operation)(id), Some(Drop | Take)) {
             return Origin::Parameter(0);
         }
         let Some(body) = self.program.function(id).body() else {

@@ -5,11 +5,22 @@
 
 use super::ExternalValueBounds;
 use super::model::{CtorId, FnId, TypeId};
-use super::octagon::Octagon;
+use super::octagon::{Differences, Intervals, Octagon};
 use super::program::Program;
 use super::solve::{Solution, climbed, solve};
 use super::{Shape, shape};
 use crate::Bounds;
+
+#[expect(
+    dead_code,
+    reason = "the alternative domains are selected at compile time"
+)]
+enum RelationalDomain {
+    Octagons,
+    Pentagons,
+}
+
+const RELATIONAL_DOMAIN: RelationalDomain = RelationalDomain::Pentagons;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Ranges {
@@ -28,8 +39,12 @@ pub(super) fn analyze(
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
 ) -> Ranges {
-    let numeric = super::numeric::extract(program, recognised, assumed);
-    mapped(program, solve::<Octagon>(&numeric))
+    let numeric = numeric(program, recognised, assumed);
+    let solved = match RELATIONAL_DOMAIN {
+        RelationalDomain::Octagons => solve::<Octagon>(&numeric),
+        RelationalDomain::Pentagons => solve::<Differences<true, true>>(&numeric),
+    };
+    mapped(program, solved)
 }
 
 pub(super) fn fields(
@@ -37,9 +52,26 @@ pub(super) fn fields(
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
 ) -> Vec<Bounds> {
-    let numeric = super::numeric::extract(program, recognised, assumed);
-    let solved = climbed::<super::octagon::Intervals>(&numeric);
+    let numeric = numeric(program, recognised, assumed);
+    let solved = match RELATIONAL_DOMAIN {
+        RelationalDomain::Octagons => climbed::<Intervals>(&numeric),
+        RelationalDomain::Pentagons => climbed::<Intervals<true, true>>(&numeric),
+    };
     mapped(program, solved).fields
+}
+
+fn numeric(
+    program: &Program,
+    recognised: &super::facts::Recognised,
+    assumed: &Assumed,
+) -> super::numeric::Numeric {
+    let mut numeric = super::numeric::extract(program, recognised, assumed);
+    if !matches!(RELATIONAL_DOMAIN, RelationalDomain::Octagons) {
+        numeric.limit_sequence_results(program);
+        numeric.read_external_records(program, assumed);
+        numeric.slices = super::pieces::analyze(program, &|id| recognised.sequences[id.index()]);
+    }
+    numeric
 }
 
 /// An unvisited term has unrestricted bounds when exported to lowering.

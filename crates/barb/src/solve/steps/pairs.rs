@@ -1,0 +1,466 @@
+//! Linear equalities and upper bounds preserved on recursive edges.
+
+use crate::Bounds;
+use crate::octagon::{Bound, Domain, INFINITE, Sign, node};
+
+use super::{CONSTANT, Moved, OffsetLimit};
+use crate::solve::Thresholds;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Pair {
+    pub(crate) first: usize,
+    pub(crate) second: usize,
+    left: Bound,
+    right: Bound,
+    upper_only: bool,
+    resets: Vec<[Moved; 2]>,
+    anchors: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Span {
+    low: Bound,
+    high: Bound,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PairBounds {
+    span: Span,
+    ceilings: Vec<Bound>,
+}
+
+pub(super) fn find(calls: &[Vec<Option<Moved>>], params: usize) -> Vec<Pair> {
+    if calls.is_empty() {
+        return Vec::new();
+    }
+    let stable: Vec<_> = (0..params)
+        .map(|param| {
+            calls.iter().all(|call| {
+                call[param]
+                    .is_some_and(|moved| moved.param == param && moved.by == 0 && moved.is_exact())
+            })
+        })
+        .collect();
+    let mut pairs = Vec::new();
+    for first in 0..params {
+        for second in first + 1..params {
+            if let Some(pair) = Pair::of(calls, first, second, &stable)
+                .or_else(|| Pair::potential(calls, first, second, &stable))
+            {
+                pairs.push(pair);
+            }
+        }
+    }
+    pairs
+}
+
+impl Pair {
+    fn of(
+        calls: &[Vec<Option<Moved>>],
+        first: usize,
+        second: usize,
+        stable: &[bool],
+    ) -> Option<Self> {
+        let mut ratio = None;
+        let mut resets = Vec::new();
+        for call in calls {
+            let [left, right] = [call[first]?, call[second]?];
+            if !left.is_exact() || !right.is_exact() {
+                return None;
+            }
+            if left.param != first || right.param != second {
+                let from_entry = |moved: Moved| moved.param == CONSTANT || stable[moved.param];
+                if !from_entry(left) || !from_entry(right) {
+                    return None;
+                }
+                if !resets.contains(&[left, right]) {
+                    resets.push([left, right]);
+                }
+                continue;
+            }
+            if left.by == 0 && right.by == 0 {
+                continue;
+            }
+            let next = coefficients(left.by, right.by)?;
+            if ratio.is_some_and(|ratio| ratio != next) {
+                return None;
+            }
+            ratio = Some(next);
+        }
+        let (left, right) = ratio?;
+        Some(Self {
+            first,
+            second,
+            left: Bound::from(left),
+            right: Bound::from(right),
+            upper_only: false,
+            resets,
+            anchors: Self::anchors(left, right, stable),
+        })
+    }
+
+    fn potential(
+        calls: &[Vec<Option<Moved>>],
+        first: usize,
+        second: usize,
+        stable: &[bool],
+    ) -> Option<Self> {
+        // An opposing translation supplies a candidate sum. A sequence that
+        // grows by a bounded amount can also bound a position by order.
+        let (left, right) = potential_ratios(calls, first, second).find(|&(a, b)| {
+            calls.iter().all(|call| {
+                change(call[first], first, a)
+                    .zip(change(call[second], second, b))
+                    .and_then(|(left, right)| left.checked_add(right))
+                    .is_some_and(|by| by <= 0)
+            })
+        })?;
+        Some(Self {
+            first,
+            second,
+            left: Bound::from(left),
+            right: Bound::from(right),
+            upper_only: true,
+            resets: Vec::new(),
+            anchors: Self::anchors(left, right, stable),
+        })
+    }
+
+    fn anchors(left: i64, right: i64, stable: &[bool]) -> Vec<usize> {
+        if left != 1 || right != 1 {
+            return Vec::new();
+        }
+        stable
+            .iter()
+            .enumerate()
+            .filter_map(|(at, &stable)| stable.then_some(at))
+            .collect()
+    }
+
+    pub(crate) fn entry<D: Domain>(
+        &self,
+        values: &[Bounds],
+        relations: Option<&D>,
+    ) -> Option<PairBounds> {
+        let a = values[self.first];
+        let b = values[self.second];
+        if a.is_nothing() || b.is_nothing() {
+            return None;
+        }
+        let a = Span::scaled(a, self.left);
+        let b = Span::scaled(b, self.right);
+        let mut span = a.plus(b);
+        if self.upper_only {
+            span.low = -INFINITE;
+        }
+        if let Some(relations) = relations
+            && self.left == -self.right
+            && self.left.abs() == 1
+        {
+            let (first, second) = if self.left > 0 {
+                (self.first, self.second)
+            } else {
+                (self.second, self.first)
+            };
+            let left = node(first, Sign::Positive);
+            let right = node(second, Sign::Positive);
+            if !self.upper_only {
+                span.low = span.low.max(-relations.get(right, left));
+            }
+            span.high = span.high.min(relations.get(left, right));
+        }
+        for &[a, b] in &self.resets {
+            let reset =
+                Span::of_move(a, self.left, values).plus(Span::of_move(b, self.right, values));
+            span.low = span.low.min(reset.low);
+            span.high = span.high.max(reset.high);
+        }
+        let ceilings = self
+            .anchors
+            .iter()
+            .map(|&anchor| self.ceiling(anchor, values, relations))
+            .collect();
+        Some(PairBounds { span, ceilings })
+    }
+
+    fn ceiling<D: Domain>(&self, anchor: usize, values: &[Bounds], relations: Option<&D>) -> Bound {
+        if values[anchor].is_nothing() {
+            return INFINITE;
+        }
+        let largest = |param: usize| values[param].high.map_or(INFINITE, Bound::from);
+        let difference = |param: usize| {
+            let scalar = largest(param) - Bound::from(values[anchor].low);
+            relations.map_or(scalar, |relations| {
+                scalar.min(relations.get(node(param, Sign::Positive), node(anchor, Sign::Positive)))
+            })
+        };
+        let add = |a: Bound, b: Bound| {
+            if a >= INFINITE / 2 || b >= INFINITE / 2 {
+                INFINITE
+            } else {
+                a + b
+            }
+        };
+        let mut limit = add(largest(self.first), difference(self.second))
+            .min(add(largest(self.second), difference(self.first)));
+        for &[a, b] in &self.resets {
+            let reset = if a.param == anchor {
+                add(a.by, Span::of_move(b, 1, values).high)
+            } else if b.param == anchor {
+                add(b.by, Span::of_move(a, 1, values).high)
+            } else {
+                Span::of_move(a, 1, values)
+                    .plus(Span::of_move(b, 1, values))
+                    .high
+                    - Bound::from(values[anchor].low)
+            };
+            limit = limit.max(reset);
+        }
+        limit
+    }
+
+    pub(crate) fn ceilings<'a>(
+        &'a self,
+        starting: &'a PairBounds,
+    ) -> impl Iterator<Item = (usize, Bound)> + 'a {
+        self.anchors
+            .iter()
+            .copied()
+            .zip(starting.ceilings.iter().copied())
+            .filter(|&(_, limit)| limit < INFINITE / 2)
+    }
+
+    pub(in crate::solve) fn result(
+        &self,
+        terms: &[(usize, i32)],
+        constant: Bound,
+        starting: &PairBounds,
+    ) -> Option<Bounds> {
+        let &[(a, left), (b, right)] = terms else {
+            return None;
+        };
+        if [a, b] != [self.first, self.second]
+            || [Bound::from(left), Bound::from(right)] != [self.left, self.right]
+        {
+            return None;
+        }
+        let span = starting.span;
+        let least = (span.low > -INFINITE)
+            .then(|| span.low.checked_add(constant))
+            .flatten();
+        let most = (span.high < INFINITE)
+            .then(|| span.high.checked_add(constant))
+            .flatten();
+        Some(super::super::walk::bounds_of(least, most))
+    }
+
+    pub(crate) fn difference(
+        &self,
+        starting: &PairBounds,
+    ) -> Option<(Option<Bound>, Option<Bound>)> {
+        let Span { low, high } = starting.span;
+        let (low, high) = match (self.left, self.right) {
+            (1, -1) => (low, high),
+            (-1, 1) => (-high, -low),
+            _ => return None,
+        };
+        Some((
+            (low > -INFINITE).then_some(low),
+            (high < INFINITE).then_some(high),
+        ))
+    }
+
+    pub(crate) fn bounds(&self, starting: &PairBounds, a: Bounds, b: Bounds) -> (Bounds, Bounds) {
+        (
+            starting
+                .span
+                .operand(Span::scaled(b, self.right), self.left),
+            starting
+                .span
+                .operand(Span::scaled(a, self.left), self.right),
+        )
+    }
+
+    pub(in crate::solve) fn bound_ordered_parameters(
+        &self,
+        starting: &PairBounds,
+        values: &mut [Bounds],
+    ) {
+        if !self.upper_only || self.left != -self.right {
+            return;
+        }
+        let a = values[self.first];
+        let b = values[self.second];
+        if a.is_nothing() || b.is_nothing() {
+            return;
+        }
+        let (first, second) = self.bounds(starting, a, b);
+        values[self.first] = a.and(first);
+        values[self.second] = b.and(second);
+    }
+}
+
+fn potential_ratios(
+    calls: &[Vec<Option<Moved>>],
+    first: usize,
+    second: usize,
+) -> impl Iterator<Item = (i64, i64)> + '_ {
+    let opposing = calls.iter().find_map(|call| {
+        let [a, b] = [call[first]?, call[second]?];
+        if a.param != first || b.param != second || !a.is_exact() || !b.is_exact() {
+            return None;
+        }
+        coefficients(a.by, b.by).filter(|&(_, right)| right > 0)
+    });
+    let ordered = [(1, -1), (-1, 1)].into_iter().filter(move |&(a, _)| {
+        let length = if a < 0 { first } else { second };
+        calls
+            .iter()
+            .any(|call| call[length].is_some_and(|moved| moved.limit == OffsetLimit::AtLeast))
+    });
+    opposing.into_iter().chain(ordered)
+}
+
+fn change(moved: Option<Moved>, param: usize, coefficient: i64) -> Option<Bound> {
+    let moved = moved?;
+    if moved.param == CONSTANT && coefficient > 0 && moved.limit != OffsetLimit::AtLeast {
+        return moved.by.checked_mul(Bound::from(coefficient));
+    }
+    if moved.param != param
+        || (coefficient > 0 && moved.limit == OffsetLimit::AtLeast)
+        || (coefficient < 0 && moved.limit == OffsetLimit::AtMost)
+    {
+        return None;
+    }
+    moved.by.checked_mul(Bound::from(coefficient))
+}
+
+impl Span {
+    fn of_move(moved: Moved, scale: Bound, values: &[Bounds]) -> Self {
+        let Some(shift) = moved
+            .by
+            .checked_mul(scale)
+            .filter(|shift| (-INFINITE / 2..INFINITE / 2).contains(shift))
+        else {
+            return Self {
+                low: -INFINITE,
+                high: INFINITE,
+            };
+        };
+        let offset = Self {
+            low: shift,
+            high: shift,
+        };
+        let initial = if moved.param == CONSTANT {
+            Bounds::at(0)
+        } else {
+            let initial = values[moved.param];
+            if initial.is_nothing() {
+                Bounds::ANY
+            } else {
+                initial
+            }
+        };
+        Self::scaled(initial, scale).plus(offset)
+    }
+
+    const fn plus(self, other: Self) -> Self {
+        Self {
+            low: if self.low == -INFINITE || other.low == -INFINITE {
+                -INFINITE
+            } else {
+                self.low + other.low
+            },
+            high: if self.high == INFINITE || other.high == INFINITE {
+                INFINITE
+            } else {
+                self.high + other.high
+            },
+        }
+    }
+
+    fn scaled(bounds: Bounds, scale: Bound) -> Self {
+        let low = Bound::from(bounds.low) * scale;
+        let high = bounds.high.map(|high| Bound::from(high) * scale);
+        if scale < 0 {
+            Self {
+                low: high.unwrap_or(-INFINITE),
+                high: low,
+            }
+        } else {
+            Self {
+                low,
+                high: high.unwrap_or(INFINITE),
+            }
+        }
+    }
+
+    fn operand(self, other: Self, scale: Bound) -> Bounds {
+        let low = if self.low == -INFINITE || other.high == INFINITE {
+            -INFINITE
+        } else {
+            self.low - other.high
+        };
+        let high = if self.high == INFINITE || other.low == -INFINITE {
+            INFINITE
+        } else {
+            self.high - other.low
+        };
+        let (low, high, divisor) = if scale < 0 {
+            (-high, -low, -scale)
+        } else {
+            (low, high, scale)
+        };
+        super::super::walk::bounds_of(
+            Some(-(-low).div_euclid(divisor)),
+            Some(high.div_euclid(divisor)),
+        )
+    }
+}
+
+impl PairBounds {
+    pub(in crate::solve) fn merge(
+        self,
+        stored: &mut Option<Self>,
+        widen: Option<&Thresholds>,
+    ) -> bool {
+        let Some(old) = stored else {
+            *stored = Some(self);
+            return true;
+        };
+        let widen_bound = |old: Bound, found: Bound| {
+            if found > old {
+                widen.map_or(found, |limits| limits.relation(found))
+            } else {
+                old
+            }
+        };
+        let low = -widen_bound(-old.span.low, -self.span.low);
+        let high = widen_bound(old.span.high, self.span.high);
+        let mut grew = Span { low, high } != old.span;
+        old.span = Span { low, high };
+        for (old, found) in old.ceilings.iter_mut().zip(self.ceilings) {
+            let next = widen_bound(*old, found);
+            grew |= next != *old;
+            *old = next;
+        }
+        grew
+    }
+}
+
+fn coefficients(a: Bound, b: Bound) -> Option<(i64, i64)> {
+    let a = i64::from(i32::try_from(a).ok()?);
+    let b = i64::from(i32::try_from(b).ok()?);
+    if a == 0 || b == 0 {
+        return None;
+    }
+    let divisor = gcd(a.abs(), b.abs());
+    Some((b.abs() / divisor, -(a * b.signum()) / divisor))
+}
+
+const fn gcd(mut left: i64, mut right: i64) -> i64 {
+    while right != 0 {
+        (left, right) = (right, left % right);
+    }
+    left
+}

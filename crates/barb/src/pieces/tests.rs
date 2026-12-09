@@ -28,7 +28,7 @@ impl Lists {
     fn pieces(&mut self, id: FnId) -> Vec<ReturnedPiece> {
         self.program.set_entry(id);
         let facts = self.program.analyze();
-        analyze(&self.program, &facts)[id.index()].clone()
+        analyze(&self.program, &|id| facts.sequence_operation(id))[id.index()].clone()
     }
 }
 

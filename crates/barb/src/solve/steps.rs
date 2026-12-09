@@ -25,9 +25,13 @@
 use crate::Bounds;
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
-    ArithmeticRecognition, Block, Built, Call, CallRecognition, Field, Kind, Term, Test,
+    ArithmeticRecognition, Block, Built, Call, CallRecognition, Evaluation, Field, Kind, Numeric,
+    Term, Test,
 };
 use crate::octagon::{Bound, INFINITE, Sign};
+
+mod pairs;
+pub(super) use pairs::{Pair, PairBounds};
 
 /// How a definition that calls itself steps its parameters, for those it
 /// steps by a constant at every call to itself.
@@ -38,6 +42,7 @@ pub(super) struct Loop {
     calls: Vec<Vec<Bound>>,
     stepped: Vec<Option<Step>>,
     counters: Vec<Counter>,
+    pub(super) pairs: Vec<Pair>,
 }
 
 /// How far the calls to itself move one parameter, and where a call
@@ -66,29 +71,42 @@ pub(super) struct Caps {
 /// How `body`, the body of definition `at` with `params` parameters, steps
 /// them; nothing where it never calls itself, or steps nothing it can
 /// bound.
-pub(super) fn stepped(body: &Block, at: usize, params: usize, caps: Caps) -> Option<Loop> {
+pub(super) fn stepped(
+    body: &Block,
+    at: usize,
+    params: usize,
+    caps: Caps,
+    direct: Option<&Numeric>,
+) -> Option<Loop> {
     let mut scan = Scan {
         at,
+        direct,
         moved: (0..params)
             .map(|param| {
                 Some(Moved {
                     param,
                     by: 0,
+                    limit: OffsetLimit::Exact,
                     cap: None,
                 })
             })
             .collect(),
         exact: vec![None; params],
+        fields: direct.map(|_| vec![Vec::new(); params]),
         calls: Vec::new(),
     };
     scan.block(body);
-    Loop::new(&scan.calls, params, caps)
+    Loop::new(&scan.calls, params, caps, direct.is_some())
 }
 
 impl Loop {
-    fn new(calls: &[Vec<Option<Moved>>], params: usize, caps: Caps) -> Option<Self> {
-        let moves =
-            |param: usize| -> Option<Vec<Moved>> { calls.iter().map(|call| call[param]).collect() };
+    fn new(calls: &[Vec<Option<Moved>>], params: usize, caps: Caps, direct: bool) -> Option<Self> {
+        let moves = |param: usize| -> Option<Vec<Moved>> {
+            calls
+                .iter()
+                .map(|call| call[param].filter(|moved| moved.param == param && moved.is_exact()))
+                .collect()
+        };
         let counters: Vec<Counter> = (0..params)
             .filter_map(|param| {
                 let most = moves(param)?.iter().map(|moved| moved.by).max()?;
@@ -101,26 +119,43 @@ impl Loop {
                 step.filter(|step| step.most <= 0 || !counters.is_empty() || step.cap.is_some())
             })
             .collect();
-        if stepped
-            .iter()
-            .flatten()
-            .all(|step| step.least == 0 && step.most == 0)
+        let pairs = if direct {
+            pairs::find(calls, params)
+        } else {
+            Vec::new()
+        };
+        if pairs.is_empty()
+            && !(direct && stepped.iter().any(Option::is_some))
+            && stepped
+                .iter()
+                .flatten()
+                .all(|step| step.least == 0 && step.most == 0)
         {
             return None;
         }
-        let calls = calls
-            .iter()
-            .map(|call| {
-                call.iter()
-                    .map(|moved| moved.map_or(0, |moved| moved.by))
-                    .collect()
-            })
-            .collect();
+        let calls = calls.iter().map(|call| offsets(call)).collect();
         Some(Self {
             calls,
             stepped,
             counters,
+            pairs,
         })
+    }
+
+    pub(super) fn counted_returns(&self) -> impl Iterator<Item = (usize, Option<usize>)> + '_ {
+        let shifts = |by| {
+            self.stepped
+                .iter()
+                .enumerate()
+                .filter_map(move |(param, step)| {
+                    step.is_some_and(|step| step.least == by && step.most == by)
+                        .then_some(param)
+                })
+        };
+        let counted = shifts(-1).flat_map(move |count| {
+            std::iter::once((count, None)).chain(shifts(1).map(move |built| (count, Some(built))))
+        });
+        counted.chain(shifts(0).map(|stable| (stable, None)))
     }
 
     /// Whether the closed form bounds `param`.
@@ -205,6 +240,12 @@ impl Loop {
     }
 }
 
+fn offsets(call: &[Option<Moved>]) -> Vec<Bound> {
+    call.iter()
+        .map(|moved| moved.map_or(0, |moved| moved.by))
+        .collect()
+}
+
 impl Step {
     fn of(moves: &[Moved], caps: Caps) -> Option<Self> {
         let least = moves.iter().map(|moved| moved.by).min()?;
@@ -287,18 +328,51 @@ enum Cap {
 struct Moved {
     param: usize,
     by: Bound,
+    limit: OffsetLimit,
     /// Where the last move up was building or appending, which caps it.
     cap: Option<Cap>,
 }
 
-struct Scan {
+const CONSTANT: usize = usize::MAX;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OffsetLimit {
+    Exact,
+    AtMost,
+    AtLeast,
+}
+
+impl Moved {
+    const fn is_exact(self) -> bool {
+        matches!(self.limit, OffsetLimit::Exact)
+    }
+
+    fn constant(value: u64) -> Self {
+        Self {
+            param: CONSTANT,
+            by: Bound::from(value),
+            limit: OffsetLimit::Exact,
+            cap: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct FieldMove {
+    field: super::super::ResultField,
+    moved: Moved,
+}
+
+struct Scan<'a> {
     at: usize,
+    direct: Option<&'a Numeric>,
     moved: Vec<Option<Moved>>,
     exact: Vec<Option<u128>>,
+    fields: Option<Vec<Vec<FieldMove>>>,
     calls: Vec<Vec<Option<Moved>>>,
 }
 
-impl Scan {
+impl Scan<'_> {
     fn block(&mut self, block: &Block) {
         let level = self.moved.len();
         for statement in &block.statements {
@@ -308,19 +382,30 @@ impl Scan {
                 Kind::Copy(from) => self.exact[from],
                 _ => None,
             };
+            let returned = self
+                .fields
+                .as_ref()
+                .map(|_| self.result_fields(&statement.term));
+            if let (Some(returned), Some(fields)) = (returned, &mut self.fields) {
+                fields.push(returned);
+            }
             self.moved.push(moved);
             self.exact.push(exact);
         }
         self.term(&block.tail);
         self.moved.truncate(level);
         self.exact.truncate(level);
+        if let Some(fields) = &mut self.fields {
+            fields.truncate(level);
+        }
     }
 
     /// A value moved down keeps its cap; one moved up has the cap of what
     /// moved it, if any.
     fn shifted(&self, var: usize, by: Bound, cap: Option<Cap>) -> Option<Moved> {
-        self.moved[var].map(|moved| Moved {
-            by: moved.by + by,
+        let moved = self.moved[var]?;
+        Some(Moved {
+            by: moved.by.checked_add(by)?,
             cap: if by < 0 { moved.cap } else { cap },
             ..moved
         })
@@ -333,6 +418,7 @@ impl Scan {
                 Built::Wrap => args.first().and_then(|&arg| self.moved[arg]),
                 Built::Step(rest) => self.shifted(args[rest], 1, None),
                 Built::Push(rest) => self.shifted(args[rest], 1, Some(Cap::Pushed)),
+                Built::Empty if self.direct.is_some() => Some(Moved::constant(0)),
                 Built::Empty | Built::Tag(_) => None,
             },
             Kind::Call(call) => self.call(call),
@@ -342,24 +428,45 @@ impl Scan {
                 }
                 None
             }
+            Kind::Const { value, .. } if self.direct.is_some() && value.high == Some(value.low) => {
+                Some(Moved::constant(value.low))
+            }
             Kind::Const { .. } => None,
         }
     }
 
     fn arm(&mut self, on: usize, arm: &crate::numeric::Arm) {
         let level = self.moved.len();
-        for binding in &arm.fields {
+        for (index, binding) in arm.fields.iter().enumerate() {
             let moved = match (arm.test, binding.field) {
                 (Test::Step(_), Field::Rest) => self.shifted(on, -1, None),
                 (_, Field::Whole) => self.moved[on],
-                _ => None,
+                _ => self.fields.as_ref().and_then(|fields| {
+                    fields[on]
+                        .iter()
+                        .find(|field| {
+                            field.field.constructor.index() == arm.ctor
+                                && field.field.index == index
+                        })
+                        .map(|field| field.moved)
+                }),
             };
+            if let Some(fields) = &mut self.fields {
+                fields.push(Vec::new());
+            }
             self.moved.push(moved);
             self.exact.push(None);
         }
         self.block(&arm.body);
         self.moved.truncate(level);
         self.exact.truncate(level);
+        if let Some(fields) = &mut self.fields {
+            fields.truncate(level);
+        }
+    }
+
+    fn constant(&self, var: usize) -> Option<Bound> {
+        self.exact[var].and_then(|exact| Bound::try_from(exact).ok())
     }
 
     /// A call to itself is recorded whatever it is recognized as: the
@@ -372,14 +479,19 @@ impl Scan {
             ..
         } = call;
         if *callee == self.at {
-            let moves = args
-                .iter()
-                .enumerate()
-                .map(|(param, &arg)| self.moved[arg].filter(|moved| moved.param == param))
-                .collect();
+            let moves = args.iter().map(|&arg| self.moved[arg]).collect();
             self.calls.push(moves);
             return None;
         }
+        self.called(*callee, args, recognition)
+    }
+
+    fn called(
+        &self,
+        callee: usize,
+        args: &[usize],
+        recognition: &CallRecognition,
+    ) -> Option<Moved> {
         match recognition {
             CallRecognition {
                 arithmetic:
@@ -388,27 +500,99 @@ impl Scan {
                         ..
                     }),
                 ..
-            } if args.len() == 2 => {
-                let constant =
-                    |var: usize| self.exact[var].and_then(|exact| Bound::try_from(exact).ok());
-                match (constant(args[0]), constant(args[1])) {
-                    (_, Some(by)) => self.shifted(args[0], by, None),
-                    (Some(by), _) => self.shifted(args[1], by, None),
-                    _ => None,
-                }
-            }
+            } if args.len() == 2 => match (self.constant(args[0]), self.constant(args[1])) {
+                (_, Some(by)) => self.shifted(args[0], by, None),
+                (Some(by), _) => self.shifted(args[1], by, None),
+                _ => None,
+            },
             CallRecognition {
                 arithmetic: None,
                 sequence: Some(SequenceOperation::Append),
             } => self.shifted(args[0], 1, Some(Cap::Length)),
-            _ => None,
+            CallRecognition {
+                arithmetic: None,
+                sequence: Some(SequenceOperation::Prepend | SequenceOperation::ReverseOnto),
+            } if self.direct.is_some() => self
+                .growing_concat(args[0], args[1])
+                .or_else(|| self.growing_concat(args[1], args[0])),
+            CallRecognition {
+                arithmetic: None,
+                sequence: Some(SequenceOperation::Length | SequenceOperation::Replace),
+            } if self.direct.is_some() => self.moved[args[0]],
+            _ if self.direct.is_some_and(|functions| {
+                matches!(
+                    functions.functions[callee].evaluation,
+                    Evaluation::Capped(_)
+                )
+            }) =>
+            {
+                self.moved[args[0]]
+            }
+            _ => self
+                .slice_moves(callee, args)
+                .find_map(|(path, moved)| path.is_empty().then_some(moved)),
+        }
+    }
+
+    fn growing_concat(&self, base: usize, added: usize) -> Option<Moved> {
+        let start = self.moved[base]?;
+        if start.param == CONSTANT || start.limit == OffsetLimit::AtMost {
+            return None;
+        }
+        let count = self.moved[added].filter(|added| added.param == CONSTANT && added.is_exact());
+        let moved = self.shifted(base, count.map_or(0, |count| count.by), Some(Cap::Length))?;
+        Some(Moved {
+            limit: if count.is_some() {
+                moved.limit
+            } else {
+                OffsetLimit::AtLeast
+            },
+            ..moved
+        })
+    }
+
+    fn slice_moves(
+        &self,
+        callee: usize,
+        args: &[usize],
+    ) -> impl Iterator<Item = (&[super::super::ResultField], Moved)> {
+        self.direct
+            .and_then(|numeric| numeric.slices.get(callee))
+            .into_iter()
+            .flatten()
+            .filter_map(|piece| {
+                let moved = self.moved[args[piece.parameter]]?;
+                if moved.limit == OffsetLimit::AtLeast {
+                    return None;
+                }
+                Some((
+                    piece.fields.as_ref(),
+                    Moved {
+                        limit: OffsetLimit::AtMost,
+                        ..moved
+                    },
+                ))
+            })
+    }
+
+    fn result_fields(&self, term: &Term) -> Vec<FieldMove> {
+        match &term.kind {
+            Kind::Copy(from) => self.fields.as_ref().expect("track returned fields")[*from].clone(),
+            Kind::Call(call) => self
+                .slice_moves(call.callee, &call.args)
+                .filter_map(|(path, moved)| {
+                    let &[field] = path else { return None };
+                    Some(FieldMove { field, moved })
+                })
+                .collect(),
+            _ => Vec::new(),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Cap, Caps, Loop, Moved};
+    use super::{Cap, Caps, Loop, Moved, OffsetLimit};
     use crate::Bounds;
     use crate::octagon::{Bound, INFINITE, Sign, node};
 
@@ -418,7 +602,14 @@ mod tests {
             .map(|call| {
                 call.iter()
                     .enumerate()
-                    .map(|(param, by)| by.map(|by| Moved { param, by, cap }))
+                    .map(|(param, by)| {
+                        by.map(|by| Moved {
+                            param,
+                            by,
+                            limit: OffsetLimit::Exact,
+                            cap,
+                        })
+                    })
                     .collect()
             })
             .collect()
@@ -492,8 +683,8 @@ mod tests {
             expected,
         } in cases
         {
-            let stepping =
-                Loop::new(&moves(calls, cap), first.len(), caps).expect("something is stepped");
+            let stepping = Loop::new(&moves(calls, cap), first.len(), caps, false)
+                .expect("something is stepped");
             let count = stepping.calls(first);
             let found: Vec<Bounds> = (0..first.len())
                 .map(|param| stepping.value(param, first[param], count))
@@ -506,8 +697,13 @@ mod tests {
     /// difference by two at each call.
     #[test]
     fn bounds_relations_of_stepped_parameters() {
-        let stepping = Loop::new(&moves(&[&[Some(-1), Some(1)]], None), 2, Caps::default())
-            .expect("something is stepped");
+        let stepping = Loop::new(
+            &moves(&[&[Some(-1), Some(1)]], None),
+            2,
+            Caps::default(),
+            false,
+        )
+        .expect("something is stepped");
         let count = stepping.calls(&[bounds(0, 10), bounds(0, 5)]);
         let sum = (node(0, Sign::Positive), node(1, Sign::Negative));
         let difference = (node(1, Sign::Positive), node(0, Sign::Positive));
@@ -519,16 +715,86 @@ mod tests {
         );
     }
 
+    #[test]
+    fn paired_steps_require_every_back_edge() {
+        let variable = Bounds { low: 0, high: None };
+        let stepped = moves(&[&[Some(-2), Some(3)], &[Some(-4), Some(6)]], None);
+        let plan = Loop::new(&stepped, 2, Caps::default(), true).unwrap();
+        let pair = &plan.pairs[0];
+        let entry = pair
+            .entry::<super::super::super::octagon::Intervals>(
+                &[Bounds::at(10), Bounds::at(0)],
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            pair.bounds(&entry, Bounds::at(0), variable).1,
+            Bounds::at(15)
+        );
+
+        let other = moves(&[&[Some(-2), Some(3)], &[Some(-4), Some(7)]], None);
+        assert!(
+            Loop::new(&other, 2, Caps::default(), true)
+                .unwrap()
+                .pairs
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn reset_bounds_the_run_after_a_multi_byte_separator() {
+        let options = [&[Some(-1), Some(1)][..], &[Some(-3), None]];
+        let mut edges = moves(&options, None);
+        edges[1][0].as_mut().unwrap().limit = OffsetLimit::AtMost;
+        edges[1][1] = Some(Moved::constant(0));
+        let stepping = Loop::new(&edges, 2, Caps::default(), true).unwrap();
+        let pair = &stepping.pairs[0];
+        let entry = pair
+            .entry::<crate::octagon::Intervals>(&[Bounds::at(100), Bounds::at(0)], None)
+            .unwrap();
+        assert_eq!(
+            pair.bounds(&entry, Bounds::at(2), Bounds::ANY).1,
+            bounds(0, 98)
+        );
+
+        // Restarting at four after consuming three can grow the potential.
+        edges[1][1] = Some(Moved::constant(4));
+        assert!(
+            Loop::new(&edges, 2, Caps::default(), true)
+                .is_none_or(|stepping| stepping.pairs.is_empty())
+        );
+    }
+
+    #[test]
+    fn growing_buffer_bounds_a_counter_only_if_it_keeps_up() {
+        let mut edges = moves(&[&[Some(1), Some(1)]], None);
+        edges[0][1].as_mut().unwrap().limit = OffsetLimit::AtLeast;
+        let stepping = Loop::new(&edges, 2, Caps::default(), true).unwrap();
+        let pair = &stepping.pairs[0];
+        let entry = pair
+            .entry::<crate::octagon::Intervals>(&[Bounds::at(1), Bounds::at(1)], None)
+            .unwrap();
+        let mut parameters = [Bounds::ANY, bounds(1, 16)];
+        pair.bound_ordered_parameters(&entry, &mut parameters);
+        assert_eq!(parameters, [bounds(0, 16), bounds(1, 16)]);
+
+        edges[0][1].as_mut().unwrap().by = 0;
+        assert!(
+            Loop::new(&edges, 2, Caps::default(), true)
+                .is_none_or(|stepping| stepping.pairs.is_empty())
+        );
+    }
+
     /// Nothing counting down and nothing capping a parameter that goes up
     /// leaves it to climbing.
     #[test]
     fn leaves_unbounded_count_up_to_climbing() {
         assert_eq!(
-            Loop::new(&moves(&[&[Some(1)]], None), 1, Caps::default()),
+            Loop::new(&moves(&[&[Some(1)]], None), 1, Caps::default(), false),
             None
         );
         assert_eq!(
-            Loop::new(&moves(&[&[Some(0)]], None), 1, Caps::default()),
+            Loop::new(&moves(&[&[Some(0)]], None), 1, Caps::default(), false),
             None
         );
     }

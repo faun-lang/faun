@@ -88,7 +88,7 @@ fn lowers_runtime_arithmetic_to_operations() {
             Binary::Div => library.div,
             _ => library.modulo,
         };
-        let (nat, less_than) = (library.nat, library.less_than);
+        let (nat, less_than, modulo) = (library.nat, library.less_than, library.modulo);
         let two = library.number(2);
         let world = tests::host(&mut library.program, nat);
         let bounded = tests::bounded(&mut library, &world);
@@ -99,7 +99,13 @@ fn lowers_runtime_arithmetic_to_operations() {
             let two = b.known(two);
             let small = b.call(less_than, &[count, two]);
             let n = b.call(bounded, &[args[0], small, count]);
-            let result = b.call(operation, &[n, n]);
+            let right = if expected == Binary::Monus {
+                let other = b.call(world.input, &[args[0]]);
+                b.call(modulo, &[other, two])
+            } else {
+                n
+            };
+            let result = b.call(operation, &[n, right]);
             b.call(world.exit, &[args[0], result])
         });
         program.set_entry(main);
