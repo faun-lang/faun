@@ -1001,6 +1001,30 @@ impl Lowering<'_> {
         LoweredValue::list(*leaves, form, BufferSlice { len, ..slice })
     }
 
+    fn binding_length(
+        &self,
+        b: &mut super::Builder,
+        binding: barb::ExprId,
+        value: LoweredValue,
+    ) -> LoweredValue {
+        let bounds = self.facts.expression_bounds(binding);
+        if self.word_bytes == 8
+            && bounds.low != 0
+            && bounds.high == Some(bounds.low)
+            && let barb::Expr::Call(function, _) = self.barb.expr(binding)
+            && matches!(self.callees[function.index()], Callee::Function(_))
+            && self.facts.result_bounds(function) != bounds
+            && let LoweredValue::Flat { leaves, .. } = &value
+            && self.sequences.contains(leaves)
+        {
+            let slice = b.list_slice(value.values());
+            let len = b.fit_word(Class::Bounded(bounds), slice.len);
+            let form = b.list_form(slice.buffer);
+            return LoweredValue::list(*leaves, form, BufferSlice { len, ..slice });
+        }
+        self.known_length(b, value, bounds)
+    }
+
     /// Whether a value of `ty` is held as a sequence.
     fn is_sequence(&self, ty: barb::TypeId) -> bool {
         matches!(self.carries[ty.index()], Storage::Seq(_))
@@ -1379,9 +1403,7 @@ impl Lowering<'_> {
             let later = bindings[at + 1..].iter().chain([&body.tail]).copied();
             let modular = modular.at(at);
             let value = match self.bound(b, binding, later, modular, locals, statics) {
-                ReturnValue::Value(value) => {
-                    Some(self.known_length(b, value, self.facts.expression_bounds(binding)))
-                }
+                ReturnValue::Value(value) => Some(self.binding_length(b, binding, value)),
                 ReturnValue::Nothing => None,
                 ReturnValue::Never => return ReturnValue::Never,
             };

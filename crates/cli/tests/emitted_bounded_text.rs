@@ -206,6 +206,12 @@ main!(host) -> (
     let longer = source.replace("forest", "sixteen byte text");
     assert!(!layout(&longer).contains("bounded text at byte"));
     assert_runs(&longer, "5\n13\n");
+    let static_prefix = source.replace(
+        "events(host.argument_count + 2)",
+        "[Add({left: 1, right: 2}), Add({left: 3, right: 4})].concat(events(host.argument_count + 2))",
+    );
+    assert!(!layout(&static_prefix).contains("bounded text at byte"));
+    assert_runs(&static_prefix, "7\n23\n");
 }
 
 #[test]
