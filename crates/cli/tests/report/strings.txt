@@ -30,7 +30,7 @@ Family 1
   Places: List<Str> elements, Result<Str, [OutOfBounds]>.Ok field 1
   First join: strings.fn:11, definition of start main!
   Stored length: at most 2
-  Distinct constants: 3
+  Distinct constants: 2
   Unique: skipped — ownership could not be proved for every stored value (strings.fn:11, definition of start main!)
   Slices of one source: skipped — the slices do not have one outer list to hold their source (strings.fn:11, definition of start main!)
   Bounded: eligible
