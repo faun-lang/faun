@@ -1051,6 +1051,41 @@ impl<H: Host> Machine<'_, H> {
         })))
     }
 
+    fn concat_bytes(&mut self, operands: Range, dynamic: u32) -> Result<Number, Error> {
+        let mut elements = Vec::new();
+        let values = self.ids(operands)?;
+        for (at, (part, source)) in values
+            .chunks_exact(3)
+            .zip(self.program.values(operands).chunks_exact(3))
+            .enumerate()
+        {
+            let magnitude = if self.program.class(source[0]).is_number() {
+                Some(part[0])
+            } else if dynamic & (1 << at) != 0
+                && self
+                    .value(part[2])?
+                    .small()
+                    .is_some_and(|len| len & super::sequence::DECIMAL_TAG != 0)
+            {
+                Some(part[1])
+            } else {
+                None
+            };
+            if let Some(magnitude) = magnitude {
+                let number = self
+                    .value(magnitude)?
+                    .small()
+                    .ok_or_else(|| invalid("decimal word"))?;
+                let text = number.to_string();
+                elements.extend(text.bytes().map(|byte| vec![Number::from(u64::from(byte))]));
+            } else {
+                elements.extend_from_slice(self.elements(Sequence::read(part))?);
+            }
+        }
+        self.buffers.push(elements);
+        Ok(Number::from(self.buffers.len()))
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one arm per instruction; the length is the patterns"
@@ -1206,28 +1241,9 @@ impl<H: Host> Machine<'_, H> {
                 let sequence = [Number::from(self.buffers.len()), Number::ZERO];
                 return self.bind(results, &sequence);
             }
-            Op::BufferConcat { operands, .. } => {
-                let mut elements = Vec::new();
-                let values = self.ids(operands)?;
-                for (part, source) in values
-                    .chunks_exact(3)
-                    .zip(self.program.values(operands).chunks_exact(3))
-                {
-                    if self.program.class(source[0]).is_number() {
-                        let number = self
-                            .value(part[0])?
-                            .small()
-                            .ok_or_else(|| invalid("decimal word"))?;
-                        let text = number.to_string();
-                        elements
-                            .extend(text.bytes().map(|byte| vec![Number::from(u64::from(byte))]));
-                    } else {
-                        elements.extend_from_slice(self.elements(Sequence::read(part))?);
-                    }
-                }
-                self.buffers.push(elements);
-                Number::from(self.buffers.len())
-            }
+            Op::BufferConcat {
+                operands, dynamic, ..
+            } => self.concat_bytes(operands, dynamic)?,
             Op::BufferField {
                 buffer,
                 start,

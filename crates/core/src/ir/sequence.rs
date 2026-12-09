@@ -50,7 +50,7 @@ pub(super) use super::data_layout::Header;
 const LOW: i32 = 3;
 const HIGH: i32 = 4;
 const VARIANT: i32 = 5;
-const DECIMAL_TAG: u64 = 1 << 63;
+pub(super) const DECIMAL_TAG: u64 = 1 << 63;
 
 /// A minimum capacity avoids repeated copies of very short sequences.
 const MINIMUM_CAPACITY: u64 = 8;
@@ -770,20 +770,29 @@ impl Library {
         b: &mut Builder<'_>,
         element: Element<'_>,
         parts: &[BufferSlice],
+        dynamic: u32,
     ) -> ValueId {
         let word_bytes = u32::from(self.word_bits / 8);
         let words = u32::try_from(parts.len() * 2).expect("the piece table fits a frame");
         let align = Alignment::new(word_bytes).expect("words are a power of two bytes");
         let descriptors = b.frame(words * word_bytes, align);
-        for (at, part) in (0..).step_by(2).zip(parts) {
+        for (index, part) in parts.iter().enumerate() {
+            let at = i32::try_from(index * 2).expect("a piece index fits an offset");
             let (from, len) = if b.class(part.buffer).is_number() {
                 let tag = number(b, DECIMAL_TAG);
                 (part.buffer, b.binary(Binary::Or, part.len, tag))
             } else {
-                (
-                    element.address(b, part.buffer, part.start, self.word_bits),
-                    part.len,
-                )
+                let address = element.address(b, part.buffer, part.start, self.word_bits);
+                let data = if dynamic & (1 << index) == 0 {
+                    address
+                } else {
+                    let tag = number(b, DECIMAL_TAG);
+                    let borrow = b.compare(Relation::Less, part.len, tag);
+                    let borrow = b.convert(Class::fixed(1), borrow);
+                    let address = b.convert(W, address);
+                    b.select_at(W, borrow, address, part.start)
+                };
+                (data, part.len)
             };
             b.store(Width::Word, descriptors, Offset::Words(at), from);
             b.store(Width::Word, descriptors, Offset::Words(at + 1), len);

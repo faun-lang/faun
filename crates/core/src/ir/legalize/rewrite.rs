@@ -944,7 +944,13 @@ impl Pass<'_> {
         initial
     }
 
-    fn concat(&self, b: &mut Builder, operands: crate::ir::Range, shape: ShapeId) -> ValueId {
+    fn concat(
+        &self,
+        b: &mut Builder,
+        operands: crate::ir::Range,
+        shape: ShapeId,
+        dynamic: u32,
+    ) -> ValueId {
         let operands = self.source.values(operands);
         let element = self.element(operands[0], shape);
         let parts: Vec<_> = operands
@@ -960,7 +966,7 @@ impl Pass<'_> {
         self.sequences
             .as_ref()
             .expect("buffer helpers were requested")
-            .concat_bytes(b, element, &parts)
+            .concat_bytes(b, element, &parts, dynamic)
     }
 
     /// One element written at `end` of a sequence a counted loop made room
@@ -1124,7 +1130,7 @@ impl Pass<'_> {
         let mut fused = BTreeMap::new();
         for (at, &(op, results)) in ops.iter().enumerate() {
             self.tags.borrow_mut().note(*op, results);
-            if deferred.remove(&at) {
+            if deferred.remove(&at) || self.checked_words.is_immediate_claim(region, *op) {
                 continue;
             }
             if let Some(taken) = self.find_destructure(&ops, at) {
@@ -1873,9 +1879,12 @@ impl Pass<'_> {
                     .to_vec();
             }
             Op::BufferConcat {
-                operands, shape, ..
+                operands,
+                shape,
+                dynamic,
+                ..
             } => {
-                return vec![self.concat(b, operands, shape)];
+                return vec![self.concat(b, operands, shape, dynamic)];
             }
             Op::BufferExtend { operands, shape } => {
                 let operands = self.source.values(operands);

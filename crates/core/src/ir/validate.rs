@@ -670,9 +670,12 @@ impl Checker<'_> {
                 self.results(results, &[buffer, Class::Word])?;
             }
             Op::BufferConcat {
-                operands, shape, ..
+                operands,
+                shape,
+                dynamic,
+                ..
             } => {
-                self.concat(operands, shape, results)?;
+                self.concat(operands, shape, dynamic, results)?;
             }
             Op::BufferField {
                 buffer,
@@ -1193,7 +1196,13 @@ impl Checker<'_> {
     }
 
     /// The class of a sequence's buffer.
-    fn concat(&self, operands: Range, shape: ShapeId, results: &[ValueId]) -> Result<(), String> {
+    fn concat(
+        &self,
+        operands: Range,
+        shape: ShapeId,
+        dynamic: u32,
+        results: &[ValueId],
+    ) -> Result<(), String> {
         let operands = self.program.values(operands);
         let (parts, extra) = operands.as_chunks::<3>();
         let Some((first, rest)) = parts.split_first() else {
@@ -1202,6 +1211,13 @@ impl Checker<'_> {
         if !extra.is_empty() || !super::fronts::byte_shape(self.program, shape) {
             return Err("a concatenation needs complete slices of bytes".into());
         }
+        if parts.len() > 32
+            || u64::from(dynamic) >> parts.len() != 0
+            || dynamic & 1 != 0
+            || (dynamic != 0 && self.program.word().bits() != 64)
+        {
+            return Err("invalid dynamic byte concatenation parts".into());
+        }
         if !matches!(
             self.program.convertible.get(&first[2]),
             Some(Convertible::Constant(1..))
@@ -1209,20 +1225,9 @@ impl Checker<'_> {
             return Err("a concatenation starts with a known nonempty slice".into());
         }
         let buffer = self.sequence(*first)?;
-        for &part in rest {
+        for (at, &part) in (1..).zip(rest) {
             if self.program.class(part[0]).is_number() {
-                self.length(part[0])?;
-                if self.program.word().bits() != 64
-                    || !matches!(
-                        self.program.convertible.get(&part[1]),
-                        Some(Convertible::Constant(0))
-                    )
-                {
-                    return Err(
-                        "a decimal concatenation part needs a 64-bit word and zero start".into(),
-                    );
-                }
-                self.length(part[2])?;
+                self.concat_decimal(part, dynamic & (1 << at) != 0)?;
                 continue;
             }
             let other = self.sequence(part)?;
@@ -1231,6 +1236,20 @@ impl Checker<'_> {
             }
         }
         self.results(results, &[buffer])
+    }
+
+    fn concat_decimal(&self, part: [ValueId; 3], dynamic: bool) -> Result<(), String> {
+        self.length(part[0])?;
+        if dynamic
+            || self.program.word().bits() != 64
+            || !matches!(
+                self.program.convertible.get(&part[1]),
+                Some(Convertible::Constant(0))
+            )
+        {
+            return Err("a decimal concatenation part needs a 64-bit word and zero start".into());
+        }
+        self.length(part[2])
     }
 
     fn sequence(&self, [buffer, start, len]: [ValueId; 3]) -> Result<Class, String> {

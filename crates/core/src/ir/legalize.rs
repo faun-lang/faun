@@ -444,16 +444,20 @@ fn concat_check(source: &Program, word_bits: u16) -> ByteConcat {
     let mut decimal = false;
     for op in &source.ops {
         if let Op::BufferConcat {
-            operands, maximum, ..
+            operands,
+            maximum,
+            dynamic,
+            ..
         } = *op
         {
             found = true;
             checked |= maximum.is_none_or(|maximum| maximum.get() > most);
-            decimal |= source
-                .values(operands)
-                .iter()
-                .step_by(3)
-                .any(|&value| source.class(value).is_number());
+            decimal |= dynamic != 0
+                || source
+                    .values(operands)
+                    .iter()
+                    .step_by(3)
+                    .any(|&value| source.class(value).is_number());
         }
     }
     match (found, decimal, checked) {

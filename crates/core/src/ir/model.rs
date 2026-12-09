@@ -492,6 +492,8 @@ pub enum Op {
     BufferConcat {
         operands: Range,
         shape: ShapeId,
+        /// These parts have a buffer owner, a start or magnitude, and a tagged length.
+        dynamic: u32,
         /// Sum of the bounds on the lengths, where each is known.
         maximum: Option<NonZeroU64>,
     },

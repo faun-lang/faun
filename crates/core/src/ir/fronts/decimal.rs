@@ -1,23 +1,70 @@
 use super::super::{
-    Binary, Class, Direction, FunctionId, Offset, Program, Relation, ValueId, Width,
+    Binary, BufferSlice, Builder, Class, Direction, FunctionId, Offset, Program, Relation, ValueId,
+    Width, sequence::DECIMAL_TAG,
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct Decimal {
-    pub(super) value: ValueId,
-    pub(super) low: u64,
-    pub(super) high: u64,
+pub(super) enum Decimal {
+    Word {
+        value: ValueId,
+        low: u64,
+        high: u64,
+    },
+    Natural {
+        formatter: FunctionId,
+        number: ValueId,
+        seed: ValueId,
+    },
 }
 
 impl Decimal {
     pub(super) fn exact(self) -> Option<u64> {
-        let high = digits(self.high);
-        (digits(self.low) == high).then_some(high)
+        let Self::Word { low, high, .. } = self else {
+            return None;
+        };
+        let high = digits(high);
+        (digits(low) == high).then_some(high)
+    }
+
+    pub(super) fn maximum(self) -> Option<u64> {
+        match self {
+            Self::Word { high, .. } => Some(digits(high)),
+            Self::Natural { .. } => None,
+        }
     }
 }
 
-pub(super) fn digits(n: u64) -> u64 {
+fn digits(n: u64) -> u64 {
     n.checked_ilog10().map_or(1, |power| u64::from(power) + 1)
+}
+
+pub(super) fn prepare_natural(
+    b: &mut Builder<'_>,
+    formatter: FunctionId,
+    length: FunctionId,
+    number: ValueId,
+    seed: ValueId,
+) -> BufferSlice {
+    let word = Class::Word;
+    let zero = b.constant(word, 0);
+    let tag = b.constant(word, DECIMAL_TAG);
+    let limit = b.natural(&DECIMAL_TAG.into());
+    let small = b.compare(Relation::Less, number, limit);
+    let prepared = b.if_(
+        small,
+        &[b.class(seed), word, word],
+        |b| {
+            let magnitude = b.convert(word, number);
+            let digits = b.call_one(length, &[magnitude]);
+            let marked = b.binary(Binary::Or, digits, tag);
+            b.yield_(&[seed, magnitude, marked]);
+        },
+        |b| {
+            let bytes = b.call(formatter, &[number, seed, zero, zero]);
+            b.yield_(&bytes);
+        },
+    );
+    BufferSlice::read(&prepared)
 }
 
 pub(super) fn define_length(program: &mut Program) -> FunctionId {

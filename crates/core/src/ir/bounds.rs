@@ -53,6 +53,9 @@ impl Guards {
             for (op, results) in program.walk_within(body) {
                 match *op {
                     Op::Constant { value } => constants[results[0].index()] = Some(value),
+                    Op::NaturalConstant(data) => {
+                        constants[results[0].index()] = natural_word(program.datum_bytes(data));
+                    }
                     Op::Convert { value } if program.class(results[0]) == Class::Natural => {
                         constants[results[0].index()] = constants[value.index()];
                     }
@@ -65,14 +68,7 @@ impl Guards {
                             Some(Comparison::new(relation, left, right));
                         loaded[results[0].index()] = Some(1);
                     }
-                    Op::Load { width, .. } => {
-                        loaded[results[0].index()] = match width {
-                            Width::Byte => Some(0xff),
-                            Width::Bits16 => Some(0xffff),
-                            Width::Bits32 => Some(0xffff_ffff),
-                            Width::Bits64 | Width::Word => None,
-                        };
-                    }
+                    Op::Load { width, .. } => loaded[results[0].index()] = loaded_max(width),
                     _ => {}
                 }
             }
@@ -82,6 +78,21 @@ impl Guards {
             comparisons,
             loaded,
         }
+    }
+}
+
+fn natural_word(bytes: &[u8]) -> Option<u64> {
+    let mut word = [0; 8];
+    word.get_mut(..bytes.len())?.copy_from_slice(bytes);
+    Some(u64::from_le_bytes(word))
+}
+
+const fn loaded_max(width: Width) -> Option<u64> {
+    match width {
+        Width::Byte => Some(0xff),
+        Width::Bits16 => Some(0xffff),
+        Width::Bits32 => Some(0xffff_ffff),
+        Width::Bits64 | Width::Word => None,
     }
 }
 
@@ -177,6 +188,7 @@ impl Walk<'_> {
 pub(super) struct CheckedWords {
     pub(super) limits: BTreeMap<ValueId, u64>,
     pub(super) unbox: BTreeSet<ValueId>,
+    pub(super) immediate_arms: BTreeMap<RegionId, ValueId>,
 }
 
 impl CheckedWords {
@@ -210,26 +222,38 @@ impl CheckedWords {
             {
                 continue;
             }
-            for (op, results) in p.walk(then_region) {
-                if matches!(*op, Op::Convert { value } if value == source)
-                    && (p.class(results[0]) == Class::Word
-                        || p.class(results[0]).width() == Some(bits))
-                {
-                    plan.unbox.insert(results[0]);
-                    plan.limits.insert(condition, limit);
-                }
+            if plan.conversions(p, then_region, source, bits) {
+                plan.limits.insert(condition, limit);
+                plan.immediate_arms.insert(then_region, source);
             }
         }
         plan
     }
+
+    fn conversions(&mut self, p: &Program, arm: RegionId, source: ValueId, bits: u16) -> bool {
+        let mut found = false;
+        for (op, results) in p.walk(arm) {
+            if matches!(*op, Op::Convert { value } if value == source)
+                && (p.class(results[0]) == Class::Word || p.class(results[0]).width() == Some(bits))
+            {
+                self.unbox.insert(results[0]);
+                found = true;
+            }
+        }
+        found
+    }
+
+    pub(super) fn is_immediate_claim(&self, region: RegionId, op: Op) -> bool {
+        matches!(op, Op::Claim { value } | Op::Release { value }
+            if self.immediate_arms.get(&region) == Some(&value))
+    }
 }
 
-/// Only specialize straight-line scalar computations. Calls and heap or
-/// control operations can dominate longer arms and change code layout; a
-/// claim given up or taken is counted where it stands either way.
+/// Only inspect straight-line scalar computations and inert scalar calls.
+/// Heap and control operations can dominate longer arms and change layout.
 fn scalar_arm(p: &Program, region: RegionId) -> bool {
     p.walk(region).all(|(op, results)| {
-        matches!(
+        let scalar = matches!(
             op,
             Op::Claim { .. }
                 | Op::Release { .. }
@@ -240,8 +264,11 @@ fn scalar_arm(p: &Program, region: RegionId) -> bool {
                 | Op::Count { .. }
                 | Op::Shift { .. }
                 | Op::Compare { .. }
-        ) && results
-            .iter()
-            .all(|&v| matches!(p.class(v), Class::Word | Class::Bounded(_)))
+        ) || matches!(*op, Op::Call { function, .. }
+            if p.function(function).contract.effects == super::Effects::Inert);
+        scalar
+            && results
+                .iter()
+                .all(|&v| matches!(p.class(v), Class::Word | Class::Bounded(_)))
     })
 }
