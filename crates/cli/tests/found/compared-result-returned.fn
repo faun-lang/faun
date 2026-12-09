@@ -27,7 +27,7 @@ h2(k) -> (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   r = if n == 5 then Err(Low(Level(n))) else h1(n)
   shown = r is (
     Ok(v) then "${v}"

@@ -31,7 +31,7 @@ walked(_, _, _, _, sum) -> sum
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   bodies = built(n)
   total = List.range(8).fold(0, |sum, _| bodies.masses.fold(sum, |sum, mass| (sum * 31 + mass.to_nat()) % 65521))
   host.println!("${bodies.xs.len()} ${mixed(bodies, total)}")

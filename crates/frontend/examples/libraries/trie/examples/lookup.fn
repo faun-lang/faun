@@ -16,9 +16,9 @@ key(index) -> Str.from_ascii(index.to_str().to_utf8().reverse()).ok_or("")
 
 Tally = {keys: Nat, found: Nat, listed: Nat}
 
-app : {args: List(Str)} -> Result(Tally, [Malformed])
+app : {args: List(List(U8))} -> Result(Tally, [Malformed])
 app({args}) -> (
-  count = Nat.from_str(args.get(1).ok_or("100000"))?
+  count = Nat.from_utf8(args.get(1).ok_or("100000".to_utf8()))?
   keys = List.range(count).map(key)
   trie = keys.fold(Trie.empty, |trie, k| trie.insert(k, k.len()))
   found = keys.count(|k| trie.get(k) == Ok(k.len()))
@@ -28,4 +28,4 @@ app({args}) -> (
 
 main!(host) -> host.run!(app)
 
-expect app({args: ["lookup", "100"]}) == Ok({keys: 100, found: 100, listed: 11})
+expect app({args: ["lookup", "100"].map(Str.to_utf8)}) == Ok({keys: 100, found: 100, listed: 11})

@@ -516,7 +516,7 @@ fn preserves_managed_aliases_across_wide_calls() {
 fn sized(above: &str, body: &str) -> String {
     format!(
         "import std.host {{Host}}\n\n{above}\nmain! : Host => []\nmain!(host) -> (\n  \
-         n = Nat.from_str(host.args.get(1).ok_or(\"7\")).ok_or(7)\n{body}\n  host.exit!(0)\n)\n"
+         n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)\n{body}\n  host.exit!(0)\n)\n"
     )
 }
 

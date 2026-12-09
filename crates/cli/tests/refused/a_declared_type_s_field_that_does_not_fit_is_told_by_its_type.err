@@ -5,6 +5,6 @@ error: mismatched types
   | ------------------------ function defined here
 ...
 8 |   n = count(host.args)
-  |       ----- ^^^^^^^^^ expected `List(Nat)`, found `List(Str)`
+  |       ----- ^^^^^^^^^ expected `List(Nat)`, found `List(List(U8))`
   |       |
   |       this function needs another type

@@ -17,7 +17,7 @@ h5(Succ(k40), e39) -> (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   v64 = [List.repeat(0, n)]
   p1 = v64
   host.println!("${p1}")

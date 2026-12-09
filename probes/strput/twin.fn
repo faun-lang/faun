@@ -57,7 +57,7 @@ respelled(words, at, seed) -> (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   words = List.range(n / 8).fold(built(n), |words, j| respelled(words, j * 7919 % n, j))
   host.println!("${count(words)} ${mixed(words, 0)}")
   host.exit!(0)

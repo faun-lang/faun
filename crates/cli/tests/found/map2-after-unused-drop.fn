@@ -17,7 +17,7 @@ h0([h1, *t2], a3) -> h0(t2, (a3 is (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   v66 = [List.repeat(0, 0), *(
     b79 = U8.of_nat(h0(List.repeat(Ok(U16.wrap(0)), 8), 0))
     List.repeat(List.repeat(0, 0), 0)

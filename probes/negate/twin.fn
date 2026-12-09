@@ -12,7 +12,7 @@ lowest(Succ(n), word, total) -> lowest(n, word * 6364136223846793005 + 144269504
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   host.println!("${lowest(n, U64.of_nat(1), U64.of_nat(0))}")
   host.exit!(0)
 )

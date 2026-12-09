@@ -22,7 +22,7 @@ walked([byte, *rest], sum, count, len, first) ->
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   (mixed, count) = walked(written([], n), 0, 0, 0, 0)
   host.println!("${mixed} ${count}")
   host.exit!(0)

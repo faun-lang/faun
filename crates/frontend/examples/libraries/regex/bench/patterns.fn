@@ -12,16 +12,17 @@ package {
 
 import regex {Regex}
 
-app : {args: List(Str), stdin: List(U8), *} -> Str
+app : {args: List(List(U8)), stdin: List(U8), *} -> Str
 app(input) -> (
-  input.args is [_, pattern] else return "usage: patterns PATTERN < TEXT"
+  input.args is [_, pattern_bytes] else return "usage: patterns PATTERN < TEXT"
+  Str.from_utf8(pattern_bytes) is Ok(pattern) else return "error: pattern is not UTF-8"
   Regex.compile(pattern) is (
     Ok(regex) then "${regex.count_in(input.stdin)}"
     Err(BadPattern({at, problem})) then "error: ${problem} at byte ${at}"
   )
 )
 
-expect app({args: ["patterns", "[A-Z][a-z]+"], stdin: "Ada met Grace".to_utf8()}) == "2"
-expect app({args: ["patterns", "(a*)*b"], stdin: "a".repeat(5000).to_utf8()}) == "0"
+expect app({args: ["patterns", "[A-Z][a-z]+"].map(Str.to_utf8), stdin: "Ada met Grace".to_utf8()}) == "2"
+expect app({args: ["patterns", "(a*)*b"].map(Str.to_utf8), stdin: "a".repeat(5000).to_utf8()}) == "0"
 
 main!(host) -> host.run_stdin!(app)

@@ -10,7 +10,7 @@ nothing(_, _) -> 0
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   length = [n].drop(1).len()
   zeros = [nothing(List.range(n).get(0).ok_or(0), False)]
   host.println!("${length} ${zeros}")

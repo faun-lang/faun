@@ -51,8 +51,7 @@ expect checked(made(10)) == 2047
 
 main! : Host => []
 main!(host) -> (
-  n = host.args.get(1).ok_or("10")
-  depth = Nat.from_str(n).ok_or(10)
+  depth = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(10)
   host.print_lines!(lines(depth))
   host.exit!(0)
 )

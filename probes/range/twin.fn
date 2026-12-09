@@ -19,7 +19,7 @@ columns(width, y, x, out) -> (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("100")).ok_or(100)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(100)
   out = rows(n, n, 0, [])
   host.println!("${out.len()} ${out.fold(0, |sum, byte| sum + byte.to_nat())}")
   host.exit!(0)

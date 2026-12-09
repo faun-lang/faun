@@ -75,16 +75,15 @@ last(point) -> U8.of_nat(128 + point % 64)
 # These are the rules of Microsoft's C runtime, which a program that starts
 # another quotes for.
 
-# The arguments `command` holds, the program's own name first, unless it is
-# not valid UTF-16.
-arguments : List(U8) -> Result(List(Str), [InvalidUtf16])
+# The arguments `command` holds, the program's own name first. An unpaired
+# UTF-16 surrogate is encoded as U+FFFD.
+arguments : List(U8) -> List(List(U8))
 arguments(command) -> (
-  bytes = utf8(command)?
-  (name, rest) = program_name(bytes)
-  Ok(split(rest, [name]).map(|argument| Str.from_utf8(argument).ok_or("")))
+  (name, rest) = program_name(utf8_lossy(command))
+  split(rest, [name])
 )
-expect arguments([112, 0, 32, 0, 0xe9, 0]) == Ok(["p", "é"])
-expect arguments([112, 0, 32, 0, 0x3d, 0xd8]) == Err(InvalidUtf16)
+expect arguments([112, 0, 32, 0, 0xe9, 0]) == [[112], [0xc3, 0xa9]]
+expect arguments([112, 0, 32, 0, 0x3d, 0xd8]) == [[112], [0xef, 0xbf, 0xbd]]
 
 # The program's name, in which a backslash is always itself, and what is after
 # it.

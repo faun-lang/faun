@@ -7,7 +7,7 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   z = List.range(n).fold(U64.wrap(0), |a, x| U64.wrap(0))
   host.println!("${z.rotate_right(n)}")
   host.exit!(0)

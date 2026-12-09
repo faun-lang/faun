@@ -14,7 +14,7 @@ const FOUND: &str = r#"
     Fault = [Bad, Worse(Nat)]
 
     main!(host) -> (
-      n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+      n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
       v125 = List.repeat(False, 0).is_empty()
       v140 = (
         b143 = U8.wrap(2)

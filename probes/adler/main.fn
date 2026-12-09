@@ -14,7 +14,7 @@ adler_bytes(low, high, Succ(left), [byte, *rest]) -> (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   input = List.repeat(U8.of_nat(0xab), n)
   host.println!("${adler_bytes(U64.of_nat(1), U64.of_nat(0), 4194304, input)}")
   host.exit!(0)

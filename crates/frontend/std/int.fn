@@ -106,11 +106,19 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect (-12).to_str() == "-12"
 
   # `Ok` of the number `text` writes in decimal, a `-` before it for a
-  # negative one, as `Nat.from_str` reads the digits.
+  # negative one, as `Nat.from_utf8` reads the digits.
   from_str : Str -> Result(Int, [Malformed])
-  from_str(text) -> signed(text.drop_prefix("-"), text)
+  from_str(text) -> from_utf8(text.to_utf8())
   expect Int.from_str("-42") == Ok(-42)
   expect Int.from_str("--1") == Err(Malformed)
+
+  from_utf8 : List(U8) -> Result(Int, [Malformed])
+  from_utf8(['-', *digits]) -> Nat.from_utf8(digits).map_ok(|n| Int.of_nat(n).neg())
+  from_utf8(digits) -> Nat.from_utf8(digits).map_ok(Int.of_nat)
+  expect Int.from_utf8([45, 52, 50]) == Ok(-42)
+  expect Int.from_utf8([45, 48]) == Ok(0)
+  expect Int.from_utf8([45]) == Err(Malformed)
+  expect Int.from_utf8([45, 255]) == Err(Malformed)
 
   # `base` raised to the `exponent`-th power. A negative exponent would
   # need a rational answer, so it is not this operation's.
@@ -123,11 +131,6 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   hash_into : (Int, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(U64.of_nat(is_negative(a).to_nat())).write_u64(U64.of_nat(abs(a)))
 )
-
-signed : (Str, Str) -> Result(Int, [Malformed])
-signed(bare, text)
-  if bare.len() == text.len() then Nat.from_str(text).map_ok(Int.of_nat)
-  else Nat.from_str(bare).map_ok(|n| Int.of_nat(n).neg())
 
 difference : (Nat, Nat) -> Int
 difference(a, 0) -> Pos(a)

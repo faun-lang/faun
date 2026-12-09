@@ -57,7 +57,7 @@ expect next(42) == 52439
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   host.print!(">ONE Homo sapiens alu\n")
   _ = emit!(host, 2 * n, 0, |i| ((i + 1) % alu.len(), alu.get(i).ok_or(0)))
   host.print!(">TWO IUB ambiguity codes\n")

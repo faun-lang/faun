@@ -13,7 +13,7 @@ mixed(rows, sum) -> rows.fold(sum, |sum, row| (sum * 31 + weight(row)) % 65521)
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   rows = List.range(n * 8).fold(List.repeat([], n), |rows, edge| rows.update(edge * 7919 % n, |row| row.append(edge * 31 % n)))
   host.println!("${rows.len()} ${mixed(rows, 0)}")
   host.exit!(0)

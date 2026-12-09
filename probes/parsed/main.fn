@@ -59,7 +59,7 @@ worth(seed) -> sum(written(seed)) is (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   total = List.range(n).fold(0, |total, at| (total + worth(U32.wrap(at) * 2654435761)) % 65521)
   host.println!("${total}")
   host.exit!(0)

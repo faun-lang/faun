@@ -14,7 +14,7 @@ main! : Host => []
 main!(host) -> (
   read = host.stdin.read_to_end!()
   read is Ok(input) else return host.exit!(1)
-  sum = host.args.drop(1) is (
+  sum = host.args.drop(1).map(|arg| Str.from_utf8(arg).ok_or("")) is (
     ["crc32"] then crc32(input)
     ["adler32"] then adler32(input)
     _ return host.exit!(2)

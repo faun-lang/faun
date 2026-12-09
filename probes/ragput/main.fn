@@ -24,7 +24,7 @@ mixed(rows, sum) -> rows.fold(sum, |sum, row| (sum * 31 + weight(row)) % 65521)
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   rows = List.range(n / 8).fold(built(n), |rows, j| (
     at = j * 7919 % n
     rows.put(at, List.range(width(at)).map(|k| cell(j, k)))

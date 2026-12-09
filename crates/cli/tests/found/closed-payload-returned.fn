@@ -25,7 +25,7 @@ h1(k) -> Ok(k).and_then(|x18| (C1(Worse) is (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   host.println!("${if n == 5 then Awful else h0(n)} ${h0(n) == Bad}")
   host.println!("${if n == 5 then Err(Other(n)) else h1(n)} ${h1(3)}")
   host.exit!(0)

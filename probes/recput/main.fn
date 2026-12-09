@@ -30,7 +30,7 @@ mixed(sales, sum) -> sales.fold(sum, |sum, sale| (sum * 31 + weight(sale)) % 655
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   sales = List.range(n / 8).fold(built(n), |sales, j| sales.update(j * 7919 % n, |sale| {quantity: 6 + j % 3, *sale}))
   host.println!("${sales.len()} ${mixed(sales, 0)}")
   host.exit!(0)

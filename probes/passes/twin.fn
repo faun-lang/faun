@@ -19,7 +19,7 @@ sum(Node(left, key, right), pass) -> (sum(left, pass) + (key ^ pass) + sum(right
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   tree = build(n, 1)
   first = sum(tree, 0).to_nat()
   second = (first * 31 + sum(tree, 1).to_nat()) % 1000000007

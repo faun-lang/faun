@@ -291,7 +291,7 @@ impl Program {
             out.push_str(&render_helper(helper));
         }
         out.push_str("main! : Host => []\nmain!(host) -> (\n");
-        out.push_str("  n = Nat.from_str(host.args.get(1).ok_or(\"7\")).ok_or(7)\n");
+        out.push_str("  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)\n");
         for (index, statement) in self.main.iter().enumerate() {
             out.push_str(&render_statement(index, statement));
         }

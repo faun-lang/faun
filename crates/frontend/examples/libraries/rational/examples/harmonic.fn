@@ -21,10 +21,10 @@ root_two(x, steps) -> root_two((x + Rational.of_nat(2) / x) / Rational.of_nat(2)
 
 Tally = {harmonic: Str, digits: Nat, root: Str, root_digits: Nat}
 
-app : {args: List(Str)} -> Result(Tally, [Malformed])
+app : {args: List(List(U8))} -> Result(Tally, [Malformed])
 app({args}) -> (
-  n = Nat.from_str(args.get(1).ok_or("2000"))?
-  steps = Nat.from_str(args.get(2).ok_or("10"))?
+  n = Nat.from_utf8(args.get(1).ok_or("2000".to_utf8()))?
+  steps = Nat.from_utf8(args.get(2).ok_or("10".to_utf8()))?
   h = harmonic(n)
   r = root_two(Rational.one, steps)
   Ok({harmonic: h.to_fixed(6), digits: h.den().to_str().len(), root: r.to_fixed(12), root_digits: r.den().to_str().len()})
@@ -32,4 +32,4 @@ app({args}) -> (
 
 main!(host) -> host.run!(app)
 
-expect app({args: ["harmonic", "10", "1"]}) == Ok({harmonic: "2.928968", digits: 4, root: "1.500000000000", root_digits: 1})
+expect app({args: ["harmonic", "10", "1"].map(Str.to_utf8)}) == Ok({harmonic: "2.928968", digits: 4, root: "1.500000000000", root_digits: 1})

@@ -37,7 +37,7 @@ fn compares_converted_number_after_walk_and_print() {
         r#"
         main! : Host => []
         main!(host) -> (
-          n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
           v = List.repeat(U16.wrap(0), n).min().ok_or(U16.wrap(0))
           host.println!("${v}")
           w = if U16.of_nat(n) == 0 then 0 else 1
@@ -95,14 +95,14 @@ fn compares_each_width_with_zero_after_other_work() {
     let package = Package::new(
         "compared-widths",
         &format!(
-            r#"
+            r"
         main! : Host => []
         main!(host) -> (
-          n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
           {}
           host.exit!(0)
         )
-        "#,
+        ",
             lines.join("\n").trim_start()
         ),
     );

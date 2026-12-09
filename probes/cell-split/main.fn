@@ -11,7 +11,7 @@ mixed(cells, width, at, sum) ->
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   cells = List.range(n).map(|i| U8.wrap(i * 7))
   host.println!("${mixed(cells, n * n / (n * 100) + 1, 0, 0)} ${cells.len()}")
   host.exit!(0)

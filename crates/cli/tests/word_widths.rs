@@ -232,7 +232,7 @@ impl Widening {
                  main! : Host => []\n\
                  main!(host) -> (\n  \
                  host.args.drop(1).each!(|arg| (\n    \
-                 n = Nat.from_str(arg).ok_or(0)\n    \
+                 n = Nat.from_utf8(arg).ok_or(0)\n    \
                  x = {}\n    \
                  host.println!(\"{}\")\n  \
                  ))\n  \

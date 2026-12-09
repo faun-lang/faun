@@ -15,7 +15,7 @@ const TOTAL: &str = r#"
     total(n) -> List.range(n).fold(0, |sum, i| if i % 3 == 0 | i % 5 == 0 then sum + i else sum)
 
     main!(host) -> (
-      n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+      n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
       printed = host.println!("${total(n)}")
       host.exit!(0)
     )
@@ -130,14 +130,14 @@ const SQUARES: &str = r#"
     squares(Succ(left)) -> left * left + squares(left)
 
     main!(host) -> (
-      n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+      n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
       printed = host.println!("${squares(n)}")
       host.exit!(0)
     )
     "#;
 
 const WORDS: &str = r#"
-    longest : List(Str) -> Nat
+    longest : List(List(U8)) -> Nat
     longest(words) -> words.fold(0, |most, word| if word.len() > most then word.len() else most)
 
     main!(host) -> (

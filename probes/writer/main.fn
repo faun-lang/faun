@@ -21,7 +21,7 @@ walk(Succ(left), x, written) -> walk(left, (x * 5 + 1) % 512, put(written, x, 9)
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   out = walk(n, 1, {out: [], bits: 0, count: 0}).out
   host.println!("${out.len()} ${out.fold(0, |sum, byte| sum + byte.to_nat())}")
   host.exit!(0)

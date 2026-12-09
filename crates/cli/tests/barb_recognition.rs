@@ -779,7 +779,7 @@ fn calls_never_reached_pass_nothing() {
         )
 
         main!(host) -> (
-          n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
           built = C0(A0(n), "abc")
           host.println!("${built}")
           walked = D1(A1([]), A1(List.range(n).map(|x| False)))
@@ -789,7 +789,7 @@ fn calls_never_reached_pass_nothing() {
     "#;
     let too_long = r#"
         main!(host) -> (
-          n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
           l = (n is (
             140737488355328 then [List.range(n).map(|x| "abc")].flatten()
             _ then []

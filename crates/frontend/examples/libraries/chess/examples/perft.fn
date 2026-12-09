@@ -14,10 +14,11 @@ package {
 import chess {Position, divide}
 
 # The lines to print for the program's arguments, its own name first.
-report : List(Str) -> Result(Str, _)
+report : List(List(U8)) -> Result(Str, _)
 report(args) -> (
-  depth = Nat.from_str(args.get(1).ok_or("1"))?
-  fen = args.drop(2).join(" ")
+  depth = Nat.from_utf8(args.get(1).ok_or("1".to_utf8()))?
+  parts = args.drop(2).try_map(Str.from_utf8)?
+  fen = parts.join(" ")
   position = if fen.is_empty() then Position.start else Position.from_fen(fen)?
   counts = divide(position, depth)
   lines = counts.map(|(move, count)| "${move}: ${count}")
@@ -25,10 +26,10 @@ report(args) -> (
   Ok(lines.append("").append("Nodes searched: ${total}").join("\n"))
 )
 
-expect report(["perft", "1"]) is Ok(text) & text.ends_with("Nodes searched: 20")
-expect report(["perft", "2", "4k3/8/8/8/8/8/8/4K2R w K - 0 1"]) is Ok(text) & text.ends_with("Nodes searched: 66")
-expect report(["perft", "x"]) == Err(Malformed)
-expect report(["perft", "1", "8/8/8/8/8/8/8/8 w - - 0 1"]) == Err(InvalidKings)
+expect report(["perft", "1"].map(Str.to_utf8)) is Ok(text) & text.ends_with("Nodes searched: 20")
+expect report(["perft", "2", "4k3/8/8/8/8/8/8/4K2R w K - 0 1"].map(Str.to_utf8)) is Ok(text) & text.ends_with("Nodes searched: 66")
+expect report(["perft", "x"].map(Str.to_utf8)) == Err(Malformed)
+expect report(["perft", "1", "8/8/8/8/8/8/8/8 w - - 0 1"].map(Str.to_utf8)) == Err(InvalidKings)
 
 main!(host) -> report(host.args) is (
   Ok(text) then (

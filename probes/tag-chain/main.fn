@@ -14,7 +14,7 @@ apply(acc, op) -> (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   ops = List.range(n).map(|i| (i * 7 + i / 5) % 4)
   host.println!("${ops.fold(1, apply)}")
   host.exit!(0)

@@ -7,7 +7,7 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   v105 = (n % List.range(n).len())
   v147 = List.range(n).fold_right(Ok(U32.wrap(0)), |x159, a158| Ok(List.range(v105).map(|x163| U32.wrap(0)).find(|x164| True).ok_or(U32.wrap(0))))
   p2 = v147

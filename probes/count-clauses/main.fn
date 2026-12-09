@@ -11,7 +11,7 @@ total(i, n, sum)
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   host.println!("${total(0, n, 0)}")
   host.exit!(0)
 )

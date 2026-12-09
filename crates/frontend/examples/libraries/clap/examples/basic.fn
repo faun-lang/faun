@@ -149,5 +149,8 @@ expect optional_args(["--no-verbose", "-c", "2", "-o", "out.c", "-m", "slow"]) =
 
 main!(host) -> host.run!(cli)
 
-cli : {args: List(Str)} -> Result(Str, Str)
-cli(input) -> app({args: input.args.drop(1)})
+cli : {args: List(List(U8))} -> Result(Str, Str)
+cli(input) -> (
+  args = input.args.drop(1).try_map(Str.from_utf8).err_as("arguments must be UTF-8")?
+  app({args})
+)

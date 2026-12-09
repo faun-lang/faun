@@ -25,7 +25,7 @@ fn split_by_width_passed(passed: &str, split: &str) -> Emitted {
           else cells(image, {passed}, at + 1, {split})
 
         main!(host) -> (
-          width = Nat.from_str(host.args.get(1).ok_or(\"\")).ok_or(3)
+          width = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
           image = List.range(host.args.len() + 40).map(|n| U8.wrap(n))
           host.exit!(U8.wrap(cells(image, width, 0, 0) + cells(image, width + 1, 1, 0)))
         )
@@ -82,7 +82,7 @@ fn compared_with_limit(compared: &str) -> Emitted {
           else walk(limit * 3, other, left - 1, if limit < {compared} then sum + 1 else sum * 2 % 251)
 
         main!(host) -> (
-          limit = Nat.from_str(host.args.get(1).ok_or(\"\")).ok_or(3)
+          limit = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
           once = walk(limit, limit * limit, host.args.len() + 40, 0)
           host.exit!(U8.wrap(once + walk(limit + 1, limit * limit, host.args.len() + 30, 1)))
         )
@@ -209,8 +209,8 @@ fn machine_divisors(target: &str, ty: &str) -> Emitted {
           scan(x + 1, divisor, left - 1, sum + x / 7 + x % 5 + x / divisor)
 
         main!(host) -> (
-          x = {ty}.wrap(Nat.from_str(host.args.get(1).ok_or(\"\")).ok_or(0))
-          divisor = {ty}.wrap(Nat.from_str(host.args.get(2).ok_or(\"\")).ok_or(3))
+          x = {ty}.wrap(Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0))
+          divisor = {ty}.wrap(Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(3))
           host.exit!(U8.wrap(scan(x, divisor, x, 0)))
         )
         "
@@ -277,7 +277,7 @@ fn bounded_natural_division_follows_target_policy() {
             target,
             "
             main!(host) -> (
-              n = U64.wrap(Nat.from_str(host.args.get(1).ok_or(\"\")).ok_or(0))
+              n = U64.wrap(Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0))
               x = n.to_nat()
               host.exit!(U8.wrap(x / 7 + x % 7))
             )
@@ -405,4 +405,16 @@ fn read_at_a_number_below_the_length_it_counts_to_is_not_checked() {
         .function("main!")
         .count_in_loops("= Less ");
     assert_eq!(counted + 1, beyond);
+}
+
+#[test]
+fn decimal_argument_has_no_startup_error_path() {
+    let emitted = Emitted::of(
+        Stage::Target,
+        "main!(host) -> (
+          bytes = host.args.get(1).ok_or([])
+          host.exit!(U8.wrap(Nat.from_utf8(bytes).ok_or(0)))
+        )",
+    );
+    assert!(!emitted.has("stop"));
 }

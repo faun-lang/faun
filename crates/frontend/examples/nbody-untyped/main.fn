@@ -109,7 +109,7 @@ energy([body, *rest]) -> (
 step_count(n) -> if n < 4294967296 then Ok(U32.of_nat(n)) else Err(OutOfBounds)
 
 app(input) -> (
-  n = step_count(Nat.from_str(input.args.get(1)?)?)?
+  n = step_count(Nat.from_utf8(input.args.get(1)?)?)?
   Ok("${energy(system).to_fixed(9)}\n${energy(steps(system, n.to_nat())).to_fixed(9)}")
 )
 

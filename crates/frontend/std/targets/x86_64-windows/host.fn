@@ -13,7 +13,7 @@ import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
 import text {arguments}
 import entropy {Entropy.*}
 import clocks {WallClock.*, Monotonic.*}
-import system {command_unit, stop, exit!}
+import system {command_unit, exit!}
 
 export {Host, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
@@ -23,13 +23,9 @@ start! : (Host => []) => []
 start!(main!) -> main!(Host)
 
 Host : [Host].(
-  # The arguments the program was run with as text, its own name first. The
-  # program ends with an error where they are not valid UTF-16.
-  args : Host -> List(Str)
-  args(_) -> arguments(units_from(0, [])) is (
-    Ok(texts) then texts
-    Err(_) then stop("error: the command line is not valid UTF-16\n".to_utf8())
-  )
+  # The arguments the program was run with, its own name first.
+  args : Host -> List(List(U8))
+  args(_) -> arguments(units_from(0, []))
 
   # How many there are.
   argument_count : Host -> Nat
@@ -83,11 +79,11 @@ Host : [Host].(
 
   # Run `app` on the arguments the program was run with, its own name
   # first, and print what it returns and a line's end, finishing with
-  # status zero. It declares the fields it reads, `{args: List(Str), *}` or
+  # status zero. It declares the fields it reads, `{args: List(List(U8)), *}` or
   # none at all. This is the quick way to a whole program: an app returning a
   # `Result` prints `Ok(...)` or `Err(...)`, which says which it was, and one
   # that must finish with another status writes its own `main!`.
-  run! : (Host, {args: List(Str)} -> a) => [] where Printable(a)
+  run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
   run!(host, app) -> (
     status = finish!(host.stdout, app({args: host.args}))
     host.exit!(status)
@@ -97,7 +93,7 @@ Host : [Host].(
   # as bytes beside the arguments: an app wanting text asks
   # `Str.from_utf8` itself. Input that cannot be read is reported on
   # standard error, and the app is not run.
-  run_stdin! : (Host, {args: List(Str), stdin: List(U8)} -> a) => [] where Printable(a)
+  run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => [] where Printable(a)
   run_stdin!(host, app) -> (
     input = host.stdin.read_to_end!()
     status = serve_stdin!(host.stdout, host.stderr, input, host.args, app)

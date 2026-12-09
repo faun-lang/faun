@@ -9,7 +9,7 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   v332 = (if [List.repeat(0, 0)].fold_right(False, |x338, a337| True) then (U32.wrap(0) is (
     0 then 0
     65534 then 0

@@ -8,7 +8,7 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   z = List.range(n).len()
   v = if z == 0 then 1 else 140737488355333 / z
   host.println!("${v}")

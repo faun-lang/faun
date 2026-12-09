@@ -1,30 +1,19 @@
 # Arguments passed as separate strings of bytes, each ended by a zero byte.
 
-export {texts, not_text}
+export {arguments}
 
-# `count` arguments as text, or the first that is not UTF-8. `byte` answers the byte
-# at a place in one.
-texts : (Nat, (Nat, Nat) -> U8) -> Result(List(Str), List(U8))
-texts(count, byte) -> texts_from(0, count, byte, [])
-expect texts(2, |at, place| ["p", "é"].get(at).ok_or("").to_utf8().get(place).ok_or(0)) == Ok(["p", "é"])
-expect texts(2, |at, place| [[112], [255]].get(at).ok_or([]).get(place).ok_or(0)) == Err([255])
+# `byte` reads a byte at a place in one of the `count` arguments.
+arguments : (Nat, (Nat, Nat) -> U8) -> List(List(U8))
+arguments(count, byte) -> arguments_from(0, count, byte, [])
+expect arguments(3, |at, place| [[112], [], [255]].get(at).ok_or([]).get(place).ok_or(0)) == [[112], [], [255]]
 
-texts_from : (Nat, Nat, (Nat, Nat) -> U8, List(Str)) -> Result(List(Str), List(U8))
-texts_from(at, count, _, texts) if at >= count then Ok(texts)
-texts_from(at, count, byte, texts) -> (
-  argument = bytes_from(at, 0, byte, [])
-  Str.from_utf8(argument) is (
-    Ok(text) then texts_from(at + 1, count, byte, texts.append(text))
-    Err(_) then Err(argument)
-  )
-)
+arguments_from : (Nat, Nat, (Nat, Nat) -> U8, List(List(U8))) -> List(List(U8))
+arguments_from(at, count, _, found) if at >= count then found
+arguments_from(at, count, byte, found) ->
+  arguments_from(at + 1, count, byte, found.append(bytes_from(at, 0, byte, [])))
 
 bytes_from : (Nat, Nat, (Nat, Nat) -> U8, List(U8)) -> List(U8)
 bytes_from(at, place, byte, bytes) -> byte(at, place) is (
   0 then bytes
   found then bytes_from(at, place + 1, byte, bytes.append(found))
 )
-
-# What a program says as it ends for an argument.
-not_text : List(U8) -> List(U8)
-not_text(argument) -> "error: this argument is not valid UTF-8: ".to_utf8().concat(argument).append(10)

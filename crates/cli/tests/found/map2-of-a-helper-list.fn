@@ -12,7 +12,7 @@ h1(0, a44) -> a44
 h1(Succ(k41), a42) -> h1(k41, List.range(1).map(|x43| U32.wrap(0)).len())
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   v146 = (n is (
     19 if False then 0
     m147 then h1(3, 0)

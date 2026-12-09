@@ -19,7 +19,7 @@ T1 : [A1(List(U32)), B1(T1, Nat, (U64, Bool), T1), C1(Nat, Str), D1({a: U16}, Na
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   s27 = List.range(1).fold(A1(List.repeat(U32.wrap(0), 0)), |a28, x29| D1({a: U16.wrap(0)}, 0, List.repeat({a: A1(List.range(64).map(|x32| U32.wrap(32767))), b: n}, 0).find(|x33| False).ok_or({a: A1(List.repeat(U32.wrap(0), 0)), b: 0}), A1(List.repeat(U32.wrap(0), 0))))
   p1 = s27
   host.println!("${p1}")

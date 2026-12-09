@@ -15,7 +15,7 @@ total(rows, n) -> List.range(n).fold(0, |sum, y| List.range(n).fold(sum, |sum, x
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("100")).ok_or(100)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(100)
   rows = List.range(n + 2).map(|y| List.range(n + 2).map(|x| (x * 7 + y * 13) % 5 / 4))
   host.println!("${total(rows, n)}")
   host.exit!(0)

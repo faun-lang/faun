@@ -11,7 +11,7 @@ Fault = [Bad, Worse(Nat)]
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   v63 = U32.of_u8(List.range(n).map(|x64| (False, 0, 0)).fold(U8.wrap(1), |a65, x66| U8.wrap(0)))
   v69 = ((v63 is (
     1 then (True, 0)

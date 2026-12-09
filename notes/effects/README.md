@@ -301,22 +301,21 @@ not built.
   the program runs and restores it after, so standard output stays a byte
   stream.
 
-### Why are the arguments text?
+### Why are the arguments bytes?
 
-Unix arguments are bytes, Windows arguments are UTF-16, and WASI 0.2 and
-later requires UTF-8. If an argument is not valid text, the program reports
-it on standard error and ends with status 1, where it first reads the
-arguments. A program that never reads them checks nothing, so a runner can
-pass them to an app that ignores them. Reading them stays pure: ending the
-program there is the same kind of event as running out of memory.
+`Host.args` holds the program name followed by its arguments as
+`List(List(U8))`. Unix and sim65 supply bytes. The WASI target copies the
+bytes its preview 1 runtime supplies. Windows splits its command line
+using the Microsoft C runtime's rules and encodes it as UTF-8, replacing
+unpaired UTF-16 surrogates with U+FFFD.
 
-The bytes of each argument are not offered. They are for tools such as `ls`
-that must handle any file name, and no file with such a name can be opened
-yet.
+`run!` and `run_stdin!` pass those byte lists to the application. Programs
+that need text call `Str.from_utf8` and handle its error. Decimal digits and
+the minus sign are ASCII, so `Nat.from_utf8` and `Int.from_utf8` can
+validate and parse them in one pass.
 
-Windows passes one command line, and each program splits it itself. The
-Windows target splits it by the Microsoft C runtime's rules, which nearly
-every program uses. No other rule is invented.
+History. `Host.args` used to validate every argument as text on first read
+and exit with status 1 if any argument was malformed.
 
 ### Why does `exit!` take a `U8`?
 
