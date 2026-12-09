@@ -771,6 +771,7 @@ impl Claims {
 #[derive(Clone, Copy)]
 pub(super) struct Cells<'a> {
     pub(super) destination: Option<super::TypeId>,
+    pub(super) regional_buffer: Option<super::TypeId>,
     pub header: Header,
     pub families: &'a Families,
     pub codes: &'a Codes,
@@ -782,6 +783,13 @@ pub(super) struct Cells<'a> {
 /// Append the routines that give up cells, and declare those that give up
 /// buffers, which [`super::sequence::append`] defines.
 impl Cells<'_> {
+    fn internal(self, family: Family) -> bool {
+        self.regional(family)
+            || self
+                .regional_buffer
+                .is_some_and(|ty| self.families.contains(family, ty))
+    }
+
     fn regional(self, family: Family) -> bool {
         self.destination
             .is_some_and(|ty| self.families.contains(family, ty))

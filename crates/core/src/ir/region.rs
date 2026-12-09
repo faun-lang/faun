@@ -5,6 +5,8 @@
 //! a loop. Its last use can therefore release all the storage without
 //! walking the nodes.
 
+#[path = "region/buffers.rs"]
+mod buffers;
 #[path = "region/destination.rs"]
 mod destination;
 #[path = "region/forest.rs"]
@@ -13,7 +15,10 @@ mod forest;
 mod group;
 #[path = "region/nullable.rs"]
 mod nullable;
+#[path = "region/scratch.rs"]
+mod scratch;
 
+pub(super) use buffers::Buffers;
 pub(super) use destination::Destination;
 pub(super) use forest::Forest;
 pub(super) use group::Candidates;

@@ -197,8 +197,8 @@ impl ForestStorage {
             output.append_parameter(builder, "destination", Class::Frame(super::Slot::Borrowed));
         }
         Self {
+            runtime: Destination::append(output, library, finalize, &plan),
             plan,
-            runtime: Destination::append(output, library, finalize),
             handle: Cell::new(None),
         }
     }
@@ -235,7 +235,7 @@ fn prepare_pass<'a>(
         source,
         &library,
         config,
-        shapes.cells(&families, destination),
+        shapes.cells(&families, forest.as_ref()),
     );
     let forest = ForestStorage::for_plan(output, &library, forest, cells.as_ref());
     let constants = constants(source, output, config)?;
@@ -668,10 +668,13 @@ impl Shapes {
     fn cells<'a>(
         &'a self,
         families: &'a cell::Families,
-        destination: Option<super::TypeId>,
+        forest: Option<&Forest>,
     ) -> cell::Cells<'a> {
         cell::Cells {
-            destination,
+            destination: forest.map(|forest| forest.cell),
+            regional_buffer: forest
+                .filter(|forest| forest.regional_buffers)
+                .map(|forest| forest.buffer),
             header: self.header,
             families,
             codes: &self.codes,

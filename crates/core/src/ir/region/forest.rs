@@ -3,11 +3,15 @@
 
 use rustc_hash::FxHashSet as Set;
 
+use super::scratch::Scratch;
+
 use crate::ir::{Class, Exit, FunctionId, Op, Program, RegionId, Returns, TypeId, ValueId};
 
 pub(in crate::ir) struct Forest {
     pub(in crate::ir) cell: TypeId,
     pub(in crate::ir) buffer: TypeId,
+    pub(in crate::ir) regional_buffers: bool,
+    pub(in crate::ir) scratch: Scratch,
     pub(in crate::ir) builders: Set<FunctionId>,
     pub(in crate::ir) root: ValueId,
     stopping: Set<FunctionId>,
@@ -52,17 +56,27 @@ impl Forest {
 
     fn prove(program: &Program, entry: RegionId, buffer: TypeId, start: &Start) -> Option<Self> {
         let cell = element(program, start.body, buffer)?;
-        let forest = Self {
+        let builders = builders(program, cell, buffer)?;
+        let regional_buffers = only_append(program, buffer, cell);
+        let mut forest = Self {
             cell,
             buffer,
-            builders: builders(program, cell, buffer)?,
+            regional_buffers,
+            scratch: Scratch::default(),
+            builders,
             root: start.root,
             stopping: stopping_calls(program),
         };
         forest.check_types(program)?;
         forest.check_functions(program)?;
         forest.check_construction_calls(program, start)?;
-        forest.check_owner(program, entry, start).then_some(forest)
+        if !forest.check_owner(program, entry, start) {
+            return None;
+        }
+        if forest.regional_buffers {
+            forest.scratch = Scratch::of(program, &forest.builders);
+        }
+        Some(forest)
     }
 
     fn check_construction_calls(&self, program: &Program, start: &Start) -> Option<()> {
@@ -308,6 +322,45 @@ fn program_call(p: &Program, function: FunctionId) -> bool {
     p.function(function).body().is_some()
 }
 
+fn only_append(p: &Program, buffer: TypeId, cell: TypeId) -> bool {
+    let ops = || {
+        p.functions()
+            .iter()
+            .filter_map(crate::ir::Function::body)
+            .flat_map(|body| p.walk_within(body))
+    };
+    let class = Class::Buffer(buffer);
+    let empty: Set<_> = ops()
+        .filter_map(|(op, results)| {
+            let value = *results.first()?;
+            (p.class(value) == class && is_empty(p, *op)).then_some(value)
+        })
+        .collect();
+    ops().all(|(op, results)| match *op {
+        Op::BufferPush { operands, .. } => {
+            let at = p.values(operands)[0];
+            p.class(at) != class || empty.contains(&at)
+        }
+        Op::Known(id) if p.class(results[0]) == Class::Cell(cell) => p
+            .shaped(p.known(id).shape)
+            .iter()
+            .all(|class| !class.is_object()),
+        Op::Known(_) if p.class(results[0]) == class => empty.contains(&results[0]),
+        Op::BufferField { buffer, shape, .. } if p.class(buffer) == class => {
+            matches!(p.shaped(shape), [Class::Cell(_)])
+        }
+        _ => true,
+    })
+}
+
+fn is_empty(p: &Program, op: Op) -> bool {
+    match op {
+        Op::BufferEmpty { .. } => true,
+        Op::Known(id) => p.known(id).leaves.is_empty(),
+        _ => false,
+    }
+}
+
 fn fresh_accumulator(p: &Program, region: RegionId, buffer: TypeId, initial: &[ValueId]) -> bool {
     let mut buffers = initial
         .iter()
@@ -316,14 +369,8 @@ fn fresh_accumulator(p: &Program, region: RegionId, buffer: TypeId, initial: &[V
         return false;
     };
     buffers.next().is_none()
-        && p.walk(region).any(|(op, results)| {
-            results == [*first]
-                && match *op {
-                    Op::BufferEmpty { .. } => true,
-                    Op::Known(id) => p.known(id).leaves.is_empty(),
-                    _ => false,
-                }
-        })
+        && p.walk(region)
+            .any(|(op, results)| results == [*first] && is_empty(p, *op))
 }
 
 fn element(p: &Program, body: RegionId, buffer: TypeId) -> Option<TypeId> {
@@ -420,7 +467,7 @@ fn stopping_calls(p: &Program) -> Set<FunctionId> {
     stopping
 }
 
-fn regions(p: &Program, entry: RegionId) -> impl Iterator<Item = RegionId> {
+pub(super) fn regions(p: &Program, entry: RegionId) -> impl Iterator<Item = RegionId> {
     let mut regions = vec![entry];
     std::iter::from_fn(move || {
         let region = regions.pop()?;
@@ -439,7 +486,10 @@ fn regions(p: &Program, entry: RegionId) -> impl Iterator<Item = RegionId> {
     })
 }
 
-fn sites(p: &Program, entry: RegionId) -> impl Iterator<Item = (RegionId, &Op, &[ValueId])> {
+pub(super) fn sites(
+    p: &Program,
+    entry: RegionId,
+) -> impl Iterator<Item = (RegionId, &Op, &[ValueId])> {
     regions(p, entry).flat_map(move |region| {
         p.walk(region)
             .map(move |(op, results)| (region, op, results))

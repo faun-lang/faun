@@ -16,6 +16,7 @@ pub(super) struct Call {
     reset: Placement,
     result_types: BTreeSet<TypeId>,
     releases: Vec<usize>,
+    scratch: usize,
 }
 
 #[derive(Debug)]
@@ -55,8 +56,25 @@ impl Report {
             && let Some(body) = owner.body()
         {
             call.releases = forest.releases(p, body);
+            call.scratch = forest.scratch.starts.len();
         }
         self.show_regional_cells(forest.cell);
+        if forest.regional_buffers {
+            self.show_regional_buffers(forest.buffer);
+        }
+    }
+
+    fn show_regional_buffers(&mut self, buffer: crate::ir::TypeId) {
+        if let Some(layout) = self.objects.iter_mut().find(|object| object.id == buffer) {
+            for shape in &mut layout.shapes {
+                if shape.label == "heap element" {
+                    "destination buffer element".clone_into(&mut shape.label);
+                    shape.header = 24;
+                    shape.header_fields = "immortal marker, capacity, initialized end";
+                    shape.reason = "all buffers are append-only within the forest";
+                }
+            }
+        }
     }
 
     fn show_regional_cells(&mut self, cell: crate::ir::TypeId) {
@@ -122,6 +140,7 @@ impl Call {
             reset,
             result_types: result_types(program, call),
             releases: Vec::new(),
+            scratch: 0,
         }
     }
 }
@@ -137,7 +156,15 @@ impl fmt::Display for Call {
             write!(out, " / {field}")?;
         }
         if !self.releases.is_empty() {
-            return self.write_reset(out);
+            self.write_reset(out)?;
+            if self.scratch > 0 {
+                writeln!(
+                    out,
+                    "  {} byte scan site(s) reuse 32 bytes of local payload",
+                    self.scratch
+                )?;
+            }
+            return Ok(());
         }
         match &self.reset {
             Placement::Local {

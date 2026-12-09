@@ -17,9 +17,25 @@ pub(super) fn generate(rng: &mut Rng) -> Program {
         3 => Case::StoreMember,
         _ => Case::Error,
     };
-    let mut helpers = vec![shape.node(&payload), shape.build(), shape.read(&payload)];
+    let case = if rng.chance(24) {
+        match rng.below(3) {
+            0 => Case::Grow,
+            1 => Case::Next,
+            _ => Case::Shared,
+        }
+    } else {
+        case
+    };
+    let mut helpers = vec![
+        shape.node(&payload, case),
+        shape.build(),
+        shape.read(&payload),
+    ];
     if matches!(case, Case::ReturnMember | Case::StoreMember) {
         helpers.push(shape.member());
+    }
+    if matches!(case, Case::Next | Case::Shared) {
+        helpers.push(shape.renew(&payload, case));
     }
     Program {
         types: vec![Declared {
@@ -36,6 +52,9 @@ enum Case {
     ReturnMember,
     StoreMember,
     Error,
+    Grow,
+    Next,
+    Shared,
 }
 
 struct Shape {
@@ -52,7 +71,7 @@ impl Shape {
         constructor(self.tree.clone(), "A0", Vec::new())
     }
 
-    fn node(&self, payload: &Ty) -> Helper {
+    fn node(&self, payload: &Ty, case: Case) -> Helper {
         let k = nat("depth");
         let inner = self.tree.clone();
         let child = call(
@@ -60,7 +79,16 @@ impl Shape {
             &inner,
             vec![Expr::apply(Ty::Nat, "{0} - 1", vec![k.clone()])],
         );
-        let children = Expr::new(self.list.clone(), Kind::List(vec![child]));
+        let children = if case == Case::Grow {
+            let width = Expr::apply(Ty::Nat, "if {0} == 4 then 11 else 1", vec![k.clone()]);
+            Expr::apply(
+                self.list.clone(),
+                "List.range({0}).fold([], |items, _| items.append({1}))",
+                vec![width, child],
+            )
+        } else {
+            Expr::new(self.list.clone(), Kind::List(vec![child]))
+        };
         let value = if *payload == Ty::Str {
             Expr::apply(Ty::Str, "{0}.to_str()", vec![k])
         } else {
@@ -171,6 +199,34 @@ impl Shape {
         }
     }
 
+    fn renew(&self, payload: &Ty, case: Case) -> Helper {
+        let children = Expr::var("children", self.list.clone());
+        let value = Expr::var("payload", payload.clone());
+        let next = if case == Case::Shared {
+            children
+        } else {
+            Expr::apply(self.list.clone(), "{0}.map(renew)", vec![children])
+        };
+        Helper {
+            name: "renew".into(),
+            parameters: vec![self.tree.clone()],
+            result: self.tree.clone(),
+            clauses: vec![
+                Clause {
+                    patterns: vec![Pattern::Construct("A0".into(), vec![])],
+                    body: self.leaf(),
+                },
+                Clause {
+                    patterns: vec![Pattern::Construct(
+                        "B0".into(),
+                        vec![name("payload"), name("children")],
+                    )],
+                    body: constructor(self.tree.clone(), "B0", vec![value, next]),
+                },
+            ],
+        }
+    }
+
     fn start(&self, from: Expr, stops: bool) -> Expr {
         let fuel = Expr::apply(Ty::Nat, "{0} + 2", vec![nat(SIZE)]);
         let stop = Expr::number(Ty::Nat, u128::from(stops));
@@ -202,7 +258,22 @@ impl Shape {
             Case::ReturnMember | Case::StoreMember => {
                 main.extend(self.keep_after_read(case, items_name));
             }
-            Case::Fold => main.push(Statement::Print(Self::sum(items_name))),
+            Case::Fold | Case::Grow => main.push(Statement::Print(Self::sum(items_name))),
+            Case::Next | Case::Shared => {
+                let generation = Expr::apply(
+                    self.list.clone(),
+                    "{0}.map(renew)",
+                    vec![items_name.clone()],
+                );
+                main.push(bind("next", generation));
+                if case == Case::Shared {
+                    main.push(Statement::Print(Self::sum(items_name)));
+                }
+                main.push(Statement::Print(Self::sum(Expr::var(
+                    "next",
+                    self.list.clone(),
+                ))));
+            }
         }
         main
     }
