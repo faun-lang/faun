@@ -8,7 +8,7 @@ use std::rc::Rc;
 use super::{
     Atom, Body, Constant, ConstantView, CtorId, Expr, FnId, Program, Range, SequenceOperation,
 };
-use super::{DestinationResult, Facts, TypeId, TypeShape, type_shape};
+use super::{Facts, TypeId, TypeShape, type_shape};
 
 #[cfg(test)]
 mod tests;
@@ -34,7 +34,7 @@ pub struct ReturnedPiece {
 #[derive(Clone, Debug)]
 pub(super) struct ResultStorage {
     pub(super) pieces: Vec<Vec<ReturnedPiece>>,
-    pub(super) destinations: Vec<Vec<DestinationResult>>,
+    pub(super) destinations: super::destinations::Destinations,
 }
 
 pub(super) fn analyze(

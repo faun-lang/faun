@@ -21,4 +21,7 @@ size
   parameter v0: Tree (borrowed in registers)
   result 1: natural (owned in registers)
 
+Destination calls
+start main! calling tree at line 11 of tree.fn: result may build in a region owned here, reset after line 11 of tree.fn
+
 Specialized functions

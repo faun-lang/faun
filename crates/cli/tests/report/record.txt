@@ -19,6 +19,9 @@ Functions
 main!
   result 1: word (copied at program entry)
 points
-  result may retain storage from parameter 2
+  result can be built in the region of parameter 2
+
+Destination calls
+start main! calling points at line 9 of record.fn: result may build in a region owned here, reset on exit edges of generated expression 24
 
 Specialized functions

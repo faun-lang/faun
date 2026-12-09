@@ -3,7 +3,9 @@
 
 use std::cell::OnceCell;
 
-use super::{DestinationResult, Facts, FnId, InlineLimits, Program, ReturnedPiece, Target};
+use super::{
+    DestinationCall, DestinationResult, Facts, FnId, InlineLimits, Program, ReturnedPiece, Target,
+};
 
 /// A program optimized for a target, with what is known of it there.
 ///
@@ -46,7 +48,13 @@ impl Optimized {
     /// Fresh storage reachable through each result path, with its dependencies.
     #[must_use]
     pub fn destination_results(&self, id: FnId) -> &[DestinationResult] {
-        &self.result_storage().destinations[id.index()]
+        &self.result_storage().destinations.results[id.index()]
+    }
+
+    /// Destination candidates and escape witnesses in their callers.
+    #[must_use]
+    pub fn destination_calls(&self) -> &[DestinationCall] {
+        &self.result_storage().destinations.calls
     }
 
     fn result_storage(&self) -> &super::pieces::ResultStorage {
