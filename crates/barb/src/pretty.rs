@@ -274,7 +274,7 @@ impl Program {
     }
 
     /// A known value as what it stands for, not as its bytes.
-    fn render_known(&self, value: ConstId) -> String {
+    pub(super) fn render_known(&self, value: ConstId) -> String {
         let known = self.constant(value);
         match known.view() {
             super::ConstantView::Natural(number) => number.to_biguint().to_string(),

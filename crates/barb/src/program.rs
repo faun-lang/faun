@@ -469,8 +469,13 @@ impl Program {
             .collect();
         let function = self.function(id);
         let (name, result) = (function.name, function.result);
-        let name = format!("{}.{suffix}", self.name(name));
-        self.declare_named(&name, &named, result)
+        let spelling = format!("{}.{suffix}", self.name(name));
+        let copy = self.declare_named(&spelling, &named, result);
+        self.functions[copy].variant = Some(std::rc::Rc::new(super::model::Variant {
+            original: name,
+            reason: super::model::VariantReason::Generated,
+        }));
+        copy
     }
 
     /// This reserves a function declaration.
@@ -509,6 +514,7 @@ impl Program {
             result,
             definition: super::Definition::External { symbol: name },
             float: None,
+            variant: None,
         })
     }
 
@@ -689,6 +695,10 @@ impl Program {
             params,
             parameters: Range::of(start, function.parameters.len()),
             result,
+            variant: Some(std::rc::Rc::new(super::model::Variant {
+                original: function.name,
+                reason: super::model::VariantReason::NumericLayout,
+            })),
             ..function
         })
     }

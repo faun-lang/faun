@@ -6,7 +6,7 @@ use super::{Class, Holds, Program, TypeId, validate};
 fn read_back(read: fn(TypeId) -> Class) -> Result<(), String> {
     let (mut p, main) = Program::new("main");
     let [parent, a] = ["Parent", "A"].map(|name| p.declare_type(name, Holds::Cells));
-    let list = p.declare_type("List(A)", Holds::Elements);
+    let list = p.declare_type("List(A)", Holds::Elements(crate::ir::ListForm::Slice));
     assert_eq!([a, list], [TypeId(1), TypeId(2)]);
     p.define(main, |b, _| {
         let leaf = b.shape(&[]);
@@ -127,7 +127,7 @@ fn rejects_class_naming_no_type() {
 #[test]
 fn rejects_buffer_type_held_by_a_cell() {
     let (mut p, main) = Program::new("main");
-    let elements = p.declare_type("List(A)", Holds::Elements);
+    let elements = p.declare_type("List(A)", Holds::Elements(crate::ir::ListForm::Slice));
     p.define(main, |b, _| {
         let leaf = b.shape(&[]);
         b.cell(elements, 0, leaf, &[]);
@@ -228,7 +228,7 @@ fn rejects_cell_built_as_a_slot_type() {
 fn rejects_slot_type_of_a_cell_and_a_buffer() {
     let (mut p, main) = Program::new("main");
     let a = p.declare_type("A", Holds::Cells);
-    let list = p.declare_type("List(A)", Holds::Elements);
+    let list = p.declare_type("List(A)", Holds::Elements(crate::ir::ListForm::Slice));
     p.declare_slot(&[a, list]);
     p.define(main, |b, _| {
         let status = b.constant(Class::Word, 0);

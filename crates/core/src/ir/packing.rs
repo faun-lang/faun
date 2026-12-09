@@ -126,12 +126,16 @@ pub(super) struct Packed {
 impl Packed {
     /// Use bit packing only when it produces a smaller layout.
     pub(super) fn of(classes: &[Class], word_bits: u16) -> Self {
+        Self::choose(classes, word_bits).0
+    }
+
+    pub(super) fn choose(classes: &[Class], word_bits: u16) -> (Self, bool) {
         let plain = Self::plain(classes, word_bits);
         let packed = Self::by_bits(classes, word_bits);
         if packed.size < plain.size {
-            packed
+            (packed, true)
         } else {
-            plain
+            (plain, false)
         }
     }
 
@@ -330,7 +334,7 @@ fn read(
     }
 }
 
-fn bytes_of(class: Class, word_bits: u16) -> u64 {
+pub(super) fn bytes_of(class: Class, word_bits: u16) -> u64 {
     let word = u64::from(word_bits / 8);
     match class {
         Class::Cell(_)

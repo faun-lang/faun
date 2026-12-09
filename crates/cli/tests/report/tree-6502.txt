@@ -1,0 +1,39 @@
+Target mos6502-sim65
+Value layouts
+Nat: scalar; tag: see numeric class; niches: none offered
+  because scalar width follows the value's bounds
+Tree: cell, 2 bytes; tag: see cell storage; niches: none offered
+  because aggregate uses an indirect representation
+  skipped by-value sum: a field refers back to the type
+U8: scalar; tag: see numeric class; niches: none offered
+  because scalar width follows the value's bounds
+
+Object storage
+Tree: cell, 2 bytes; niches: none offered
+  image constructor 0: 0 bytes payload, 4 bytes header; tag: 1 address bits, xor 1
+    header: block size, count
+    leaves: []
+    because program tags and variants fit the aligned address
+  heap constructor 1: 4 bytes payload, 4 bytes header; tag: 1 address bits, xor 1
+    header: block size, count
+    leaves: [cell at byte 0 (load 2 bytes, shift 0), cell at byte 2 (load 2 bytes, shift 0)]
+    because program tags and variants fit the aligned address
+    skipped region: target heap has fixed space
+    skipped cell run: target words are narrower than 32 bits
+
+Function contracts
+start main!
+  result 1: word; entry ABI
+tree
+  parameter v0: 0..65535; zero-page pair
+  result 1: Tree; zero-page pair, owned
+size
+  parameter v0: Tree; zero-page pair, borrowed
+  result 1: natural; zero-page pair, owned
+argument_count
+  result 1: 0..65535; provider ABI
+exit!
+  parameter v0: word; provider ABI
+  never returns
+
+Barb variants

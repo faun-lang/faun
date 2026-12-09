@@ -82,6 +82,10 @@ const CONTROL_AT_START: u8 = 0x88;
 pub struct Mos6502Nes;
 
 impl Target for Mos6502Nes {
+    fn call_abi(&self) -> faun_core::targets::CallAbi {
+        faun_core::targets::CallAbi::ZeroPage
+    }
+
     fn name(&self) -> &'static str {
         Machine::Nes.name()
     }

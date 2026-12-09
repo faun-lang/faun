@@ -63,7 +63,10 @@ pub fn program_with_params(entry: &str, params: &[(&str, Class)]) -> (Program, F
         CELLS
     );
     assert_eq!(
-        program.declare_type("List(Cells)", crate::ir::Holds::Elements),
+        program.declare_type(
+            "List(Cells)",
+            crate::ir::Holds::Elements(crate::ir::ListForm::Slice)
+        ),
         BUFFERS
     );
     (program, entry)

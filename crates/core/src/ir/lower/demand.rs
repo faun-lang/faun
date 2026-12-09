@@ -1,9 +1,11 @@
+use crate::ir::data_layout::{Aggregate, Cause, aggregate, by_value_sum, flat_product, represent};
+
 use super::typing::{Declared, Typing};
 use super::{
-    COUNTED, Carried, Class, FLAT_LEAVES, HostArgument, NamedParameter, Parameter, Routine,
-    Routines, Storage, TAGGED_LEAVES, append_range, byte_element, byte_shaped, classes, counted,
-    declared_bounds, describe_host_arguments, describe_parameters, is_intrinsic, leaf_names,
-    peeled, pieces_shaped, tagged, uninhabited, width,
+    COUNTED, Carried, Class, HostArgument, NamedParameter, Parameter, Routine, Routines, Storage,
+    append_range, byte_element, byte_shaped, classes, counted, declared_bounds,
+    describe_host_arguments, describe_parameters, is_intrinsic, leaf_names, peeled, pieces_shaped,
+    tagged, uninhabited, width,
 };
 
 pub(super) struct Signature {
@@ -12,21 +14,27 @@ pub(super) struct Signature {
 }
 
 /// Demand discovery and emission must follow the same reachable paths.
-pub(super) struct Demand<'a> {
-    pub(super) program: &'a barb::Program,
+pub(in crate::ir) struct Demand<'a> {
+    pub(in crate::ir) program: &'a barb::Program,
     pub(super) facts: &'a barb::Facts,
     pub(super) routines: &'a Routines,
     pub(super) reached: Vec<bool>,
     waiting: Vec<barb::FnId>,
     pub(super) takes: Vec<Vec<bool>>,
     // Every lowered introduction must demand its type before use.
-    pub(super) carries: Vec<Storage>,
-    pub(super) leaves: Vec<Class>,
+    pub(in crate::ir) carries: Vec<Storage>,
+    pub(in crate::ir) leaves: Vec<Class>,
     typing: Typing,
     /// The leaves of the sequences of each type of buffer, one run each.
     pub(super) sequences: std::collections::BTreeMap<crate::ir::TypeId, barb::Range>,
     /// The types of cells and buffers, once every type is demanded.
     pub(super) types: Vec<Declared>,
+    pub(in crate::ir) rejected: Option<Vec<Option<(Aggregate, Cause)>>>,
+}
+
+struct SumSlots {
+    scalars: Vec<Class>,
+    slots: [Vec<Vec<Class>>; COUNTED],
 }
 
 impl<'a> Demand<'a> {
@@ -35,6 +43,7 @@ impl<'a> Demand<'a> {
         facts: &'a barb::Facts,
         routines: &'a Routines,
         entry: barb::FnId,
+        reporting: bool,
     ) -> Result<Self, String> {
         let mut demand = Self {
             program,
@@ -48,6 +57,7 @@ impl<'a> Demand<'a> {
             typing: Typing::new(program),
             sequences: std::collections::BTreeMap::new(),
             types: Vec::new(),
+            rejected: reporting.then(|| vec![None; program.types().len()]),
         };
         while let Some(id) = demand.waiting.pop() {
             if std::mem::replace(&mut demand.reached[id.index()], true) {
@@ -281,18 +291,19 @@ impl<'a> Demand<'a> {
         // such a type is never flat, so its type of cells is named later.
         self.carries[ty.index()] = storage;
         if let Storage::Cell(_) = storage
-            && let Some(product) = flattened(self.program, ty)
-            && let Some(flat) = self.flatten(ty, product)?
+            && let Some(aggregate) = aggregate(self.program, ty)
         {
-            self.carries[ty.index()] = flat;
-            return Ok(());
-        }
-        if let Storage::Cell(_) = storage
-            && let Some(sum) = summed(self.program, ty)
-            && let Some(tagged) = self.tag(ty, sum)?
-        {
-            self.carries[ty.index()] = tagged;
-            return Ok(());
+            match self.aggregate(ty, aggregate)? {
+                Ok(carried) => {
+                    self.carries[ty.index()] = carried;
+                    return Ok(());
+                }
+                Err(cause) => {
+                    if let Some(rejected) = &mut self.rejected {
+                        rejected[ty.index()] = Some((aggregate, cause));
+                    }
+                }
+            }
         }
         match storage {
             Storage::Cell(_) => {
@@ -309,6 +320,21 @@ impl<'a> Demand<'a> {
         }
     }
 
+    fn aggregate(
+        &mut self,
+        ty: barb::TypeId,
+        aggregate: Aggregate,
+    ) -> Result<Result<Storage, Cause>, String> {
+        let inner = match aggregate.candidate(self.program) {
+            Ok(inner) => inner,
+            Err(cause) => return Ok(Err(cause)),
+        };
+        match aggregate {
+            Aggregate::Product(_) => self.flatten(ty, inner),
+            Aggregate::Sum(_) => self.tag(ty, inner),
+        }
+    }
+
     /// The leaves a sequence of type `ty` is held as: a buffer of its
     /// elements' type, where in it the sequence starts, and its length.
     fn sequence_leaves(&mut self, ty: barb::TypeId) -> barb::Range {
@@ -317,11 +343,12 @@ impl<'a> Demand<'a> {
         else {
             unreachable!("a sequence's type is of a sequence");
         };
-        let buffer = self.typing.elements(self.program, element);
+        let (buffer, form) = self.typing.elements(self.program, element);
         let leaves = &mut self.leaves;
-        *self.sequences.entry(buffer).or_insert_with(|| {
-            append_range(leaves, &[Class::Buffer(buffer), Class::Word, Class::Word])
-        })
+        *self
+            .sequences
+            .entry(buffer)
+            .or_insert_with(|| form.declare(buffer, leaves))
     }
 
     /// Product layout depends on all field representations having been
@@ -330,11 +357,13 @@ impl<'a> Demand<'a> {
         &mut self,
         ty: barb::TypeId,
         product: barb::TypeId,
-    ) -> Result<Option<Storage>, String> {
+    ) -> Result<Result<Storage, Cause>, String> {
         if product != ty {
             self.type_(product)?;
             let inner = self.carries[product.index()];
-            return Ok(matches!(inner, Storage::Flat(_) | Storage::Erased).then_some(inner));
+            return Ok(matches!(inner, Storage::Flat(_) | Storage::Erased)
+                .then_some(inner)
+                .ok_or(Cause::WrappedCell));
         }
         let barb::TypeShape::Product { constructor } = barb::type_shape(self.program, ty) else {
             unreachable!("a flattened type is a product");
@@ -350,7 +379,7 @@ impl<'a> Demand<'a> {
                 leaves.extend_from_slice(classes(&self.leaves, &carried));
             }
         }
-        Ok((leaves.len() <= FLAT_LEAVES).then(|| {
+        Ok(flat_product(leaves.len()).map(|()| {
             if leaves.is_empty() {
                 Storage::Erased
             } else {
@@ -361,19 +390,17 @@ impl<'a> Demand<'a> {
 
     /// A sum's layout by value where it is narrow enough: its tag, then a slot
     /// for each leaf of its widest constructor, class by class.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "demanding the fields and laying out their slots are one decision"
-    )]
     pub(super) fn tag(
         &mut self,
         ty: barb::TypeId,
         sum: barb::TypeId,
-    ) -> Result<Option<Storage>, String> {
+    ) -> Result<Result<Storage, Cause>, String> {
         if sum != ty {
             self.type_(sum)?;
             let inner = self.carries[sum.index()];
-            return Ok(matches!(inner, Storage::Tagged(_)).then_some(inner));
+            return Ok(matches!(inner, Storage::Tagged(_))
+                .then_some(inner)
+                .ok_or(Cause::WrappedCell));
         }
         let ctors: Vec<_> = (0..self.program.ctors(ty).len())
             .map(|tag| {
@@ -386,12 +413,37 @@ impl<'a> Demand<'a> {
                 self.type_(field)?;
             }
         }
+        let SumSlots { scalars, slots } = match self.sum_slots(&ctors) {
+            Ok(slots) => slots,
+            Err(cause) => return Ok(Err(cause)),
+        };
+        if let Err(cause) =
+            by_value_sum(1 + scalars.len() + slots.iter().map(Vec::len).sum::<usize>())
+        {
+            return Ok(Err(cause));
+        }
+        let most = u64::try_from(ctors.len() - 1).expect("a sane constructor count");
+        let mut leaves = vec![Class::Bounded(barb::Bounds {
+            low: 0,
+            high: Some(most),
+        })];
+        leaves.extend(scalars);
+        for carried in slots.iter().flatten() {
+            leaves.push(match carried[0] {
+                Class::Natural => Class::Natural,
+                _ => self.typing.slot(carried),
+            });
+        }
+        Ok(Ok(Storage::Tagged(append_range(&mut self.leaves, &leaves))))
+    }
+
+    fn sum_slots(&self, ctors: &[barb::CtorId]) -> Result<SumSlots, Cause> {
         let word = crate::ir::WordWidth::new(self.routines.word());
         let mut scalars: Vec<Class> = Vec::new();
         // What each constructor holds in each slot of each kind holding a
         // claim.
         let mut slots: [Vec<Vec<Class>>; COUNTED] = Default::default();
-        for &ctor in &ctors {
+        for &ctor in ctors {
             let mut scalar = 0;
             let mut here = [0; COUNTED];
             for at in 0..self.program.fields(ctor).len() {
@@ -418,30 +470,12 @@ impl<'a> Demand<'a> {
                             scalar += 1;
                         }
                         // An address has no safe inactive value.
-                        _ => return Ok(None),
+                        _ => return Err(Cause::InactiveAddress),
                     }
                 }
             }
         }
-        if 1 + scalars.len() + slots.iter().map(Vec::len).sum::<usize>() > TAGGED_LEAVES {
-            return Ok(None);
-        }
-        let most = u64::try_from(ctors.len() - 1).expect("a sane constructor count");
-        let mut leaves = vec![Class::Bounded(barb::Bounds {
-            low: 0,
-            high: Some(most),
-        })];
-        leaves.extend(scalars);
-        for carried in slots.iter().flatten() {
-            leaves.push(match carried[0] {
-                Class::Natural => Class::Natural,
-                _ => self.typing.slot(carried),
-            });
-        }
-        Ok(Some(Storage::Tagged(append_range(
-            &mut self.leaves,
-            &leaves,
-        ))))
+        Ok(SumSlots { scalars, slots })
     }
 
     fn type_fields(&mut self, ty: barb::TypeId) -> Result<(), String> {
@@ -581,85 +615,6 @@ pub(super) fn reachable(
             | barb::TypeShape::Spine { .. } => true,
         }
     })
-}
-
-fn represent(program: &barb::Program, id: barb::TypeId) -> Result<Storage, String> {
-    let name = program.name(program.type_(id).name);
-    let mut represented = id;
-    for _ in 0..program.types().len() {
-        match barb::type_shape(program, represented) {
-            barb::TypeShape::Uninhabited | barb::TypeShape::Unit { .. } => {
-                return Ok(Storage::Erased);
-            }
-            barb::TypeShape::Enumeration => return Ok(Storage::Scalar),
-            barb::TypeShape::Wrapper { field, .. } => represented = field,
-            barb::TypeShape::Natural { .. } => {
-                // The value's bounds, not just its type, determine its width.
-                return Ok(Storage::Scalar);
-            }
-            barb::TypeShape::Sequence { .. } => return Ok(Storage::Seq(barb::Range::EMPTY)),
-            barb::TypeShape::Spine { .. }
-            | barb::TypeShape::Product { .. }
-            | barb::TypeShape::Sum => {
-                return Ok(Storage::Cell(crate::ir::TypeId::ERASED));
-            }
-        }
-    }
-    Err(format!("`{name}` has a cyclic transparent representation"))
-}
-
-/// Wrappers may carry a flat product without using extra slots.
-fn flattened(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> {
-    let product = peeled(program, id)?;
-    let barb::TypeShape::Product { constructor } = barb::type_shape(program, product) else {
-        return None;
-    };
-    let mut seen = vec![false; program.types().len()];
-    let mut waiting = program.fields(constructor).to_vec();
-    while let Some(field) = waiting.pop() {
-        let field = peeled(program, field)?;
-        if field == product {
-            return None;
-        }
-        if std::mem::replace(&mut seen[field.index()], true) {
-            continue;
-        }
-        if let barb::TypeShape::Product { constructor } = barb::type_shape(program, field) {
-            waiting.extend_from_slice(program.fields(constructor));
-        }
-    }
-    Some(product)
-}
-
-/// Wrappers may carry a tagged union without using extra slots.
-fn summed(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> {
-    let sum = peeled(program, id)?;
-    if barb::type_shape(program, sum) != barb::TypeShape::Sum {
-        return None;
-    }
-    let mut seen = vec![false; program.types().len()];
-    let mut waiting: Vec<_> = program
-        .ctors(sum)
-        .iter()
-        .flat_map(|ctor| program.types_of(ctor.fields))
-        .copied()
-        .collect();
-    while let Some(field) = waiting.pop() {
-        if field == sum {
-            return None;
-        }
-        if std::mem::replace(&mut seen[field.index()], true) {
-            continue;
-        }
-        waiting.extend(
-            program
-                .ctors(field)
-                .iter()
-                .flat_map(|ctor| program.types_of(ctor.fields))
-                .copied(),
-        );
-    }
-    Some(sum)
 }
 
 pub(super) fn field_carried(

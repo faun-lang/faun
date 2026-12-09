@@ -24,6 +24,19 @@ pub enum CodeSpace {
     Scarce,
 }
 
+/// Where an internal call transfers values.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum CallAbi {
+    #[default]
+    Direct,
+    Registers {
+        arguments: usize,
+        results: usize,
+    },
+    Wasm,
+    ZeroPage,
+}
+
 /// A backend supplies everything below the IR.
 /// Shared preparation checks representation before target-specific ABI and
 /// image checks.
@@ -95,6 +108,10 @@ pub trait Target: fmt::Debug {
     /// Names an unsupported target-specific program shape.
     fn limits(&self, _program: &Program) -> Result<(), String> {
         Ok(())
+    }
+
+    fn call_abi(&self) -> CallAbi {
+        CallAbi::Direct
     }
 
     /// Preparation packs excess values into a cell before [`Self::limits`]
@@ -203,7 +220,7 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports invalid IR or an unsupported representation.
     fn prepare(&self, program: &Program) -> Result<Program, String> {
-        prepare_watching(self, program, &mut |_, _| {})
+        prepare_watching(self, program, &mut |_, _| {}, None)
     }
 
     /// [`Self::prepare`], passing each of [`PREPARATION_PASSES`] and the
@@ -212,7 +229,21 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports invalid IR or a representation this target cannot safely emit.
     fn prepare_watched(&self, program: &Program, watch: Watch<'_>) -> Result<Program, String> {
-        prepare_watching(self, program, watch)
+        prepare_watching(self, program, watch, None)
+    }
+
+    /// Fit and legalize while recording physical layouts and call contracts.
+    ///
+    /// # Errors
+    /// Reports invalid IR or an unsupported representation.
+    fn prepare_reported(
+        &self,
+        program: &Program,
+        report: &mut crate::ir::Report,
+    ) -> Result<(), String> {
+        report.call_abi(self.call_abi());
+        prepare_watching(self, program, &mut |_, _| {}, Some(report))?;
+        Ok(())
     }
 
     /// Acceptance checks widths using this target's word size.
@@ -297,11 +328,12 @@ fn prepare_watching<T: Target + ?Sized>(
     target: &T,
     program: &Program,
     watch: Watch<'_>,
+    report: Option<&mut crate::ir::Report>,
 ) -> Result<Program, String> {
     let [_, _, _, _, _, _, legal, ..] = PREPARATION_PASSES;
     let [.., choices, remainders, steady, counters, rotate] = PREPARATION_PASSES;
     let program = &fitted(target, program, watch)?;
-    let mut prepared = crate::ir::legalize(program, runtime_config(target))?;
+    let mut prepared = crate::ir::legalize_reporting(program, runtime_config(target), report)?;
     // Known word constants need the target width even without layout-dependent
     // runtime objects.
     let word_bits = target.word();

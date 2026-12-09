@@ -31,6 +31,7 @@ pub(super) use runtime::{acquire_input, allocate, input_storage};
 
 use std::collections::BTreeMap;
 
+use super::ListForm;
 use super::block::Overlap;
 use super::cell::{Claims, Families, Family, Last, Releases, byte_offset, number};
 use super::natural::{Helper, Library as NaturalLibrary, SmallPaths};
@@ -60,11 +61,12 @@ pub(super) enum Header {
 }
 
 impl Header {
-    pub(super) fn of(element: &Packed) -> Self {
-        if element.managed().next().is_some() {
-            Self::Described
-        } else {
-            Self::Scalar
+    pub(super) const fn fields(self) -> &'static str {
+        match self {
+            Self::Scalar => "block size, count, capacity",
+            Self::Described => {
+                "block size, count, capacity and flag, first live slot, end of live slots, variant"
+            }
         }
     }
 
@@ -141,6 +143,7 @@ const INLINE_GIVING: usize = 2;
 /// its buffer and the claims it holds.
 #[derive(Clone, Copy)]
 pub(super) struct Element<'a> {
+    pub form: ListForm,
     pub packed: &'a Packed,
     pub held: &'a Held,
 }
@@ -167,7 +170,13 @@ impl Held {
     }
 }
 
-type Key = (u64, Vec<(u64, u64)>, Held);
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    form: ListForm,
+    stride: u64,
+    managed: Vec<(u64, u64)>,
+    held: Held,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Growth {
@@ -245,6 +254,20 @@ impl Placed {
 }
 
 impl Element<'_> {
+    fn address(
+        self,
+        b: &mut Builder<'_>,
+        buffer: ValueId,
+        index: ValueId,
+        word_bits: u16,
+    ) -> ValueId {
+        self.form.read(b, buffer, self.packed, index, word_bits)
+    }
+
+    fn header(self) -> Header {
+        self.form.header(self.packed)
+    }
+
     /// What taking a claim to what an element holds depends on: how it is
     /// laid out, and the code the address of each cell it holds has.
     fn taken(self) -> (u64, Vec<(u64, u64)>, Vec<Option<u64>>) {
@@ -255,11 +278,12 @@ impl Element<'_> {
 
 fn key(element: Element<'_>) -> Key {
     let packed = element.packed;
-    (
-        packed.size,
-        packed.managed().collect(),
-        element.held.clone(),
-    )
+    Key {
+        form: element.form,
+        stride: element.form.step(packed),
+        managed: packed.managed().collect(),
+        held: element.held.clone(),
+    }
 }
 
 impl Library {
@@ -368,7 +392,7 @@ impl Library {
             zero,
         );
         let at = b.binary(Binary::Add, front, index);
-        let written = self.element(b, owned, element.packed, at);
+        let written = element.address(b, owned, at, self.word_bits);
         [owned, front, written]
     }
 
@@ -394,7 +418,7 @@ impl Library {
             &[A],
             |b| {
                 let at = b.binary(Binary::Add, start, index);
-                let place = self.element(b, buffer, element.packed, at);
+                let place = element.address(b, buffer, at, self.word_bits);
                 for (&(offset, kind), &last) in leaves.iter().zip(&element.held.leaves) {
                     let bytes = number(b, offset);
                     let leaf = byte_offset(b, place, bytes);
@@ -420,7 +444,7 @@ impl Library {
         index: ValueId,
     ) -> [ValueId; 3] {
         let at = b.binary(Binary::Add, start, index);
-        let written = self.element(b, buffer, element.packed, at);
+        let written = element.address(b, buffer, at, self.word_bits);
         [buffer, start, written]
     }
 
@@ -513,7 +537,7 @@ impl Library {
                 if self.copied_width(element.packed).is_some() {
                     self.turn(b, element.packed, from_run);
                 } else {
-                    let first = self.element(b, from, element.packed, from_start);
+                    let first = element.address(b, from, from_start, self.word_bits);
                     let stride = number(b, element.packed.size);
                     b.call(copies.reverse, &[first, count, stride]);
                 }
@@ -551,11 +575,11 @@ impl Library {
             room,
             count,
         );
-        let into = self.element(b, room, element.packed, front);
+        let into = element.address(b, room, front, self.word_bits);
         let one = number(b, 1);
         let past = b.binary(Binary::Add, from_start, count);
         let last = b.binary(Binary::Sub, past, one);
-        let last = self.element(b, from, element.packed, last);
+        let last = element.address(b, from, last, self.word_bits);
         if let Some(width) = self.copied_width(element.packed) {
             copy_run(
                 b,
@@ -646,8 +670,8 @@ impl Library {
         let one = number(b, 1);
         let past = b.binary(Binary::Add, from_start, count);
         let last = b.binary(Binary::Sub, past, one);
-        let last = self.element(b, buffer, element.packed, last);
-        let into = self.element(b, fresh, element.packed, front);
+        let last = element.address(b, buffer, last, self.word_bits);
+        let into = element.address(b, fresh, front, self.word_bits);
         copy_run(
             b,
             width,
@@ -655,9 +679,9 @@ impl Library {
             BufferMove::new(last, count, into),
             CopyOrder::Reverse,
         );
-        let rest = self.element(b, buffer, element.packed, start);
+        let rest = element.address(b, buffer, start, self.word_bits);
         let after = b.binary(Binary::Add, front, count);
-        let after = self.element(b, fresh, element.packed, after);
+        let after = element.address(b, fresh, after, self.word_bits);
         let run = BufferMove::new(rest, len, after);
         self.copy_forward(b, width, element.packed.size, run, Overlap::Disjoint);
         let last = element.held.last();
@@ -861,7 +885,7 @@ impl Library {
             in_place_or_after(b, Growing { after, one }, sequence, both)
         };
         let end = b.binary(Binary::Add, front, sequence.len);
-        let into = self.element(b, room, element.packed, end);
+        let into = element.address(b, room, end, self.word_bits);
         [room, front, into]
     }
 
@@ -878,7 +902,7 @@ impl Library {
         let room = has_room_after(b, sequence);
         let [room, front] = in_place_or_after(b, Growing { after, one }, sequence, room);
         let end = b.binary(Binary::Add, front, sequence.len);
-        let into = self.element(b, room, element.packed, end);
+        let into = element.address(b, room, end, self.word_bits);
         [room, front, into]
     }
 
@@ -961,8 +985,8 @@ impl Library {
         let room = b.call_one(after, &[first, first_start, first_len, then_len]);
         let start = kept_start(b, first, room, first_start);
         let end = b.binary(Binary::Add, start, first_len);
-        let into = self.element(b, room, element.packed, end);
-        let from = self.element(b, then, element.packed, then_start);
+        let into = element.address(b, room, end, self.word_bits);
+        let from = element.address(b, then, then_start, self.word_bits);
         self.copy(b, element, BufferMove::new(from, then_len, into));
         b.call(element.held.buffer, &[then]);
         [room, start]
@@ -1008,7 +1032,7 @@ impl Library {
         let room = b.call_one(after, &[first, first_start, first_len, then_len]);
         let start = kept_start(b, first, room, first_start);
         let end = b.binary(Binary::Add, start, first_len);
-        let into = self.element(b, room, element.packed, end);
+        let into = element.address(b, room, end, self.word_bits);
         let source = b.if_(
             inside,
             &[A, W],
@@ -1019,7 +1043,7 @@ impl Library {
             },
             |b| b.yield_(&[then, then_start]),
         );
-        let from = self.element(b, source[0], element.packed, source[1]);
+        let from = element.address(b, source[0], source[1], self.word_bits);
         self.copy(b, element, BufferMove::new(from, then_len, into));
         Self::release_where(
             b,
@@ -1064,7 +1088,7 @@ impl Library {
         let first_alone = b.compare(Relation::Equal, refs, one);
         let end = b.binary(Binary::Add, first.start, first.len);
         let after = b.both(first_alone, |b| {
-            let capacity = Header::of(element.packed).capacity(b, first.buffer, self.word_bits);
+            let capacity = element.header().capacity(b, first.buffer, self.word_bits);
             let past = b.binary(Binary::Add, end, then.len);
             let short = b.compare(Relation::Less, capacity, past);
             b.binary(Binary::Sub, one, short)
@@ -1079,8 +1103,8 @@ impl Library {
                     b.yield_(&joined);
                     return;
                 }
-                let into = self.element(b, first.buffer, element.packed, end);
-                let from = self.element(b, then.buffer, element.packed, then.start);
+                let into = element.address(b, first.buffer, end, self.word_bits);
+                let from = element.address(b, then.buffer, then.start, self.word_bits);
                 let moved = BufferMove::new(from, then.len, into);
                 self.copy(b, element, moved);
                 b.call(element.held.buffer, &[then.buffer]);
@@ -1157,8 +1181,8 @@ impl Library {
             room,
             first_len,
         );
-        let into = self.element(b, room, element.packed, front);
-        let from = self.element(b, first, element.packed, first_start);
+        let into = element.address(b, room, front, self.word_bits);
+        let from = element.address(b, first, first_start, self.word_bits);
         self.copy(b, element, BufferMove::new(from, first_len, into));
         b.call(element.held.buffer, &[first]);
         [room, front]
@@ -1190,9 +1214,9 @@ impl Library {
     ) -> [ValueId; 2] {
         let [owned, front] = self.own(b, element, sequence);
         let read = b.binary(Binary::Add, front, from);
-        let read = self.element(b, owned, element.packed, read);
+        let read = element.address(b, owned, read, self.word_bits);
         let written = b.binary(Binary::Add, front, to);
-        let written = self.element(b, owned, element.packed, written);
+        let written = element.address(b, owned, written, self.word_bits);
         if let Some(width) = self.copied_width(element.packed) {
             let run = BufferMove::new(read, count, written);
             self.copy_forward(b, width, element.packed.size, run, Overlap::Downward);
@@ -1228,7 +1252,7 @@ impl Library {
                 b.yield_(&[front]);
             },
             |b| {
-                let capacity = Header::of(element.packed).capacity(b, room, self.word_bits);
+                let capacity = element.header().capacity(b, room, self.word_bits);
                 let longer = b.binary(Binary::Add, len, added);
                 let front = b.binary(Binary::Sub, capacity, longer);
                 b.yield_(&[front]);
@@ -1243,15 +1267,23 @@ impl Library {
         element: &Packed,
         index: ValueId,
     ) -> ValueId {
-        let stride = number(b, element.size);
-        element_at(
-            b,
-            buffer,
-            Header::of(element),
-            stride,
-            index,
-            self.word_bits,
-        )
+        ListForm::Slice.read(b, buffer, element, index, self.word_bits)
+    }
+}
+
+impl ListForm {
+    pub(super) fn read(
+        self,
+        b: &mut Builder<'_>,
+        buffer: ValueId,
+        element: &Packed,
+        index: ValueId,
+        word_bits: u16,
+    ) -> ValueId {
+        let stride = number(b, self.step(element));
+        match self {
+            Self::Slice => element_at(b, buffer, self.header(element), stride, index, word_bits),
+        }
     }
 }
 
@@ -1402,6 +1434,7 @@ impl<'a> Objects<'a> {
 
     fn element(self, held: &'a HeldElements, family: Family, shape: ShapeId) -> Element<'a> {
         Element {
+            form: self.families.list_form(family).expect("a buffer family"),
             packed: &self.packed[shape.index()],
             held: &held[&(family, shape)],
         }
@@ -1452,7 +1485,9 @@ fn define_releases(
             .families
             .elements(family)
             .any(|shape| !objects.holds_claims(shape));
-        define_release(program, runtime, release, (&elements, scalars));
+        match objects.families.list_form(family).expect("a buffer family") {
+            ListForm::Slice => define_release(program, runtime, release, (&elements, scalars)),
+        }
     }
 }
 
@@ -1580,7 +1615,7 @@ fn copies_needed(
     let reversed: Vec<u64> = routines
         .keys()
         .filter(|(growth, _)| *growth == Growth::Prepend)
-        .map(|(_, key)| key.0)
+        .map(|(_, key)| key.stride)
         .collect();
     routines
         .keys()
@@ -1630,27 +1665,29 @@ fn define_growth(
     runtime: Runtime,
     Numbered { n, grow }: Numbered,
 ) -> FunctionId {
-    match growth {
-        Growth::Push => {
+    match (layout.element.form, growth) {
+        (ListForm::Slice, Growth::Push) => {
             let id = program.declare(&format!("seq.reserve.{n}"), &[A, W, W], &[A]);
             define_reserve(program, id, layout, grow);
             id
         }
-        Growth::Prepend => {
+        (ListForm::Slice, Growth::Prepend) => {
             let id = program.declare(&format!("seq.room.{n}"), &[A, W, W, W], &[A]);
             define_room(program, id, layout, grow);
             id
         }
-        Growth::Extend => {
+        (ListForm::Slice, Growth::Extend) => {
             let id = program.declare(&format!("seq.after.{n}"), &[A, W, W, W], &[A]);
             define_after(program, id, layout, runtime, grow);
             id
         }
-        Growth::Replace => {
+        (ListForm::Slice, Growth::Replace) => {
             let id = program.declare(&format!("seq.own.{n}"), &[A, W, W, W], &[A]);
             define_own(program, id, layout, runtime, grow);
             id
         }
-        Growth::Join => unreachable!("the join routine must be built from its callees"),
+        (ListForm::Slice, Growth::Join) => {
+            unreachable!("the join routine must be built from its callees")
+        }
     }
 }
