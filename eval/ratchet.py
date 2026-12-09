@@ -53,6 +53,8 @@ TARGETS = (X86, WASM, MOS)
 # count; its peak memory; its image; and the instructions the compiler ran to
 # build it.
 METRICS = ("speed", "memory", "size", "compile")
+FAULTS = ("minor_faults", "major_faults")
+SIMULATED = ("simulated_last_level_misses", "simulated_branch_mispredicts")
 UNITS = {
     X86: ("instructions", "KiB resident", "bytes", "instructions"),
     WASM: ("fuel", "bytes of linear memory touched", "bytes", "instructions"),
@@ -412,10 +414,13 @@ def run(target, image, arguments, stdin, out, *, bulk=False):
     errors = done.stderr.decode(errors="replace")
     code, taken = done.returncode, {}
     if target == X86 and code == 0:
-        ns, rss, instructions, cpu, branches = map(int, metrics.read_text().split())
+        ns, rss, instructions, cpu, branches, minor, major = map(
+            int, metrics.read_text().split()
+        )
         taken = {"speed": instructions if instructions >= 0 else None}
         taken |= {"memory": rss, "ns": ns, "cpu_ns": cpu}
         taken |= {"branches": branches if branches >= 0 else None}
+        taken |= dict(zip(FAULTS, (minor, major)))
     elif target == WASM and code == 0:
         code, fuel, held, ns, bulk_bytes = map(int, done.stdout.split())
         taken = {"speed": fuel, "memory": held, "ns": ns}
@@ -540,7 +545,7 @@ def faun_build(side, target, workload, directory, file="main.fn"):
         return None, "build: timeout", None, {}
     taken = {}
     if metrics.exists():
-        ns, rss, instructions, _, _ = map(int, metrics.read_text().split())
+        ns, rss, instructions, *_ = map(int, metrics.read_text().split())
         taken = {"instructions": instructions, "ns": ns, "rss_kib": rss}
     wrote = re.search(r"^wrote (.+)$", done.stdout, re.M)
     if done.returncode or not wrote:
@@ -593,13 +598,27 @@ def faun_cell(side, label, target, workload, check, oracle, work, file="main.fn"
     return (
         cell
         | {k: said.get(k) for k in ("speed", "memory", "ns", "branches")}
+        | fault_measures(said)
         | wasm_measures(said)
         | {"image": str(image)}
     )
 
 
 # What a cell keeps of its run, and loses where it, or its twin, ran wrong.
-RAN = ("speed", "memory", "ns", "branches", "image", "bulk_bytes", "adjusted_fuel")
+RAN = (
+    "speed",
+    "memory",
+    "ns",
+    "branches",
+    "image",
+    "bulk_bytes",
+    "adjusted_fuel",
+    *FAULTS,
+)
+
+
+def fault_measures(run):
+    return {k: run[k] for k in FAULTS if k in run}
 
 
 def wasm_measures(run):
@@ -638,7 +657,11 @@ def c_cell(target, workload, oracle, work):
         said["status"] = "wrong output"
     if said["status"] != "ok":
         return {"status": said["status"]}
-    measures = {k: said.get(k) for k in ("speed", "memory", "ns")} | wasm_measures(said)
+    measures = (
+        {k: said.get(k) for k in ("speed", "memory", "ns")}
+        | fault_measures(said)
+        | wasm_measures(said)
+    )
     return {
         "status": "ok",
         "size": image.stat().st_size,
@@ -1227,7 +1250,11 @@ def estimate_cell(valgrind, workload, sides, oracle, include_cycles):
                 counts = cycles.estimate(
                     valgrind, image, arguments, stdin, expected["stdout"], SECONDS
                 )
-                estimates[digest] = {"rep_bytes": counts.rep_bytes}
+                estimates[digest] = {
+                    "rep_bytes": counts.rep_bytes,
+                    SIMULATED[0]: counts.last_level_misses,
+                    SIMULATED[1]: counts.branch_mispredicts,
+                }
                 if include_cycles:
                     estimates[digest]["estimated_cycles"] = counts.estimated_cycles
             except (
@@ -1323,6 +1350,7 @@ def table(cells, scored):
         lines.append(f"{heading:22}" + "".join(labels))
         lines.append(f"{'':22}" + "".join(columns))
         lines += table_rows(cells, probing, mean)
+    lines += diagnostic_rows(cells)
     lines += family_rows(scored["spreads"])
     lines += changed_lines(scored["changed"])
     moved = sorted(
@@ -1342,6 +1370,48 @@ def table(cells, scored):
     for (target, name), status in failing:
         lines.append(f"  not running: {target} {name}: {status}")
     return "\n".join(lines)
+
+
+def diagnostic_rows(cells):
+    lines = []
+    for keys, title, labels in (
+        (FAULTS, "page faults", ("minor faults", "major faults")),
+        (SIMULATED, "simulated events", ("last-level misses", "branch mispredicts")),
+    ):
+        rows = matched_totals(cells, keys)
+        if rows:
+            lines.append(
+                f"x86-64 {title}, incumbent → candidate (sums over matched cells)"
+            )
+            lines.append(f"  {'':9} {'cells':>5} {labels[0]:>24} {labels[1]:>24}")
+            lines.extend(rows)
+    return lines
+
+
+def matched_totals(cells, keys):
+    rows = []
+    for probing, label in ((False, "workloads"), (True, "probes")):
+        paired = [
+            sides
+            for (target, name), sides in cells.items()
+            if target == X86
+            and name.startswith(PROBE) == probing
+            and all(
+                k in sides[side] for side in ("incumbent", "candidate") for k in keys
+            )
+        ]
+        if paired:
+            columns = [
+                " → ".join(
+                    f"{sum(pair[side][key] for pair in paired):,}"
+                    for side in ("incumbent", "candidate")
+                )
+                for key in keys
+            ]
+            rows.append(
+                f"  {label:9} {len(paired):>5} {columns[0]:>24} {columns[1]:>24}"
+            )
+    return rows
 
 
 def changed_lines(changed):
