@@ -23,9 +23,9 @@ bounded/neighbours-length.fn	List<List<U8>> elements	Bounded	eligible	-
 bounded/short-names.fn	}.name	Bounded	gap	no upper bound on stored length
 bounded/short-names-record-helper.fn	}.name	Bounded	gap	no upper bound on stored length
 bounded/short-names-compare.fn	}.name	Bounded	gap	no upper bound on stored length
-bounded/dealt-hands.fn	List<List<U8>> elements	Bounded	gap	no upper bound on stored length
-bounded/dealt-hands-map.fn	List<List<U8>> elements	Bounded	gap	no upper bound on stored length
-bounded/dealt-hands-helper.fn	List<List<U8>> elements	Bounded	gap	no upper bound on stored length
+bounded/dealt-hands.fn	List<List<U8>> elements	Bounded	partial	no upper bound on stored length
+bounded/dealt-hands-map.fn	List<List<U8>> elements	Bounded	partial	no upper bound on stored length
+bounded/dealt-hands-helper.fn	List<List<U8>> elements	Bounded	partial	no upper bound on stored length
 slices/csv.fn	List<Str> elements	Slices of one source	gap	the slices do not have one outer list to hold their source
 slices/csv-reverse.fn	List<Str> elements	Slices of one source	gap	the slices do not have one outer list to hold their source
 slices/csv-search.fn	List<Str> elements	Slices of one source	gap	the slices do not have one outer list to hold their source

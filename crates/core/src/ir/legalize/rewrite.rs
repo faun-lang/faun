@@ -60,6 +60,7 @@ enum BufferOwnership {
 }
 
 pub(super) struct Pass<'a> {
+    pub(super) byte_borrows: crate::ir::data_layout::ByteBorrows,
     pub(super) checked_words: crate::ir::bounds::CheckedWords,
     pub(super) read_room: Option<InputStorage>,
     pub(super) plan: Plan,
@@ -279,6 +280,9 @@ impl Pass<'_> {
     }
 
     fn release_value(&self, b: &mut Builder, old: ValueId) {
+        if self.byte_borrows.contains(old) {
+            return;
+        }
         if let Some(&head) = self.root_heads.borrow().get(&old) {
             b.call(self.chunks.expect("region root").release, &[head]);
         } else {
@@ -295,6 +299,9 @@ impl Pass<'_> {
 
     /// Take another claim to `old`, of `class`.
     fn retained(&self, b: &mut Builder, class: Class, old: ValueId) {
+        if self.byte_borrows.contains(old) {
+            return;
+        }
         let value = self.value(old);
         match class {
             Class::Natural => {
@@ -669,7 +676,11 @@ impl Pass<'_> {
             index,
         }: PackedField<'_>,
     ) -> ValueId {
-        let leaf = packed.leaves[usize::try_from(index).expect("checked leaf index")];
+        let index = usize::try_from(index).expect("checked leaf index");
+        if let Some(value) = packed.read_stored(b, object, at, index) {
+            return value;
+        }
+        let leaf = packed.leaves[index];
         let represented = representation(class);
         let Some(width) = leaf.width else {
             // What takes no room can only be zero.
@@ -825,6 +836,10 @@ impl Pass<'_> {
         };
         let typed = self.element(operands[0], shape);
         let [owned, front, element] = sequences.replace_unique(b, typed, sequence, index);
+        if packed.has_stored() {
+            Self::store_leaves(b, Payload::new(element, 0), packed, &claimed);
+            return [owned, front];
+        }
         let units = packed
             .units
             .iter()
@@ -1041,16 +1056,28 @@ impl Pass<'_> {
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
         let start = word(b, start);
-        let element = if self.is_destination_buffer(source) {
-            region::Buffers::field(b, buffer, start)
+        let payload = if self.is_destination_buffer(source) {
+            Payload::new(region::Buffers::field(b, buffer, start), 0)
         } else {
-            self.list_form(source)
-                .read(b, buffer, packed, start, self.shapes.header.word_bits())
+            let form = self.list_form(source);
+            // The length, address and scalar leaves can share the index
+            // calculation. Fold the header into each leaf's displacement.
+            if packed.has_stored() && packed.managed().next().is_none() {
+                let stride = b.constant(Class::Word, form.step(packed));
+                let skipped = b.binary(Binary::Mul, start, stride);
+                let at = crate::ir::cell::byte_offset(b, buffer, skipped);
+                Payload::new(at, form.header(packed).words() * self.word_bytes)
+            } else {
+                // Keep the text address separate where reads of the other leaves
+                // can call the reference-count runtime before the text is read.
+                let element = form.read(b, buffer, packed, start, self.shapes.header.word_bits());
+                Payload::new(element, 0)
+            }
         };
         self.load_leaf(
             b,
             old_result,
-            Payload::new(element, 0),
+            payload,
             PackedField {
                 layout: packed,
                 index,
@@ -2010,6 +2037,7 @@ impl Pass<'_> {
             Op::Convert { value } => {
                 let class = self.source.class(results[0]);
                 match (self.source.class(value), class) {
+                    _ if self.source.fitted.contains(&results[0]) => b.fit_word(class, v(value)),
                     (Class::Natural, Class::Natural) | (Class::Cell(_), Class::Cell(_)) => v(value),
                     // A number narrower than half a word is an immediate.
                     (from, Class::Natural) if always_small(from, self.word_bits()) => {
@@ -2054,7 +2082,15 @@ impl Pass<'_> {
             Op::Call {
                 function,
                 args: operands,
-            } => return self.call(b, function, self.source.values(operands), results),
+            } => {
+                if let [result] = results
+                    && self.byte_borrows.contains(*result)
+                {
+                    let data = v(self.source.values(operands)[0]);
+                    return vec![super::super::data_layout::ByteView::slice_base(b, data)];
+                }
+                return self.call(b, function, self.source.values(operands), results);
+            }
             Op::If {
                 condition,
                 then_region,

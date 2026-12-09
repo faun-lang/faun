@@ -20,13 +20,32 @@ use graph::{Evidence, Graph, Node, Place, Site};
 pub(super) use summary::{Family, SiteLabel};
 
 pub(super) fn analyze(program: &Program, facts: &Facts, length_limit: Option<u64>) -> Vec<Family> {
+    evidence(program, facts, length_limit).families
+}
+
+pub(super) struct Stores {
+    pub(super) families: Vec<Family>,
+    pub(super) constants: BTreeMap<(CtorId, usize), SiteLabel>,
+    pub(super) positions: BTreeMap<(CtorId, usize), StoredBounds>,
+}
+
+pub(super) struct StoredBounds {
+    pub(super) bounds: Bounds,
+    pub(super) site: SiteLabel,
+}
+
+pub(super) fn evidence(program: &Program, facts: &Facts, length_limit: Option<u64>) -> Stores {
     let mut flow = Flow::new(program, facts);
     for id in program.function_ids() {
         if facts.is_called(id) || program.entry() == id {
             flow.function(id);
         }
     }
-    summary::summarize(program, flow.graph, length_limit)
+    Stores {
+        families: summary::summarize(program, flow.graph, length_limit),
+        constants: flow.constants,
+        positions: flow.positions,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -61,6 +80,8 @@ struct Flow<'a> {
     interfaces: Vec<Interface>,
     literals: BTreeMap<(TypeId, Box<[u8]>), usize>,
     list_fields: BTreeMap<TypeId, bool>,
+    constants: BTreeMap<(CtorId, usize), SiteLabel>,
+    positions: BTreeMap<(CtorId, usize), StoredBounds>,
 }
 
 impl<'a> Flow<'a> {
@@ -72,6 +93,8 @@ impl<'a> Flow<'a> {
             interfaces: Vec::new(),
             literals: BTreeMap::new(),
             list_fields: BTreeMap::new(),
+            constants: BTreeMap::new(),
+            positions: BTreeMap::new(),
         };
         flow.interfaces = program
             .function_ids()
@@ -157,21 +180,11 @@ impl<'a> Flow<'a> {
             }
             Expr::Static(constant) => self.constant(self.program.constant(constant), site),
             Expr::Con(ctor, args) => {
-                let args: Vec<_> = self
-                    .program
-                    .atoms(args)
-                    .iter()
-                    .map(|&atom| self.atom(locals, atom, site))
-                    .collect();
+                let args = self.arguments(site, id, args, locals);
                 self.construct(ctor, &args, bounds, site)
             }
             Expr::Call(function, args) => {
-                let args: Vec<_> = self
-                    .program
-                    .atoms(args)
-                    .iter()
-                    .map(|&atom| self.atom(locals, atom, site))
-                    .collect();
+                let args = self.arguments(site, id, args, locals);
                 self.call(function, &args, bounds, site)
             }
             Expr::Match(atom, arms) => {
@@ -179,6 +192,27 @@ impl<'a> Flow<'a> {
                 self.matched(value, arms, locals, bounds, site)
             }
         }
+    }
+
+    fn arguments(
+        &mut self,
+        site: Site,
+        id: ExprId,
+        args: barb::Range,
+        locals: &[Value],
+    ) -> Vec<Value> {
+        self.program
+            .atoms(args)
+            .iter()
+            .enumerate()
+            .map(|(at, &atom)| {
+                let mut value = self.atom(locals, atom, site);
+                if let Some(&bound) = self.facts.argument_bounds(id).get(at) {
+                    value.bounds = value.bounds.and(bound);
+                }
+                value
+            })
+            .collect()
     }
 
     fn atom(&mut self, locals: &[Value], atom: Atom, site: Site) -> Value {
@@ -379,6 +413,7 @@ impl<'a> Flow<'a> {
                 let field = self.field(owner, ctor, at);
                 self.graph.flow(node, field, site);
                 if sequence(self.program, value.ty).is_some() {
+                    self.note_store(ctor, at, value.bounds, site);
                     self.graph.note(
                         field,
                         Evidence::Stored {
@@ -390,6 +425,25 @@ impl<'a> Flow<'a> {
                 }
             }
         }
+    }
+
+    fn note_store(&mut self, ctor: CtorId, at: usize, bounds: Bounds, site: Site) {
+        if bounds.is_nothing() {
+            return;
+        }
+        self.positions
+            .entry((ctor, at))
+            .and_modify(|stored| {
+                let high = stored.bounds.high;
+                stored.bounds = stored.bounds.or(bounds);
+                if stored.bounds.high != high {
+                    stored.site = SiteLabel::from_barb(self.program, site);
+                }
+            })
+            .or_insert_with(|| StoredBounds {
+                bounds,
+                site: SiteLabel::from_barb(self.program, site),
+            });
     }
 
     fn field(&mut self, owner: Node, ctor: CtorId, at: usize) -> Node {
@@ -476,6 +530,11 @@ impl<'a> Flow<'a> {
         site: Site,
     ) {
         for (at, field) in fields {
+            if is_stored(self.program, ctor, at) {
+                self.constants
+                    .entry((ctor, at))
+                    .or_insert_with(|| SiteLabel::from_barb(self.program, site));
+            }
             let value = self.constant(field, site);
             self.write_fields(output, ctor, std::iter::once((at, value)), site);
         }

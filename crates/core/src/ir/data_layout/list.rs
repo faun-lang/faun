@@ -7,6 +7,122 @@ use crate::ir::natural::{Counted, Library};
 use crate::ir::packing::Packed;
 use crate::ir::{Binary, BufferSlice, Builder, Class, Direction, Offset, TypeId, ValueId, Width};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ir) enum StoredList {
+    Bounded { max: u8, length: StoredLength },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ir) enum StoredLength {
+    Exact,
+    InSlot,
+}
+
+impl StoredList {
+    pub(in crate::ir) fn bounded(max: u64, exact: bool) -> Option<Self> {
+        if max > 15 {
+            return None;
+        }
+        Some(Self::Bounded {
+            max: u8::try_from(max).expect("bounded byte length"),
+            length: if exact && max != 0 {
+                StoredLength::Exact
+            } else {
+                StoredLength::InSlot
+            },
+        })
+    }
+
+    pub(in crate::ir) const fn bytes(self) -> u8 {
+        let Self::Bounded { max, .. } = self;
+        max + self.prefix()
+    }
+
+    pub(in crate::ir) fn exact_length(self) -> Option<u64> {
+        match self {
+            Self::Bounded {
+                max,
+                length: StoredLength::Exact,
+            } => Some(u64::from(max)),
+            Self::Bounded {
+                length: StoredLength::InSlot,
+                ..
+            } => None,
+        }
+    }
+
+    const fn prefix(self) -> u8 {
+        match self {
+            Self::Bounded {
+                length: StoredLength::Exact,
+                ..
+            } => 0,
+            Self::Bounded {
+                length: StoredLength::InSlot,
+                ..
+            } => 1,
+        }
+    }
+
+    pub(in crate::ir) fn read_address(
+        self,
+        b: &mut Builder,
+        slot: ValueId,
+        offset: u64,
+    ) -> ValueId {
+        let offset = number(b, self.address_offset(offset));
+        byte_offset(b, slot, offset)
+    }
+
+    fn address_offset(self, slot: u64) -> u64 {
+        slot + u64::from(self.prefix())
+    }
+
+    pub(in crate::ir) fn read_length(self, b: &mut Builder, slot: ValueId, offset: i32) -> ValueId {
+        use StoredLength::{Exact, InSlot};
+        let Self::Bounded { max, length } = self;
+        match length {
+            Exact => number(b, u64::from(max)),
+            InSlot => b.load(Width::Byte, slot, Offset::Bytes(offset)),
+        }
+    }
+
+    pub(in crate::ir) fn store(self, b: &mut Builder, slot: ValueId, offset: u64, view: ByteView) {
+        let Self::Bounded { max, length } = self;
+        if self.prefix() != 0 {
+            let at = i32::try_from(offset).expect("checked object layout");
+            b.store(Width::Byte, slot, Offset::Bytes(at), view.len);
+        }
+        let data = self.read_address(b, slot, offset);
+        let len = match length {
+            StoredLength::Exact => number(b, u64::from(max)),
+            StoredLength::InSlot => view.len,
+        };
+        ByteView { len, ..view }.copy_to(b, data);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::ir) struct ByteView {
+    pub(in crate::ir) address: ValueId,
+    pub(in crate::ir) len: ValueId,
+}
+
+impl ByteView {
+    pub(in crate::ir) fn slice_base(b: &mut Builder, address: ValueId) -> ValueId {
+        let data = b.convert(Class::Word, address);
+        let prefix = number(b, Header::Scalar.words() * u64::from(b.word().bits() / 8));
+        let base = b.binary(Binary::Sub, data, prefix);
+        b.convert(Class::Address, base)
+    }
+
+    pub(in crate::ir) fn copy_to(self, b: &mut Builder, destination: ValueId) {
+        use crate::ir::block::{Block, BlockKind, Overlap};
+        let copy = Block::new(BlockKind::Copy(Overlap::DisjointShort));
+        b.block(copy, &[self.address, destination, self.len]);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ListForm {
     #[default]

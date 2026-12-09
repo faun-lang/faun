@@ -160,6 +160,8 @@ pub enum Match {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Overlap {
     Disjoint,
+    /// Disjoint runs at most 16 bytes long.
+    DisjointShort,
     /// The destination is at or below the source, and the bytes are copied
     /// from the lowest up, as moving a run towards its buffer's front needs.
     Downward,
@@ -169,6 +171,7 @@ impl std::fmt::Display for Block {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind = match self.kind {
             BlockKind::Copy(Overlap::Disjoint) => "copy",
+            BlockKind::Copy(Overlap::DisjointShort) => "copy_short",
             BlockKind::Copy(Overlap::Downward) => "copy_down",
             BlockKind::Fill => "fill",
             BlockKind::Difference => "difference",

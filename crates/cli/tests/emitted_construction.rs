@@ -111,6 +111,26 @@ fn bounded_decimals_are_written_in_the_join() {
 }
 
 #[test]
+fn writes_a_decimal_with_a_folded_length_in_the_join() {
+    let source = DECIMAL.replace("input % 1000", "input % 10");
+    let emitted = Emitted::of(Stage::Target, &source);
+    let main = emitted.function("main!");
+    assert_eq!(main.count("call seq.decimal_length("), 0);
+    assert_eq!(main.count("call nat_decimal_onto("), 0);
+    assert_eq!(main.count("call seq.concat_bytes("), 1);
+}
+
+#[test]
+fn a_prefix_shorter_than_the_decimal_keeps_its_formatter() {
+    let source = DECIMAL.replace("input % 1000", "10 + input % 10").replace(
+        "piece = n.to_str()",
+        "piece = Str.from_utf8(n.to_str().to_utf8().take(1)).ok_or(\"\")",
+    );
+    let emitted = Emitted::of(Stage::Target, &source);
+    assert!(emitted.function("main!").count("call nat_decimal_onto(") > 0);
+}
+
+#[test]
 fn decimal_joins_on_the_6502_keep_their_existing_formatter() {
     let emitted = Emitted::of_target(Stage::Claims, "mos6502-sim65", DECIMAL);
     let main = emitted.function("main!");

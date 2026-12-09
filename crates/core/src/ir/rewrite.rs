@@ -144,9 +144,11 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         symbols: source.symbols.clone(),
         shapes: source.shapes.clone(),
         shaped: source.shaped.clone(),
+        stored_lists: source.stored_lists.clone(),
         known: source.known.clone(),
         types: declared.types,
         convertible: rustc_hash::FxHashMap::default(),
+        fitted: rustc_hash::FxHashSet::default(),
     };
     for id in output.functions.ids() {
         if output.functions[id].body().is_some() {
@@ -504,7 +506,13 @@ impl<'a> Rebuild<'a> {
                 b.block(block, &self.args(operands)).into_iter().collect()
             }
             Op::Convert { value } => {
-                vec![b.convert(self.source.class(results[0]), self.value(value))]
+                let class = self.source.class(results[0]);
+                let value = self.value(value);
+                vec![if self.source.fitted.contains(&results[0]) {
+                    b.fit_word(class, value)
+                } else {
+                    b.convert(class, value)
+                }]
             }
             Op::Shift {
                 direction,
