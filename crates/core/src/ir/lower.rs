@@ -1033,6 +1033,7 @@ impl Lowering<'_> {
             && self.facts.result_bounds(function) != bounds
             && let LoweredValue::Flat { leaves, .. } = &value
             && self.sequences.contains(leaves)
+            && self.is_byte_sequence(self.barb.function(function).result)
         {
             let slice = b.list_slice(value.values());
             let len = b.fit_word(Class::Bounded(bounds), slice.len);
