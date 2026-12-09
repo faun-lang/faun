@@ -16,6 +16,7 @@ impl Display for Report {
             function.fmt(out)?;
         }
         self.write_expanded_pieces(out)?;
+        self.write_destination_calls(out)?;
         writeln!(out, "\nSpecialized functions")?;
         for variant in &self.variants {
             writeln!(
@@ -225,14 +226,14 @@ impl Display for super::Destination {
         for field in &self.fields {
             write!(out, " / {field}")?;
         }
-        if self.parameters.is_empty() {
-            return writeln!(out, " can be built in the caller's region");
+        match self.storage {
+            barb::Containment::Fresh => writeln!(out, " can be built in the caller's region"),
+            barb::Containment::InParameter(at) => {
+                writeln!(out, " can be built in the region of parameter {}", at + 1)
+            }
+            barb::Containment::Borrows(at) => writeln!(out, " borrows parameter {}", at + 1),
+            barb::Containment::Unknown => writeln!(out, " has no proved destination"),
         }
-        write!(out, " may retain storage from")?;
-        for &parameter in &self.parameters {
-            write!(out, " parameter {}", parameter + 1)?;
-        }
-        writeln!(out)
     }
 }
 

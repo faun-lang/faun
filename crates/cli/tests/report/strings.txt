@@ -23,7 +23,10 @@ Functions
 main!
   result 1: word (copied at program entry)
 texts
-  result may retain storage from parameter 2
+  result can be built in the region of parameter 2
+
+Destination calls
+start main! calling texts at line 13 of strings.fn: result may build in a region owned here, reset on exit edges of generated expression 20
 
 Specialized functions
 

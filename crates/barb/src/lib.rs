@@ -93,7 +93,7 @@ pub(crate) use ranges::Assumed;
 
 pub(crate) use constant::Shape;
 pub use counting::{BitCount, Count, Counts};
-pub use destinations::DestinationResult;
+pub use destinations::{Containment, DestinationCall, DestinationResult, Reset};
 pub use external_bounds::ExternalValueBounds;
 pub use facts::{Facts, Operation, SequenceOperation};
 pub use float_compare::FloatComparison;

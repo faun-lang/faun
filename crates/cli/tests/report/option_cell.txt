@@ -28,6 +28,10 @@ tree
   result 1: Tree (owned in registers)
   result can be built in the caller's region
 choices
-  result may retain storage from parameter 2
+  result can be built in the region of parameter 2
+
+Destination calls
+choices calling tree at line 14 of option_cell.fn: result is carried across a recursive call
+start main! calling choices at line 26 of option_cell.fn: result may build in a region owned here, reset after generated expression 19
 
 Specialized functions

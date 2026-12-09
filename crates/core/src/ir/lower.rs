@@ -94,6 +94,7 @@ pub(crate) fn lower_reporting(
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
         report.trace_families(program, facts, routines.length().high);
         record_returned_pieces(optimized, &callees, &mut machine, report);
+        report.note_destination_calls(program, optimized.destination_calls());
     }
 
     let lowering = lowering(demand, routines, callees, &mut machine);

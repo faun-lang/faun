@@ -256,6 +256,53 @@ impl Program {
         Some((&source.files[found.file], found.number))
     }
 
+    /// A call or use location, including source inlined from the host entry.
+    #[must_use]
+    pub fn destination_location(&self, id: FnId, expr: ExprId) -> Option<(&str, usize)> {
+        if let Expr::Call(callee, _) = self.expr(expr)
+            && self.has_multiple_call_signatures(callee)
+        {
+            return None;
+        }
+        self.expression_location(id, expr).or_else(|| {
+            let source = &self.source_sites.0;
+            let name = self.source_entry_name(id)?;
+            let term = self.source_term(expr)?;
+            let line = source.expressions.get(&(name, term)).copied().flatten()?;
+            Some((&*source.files[line.file], line.number))
+        })
+    }
+
+    fn has_multiple_call_signatures(&self, id: FnId) -> bool {
+        let name = |function: &Function| {
+            function
+                .variant
+                .as_ref()
+                .map_or(function.name, |variant| variant.original)
+        };
+        let callee = self.function(id);
+        self.function_ids().any(|other| {
+            let function = self.function(other);
+            name(function) == name(callee)
+                && (function.result != callee.result || self.params(other) != self.params(id))
+        })
+    }
+
+    fn source_entry_name(&self, id: FnId) -> Option<Symbol> {
+        if id != self.entry() {
+            return None;
+        }
+        let name = self.name(self.function(id).name).strip_prefix("start ")?;
+        let (file, _) = self.source_location(id)?;
+        let source = &self.source_sites.0;
+        let mut names = source.definitions.iter().filter_map(|(&definition, line)| {
+            (&*source.files[line.file] == file && self.name(definition) == name)
+                .then_some(definition)
+        });
+        let only = names.next()?;
+        names.next().is_none().then_some(only)
+    }
+
     /// A function's definition site where source locations were requested.
     #[must_use]
     pub fn source_location(&self, id: FnId) -> Option<(&str, usize)> {

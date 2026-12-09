@@ -1,4 +1,6 @@
-use super::{DestinationResult, ResultField};
+mod placements;
+
+use super::{Containment, DestinationResult, ResultField};
 use crate::{Builder, CtorId, FnId, Program, TypeId, constructor, fixture};
 
 struct Lists {
@@ -32,14 +34,21 @@ impl Lists {
         self.program.set_entry(id);
         crate::validate(&self.program).expect("valid Barb fixture");
         let facts = self.program.analyze();
-        crate::pieces::result_storage(&self.program, &facts).destinations[id.index()].clone()
+        crate::pieces::result_storage(&self.program, &facts)
+            .destinations
+            .results[id.index()]
+        .clone()
     }
 }
 
 fn result(fields: &[ResultField], parameters: &[usize]) -> DestinationResult {
     DestinationResult {
         fields: fields.into(),
-        parameters: parameters.into(),
+        storage: match *parameters {
+            [] => Containment::Fresh,
+            [at] => Containment::InParameter(at),
+            _ => Containment::Unknown,
+        },
     }
 }
 
@@ -137,7 +146,14 @@ fn rejects_returned_members_slices_and_previous_generations() {
             .define(f, |b, args| escape.value(b, args, &shape));
         let results = lists.report(f);
         match escape {
-            Escape::Return | Escape::Slice => assert!(results.is_empty(), "{escape:?}"),
+            Escape::Return => assert!(results.is_empty(), "{escape:?}"),
+            Escape::Slice => assert_eq!(
+                results,
+                [DestinationResult {
+                    fields: Box::new([]),
+                    storage: Containment::Borrows(1),
+                }]
+            ),
             _ => assert_eq!(results, [result(&[], &[1])], "{escape:?}"),
         }
     }
