@@ -1210,6 +1210,21 @@ impl Checker<'_> {
         }
         let buffer = self.sequence(*first)?;
         for &part in rest {
+            if self.program.class(part[0]).is_number() {
+                self.length(part[0])?;
+                if self.program.word().bits() != 64
+                    || !matches!(
+                        self.program.convertible.get(&part[1]),
+                        Some(Convertible::Constant(0))
+                    )
+                {
+                    return Err(
+                        "a decimal concatenation part needs a 64-bit word and zero start".into(),
+                    );
+                }
+                self.length(part[2])?;
+                continue;
+            }
             let other = self.sequence(part)?;
             if !self.program.fits(other, buffer) {
                 return Err("concatenated slices must have the same type".into());

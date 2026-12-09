@@ -6,14 +6,17 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::super::rewrite::Rebuild;
 use super::super::{
-    Binary, BufferSlice, Builder, Class, Effects, Known, KnownLeaves, Op, Program, RegionId,
-    ShapeId, TypeId, ValueId,
+    Binary, BufferSlice, Builder, Class, Effects, FunctionId, Known, KnownLeaves, Op, Program,
+    RegionId, ShapeId, TypeId, ValueId,
 };
+use super::decimal::{self, Decimal};
 
 #[derive(Default)]
 pub(super) struct Joins {
     joined: HashMap<ValueId, Concat>,
     removed: HashMap<ValueId, ValueId>,
+    decimals: HashMap<ValueId, Decimal>,
+    decimal_length: Option<FunctionId>,
 }
 
 impl Joins {
@@ -25,10 +28,51 @@ impl Joins {
     ) -> Self {
         let mut joins = Self::default();
         for (region, _) in source.regions.iter_enumerated() {
-            joins.region(source, uses, region, sequence_limit);
+            joins.region(source, uses, region, sequence_limit, word_bits == 64);
         }
         joins.keep_profitable(source, word_bits);
         joins
+            .decimals
+            .extend(joins.joined.values().flat_map(|concat| {
+                concat.pieces.iter().filter_map(|piece| match *piece {
+                    Piece::Decimal { part, decimal } => Some((part.buffer, decimal)),
+                    _ => None,
+                })
+            }));
+        joins
+    }
+
+    pub(super) fn needs_decimal_length(&self) -> bool {
+        self.decimals
+            .values()
+            .any(|decimal| decimal.exact().is_none())
+    }
+
+    pub(super) const fn set_decimal_length(&mut self, length: FunctionId) {
+        self.decimal_length = Some(length);
+    }
+
+    pub(super) fn write_decimal(
+        &self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder<'_>,
+        results: &[ValueId],
+    ) -> bool {
+        let &[buffer, _, len] = results else {
+            return false;
+        };
+        let Some(decimal) = self.decimals.get(&buffer) else {
+            return false;
+        };
+        let length = if let Some(exact) = decimal.exact() {
+            b.constant(Class::Word, exact)
+        } else {
+            let needs = self.decimal_length.expect("a decimal length routine");
+            let value = b.convert(Class::Word, rebuild.value(decimal.value));
+            b.call_one(needs, &[value])
+        };
+        rebuild.stands_for(len, length);
+        true
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -56,6 +100,11 @@ impl Joins {
                         BufferSlice::new(value(part.buffer), value(part.start), value(part.len))
                     }
                     Piece::Static { ty, bytes } => literal(b, *ty, shape, bytes),
+                    Piece::Decimal { part, decimal } => {
+                        let magnitude = b.convert(Class::Word, value(decimal.value));
+                        let start = b.constant(Class::Word, 0);
+                        BufferSlice::new(magnitude, start, value(part.len))
+                    }
                 })
                 .collect();
             let written = b.buffer_concat(&parts, shape, concat.maximum);
@@ -95,6 +144,7 @@ impl Joins {
         uses: &[usize],
         region: RegionId,
         sequence_limit: Option<u64>,
+        decimal_words: bool,
     ) {
         if source
             .walk(region)
@@ -109,6 +159,8 @@ impl Joins {
             source,
             uses,
             wrote: HashMap::default(),
+            decimals: HashMap::default(),
+            decimal_words,
             ends: Vec::new(),
             run: 0,
         };
@@ -124,26 +176,20 @@ impl Joins {
                 scan.collect(part, end.run, &mut joined);
             }
             if joined.parts.len() >= 3 && scan.starts_with_literal(&joined.parts) {
-                self.record(&scan, end.buffer, joined, sequence_limit);
+                self.record(&scan, end, joined, sequence_limit);
             }
         }
     }
 
-    fn record(
-        &mut self,
-        scan: &Scan<'_>,
-        end: ValueId,
-        joined: Joined,
-        sequence_limit: Option<u64>,
-    ) {
+    fn record(&mut self, scan: &Scan<'_>, end: &Join, joined: Joined, sequence_limit: Option<u64>) {
         let concat = Concat {
-            pieces: scan.coalesced(&joined.parts),
+            pieces: scan.coalesced(&joined.parts, end.run),
             runs: joined.parts.len(),
-            maximum: scan.maximum(&joined.parts, sequence_limit),
+            maximum: scan.maximum(&joined.parts, sequence_limit, end.run),
         };
         self.removed
-            .extend(joined.removed.into_iter().map(|part| (part, end)));
-        self.joined.insert(end, concat);
+            .extend(joined.removed.into_iter().map(|part| (part, end.buffer)));
+        self.joined.insert(end.buffer, concat);
     }
 }
 
@@ -156,6 +202,7 @@ struct Concat {
 enum Piece {
     Borrowed(BufferSlice),
     Static { ty: TypeId, bytes: Box<[u8]> },
+    Decimal { part: BufferSlice, decimal: Decimal },
 }
 
 fn literal(b: &mut Builder<'_>, ty: TypeId, shape: ShapeId, bytes: &[u8]) -> BufferSlice {
@@ -194,7 +241,15 @@ struct Scan<'a> {
     source: &'a Program,
     uses: &'a [usize],
     wrote: HashMap<ValueId, Op>,
+    decimals: HashMap<ValueId, WrittenDecimal>,
+    decimal_words: bool,
     ends: Vec<Join>,
+    run: usize,
+}
+
+struct WrittenDecimal {
+    bytes: BufferSlice,
+    decimal: Decimal,
     run: usize,
 }
 
@@ -213,7 +268,56 @@ impl Scan<'_> {
             _ if observable(self.source, op) => self.run += 1,
             _ => {}
         }
+        if self.decimal_words
+            && let Op::Call { function, args } = op
+            && self.source.function(function).contract.prepends_decimal
+            && let Some(written) = self.decimal_call(args, results)
+        {
+            self.decimals.insert(written.bytes.buffer, written);
+        }
         self.wrote.extend(results.iter().map(|&value| (value, op)));
+    }
+
+    fn decimal_call(
+        &self,
+        args: super::super::Range,
+        results: &[ValueId],
+    ) -> Option<WrittenDecimal> {
+        let &[number, seed, start, len] = self.source.values(args) else {
+            return None;
+        };
+        let &[buffer, front, digits] = results else {
+            return None;
+        };
+        if !matches!(self.wrote.get(&seed), Some(Op::BufferEmpty { .. }))
+            || self.number(start) != Some(0)
+            || self.number(len) != Some(0)
+        {
+            return None;
+        }
+        let value = match (self.source.class(number), self.wrote.get(&number)) {
+            (Class::Natural, Some(Op::Convert { value })) => *value,
+            _ => number,
+        };
+        let bounds = self.source.class(value).facts()?;
+        Some(WrittenDecimal {
+            bytes: BufferSlice::new(buffer, front, digits),
+            decimal: Decimal {
+                value,
+                low: bounds.low,
+                high: bounds.high?,
+            },
+            run: self.run,
+        })
+    }
+
+    fn decimal(&self, part: BufferSlice, run: usize) -> Option<Decimal> {
+        let written = self.decimals.get(&part.buffer)?;
+        (written.run == run
+            && written.bytes.operands() == part.operands()
+            && self.uses[part.buffer.index()] == 1
+            && self.uses[part.start.index()] == 1)
+            .then_some(written.decimal)
     }
 
     fn collect(&self, part: BufferSlice, run: usize, joined: &mut Joined) {
@@ -265,7 +369,7 @@ impl Scan<'_> {
             && self.number(first.len).is_some_and(|len| len > 0)
     }
 
-    fn coalesced(&self, parts: &[BufferSlice]) -> Vec<Piece> {
+    fn coalesced(&self, parts: &[BufferSlice], run: usize) -> Vec<Piece> {
         let mut parts = parts.iter().copied().peekable();
         let mut pieces = Vec::new();
         while let Some(part) = parts.next() {
@@ -288,6 +392,8 @@ impl Scan<'_> {
                     ty,
                     bytes: bytes.into(),
                 });
+            } else if let Some(decimal) = self.decimal(part, run) {
+                pieces.push(Piece::Decimal { part, decimal });
             } else {
                 pieces.push(Piece::Borrowed(part));
             }
@@ -317,11 +423,22 @@ impl Scan<'_> {
         }
     }
 
-    fn maximum(&self, parts: &[BufferSlice], sequence_limit: Option<u64>) -> Option<NonZeroU64> {
+    fn maximum(
+        &self,
+        parts: &[BufferSlice],
+        sequence_limit: Option<u64>,
+        run: usize,
+    ) -> Option<NonZeroU64> {
         parts
             .iter()
             .try_fold(0u64, |sum, part| {
-                let maximum = self.number(part.len).or(sequence_limit)?;
+                let maximum = self
+                    .number(part.len)
+                    .or_else(|| {
+                        self.decimal(*part, run)
+                            .map(|decimal| decimal::digits(decimal.high))
+                    })
+                    .or(sequence_limit)?;
                 sum.checked_add(maximum)
             })
             .and_then(NonZeroU64::new)

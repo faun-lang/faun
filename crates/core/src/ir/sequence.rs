@@ -50,6 +50,7 @@ pub(super) use super::data_layout::Header;
 const LOW: i32 = 3;
 const HIGH: i32 = 4;
 const VARIANT: i32 = 5;
+const DECIMAL_TAG: u64 = 1 << 63;
 
 /// A minimum capacity avoids repeated copies of very short sequences.
 const MINIMUM_CAPACITY: u64 = 8;
@@ -122,6 +123,7 @@ pub(super) enum ByteConcat {
     Unused,
     Bounded,
     Checked,
+    Decimal { checked: bool },
 }
 
 impl ByteConcat {
@@ -133,8 +135,14 @@ impl ByteConcat {
     ) -> Option<FunctionId> {
         match self {
             Self::Unused => None,
-            Self::Bounded => Some(define_concat(program, runtime, None)),
-            Self::Checked => Some(define_concat(program, runtime, Some(fail))),
+            Self::Bounded => Some(define_concat(program, runtime, None, None)),
+            Self::Checked => Some(define_concat(program, runtime, Some(fail), None)),
+            Self::Decimal { checked } => Some(define_concat(
+                program,
+                runtime,
+                checked.then_some(fail),
+                Some(DECIMAL_TAG),
+            )),
         }
     }
 }
@@ -768,9 +776,17 @@ impl Library {
         let align = Alignment::new(word_bytes).expect("words are a power of two bytes");
         let descriptors = b.frame(words * word_bytes, align);
         for (at, part) in (0..).step_by(2).zip(parts) {
-            let from = element.address(b, part.buffer, part.start, self.word_bits);
+            let (from, len) = if b.class(part.buffer).is_number() {
+                let tag = number(b, DECIMAL_TAG);
+                (part.buffer, b.binary(Binary::Or, part.len, tag))
+            } else {
+                (
+                    element.address(b, part.buffer, part.start, self.word_bits),
+                    part.len,
+                )
+            };
             b.store(Width::Word, descriptors, Offset::Words(at), from);
-            b.store(Width::Word, descriptors, Offset::Words(at + 1), part.len);
+            b.store(Width::Word, descriptors, Offset::Words(at + 1), len);
         }
         let bytes = number(b, u64::from(words * word_bytes));
         b.call_one(

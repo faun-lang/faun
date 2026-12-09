@@ -29,10 +29,12 @@ use externals::leaf_names;
 use externals::peeled;
 use externals::pieces_shaped;
 use externals::provided;
+mod ascii;
 mod byte_equality;
 mod calls;
 mod constants;
 mod construct;
+mod decimal;
 mod flow;
 mod host_calls;
 mod matches;
@@ -219,6 +221,8 @@ fn transfer_facts(
     for (at, callee) in program.function_ids().zip(callees) {
         if let Callee::Function(id) = callee {
             machine.functions[*id].tree_role = Some(facts.tree_role(at));
+            machine.functions[*id].contract.prepends_decimal =
+                decimal::prepends_decimal(program, facts, at);
             if facts.pure(at) && matches!(machine.functions[*id].returns, super::Returns::Values(_))
             {
                 machine.mark_inert(*id);
@@ -257,13 +261,14 @@ struct Known {
 enum Fact {
     Bytes(Known),
     Formed(Rc<Formed>),
+    Ascii,
 }
 
 impl Fact {
     const fn bytes(&self) -> Option<Known> {
         match self {
             Self::Bytes(known) => Some(*known),
-            Self::Formed(_) => None,
+            Self::Formed(_) | Self::Ascii => None,
         }
     }
 }

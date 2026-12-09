@@ -434,16 +434,29 @@ fn managed_runtime(
 /// bound that fits the target word.
 fn concat_check(source: &Program, word_bits: u16) -> ByteConcat {
     let most = u64::MAX >> (64 - word_bits);
-    let mut concat = ByteConcat::Unused;
+    let mut found = false;
+    let mut checked = false;
+    let mut decimal = false;
     for op in &source.ops {
-        if let Op::BufferConcat { maximum, .. } = op {
-            if maximum.is_none_or(|maximum| maximum.get() > most) {
-                return ByteConcat::Checked;
-            }
-            concat = ByteConcat::Bounded;
+        if let Op::BufferConcat {
+            operands, maximum, ..
+        } = *op
+        {
+            found = true;
+            checked |= maximum.is_none_or(|maximum| maximum.get() > most);
+            decimal |= source
+                .values(operands)
+                .iter()
+                .step_by(3)
+                .any(|&value| source.class(value).is_number());
         }
     }
-    concat
+    match (found, decimal, checked) {
+        (false, _, _) => ByteConcat::Unused,
+        (true, true, checked) => ByteConcat::Decimal { checked },
+        (true, false, true) => ByteConcat::Checked,
+        (true, false, false) => ByteConcat::Bounded,
+    }
 }
 
 /// Whether any value or signature in `source` is held at a class `is`
