@@ -281,10 +281,14 @@ fn reuse(
     plan: &Plan,
     destination: Option<super::TypeId>,
 ) -> Reuse {
+    let maps = super::reuse::maps(source);
     if library.counting.is_none() {
-        return Reuse::default();
+        return Reuse {
+            maps,
+            ..Reuse::default()
+        };
     }
-    let reuse = Reuse::of(
+    let mut reuse = Reuse::of(
         source,
         &|given, built| shapes.words(given) == shapes.words(built),
         &|function| {
@@ -297,6 +301,7 @@ fn reuse(
             }))
         },
     );
+    reuse.maps = maps;
     for &(region, at) in reuse.kept.keys() {
         let released = source.walk(region).nth(at).map(|(op, _)| *op);
         assert!(

@@ -1,0 +1,187 @@
+use super::{Builder, Class, Op, Packed, PackedField, Pass, Payload, RegionId, ValueId};
+use crate::ir::{BufferSlice, FunctionId, Relation, reuse::Map};
+
+struct Walk<'a> {
+    map: &'a Map,
+    input: BufferSlice,
+    unique: ValueId,
+    deferred: Vec<Option<ValueId>>,
+}
+
+impl<'a> Walk<'a> {
+    fn new(map: &'a Map, input: BufferSlice, unique: ValueId, packed: &Packed) -> Self {
+        let written = |index| {
+            packed
+                .units
+                .iter()
+                .any(|unit| unit.contains(index) && !unit.all(|leaf| map.unchanged[leaf]))
+        };
+        let deferred = map
+            .fallback_reads
+            .iter()
+            .enumerate()
+            .map(|(index, &read)| read.filter(|_| !written(index)))
+            .collect();
+        Self {
+            map,
+            input,
+            unique,
+            deferred,
+        }
+    }
+}
+
+impl Pass<'_> {
+    pub(super) fn reusable_map(&self, id: FunctionId, body: RegionId) -> Option<&Map> {
+        let map = self.reuse.maps.get(&id)?;
+        let input = self.source.values(self.source.region(body).params)[0];
+        let regional = self.forest.as_ref().is_some_and(|forest| {
+            forest.plan.builders.contains(&id) || forest.plan.holds(self.source.class(input))
+        });
+        (self.owned[id.index()][0] && !regional).then_some(map)
+    }
+
+    pub(super) fn map(&self, b: &mut Builder, body: RegionId, params: &[ValueId], map: &Map) {
+        let source = self.source;
+        let old = source.values(source.region(body).params);
+        for (&old, &new) in old.iter().zip(params) {
+            self.mapped(old, new);
+        }
+        let input = BufferSlice::read(params);
+        let zero = b.constant(Class::Word, 0);
+        let empty = b.compare(Relation::Equal, input.len, zero);
+        b.exit_if(empty, |b| {
+            self.release_value(b, old[0]);
+            b.ret(&params[params.len() - 3..]);
+        });
+        let unique = Self::held_once(b, input.buffer);
+        let walk = Walk::new(map, input, unique, self.shapes.packed(map.shape));
+        let result = b.loop_(
+            params,
+            &[Class::Address, Class::Word, Class::Word],
+            |b, state| {
+                self.map_round(b, &walk, state);
+            },
+        );
+        b.unless(unique, |b| self.release_value(b, old[0]));
+        b.ret(&result);
+    }
+
+    fn map_round(&self, b: &mut Builder, walk: &Walk, state: &[ValueId]) {
+        let original = self
+            .source
+            .values(self.source.region(walk.map.round).params);
+        for (&old, &new) in original.iter().zip(state) {
+            self.mapped(old, new);
+        }
+        let zero = b.constant(Class::Word, 0);
+        let done = b.compare(Relation::Equal, state[2], zero);
+        let acc = state.len() - 3;
+        b.exit_if(done, |b| b.break_(&state[acc..]));
+        let packed = self.shapes.packed(walk.map.shape);
+        let form = self.list_form(original[0]);
+        let address = form.read(b, state[0], packed, state[1], self.word_bits());
+        self.map_step(b, walk, Payload::new(address, 0));
+    }
+
+    fn map_step(&self, b: &mut Builder, walk: &Walk, slot: Payload) {
+        let map = walk.map;
+        let packed = self.shapes.packed(map.shape);
+        for (op, results) in self.source.walk(map.step) {
+            let fresh = match *op {
+                Op::BufferField { index, .. }
+                    if walk.deferred[usize::try_from(index).expect("checked leaf index")]
+                        .is_some() =>
+                {
+                    continue;
+                }
+                Op::BufferField { index, .. } => {
+                    let field = PackedField {
+                        layout: packed,
+                        index,
+                    };
+                    vec![self.load_leaf(b, results[0], slot, field)]
+                }
+                Op::Claim { value } if value == map.child || map.retained.contains(&value) => {
+                    continue;
+                }
+                Op::Call { .. } => {
+                    self.claim_child_for_copy(b, walk);
+                    self.op(b, *op, results)
+                }
+                Op::BufferAppend { operands, .. } => {
+                    self.map_write(b, walk, slot, operands, results)
+                }
+                _ => self.op(b, *op, results),
+            };
+            for (&old, new) in results.iter().zip(fresh) {
+                self.mapped(old, new);
+            }
+        }
+        let end = self
+            .source
+            .region(map.step)
+            .terminator
+            .expect("a map step continues");
+        self.exit(b, map.step, end);
+    }
+
+    fn claim_child_for_copy(&self, b: &mut Builder, walk: &Walk) {
+        // The unique slot passes its claim to the call and takes the result.
+        let child = walk.map.child;
+        b.unless(walk.unique, |b| {
+            self.retained(b, self.source.class(child), child);
+        });
+    }
+
+    fn map_write(
+        &self,
+        b: &mut Builder,
+        walk: &Walk,
+        slot: Payload,
+        operands: crate::ir::Range,
+        results: &[ValueId],
+    ) -> Vec<ValueId> {
+        let map = walk.map;
+        let packed = self.shapes.packed(map.shape);
+        let old = self.source.values(operands);
+        b.if_(
+            walk.unique,
+            &[Class::Address, Class::Word],
+            |b| {
+                let units = packed
+                    .units
+                    .iter()
+                    .filter(|unit| !unit.all(|leaf| map.unchanged[leaf]));
+                Self::store_units(b, slot, units, |index| self.value(old[3 + index]));
+                b.yield_(&[walk.input.buffer, walk.input.start]);
+            },
+            |b| {
+                self.map_read_deferred(b, walk, slot);
+                for &value in &map.retained {
+                    self.retained(b, self.source.class(value), value);
+                }
+                let appended = self.op(
+                    b,
+                    Op::BufferAppend {
+                        operands,
+                        shape: map.shape,
+                    },
+                    results,
+                );
+                b.yield_(&appended);
+            },
+        )
+    }
+
+    fn map_read_deferred(&self, b: &mut Builder, walk: &Walk, slot: Payload) {
+        let layout = self.shapes.packed(walk.map.shape);
+        for (index, &value) in walk.deferred.iter().enumerate() {
+            if let Some(value) = value {
+                let index = u32::try_from(index).expect("checked leaf index");
+                let loaded = self.load_leaf(b, value, slot, PackedField { layout, index });
+                self.mapped(value, loaded);
+            }
+        }
+    }
+}

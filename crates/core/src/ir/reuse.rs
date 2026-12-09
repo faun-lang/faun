@@ -16,11 +16,15 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::{Exit, FunctionId, Op, Program, RegionId, ShapeId, ValueId};
 
+mod map;
+pub(in crate::ir) use map::{Map, maps};
+
 /// Where a cell is given up: a region, and the instruction's place in it.
 pub(super) type Site = (RegionId, usize);
 
 #[derive(Default)]
 pub(super) struct Reuse {
+    pub(super) maps: HashMap<FunctionId, Map>,
     /// The shape of each cell given up whose block is kept.
     pub(super) kept: HashMap<Site, ShapeId>,
     /// The block each of these cells is built in.
@@ -138,7 +142,7 @@ struct Search<'a> {
 
 impl Search<'_> {
     /// The first cells accepted from instruction `from` of `region` on.
-    /// None is looked for in a loop, which would build one each time round.
+    /// A loop can use the block only to build the cell it breaks with.
     fn after(&self, region: RegionId, from: usize) -> Option<Found> {
         let mut found = Found::default();
         for (op, results) in self.source.walk(region).skip(from) {
@@ -170,11 +174,86 @@ impl Search<'_> {
                     }
                     return Some(found);
                 }
+                Op::Loop { body, .. } if let Some(built) = self.built_at_break(body) => {
+                    found.built.extend(built);
+                    return Some(found);
+                }
                 Op::Loop { body, .. } if self.returns(body) => return None,
                 _ => {}
             }
         }
         None
+    }
+
+    fn built_at_break(&self, body: RegionId) -> Option<Vec<ValueId>> {
+        if self.source.word().bits() < 32 {
+            return None;
+        }
+        let end = self.source.region(body).terminator?;
+        let &[cell] = self.source.values(end.values) else {
+            return None;
+        };
+        if end.exit != Exit::Break || !self.only_rounds_or_yields(body) {
+            return None;
+        }
+        let mut built = Vec::new();
+        if self.builds_result(body, cell, &mut built) && !built.is_empty() {
+            return Some(built);
+        }
+        None
+    }
+
+    fn only_rounds_or_yields(&self, region: RegionId) -> bool {
+        self.source.ops(region).iter().all(|op| match *op {
+            Op::Loop { .. } => false,
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => [then_region, else_region].iter().all(|&arm| {
+                self.source
+                    .region(arm)
+                    .terminator
+                    .is_some_and(|end| matches!(end.exit, Exit::Continue | Exit::Yield))
+                    && self.only_rounds_or_yields(arm)
+            }),
+            _ => true,
+        })
+    }
+
+    fn builds_result(&self, region: RegionId, value: ValueId, built: &mut Vec<ValueId>) -> bool {
+        for (op, results) in self.source.walk(region).rev() {
+            let at = results.iter().position(|&result| result == value);
+            match (*op, at) {
+                (Op::Cell { fields, shape, .. }, Some(_))
+                    if !fields.is_empty() && (self.accepts)(value, shape) =>
+                {
+                    built.push(value);
+                    return true;
+                }
+                (
+                    Op::If {
+                        then_region,
+                        else_region,
+                        ..
+                    },
+                    Some(at),
+                ) => {
+                    return [then_region, else_region].iter().all(|&arm| {
+                        let end = self
+                            .source
+                            .region(arm)
+                            .terminator
+                            .expect("checked loop arm");
+                        end.exit == Exit::Continue
+                            || self.builds_result(arm, self.source.values(end.values)[at], built)
+                    });
+                }
+                (Op::If { .. }, _) | (_, Some(_)) => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The arms within `arm`, or it, that leave for further than the branch.

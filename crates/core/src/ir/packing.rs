@@ -94,13 +94,21 @@ impl Unit {
         self.leaves.iter().all(|member| test(member.index))
     }
 
+    pub(super) fn contains(&self, index: usize) -> bool {
+        self.leaves.iter().any(|member| member.index == index)
+    }
+
     pub(super) fn value(&self, b: &mut Builder, values: &[ValueId]) -> ValueId {
+        self.value_from(b, |index| values[index])
+    }
+
+    pub(super) fn value_from(&self, b: &mut Builder, values: impl Fn(usize) -> ValueId) -> ValueId {
         if let [Member { index, .. }] = self.leaves[..] {
-            return values[index];
+            return values(index);
         }
         let mut whole = None;
         for &Member { index, shift } in &self.leaves {
-            let mut value = values[index];
+            let mut value = values(index);
             if b.class(value) != Class::Word {
                 value = b.convert(Class::Word, value);
             }
