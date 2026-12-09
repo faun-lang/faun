@@ -325,7 +325,8 @@ impl<'a> Rebuild<'a> {
                 condition,
                 then,
                 otherwise,
-            } => vec![b.select(
+            } => vec![b.select_at(
+                self.source.class(results[0]),
                 self.value(condition),
                 self.value(then),
                 self.value(otherwise),

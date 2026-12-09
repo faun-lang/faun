@@ -1253,9 +1253,17 @@ impl Checker<'_> {
                 "a select chooses {class:?}, which a register does not hold alone"
             ));
         }
-        values
-            .into_iter()
-            .try_for_each(|value| self.require(value, class))
+        // A number may be chosen from wider ones in a register: the one
+        // chosen fits.
+        let word = self.program.word();
+        let in_register = |class: Class| class.fits(Class::Word, word);
+        values.into_iter().try_for_each(|value| {
+            let held = self.read(value)?;
+            if class.is_number() && in_register(class) && in_register(held) {
+                return Ok(());
+            }
+            self.require(value, class)
+        })
     }
 
     /// A frame address moved by a number of bytes stays one, of the same

@@ -608,15 +608,26 @@ impl<'a> Lowering<'a> {
             (Opcode::Select, Immediate::None) => {
                 let (condition, then, otherwise) = (reg(0)?, reg(1)?, reg(2)?);
                 let dst = result()?;
-                // The test comes first: `dst` may be the condition's register.
-                self.out.asm.alu(Alu::Test, condition, condition, 64);
+                // The flags are read first: `dst` may be the condition's
+                // register. Where the condition was just set from them, they
+                // still say it.
+                let pending = self.pending_condition.take();
+                let operand = self.selected.operands[inst.operands.range()][0];
+                let flags = match pending {
+                    Some((compared, set)) if compared == operand => Some(set),
+                    _ => self.out.asm.nonzero_by_flags(condition),
+                };
+                let chosen = flags.unwrap_or_else(|| {
+                    self.out.asm.alu(Alu::Test, condition, condition, 64);
+                    Condition::NotEqual
+                });
                 if dst == then {
-                    self.out.asm.move_if(Condition::Equal, dst, otherwise);
+                    self.out.asm.move_if(chosen.inverse(), dst, otherwise);
                 } else {
                     if dst != otherwise {
                         self.out.asm.mov_reg(dst, otherwise, RegisterWidth::Word);
                     }
-                    self.out.asm.move_if(Condition::NotEqual, dst, then);
+                    self.out.asm.move_if(chosen, dst, then);
                 }
             }
             (Opcode::FrameAddress, Immediate::Integer(offset)) => {
@@ -761,9 +772,9 @@ impl<'a> Lowering<'a> {
                     self.compare(inst.opcode, compared, source, bits)
                 };
                 let result = result()?;
-                if self
-                    .code
-                    .is_branch_only_result(points, inst.result.expect("a compared result"))
+                let compared = inst.result.expect("a compared result");
+                if self.code.is_branch_only_result(points, compared)
+                    || self.code.is_select_only_result(points, compared)
                 {
                     self.pending_condition =
                         Some((inst.result.expect("a compared result"), condition));

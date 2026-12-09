@@ -45,6 +45,12 @@ impl Target for X86_64Windows {
         true
     }
 
+    /// The sieve's count of its flags mispredicted 83 thousand branches in a
+    /// million; as a choice, 800, at 0.3% fewer instructions.
+    fn chooses_over_branches(&self) -> bool {
+        true
+    }
+
     fn floats(&self) -> bool {
         true
     }

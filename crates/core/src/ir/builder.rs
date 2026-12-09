@@ -368,6 +368,17 @@ impl Builder<'_> {
     /// `then` where `condition` is one, and `otherwise` where it is zero.
     pub fn select(&mut self, condition: ValueId, then: ValueId, otherwise: ValueId) -> ValueId {
         let class = self.program.class(then);
+        self.select_at(class, condition, then, otherwise)
+    }
+
+    /// [`Self::select`], of `class`: a rewrite may have narrowed one value.
+    pub fn select_at(
+        &mut self,
+        class: Class,
+        condition: ValueId,
+        then: ValueId,
+        otherwise: ValueId,
+    ) -> ValueId {
         let op = Op::Select {
             condition,
             then,
