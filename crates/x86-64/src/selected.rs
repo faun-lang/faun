@@ -557,6 +557,60 @@ mod tests {
     }
 
     #[test]
+    fn selection_branches_only_on_a_runtime_condition() {
+        for (number, reachable) in [(Some(0), vec![7]), (Some(1), vec![9]), (None, vec![7, 9])] {
+            let program = conditional_return(number);
+            validate(&program).unwrap();
+            let selected = select(&program, &NoSystem).unwrap();
+            let branches = selected
+                .blocks
+                .iter()
+                .filter(|block| matches!(block.terminator, Terminator::Branch { .. }))
+                .count();
+            assert_eq!(branches, usize::from(number.is_none()));
+            let mut constants: Vec<_> = selected
+                .order
+                .iter()
+                .filter_map(|&id| {
+                    let inst = selected.instructions[id];
+                    match (inst.opcode, inst.immediate) {
+                        (Opcode::Constant, Immediate::Integer(value)) => Some(value),
+                        _ => None,
+                    }
+                })
+                .collect();
+            constants.sort_unstable();
+            assert_eq!(constants, reachable);
+        }
+    }
+
+    fn conditional_return(number: Option<u64>) -> Program {
+        let (mut program, main) = Program::new("main");
+        let data = program.intern(&[1]);
+        program.define(main, |b, _| {
+            let condition = if let Some(number) = number {
+                b.constant(Class::fixed(1), number)
+            } else {
+                let address = b.address_of(data);
+                b.load(Width::Byte, address, Offset::Bytes(0))
+            };
+            b.if_(
+                condition,
+                &[],
+                |b| {
+                    let then = b.constant(Class::Word, 9);
+                    b.ret(&[then]);
+                },
+                |b| {
+                    let otherwise = b.constant(Class::Word, 7);
+                    b.ret(&[otherwise]);
+                },
+            );
+        });
+        program
+    }
+
+    #[test]
     fn functions_use_system_v_registers() {
         let program = faun_core::programs::abi::function(2, 1);
         let selected = select(&program, &NoSystem).unwrap();

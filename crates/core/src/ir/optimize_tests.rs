@@ -1241,6 +1241,63 @@ fn uses_subtraction_when_branch_proves_no_saturation() {
     assert_eq!(returns(&held), BigUint::from(7u8));
 }
 
+#[test]
+fn index_from_remaining_uses_the_read_guard_for_the_write() {
+    for (remaining, expected) in [(3, 7u8), (0, 0)] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let len = opaque(b, 10);
+            let left = opaque(b, remaining);
+            let at = b.binary(Binary::Monus, len, left);
+            let in_range = b.compare(Relation::Less, at, len);
+            let answer = b.if_(
+                in_range,
+                &[Class::Word],
+                |b| {
+                    let past_end = b.compare(Relation::Less, len, at);
+                    let clamped = b.if_(
+                        past_end,
+                        &[Class::Word],
+                        |b| b.yield_(&[len]),
+                        |b| {
+                            b.yield_(&[at]);
+                        },
+                    )[0];
+                    let checked = b.compare(Relation::Less, clamped, len);
+                    let result = b.binary(Binary::Mul, clamped, checked);
+                    b.yield_(&[result]);
+                },
+                |b| {
+                    let zero = b.constant(Class::Word, 0);
+                    b.yield_(&[zero]);
+                },
+            )[0];
+            b.ret(&[answer]);
+        });
+        let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+        let held = super::prune::prune(&held);
+        validate(&held).expect("a sound program");
+        assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
+        assert_eq!(returns(&held), BigUint::from(expected));
+    }
+}
+
+#[test]
+fn a_difference_can_exceed_an_independent_limit() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let len = opaque(b, 10);
+        let left = opaque(b, 3);
+        let limit = opaque(b, 6);
+        let at = b.binary(Binary::Monus, len, left);
+        let beyond = b.compare(Relation::Less, limit, at);
+        b.ret(&[beyond]);
+    });
+    let held = settled(&p);
+    assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
+    assert_eq!(returns(&held), BigUint::from(1u8));
+}
+
 /// A shift and a sum of numbers no bits wide are the constant zero, which
 /// a target can hold at that width; a byte's shift beside them stays.
 #[test]

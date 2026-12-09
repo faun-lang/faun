@@ -41,9 +41,11 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
         } => constant_division_bits,
         _ => 0,
     };
+    let wrote = Wrote::of(source);
+    let implied = guarded::implied(source, &wrote);
     let mut pass = Simplify {
         immediate_bits: lowered_for.or(word_bits),
-        wrote: Wrote::of(source),
+        wrote,
         pushes: temporary_pushes(source),
         steps: vec![None; source.values_count()],
         folded: vec![None; source.values_count()],
@@ -51,7 +53,7 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
         constant_division_bits,
         word: lowered_for.map_or_else(|| source.word(), super::WordWidth::new),
         uses: source.use_counts(),
-        implied: guarded::implied(source),
+        implied,
         small: vec![None; source.values_count()],
         sums: vec![None; source.values_count()],
     };

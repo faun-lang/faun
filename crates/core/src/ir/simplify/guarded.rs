@@ -22,6 +22,7 @@
 use super::super::{
     Binary, Class, Exit, Op, Program, RegionId, Relation, ValueId, model::Comparison,
 };
+use super::Wrote;
 
 /// What one branch found: that `relation` of `left` and `right` holds, or
 /// fails.
@@ -44,9 +45,10 @@ pub(super) struct Guarded {
 
 /// What the branches above each comparison and each difference stopping at
 /// zero answered of it.
-pub(super) fn implied(program: &Program) -> Guarded {
+pub(super) fn implied(program: &Program, wrote: &Wrote) -> Guarded {
     let mut walk = Walk {
         program,
+        wrote,
         branch_returns: vec![None; program.values_count()],
         never_stops: vec![false; program.values_count()],
         constants: vec![None; program.values_count()],
@@ -67,6 +69,7 @@ pub(super) fn implied(program: &Program) -> Guarded {
 
 struct Walk<'a> {
     program: &'a Program,
+    wrote: &'a Wrote,
     branch_returns: Vec<Option<u64>>,
     never_stops: Vec<bool>,
     /// The number each value is, where it is written as one.
@@ -220,6 +223,19 @@ impl Walk<'_> {
     /// What a branch enclosing the walk says `relation` of `left` and
     /// `right` is.
     fn answer(&self, relation: Relation, left: ValueId, right: ValueId) -> Option<u64> {
+        if relation == Relation::Less
+            && let Some((
+                Op::Binary {
+                    op: Binary::Monus,
+                    left: minuend,
+                    ..
+                },
+                ..,
+            )) = self.wrote.0[right.index()]
+            && self.same[minuend.index()] == left
+        {
+            return Some(0);
+        }
         self.found.iter().rev().find_map(|found| {
             let same = found.left == left && found.right == right;
             let swapped = found.left == right && found.right == left;

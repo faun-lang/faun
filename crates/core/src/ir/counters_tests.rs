@@ -181,3 +181,55 @@ fn count_done_from_elsewhere_is_compared() {
     assert_eq!(comparisons(&value), 1);
     assert_eq!(returned(&value, value.entry()), [3u8.into()]);
 }
+
+fn projected(independent_count: Option<u64>) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let class = Class::fixed(8);
+        let zero = b.constant(class, 0);
+        let sum = b.constant(Class::Word, 0);
+        let len = b.constant(
+            Class::Word,
+            if independent_count.is_some() { 2 } else { 258 },
+        );
+        let left = match independent_count {
+            Some(count) => b.constant(class, count),
+            None => b.convert(class, len),
+        };
+        let result = b.loop_(&[zero, left, sum], &[Class::Word], |b, now| {
+            let [done, left, sum] = [now[0], now[1], now[2]];
+            let empty = b.compare(Relation::Equal, left, zero);
+            b.exit_if(empty, |b| b.break_(&[sum]));
+            let at = b.binary_at(Class::Word, Binary::Monus, len, left);
+            let below = b.compare(Relation::Less, at, len);
+            let read = b.binary_at(Class::Word, Binary::Mul, at, below);
+            let sum = b.binary_at(Class::Word, Binary::Add, sum, read);
+            let one = b.constant(class, 1);
+            let done = b.binary(Binary::Add, done, one);
+            let left = b.binary(Binary::Sub, left, one);
+            b.continue_(&[done, left, sum]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn position_from_remaining_keeps_the_start_offset() {
+    let source = projected(None);
+    let value = counters(&source);
+    validate(&value).unwrap();
+    assert_eq!(carried(&value), [2]);
+    assert_eq!(comparisons(&value), 0);
+    assert_eq!(returned(&value, value.entry()), [513u16.into()]);
+}
+
+#[test]
+fn position_from_an_independent_count_is_checked() {
+    let source = projected(Some(3));
+    let value = counters(&source);
+    validate(&value).unwrap();
+    assert_eq!(carried(&value), [3]);
+    assert_eq!(comparisons(&value), 1);
+    assert_eq!(returned(&value, value.entry()), [1u8.into()]);
+}

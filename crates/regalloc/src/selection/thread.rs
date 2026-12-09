@@ -60,7 +60,8 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
             let Some(terminator) = self.blocks[block].terminator else {
                 continue;
             };
-            let moved = match terminator {
+            let known = constant_branch(&terminator, &numbers);
+            let moved = match known.unwrap_or(terminator) {
                 Terminator::Jump { target, args } => self
                     .follow_edge(block, target, args, &numbers, &outside)
                     .map(|Edge { target, args }| Terminator::Jump { target, args })
@@ -104,7 +105,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
                 }
                 Terminator::Return { .. } | Terminator::Halt => None,
             };
-            if let Some(moved) = moved {
+            if let Some(moved) = moved.or(known) {
                 self.blocks[block].terminator = Some(moved);
                 changed = true;
             }
@@ -555,6 +556,29 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
             block.instructions.push(inst);
         }
     }
+}
+
+fn constant_branch<R>(
+    terminator: &Terminator<R>,
+    numbers: &HashMap<VReg, u64>,
+) -> Option<Terminator<R>> {
+    let Terminator::Branch {
+        condition,
+        then_target,
+        then_args,
+        else_target,
+        else_args,
+        ..
+    } = *terminator
+    else {
+        return None;
+    };
+    let (target, args) = if *numbers.get(&condition)? == 0 {
+        (else_target, else_args)
+    } else {
+        (then_target, then_args)
+    };
+    Some(Terminator::Jump { target, args })
 }
 
 const fn masked(value: u64, bits: u16) -> u64 {
