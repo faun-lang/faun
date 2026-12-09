@@ -27,6 +27,7 @@ pub(super) use heap::{
     CellBlocks, KeptHeap, KeptRuns, RunsHeap, SizeWord, block_bytes, most_block_bytes,
 };
 mod owned;
+pub(in crate::ir) mod packed_buffer;
 use owned::allocator;
 mod operations;
 use operations::addition;
@@ -268,6 +269,14 @@ impl Counted {
             passed: at,
         }
     }
+
+    pub(super) const fn packed_buffer(at: ValueId) -> Self {
+        Self {
+            at,
+            count: packed_buffer::COUNT,
+            passed: at,
+        }
+    }
 }
 
 impl Counting {
@@ -302,10 +311,7 @@ impl Counting {
     /// recursing into its last child holds no frame for it.
     pub(super) fn give_and_return(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
         let refs = b.load(self.width, object.at, object.count);
-        let two = number(b, 2);
-        let above = sub(b, refs, two);
-        let span = number(b, self.span(2));
-        let here = lt(b, above, span);
+        let (above, here) = self.inline_interval(b, refs, 2);
         b.exit_unless(here, |b| {
             b.call(last, &[object.passed]);
             b.ret(&[]);
@@ -336,11 +342,7 @@ impl Counting {
             Claim::Take => (1, 2),
             Claim::Give => (2, 1),
         };
-        // An unsigned comparison covers both bounds because low counts wrap.
-        let first = number(b, least);
-        let above = sub(b, refs, first);
-        let span = number(b, self.span(least));
-        let here = lt(b, above, span);
+        let (above, here) = self.inline_interval(b, refs, least);
         b.if_(
             here,
             &[],
@@ -355,6 +357,22 @@ impl Counting {
                 b.yield_(&[]);
             },
         );
+    }
+
+    fn inline_interval(self, b: &mut Builder<'_>, refs: ValueId, least: u64) -> (ValueId, ValueId) {
+        // At either width, a count below the interval wraps past its end.
+        let first = number(b, least);
+        let above = sub(b, refs, first);
+        let here = if self.width == Width::Bits32 {
+            let class = Class::fixed(32);
+            let narrow = b.convert(class, above);
+            let span = b.constant(class, self.span(least));
+            lt(b, narrow, span)
+        } else {
+            let span = number(b, self.span(least));
+            lt(b, above, span)
+        };
+        (above, here)
     }
 }
 
@@ -923,7 +941,13 @@ pub(super) fn append(
     cells: Option<SizeWord>,
     sweep: Option<FunctionId>,
 ) -> Result<Library, String> {
+    let packed = matches!(cells, Some(SizeWord::Packed { .. }));
     let sizes = cells.unwrap_or_default();
+    let cells = match cells {
+        Some(SizeWord::Packed { cells: Some(size) }) => Some(SizeWord::Shared { size }),
+        Some(SizeWord::Packed { cells: None }) => None,
+        cells => cells,
+    };
     let (word, max) = config.checked()?;
     let half = half(config.word_bits);
     let empty = constant(program, config, &BigUint::default())?;
@@ -980,6 +1004,7 @@ pub(super) fn append(
             empty,
             fail,
             cells,
+            packed,
         };
         let allocator =
             if let Heap::Requested { first_bytes } | Heap::Mapped { first_bytes } = config.heap {
@@ -1009,6 +1034,7 @@ pub(super) fn append(
                 program, allocator, classes, arena, max,
             ))),
             (Some(SizeWord::Whole) | None, _) => None,
+            (Some(SizeWord::Packed { .. }), _) => unreachable!(),
         };
         // This limit is the heap less its header, or a quarter of the address
         // space

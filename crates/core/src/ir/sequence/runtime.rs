@@ -1,6 +1,6 @@
 use crate::ir::DataId;
 use crate::ir::block::{Block, BlockKind, Native, Overlap, Placement, is_short};
-use crate::ir::natural::WordAccess;
+use crate::ir::natural::{WordAccess, packed_buffer};
 
 use super::{
     A, Binary, BufferMove, BufferSlice, Builder, CAPACITY, Claims, Copies, Element, FunctionId,
@@ -19,6 +19,7 @@ pub(super) struct Runtime {
     pub(super) extend: Option<FunctionId>,
     pub(super) moving: Mover,
     pub(super) word_bits: u16,
+    pub(super) packed: bool,
 }
 
 /// The routines that walk the claims the elements of one layout hold.
@@ -113,10 +114,13 @@ impl Runtime {
     }
 
     pub(super) const fn compact(self) -> bool {
-        self.size.is_some()
+        self.packed || self.size.is_some()
     }
 
     pub(super) fn refs(self, b: &mut Builder<'_>, buffer: ValueId) -> ValueId {
+        if self.packed {
+            return packed_buffer::refs(b, buffer);
+        }
         refs(b, buffer, self.compact())
     }
 
@@ -134,6 +138,13 @@ impl Runtime {
         element: Element<'_>,
         past: ValueId,
     ) -> ValueId {
+        if element.header.on_heap() {
+            let bytes = packed_buffer::size(b, buffer);
+            let last = element.header.last_byte(b, past, element.packed.size);
+            let one = number(b, 1);
+            let needed = b.binary(Binary::Add, last, one);
+            return b.compare(Relation::Less, bytes, needed);
+        }
         if element.header.queried() {
             let bytes = self.block_size(b, buffer);
             let stride = number(b, element.packed.size);
@@ -220,23 +231,40 @@ impl Runtime {
             let result = b.call(small, &[bytes, capacity, maximum]);
             (result[0], result[1])
         } else {
-            (b.call_one(self.allocate, &[bytes]), capacity)
+            (allocate_buffer(b, self.allocate, bytes, header), capacity)
         };
         header.store_capacity(b, fresh, capacity, self.word_bits());
         if let Some(variant) = held.variant {
             let variant = number(b, variant);
             b.store(Width::Word, fresh, header.field(VARIANT), variant);
         }
-        let capacity = if header.queried()
+        let capacity = self.placed_capacity(b, header, fresh, capacity, element.size, placed);
+        Destination { fresh, capacity }
+    }
+
+    fn placed_capacity(
+        self,
+        b: &mut Builder<'_>,
+        header: Header,
+        fresh: ValueId,
+        capacity: ValueId,
+        stride: u64,
+        placed: Placed,
+    ) -> ValueId {
+        if placed != Placed::AtEnd {
+            return capacity;
+        }
+        if header.on_heap() {
+            let bytes = packed_buffer::size(b, fresh);
+            return header.slots(b, bytes, stride, self.word_bits);
+        }
+        if header.queried()
             && let Some(size) = self.size
-            && placed == Placed::AtEnd
         {
             let bytes = b.call_one(size, &[fresh]);
-            header.slots(b, bytes, element.size, self.word_bits)
-        } else {
-            capacity
-        };
-        Destination { fresh, capacity }
+            return header.slots(b, bytes, stride, self.word_bits);
+        }
+        capacity
     }
 
     /// Make `object` larger without copying its elements, where nothing
@@ -453,18 +481,14 @@ const SCALAR_BUFFERS: u64 = 3;
 /// claim of
 /// zero makes a slot available. Every other count has its normal ownership
 /// meaning, including in-place writes when only one sequence holds the slot.
-pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId, compact: bool) -> FunctionId {
-    let prefix = if compact { 8 } else { 0 };
-    let header = if compact { 8 } else { Header::Scalar.bytes(8) };
-    let slot_bytes = prefix + header + SMALL_BYTES;
-    let mut slots =
-        vec![0; usize::try_from(slot_bytes * SCALAR_BUFFERS).expect("small buffer storage")];
-    if compact {
-        for slot in slots.chunks_exact_mut(usize::try_from(slot_bytes).expect("a short slot")) {
-            slot[7] = u8::try_from(super::allocator::WORKSPACE).expect("a byte");
-        }
-    }
-    let data = p.global(&slots);
+pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId, header: Header) -> FunctionId {
+    let prefix = if header.compact() && !header.on_heap() {
+        8
+    } else {
+        0
+    };
+    let slot_bytes = prefix + header.bytes(8) + SMALL_BYTES;
+    let data = workspace_data(p, slot_bytes, prefix);
     let acquire = p.declare("seq.small", &[W, W, W], &[A, W]);
     p.define(acquire, |b, args| {
         let (bytes, capacity, maximum) = (args[0], args[1], args[2]);
@@ -475,20 +499,43 @@ pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId, compact: bool)
             for slot in 0..SCALAR_BUFFERS {
                 let offset = number(b, slot * slot_bytes + prefix);
                 let at = byte_offset(b, base, offset);
-                let refs = refs(b, at, compact);
+                let refs = if header.on_heap() {
+                    packed_buffer::refs(b, at)
+                } else {
+                    refs(b, at, header.compact())
+                };
                 let free = b.compare(Relation::Equal, refs, zero);
                 b.exit_if(free, |b| {
-                    let one = number(b, 1);
-                    let (width, offset) = count_layout(compact);
-                    b.store(width, at, offset, one);
+                    claim_workspace(b, at, header);
                     b.ret(&[at, maximum]);
                 });
             }
         });
-        let other = b.call_one(heap, &[bytes]);
+        let other = allocate_buffer(b, heap, bytes, header);
         b.ret(&[other, capacity]);
     });
     acquire
+}
+
+fn workspace_data(p: &mut Program, slot_bytes: u64, prefix: u64) -> DataId {
+    let mut slots =
+        vec![0; usize::try_from(slot_bytes * SCALAR_BUFFERS).expect("small buffer storage")];
+    if prefix != 0 {
+        for slot in slots.chunks_exact_mut(usize::try_from(slot_bytes).expect("a short slot")) {
+            slot[7] = u8::try_from(super::allocator::WORKSPACE).expect("a byte");
+        }
+    }
+    p.global(&slots)
+}
+
+fn claim_workspace(b: &mut Builder<'_>, at: ValueId, header: Header) {
+    if header.on_heap() {
+        packed_buffer::workspace(b, at, header.bytes(8) + SMALL_BYTES);
+    } else {
+        let one = number(b, 1);
+        let (width, offset) = count_layout(header.compact());
+        b.store(width, at, offset, one);
+    }
 }
 
 const fn count_layout(compact: bool) -> (Width, Offset) {
@@ -576,6 +623,11 @@ fn buffer_bytes(
 ) -> ValueId {
     let each = allocated_stride(b, stride);
     let elements = b.binary(Binary::Mul, capacity, each);
+    if header.on_heap() {
+        let fixed = number(b, header.bytes(word_bytes));
+        let bytes = b.binary(Binary::Add, elements, fixed);
+        return packed_buffer::requested(b, bytes);
+    }
     let backing = if header.compact() {
         0
     } else {
@@ -599,9 +651,23 @@ pub(in crate::ir) fn allocate(
     (header, word_bits): (Header, u16),
 ) -> ValueId {
     let bytes = buffer_bytes(b, capacity, stride, header, u64::from(word_bits / 8));
-    let object = b.call_one(allocate, &[bytes]);
+    let object = allocate_buffer(b, allocate, bytes, header);
     header.store_capacity(b, object, capacity, word_bits);
     object
+}
+
+fn allocate_buffer(
+    b: &mut Builder<'_>,
+    allocate: FunctionId,
+    bytes: ValueId,
+    header: Header,
+) -> ValueId {
+    let raw = b.call_one(allocate, &[bytes]);
+    if header.on_heap() {
+        packed_buffer::initialize(b, raw, header == Header::HeapDescribed)
+    } else {
+        raw
+    }
 }
 
 /// How the runtime copies a run of bytes: a block copy where the target

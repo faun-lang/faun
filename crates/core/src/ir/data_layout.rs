@@ -11,6 +11,7 @@ mod switches;
 
 pub use report::Report;
 pub(super) use report::describe_values;
+pub(super) use switches::PACKED_HEAP_GROUPS;
 pub(super) use switches::TAG_IN_ADDRESS;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,15 +58,25 @@ pub(super) enum Storage {
 }
 
 pub(super) const fn grouped_buffers(config: Config) -> bool {
-    switches::GROUPED_BUFFERS && compact_buffers(config)
+    !switches::PACKED_HEAP_BUFFERS && switches::GROUPED_BUFFERS && compact_buffers(config)
 }
 
 const fn compact_buffers(config: Config) -> bool {
+    if switches::PACKED_HEAP_BUFFERS {
+        return packed_heap_buffers(config);
+    }
     switches::COMPACT_BUFFERS
         && config.word_bits >= 32
         && config.heap.is_requested()
         && config.size_classes
         && matches!(config.word_access, natural::WordAccess::Anywhere)
+}
+
+pub(super) const fn packed_heap_buffers(config: Config) -> bool {
+    switches::PACKED_HEAP_BUFFERS
+        && config.word_bits == 64
+        && matches!(config.heap, Heap::Mapped { .. })
+        && config.size_classes
 }
 
 /// The requests that can reach the buffer allocator in this program.

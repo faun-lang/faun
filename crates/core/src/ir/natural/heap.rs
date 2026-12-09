@@ -1,4 +1,5 @@
 use super::large::Mapped;
+use super::packed_buffer;
 use super::{
     A, Binary, Builder, DataId, FunctionId, Heap, Offset, Program, ValueId, W, Width, add, address,
     declare, eq, header, lt, number, set_length, size64, sub,
@@ -19,6 +20,7 @@ pub(super) struct Arena {
     pub(super) fail: FunctionId,
     /// What word 0 of a counted cell holds, where the program builds any.
     pub(super) cells: Option<SizeWord>,
+    pub(super) packed: bool,
 }
 
 /// What word 0 of a block in use holds. A free block's is always its size
@@ -31,12 +33,66 @@ pub(in crate::ir) enum SizeWord {
     /// A cell's holds its size in the bits of `size`, beside what else the
     /// cell keeps there, and sets bit 0, which no size does. Any other
     /// block's is its size.
-    Shared { size: u64 },
+    Shared {
+        size: u64,
+    },
+    Packed {
+        cells: Option<u64>,
+    },
 }
 
 impl SizeWord {
+    pub(in crate::ir) const fn with_buffers(cells: Option<Self>) -> Self {
+        let cells = if let Some(Self::Shared { size }) = cells {
+            Some(size)
+        } else {
+            None
+        };
+        Self::Packed { cells }
+    }
+
+    const fn cells(self) -> Self {
+        match self {
+            Self::Packed { cells: Some(size) } => Self::Shared { size },
+            Self::Packed { cells: None } => Self::Whole,
+            old => old,
+        }
+    }
+
+    fn is_free(self, b: &mut Builder<'_>, block: ValueId, first: Option<ValueId>) -> ValueId {
+        let busy = self.busy(b, block, first);
+        let zero = number(b, 0);
+        eq(b, busy, zero)
+    }
+
+    fn busy(self, b: &mut Builder<'_>, block: ValueId, first: Option<ValueId>) -> ValueId {
+        let refs = b.load(Width::Word, block, Offset::Words(1));
+        if matches!(self, Self::Packed { .. }) {
+            let first = first.unwrap_or_else(|| b.load(Width::Word, block, Offset::Words(0)));
+            let packed = packed_buffer::is_arena_buffer(b, first);
+            b.binary(Binary::Or, packed, refs)
+        } else {
+            refs
+        }
+    }
+
     /// The size of the block in use whose word 0 is `word`.
     pub(super) fn size(self, b: &mut Builder<'_>, word: ValueId) -> ValueId {
+        if let Self::Packed { .. } = self {
+            let packed = packed_buffer::is_arena_buffer(b, word);
+            return b.if_(
+                packed,
+                &[W],
+                |b| {
+                    let size = packed_buffer::size_from(b, word);
+                    b.yield_(&[size]);
+                },
+                |b| {
+                    let size = self.cells().size(b, word);
+                    b.yield_(&[size]);
+                },
+            )[0];
+        }
         let Self::Shared { size } = self else {
             return word;
         };
@@ -58,6 +114,10 @@ impl SizeWord {
     #[cfg(any(test, feature = "test-support"))]
     const fn size_of(self, word: u64) -> u64 {
         match self {
+            Self::Packed { .. } if packed_buffer::is_packed(word) => {
+                packed_buffer::arena_size(word)
+            }
+            Self::Packed { cells: Some(size) } if word & 1 == 1 => word & size,
             Self::Shared { size } if word & 1 == 1 => word & size,
             _ => word,
         }
@@ -65,7 +125,7 @@ impl SizeWord {
 
     /// Leave the block at `block`, which is being freed, its size alone.
     fn free(self, b: &mut Builder<'_>, block: ValueId) {
-        let Self::Shared { size } = self else {
+        let Self::Shared { size } = self.cells() else {
             return;
         };
         let word = b.load(Width::Word, block, Offset::Words(0));
@@ -97,21 +157,9 @@ pub(super) fn counting(
     sizes: SizeWord,
     mapped: Option<Mapped>,
 ) {
-    p.define(retain, |b, args| {
-        let a = args[0];
-        let refs = live_count(b, a, fail);
-        let immortal = number(b, max);
-        let static_ = eq(b, refs, immortal);
-        b.unless(static_, |b| {
-            let one = number(b, 1);
-            let next = add(b, refs, one);
-            b.store(Width::Word, a, Offset::Words(1), next);
-        });
-        b.ret(&[a]);
-    });
+    p.define(retain, |b, args| retain_block(b, args[0], sizes, fail, max));
     p.define(release, |b, args| {
-        let a = args[0];
-        let refs = live_count(b, a, fail);
+        let [a, refs] = release_block(b, args[0], sizes, fail);
         let immortal = number(b, max);
         let static_ = eq(b, refs, immortal);
         b.unless(static_, |b| {
@@ -133,6 +181,50 @@ pub(super) fn counting(
         });
         b.ret(&[]);
     });
+}
+
+fn retain_block(b: &mut Builder<'_>, a: ValueId, sizes: SizeWord, fail: FunctionId, max: u64) {
+    if matches!(sizes, SizeWord::Packed { .. }) {
+        let first = b.load(Width::Word, a, Offset::Words(0));
+        let packed = packed_buffer::is_buffer(b, first);
+        b.exit_if(packed, |b| packed_buffer::retain(b, a, fail));
+    }
+    let refs = live_count(b, a, fail);
+    let immortal = number(b, max);
+    let static_ = eq(b, refs, immortal);
+    b.unless(static_, |b| {
+        let one = number(b, 1);
+        let next = add(b, refs, one);
+        b.store(Width::Word, a, Offset::Words(1), next);
+    });
+    b.ret(&[a]);
+}
+
+fn release_block(
+    b: &mut Builder<'_>,
+    a: ValueId,
+    sizes: SizeWord,
+    fail: FunctionId,
+) -> [ValueId; 2] {
+    if !matches!(sizes, SizeWord::Packed { .. }) {
+        return [a, live_count(b, a, fail)];
+    }
+    let first = b.load(Width::Word, a, Offset::Words(0));
+    let packed = packed_buffer::is_buffer(b, first);
+    let both = b.if_(
+        packed,
+        &[A, W],
+        |b| {
+            let raw = packed_buffer::release(b, a, fail);
+            let one = number(b, 1);
+            b.yield_(&[raw, one]);
+        },
+        |b| {
+            let refs = live_count(b, a, fail);
+            b.yield_(&[a, refs]);
+        },
+    );
+    [both[0], both[1]]
 }
 
 fn live_count(b: &mut Builder<'_>, object: ValueId, fail: FunctionId) -> ValueId {
@@ -208,10 +300,11 @@ pub(super) fn growing(
         word,
         freed: classes.and_then(|classes| classes.freed),
         mapped,
+        sizes,
     };
     p.kept_heap = Some(KeptHeap::new(Place::Arenas { first: heap }, arena, classes));
     let grow = p.external("grow", &[W], crate::ir::Returns::Values(&[A]));
-    let coalesce = coalescing(p);
+    let coalesce = coalescing_for(p, sizes);
     let claim = claiming(p, word);
     let allocate = declare(p, "nat.allocate", &[W], &[A]);
     // Apart from the search, taking a listed block or the heap's free end
@@ -256,9 +349,7 @@ pub(super) fn growing(
             });
             let at = address(b, arena, offset);
             let size = b.load(Width::Word, at, Offset::Words(0));
-            let refs = b.load(Width::Word, at, Offset::Words(1));
-            let nil = number(b, 0);
-            let free = eq(b, refs, nil);
+            let free = sizes.is_free(b, at, Some(size));
             b.if_(
                 free,
                 &[],
@@ -502,6 +593,7 @@ pub(super) struct Rover {
     word: usize,
     freed: Option<Freed>,
     mapped: Option<Mapped>,
+    sizes: SizeWord,
 }
 
 /// The last block too large for a size list freed since the last search,
@@ -573,9 +665,7 @@ impl Rover {
             let inside = lt(b, offset, end);
             b.when(inside, |b| {
                 let at = address(b, arena, offset);
-                let refs = b.load(Width::Word, at, Offset::Words(1));
-                let nil = number(b, 0);
-                let free = eq(b, refs, nil);
+                let free = self.sizes.is_free(b, at, None);
                 b.when(free, |b| self.split(b, at, requested, claimed));
             });
         });
@@ -632,9 +722,9 @@ impl Rover {
             let (block, cap) = (args[0], args[1]);
             let nil = number(b, 0);
             let requested = block_size(b, cap, self.word);
-            let size = size_held_alone(b, block);
+            let (size, marker) = self.extending_block(b, block, requested);
             if let Some(mapped) = self.mapped {
-                mapped.extend(b, block, size, requested);
+                mapped.extend(b, block, size, requested, marker);
             }
             let after = self.free_after(b, block, size, requested);
             let more = sub(b, requested, after.size);
@@ -659,7 +749,7 @@ impl Rover {
                 },
             )[0];
             let size = add(b, after.size, taken);
-            b.store(Width::Word, block, Offset::Words(0), size);
+            packed_buffer::write_size(b, block, size, marker);
             let resumed = add(b, after.offset, taken);
             let kept = b.address_of(self.kept_at);
             b.store(Width::Word, kept, Offset::Words(1), resumed);
@@ -668,6 +758,20 @@ impl Rover {
             b.ret(&[named]);
         });
         f
+    }
+
+    fn extending_block(
+        self,
+        b: &mut Builder<'_>,
+        block: ValueId,
+        requested: ValueId,
+    ) -> (ValueId, Option<ValueId>) {
+        if matches!(self.sizes, SizeWord::Packed { .. }) {
+            let (size, marker) = packed_buffer::extending(b, block, requested);
+            (size, Some(marker))
+        } else {
+            (size_held_alone(b, block), None)
+        }
     }
 
     /// The free block `block`, of `size` bytes, ends at, where it is smaller
@@ -699,8 +803,8 @@ impl Rover {
         let end = b.load(Width::Word, arena, Offset::Words(1));
         let at_end = eq(b, offset, end);
         b.exit_if(at_end, |b| b.ret(&[nil]));
-        let refs = b.load(Width::Word, at, Offset::Words(1));
-        b.exit_if(refs, |b| b.ret(&[nil]));
+        let busy = self.sizes.busy(b, at, None);
+        b.exit_if(busy, |b| b.ret(&[nil]));
         Start { at, offset, size }
     }
 
@@ -740,8 +844,8 @@ impl Rover {
             let Behind { offset, behind } = self.behind(b, named);
             b.when(behind, |b| {
                 let block = b.convert(A, named);
-                let refs = b.load(Width::Word, block, Offset::Words(1));
-                b.unless(refs, |b| {
+                let busy = self.sizes.busy(b, block, None);
+                b.unless(busy, |b| {
                     let size = b.load(Width::Word, block, Offset::Words(0));
                     let short = number(b, SMALLEST_BLOCK * size64(self.word) - 1);
                     let short = add(b, requested, short);
@@ -820,7 +924,11 @@ fn size_held_alone(b: &mut Builder<'_>, block: ValueId) -> ValueId {
 impl Arena {
     /// What word 0 of a block in use holds.
     pub(super) fn sizes(self) -> SizeWord {
-        self.cells.unwrap_or_default()
+        if self.packed {
+            SizeWord::with_buffers(self.cells)
+        } else {
+            self.cells.unwrap_or_default()
+        }
     }
 
     /// The bytes of the block a request for `cap` bytes asks for. A
@@ -1056,7 +1164,7 @@ impl SizeClasses {
     /// larger is remembered for the search to start at.
     pub(super) fn put(self, b: &mut Builder<'_>, block: ValueId, mapped: Option<Mapped>) {
         let size = b.load(Width::Word, block, Offset::Words(0));
-        let size = self.sizes.size(b, size);
+        let size = self.sizes.cells().size(b, size);
         let class = self.class(b, size);
         b.exit_if(class.kept, |b| {
             if self.sizes != SizeWord::Whole {
@@ -1144,6 +1252,10 @@ impl SizeClasses {
 }
 
 pub(super) fn coalescing(p: &mut Program) -> FunctionId {
+    coalescing_for(p, SizeWord::Whole)
+}
+
+fn coalescing_for(p: &mut Program, sizes: SizeWord) -> FunctionId {
     let f = declare(p, "nat.coalesce", &[A, W, W], &[W]);
     p.define(f, |b, args| {
         let base = args[0];
@@ -1151,15 +1263,13 @@ pub(super) fn coalescing(p: &mut Program) -> FunctionId {
         let pool = args[2];
         let at = address(b, base, offset);
         let size = b.load(Width::Word, at, Offset::Words(0));
-        let nil = number(b, 0);
         let merged = b.loop_(&[size], &[W], |b, state| {
             let size = state[0];
             let next = add(b, offset, size);
             let end = eq(b, next, pool);
             b.exit_if(end, |b| b.break_(&[size]));
             let after = address(b, base, next);
-            let refs = b.load(Width::Word, after, Offset::Words(1));
-            let free = eq(b, refs, nil);
+            let free = sizes.is_free(b, after, None);
             b.if_(
                 free,
                 &[],
@@ -1413,8 +1523,14 @@ impl Memory<'_> {
         let word = size64(self.word);
         let (mut at, mut claimed) = (start, 0);
         while at < end {
-            let count = self.word(at + word)?;
             let first = self.word(at)?;
+            let count = if matches!(kept.sizes, SizeWord::Packed { .. })
+                && packed_buffer::is_packed(first)
+            {
+                first >> 32
+            } else {
+                self.word(at + word)?
+            };
             let size = if count == 0 {
                 first
             } else {

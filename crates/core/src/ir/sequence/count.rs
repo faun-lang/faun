@@ -11,6 +11,7 @@ pub(in crate::ir) struct BufferClaims {
     retain: FunctionId,
     pub release: FunctionId,
     inline: Option<Counting>,
+    packed: bool,
 }
 
 impl BufferClaims {
@@ -40,12 +41,30 @@ impl BufferClaims {
             retain,
             release,
             inline: natural.counting.map(|_| Counting::buffer()),
+            packed: false,
+        }
+    }
+
+    pub(in crate::ir) fn packed(natural: &Library) -> Self {
+        Self {
+            retain: natural.retain,
+            release: natural.release,
+            inline: natural.counting.map(|_| Counting::buffer()),
+            packed: true,
+        }
+    }
+
+    const fn counted(self, buffer: ValueId) -> Counted {
+        if self.packed {
+            Counted::packed_buffer(buffer)
+        } else {
+            Counted::buffer(buffer)
         }
     }
 
     pub(in crate::ir) fn take(self, b: &mut Builder<'_>, buffer: ValueId) {
         if let Some(counting) = self.inline {
-            counting.take(b, Counted::buffer(buffer), self.retain);
+            counting.take(b, self.counted(buffer), self.retain);
         } else {
             b.call(self.retain, &[buffer]);
         }
@@ -53,7 +72,7 @@ impl BufferClaims {
 
     pub(in crate::ir) fn give(self, b: &mut Builder<'_>, buffer: ValueId, last: FunctionId) {
         if let Some(counting) = self.inline {
-            counting.give(b, Counted::buffer(buffer), last);
+            counting.give(b, self.counted(buffer), last);
         } else {
             b.call(last, &[buffer]);
         }

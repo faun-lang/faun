@@ -7,3 +7,5 @@ pub(super) const CELL_RUNS: bool = true;
 pub(super) const GROUPED_BUFFERS: bool = false;
 pub(super) const COMPACT_BUFFERS: bool = false;
 pub(super) const STORED_BUFFER_CAPACITY: bool = true;
+pub(super) const PACKED_HEAP_BUFFERS: bool = false;
+pub(in crate::ir) const PACKED_HEAP_GROUPS: bool = false;
