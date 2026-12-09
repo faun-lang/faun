@@ -99,6 +99,7 @@ impl Mapped {
         block: ValueId,
         size: ValueId,
         requested: ValueId,
+        marker: Option<ValueId>,
     ) {
         let nil = number(b, 0);
         let mapped = is_mapped(b, size);
@@ -116,7 +117,7 @@ impl Mapped {
                 let nil = number(b, 0);
                 b.ret(&[nil]);
             });
-            b.store(Width::Word, moved, Offset::Words(0), bytes);
+            super::packed_buffer::write_size(b, moved, bytes, marker);
             let named = b.convert(W, moved);
             b.ret(&[named]);
         });

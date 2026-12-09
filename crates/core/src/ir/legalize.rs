@@ -114,7 +114,13 @@ fn legalize_objects(
     }
     let runtime = mapped_where_buffers(source, config);
     let sweep = Sweeps::declare(&mut output, &cells, config);
-    let library = natural::append(&mut output, runtime, needs, cells.size_word(), sweep.all)?;
+    let packed = cells.buffers.compact() && super::data_layout::packed_heap_buffers(config);
+    let sizes = if packed {
+        Some(natural::SizeWord::with_buffers(cells.size_word()))
+    } else {
+        cells.size_word()
+    };
+    let library = natural::append(&mut output, runtime, needs, sizes, sweep.all)?;
     let start = sweep.cells.zip(sweep.buffers).map(|_| {
         let allocate = library.require(Helper::Allocate);
         cell::Runs::shared_start(&mut output, allocate, u64::from(config.word_bits / 8))
@@ -122,7 +128,7 @@ fn legalize_objects(
     let runs = sweep
         .cells
         .map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits, start));
-    let allocator = cells.buffers.compact().then(|| {
+    let allocator = (cells.buffers.compact() && !packed).then(|| {
         sequence::Allocator::append(
             &mut output,
             &library,
@@ -131,7 +137,11 @@ fn legalize_objects(
         )
     });
     let planned = cells.lay_out(source, &mut output, config, runs)?;
-    let build = sequence::Build { config, allocator };
+    let build = sequence::Build {
+        config,
+        allocator,
+        packed,
+    };
     let pass = prepare_pass(source, &mut output, build, library, divisors, planned)?;
     pass.define_bodies(&mut output);
     validate_between_passes(&output)
@@ -348,7 +358,11 @@ fn managed_runtime(
 ) -> ManagedRuntime {
     let has_buffers = has_class(source, Class::is_buffer);
     let has_cells = has_class(source, Class::is_object);
-    let claims = build.allocator.map(|allocator| allocator.claims);
+    let claims = if build.packed {
+        Some(sequence::BufferClaims::packed(library))
+    } else {
+        build.allocator.map(|allocator| allocator.claims)
+    };
     let cells = has_cells.then(|| cell::append(output, library, shapes.cells(families), claims));
     let sequences = cells.as_ref().filter(|_| has_buffers).map(|cells| {
         let objects = sequence::Objects {

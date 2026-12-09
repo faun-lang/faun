@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 use super::ListForm;
 use super::block::Overlap;
 use super::cell::{Claims, Families, Family, Last, Releases, byte_offset, number};
-use super::natural::{Helper, Library as NaturalLibrary, SmallPaths};
+use super::natural::{Helper, Library as NaturalLibrary, SmallPaths, packed_buffer};
 use super::packing::Packed;
 use super::{
     Binary, BufferMove, BufferSlice, Builder, Class, FunctionId, Offset, Program, Relation,
@@ -66,6 +66,10 @@ impl Header {
         stride: u64,
         runtime: Runtime,
     ) -> ValueId {
+        if self.on_heap() {
+            let size = packed_buffer::size(b, buffer);
+            return self.slots(b, size, stride, runtime.word_bits());
+        }
         if self.queried() {
             let size = runtime.block_size(b, buffer);
             return self.slots(b, size, stride, runtime.word_bits());
@@ -125,7 +129,7 @@ impl Header {
                 let mark = number(b, 1 << (word_bits - 1));
                 b.binary(Binary::Or, capacity, mark)
             }
-            Self::CompactScalar(_) => return,
+            Self::CompactScalar(_) | Self::HeapScalar(_) | Self::HeapDescribed => return,
             Self::CompactDescribed => return allocator::describe(b, buffer),
             Self::StoredScalar(_) => {
                 if word_bits > 32 {
@@ -146,11 +150,21 @@ impl Header {
     }
 
     fn is_described(b: &mut Builder<'_>, buffer: ValueId, runtime: Runtime) -> ValueId {
+        if runtime.packed {
+            return packed_buffer::described(b, buffer);
+        }
         if runtime.compact() {
             return allocator::described(b, buffer);
         }
         let word = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
         b.shift(W, super::Direction::Down, word, runtime.word_bits() - 1)
+    }
+
+    fn last_byte(self, b: &mut Builder<'_>, count: ValueId, stride: u64) -> ValueId {
+        let stride = number(b, stride.max(1));
+        let payload = b.binary(Binary::Mul, count, stride);
+        let fixed = number(b, self.bytes(8) - 1);
+        b.binary(Binary::Add, payload, fixed)
     }
 }
 
@@ -1090,7 +1104,9 @@ impl Library {
         element: Element<'_>,
         count: ValueId,
     ) -> ValueId {
-        let capacity = (!element.header.queried()).then(|| element.header.load_capacity(b, buffer));
+        let header = element.header;
+        let capacity =
+            (!header.queried() && !header.on_heap()).then(|| header.load_capacity(b, buffer));
         let end = b.binary(Binary::Add, start, len);
         let past = b.binary(Binary::Add, end, count);
         if let Some(capacity) = capacity {
@@ -1435,6 +1451,16 @@ fn has_room_after(
     element: Element<'_>,
     runtime: Runtime,
 ) -> ValueId {
+    if element.header.on_heap() {
+        let capacity = packed_buffer::low(b, buffer);
+        let end = b.binary(Binary::Add, start, len);
+        let one = number(b, 1);
+        let count = b.binary(Binary::Add, end, one);
+        let need = element.header.last_byte(b, count, element.packed.size);
+        let short = b.compare(Relation::Less, capacity, need);
+        let zero = number(b, 0);
+        return b.compare(Relation::Equal, short, zero);
+    }
     if element.header.queried() {
         let end = b.binary(Binary::Add, start, len);
         let one = number(b, 1);
@@ -1633,6 +1659,7 @@ fn define_releases(
 pub(super) struct Build {
     pub config: super::natural::Config,
     pub allocator: Option<Allocator>,
+    pub packed: bool,
 }
 
 /// Define the routines that give up buffers, which `objects` declares, and
@@ -1685,13 +1712,24 @@ fn buffer_runtime(
     naturals: &NaturalLibrary,
     objects: Objects<'_>,
     needed: &[(Growth, Family, ShapeId)],
-    Build { config, allocator }: Build,
+    Build {
+        config,
+        allocator,
+        packed,
+    }: Build,
 ) -> Runtime {
     let word_bits = config.word_bits;
     let allocate = allocator.map_or_else(
         || naturals.require(Helper::Allocate),
         |blocks| blocks.allocate,
     );
+    let workspace = if packed {
+        Header::HeapScalar(8)
+    } else if allocator.is_some() {
+        Header::CompactScalar(8)
+    } else {
+        Header::Scalar
+    };
     Runtime {
         claims: objects.claims,
         block: allocator.map_or(naturals.release, |blocks| blocks.claims.release),
@@ -1702,9 +1740,10 @@ fn buffer_runtime(
             |blocks| blocks.grow,
         ),
         small: (config.heap.is_requested() && word_bits == 64)
-            .then(|| scalar_workspace(program, allocate, allocator.is_some())),
+            .then(|| scalar_workspace(program, allocate, workspace)),
         moving: Mover::of(program, config),
         word_bits,
+        packed,
     }
 }
 
