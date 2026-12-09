@@ -321,7 +321,9 @@ impl References<'_> {
             | Op::BufferMove { operands, shape }
             | Op::BufferPrepend { operands, shape }
             | Op::BufferExtend { operands, shape }
-            | Op::BufferConcat { operands, shape }
+            | Op::BufferConcat {
+                operands, shape, ..
+            }
             | Op::BufferReserve { operands, shape }
             | Op::BufferDifference { operands, shape }
             | Op::BufferRepeat { operands, shape } => {
@@ -667,7 +669,9 @@ impl Checker<'_> {
                 }
                 self.results(results, &[buffer, Class::Word])?;
             }
-            Op::BufferConcat { operands, shape } => {
+            Op::BufferConcat {
+                operands, shape, ..
+            } => {
                 self.concat(operands, shape, results)?;
             }
             Op::BufferField {
