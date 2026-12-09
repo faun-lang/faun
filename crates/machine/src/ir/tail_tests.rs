@@ -2,9 +2,9 @@ use num_bigint::BigUint;
 
 use super::evaluate::{self, RejectHost};
 use super::natural::{Config, Heap, ReferenceCounts, WordAccess};
-use super::test_support::{CELLS, no_live_objects, program};
+use super::test_support::{BUFFERS, CELLS, no_live_objects, program};
 use super::{
-    Alignment, Binary, Builder, Class, Exit, FunctionId, Offset, Op, Program, RegionId, Relation,
+    Alignment, Binary, BufferSlice, Builder, Class, Exit, FunctionId, Offset, Op, Program, RegionId, Relation,
     Returns, Slot, ValueId, Width,
 };
 
@@ -508,4 +508,42 @@ fn validation_rejects_a_tail_call_lending_its_own_slot() {
         });
     });
     assert!(error.contains("lending a slot"), "{error}");
+}
+
+// A field read from a borrowed buffer is not always lent: loading a
+// natural takes a claim. That claim must outlive a call borrowing it.
+#[test]
+fn a_loaded_natural_passed_to_a_borrowing_callee_is_not_a_tail_call() {
+    let (mut p, main) = program("main");
+    let nat = Class::Natural;
+    let buffer = Class::Buffer(BUFFERS);
+    let equals = p.declare("equals", &[nat], &[WORD]);
+    let read = p.declare("read", &[buffer, WORD], &[WORD]);
+    let large = BigUint::from(1u8) << 128usize;
+    p.define(equals, |b, args| {
+        let expected = b.natural(&large);
+        let equal = b.compare(Relation::Equal, args[0], expected);
+        b.ret(&[equal]);
+    });
+    p.define(read, |b, args| {
+        let shape = b.shape(&[nat]);
+        let value = b.buffer_field(nat, shape, [args[0], args[1]].into(), 0);
+        let equal = b.call_one(equals, &[value]);
+        b.ret(&[equal]);
+    });
+    p.define(main, |b, _| {
+        let shape = b.shape(&[nat]);
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let zero = word(b, 0);
+        let max = b.natural(&large);
+        let [buffer, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[max]);
+        let equal = b.call_one(read, &[buffer, start]);
+        b.ret(&[equal]);
+    });
+    let (result, calls) = jumped(&p);
+    assert_eq!(result, [BigUint::from(1u8)]);
+    assert!(
+        !calls.contains(&equals),
+        "caller must release its field after the call"
+    );
 }

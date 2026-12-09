@@ -374,7 +374,7 @@ impl Unclaimed {
 
 /// Whether a value of `class` is the address of a counted block, which a
 /// natural only sometimes is.
-const fn held_by_address(class: Class) -> bool {
+pub(super) const fn held_by_address(class: Class) -> bool {
     matches!(class, Class::Cell(_) | Class::Buffer(_))
 }
 
