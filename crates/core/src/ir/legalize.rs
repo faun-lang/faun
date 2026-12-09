@@ -406,7 +406,8 @@ pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
         | Op::BufferReplace { shape, .. }
         | Op::BufferMove { shape, .. }
         | Op::BufferReserve { shape, .. }
-        | Op::BufferRoom { shape, .. } => Some(shape),
+        | Op::BufferRoom { shape, .. }
+        | Op::BufferRepeat { shape, .. } => Some(shape),
         _ => None,
     });
     source

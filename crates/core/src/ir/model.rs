@@ -483,6 +483,19 @@ pub enum Op {
         operands: Range,
         shape: ShapeId,
     },
+    /// The index of the first element pair of two sequences, each a buffer,
+    /// a start and a length, whose bytes differ, or the shorter length where
+    /// none do. Borrows both buffers.
+    BufferDifference {
+        operands: Range,
+        shape: ShapeId,
+    },
+    /// A fresh buffer of `count` copies of one element of scalars: the
+    /// count, then the element's fields.
+    BufferRepeat {
+        operands: Range,
+        shape: ShapeId,
+    },
     /// Reserves empty storage for an external writer.
     BufferRoom {
         count: ValueId,

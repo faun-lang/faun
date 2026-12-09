@@ -823,6 +823,71 @@ impl Pass<'_> {
         vec![buffer, front]
     }
 
+    /// A fresh buffer of `count` copies of a one-byte element, as one fill.
+    fn repeat(
+        &self,
+        b: &mut Builder,
+        count: ValueId,
+        fields: &[ValueId],
+        shape: ShapeId,
+    ) -> ValueId {
+        let allocate = self
+            .cells
+            .as_ref()
+            .expect("cell helpers were requested")
+            .allocate;
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let packed = self.shapes.packed(shape);
+        assert_eq!(
+            packed.size, 1,
+            "lowering repeats only an element of one byte"
+        );
+        let stride = b.constant(Class::Word, 1);
+        let fresh = sequence::allocate(b, allocate, stride, count, self.word_bytes);
+        let zero = b.constant(Class::Word, 0);
+        let first = sequences.element(b, fresh, packed, zero);
+        let byte = packed
+            .units
+            .first()
+            .map_or(zero, |unit| unit.value(b, fields));
+        let byte = b.convert(Class::fixed(8), byte);
+        let fill = crate::ir::block::Block::new(crate::ir::block::BlockKind::Fill);
+        b.block(fill, &[first, count, byte]);
+        fresh
+    }
+
+    /// The first of `count` element pairs of two runs whose bytes differ, as
+    /// a block comparison of their bytes and that byte's element.
+    fn difference(
+        &self,
+        b: &mut Builder,
+        runs: [BufferPosition; 2],
+        count: ValueId,
+        shape: ShapeId,
+    ) -> ValueId {
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let packed = self.shapes.packed(shape);
+        let [left, right] = runs
+            .map(|BufferPosition { buffer, start }| sequences.element(b, buffer, packed, start));
+        let size = b.constant(Class::Word, packed.size);
+        let bytes = b.binary(Binary::Mul, count, size);
+        let block = crate::ir::block::Block::new(crate::ir::block::BlockKind::Difference);
+        let byte = b
+            .block(block, &[left, right, bytes])
+            .expect("a difference returns an index");
+        match packed.size {
+            0 => count,
+            1 => byte,
+            _ => b.binary(Binary::Div, byte, size),
+        }
+    }
+
     /// Read one leaf of element `start` of a buffer, holding a claim to it.
     fn buffer_field(
         &self,
@@ -1411,6 +1476,12 @@ impl Pass<'_> {
             }
             Op::BufferEmpty { shape } => self.shapes.empty(b, shape),
             Op::Known(id) => self.shapes.statics.address(b, id),
+            Op::BufferRepeat { operands, shape } => {
+                let operands = self.source.values(operands);
+                let count = word(b, v(operands[0]));
+                let fields: Vec<_> = operands[1..].iter().map(|&field| v(field)).collect();
+                self.repeat(b, count, &fields, shape)
+            }
             Op::BufferRoom { count, shape } => {
                 let allocate = self
                     .cells
@@ -1443,6 +1514,20 @@ impl Pass<'_> {
                     .as_ref()
                     .expect("buffer helpers were requested")
                     .element(b, v(buffer), self.shapes.packed(shape), start)
+            }
+            Op::BufferDifference { operands, shape } => {
+                let o: Vec<_> = self
+                    .source
+                    .values(operands)
+                    .iter()
+                    .map(|&old| v(old))
+                    .collect();
+                let runs = [0, 3].map(|at| BufferPosition::new(o[at], word(b, o[at + 1])));
+                let [left, right] = [o[2], o[5]].map(|len| word(b, len));
+                let shorter = b.compare(Relation::Less, left, right);
+                let shorter = b.convert(Class::fixed(1), shorter);
+                let count = b.select(shorter, left, right);
+                self.difference(b, runs, count, shape)
             }
             // What it holds is released after it, as after any last use.
             Op::Keep { .. } => return Vec::new(),
