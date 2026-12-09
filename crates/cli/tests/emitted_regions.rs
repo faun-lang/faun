@@ -531,3 +531,67 @@ fn forest_with_a_member_read_after_the_root_remains_counted() {
     assert_eq!(called.written.trim(), "296\n197");
     assert_eq!(called.calls_to("destination.bump"), 0, "{called:?}");
 }
+
+#[test]
+fn regional_append_preserves_two_views_of_the_same_prefix() {
+    let text = FOREST.replace(
+        "inside([')', *rest], found) -> Ok((Nested(found), rest))",
+        "inside([')', *rest], found) -> (
+          left = Nested(found.append(Number(40)))
+          right = Nested(found.append(Number(60)))
+          Ok((Nested(found.append(left).append(right)), rest))
+        )",
+    );
+    let package = support::Package::new(
+        "forked-forest",
+        &format!("{text}\nmain!(host) -> ({FOREST_MAIN})"),
+    );
+    let called = support::run_counting_calls(&package.entry(), b"(a)");
+    assert_eq!(called.status, 0);
+    assert_eq!(called.written.trim(), "394");
+    assert!(called.calls_to("destination.buffer.grow") > 0, "{called:?}");
+}
+
+const DIGIT_FORM: &str = "
+    form(text is [first, *_]) if first.is_digit() then (
+      digits = text.take_while(.is_digit())
+      value = digits.fold(0, |n, digit| n * 10 + (digit - '0').to_nat())
+      Ok((Number(value), text.drop(digits.len())))
+    )
+    form([_, *rest]) -> form(rest)
+";
+
+fn run_digit_forest(form: &str, input: &[u8]) -> support::Called {
+    let text = FOREST.replace(
+        "form([byte, *rest]) -> Ok((Number(byte.to_nat()), rest))",
+        form,
+    );
+    let package = support::Package::new(
+        "digit-forest",
+        &format!("{text}\nmain!(host) -> ({FOREST_MAIN})"),
+    );
+    support::run_counting_calls(&package.entry(), input)
+}
+
+#[test]
+fn digit_scans_reuse_a_workspace_and_can_outgrow_it() {
+    let called = run_digit_forest(DIGIT_FORM, b"1 1111111111111111111111111111111111111111 2");
+    assert_eq!(called.status, 0);
+    assert_eq!(
+        called.written.trim(),
+        "1111111111111111111111111111111111111114"
+    );
+    assert_eq!(called.calls_to("destination.scratch"), 3, "{called:?}");
+}
+
+#[test]
+fn digit_scan_read_twice_keeps_ordinary_storage() {
+    let form = DIGIT_FORM.replace(
+        "Number(value)",
+        "Number(value + digits.map(.to_nat()).sum())",
+    );
+    let called = run_digit_forest(&form, b"12 3");
+    assert_eq!(called.status, 0);
+    assert_eq!(called.written.trim(), "165");
+    assert_eq!(called.calls_to("destination.scratch"), 0, "{called:?}");
+}

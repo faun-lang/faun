@@ -2,13 +2,14 @@
 //! In the old count word it keeps the extent and three bits of address tag,
 //! so reset can walk the nodes without following any pointers into them.
 
-use super::{A, CAPACITY, CHUNK_WORDS, Helper, Library, W, request_chunk};
+use super::buffers::{self, Buffers};
+use super::{A, CAPACITY, CHUNK_WORDS, Forest, Helper, Library, W, request_chunk};
 use crate::ir::cell::byte_offset;
 use crate::ir::{
     Alignment, Binary, Builder, FunctionId, Offset, Program, Relation, ValueId, Width,
 };
 
-const DESCRIPTOR: crate::ir::Class = crate::ir::Class::Frame(crate::ir::Slot::Borrowed);
+pub(super) const DESCRIPTOR: crate::ir::Class = crate::ir::Class::Frame(crate::ir::Slot::Borrowed);
 const COUNT: Offset = Offset::Words(1);
 const HEAD: Offset = Offset::Words(0);
 // With an eight-byte virtual prefix the biased head points at the link.
@@ -20,24 +21,43 @@ const BIAS: u64 = (CHUNK_WORDS - 1) * 8;
 pub(in crate::ir) struct Destination {
     pub(in crate::ir) allocate: FunctionId,
     pub(in crate::ir) reset: FunctionId,
+    pub(in crate::ir) buffers: Option<Buffers>,
 }
 
 impl Destination {
-    pub(in crate::ir) fn append(p: &mut Program, library: &Library, finalize: FunctionId) -> Self {
+    pub(in crate::ir) fn append(
+        p: &mut Program,
+        library: &Library,
+        finalize: FunctionId,
+        forest: &Forest,
+    ) -> Self {
         let allocate = p.declare("destination.bump", &[DESCRIPTOR, W], &[A]);
         let grow = p.declare("destination.grow", &[DESCRIPTOR, W], &[A]);
         let reset = p.declare("destination.reset", &[DESCRIPTOR], &[]);
         p.mark_cold(grow);
         define_grow(p, grow, library.require(Helper::Allocate));
         define_bump(p, allocate, grow);
-        define_reset(p, reset, library, finalize);
-        Self { allocate, reset }
+        let buffers = forest
+            .regional_buffers
+            .then(|| Buffers::append(p, library, !forest.scratch.starts.is_empty()));
+        define_reset(p, reset, library, finalize, buffers);
+        Self {
+            allocate,
+            reset,
+            buffers,
+        }
     }
 
-    pub(in crate::ir) fn open(b: &mut Builder) -> ValueId {
-        let at = b.frame(8, Alignment::new(8).expect("a word alignment"));
+    pub(in crate::ir) fn open(self, b: &mut Builder) -> ValueId {
+        let bytes = self
+            .buffers
+            .map_or(8, |buffers| if buffers.scratch.is_some() { 40 } else { 32 });
+        let at = b.frame(bytes, Alignment::new(8).expect("a word alignment"));
         let zero = b.constant(W, 0);
         b.store(Width::Word, at, HEAD, zero);
+        if let Some(buffers) = self.buffers {
+            buffers::initialize(b, at, zero, buffers.scratch.is_some());
+        }
         at
     }
 }
@@ -76,8 +96,17 @@ fn reserve(b: &mut Builder, head: ValueId, room: ValueId, bytes: ValueId) {
     b.ret(&[node]);
 }
 
-fn define_reset(p: &mut Program, reset: FunctionId, library: &Library, finalize: FunctionId) {
+fn define_reset(
+    p: &mut Program,
+    reset: FunctionId,
+    library: &Library,
+    finalize: FunctionId,
+    buffers: Option<Buffers>,
+) {
     p.define(reset, |b, args| {
+        if let Some(buffers) = buffers {
+            b.call(buffers.reset, args);
+        }
         let first = b.load(Width::Word, args[0], HEAD);
         let zero = b.constant(W, 0);
         b.store(Width::Word, args[0], HEAD, zero);

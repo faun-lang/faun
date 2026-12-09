@@ -27,6 +27,7 @@ pub(in crate::ir) struct Releases {
     plain: Vec<bool>,
     internal: Vec<bool>,
     block: FunctionId,
+    destination: Option<FunctionId>,
     buffers: Vec<(FunctionId, Family)>,
 }
 
@@ -49,13 +50,8 @@ impl Releases {
         }
     }
 
-    pub(in crate::ir) fn destination_drop(&self) -> FunctionId {
-        let at = self
-            .internal
-            .iter()
-            .position(|&internal| internal)
-            .expect("a destination cell family");
-        self.by_family[at]
+    pub(in crate::ir) const fn destination_drop(&self) -> FunctionId {
+        self.destination.expect("a destination cell family")
     }
 
     /// Each routine declared to give up buffers, and a family it gives up.
@@ -79,13 +75,17 @@ impl Releases {
                 .collect(),
             internal: families
                 .all()
-                .map(|family| cells.regional(family))
+                .map(|family| cells.internal(family))
                 .collect(),
             block,
+            destination: None,
             buffers: Vec::new(),
         };
         for (&family, routine) in classes.members.iter().zip(&routines) {
             let Some(routine) = *routine else { continue };
+            if cells.regional(family) {
+                releases.destination = Some(routine);
+            }
             if families.elements(family).next().is_some() {
                 releases.buffers.push((routine, family));
                 continue;
@@ -366,7 +366,7 @@ fn held_leaves(cells: Cells<'_>, family: Family, shape: ShapeId) -> Vec<HeldLeaf
                     cells.families.child(family, shape, index)
                 })
                 .flatten();
-            if child.is_some_and(|family| cells.regional(family)) {
+            if child.is_some_and(|family| cells.internal(family)) {
                 return None;
             }
             Some(HeldLeaf {

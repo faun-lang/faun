@@ -233,7 +233,7 @@ impl Pass<'_> {
                 }
                 if let Some(forest) = &self.forest {
                     let handle = if entry {
-                        Some(region::Destination::open(b))
+                        Some(forest.runtime.open(b))
                     } else if forest.plan.builders.contains(&id) {
                         params.last().copied()
                     } else {
@@ -299,7 +299,9 @@ impl Pass<'_> {
                 let object = self.shapes.header.counted(b, value, code, true);
                 self.library.retain_object(b, object);
             }
-            Class::Buffer(_) => self.list_form(old).claim(b, &self.library, value),
+            Class::Buffer(_) if !self.last(self.families.find(old)).internal => {
+                self.list_form(old).claim(b, &self.library, value);
+            }
             _ => {}
         }
     }
@@ -398,7 +400,11 @@ impl Pass<'_> {
                 self.library.release_object(b, object, last);
             }
             Class::Buffer(_) => {
-                let last = self.last(family).routine;
+                let last = self.last(family);
+                if last.internal {
+                    return;
+                }
+                let last = last.routine;
                 let form = family
                     .and_then(|family| self.families.list_form(family))
                     .unwrap_or_default();
@@ -707,6 +713,59 @@ impl Pass<'_> {
         [room, front]
     }
 
+    fn scratch_at(&self, body: RegionId) -> bool {
+        self.forest
+            .as_ref()
+            .is_some_and(|forest| forest.plan.scratch.producers.contains(&body))
+    }
+
+    fn scratch_empty(&self, b: &mut Builder, value: ValueId) -> Option<ValueId> {
+        let forest = self.forest.as_ref()?;
+        let scratch = forest.runtime.buffers?.scratch?;
+        forest
+            .plan
+            .scratch
+            .starts
+            .contains(&value)
+            .then(|| b.call_one(scratch, &[forest.address()]))
+    }
+
+    fn scratch_append(&self, value: ValueId) -> bool {
+        self.forest
+            .as_ref()
+            .is_some_and(|forest| forest.plan.scratch.appends.contains(&value))
+    }
+
+    fn is_destination_buffer(&self, value: ValueId) -> bool {
+        self.forest.as_ref().is_some_and(|forest| {
+            forest.runtime.buffers.is_some()
+                && self.source.class(value) == Class::Buffer(forest.plan.buffer)
+        })
+    }
+
+    fn destination_empty(&self, b: &mut Builder, value: ValueId) -> Option<ValueId> {
+        let forest = self.forest.as_ref()?;
+        let buffers = forest.runtime.buffers?;
+        (self.source.class(value) == Class::Buffer(forest.plan.buffer))
+            .then(|| b.address_of(buffers.empty))
+    }
+
+    fn append_to_destination(
+        &self,
+        b: &mut Builder,
+        old: ValueId,
+        sequence: BufferSlice,
+        claimed: &[ValueId],
+    ) -> Option<Vec<ValueId>> {
+        let forest = self.forest.as_ref()?;
+        let buffers = forest.runtime.buffers?;
+        (self.source.class(old) == Class::Buffer(forest.plan.buffer)).then(|| {
+            buffers
+                .append_cell(b, forest.address(), sequence, claimed[0])
+                .to_vec()
+        })
+    }
+
     /// The sequence followed by the element whose leaves are `claimed`:
     /// written after it in a buffer nothing else holds with room.
     fn append(
@@ -788,6 +847,9 @@ impl Pass<'_> {
         body: RegionId,
         mut initial: Vec<ValueId>,
     ) -> Vec<ValueId> {
+        if self.scratch_at(body) {
+            return initial;
+        }
         let Some(owning) = self.unique.owned.get(&body) else {
             return initial;
         };
@@ -830,6 +892,9 @@ impl Pass<'_> {
         body: RegionId,
         mut initial: Vec<ValueId>,
     ) -> Vec<ValueId> {
+        if self.scratch_at(body) {
+            return initial;
+        }
         let Some(&Counted {
             sequence: at,
             count,
@@ -945,13 +1010,18 @@ impl Pass<'_> {
         &self,
         b: &mut Builder,
         old_result: ValueId,
-        (BufferPosition { buffer, start }, form): (BufferPosition, super::ListForm),
+        (BufferPosition { buffer, start }, source): (BufferPosition, ValueId),
         shape: ShapeId,
         index: u32,
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
         let start = word(b, start);
-        let element = form.read(b, buffer, packed, start, self.shapes.header.word_bits());
+        let element = if self.is_destination_buffer(source) {
+            region::Buffers::field(b, buffer, start)
+        } else {
+            self.list_form(source)
+                .read(b, buffer, packed, start, self.shapes.header.word_bits())
+        };
         self.load_leaf(
             b,
             old_result,
@@ -1546,8 +1616,13 @@ impl Pass<'_> {
                     .insert(results[0], Field { cell, shape, index });
                 self.cell_field(b, results[0], cell, shape, index)
             }
-            Op::BufferEmpty { shape } => self.shapes.empty(b, shape),
-            Op::Known(id) => self.shapes.statics.address(b, id),
+            Op::BufferEmpty { shape } => self
+                .scratch_empty(b, results[0])
+                .or_else(|| self.destination_empty(b, results[0]))
+                .unwrap_or_else(|| self.shapes.empty(b, shape)),
+            Op::Known(id) => self
+                .destination_empty(b, results[0])
+                .unwrap_or_else(|| self.shapes.statics.address(b, id)),
             Op::BufferRepeat { operands, shape } => {
                 let operands = self.source.values(operands);
                 let count = word(b, v(operands[0]));
@@ -1628,6 +1703,14 @@ impl Pass<'_> {
                     .iter()
                     .map(|&old| v(old))
                     .collect();
+                if let Some(placed) = self.append_to_destination(
+                    b,
+                    old.buffer,
+                    BufferSlice::new(buffer, start, len),
+                    &claimed,
+                ) {
+                    return placed;
+                }
                 if self.reserved.written.contains(&results[0]) {
                     let sequence = BufferSlice::new(buffer, start, len);
                     return self.write_reserved(
@@ -1652,7 +1735,16 @@ impl Pass<'_> {
                     .iter()
                     .map(|&old| v(old))
                     .collect();
-                if self.reserved.written.contains(&results[0]) {
+                if let Some(placed) = self.append_to_destination(
+                    b,
+                    old.buffer,
+                    BufferSlice::new(buffer, start, len),
+                    &claimed,
+                ) {
+                    return placed;
+                }
+                let scratch = self.scratch_append(results[0]);
+                if !scratch && self.reserved.written.contains(&results[0]) {
                     let sequence = BufferSlice::new(buffer, start, len);
                     return self.write_reserved(
                         b,
@@ -1662,7 +1754,7 @@ impl Pass<'_> {
                         &claimed,
                     );
                 }
-                let ownership = if self.unique.appended.contains(&results[0]) {
+                let ownership = if scratch || self.unique.appended.contains(&results[0]) {
                     BufferOwnership::Unique
                 } else {
                     BufferOwnership::Unknown
@@ -1758,10 +1850,7 @@ impl Pass<'_> {
             } => self.buffer_field(
                 b,
                 results[0],
-                (
-                    BufferPosition::new(v(buffer), v(start)),
-                    self.list_form(buffer),
-                ),
+                (BufferPosition::new(v(buffer), v(start)), buffer),
                 shape,
                 index,
             ),
