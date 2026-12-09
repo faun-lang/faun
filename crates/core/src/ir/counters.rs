@@ -39,6 +39,7 @@ pub fn counters(source: &Program) -> Program {
             paired,
             loops: Vec::new(),
             ending: HashMap::default(),
+            positions: HashMap::default(),
         },
     )
 }
@@ -49,6 +50,18 @@ pub fn counters(source: &Program) -> Program {
 struct Pair {
     left: usize,
     done: usize,
+    position: Option<Position>,
+}
+
+#[derive(Clone, Copy)]
+struct Position {
+    value: ValueId,
+    length: ValueId,
+}
+
+struct CountUses {
+    tests: Vec<ValueId>,
+    position: Option<Position>,
 }
 
 /// The pairs of each loop, by its body.
@@ -167,7 +180,8 @@ impl Reading<'_> {
             let Some(step) = self.stepped(left, Binary::Sub) else {
                 continue;
             };
-            let Some(tests) = self.only_tested(left) else {
+            let limit = (step == 1 && self.is_exact(left)).then_some(self.initial[left]);
+            let Some(CountUses { tests, position }) = self.only_tested(left, limit) else {
                 continue;
             };
             let done = (0..params.len())
@@ -175,7 +189,14 @@ impl Reading<'_> {
             let Some(done) = done else {
                 continue;
             };
-            let pair = Pair { left, done };
+            if position.is_some() && (!self.is_exact(done) || self.end(left, done).is_none()) {
+                continue;
+            }
+            let pair = Pair {
+                left,
+                done,
+                position,
+            };
             self.answer_below(pair, &tests, paired);
             for test in tests {
                 paired.tests.insert(test, params[left]);
@@ -204,8 +225,10 @@ impl Reading<'_> {
                 left,
                 right,
             } = *op
-                && left == done
-                && self.is_at_most(end, right)
+                && ((left == done && self.is_at_most(end, right))
+                    || pair
+                        .position
+                        .is_some_and(|at| at.value == left && at.length == right))
             {
                 paired.below[results[0].index()] = true;
             }
@@ -243,10 +266,12 @@ impl Reading<'_> {
 
     /// Every test of parameter `at` against zero, where those and the steps
     /// each round hands it are all that read it.
-    fn only_tested(&self, at: usize) -> Option<Vec<ValueId>> {
+    /// Also accepts one position, the length minus the count remaining.
+    fn only_tested(&self, at: usize, limit: Option<ValueId>) -> Option<CountUses> {
         let param = self.source.values(self.source.region(self.body).params)[at];
         let mut tests = Vec::new();
         let mut steps = 0;
+        let mut position = None;
         for (op, results) in self.source.walk_within(self.body) {
             match *op {
                 Op::Compare {
@@ -265,10 +290,60 @@ impl Reading<'_> {
                 } if left == param && self.rounds.iter().any(|round| round[at] == results[0]) => {
                     steps += 1;
                 }
+                _ if position.is_none() => {
+                    position = self.position_read(*op, results, param, limit);
+                }
                 _ => {}
             }
         }
-        (self.uses[param.index()] == tests.len() + steps && !tests.is_empty()).then_some(tests)
+        if self.uses[param.index()] != tests.len() + steps + usize::from(position.is_some())
+            || tests.is_empty()
+            || position.is_some_and(|pos| !self.guards_projection(at, &tests, pos.value))
+        {
+            return None;
+        }
+        Some(CountUses { tests, position })
+    }
+
+    fn position_read(
+        &self,
+        op: Op,
+        results: &[ValueId],
+        remaining: ValueId,
+        limit: Option<ValueId>,
+    ) -> Option<Position> {
+        let Op::Binary {
+            op: Binary::Monus,
+            left: length,
+            right,
+        } = op
+        else {
+            return None;
+        };
+        (right == remaining
+            && limit.is_some_and(|end| self.is_at_most(end, length))
+            && self
+                .source
+                .class(length)
+                .fits(Class::Word, self.source.word()))
+        .then(|| Position {
+            value: results[0],
+            length,
+        })
+    }
+
+    /// The count starts at most at the length and only decreases where
+    /// positive. The position there is strictly below the length.
+    fn guards_projection(&self, at: usize, tests: &[ValueId], position: ValueId) -> bool {
+        let mut needed: rustc_hash::FxHashSet<_> =
+            self.rounds.iter().map(|round| round[at]).collect();
+        needed.insert(position);
+        self.within_untested(self.body, tests, false, &mut |_, results| {
+            for value in results {
+                needed.remove(value);
+            }
+        });
+        needed.is_empty()
     }
 
     /// Whether parameter `at` and each step of it are numbers held exactly:
@@ -360,6 +435,13 @@ struct Counters {
     /// For each count left that goes, by its old parameter: the count done
     /// as now written, and the sum it is tested against.
     ending: HashMap<ValueId, Ending>,
+    positions: HashMap<ValueId, Projection>,
+}
+
+#[derive(Clone, Copy)]
+struct Projection {
+    left: ValueId,
+    base: Option<ValueId>,
 }
 
 #[derive(Clone, Copy)]
@@ -393,6 +475,9 @@ impl Pass for Counters {
                 true
             }
             Op::Constant { .. } if self.paired.unread[results[0].index()] => true,
+            Op::Binary {
+                op: Binary::Monus, ..
+            } => self.position(rebuild, b, results[0]),
             Op::Binary { left, .. } if self.paired.steps[results[0].index()] => {
                 rebuild.stands_for(results[0], rebuild.value(left));
                 true
@@ -414,6 +499,52 @@ impl Pass for Counters {
 }
 
 impl Counters {
+    fn position(&self, rebuild: &Rebuild<'_>, b: &mut Builder, result: ValueId) -> bool {
+        let Some(&Projection { left, base }) = self.positions.get(&result) else {
+            return false;
+        };
+        let class = rebuild.source().class(result);
+        let done = self.ending[&left].done;
+        let storage = class.width().map_or(Class::Word, Class::fixed);
+        let Some(base) = base else {
+            rebuild.stands_for(result, b.convert(class, done));
+            return true;
+        };
+        let done = if b.class(done).fits(storage, b.word()) {
+            done
+        } else {
+            b.convert(storage, done)
+        };
+        let value = b.binary_at(class, Binary::Add, base, done);
+        rebuild.stands_for(result, value);
+        true
+    }
+
+    fn start_pair(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        pair: Pair,
+        start: ValueId,
+        param: ValueId,
+    ) {
+        let Some(Position { value, length }) = pair.position else {
+            return;
+        };
+        let length = rebuild.value(length);
+        let base = (length != start).then(|| {
+            let delta = b.binary_at(Class::Word, Binary::Sub, length, start);
+            let storage = rebuild
+                .source()
+                .class(value)
+                .width()
+                .map_or(Class::Word, Class::fixed);
+            b.convert(storage, delta)
+        });
+        self.positions
+            .insert(value, Projection { left: param, base });
+    }
+
     /// The arm a branch known to take it takes, written in its place: what
     /// it yields is what the branch returns.
     fn taken(
@@ -467,6 +598,7 @@ impl Counters {
             .map(|&pair| {
                 dropped[pair.left] = true;
                 let (done, left) = (before[pair.done], before[pair.left]);
+                self.start_pair(rebuild, b, pair, left, params[pair.left]);
                 (pair, ending(b, done, left))
             })
             .collect();
