@@ -211,6 +211,23 @@ fn passes_a_view_to_the_shared_byte_writer() {
 }
 
 #[test]
+fn keeps_the_abi_of_flat_values_without_a_storage_slot() {
+    let source = include_str!("../../../probes/parsed/main.fn");
+    let target = Emitted::of(Stage::Target, source);
+    assert!(
+        target
+            .function("factor")
+            .signature()
+            .ends_with(" -> (0..1, word, word, address, address)")
+    );
+    let report = layout(source);
+    assert!(!report.contains("bounded, 10 bytes, length at most 9"));
+    if ENABLED {
+        assert!(report.contains("carrier uses the flattened value layout, length at most 9"));
+    }
+}
+
+#[test]
 fn stores_text_inside_flattened_sum_elements() {
     let source = r#"
 Event : [Say({code: Nat, text: Str}), Add({left: Nat, right: Nat})]

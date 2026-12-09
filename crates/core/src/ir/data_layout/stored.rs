@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use barb::{CtorId, Facts, Program, TypeShape};
+use barb::{CtorId, Facts, Program, TypeId, TypeShape};
 
 use super::families::{self, SiteLabel, StoredBounds};
 use super::{Storage, StoredList, switches};
@@ -43,6 +43,7 @@ impl StoredLists {
         }
         let stores = families::evidence(program, facts, length_limit);
         let constants = constant_slots(program, carries, stores.constants);
+        let flat = stored_flat_types(program, carries);
         let mut choices = BTreeMap::new();
         for (position, bound) in stores.positions {
             if !byte_stored(
@@ -57,7 +58,7 @@ impl StoredLists {
                 bound,
                 length_limit,
                 constants.get(&position),
-                has_slot(program, carries, position),
+                has_slot(program, carries, &flat, position),
             );
             choices.insert(position, choice);
         }
@@ -157,13 +158,57 @@ fn decide(
     })
 }
 
-fn has_slot(program: &Program, carries: &[Storage], (ctor, at): (CtorId, usize)) -> bool {
+fn has_slot(
+    program: &Program,
+    carries: &[Storage],
+    flat: &BTreeSet<TypeId>,
+    (ctor, at): (CtorId, usize),
+) -> bool {
     let ty = program.ctor(ctor).owner;
-    matches!(
-        carries[ty.index()],
-        Storage::Cell(_) | Storage::Flat(_) | Storage::Tagged(_)
-    ) || matches!(barb::type_shape(program, ty), TypeShape::Sequence { recursive, .. }
+    matches!(carries[ty.index()], Storage::Cell(_))
+        || flat.contains(&ty)
+        || matches!(barb::type_shape(program, ty), TypeShape::Sequence { recursive, .. }
             if recursive != at)
+}
+
+/// A flat value has stored leaves only if they reach a cell or buffer slot.
+fn stored_flat_types(program: &Program, carries: &[Storage]) -> BTreeSet<TypeId> {
+    let mut stored = BTreeSet::new();
+    for (index, carry) in carries.iter().enumerate() {
+        let ty = <TypeId as barb::index::Id>::at(index);
+        match carry {
+            Storage::Cell(_) => {
+                for field in fields(program, ty) {
+                    mark_flat(program, carries, field, &mut stored);
+                }
+            }
+            Storage::Seq(_) => {
+                if let TypeShape::Sequence { element, .. } = barb::type_shape(program, ty) {
+                    mark_flat(program, carries, element, &mut stored);
+                }
+            }
+            _ => (),
+        }
+    }
+    stored
+}
+
+fn mark_flat(program: &Program, carries: &[Storage], ty: TypeId, stored: &mut BTreeSet<TypeId>) {
+    let Some(ty) = super::peeled(program, ty) else {
+        return;
+    };
+    if matches!(carries[ty.index()], Storage::Flat(_) | Storage::Tagged(_)) && stored.insert(ty) {
+        for field in fields(program, ty) {
+            mark_flat(program, carries, field, stored);
+        }
+    }
+}
+
+fn fields(program: &Program, ty: TypeId) -> impl Iterator<Item = TypeId> + '_ {
+    program
+        .ctors(ty)
+        .iter()
+        .flat_map(|ctor| program.types_of(ctor.fields).iter().copied())
 }
 
 fn constant_slots(
@@ -189,9 +234,9 @@ fn constant_slots(
 fn constant_flat_fields(
     program: &Program,
     carries: &[Storage],
-    ty: barb::TypeId,
+    ty: TypeId,
     site: &SiteLabel,
-    visited: &mut BTreeSet<barb::TypeId>,
+    visited: &mut BTreeSet<TypeId>,
     constants: &mut BTreeMap<(CtorId, usize), SiteLabel>,
 ) {
     let Some(ty) = super::peeled(program, ty) else {
