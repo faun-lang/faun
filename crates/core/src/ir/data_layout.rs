@@ -1,7 +1,11 @@
 //! Layout choices at source demand and after target fitting.
 //! Physical layouts use the surviving instructions, including statics.
 
+mod list;
 mod report;
+
+pub use list::ListForm;
+pub(super) use list::{CAPACITY, Header, element_at};
 mod switches;
 
 pub use report::Report;
@@ -14,7 +18,6 @@ use super::cell;
 use super::natural::{self, Config, Heap};
 use super::packing::Packed;
 use super::region::{self, Plan};
-use super::sequence::Header;
 use super::{Class, FunctionId, Op, Program, ShapeId, TypeId};
 
 /// The most leaves a product holds flat. Wider products remain cells to
@@ -50,48 +53,6 @@ pub(super) enum Storage {
     /// A sum held as its tag and its slots: a run in the leaf pool, the tag
     /// first, then machine numbers, then each kind of managed leaf in turn.
     Tagged(barb::Range),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ListForm {
-    #[default]
-    Slice,
-}
-
-impl ListForm {
-    pub(super) fn declare(self, buffer: TypeId, leaves: &mut Vec<Class>) -> barb::Range {
-        match self {
-            Self::Slice => barb::index::append_range(
-                leaves,
-                &[Class::Buffer(buffer), Class::Word, Class::Word],
-            ),
-        }
-    }
-
-    pub(super) fn length(self, leaves: &[super::ValueId]) -> super::ValueId {
-        match self {
-            Self::Slice => leaves[2],
-        }
-    }
-
-    pub(super) const fn words(self) -> u64 {
-        match self {
-            Self::Slice => 3,
-        }
-    }
-
-    pub(super) fn header(self, element: &Packed) -> Header {
-        match self {
-            Self::Slice if element.managed().next().is_some() => Header::Described,
-            Self::Slice => Header::Scalar,
-        }
-    }
-
-    pub(super) const fn step(self, element: &Packed) -> u64 {
-        match self {
-            Self::Slice => element.size,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

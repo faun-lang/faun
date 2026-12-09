@@ -513,12 +513,6 @@ const fn counted(class: Class) -> Option<usize> {
     }
 }
 
-const SEQUENCE_LEAVES: [Class; 3] = [
-    Class::Buffer(super::TypeId::ERASED),
-    Class::Word,
-    Class::Word,
-];
-
 /// An index is in bounds when its maximum is below the minimum length.
 fn below(b: &super::Builder, index: ValueId, len: ValueId) -> bool {
     let most = b.class(index).facts().and_then(|facts| facts.high);
@@ -571,6 +565,13 @@ enum LoweredValue {
 }
 
 impl LoweredValue {
+    fn list(leaves: barb::Range, form: super::ListForm, slice: BufferSlice) -> Self {
+        Self::Flat {
+            leaves,
+            values: form.pack(slice.buffer, slice.start, slice.len),
+        }
+    }
+
     fn of(carried: Carried, values: &[ValueId]) -> Self {
         match carried {
             Carried::One(_) => Self::One(values[0]),
@@ -917,10 +918,9 @@ impl Lowering<'_> {
             return lowered;
         }
         let len = b.constant(Class::Bounded(count), count.low);
-        LoweredValue::Flat {
-            leaves: *leaves,
-            values: [values[0], values[1], len].as_slice().into(),
-        }
+        let slice = b.list_slice(values);
+        let form = b.list_form(slice.buffer);
+        LoweredValue::list(*leaves, form, BufferSlice { len, ..slice })
     }
 
     /// Whether a value of `ty` is held as a sequence.
@@ -1099,40 +1099,67 @@ impl Lowering<'_> {
         let [element, Some(LoweredValue::One(count)), Some(list)] = locals else {
             return;
         };
-        let &[buffer, start, len] = list.values() else {
+        if !self.is_sequence(list_type) {
             return;
-        };
+        }
         if !counts_down_to_zero(b, *count) {
             return;
         }
         let Some(field) = self.repeated_byte(b, id, repeated, element.as_ref()) else {
             return;
         };
-        let fields = [field];
         let shape = self.sequence_shape(b, list_type);
-        let classes = [*count, buffer, start, len].map(|value| b.class(value));
-        let ty = classes[1]
-            .object_type()
-            .expect("a sequence is held in a buffer");
-        let count_now = *count;
-        let empty = onto_nothing(b, count_now, len);
-        let chosen = b.if_(
-            empty,
-            &classes,
-            |b| {
-                let fresh = b.buffer_repeat(ty, count_now, &fields, shape);
-                let none = b.constant(classes[0], 0);
-                let zero = b.constant(classes[2], 0);
-                let filled = b.convert(classes[3], count_now);
-                b.yield_(&[none, fresh, zero, filled]);
-            },
-            |b| b.yield_(&[count_now, buffer, start, len]),
-        );
+        let chosen = Self::fill_empty_repetition(b, *count, list.values(), shape, field);
         *count = chosen[0];
         *list = LoweredValue::Flat {
             leaves: list.leaves(),
             values: chosen[1..].into(),
         };
+    }
+
+    fn fill_empty_repetition(
+        b: &mut super::Builder,
+        count_now: ValueId,
+        leaves: &[ValueId],
+        shape: ShapeId,
+        field: ValueId,
+    ) -> Vec<ValueId> {
+        let form = b.list_form(leaves[0]);
+        let len = *form.length(leaves);
+        let start_class = form
+            .start(leaves)
+            .map_or(Class::Word, |&start| b.class(start));
+        let fields = [field];
+        let classes: Vec<_> = std::iter::once(count_now)
+            .chain(leaves.iter().copied())
+            .map(|value| b.class(value))
+            .collect();
+        let ty = b
+            .class(leaves[0])
+            .object_type()
+            .expect("a buffer has a type");
+        let empty = onto_nothing(b, count_now, len);
+        b.if_(
+            empty,
+            &classes,
+            |b| {
+                let fresh = b.buffer_repeat(ty, count_now, &fields, shape);
+                let none = b.constant(classes[0], 0);
+                let zero = b.constant(start_class, 0);
+                let filled = b.convert(b.class(len), count_now);
+                let filled = form.pack(fresh, zero, filled);
+                let results: Vec<_> = std::iter::once(none)
+                    .chain(filled.iter().copied())
+                    .collect();
+                b.yield_(&results);
+            },
+            |b| {
+                let results: Vec<_> = std::iter::once(count_now)
+                    .chain(leaves.iter().copied())
+                    .collect();
+                b.yield_(&results);
+            },
+        )
     }
 
     /// The one byte-wide scalar a repetition puts before its sequence, at
@@ -1199,27 +1226,25 @@ impl Lowering<'_> {
         let [Some(left), Some(right)] = locals else {
             return;
         };
-        let (&[left_buffer, left_start, left_len], &[right_buffer, right_start, right_len]) =
-            (left.values(), right.values())
-        else {
+        if !self.is_sequence(ty) {
             return;
-        };
+        }
         let shape = self.sequence_shape(b, ty);
-        let runs = [
-            BufferSlice::new(left_buffer, left_start, left_len),
-            BufferSlice::new(right_buffer, right_start, right_len),
-        ];
+        let runs = [b.list_slice(left.values()), b.list_slice(right.values())];
         let same = b.buffer_difference(runs, shape);
-        for (sequence, [buffer, start, len]) in [
-            (left, [left_buffer, left_start, left_len]),
-            (right, [right_buffer, right_start, right_len]),
-        ] {
-            let later = b.binary(Binary::Add, start, same);
-            let rest = b.binary_at(Class::Word, Binary::Sub, len, same);
-            *sequence = LoweredValue::Flat {
-                leaves: sequence.leaves(),
-                values: [buffer, later, rest].as_slice().into(),
-            };
+        for (sequence, slice) in [left, right].into_iter().zip(runs) {
+            let start = b.binary(Binary::Add, slice.start, same);
+            let len = b.binary_at(Class::Word, Binary::Sub, slice.len, same);
+            let form = b.list_form(slice.buffer);
+            *sequence = LoweredValue::list(
+                sequence.leaves(),
+                form,
+                BufferSlice {
+                    start,
+                    len,
+                    ..slice
+                },
+            );
         }
     }
 

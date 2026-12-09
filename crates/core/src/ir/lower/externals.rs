@@ -1,7 +1,6 @@
 use super::{
-    Carried, Class, Demand, HostArgument, Parameter, Returns, Routine, Routines, SEQUENCE_LEAVES,
-    Storage, classes, describe_classes, describe_host_arguments, describe_parameters,
-    field_carried, uninhabited,
+    Carried, Class, Demand, HostArgument, Parameter, Returns, Routine, Routines, Storage, classes,
+    describe_classes, describe_host_arguments, describe_parameters, field_carried, uninhabited,
 };
 
 /// The routine answering for a name nothing defines, checked against what
@@ -42,7 +41,10 @@ pub(super) fn provided(
         }
     }
     let result_class: Vec<Class> = match required.returns {
-        Returns::Filled(_) => [SEQUENCE_LEAVES.as_slice(), &[Class::Word]].concat(),
+        Returns::Filled(_) => {
+            let bytes = crate::ir::ListForm::default().classes(crate::ir::TypeId::ERASED);
+            [&*bytes, &[Class::Word]].concat()
+        }
         _ => required.result_class().into_iter().collect(),
     };
     if returns.len() != result_class.len() {

@@ -38,8 +38,8 @@ impl Lowering<'_> {
                 bytes,
             };
             match onto {
-                Some(sequence) => Self::filled_onto(b, &call, sequence).to_vec(),
-                None => Self::filled(b, &call).to_vec(),
+                Some(sequence) => Self::filled_onto(b, &call, sequence),
+                None => Self::filled(b, &call),
             }
         } else {
             b.call(id, &args)
@@ -189,15 +189,13 @@ impl Lowering<'_> {
         let lowered = locals[atom.0.index()]
             .as_ref()
             .expect("a string passed to a routine must have a representation");
-        let [buffer, first, len] = lowered.values() else {
-            unreachable!("a byte string must have sequence representation");
-        };
+        let BufferSlice { buffer, start, len } = b.list_slice(lowered.values());
         let bytes = b.shape(&[element]);
-        let at = b.buffer_at(BufferPosition::new(*buffer, *first), bytes);
+        let address = b.buffer_at(BufferPosition::new(buffer, start), bytes);
         ByteRun {
-            address: at,
-            len: *len,
-            buffer: Some(*buffer),
+            address,
+            len,
+            buffer: Some(buffer),
         }
     }
 
@@ -206,7 +204,7 @@ impl Lowering<'_> {
     /// routine does.
     fn onto(
         &self,
-        b: &Builder,
+        b: &mut Builder,
         atom: barb::Atom,
         locals: &Locals,
         statics: &[Option<Fact>],
@@ -218,10 +216,8 @@ impl Lowering<'_> {
         let lowered = locals[atom.0.index()]
             .as_ref()
             .expect("a sequence filled onto must have a representation");
-        let [buffer, first, len] = *lowered.values() else {
-            unreachable!("a byte string must have sequence representation");
-        };
-        (b.known_number(len) != Some(0)).then(|| BufferSlice::new(buffer, first, len))
+        let slice = b.list_slice(lowered.values());
+        (b.known_number(slice.len) != Some(0)).then_some(slice)
     }
 
     /// The first [`PIECES`] byte strings of a list of them, as an array of
@@ -237,9 +233,11 @@ impl Lowering<'_> {
         let lowered = locals[atom.0.index()]
             .as_ref()
             .expect("byte strings passed to a routine must have a representation");
-        let [buffer, first, len] = *lowered.values() else {
-            unreachable!("a list must have sequence representation");
-        };
+        let BufferSlice {
+            buffer,
+            start: first,
+            len,
+        } = b.list_slice(lowered.values());
         let piece = self.piece(b, ty);
         let word_bytes = u32::try_from(self.word_bytes).expect("a word of a few bytes");
         let align = Alignment::new(word_bytes).expect("a word is a power of two bytes");
@@ -281,9 +279,11 @@ impl Lowering<'_> {
             .zip(&piece.leaves)
             .map(|(leaf, &class)| b.buffer_field(class, piece.shape, place, leaf))
             .collect();
-        let [held, start, bytes] = fields[..] else {
-            unreachable!("a byte string has three leaves");
-        };
+        let BufferSlice {
+            buffer: held,
+            start,
+            len: bytes,
+        } = b.list_slice(&fields);
         let address = b.buffer_at(BufferPosition::new(held, start), piece.bytes);
         let bytes = word(b, bytes);
         b.store(Width::Word, pair, Offset::Words(0), address);
@@ -305,9 +305,6 @@ impl Lowering<'_> {
             .field_carried(push, at)
             .map(|carried| self.classes(&carried).to_vec())
             .expect("a byte string is carried");
-        let [_, _, _] = leaves[..] else {
-            unreachable!("a byte string is held as a buffer, a start and a length");
-        };
         let shape = b.shape(&leaves);
         let element = self.byte_element(self.barb.fields(push)[at]);
         Piece {
@@ -329,20 +326,20 @@ impl Lowering<'_> {
     }
 
     /// The reported byte count exceeds the supplied capacity only on refusal.
-    fn filled(b: &mut Builder, call: &Fill<'_>) -> [ValueId; 4] {
+    fn filled(b: &mut Builder, call: &Fill<'_>) -> Vec<ValueId> {
         let count = met(b, call.count, Class::Word);
         let bytes = b.shape(&[call.bytes.element]);
         let room = b.buffer_room(call.bytes.buffer, count, bytes);
         let start = b.constant(Class::Word, 0);
         let at = b.buffer_at(BufferPosition::new(room, start), bytes);
         let [result, got] = Self::fill(b, call, at, count);
-        [room, start, got, result]
+        Self::filled_result(b, BufferSlice::new(room, start, got), result)
     }
 
     /// `sequence`, whose claim this takes, followed by what the routine
     /// fills after it: in the room after it where nothing else holds its
     /// buffer, as it grows when pushed to.
-    fn filled_onto(b: &mut Builder, call: &Fill<'_>, sequence: BufferSlice) -> [ValueId; 4] {
+    fn filled_onto(b: &mut Builder, call: &Fill<'_>, sequence: BufferSlice) -> Vec<ValueId> {
         let count = met(b, call.count, Class::Word);
         let bytes = b.shape(&[call.bytes.element]);
         let [start, len] = [sequence.start, sequence.len].map(|value| word(b, value));
@@ -352,7 +349,16 @@ impl Lowering<'_> {
         let at = b.buffer_at(BufferPosition::new(room, end), bytes);
         let [result, got] = Self::fill(b, call, at, count);
         let longer = b.binary(Binary::Add, len, got);
-        [room, start, longer, result]
+        Self::filled_result(b, BufferSlice::new(room, start, longer), result)
+    }
+
+    fn filled_result(b: &Builder, slice: BufferSlice, status: ValueId) -> Vec<ValueId> {
+        let form = b.list_form(slice.buffer);
+        form.pack(slice.buffer, slice.start, slice.len)
+            .iter()
+            .copied()
+            .chain([status])
+            .collect()
     }
 
     /// What the routine returns for room for `count` at `at`, and how many
