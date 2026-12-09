@@ -195,6 +195,45 @@ main!(host) -> (
     assert_runs(&source, "blue forest\n");
 }
 
+#[test]
+fn uses_the_lengths_proven_for_built_text() {
+    let examples = [
+        (
+            "Str.from_ascii(List.range(3 + at % 5).map(|_| 'a')).ok_or(\"\")",
+            "bounded, 8 bytes, length at most 7",
+            "79\n97\n",
+        ),
+        (
+            "Str.from_utf8(List.range(3 + at % 5).map(|_| 'a')).ok_or(\"\")",
+            "bounded, 8 bytes, length at most 7",
+            "79\n97\n",
+        ),
+        (
+            "(at % 100).to_str()",
+            "bounded, 3 bytes, length at most 2",
+            "32\n51\n",
+        ),
+        (
+            r#""v${(at % 100).to_str()}!""#,
+            "bounded, 5 bytes, length at most 4",
+            "64\n118\n",
+        ),
+        (
+            "Str.hex(List.range(9 + at % 5).map(|_| 'a'))",
+            "slice, store reaches length 26",
+            "350\n54\n",
+        ),
+    ];
+    for (expr, expected, output) in examples {
+        let source = TREE.replace(
+            "if at % 2 == 0 then \"AB0001\" else \"CD2345\"",
+            &format!("({expr})"),
+        );
+        assert_eq!(layout(&source).contains(expected), ENABLED, "{expr}");
+        assert_runs(&source, output);
+    }
+}
+
 fn layout(source: &str) -> String {
     let package = Package::new("bounded-layout", source);
     let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
