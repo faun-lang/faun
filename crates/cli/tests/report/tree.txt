@@ -16,6 +16,7 @@ main!
 tree
   parameter v0: word (copied in registers)
   result 1: Tree (owned in registers)
+  result can be built in the caller's region
 size
   parameter v0: Tree (borrowed in registers)
   result 1: natural (owned in registers)

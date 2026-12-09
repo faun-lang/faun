@@ -22,6 +22,7 @@ mod constant;
 mod copy;
 mod counting;
 mod descent;
+mod destinations;
 mod evaluate;
 mod external_bounds;
 mod facts;
@@ -92,6 +93,7 @@ pub(crate) use ranges::Assumed;
 
 pub(crate) use constant::Shape;
 pub use counting::{BitCount, Count, Counts};
+pub use destinations::DestinationResult;
 pub use external_bounds::ExternalValueBounds;
 pub use facts::{Facts, Operation, SequenceOperation};
 pub use float_compare::FloatComparison;

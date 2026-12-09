@@ -26,5 +26,8 @@ main!
 tree
   parameter v0: natural (borrowed in registers)
   result 1: Tree (owned in registers)
+  result can be built in the caller's region
+choices
+  result may retain storage from parameter 2
 
 Specialized functions

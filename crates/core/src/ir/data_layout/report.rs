@@ -17,7 +17,7 @@ use crate::targets::CallAbi;
 pub struct Report {
     abi: CallAbi,
     show_runtime: bool,
-    source_functions: BTreeMap<String, Vec<Piece>>,
+    source_functions: BTreeMap<String, ResultStorage>,
     families: families::ReportFamilies,
     values: Vec<ValueLayout>,
     objects: Vec<ObjectLayout>,
@@ -72,7 +72,19 @@ struct Function {
     name: String,
     params: Vec<Parameter>,
     results: Option<Vec<Transfer>>,
+    storage: ResultStorage,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ResultStorage {
     pieces: Vec<Piece>,
+    destinations: Vec<Destination>,
+}
+
+#[derive(Clone, Debug)]
+struct Destination {
+    fields: Vec<String>,
+    parameters: Box<[usize]>,
 }
 
 #[derive(Clone, Debug)]
@@ -166,12 +178,26 @@ impl Report {
         source: &barb::Program,
         name: &str,
         pieces: &[barb::ReturnedPiece],
+        destinations: &[barb::DestinationResult],
     ) {
         let pieces = pieces
             .iter()
             .map(|piece| describe_piece(source, piece))
             .collect();
-        self.source_functions.insert(name.to_owned(), pieces);
+        let destinations = destinations
+            .iter()
+            .map(|result| Destination {
+                fields: describe_path(source, &result.fields),
+                parameters: result.parameters.clone(),
+            })
+            .collect();
+        self.source_functions.insert(
+            name.to_owned(),
+            ResultStorage {
+                pieces,
+                destinations,
+            },
+        );
     }
 
     pub(crate) const fn call_abi(&mut self, abi: CallAbi) {
@@ -192,8 +218,8 @@ impl Report {
                 };
                 let name = program.name(function.name);
                 let mut contract = describe_contract(program, function, places);
-                if let Some(pieces) = self.source_functions.get(name) {
-                    contract.pieces.clone_from(pieces);
+                if let Some(storage) = self.source_functions.get(name) {
+                    contract.storage.clone_from(storage);
                 } else {
                     contract.runtime = id != program.entry();
                 }
@@ -278,8 +304,14 @@ impl Report {
 }
 
 fn describe_piece(program: &barb::Program, piece: &barb::ReturnedPiece) -> Piece {
-    let fields = piece
-        .fields
+    Piece {
+        fields: describe_path(program, &piece.fields),
+        parameter: piece.parameter,
+    }
+}
+
+fn describe_path(program: &barb::Program, fields: &[barb::ResultField]) -> Vec<String> {
+    fields
         .iter()
         .map(|field| {
             let constructor = program.name(program.ctor(field.constructor).name);
@@ -290,11 +322,7 @@ fn describe_piece(program: &barb::Program, piece: &barb::ReturnedPiece) -> Piece
                     |name| format!("{constructor}.{name}"),
                 )
         })
-        .collect();
-    Piece {
-        fields,
-        parameter: piece.parameter,
-    }
+        .collect()
 }
 
 fn describe_contract(
@@ -330,7 +358,7 @@ fn describe_contract(
         name: program.name(function.name).to_owned(),
         params,
         results,
-        pieces: Vec::new(),
+        storage: ResultStorage::default(),
     }
 }
 
