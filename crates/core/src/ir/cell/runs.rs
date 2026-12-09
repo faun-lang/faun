@@ -9,8 +9,8 @@
 //! program holds it, is one word before the cell, where a block's size
 //! would be, so its count and fields lie where every cell's do. A free cell
 //! counts zero and holds the next free cell of its size in its first word
-//! of fields. Before the heap grows, runs whose cells are all free go back
-//! to it.
+//! of fields. The free list uses the same addresses as program values.
+//! Before the heap grows, runs whose cells are all free go back to it.
 
 use super::super::natural::RunsHeap;
 use super::super::packing::Packed;
@@ -18,6 +18,10 @@ use super::super::{
     Binary, Builder, DataId, FunctionId, Offset, Program, Relation, ValueId, Width,
 };
 use super::{A, W, number};
+
+#[cfg(test)]
+#[path = "runs_tests.rs"]
+mod tests;
 
 /// The words of a size's slot in the globals.
 const HEAD: i32 = 0;
@@ -33,10 +37,15 @@ const RUN_WORDS: u64 = 4;
 /// The cells of a program in runs: a slot in the globals for each size.
 #[derive(Clone, Debug)]
 pub(in crate::ir) struct Runs {
-    slots: DataId,
-    sizes: Vec<u64>,
+    slots: Vec<Slot>,
     word: u64,
     take: FunctionId,
+}
+
+#[derive(Clone, Debug)]
+struct Slot {
+    size: u64,
+    data: DataId,
 }
 
 impl Runs {
@@ -56,21 +65,12 @@ impl Runs {
         if padding != 0 {
             program.global(&vec![0; padding]);
         }
-        let mut bytes = Vec::new();
-        for &size in &sizes {
-            let first = (RUN_WORDS * word + 16 * size).max(256);
-            for value in [0, 0, 0, 0, first] {
-                bytes.extend_from_slice(&value.to_le_bytes()[..width]);
-            }
-        }
-        let slots = program.global(&bytes);
+        let slots = sizes
+            .into_iter()
+            .map(|size| Slot::append(program, size, word, width))
+            .collect();
         let take = program.declare("cell.take", &[A, W], &[A]);
-        let runs = Self {
-            slots,
-            sizes,
-            word,
-            take,
-        };
+        let runs = Self { slots, word, take };
         runs.define_take(program, heap);
         runs.define_sweep(program, heap);
         runs
@@ -78,8 +78,8 @@ impl Runs {
 
     /// Where the slots lie, how many there are, and how wide each is, for
     /// a test walking the heap.
-    pub(in crate::ir) const fn table(&self) -> (DataId, usize, u64) {
-        (self.slots, self.sizes.len(), SLOT_WORDS * self.word)
+    pub(in crate::ir) fn table(&self) -> (DataId, usize, u64) {
+        (self.slots[0].data, self.slots.len(), SLOT_WORDS * self.word)
     }
 
     /// The bytes a cell of `fields` bytes of fields takes: its count and
@@ -99,45 +99,28 @@ impl Runs {
     pub(in crate::ir) fn allocate(&self, b: &mut Builder<'_>, size: u64) -> ValueId {
         let slot = self.slot(b, size);
         let bytes = number(b, size);
-        let cell = b.call_one(self.take, &[slot, bytes]);
-        self.held_at(b, cell)
+        b.call_one(self.take, &[slot, bytes])
     }
 
     /// Give back the cell of `size` bytes the program holds as `object`,
     /// whose last claim is gone.
     pub(in crate::ir) fn free(&self, b: &mut Builder<'_>, object: ValueId, size: u64) {
-        let cell = self.cell_at(b, object);
         let slot = self.slot(b, size);
         let head = b.load(Width::Word, slot, Offset::Words(HEAD));
         let nil = number(b, 0);
-        b.store(Width::Word, cell, Offset::Words(0), nil);
-        b.store(Width::Word, cell, Offset::Words(1), head);
-        let named = b.convert(W, cell);
+        b.store(Width::Word, object, Offset::Words(1), nil);
+        b.store(Width::Word, object, Offset::Words(2), head);
+        let named = b.convert(W, object);
         b.store(Width::Word, slot, Offset::Words(HEAD), named);
     }
 
     fn slot(&self, b: &mut Builder<'_>, size: u64) -> ValueId {
-        let index = self
-            .sizes
+        let slot = self
+            .slots
             .iter()
-            .position(|&each| each == size)
+            .find(|slot| slot.size == size)
             .expect("every size a cell is built at has a slot");
-        let at = u64::try_from(index).expect("a few sizes") * SLOT_WORDS * self.word;
-        let slots = b.address_of(self.slots);
-        offset(b, slots, at)
-    }
-
-    /// The cell `object` names, one word past it.
-    fn cell_at(&self, b: &mut Builder<'_>, object: ValueId) -> ValueId {
-        offset(b, object, self.word)
-    }
-
-    /// The address the program holds a cell at, one word before it.
-    fn held_at(&self, b: &mut Builder<'_>, cell: ValueId) -> ValueId {
-        let at = b.convert(W, cell);
-        let word = number(b, self.word);
-        let held = b.binary(Binary::Sub, at, word);
-        b.convert(A, held)
+        b.address_of(slot.data)
     }
 
     /// `cell.take(slot, size)`: the first free cell of the slot's size, or
@@ -151,9 +134,9 @@ impl Runs {
             let free = b.load(Width::Word, slot, Offset::Words(HEAD));
             b.exit_if(free, |b| {
                 let cell = b.convert(A, free);
-                let next = b.load(Width::Word, cell, Offset::Words(1));
+                let next = b.load(Width::Word, cell, Offset::Words(2));
                 b.store(Width::Word, slot, Offset::Words(HEAD), next);
-                b.store(Width::Word, cell, Offset::Words(0), one);
+                b.store(Width::Word, cell, Offset::Words(1), one);
                 b.ret(&[cell]);
             });
             let filled = b.load(Width::Word, slot, Offset::Words(FILLED));
@@ -164,7 +147,8 @@ impl Runs {
                 b.store(Width::Word, slot, Offset::Words(FILLED), after);
                 let cell = b.convert(A, filled);
                 b.store(Width::Word, cell, Offset::Words(0), one);
-                b.ret(&[cell]);
+                let object = held_at(b, filled, self.word);
+                b.ret(&[object]);
             });
             let cell = b.call_one(run, &[slot, size]);
             b.ret(&[cell]);
@@ -208,7 +192,8 @@ impl Runs {
             b.store(Width::Word, slot, Offset::Words(NEXT_BYTES), next);
             let cell = b.convert(A, first);
             b.store(Width::Word, cell, Offset::Words(0), one);
-            b.ret(&[cell]);
+            let object = held_at(b, first, word);
+            b.ret(&[object]);
         });
     }
 
@@ -216,9 +201,9 @@ impl Runs {
     /// cells are all free back to the heap, and list the free cells of the
     /// rest anew. Returns whether any run went back.
     fn define_sweep(&self, program: &mut Program, heap: RunsHeap) {
-        let count = u64::try_from(self.sizes.len()).expect("a few sizes");
+        let count = u64::try_from(self.slots.len()).expect("a few sizes");
         let stride = SLOT_WORDS * self.word;
-        let slots = self.slots;
+        let slots = self.slots[0].data;
         let word = self.word;
         program.define(heap.sweep, |b, _| {
             let nil = number(b, 0);
@@ -238,6 +223,20 @@ impl Runs {
             })[0];
             b.ret(&[given]);
         });
+    }
+}
+
+impl Slot {
+    fn append(program: &mut Program, size: u64, word: u64, width: usize) -> Self {
+        let first = (RUN_WORDS * word + 16 * size).max(256);
+        let bytes: Vec<u8> = [0, 0, 0, 0, first]
+            .into_iter()
+            .flat_map(|value| value.to_le_bytes().into_iter().take(width))
+            .collect();
+        Self {
+            size,
+            data: program.global(&bytes),
+        }
     }
 }
 
@@ -312,7 +311,9 @@ impl Sweep {
                 &[],
                 |b| {
                     b.store(Width::Word, cell, Offset::Words(1), head);
-                    b.continue_(&[after, at, live]);
+                    let object = held_at(b, at, self.word);
+                    let object = b.convert(W, object);
+                    b.continue_(&[after, object, live]);
                 },
                 |b| {
                     let one = number(b, 1);
@@ -322,6 +323,13 @@ impl Sweep {
         });
         (found[0], found[1])
     }
+}
+
+/// The address of a cell in the free list and in program values.
+fn held_at(b: &mut Builder<'_>, count: ValueId, word: u64) -> ValueId {
+    let word = number(b, word);
+    let object = b.binary(Binary::Sub, count, word);
+    b.convert(A, object)
 }
 
 impl Sweep {
