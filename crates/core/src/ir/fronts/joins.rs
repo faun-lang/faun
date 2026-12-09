@@ -337,8 +337,15 @@ impl Scan<'_> {
 
     fn decimal(&self, part: BufferSlice, run: usize) -> Option<Decimal> {
         let written = self.decimals.get(&part.buffer)?;
+        // A folded length can also name the whole run of digits.
+        let whole = written.bytes.len == part.len
+            || written
+                .decimal
+                .exact()
+                .is_some_and(|len| self.number(part.len) == Some(len));
         (written.run == run
-            && written.bytes.operands() == part.operands()
+            && written.bytes.start == part.start
+            && whole
             && self.uses[part.buffer.index()] == 1
             && self.uses[part.start.index()] == 1)
             .then_some(written.decimal)
