@@ -346,6 +346,27 @@ pub(super) fn byte_shaped(program: &barb::Program, id: barb::TypeId) -> bool {
     })
 }
 
+pub(in crate::ir) fn byte_stored(
+    program: &barb::Program,
+    facts: &barb::Facts,
+    carries: &[Storage],
+    id: barb::TypeId,
+) -> bool {
+    let Some(id) = peeled(program, id) else {
+        return false;
+    };
+    let barb::TypeShape::Sequence {
+        push, recursive, ..
+    } = barb::type_shape(program, id)
+    else {
+        return false;
+    };
+    matches!(
+        field_carried(program, facts, carries, push, 1 - recursive),
+        Some(Carried::One(byte)) if byte.width().is_some_and(|bits| (1..=8).contains(&bits))
+    )
+}
+
 /// Read through one-field products. Bounded by the declared types, so a
 /// cycle ends the walk rather than running forever.
 pub(in crate::ir::lower) use crate::ir::data_layout::peeled;

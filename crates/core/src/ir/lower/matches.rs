@@ -299,6 +299,12 @@ impl Lowering<'_> {
                     return LoweredValue::of(carried, &fields);
                 }
                 let shape = self.element_shape(b, ctor, at);
+                if self.stored.field(ctor, at).is_some() {
+                    let read = |b: &mut Builder, class, leaf| {
+                        b.buffer_field(class, shape, BufferPosition::new(buffer, first), leaf)
+                    };
+                    return Self::view_at(b, carried, read, &mut 0);
+                }
                 let values: Vec<_> = (0u32..)
                     .zip(self.classes(&carried))
                     .map(|(leaf, &class)| {
@@ -375,8 +381,13 @@ impl Lowering<'_> {
     ) {
         let mut index = 0;
         let shape = self.cell_shape(b, ctor);
-        for carried in self.fields_carried(ctor) {
+        for (at, carried) in self.fields_carried(ctor).enumerate() {
             let field = carried.map(|carried| {
+                if self.stored.field(ctor, at).is_some() {
+                    let read =
+                        |b: &mut Builder, class, leaf| b.cell_field(class, shape, scrutinee, leaf);
+                    return Self::view_at(b, carried, read, &mut index);
+                }
                 let values: Vec<_> = self
                     .classes(&carried)
                     .iter()

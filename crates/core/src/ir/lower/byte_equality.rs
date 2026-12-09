@@ -212,6 +212,9 @@ impl Lowering<'_> {
         if lengths.contains(&Some(1)) {
             return compare_one(b, runs, shape);
         }
+        if runs.iter().any(|run| b.class(run.buffer) == Class::Address) {
+            return compare_views(b, runs, shape);
+        }
         let routine = self.byte_equal_routine(b, self.buffer(ty), shape);
         b.call_one(
             routine,
@@ -248,6 +251,26 @@ impl Lowering<'_> {
                 )
             })
     }
+}
+
+fn compare_views(
+    b: &mut Builder,
+    [left, right]: [BufferSlice; 2],
+    shape: ShapeId,
+) -> crate::ir::ValueId {
+    let matching = b.compare(Relation::Equal, left.len, right.len);
+    b.both(matching, |b| {
+        let left_at = b.buffer_at(BufferPosition::new(left.buffer, left.start), shape);
+        let right_at = b.buffer_at(BufferPosition::new(right.buffer, right.start), shape);
+        b.block(
+            Block {
+                kind: BlockKind::Equal,
+                unit: crate::ir::Width::Byte,
+            },
+            &[left_at, right_at, left.len],
+        )
+        .expect("a byte comparison yields a flag")
+    })
 }
 
 fn compare_one(
