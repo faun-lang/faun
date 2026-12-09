@@ -37,6 +37,8 @@ pub trait Machine: Sized {
     const SCALARS: RegSet;
     /// Whether an indexed memory operand can also hold a byte displacement.
     const INDEX_DISPLACEMENT: bool = false;
+    /// Whether a base-only memory operand can also hold a byte displacement.
+    const BASE_DISPLACEMENT: bool = Self::INDEX_DISPLACEMENT;
     const SCALED_ADD: Option<Self::Extra> = None;
 
     /// Selects a call of the routine `name`, which the program does not
@@ -255,7 +257,7 @@ struct Flow {
 /// An address scales its index by 1, 2, 4 or 8 before it adds it.
 #[derive(Debug)]
 struct Indexed {
-    addresses: rustc_hash::FxHashMap<ValueId, ScaledSum>,
+    addresses: rustc_hash::FxHashMap<ValueId, AddressParts>,
     scaled_adds: rustc_hash::FxHashMap<ValueId, ScaledSum>,
     absorbed: rustc_hash::FxHashSet<ValueId>,
 }
@@ -266,7 +268,6 @@ struct ScaledSum {
     base: ValueId,
     index: ValueId,
     scale: u8,
-    displacement: i32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -337,9 +338,9 @@ impl Indexed {
             let (index, scale) = shift.map_or((right, 0), |shift| read.shifted[&shift]);
             self.addresses.insert(
                 address,
-                ScaledSum {
+                AddressParts {
                     base,
-                    index,
+                    index: Some(index),
                     scale,
                     displacement,
                 },
@@ -368,15 +369,8 @@ impl Indexed {
                     && !read.constants.contains_key(&base)
                 {
                     self.absorbed.insert(shift);
-                    self.scaled_adds.insert(
-                        sum,
-                        ScaledSum {
-                            base,
-                            index,
-                            scale,
-                            displacement: 0,
-                        },
-                    );
+                    self.scaled_adds
+                        .insert(sum, ScaledSum { base, index, scale });
                     break;
                 }
             }
@@ -418,6 +412,15 @@ impl Indexed {
             let Some(&(mut left, mut right)) = read.sums.get(&sum).filter(|_| once(sum)) else {
                 continue;
             };
+            if M::BASE_DISPLACEMENT
+                && source.class(sum) == Class::Word
+                && let Some((base, displacement)) =
+                    read.base_and_displacement([left, right], offsets, M::WORD_BITS)
+            {
+                let base = self.address_operand(source, read, uses, base);
+                self.fold_offset(address, sum, base, displacement);
+                continue;
+            }
             let mut displacement = 0;
             if M::INDEX_DISPLACEMENT
                 && let Some((base, extra, index, bytes)) =
@@ -435,6 +438,19 @@ impl Indexed {
             });
         }
         sums
+    }
+
+    fn fold_offset(&mut self, address: ValueId, sum: ValueId, base: ValueId, displacement: i32) {
+        self.addresses.insert(
+            address,
+            AddressParts {
+                base,
+                index: None,
+                scale: 0,
+                displacement,
+            },
+        );
+        self.absorbed.extend([sum, address]);
     }
 
     fn address_operand(
@@ -457,25 +473,15 @@ impl Indexed {
     }
 
     fn address(&self, address: ValueId) -> AddressParts {
-        match self.addresses.get(&address) {
-            Some(&ScaledSum {
-                base,
-                index,
-                scale,
-                displacement,
-            }) => AddressParts {
-                base,
-                index: Some(index),
-                scale,
-                displacement,
-            },
-            None => AddressParts {
+        self.addresses
+            .get(&address)
+            .copied()
+            .unwrap_or(AddressParts {
                 base: address,
                 index: None,
                 scale: 0,
                 displacement: 0,
-            },
-        }
+            })
     }
 
     /// When the word is added to, the address can be read in its place. A
@@ -500,6 +506,20 @@ impl Indexed {
 }
 
 impl Reads {
+    fn base_and_displacement(
+        &self,
+        [left, right]: [ValueId; 2],
+        offsets: &[Offset],
+        word: u16,
+    ) -> Option<(ValueId, i32)> {
+        [(left, right), (right, left)].into_iter().find_map(|(base, constant)| {
+            let &bytes = self.constants.get(&constant)?;
+            offsets.iter().all(|&offset| {
+                matches!(displaced_offset(offset, bytes, word), Some(Offset::Bytes(offset)) if i8::try_from(offset).is_ok())
+            }).then_some((base, bytes))
+        })
+    }
+
     fn record(&mut self, op: &SourceOp, results: &[ValueId]) {
         match *op {
             SourceOp::Binary {

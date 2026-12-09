@@ -2,6 +2,7 @@
 //! selector, entered at [`select`], which a target describes itself to
 //! through [`Machine`].
 
+mod addresses;
 mod constants;
 mod room;
 mod rounds;

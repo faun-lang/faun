@@ -1,5 +1,8 @@
 use super::test_support::returned;
-use super::{Binary, Builder, Class, Op, Program, Relation, ValueId, counters, validate};
+use super::{
+    Binary, Builder, Class, Layout, Offset, Op, Program, Relation, ValueId, Width, counters,
+    validate,
+};
 
 /// How many parameters each loop of the entry carries.
 fn carried(p: &Program) -> Vec<usize> {
@@ -232,6 +235,158 @@ fn position_from_an_independent_count_is_checked() {
     assert_eq!(carried(&value), [3]);
     assert_eq!(comparisons(&value), 1);
     assert_eq!(returned(&value, value.entry()), [1u8.into()]);
+}
+
+fn countdown(shared_extent: bool) -> Program {
+    let (mut program, main) = Program::new("main");
+    program.define(main, |b, _| {
+        let class = Class::fixed(16);
+        let start = b.constant(class, 4);
+        let zero = b.constant(class, 0);
+        let length = if shared_extent { start } else { zero };
+        let result = b.loop_(&[start, zero], &[class], |b, now| {
+            let [left, total] = [now[0], now[1]];
+            let finished = b.compare(Relation::Equal, left, zero);
+            b.exit_if(finished, |b| b.break_(&[total]));
+            let at = b.binary(Binary::Monus, length, left);
+            let below = b.compare(Relation::Less, at, length);
+            let below = b.convert(class, below);
+            let total = b.binary(Binary::Add, total, below);
+            let one = b.constant(class, 1);
+            let fewer = b.binary(Binary::Sub, left, one);
+            b.continue_(&[fewer, total]);
+        });
+        b.ret(&result);
+    });
+    program
+}
+
+#[test]
+fn projected_countdown_keeps_only_its_exit_test() {
+    let source = countdown(true);
+    let value = counters(&source);
+    validate(&value).unwrap();
+    assert_eq!(comparisons(&value), 0);
+    assert_eq!(returned(&value, value.entry()), [4u8.into()]);
+}
+
+#[test]
+fn projected_countdown_checks_another_extent() {
+    let source = countdown(false);
+    let value = counters(&source);
+    validate(&value).unwrap();
+    assert_eq!(comparisons(&value), 1);
+    assert_eq!(returned(&value, value.entry()), [0u8.into()]);
+}
+
+#[derive(Clone, Copy)]
+enum Update {
+    SameSlot,
+    AdjacentSlot,
+    ReadsIndex,
+}
+
+fn element_updates(update: Update) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let buffer = p.global(&[0; 120]);
+    p.define(main, |b, _| {
+        let class = Class::fixed(16);
+        let first = b.constant(class, 0);
+        let limit = b.constant(class, 3);
+        let buffer = b.address_of(buffer);
+        let base = b.convert(Class::Word, buffer);
+        let result = b.loop_(&[first], &[Class::fixed(8)], |b, state| {
+            let index = state[0];
+            let done = b.compare(Relation::Equal, index, limit);
+            b.exit_if(done, |b| {
+                let first = b.load_as(Width::Byte, buffer, Offset::Bytes(24), Class::fixed(8));
+                b.break_(&[first]);
+            });
+            let one = b.constant(class, 1);
+            let next = b.binary(Binary::Add, index, one);
+            let address = element_address(b, base, index);
+            let address = b.convert(Class::Address, address);
+            let byte = b.load_as(Width::Byte, address, Offset::Bytes(24), Class::fixed(8));
+            let mixed = match update {
+                Update::ReadsIndex => index,
+                _ => one,
+            };
+            let mixed = b.convert(Class::fixed(8), mixed);
+            let value = b.binary(Binary::Xor, byte, mixed);
+            let written = match update {
+                Update::AdjacentSlot => next,
+                _ => index,
+            };
+            write_element(b, base, written, value);
+            b.continue_(&[next]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+fn write_element(b: &mut Builder, base: ValueId, index: ValueId, value: ValueId) {
+    let written = element_address(b, base, index);
+    let header = b.constant(Class::Word, 24);
+    let written = b.binary(Binary::Add, written, header);
+    let written = b.convert(Class::Address, written);
+    b.store(Width::Byte, written, Offset::Bytes(0), value);
+}
+
+fn element_address(b: &mut Builder, base: ValueId, index: ValueId) -> ValueId {
+    let size = b.constant(Class::Word, 24);
+    let scaled = b.binary(Binary::Mul, size, index);
+    b.binary(Binary::Add, base, scaled)
+}
+
+fn first_loop(program: &Program) -> super::RegionId {
+    let entry = program.function(program.entry()).body().unwrap();
+    program
+        .every(entry)
+        .find_map(|op| match *op {
+            Op::Loop { body, .. } => Some(body),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn carries_the_address_of_an_updated_slot() {
+    for (update, products) in [
+        (Update::SameSlot, 0),
+        (Update::AdjacentSlot, 2),
+        (Update::ReadsIndex, 2),
+    ] {
+        let source = element_updates(update);
+        let value = counters(&source);
+        validate(&value).unwrap();
+        let body = first_loop(&value);
+        let multiplications = value
+            .every(body)
+            .filter(|op| {
+                matches!(
+                    op,
+                    Op::Binary {
+                        op: Binary::Mul,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(multiplications, products);
+        assert!(value.every(body).any(|op| matches!(
+            op,
+            Op::Store {
+                offset: Offset::Bytes(0),
+                ..
+            }
+        )));
+        assert_eq!(
+            returned(&value, value.entry()),
+            returned(&source, source.entry())
+        );
+    }
 }
 
 fn divided(width: u64, step: u64) -> Program {

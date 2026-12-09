@@ -96,6 +96,7 @@ impl Machine for Arm64 {
     const EXIT_REGISTER: &'static [Reg] = &EXIT_REGISTER;
     const GPRS: faun_regalloc::RegSet = GPRS;
     const SCALARS: faun_regalloc::RegSet = SCALARS;
+    const BASE_DISPLACEMENT: bool = true;
 
     fn external(
         selector: &mut Selector<'_, Self>,
@@ -638,7 +639,8 @@ mod division_tests {
 
 #[cfg(test)]
 mod select_tests {
-    use crate::machine::{Inst, SelectOp};
+    use crate::machine::{Address, Inst, SelectOp};
+    use faun_core::ir::{Binary, Class, Offset, Program, Width};
     use faun_core::programs::selects;
 
     #[test]
@@ -659,6 +661,40 @@ mod select_tests {
                 })
                 .count();
             assert_eq!(selects, 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_small_store_displacement_reuses_the_original_base() {
+        for field in [24, 128] {
+            let (mut program, main) = Program::new("main");
+            let slot = program.global(&[0; 136]);
+            program.define(main, |b, _| {
+                let slot = b.address_of(slot);
+                let value = b.load(Width::Word, slot, Offset::Bytes(0));
+                let base = b.convert(Class::Word, slot);
+                let offset = b.constant(Class::Word, field);
+                let at = b.binary_at(Class::Word, Binary::Add, base, offset);
+                let at = b.convert(Class::Address, at);
+                b.store(Width::Word, at, Offset::Bytes(0), value);
+                b.ret(&[value]);
+            });
+            let allocated = super::select_and_allocate(&program, None).unwrap();
+            let stores: Vec<_> = allocated
+                .instructions()
+                .iter()
+                .filter_map(|inst| match inst {
+                    Inst::Store { address, .. } => Some(*address),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                matches!(
+                    (field, stores.as_slice()),
+                    (24, [Address::Offset(_, 24)]) | (128, [Address::Indexed { .. }])
+                ),
+                "{field}: {stores:?}"
+            );
         }
     }
 }

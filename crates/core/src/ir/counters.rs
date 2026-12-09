@@ -25,6 +25,7 @@ use super::{
     Binary, Builder, Class, Exit, Op, Program, Range, RegionId, Relation, Terminator, ValueId,
 };
 
+mod address;
 mod division;
 
 /// `source` with each loop's count of rounds left read from the count of
@@ -32,7 +33,8 @@ mod division;
 #[must_use]
 pub fn counters(source: &Program) -> Program {
     let paired = paired_counters(source);
-    division::carry(&paired).unwrap_or(paired)
+    let divided = division::carry(&paired).unwrap_or(paired);
+    address::carry(&divided).unwrap_or(divided)
 }
 
 fn paired_counters(source: &Program) -> Program {
@@ -56,7 +58,8 @@ fn paired_counters(source: &Program) -> Program {
 #[derive(Clone, Copy)]
 struct Pair {
     left: usize,
-    done: usize,
+    remaining: ValueId,
+    done: Option<usize>,
     position: Option<Position>,
 }
 
@@ -64,6 +67,13 @@ struct Pair {
 struct Position {
     value: ValueId,
     length: ValueId,
+    start: PositionStart,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PositionStart {
+    Zero,
+    Difference,
 }
 
 struct CountUses {
@@ -78,6 +88,7 @@ struct Paired {
     tests: HashMap<ValueId, ValueId>,
     /// Each step of a count left, which goes.
     steps: Vec<bool>,
+    rising: HashMap<ValueId, ValueId>,
     /// Each constant read only by steps and tests that go, which goes too.
     unread: Vec<bool>,
     /// Each comparison of a count done with where it ends, made where the
@@ -93,6 +104,7 @@ impl Paired {
             loops: HashMap::default(),
             tests: HashMap::default(),
             steps: vec![false; source.values_count()],
+            rising: HashMap::default(),
             unread: vec![false; source.values_count()],
             below: vec![false; source.values_count()],
         };
@@ -153,13 +165,8 @@ impl Paired {
 /// Every value's defining instruction, where an instruction defines it.
 fn definitions(source: &Program) -> Vec<Option<Op>> {
     let mut found = vec![None; source.values_count()];
-    let ops = source
-        .functions()
-        .iter()
-        .filter_map(super::Function::body)
-        .flat_map(|body| source.walk_within(body));
-    for (op, results) in ops {
-        for &result in results {
+    for (op, &results) in source.ops.iter().zip(&source.results) {
+        for &result in source.values(results) {
             found[result.index()] = Some(*op);
         }
     }
@@ -193,14 +200,12 @@ impl Reading<'_> {
             };
             let done = (0..params.len())
                 .find(|&done| done != left && self.stepped(done, Binary::Add) == Some(step));
-            let Some(done) = done else {
-                continue;
-            };
-            if position.is_some() && (!self.is_exact(done) || self.end(left, done).is_none()) {
+            if !self.can_project(left, done, position) {
                 continue;
             }
             let pair = Pair {
                 left,
+                remaining: params[left],
                 done,
                 position,
             };
@@ -209,30 +214,46 @@ impl Reading<'_> {
                 paired.tests.insert(test, params[left]);
             }
             for round in &self.rounds {
-                paired.steps[round[left].index()] = true;
+                if done.is_some() {
+                    paired.steps[round[left].index()] = true;
+                } else {
+                    paired.rising.insert(round[left], params[left]);
+                }
             }
             pairs.push(pair);
         }
         pairs
     }
 
+    fn can_project(&self, left: usize, done: Option<usize>, position: Option<Position>) -> bool {
+        match (done, position) {
+            (Some(done), Some(_)) => self.is_exact(done) && self.end(left, done).is_some(),
+            (None, None) => false,
+            (Some(_), None) | (None, Some(_)) => true,
+        }
+    }
+
     /// Answer each comparison of the count done of `pair` with where it
     /// ends, made where one of `tests` has failed: the count done is below.
     fn answer_below(&self, pair: Pair, tests: &[ValueId], paired: &mut Paired) {
-        if !self.is_exact(pair.left) || !self.is_exact(pair.done) {
+        if !self.is_exact(pair.left) {
             return;
         }
-        let Some(end) = self.end(pair.left, pair.done) else {
-            return;
-        };
-        let done = self.source.values(self.source.region(self.body).params)[pair.done];
+        let direct = pair
+            .done
+            .filter(|&done| self.is_exact(done))
+            .and_then(|done| {
+                let end = self.end(pair.left, done)?;
+                let param = self.source.values(self.source.region(self.body).params)[done];
+                Some((param, end))
+            });
         self.within_untested(self.body, tests, false, &mut |op, results| {
             if let Op::Compare {
                 relation: Relation::Less,
                 left,
                 right,
             } = *op
-                && ((left == done && self.is_at_most(end, right))
+                && (direct.is_some_and(|(done, end)| left == done && self.is_at_most(end, right))
                     || pair
                         .position
                         .is_some_and(|at| at.value == left && at.length == right))
@@ -336,7 +357,42 @@ impl Reading<'_> {
         .then(|| Position {
             value: results[0],
             length,
+            start: self.position_start(limit, length, results[0]),
         })
+    }
+
+    fn position_start(
+        &self,
+        limit: Option<ValueId>,
+        length: ValueId,
+        position: ValueId,
+    ) -> PositionStart {
+        let Some(mut limit) = limit else {
+            return PositionStart::Difference;
+        };
+        let Some(bits) = self.source.class(position).width() else {
+            return PositionStart::Difference;
+        };
+        // Subtracting a truncation of the length leaves its low bits zero.
+        while limit != length {
+            if !self
+                .source
+                .class(limit)
+                .fits(Class::Word, self.source.word())
+                || self
+                    .source
+                    .class(limit)
+                    .width()
+                    .is_some_and(|kept| kept < bits)
+            {
+                return PositionStart::Difference;
+            }
+            let Some(Op::Convert { value }) = self.definitions[limit.index()] else {
+                return PositionStart::Difference;
+            };
+            limit = value;
+        }
+        PositionStart::Zero
     }
 
     /// The count starts at most at the length and only decreases where
@@ -485,6 +541,13 @@ impl Pass for Counters {
             Op::Binary {
                 op: Binary::Monus, ..
             } => self.position(rebuild, b, results[0]),
+            Op::Binary { right, .. } if self.paired.rising.contains_key(&results[0]) => {
+                let done = self.ending[&self.paired.rising[&results[0]]].done;
+                let one = rebuild.value(right);
+                let next = b.binary(Binary::Add, done, one);
+                rebuild.stands_for(results[0], next);
+                true
+            }
             Op::Binary { left, .. } if self.paired.steps[results[0].index()] => {
                 rebuild.stands_for(results[0], rebuild.value(left));
                 true
@@ -535,11 +598,16 @@ impl Counters {
         start: ValueId,
         param: ValueId,
     ) {
-        let Some(Position { value, length }) = pair.position else {
+        let Some(Position {
+            value,
+            length,
+            start: position_start,
+        }) = pair.position
+        else {
             return;
         };
         let length = rebuild.value(length);
-        let base = (length != start).then(|| {
+        let base = (length != start && position_start == PositionStart::Difference).then(|| {
             let delta = b.binary_at(Class::Word, Binary::Sub, length, start);
             let storage = rebuild
                 .source()
@@ -598,16 +666,11 @@ impl Counters {
         };
         let source = rebuild.source();
         let params = source.values(source.region(body).params);
-        let before = started(rebuild, b, initial, body);
+        let mut before = started(rebuild, b, initial, body);
         let mut dropped = vec![false; params.len()];
         let ends: Vec<(Pair, ValueId)> = pairs
             .iter()
-            .map(|&pair| {
-                dropped[pair.left] = true;
-                let (done, left) = (before[pair.done], before[pair.left]);
-                self.start_pair(rebuild, b, pair, left, params[pair.left]);
-                (pair, ending(b, done, left))
-            })
+            .map(|&pair| self.start_counter(rebuild, b, pair, &mut before, &mut dropped))
             .collect();
         self.loops.push(Some(dropped.clone()));
         let fresh = b.loop_(
@@ -616,7 +679,7 @@ impl Counters {
             |b, now| {
                 let own = within(&before, &dropped, now);
                 for &(pair, end) in &ends {
-                    let done = own[pair.done];
+                    let done = own[pair.done.unwrap_or(pair.left)];
                     self.ending.insert(params[pair.left], Ending { done, end });
                 }
                 rebuild.region(b, body, &own, self);
@@ -627,6 +690,25 @@ impl Counters {
             rebuild.stands_for(was, now);
         }
         true
+    }
+
+    fn start_counter(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        pair: Pair,
+        before: &mut [ValueId],
+        dropped: &mut [bool],
+    ) -> (Pair, ValueId) {
+        let left = before[pair.left];
+        self.start_pair(rebuild, b, pair, left, pair.remaining);
+        if let Some(done) = pair.done {
+            dropped[pair.left] = true;
+            (pair, ending(b, before[done], left))
+        } else {
+            before[pair.left] = b.constant(b.class(left).down_to_zero(), 0);
+            (pair, left)
+        }
     }
 }
 
