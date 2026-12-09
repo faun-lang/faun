@@ -1,5 +1,7 @@
 //! Adjacent joins whose intermediate byte slices have no other reader.
 
+use std::num::NonZeroU64;
+
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::super::rewrite::Rebuild;
@@ -106,7 +108,7 @@ impl Joins {
 
 struct Concat {
     parts: Vec<BufferSlice>,
-    maximum: Option<u64>,
+    maximum: Option<NonZeroU64>,
 }
 
 #[derive(Default)]
@@ -204,11 +206,14 @@ impl Scan<'_> {
         }
     }
 
-    fn maximum(&self, parts: &[BufferSlice], sequence_limit: Option<u64>) -> Option<u64> {
-        parts.iter().try_fold(0u64, |sum, part| {
-            let maximum = self.number(part.len).or(sequence_limit)?;
-            sum.checked_add(maximum)
-        })
+    fn maximum(&self, parts: &[BufferSlice], sequence_limit: Option<u64>) -> Option<NonZeroU64> {
+        parts
+            .iter()
+            .try_fold(0u64, |sum, part| {
+                let maximum = self.number(part.len).or(sequence_limit)?;
+                sum.checked_add(maximum)
+            })
+            .and_then(NonZeroU64::new)
     }
 }
 
