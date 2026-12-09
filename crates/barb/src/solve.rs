@@ -492,7 +492,7 @@ impl<D: Domain> Plan<D> {
     fn new(numeric: &Numeric) -> Self {
         let relates = D::RELATES;
         let count = numeric.functions.len();
-        let joins = if D::DIRECT_FACTS {
+        let joins = if D::DIRECT_FACTS && numeric.text_lengths {
             join::Join::learn(numeric)
         } else {
             Vec::new()
@@ -682,7 +682,7 @@ impl<D: Domain> Plan<D> {
             reads,
             loops,
             counted_results,
-            digit_builds: if D::DIRECT_FACTS {
+            digit_builds: if D::DIRECT_FACTS && numeric.text_lengths {
                 radix::Radix::learn(numeric)
             } else {
                 Vec::new()
