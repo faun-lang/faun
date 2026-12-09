@@ -14,9 +14,8 @@ use super::{Class, Op, Program, RegionId, Relation, ValueId, Width, model::Compa
 ///
 /// A conversion is one where every value reaching it, on the path to it,
 /// is already below what it keeps: a target may read its value where it
-/// stands. Only a bound that an enclosing `if` puts on the value converted
-/// counts, along with what its class already says and how wide a load
-/// read it.
+/// stands. The source may already have proved the fit. Otherwise use
+/// the enclosing branch, the value's class and the width of its load.
 #[must_use]
 pub fn conversions_taking_nothing(program: &Program) -> Vec<bool> {
     let guards = Guards::of(program);
@@ -105,8 +104,8 @@ impl Walk<'_> {
         for (op, results) in self.program.walk(region) {
             match *op {
                 Op::Convert { value } => {
-                    self.whole[results[0].index()] =
-                        self.below(value, self.program.class(results[0]));
+                    self.whole[results[0].index()] = self.program.fitted.contains(&results[0])
+                        || self.below(value, self.program.class(results[0]));
                 }
                 Op::If {
                     condition,

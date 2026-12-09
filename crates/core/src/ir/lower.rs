@@ -41,6 +41,7 @@ mod host_calls;
 mod matches;
 mod ranges;
 mod stored;
+mod tagged_text;
 mod typing;
 
 #[cfg(test)]
@@ -94,6 +95,7 @@ pub(crate) fn lower_reporting(
         routines.word(),
         routines.length().high,
     );
+    let demand = demand.with_bounded_fields(&stored)?;
     let (mut machine, main) = entry_program(program, &demand, routines)?;
     let entry_ids = FunctionIds {
         source: entry,
@@ -111,7 +113,7 @@ pub(crate) fn lower_reporting(
         record_borrowed_results(optimized, &callees, &mut machine);
     }
 
-    let lowering = lowering(demand, routines, callees, &mut machine, stored);
+    let lowering = lowering(demand, routines, callees, &mut machine, &stored);
     for (id, callee) in program.function_ids().zip(&lowering.callees) {
         if matches!(callee, Callee::Function(_)) && program.function(id).body().is_some() {
             lowering.function(&mut machine, id)?;
@@ -170,7 +172,7 @@ fn lowering<'a>(
     routines: &Routines,
     callees: Vec<Callee>,
     machine: &mut Program,
-    stored: super::data_layout::StoredLists,
+    stored: &'a super::data_layout::StoredLists,
 ) -> Lowering<'a> {
     Lowering {
         floats: routines.floats(),
@@ -188,7 +190,9 @@ fn lowering<'a>(
         callees,
         byte_equalities: std::cell::RefCell::default(),
         stored,
+        dense_tags: demand.dense_tags,
         byte_owners: std::cell::RefCell::default(),
+        byte_views: std::cell::RefCell::default(),
         error: std::cell::RefCell::default(),
         formed_calls: std::cell::RefCell::default(),
         looping: std::cell::RefCell::default(),
@@ -933,7 +937,9 @@ struct Lowering<'a> {
     takes: Vec<Vec<bool>>,
     callees: Vec<Callee>,
     byte_equalities: std::cell::RefCell<BTreeMap<super::TypeId, FunctionId>>,
-    stored: super::data_layout::StoredLists,
+    stored: &'a super::data_layout::StoredLists,
+    dense_tags: tagged_text::DenseTags,
+    byte_views: std::cell::RefCell<BTreeMap<ValueId, stored::ViewOwner>>,
     byte_owners: std::cell::RefCell<BTreeMap<super::TypeId, FunctionId>>,
     /// Region callbacks return values, so lowering records a deferred layout
     /// error.
@@ -1029,7 +1035,7 @@ impl Lowering<'_> {
     /// The shape an object of `ctor` is stored as: every leaf of every field
     /// that carries anything, in order.
     fn cell_shape(&self, b: &mut super::Builder, ctor: barb::CtorId) -> ShapeId {
-        if self.stored.stores_in(ctor) {
+        if self.stored.has_bounded() {
             return self.stored_shape(b, ctor, 0..self.barb.fields(ctor).len());
         }
         let leaves: Vec<Class> = self
@@ -1043,7 +1049,7 @@ impl Lowering<'_> {
     /// The shape of each element of the sequence `push` builds, whose
     /// element is its field `element`.
     fn element_shape(&self, b: &mut super::Builder, push: barb::CtorId, element: usize) -> ShapeId {
-        if self.stored.field(push, element).is_some() {
+        if self.stored.has_bounded() {
             return self.stored_shape(b, push, element..element + 1);
         }
         let leaves = self

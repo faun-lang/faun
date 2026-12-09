@@ -90,7 +90,7 @@ impl Accesses {
                 };
                 let index = usize::try_from(index).expect("checked leaf index");
                 self.addresses += usize::from(fields.iter().any(|field| field.index == index));
-                self.lengths += usize::from(fields.iter().any(|field| field.index + 1 == index));
+                self.lengths += usize::from(fields.iter().any(|field| field.length == index));
             }
             Op::Call { function, .. } if program.function(function).contract.bounded_copy => {
                 if results

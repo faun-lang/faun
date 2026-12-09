@@ -262,6 +262,9 @@ impl rewrite::Pass for Simplify {
                 },
             ),
             Op::Convert { value } => {
+                if rebuild.source().fitted.contains(&results[0]) {
+                    return false;
+                }
                 let class = rebuild.source().class(results[0]);
                 self.converted(rebuild, b, class, value, results[0])
                     || self.cleared(rebuild, class, value, results[0])

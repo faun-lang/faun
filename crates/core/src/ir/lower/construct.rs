@@ -1,6 +1,6 @@
 use super::{
     Binary, BufferSlice, COUNTED, Carried, Class, Locals, LoweredValue, Lowering, Storage, ValueId,
-    counted, met, tagged,
+    counted, tagged,
 };
 use crate::ir::Builder;
 
@@ -88,7 +88,7 @@ impl Lowering<'_> {
         let mut values: Vec<Option<ValueId>> = vec![None; classes.len()];
         values[0] = Some(b.constant(classes[0], u64::from(self.barb.tag(ctor))));
         for (&slot, &value) in self.slots(ctor, run).iter().zip(fields) {
-            values[slot] = Some(met(b, value, classes[slot]));
+            values[slot] = Some(Self::keep_local(b, value, classes[slot]));
         }
         let values: Vec<_> = values
             .into_iter()
@@ -115,6 +115,9 @@ impl Lowering<'_> {
     /// Where in a tagged union's run each leaf of `ctor`'s fields is held,
     /// in order: each class has its own slots, filled from the first.
     pub(super) fn slots(&self, ctor: barb::CtorId, run: barb::Range) -> Vec<usize> {
+        if let Some(plan) = self.dense_tags.get(&self.barb.ctor(ctor).owner) {
+            return plan.places[&ctor].clone();
+        }
         let classes = &self.leaves[run.range()];
         let first = |kind| classes.iter().position(|&slot| counted(slot) == Some(kind));
         let mut next: [usize; COUNTED] =
@@ -213,12 +216,7 @@ impl Lowering<'_> {
             return vec![view.address, view.len];
         }
         let lowered = self.own_bytes(b, lowered.clone());
-        lowered
-            .values()
-            .iter()
-            .zip(self.classes(&carried))
-            .map(|(&value, &class)| met(b, value, class))
-            .collect()
+        self.encode_field(b, ctor, element, &lowered, carried)
     }
 
     /// A number built from constructors: zero, or one more than its field.
@@ -260,9 +258,9 @@ impl Lowering<'_> {
             let lowered = locals[atom.0.index()]
                 .as_ref()
                 .expect("a carried field to carry a value");
-            let lowered = self.own_bytes(b, lowered.clone());
+            let lowered = self.local_field(b, lowered.clone());
             for (&value, &class) in lowered.values().iter().zip(self.classes(&carried)) {
-                out.push(met(b, value, class));
+                out.push(Self::keep_local(b, value, class));
             }
         }
     }
@@ -275,7 +273,7 @@ impl Lowering<'_> {
         locals: &Locals,
         out: &mut Vec<ValueId>,
     ) {
-        if !self.stored.stores_in(ctor) {
+        if !self.stored.has_bounded() {
             self.field_values(b, ctor, args, locals, out);
             return;
         }

@@ -2022,6 +2022,7 @@ impl Pass<'_> {
             Op::Convert { value } => {
                 let class = self.source.class(results[0]);
                 match (self.source.class(value), class) {
+                    _ if self.source.fitted.contains(&results[0]) => b.fit_word(class, v(value)),
                     (Class::Natural, Class::Natural) | (Class::Cell(_), Class::Cell(_)) => v(value),
                     // A number narrower than half a word is an immediate.
                     (from, Class::Natural) if always_small(from, self.word_bits()) => {

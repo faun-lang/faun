@@ -18,38 +18,60 @@ impl ByteBorrows {
         let readers = Readers::of(source);
         let mut borrowed = copies.keys().copied().collect::<BTreeSet<_>>();
         for (id, _) in source.regions.iter_enumerated() {
-            let mut kept = BTreeSet::new();
-            for (op, _) in source.walk(id).rev() {
-                match *op {
-                    Op::Keep { value } => {
-                        kept.insert(value);
-                    }
-                    Op::Release { .. } => {}
-                    Op::Call { function, args } => {
-                        for (at, arg) in source.values(args).iter().enumerate() {
-                            if let Some(address) = copies.get(arg)
-                                && !(kept.contains(address) && readers.reads(function, at))
-                            {
-                                borrowed.remove(arg);
-                            }
-                        }
-                    }
-                    _ => {
-                        for operand in source.operands(op) {
-                            borrowed.remove(&operand);
-                        }
-                    }
-                }
-            }
-            for value in source.outgoing(id) {
-                borrowed.remove(value);
-            }
+            check_uses(source, id, &copies, &readers, &mut borrowed);
         }
         Self(borrowed)
     }
 
     pub(in crate::ir) fn contains(&self, value: ValueId) -> bool {
         self.0.contains(&value)
+    }
+}
+
+fn check_uses(
+    source: &Program,
+    region: RegionId,
+    copies: &BTreeMap<ValueId, ValueId>,
+    readers: &Readers,
+    borrowed: &mut BTreeSet<ValueId>,
+) {
+    let mut kept = BTreeSet::new();
+    for (op, _) in source.walk(region).rev() {
+        match *op {
+            Op::Keep { value } => {
+                kept.insert(value);
+            }
+            Op::Release { .. } => {}
+            Op::Call { function, args } => {
+                let args = source.values(args);
+                for (at, arg) in args.iter().enumerate() {
+                    if let Some(address) = copies.get(arg)
+                        && !(kept.contains(address) && readers.reads(function, at))
+                    {
+                        borrowed.remove(arg);
+                    }
+                }
+            }
+            Op::Loop { initial, body } => {
+                let initial = source.values(initial);
+                for &value in initial {
+                    if let Some(address) = copies.get(&value)
+                        && !(kept.contains(address)
+                            && readers.read_loop(source, initial, body, value))
+                    {
+                        borrowed.remove(&value);
+                    }
+                }
+            }
+            _ => {
+                for operand in source.operands(op) {
+                    borrowed.remove(&operand);
+                }
+            }
+        }
+    }
+    for value in source.outgoing(region) {
+        borrowed.remove(value);
     }
 }
 

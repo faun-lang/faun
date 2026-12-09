@@ -188,7 +188,7 @@ impl Lowering<'_> {
         statics: &[Option<Fact>],
     ) -> Option<Rc<Formed>> {
         let owner = self.barb.ctor(ctor).owner;
-        if self.stored.stores_in(ctor) || !self.carries[owner.index()].carried() {
+        if self.stores_text(ctor) || !self.carries[owner.index()].carried() {
             return None;
         }
         if barb::single_field(self.barb, owner).is_some() {

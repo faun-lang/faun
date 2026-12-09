@@ -309,11 +309,7 @@ impl Lowering<'_> {
                 // The loop iterates at the classes its parameters are,
                 // which is where it starts too, however narrow what starts
                 // it is.
-                for (arg, &required) in args.iter_mut().zip(params) {
-                    if b.class(*arg) != required {
-                        *arg = b.convert(required, *arg);
-                    }
-                }
+                self.fit_loop_args(b, expr, function, &mut args, params);
                 if let Some(enclosing_loop) = self.enclosing_loop(function) {
                     self.lower_nested_loop(b, function, &args, enclosing_loop);
                     return ReturnValue::Never;
@@ -321,6 +317,11 @@ impl Lowering<'_> {
                 let Some(left) = self.inlined(b, function, &args, returns) else {
                     return ReturnValue::Never;
                 };
+                if let Some(owned) = owned {
+                    for anchor in owned.anchors {
+                        b.keep(anchor);
+                    }
+                }
                 (left, None)
             }
             Callee::Function(callee) => {
@@ -765,6 +766,47 @@ impl Lowering<'_> {
             values.extend_from_slice(lowered.values());
         }
         values
+    }
+
+    fn fit_loop_args(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        function: barb::FnId,
+        args: &mut [ValueId],
+        required: &[Class],
+    ) {
+        let bounds = self.facts.argument_bounds(expr);
+        let mut next = 0;
+        for (at, (&ty, &used)) in self
+            .barb
+            .params(function)
+            .iter()
+            .zip(&self.takes[function.index()])
+            .enumerate()
+        {
+            if !used || !self.carries[ty.index()].carried() {
+                continue;
+            }
+            let carried = self.carried(ty, barb::Bounds::ANY);
+            for _ in self.classes(&carried) {
+                let arg = args[next];
+                let class = required[next];
+                let fits = matches!(carried, Carried::One(_))
+                    && matches!(b.class(arg), Class::Word | Class::Bounded(_))
+                    && matches!(class, Class::Bounded(_))
+                    && bounds
+                        .get(at)
+                        .is_some_and(|&bound| width(bound).fits(class, b.word()));
+                args[next] = if fits {
+                    b.fit_word(class, arg)
+                } else {
+                    b.convert(class, arg)
+                };
+                next += 1;
+            }
+        }
+        debug_assert_eq!(next, args.len());
     }
 
     /// The one value a scalar local is held in.
