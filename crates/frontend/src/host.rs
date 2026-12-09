@@ -22,8 +22,8 @@ pub struct HostIds {
     pub dbg_shown: Option<Symbol>,
     /// The types the host exports without their constructors.
     pub opaque: HashSet<Symbol>,
-    /// What a program may call without looking at the `Result`: printing,
-    /// which every small program does, and `dbg`, which returns its argument.
+    /// What a program may call without looking at its result: `dbg`, which
+    /// returns its argument.
     pub ignorable: Vec<Symbol>,
 }
 
@@ -31,7 +31,6 @@ impl HostIds {
     #[must_use]
     pub fn find_in(program: &LoadedProgram) -> Self {
         let types = &program.module(program.host).public.types;
-        let printing = ["print!", "println!", "print_lines!"];
         let dbg = ["dbg_shown", "dbg_hidden"];
         Self {
             start: find_value(program, "start!"),
@@ -41,12 +40,9 @@ impl HostIds {
                 .filter(|exported| exported.constructors.is_empty())
                 .map(|exported| exported.canonical)
                 .collect(),
-            ignorable: printing
+            ignorable: dbg
                 .into_iter()
-                .filter_map(|name| program.symbols.find(name))
-                .flat_map(|name| types.values().filter_map(move |ty| ty.methods.get(&name)))
-                .copied()
-                .chain(dbg.into_iter().filter_map(|name| find_value(program, name)))
+                .filter_map(|name| find_value(program, name))
                 .collect(),
         }
     }

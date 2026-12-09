@@ -32,9 +32,6 @@ have a reason:
 
 - **Parameters, and the names in a test or an arm,** are not unused
   bindings, because they say what a shape contains.
-- **A dropped `Result` of the console's printing effects** is not reported,
-  because every small program calls them
-  ([effects](forms/effects.md)).
 - **In a generic definition, only a caller may decide that a line is a
   `Result`.** One that nothing calls gets no warning.
 - **An import that only inference needs,** to decide whose method an

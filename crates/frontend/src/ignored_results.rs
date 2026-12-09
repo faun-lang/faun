@@ -97,20 +97,8 @@ fn for_each_line<'a>(program: &'a m::Program, mut visit: impl FnMut(&'a m::Expr)
 
 fn is_ignored(value: &t::Expr, cx: &Context) -> bool {
     let is_result = matches!(value.ty.view(), View::Named(name, _) if name == cx.prelude.result);
-    let is_exempt = match &value.kind {
-        t::ExprKind::Method(t::Target::Direct(name), _) => ignorable(cx).contains(name),
-        // A caller says whether a bound's `println!` is the host's.
-        t::ExprKind::Method(t::Target::Bound { member, .. }, _) => {
-            let spelling = cx.symbols.text(*member);
-            let mut exempt = ignorable(cx).iter();
-            // A method is spelled `Host.println!`.
-            exempt.any(|name| cx.symbols.spelling(*name).rsplit('.').next() == Some(spelling))
-        }
-        t::ExprKind::Call(head, _) => {
-            matches!(head.kind, t::ExprKind::Function(name) if ignorable(cx).contains(&name))
-        }
-        _ => false,
-    };
+    let is_exempt = matches!(&value.kind, t::ExprKind::Call(head, _)
+        if matches!(head.kind, t::ExprKind::Function(name) if ignorable(cx).contains(&name)));
     is_result && !is_exempt
 }
 

@@ -467,8 +467,8 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "the rows a message prints of a failure and of a lone tag are written in signatures",
-        source: "say! : Host => Result({}, [BrokenPipe, NoSpace, Other(Nat)])
-         say!(host) -> host.print!(\"\")
+        source: "say! : Host => Result(Nat, [BrokenPipe, NoSpace, Other(Nat)])
+         say!(host) -> host.stdout.write_all!([])
 
          found : [NotFound, *] -> Nat
          found(NotFound) -> 3
