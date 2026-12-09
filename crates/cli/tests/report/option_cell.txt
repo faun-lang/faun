@@ -1,8 +1,7 @@
 Target x86_64-linux
 Types
 List<Option<Tree>>: three words (buffer, start, length), 24 bytes. heap element holds 16 bytes, header 48 bytes: block size, count, capacity and flag, first live slot, end of live slots, variant
-  Why: slices share a buffer
-    Why: fields have independent byte positions
+  Why: slices share a buffer, and fields have independent byte positions.
     Skipped bit packing: bit packing leaves the stride unchanged
   image element holds 16 bytes, header 48 bytes: block size, count, capacity and flag, first live slot, end of live slots, variant
     Why: fields have independent byte positions
@@ -14,9 +13,8 @@ Option<Tree>: tag and shared fields, 9 bytes. Tag comes first
 Result<Option<Tree>, [OutOfBounds]>: tag and shared fields, 10 bytes. Tag comes first
   Why: acyclic sum fits the slot limit
 Tree: cell, 8 bytes. image constructor 0 holds 0 bytes, header 16 bytes: block size, count. Tag: in the address (low bits used: 1)
-  Why: aggregate uses an indirect representation
+  Why: aggregate uses an indirect representation, and program tags and variants fit the aligned address.
   Skipped by-value sum: a field refers back to the type
-    Why: program tags and variants fit the aligned address
   cell run constructor 1 holds 16 bytes, header 8 bytes: count. Tag: in the address (low bits used: 1)
     Why: program tags and variants fit the aligned address
 U8: scalar

@@ -1,0 +1,16 @@
+weekday : Nat -> Str
+weekday(0) -> "Mon"
+weekday(1) -> "Tue"
+weekday(2) -> "Wed"
+weekday(3) -> "Thu"
+weekday(4) -> "Fri"
+weekday(5) -> "Sat"
+weekday(_) -> "Sun"
+
+main!(host) -> (
+  count = host.argument_count
+  labels = List.range(count + 1).map(|day| weekday(day % 7))
+  day = labels.get(count / 2).ok_or("Mon")
+  host.println!((day == "Sat").to_str())
+  host.exit!(0)
+)

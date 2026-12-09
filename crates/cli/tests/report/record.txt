@@ -1,8 +1,7 @@
 Target x86_64-linux
 Types
 List<{x: U8, y: U8}>: three words (buffer, start, length), 24 bytes. heap element holds 2 bytes, header 24 bytes: block size, count, capacity
-  Why: slices share a buffer
-    Why: fields have independent byte positions
+  Why: slices share a buffer, and fields have independent byte positions.
     Skipped bit packing: bit packing leaves the stride unchanged
   image element holds 2 bytes, header 24 bytes: block size, count, capacity
     Why: fields have independent byte positions

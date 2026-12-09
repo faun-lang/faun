@@ -79,7 +79,11 @@ fn write_value(
         write!(out, ". Tag comes first")?;
     }
     writeln!(out)?;
-    writeln!(out, "  Why: {}", value.reason)?;
+    if let Some(shape) = shapes.first() {
+        writeln!(out, "  Why: {}, and {}.", value.reason, shape.reason)?;
+    } else {
+        writeln!(out, "  Why: {}", value.reason)?;
+    }
     if let Some(rejected) = &value.rejected {
         rejected.fmt(out)?;
     }
@@ -96,8 +100,11 @@ fn write_object(out: &mut Formatter<'_>, object: &ObjectLayout, details: bool) -
         object.name, object.form, object.bytes
     )?;
     if !object.members.is_empty() {
-        writeln!(out, "  Holds any of {}", object.members.join(", "))?;
-        writeln!(out, "  Why: these types share one field")?;
+        writeln!(
+            out,
+            "  Holds any of {} because these types share one field",
+            object.members.join(", ")
+        )?;
     }
     write_shapes(out, &object.shapes, details, FirstShape::Show)
 }
@@ -117,8 +124,8 @@ fn write_shapes(
     for (at, shape) in shapes.iter().enumerate() {
         if at > 0 || matches!(first, FirstShape::Show) {
             writeln!(out, "  {shape}")?;
+            writeln!(out, "    Why: {}", shape.reason)?;
         }
-        writeln!(out, "    Why: {}", shape.reason)?;
         if details && !shape.fields.is_empty() {
             writeln!(out, "    Fields: {}", shape.fields.join(", "))?;
         }

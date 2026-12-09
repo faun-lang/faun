@@ -1,0 +1,7 @@
+main!(host) -> (
+  count = host.argument_count
+  rows = List.range(count + 1).fold([], |rows, at| rows.append(List.repeat(U8.wrap(at), at + 1)))
+  row = rows.get(count / 2).ok_or([])
+  host.println!(row.len().to_str())
+  host.exit!(0)
+)

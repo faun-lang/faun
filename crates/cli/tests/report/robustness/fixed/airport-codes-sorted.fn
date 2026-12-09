@@ -1,0 +1,11 @@
+airport : Nat -> Str
+airport(0) -> "LAX"
+airport(1) -> "YYZ"
+airport(_) -> "SFO"
+
+main!(host) -> (
+  count = host.argument_count
+  codes = List.range(count + 1).map(|at| airport(at % 3))
+  host.println!(codes.sort().get(count / 2).ok_or("LAX"))
+  host.exit!(0)
+)

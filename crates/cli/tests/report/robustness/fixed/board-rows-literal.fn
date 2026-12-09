@@ -1,0 +1,10 @@
+row : Nat -> List(U8)
+row(at) -> if at % 2 == 0 then [0, 0, 0, 0, 0, 0, 0, 0] else [1, 1, 1, 1, 1, 1, 1, 1]
+
+main!(host) -> (
+  count = host.argument_count
+  board = List.range(count + 1).map(row)
+  selected = board.get(count / 2).ok_or(row(0))
+  host.println!(selected.get(count % 8).ok_or(0).to_str())
+  host.exit!(0)
+)

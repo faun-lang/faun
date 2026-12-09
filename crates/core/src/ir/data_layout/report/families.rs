@@ -13,8 +13,13 @@ pub(super) struct ReportFamilies {
 }
 
 impl Report {
-    pub(in crate::ir) fn trace_families(&mut self, program: &barb::Program, facts: &barb::Facts) {
-        self.families.flow = families::analyze(program, facts);
+    pub(in crate::ir) fn trace_families(
+        &mut self,
+        program: &barb::Program,
+        facts: &barb::Facts,
+        length_limit: Option<u64>,
+    ) {
+        self.families.flow = families::analyze(program, facts, length_limit);
         self.families.definitions = program
             .function_ids()
             .filter_map(|id| {

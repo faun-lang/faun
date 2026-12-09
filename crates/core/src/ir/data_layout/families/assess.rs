@@ -29,15 +29,17 @@ struct Activity {
 
 impl Activity {
     fn gather(family: &Family, facts: &impl Fn(TypeId) -> BufferFacts) -> Self {
+        let stride = family.stored_types.iter().try_fold(0, |largest, &ty| {
+            facts(ty).stride.map(|seen| seen.max(largest))
+        });
         let mut activity = Self {
-            stride: Some(0),
+            stride,
             claim: None,
             indexed: family.indexed.clone(),
             grown: family.grown.clone(),
         };
         for &ty in &family.types {
             let seen = facts(ty);
-            activity.stride = activity.stride.zip(seen.stride).map(|(a, b)| a.max(b));
             activity.claim = activity.claim.or(seen.claim);
             activity.indexed = activity.indexed.or(seen.indexed);
             activity.grown = activity.grown.or(seen.grown);
@@ -214,7 +216,7 @@ fn write_facts(out: &mut Formatter<'_>, family: &Family, activity: &Activity) ->
     } else if let Ok(length) = &family.bounds {
         writeln!(out, "  Stored length: at most {}", length.max)?;
     } else {
-        writeln!(out, "  Stored length: unknown")?;
+        writeln!(out, "  Stored length: no bound known")?;
     }
     if let Ok(constants) = family.constants {
         writeln!(out, "  Distinct constants: {constants}")?;

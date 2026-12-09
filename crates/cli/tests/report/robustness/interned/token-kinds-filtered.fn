@@ -1,0 +1,11 @@
+kind : U8 -> Str
+kind(' ') -> "space"
+kind(',') -> "comma"
+kind(_) -> "word"
+
+main!(host) -> (
+  bytes = host.args.get(1).ok_or([])
+  tokens = bytes.map(kind)
+  host.println!(tokens.filter(|token| token != "space").get(host.argument_count / 2).ok_or("space"))
+  host.exit!(0)
+)
