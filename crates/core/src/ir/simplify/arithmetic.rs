@@ -42,6 +42,39 @@ struct Dividend {
 }
 
 impl Simplify {
+    pub(super) fn exact_difference(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        op: Op,
+        results: &[ValueId],
+    ) -> bool {
+        let Op::Binary {
+            op: Binary::Monus,
+            left,
+            right,
+        } = op
+        else {
+            return false;
+        };
+        let result = results[0];
+        let class = rebuild.source().class(result);
+        if !self.implied.never_stops[result.index()] {
+            return false;
+        }
+        let (left, right) = (rebuild.value(left), rebuild.value(right));
+        let difference =
+            if b.class(left).fits(class, self.word) && b.class(right).fits(class, self.word) {
+                b.binary_at(class, Binary::Sub, left, right)
+            } else {
+                let wide = self.word.widest(b.class(left), b.class(right));
+                let difference = b.binary_at(wide, Binary::Sub, left, right);
+                b.convert(class, difference)
+            };
+        rebuild.stands_for(result, difference);
+        true
+    }
+
     /// A number known before the program runs, converted: the number the
     /// conversion keeps, known for whatever reads it, and written as a
     /// constant where it is read as a word.
