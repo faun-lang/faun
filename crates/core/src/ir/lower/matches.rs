@@ -36,6 +36,7 @@ impl Lowering<'_> {
         statics: &[Option<Fact>],
         bounds: barb::Bounds,
     ) -> ReturnValue<LoweredValue> {
+        let all_arms = arms;
         let mut arms = reachable(self.barb, arms, bounds);
         let Some(first) = arms.next() else {
             return ReturnValue::Never;
@@ -45,6 +46,15 @@ impl Lowering<'_> {
         };
         let owner = self.barb.ctor(first.ctor).owner;
         let scrutinee = scrutinee.expect("a tested value is carried");
+        if let Some(tag) = self.known_tag(b, scrutinee, owner)
+            && let Some(arm) = self
+                .barb
+                .arms(all_arms)
+                .iter()
+                .find(|arm| u64::from(self.barb.tag(arm.ctor)) == tag)
+        {
+            return self.only_arm(b, Some(scrutinee), arm, locals, statics);
+        }
         if self.is_sequence(owner) {
             return self.sequence_branch(b, scrutinee, [first, second], locals, statics);
         }
@@ -112,6 +122,23 @@ impl Lowering<'_> {
         };
         let class = b.class(scrutinee);
         self.tags(b, scrutinee, class, &arms, locals, statics)
+    }
+
+    fn known_tag(
+        &self,
+        b: &Builder<'_>,
+        scrutinee: &LoweredValue,
+        owner: barb::TypeId,
+    ) -> Option<u64> {
+        match (barb::type_shape(self.barb, owner), scrutinee) {
+            (barb::TypeShape::Enumeration, LoweredValue::One(tag)) => b.known_number(*tag),
+            (barb::TypeShape::Sum, LoweredValue::Flat { values, .. })
+                if matches!(self.carries[owner.index()], Storage::Tagged(_)) =>
+            {
+                b.known_number(values[0])
+            }
+            _ => None,
+        }
     }
 
     /// Matching a sequence asks whether it is empty, which its length says;

@@ -286,6 +286,7 @@ pub(super) fn define_concat(
     program: &mut Program,
     runtime: Runtime,
     fail: Option<FunctionId>,
+    decimal: Option<u64>,
 ) -> FunctionId {
     let frame = Class::Frame(Slot::Borrowed);
     let id = program.declare("seq.concat_bytes", &[frame, W], &[A]);
@@ -293,19 +294,23 @@ pub(super) fn define_concat(
         let (first, bytes) = (args[0], args[1]);
         let word_bytes = u64::from(runtime.word_bits / 8);
         let stride = number(b, 2 * word_bytes);
-        let total = concat_length(b, first, bytes, stride, fail);
+        let total = concat_length(
+            b,
+            Table {
+                first,
+                bytes,
+                stride,
+            },
+            fail,
+            decimal,
+        );
         let fresh = runtime.byte_destination(b, total);
         let header = number(b, Header::Scalar.words() * word_bytes);
         let start = byte_offset(b, fresh, header);
         let zero = number(b, 0);
         b.loop_(&[first, bytes, start], &[], |b, state| {
             let (piece, left, cursor) = (state[0], state[1], state[2]);
-            let addr = b.load(Width::Word, piece, Offset::Words(0));
-            let addr = b.convert(A, addr);
-            let len = b.load(Width::Word, piece, Offset::Words(1));
-            runtime
-                .moving
-                .copy(b, BufferMove::new(addr, len, cursor), Overlap::Disjoint);
+            let len = write_piece(b, runtime.moving, piece, cursor, decimal);
             let left = b.binary(Binary::Sub, left, stride);
             let done = b.compare(Relation::Equal, left, zero);
             b.exit_if(done, |b| b.break_(&[]));
@@ -318,17 +323,90 @@ pub(super) fn define_concat(
     id
 }
 
-fn concat_length(
+fn write_piece(
     b: &mut Builder<'_>,
+    mover: Mover,
+    piece: ValueId,
+    cursor: ValueId,
+    decimal: Option<u64>,
+) -> ValueId {
+    let data = b.load(Width::Word, piece, Offset::Words(0));
+    let raw = b.load(Width::Word, piece, Offset::Words(1));
+    let len = unmarked(b, raw, decimal);
+    let copy = |b: &mut Builder<'_>| {
+        let address = b.convert(A, data);
+        mover.copy(b, BufferMove::new(address, len, cursor), Overlap::Disjoint);
+    };
+    if let Some(decimal) = decimal {
+        let tag = number(b, decimal);
+        let borrowed = b.compare(Relation::Less, raw, tag);
+        b.if_(
+            borrowed,
+            &[],
+            |b| {
+                copy(b);
+                b.yield_(&[]);
+            },
+            |b| {
+                write_decimal(b, cursor, len, data);
+                b.yield_(&[]);
+            },
+        );
+    } else {
+        copy(b);
+    }
+    len
+}
+
+fn write_decimal(b: &mut Builder<'_>, cursor: ValueId, len: ValueId, value: ValueId) {
+    let end = byte_offset(b, cursor, len);
+    let one = number(b, 1);
+    let ten = number(b, 10);
+    let zero = number(b, u64::from(b'0'));
+    b.loop_(&[end, value], &[], |b, state| {
+        let [at, n] = [state[0], state[1]];
+        let done = b.compare(Relation::Equal, at, cursor);
+        b.exit_if(done, |b| b.break_(&[]));
+        let quotient = b.binary(Binary::Div, n, ten);
+        let tens = b.binary(Binary::Mul, quotient, ten);
+        let digit = b.binary(Binary::Sub, n, tens);
+        let byte = b.binary(Binary::Add, digit, zero);
+        let address = b.convert(W, at);
+        let previous = b.binary(Binary::Sub, address, one);
+        let previous = b.convert(A, previous);
+        b.store(Width::Byte, previous, Offset::Bytes(0), byte);
+        b.continue_(&[previous, quotient]);
+    });
+}
+
+fn unmarked(b: &mut Builder<'_>, len: ValueId, tag: Option<u64>) -> ValueId {
+    tag.map_or(len, |tag| {
+        let mask = number(b, !tag);
+        b.binary(Binary::And, len, mask)
+    })
+}
+
+struct Table {
     first: ValueId,
     bytes: ValueId,
     stride: ValueId,
+}
+
+fn concat_length(
+    b: &mut Builder<'_>,
+    Table {
+        first,
+        bytes,
+        stride,
+    }: Table,
     fail: Option<FunctionId>,
+    decimal: Option<u64>,
 ) -> ValueId {
     let zero = number(b, 0);
     b.loop_(&[first, bytes, zero], &[W], |b, state| {
         let (piece, left, total) = (state[0], state[1], state[2]);
-        let len = b.load(Width::Word, piece, Offset::Words(1));
+        let raw = b.load(Width::Word, piece, Offset::Words(1));
+        let len = unmarked(b, raw, decimal);
         let sum = b.binary(Binary::Add, total, len);
         if let Some(fail) = fail {
             let wrapped = b.compare(Relation::Less, sum, total);

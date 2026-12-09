@@ -22,6 +22,71 @@ const INTERPOLATION: &str = r#"
     )
     "#;
 
+const DECIMAL: &str = r#"
+    main!(host) -> (
+      input = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+      n = input % 1000
+      m = n + 1001
+      piece = n.to_str()
+      host.print!("[${piece} kg; ${m} units]")
+      host.exit!(0)
+    )
+    "#;
+
+#[test]
+fn bounded_decimals_are_written_in_the_join() {
+    let emitted = Emitted::of(Stage::Target, DECIMAL);
+    let main = emitted.function("main!");
+    assert_eq!(main.count("call seq.decimal_length("), 1);
+    assert_eq!(main.count("call nat_decimal_onto("), 0);
+    assert_eq!(main.count("call seq.concat_bytes("), 1);
+}
+
+#[test]
+fn unbounded_decimal_uses_the_original_formatter() {
+    let source = DECIMAL.replace("input % 1000", "input");
+    let emitted = Emitted::of(Stage::Target, &source);
+    assert!(!emitted.has("seq.decimal_length"));
+    assert!(emitted.function("main!").count("call nat_decimal_onto(") > 0);
+}
+
+#[test]
+fn decimal_pieces_with_another_reader_stay_materialized() {
+    let source = DECIMAL.replace(
+        "piece = n.to_str()",
+        "piece = n.to_str()\n      host.print!(piece)",
+    );
+    let emitted = Emitted::of(Stage::Target, &source);
+    assert!(emitted.function("main!").count("call nat_decimal_onto(") > 0);
+}
+
+#[test]
+fn decimal_pieces_built_before_an_effect_stay_materialized() {
+    let source = DECIMAL.replace(
+        "piece = n.to_str()",
+        "piece = n.to_str()\n      host.print!(\"begin\")",
+    );
+    let emitted = Emitted::of(Stage::Target, &source);
+    assert!(emitted.function("main!").count("call nat_decimal_onto(") > 0);
+}
+
+#[test]
+fn a_digit_buffer_with_unproved_bytes_keeps_the_ascii_test() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        r#"
+        main!(host) -> (
+          bytes = host.args.get(1).ok_or([])
+          n = Nat.from_utf8(bytes).ok_or(0)
+          text = Str.from_ascii(n.to_str().to_utf8().concat(bytes)).ok_or("")
+          host.print!(text)
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert!(emitted.function("main!").count("call List.all(") > 0);
+}
+
 #[test]
 fn interpolation_reserves_one_buffer() {
     let emitted = Emitted::of(Stage::Claims, INTERPOLATION);

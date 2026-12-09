@@ -25,6 +25,7 @@
 //! was: which they are is asked where it runs, and only runs of a buffer of
 //! elements holding no claims are written so.
 
+mod decimal;
 mod joins;
 
 use super::{BufferMove, BufferSlice};
@@ -45,13 +46,18 @@ pub(super) fn fronts(
     sequence_limit: Option<u64>,
 ) -> Program {
     let uses = source.use_counts();
-    let joins = match word_bits {
+    let mut joins = match word_bits {
         Some(word_bits @ (32 | 64)) => joins::Joins::of(source, &uses, sequence_limit, word_bits),
         _ => joins::Joins::default(),
     };
     let found = rebuilt_fronts(source, &uses, &joins);
     if found.is_empty() && joins.is_empty() {
         return source.clone();
+    }
+    if joins.needs_decimal_length() {
+        let mut with_length = source.clone();
+        joins.set_decimal_length(decimal::define_length(&mut with_length));
+        return rewrite::rebuild(&with_length, &mut Fronts { found, joins });
     }
     rewrite::rebuild(source, &mut Fronts { found, joins })
 }
@@ -132,6 +138,7 @@ impl rewrite::Pass for Fronts {
         results: &[ValueId],
     ) -> bool {
         match op {
+            Op::Call { .. } if self.joins.write_decimal(rebuild, b, results) => true,
             // Built where it is joined, if it is built at all.
             Op::BufferPush { .. } | Op::BufferAppend { .. }
                 if self.found.contains_key(&results[0]) =>
