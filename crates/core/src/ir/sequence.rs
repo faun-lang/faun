@@ -1341,7 +1341,7 @@ pub(super) struct Objects<'a> {
 
 impl Objects<'_> {
     /// The shapes of the elements holding claims written to the buffers
-    /// of `family`, in the order that numbers their variants.
+    /// of `family`, in order.
     fn claimed(self, family: Family) -> impl Iterator<Item = ShapeId> {
         self.families
             .elements(family)
@@ -1353,9 +1353,15 @@ impl Objects<'_> {
     }
 
     fn held(self, family: Family, shape: ShapeId) -> Held {
-        let several = self.claimed(family).nth(1).is_some();
-        let variant = self
-            .claimed(family)
+        // A buffer says which element it holds among those of every type
+        // it shares a family with, since a value of any of them may be it.
+        let alike = || {
+            self.families
+                .elements_alike(family)
+                .filter(|shape| self.holds_claims(*shape))
+        };
+        let several = alike().nth(1).is_some();
+        let variant = alike()
             .position(|claimed| claimed == shape)
             .filter(|_| several)
             .map(|at| u64::try_from(at).expect("a variant fits a word"));
