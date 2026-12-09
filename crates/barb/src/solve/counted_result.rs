@@ -162,6 +162,7 @@ pub(super) fn summaries(
         let mut proof = Proof {
             summaries: &summaries,
             numeric,
+            knows_never_returns: numeric.text_lengths || matches!(counts, Counts::Extents),
             id: at,
             hypothesis: None,
             values: function
@@ -192,6 +193,7 @@ pub(super) fn summaries(
 struct Proof<'a> {
     summaries: &'a [Option<Length>],
     numeric: &'a Numeric,
+    knows_never_returns: bool,
     id: usize,
     hypothesis: Option<Length>,
     values: Vec<Option<Length>>,
@@ -216,7 +218,8 @@ impl Proof<'_> {
             return false;
         };
         call.exit == CallExit::Diverges
-            || matches!(self.numeric.functions[call.callee].evaluation,
+            || self.knows_never_returns
+                && matches!(self.numeric.functions[call.callee].evaluation,
                     Evaluation::Known(bounds) if bounds.is_nothing())
     }
 
@@ -342,10 +345,11 @@ impl Proof<'_> {
             (None, Some(SequenceOperation::Length | SequenceOperation::Replace)) => arg(0).cloned(),
             (None, Some(SequenceOperation::Append)) => arg(0)?.shift(1),
             (None, None)
-                if matches!(
-                    self.numeric.functions[call.callee].evaluation,
-                    Evaluation::Capped(_)
-                ) =>
+                if self.numeric.text_lengths
+                    && matches!(
+                        self.numeric.functions[call.callee].evaluation,
+                        Evaluation::Capped(_)
+                    ) =>
             {
                 arg(0).cloned()
             }
