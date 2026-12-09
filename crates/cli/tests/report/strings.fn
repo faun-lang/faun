@@ -1,0 +1,15 @@
+texts : (Nat, List(Str)) -> List(Str)
+texts(0, built) -> built
+texts(n, built) -> (
+  text = n % 2 is (
+    0 then "a"
+    _ then "bc"
+  )
+  texts(n - 1, built.append(text))
+)
+
+main!(host) -> (
+  n = host.argument_count
+  text = texts(n + 1, []).get(n / 2).ok_or("")
+  host.exit!(U8.wrap(text.len()))
+)

@@ -1,0 +1,11 @@
+Point = {x: U8, y: U8}
+
+points : (Nat, List(Point)) -> List(Point)
+points(0, built) -> built
+points(n, built) -> points(n - 1, built.append({x: U8.wrap(n), y: U8.wrap(n % 7)}))
+
+main!(host) -> (
+  n = host.argument_count
+  point = points(n + 1, []).get(n / 2).ok_or({x: 0, y: 0})
+  host.exit!(point.x + point.y)
+)

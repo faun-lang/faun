@@ -1,0 +1,54 @@
+Target x86_64-linux
+Value layouts
+List<Option<Tree>>: slice, 24 bytes; tag: none; niches: none offered
+  leaves: List(Option<Tree>), word, word
+  because slices share a buffer
+Nat: scalar; tag: see numeric class; niches: none offered
+  because scalar width follows the value's bounds
+Option<Tree>: by-value sum, 9 bytes; tag: first leaf; niches: none offered
+  leaves: 0..1, Tree
+  because acyclic sum fits the slot limit
+Result<Option<Tree>, [OutOfBounds]>: by-value sum, 10 bytes; tag: first leaf; niches: none offered
+  leaves: 0..1, 0..1, Tree
+  because acyclic sum fits the slot limit
+Tree: cell, 8 bytes; tag: see cell storage; niches: none offered
+  because aggregate uses an indirect representation
+  skipped by-value sum: a field refers back to the type
+U8: scalar; tag: see numeric class; niches: none offered
+  because scalar width follows the value's bounds
+
+Object storage
+List(Option<Tree>): slice, 24 bytes; niches: none offered
+  heap element: 16 bytes payload, 48 bytes header; tag: none
+    header: block size, count, capacity and flag, first live slot, end of live slots, variant
+    leaves: [scalar at byte 8 (load 1 bytes, shift 0), cell at byte 0 (load 8 bytes, shift 0)]
+    because fields have independent byte positions
+    skipped bit packing: bit packing leaves the stride unchanged
+  image element: 16 bytes payload, 48 bytes header; tag: none
+    header: block size, count, capacity and flag, first live slot, end of live slots, variant
+    leaves: [scalar at byte 8 (load 1 bytes, shift 0), cell at byte 0 (load 8 bytes, shift 0)]
+    because fields have independent byte positions
+    skipped bit packing: bit packing leaves the stride unchanged
+Tree: cell, 8 bytes; niches: none offered
+  image constructor 0: 0 bytes payload, 16 bytes header; tag: 1 address bits, xor 1
+    header: block size, count
+    leaves: []
+    because program tags and variants fit the aligned address
+  cell run constructor 1: 16 bytes payload, 8 bytes header; tag: 1 address bits, xor 1
+    header: count
+    leaves: [cell at byte 0 (load 8 bytes, shift 0), cell at byte 8 (load 8 bytes, shift 0)]
+    because program tags and variants fit the aligned address
+
+Function contracts
+start main!
+  result 1: word; entry ABI
+argument_count
+  result 1: 0..18446744073709551615; provider ABI
+tree
+  parameter v0: natural; register, borrowed
+  result 1: Tree; register, owned
+exit!
+  parameter v0: word; provider ABI
+  never returns
+
+Barb variants
