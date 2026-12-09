@@ -297,13 +297,21 @@ impl<'a> Flow<'a> {
                 _ => {}
             }
         }
-        let field = self.place(ctor, at, ty);
+        let field = self.place(ctor, at);
         self.graph.join(field, node, site);
         value
     }
 
     fn call(&mut self, id: FnId, args: &[Value], bounds: Bounds, site: Site) -> Value {
         let interface = &self.interfaces[id.index()];
+        let operation = self.facts.sequence_operation(id);
+        // Lowering reads the length in the caller, so this has no shared list parameter.
+        if operation == Some(SequenceOperation::Length) {
+            return Value {
+                bounds,
+                ..interface.result
+            };
+        }
         for (&actual, &formal) in args.iter().zip(&interface.parameters) {
             if let (Some(actual), Some(formal)) = (actual.list, formal.list) {
                 self.graph.join(actual, formal, site);
@@ -313,7 +321,7 @@ impl<'a> Flow<'a> {
             bounds,
             ..interface.result
         };
-        if let Some(operation) = self.facts.sequence_operation(id) {
+        if let Some(operation) = operation {
             self.sequence_call(args, result, operation, site);
         } else if self.program.function(id).body().is_none() {
             if let Some(result) = result.list {
@@ -398,7 +406,7 @@ impl<'a> Flow<'a> {
             .enumerate()
             .find(|&(at, _)| at != recursive)?;
         sequence(self.program, element)?;
-        Some((push, at, self.place(push, at, element)))
+        Some((push, at, self.place(push, at)))
     }
 
     fn write_fields(
@@ -411,14 +419,15 @@ impl<'a> Flow<'a> {
             if let Some(node) = value.list
                 && is_stored(self.program, ctor, at)
             {
-                let field = self.place(ctor, at, value.ty);
+                let field = self.place(ctor, at);
                 self.graph.join(field, node, site);
                 self.graph.note(field, Evidence::Stored(value.bounds), site);
             }
         }
     }
 
-    fn place(&mut self, ctor: CtorId, at: usize, ty: TypeId) -> Node {
+    fn place(&mut self, ctor: CtorId, at: usize) -> Node {
+        let ty = self.program.fields(ctor)[at];
         *self
             .fields
             .entry((ctor, at))
@@ -511,7 +520,7 @@ impl<'a> Flow<'a> {
             let ctor = self.program.ctor_at(ty, tag);
             for (at, &field) in self.program.fields(ctor).iter().enumerate() {
                 if sequence(self.program, field).is_some() && is_stored(self.program, ctor, at) {
-                    let node = self.place(ctor, at, field);
+                    let node = self.place(ctor, at);
                     self.graph.note(node, Evidence::Opaque, site);
                     self.graph.note(node, Evidence::Stored(Bounds::ANY), site);
                 }

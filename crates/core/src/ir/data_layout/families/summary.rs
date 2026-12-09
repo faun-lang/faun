@@ -8,6 +8,7 @@ use super::graph::{Evidence, Graph, Node, Place, Site};
 pub(in crate::ir::data_layout) struct Family {
     pub(super) places: Vec<String>,
     pub(super) types: BTreeSet<TypeId>,
+    pub(super) stored_types: BTreeSet<TypeId>,
     pub(super) bounds: Result<Length, SiteLabel>,
     pub(super) fixed: Result<u64, SiteLabel>,
     pub(super) constants: Result<usize, SiteLabel>,
@@ -205,6 +206,7 @@ impl State {
         Family {
             places: self.place_names(program),
             types: self.types.clone(),
+            stored_types: self.places.iter().map(|place| place.ty).collect(),
             bounds: self
                 .lengths(length_limit)
                 .map(|(max, site)| Length { max, at: at(site) })

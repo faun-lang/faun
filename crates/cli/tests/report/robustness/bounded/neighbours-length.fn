@@ -1,0 +1,18 @@
+neighbours : Nat -> List(U8)
+neighbours(cell) -> (
+  at = cell % 16
+  west = if at % 4 > 0 then [U8.wrap(at - 1)] else []
+  east = if at % 4 < 3 then [U8.wrap(at + 1)] else []
+  north = if at >= 4 then [U8.wrap(at - 4)] else []
+  south = if at < 12 then [U8.wrap(at + 4)] else []
+  west.concat(east).concat(north).concat(south)
+)
+
+main!(host) -> (
+  count = host.argument_count
+  grid = List.range(count + 1).map(neighbours)
+  adjacent = grid.get(count / 2).ok_or([])
+  host.println!(adjacent.len().to_str())
+  host.println!(adjacent.get(count % 4).ok_or(0).to_str())
+  host.exit!(0)
+)

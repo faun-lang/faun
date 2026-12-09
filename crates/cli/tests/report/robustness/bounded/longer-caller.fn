@@ -1,0 +1,14 @@
+Hand = {player: Nat, cards: List(U8)}
+
+make_hand : (Nat, List(U8)) -> Hand
+make_hand(player, cards) -> {player: player, cards: cards}
+
+main!(host) -> (
+  n = host.argument_count
+  short = make_hand(n, [1, 2, 3, 4, 5])
+  long = make_hand(n + 1, List.repeat(U8.wrap(n), 17 + n))
+  hands = [short, long]
+  hand = hands.get(n % 2).ok_or(short)
+  host.println!("${hand.player} ${hand.cards.get(n / 2).ok_or(0)}")
+  host.exit!(0)
+)

@@ -1,0 +1,49 @@
+# Path, stored place, expected form, report outcome, current blocker (if any).
+interned/weekday-names.fn	List<Str> elements	Interned	eligible	-
+interned/weekday-names-reverse.fn	List<Str> elements	Interned	eligible	-
+interned/weekday-names-compare.fn	List<Str> elements	Interned	gap	a stored value is not a known constant
+interned/token-kinds.fn	List<Str> elements	Interned	eligible	-
+interned/token-kinds-filtered.fn	List<Str> elements	Interned	gap	a stored value is not a known constant
+interned/token-kinds-helper.fn	List<Str> elements	Interned	eligible	-
+interned/weight-units.fn	}.unit	Interned	eligible	-
+interned/weight-units-read-length.fn	}.unit	Interned	eligible	-
+interned/weight-units-reverse.fn	}.unit	Interned	eligible	-
+fixed/airport-codes.fn	List<Str> elements	Fixed	eligible	-
+fixed/airport-codes-sorted.fn	List<Str> elements	Fixed	eligible	-
+fixed/airport-codes-helper.fn	List<Str> elements	Fixed	eligible	-
+fixed/rgb.fn	}.channels	Fixed	gap	stored lengths are not always equal
+fixed/rgb-mapped.fn	}.channels	Fixed	gap	stored lengths are not always equal
+fixed/rgb-read-length.fn	}.channels	Fixed	gap	stored lengths are not always equal
+fixed/board-rows.fn	List<List<U8>> elements	Fixed	eligible	-
+fixed/board-rows-reverse.fn	List<List<U8>> elements	Fixed	eligible	-
+fixed/board-rows-literal.fn	List<List<U8>> elements	Fixed	eligible	-
+bounded/neighbours.fn	List<List<U8>> elements	Bounded	eligible	-
+bounded/neighbours-sort.fn	List<List<U8>> elements	Bounded	gap	no upper bound on stored length
+bounded/neighbours-length.fn	List<List<U8>> elements	Bounded	gap	the bounded payload exceeds the inline byte budget
+bounded/short-names.fn	}.name	Bounded	gap	no upper bound on stored length
+bounded/short-names-record-helper.fn	}.name	Bounded	gap	no upper bound on stored length
+bounded/short-names-compare.fn	}.name	Bounded	gap	no upper bound on stored length
+bounded/dealt-hands.fn	List<List<U8>> elements	Bounded	gap	no upper bound on stored length
+bounded/dealt-hands-map.fn	List<List<U8>> elements	Bounded	gap	no upper bound on stored length
+bounded/dealt-hands-helper.fn	List<List<U8>> elements	Bounded	gap	no upper bound on stored length
+slices/csv.fn	List<Str> elements	Slices of one source	gap	the slices do not have one outer list to hold their source
+slices/csv-reverse.fn	List<Str> elements	Slices of one source	gap	the slices do not have one outer list to hold their source
+slices/csv-search.fn	List<Str> elements	Slices of one source	gap	the slices do not have one outer list to hold their source
+slices/file-lines.fn	List<Str> elements	Slices of one source	gap	the slices do not have one outer list to hold their source
+slices/file-lines-sort.fn	List<Str> elements	Slices of one source	gap	the slices do not have one outer list to hold their source
+slices/file-lines-record.fn	List<Str> elements	Slices of one source	gap	the slices do not have one outer list to hold their source
+slices/tokenizer.fn	List<List<U8>> elements	Slices of one source	gap	the slices do not have one outer list to hold their source
+slices/tokenizer-helper.fn	List<List<U8>> elements	Slices of one source	gap	the slices do not have one outer list to hold their source
+slices/tokenizer-filtered.fn	List<List<U8>> elements	Slices of one source	gap	the slices do not have one outer list to hold their source
+unique/filled-buffers.fn	List<List<U8>> elements	Unique	gap	ownership could not be proved for every stored value
+unique/filled-buffers-helper.fn	List<List<U8>> elements	Unique	gap	ownership could not be proved for every stored value
+unique/filled-buffers-reverse.fn	List<List<U8>> elements	Unique	gap	ownership could not be proved for every stored value
+unique/string-tree.fn	Tree.Node field 1	Unique	gap	the list is peeled from the front
+unique/string-tree-helper.fn	Tree.Node field 1	Unique	gap	the list is peeled from the front
+unique/string-tree-compare.fn	Tree.Node field 1	Unique	gap	the list is peeled from the front
+unique/folded-rows.fn	List<List<U8>> elements	Unique	gap	ownership could not be proved for every stored value
+unique/folded-rows-map.fn	List<List<U8>> elements	Unique	gap	ownership could not be proved for every stored value
+unique/folded-rows-reversed-use.fn	List<List<U8>> elements	Unique	gap	ownership could not be proved for every stored value
+bounded/longer-caller.fn	}.cards	Bounded	rejected	no upper bound on stored length
+slices/mixed-sources.fn	List<Str> elements	Slices of one source	rejected	the slices do not have one outer list to hold their source
+unique/two-owners.fn	}.data	Unique	rejected	a second claim to this buffer type may reach the family
