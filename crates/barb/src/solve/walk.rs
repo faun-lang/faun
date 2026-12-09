@@ -8,7 +8,7 @@ use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
     ArithmeticRecognition, Arm, Block, Built, Call, CallExit, CallRecognition, ComparisonTags,
     Evaluation, Field, FieldBinding, FloatBounds, Kind, MatchImplications, Numeric, SlotBounds,
-    Term, Test, Var,
+    Statement, Term, Test, Var,
 };
 use crate::octagon::{Bound, Constraint, Domain, INFINITE, Sign, node};
 use crate::packs::{Layout, PackPosition};
@@ -266,39 +266,67 @@ impl<D: Domain> FunctionWalk<'_, D> {
 
     fn block(&mut self, block: &Block) -> Bounds {
         for statement in &block.statements {
-            let term = &statement.term;
-            let stored = self.term(term);
-            if matches!(
-                term.kind,
-                Kind::Call(Call {
-                    exit: CallExit::Diverges,
-                    ..
-                })
-            ) {
-                self.record(term.expr, stored);
+            if !self.statement(statement) {
                 return Bounds::NOTHING;
             }
-            let implied = self.result_implications.take();
-            let record = self.result_record.take();
-            let exact = match term.kind {
-                Kind::Const { exact, .. } => exact,
-                Kind::Copy(from) => self.exact[from],
-                _ => None,
-            };
-            let level = self.state.values.len();
-            let place = self.layout().place(statement.site);
-            self.push(stored, place);
-            self.implied.push(implied);
-            self.records.push(record);
-            self.define(level, term);
-            self.exact.push(exact);
-            self.relate(level, term);
-            let stored = self.state.values[level];
-            self.record(term.expr, stored);
         }
         let stored = self.term(&block.tail);
         self.record(block.tail.expr, stored);
         stored
+    }
+
+    fn statement(&mut self, statement: &Statement) -> bool {
+        let term = &statement.term;
+        let sum = self.sum_step(statement);
+        let stored = sum.unwrap_or_else(|| self.term(term));
+        if matches!(
+            term.kind,
+            Kind::Call(Call {
+                exit: CallExit::Diverges,
+                ..
+            })
+        ) {
+            self.record(term.expr, stored);
+            return false;
+        }
+        let implied = self.result_implications.take();
+        let record = self.result_record.take();
+        let exact = match term.kind {
+            Kind::Const { exact, .. } => exact,
+            Kind::Copy(from) => self.exact[from],
+            _ => None,
+        };
+        let level = self.state.values.len();
+        let place = self.layout().place(statement.site);
+        self.push(stored, place);
+        self.implied.push(implied);
+        self.records.push(record);
+        self.exact.push(exact);
+        if sum.is_some() {
+            self.defined.push(None);
+        } else {
+            self.define(level, term);
+            self.relate(level, term);
+        }
+        self.record(term.expr, self.state.values[level]);
+        true
+    }
+
+    fn sum_step(&mut self, statement: &Statement) -> Option<Bounds> {
+        // A walk for a separate call can start outside the joined entry.
+        if self.context.is_some() {
+            return None;
+        }
+        let sum = self.entries[self.id].sum.as_ref()?;
+        let reduction = self.numeric.reductions[self.id].as_ref()?;
+        let increment = self.state.values[reduction.increment(statement)?];
+        if increment.is_nothing() {
+            return None;
+        }
+        // The starting total plus one increment per removed element bounds
+        // both the accumulator and this step, which runs on a nonempty arm.
+        self.found.increment = self.found.increment.or(increment);
+        sum.limit(self.found.increment)
     }
 
     fn define(&mut self, level: Var, term: &Term) {

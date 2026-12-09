@@ -35,6 +35,22 @@ fn unordered_float_comparison_does_not_use_the_total_order_interval() {
     assert_eq!(ran.status, Some(17), "{}", ran.stderr);
 }
 
+#[test]
+fn variable_float_less_compares_nonnegative_patterns_without_constructing_ranks() {
+    let source = BELOW_ZERO.replace(
+        "host.exit!(if x.cmp(0.0)",
+        "m = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(0)
+      y = F32.of_bits(U32.wrap(m))
+      host.exit!(if x.cmp(y)",
+    );
+    for target in ["x86_64-linux", "aarch64-macos", "wasm32-wasi"] {
+        let emitted = Emitted::of_target(Stage::Target, target, &source);
+        let main = emitted.function("main!");
+        assert!(main.count("0..4294967295 = Or ") > 0, "{target}: {main:?}");
+        assert_eq!(main.count("2143289344"), 0, "{target}: {main:?}");
+    }
+}
+
 struct Format {
     bits: u16,
     one: u64,

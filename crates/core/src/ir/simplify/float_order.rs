@@ -110,9 +110,7 @@ impl Wrote {
         let c = self.rank(source, right);
         Some(match (a, c) {
             (Some(a), Some(c)) if a.patterns.format == c.patterns.format => {
-                let left = a.key(rebuild, b);
-                let right = c.key(rebuild, b);
-                compare(b, test, left, right)
+                a.varying(rebuild, b, test, c)
             }
             (Some(a), None) => a.constant(rebuild, b, test, self.number(right)?),
             (None, Some(c)) => c.constant(rebuild, b, test.reversed(), self.number(left)?),
@@ -376,24 +374,29 @@ impl Wrote {
 }
 
 impl Rank {
-    fn key(self, rebuild: &rewrite::Rebuild<'_>, b: &mut Builder) -> ValueId {
+    fn varying(
+        self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        test: Predicate,
+        other: Self,
+    ) -> ValueId {
         let patterns = self.patterns;
         let class = patterns.class();
-        let raw = b.convert(class, rebuild.value(self.raw));
-        let magnitude = Class::fixed(patterns.format.bits() - 1);
-        let cutoff = b.constant(magnitude, patterns.infinity + 1);
-        let positive_bits = b.convert(magnitude, raw);
-        let is_number = b.compare(Relation::Less, positive_bits, cutoff);
-        let observed = b.if_(
-            is_number,
-            &[class],
-            |b| b.yield_(&[raw]),
-            |b| {
-                let nan = b.constant(class, patterns.nan());
-                b.yield_(&[nan]);
-            },
-        )[0];
-        patterns.number_key(b, observed)
+        let left = b.convert(class, rebuild.value(self.raw));
+        let right = b.convert(class, rebuild.value(other.raw));
+        let (test, negate) = test.positive();
+        let result = if matches!(test, Predicate::Equal) {
+            patterns.same(b, left, right)
+        } else {
+            let (left, right) = if matches!(test, Predicate::Greater) {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            patterns.less(b, left, right)
+        };
+        if negate { invert(b, result) } else { result }
     }
 
     fn constant(
@@ -420,22 +423,113 @@ impl Rank {
 }
 
 impl Patterns {
-    fn number_key(self, b: &mut Builder, raw: ValueId) -> ValueId {
-        let class = self.class();
-        let sign_test = b.constant(Class::Bounded(barb::Bounds::at(self.sign)), self.sign);
-        let nonnegative = b.compare(Relation::Less, raw, sign_test);
+    fn same(self, b: &mut Builder, left: ValueId, right: ValueId) -> ValueId {
+        let same_bits = b.compare(Relation::Equal, left, right);
         b.if_(
-            nonnegative,
-            &[class],
+            same_bits,
+            &[Class::Word],
             |b| {
-                let sign = b.constant(class, self.sign);
-                let key = b.binary(Binary::Xor, raw, sign);
-                b.yield_(&[key]);
+                let yes = b.constant(Class::Word, 1);
+                b.yield_(&[yes]);
             },
             |b| {
-                let all = b.constant(class, self.format.greatest());
-                let key = b.binary(Binary::Xor, raw, all);
-                b.yield_(&[key]);
+                let cutoff = self.number_cutoff(b);
+                let a = self.is_number(b, left, cutoff);
+                let c = self.is_number(b, right, cutoff);
+                let numbers = b.binary(Binary::Or, a, c);
+                let both = invert(b, numbers);
+                b.yield_(&[both]);
+            },
+        )[0]
+    }
+
+    fn less(self, b: &mut Builder, left: ValueId, right: ValueId) -> ValueId {
+        let class = self.class();
+        let combined = b.binary(Binary::Or, left, right);
+        let cutoff = b.constant(class, self.infinity + 1);
+        // Each pattern is at most their bitwise OR. Below the cutoff both
+        // are nonnegative numbers, whose unsigned encodings are ordered.
+        let ordered_bits = b.compare(Relation::Less, combined, cutoff);
+        b.if_(
+            ordered_bits,
+            &[Class::Word],
+            |b| {
+                let result = b.compare(Relation::Less, left, right);
+                b.yield_(&[result]);
+            },
+            |b| {
+                let result = self.other_less(b, combined, left, right);
+                b.yield_(&[result]);
+            },
+        )[0]
+    }
+
+    fn other_less(
+        self,
+        b: &mut Builder,
+        combined: ValueId,
+        left: ValueId,
+        right: ValueId,
+    ) -> ValueId {
+        let cutoff = self.number_cutoff(b);
+        let a = self.is_number(b, left, cutoff);
+        b.if_(
+            a,
+            &[Class::Word],
+            |b| {
+                let c = self.is_number(b, right, cutoff);
+                let result = self.right_number(b, c, combined, [left, right]);
+                b.yield_(&[result]);
+            },
+            |b| {
+                let no = b.constant(Class::Word, 0);
+                b.yield_(&[no]);
+            },
+        )[0]
+    }
+
+    fn right_number(
+        self,
+        b: &mut Builder,
+        number: ValueId,
+        combined: ValueId,
+        [left, right]: [ValueId; 2],
+    ) -> ValueId {
+        b.if_(
+            number,
+            &[Class::Word],
+            |b| {
+                let result = self.number_less(b, combined, left, right);
+                b.yield_(&[result]);
+            },
+            |b| {
+                let yes = b.constant(Class::Word, 1);
+                b.yield_(&[yes]);
+            },
+        )[0]
+    }
+
+    fn number_less(
+        self,
+        b: &mut Builder,
+        combined: ValueId,
+        left: ValueId,
+        right: ValueId,
+    ) -> ValueId {
+        let sign = b.constant(self.class(), self.sign);
+        // Within the negative half the encoding runs backwards. Across the
+        // sign boundary negative numbers also have the larger raw patterns.
+        let nonnegative = b.compare(Relation::Less, combined, sign);
+        b.if_(
+            nonnegative,
+            &[Class::Word],
+            |b| {
+                let less = b.compare(Relation::Less, left, right);
+                b.yield_(&[less]);
+            },
+            |b| {
+                let less = b.compare(Relation::Less, right, left);
+                b.yield_(&[less]);
             },
         )[0]
     }
@@ -445,6 +539,24 @@ impl Patterns {
         let doubled = b.convert(self.class(), doubled);
         let infinity = b.constant(self.class(), self.infinity * 2);
         b.compare(Relation::Less, infinity, doubled)
+    }
+
+    fn number_cutoff(self, b: &mut Builder) -> ValueId {
+        if self.format == Format::Binary64 {
+            return b.constant(self.class(), self.infinity * 2 + 1);
+        }
+        let magnitude = Class::fixed(self.format.bits() - 1);
+        b.constant(magnitude, self.infinity + 1)
+    }
+
+    fn is_number(self, b: &mut Builder, value: ValueId, cutoff: ValueId) -> ValueId {
+        let positive_bits = if self.format == Format::Binary64 {
+            // Doubling a full word discards its sign without a mask load.
+            b.binary_at(self.class(), Binary::Add, value, value)
+        } else {
+            b.convert(Class::fixed(self.format.bits() - 1), value)
+        };
+        b.compare(Relation::Less, positive_bits, cutoff)
     }
 
     fn equal(self, b: &mut Builder, value: ValueId, rank: u64) -> ValueId {
@@ -501,15 +613,4 @@ impl Patterns {
 fn invert(b: &mut Builder, value: ValueId) -> ValueId {
     let zero = b.constant(Class::Word, 0);
     b.compare(Relation::Equal, value, zero)
-}
-
-fn compare(b: &mut Builder, test: Predicate, left: ValueId, right: ValueId) -> ValueId {
-    let (test, negate) = test.positive();
-    let result = match test {
-        Predicate::Less => b.compare(Relation::Less, left, right),
-        Predicate::Equal => b.compare(Relation::Equal, left, right),
-        Predicate::Greater => b.compare(Relation::Less, right, left),
-        _ => unreachable!("a positive predicate"),
-    };
-    if negate { invert(b, result) } else { result }
 }

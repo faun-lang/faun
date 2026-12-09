@@ -34,6 +34,7 @@ pub(super) struct Numeric {
     pub result_length_limits: Vec<Option<u64>>,
     pub slices: Vec<Vec<super::ReturnedPiece>>,
     pub external_records: Vec<Option<ConstructorBounds>>,
+    pub reductions: Vec<Option<super::ranges::sums::Reduction>>,
     /// The limit applies if length arithmetic fits in the target word.
     pub pushed: Option<Bounds>,
     /// The solver indexes its findings by Barb term.
@@ -319,6 +320,7 @@ pub(super) fn extract(
         result_length_limits: Vec::new(),
         slices: Vec::new(),
         external_records: Vec::new(),
+        reductions: Vec::new(),
         pushed: assumed.forwarded_length_bound.and(assumed.length),
         terms: program.exprs_count(),
     }
