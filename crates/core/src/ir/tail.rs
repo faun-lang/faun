@@ -9,7 +9,11 @@
 //!
 //! A call stays a call where its caller would still have work after it:
 //! giving up a claim to what it passes to a borrowed parameter, a region
-//! the call reads, or a slot of its own frame that it lends. So too where the function returns other than its caller.
+//! the call reads, or a slot of its own frame that it lends. So too where
+//! the function returns other than its caller. Within a cycle of such calls
+//! the first never happens: there `ownership` makes the parameter owned.
+
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::ownership::{Addresses, Borrows, managed};
 use super::region::Plan;
@@ -21,35 +25,88 @@ use super::{
 /// `source` with each call in tail position that leaves its caller nothing
 /// to do written as an exit, given which parameters each function owns.
 pub(super) fn made_exits(source: &Program, owned: &[Vec<bool>], plan: &Plan) -> Program {
-    let lent = Lent::of(source, owned);
-    let mut finder = Finder {
-        p: source,
-        caller: source.entry(),
+    let lent = Lent::of(source, owned, &Borrows::of(source, owned));
+    let addresses = Addresses::of(source);
+    let refusals = Refusals {
         owned,
         plan,
         lent: &lent,
-        addresses: &Addresses::of(source),
+        addresses: &addresses,
+    };
+    let found = sites(source)
+        .into_iter()
+        .filter(|site| !plan.is_region_function(site.caller) && can_become(source, site, refusals))
+        .collect();
+    rewritten(source, found)
+}
+
+/// Each call in tail position whose function could take its caller's place:
+/// one with a body, returning what its caller returns or never returning,
+/// from any function but the entry.
+pub(super) fn sites(source: &Program) -> Vec<Site> {
+    let mut finder = Finder {
+        p: source,
+        caller: source.entry(),
         found: Vec::new(),
     };
     for (caller, function) in source.functions.iter_enumerated() {
         if let Some(body) = function.body()
             && caller != source.entry()
-            && !plan.is_region_function(caller)
         {
             finder.caller = caller;
             finder.region(body, Onward::default());
         }
     }
-    rewritten(source, finder.found)
+    finder.found
+}
+
+/// The calls of [`sites`] on a cycle of them: each one's function reaches
+/// its caller by calls in tail position.
+///
+/// An endless chain of such calls ends going round one cycle, so a chain
+/// outside every cycle is no longer than the program has functions.
+pub(super) fn cycles(source: &Program) -> Vec<Site> {
+    let sites = sites(source);
+    let mut calls: HashMap<FunctionId, Vec<FunctionId>> = HashMap::default();
+    for site in &sites {
+        calls.entry(site.caller).or_default().push(site.function);
+    }
+    let mut reached: HashMap<FunctionId, HashSet<FunctionId>> = HashMap::default();
+    sites
+        .into_iter()
+        .filter(|site| {
+            reached
+                .entry(site.function)
+                .or_insert_with(|| reachable(&calls, site.function))
+                .contains(&site.caller)
+        })
+        .collect()
+}
+
+fn reachable(
+    calls: &HashMap<FunctionId, Vec<FunctionId>>,
+    from: FunctionId,
+) -> HashSet<FunctionId> {
+    let mut reached = HashSet::from_iter([from]);
+    let mut pending = vec![from];
+    while let Some(caller) = pending.pop() {
+        for &function in calls.get(&caller).into_iter().flatten() {
+            if reached.insert(function) {
+                pending.push(function);
+            }
+        }
+    }
+    reached
 }
 
 /// `source` with each call `found` written as the exit of its region.
-fn rewritten(source: &Program, found: Vec<Found>) -> Program {
+fn rewritten(source: &Program, found: Vec<Site>) -> Program {
     let mut made = source.clone();
-    for Found {
+    for Site {
         region,
         function,
         args,
+        ..
     } in found
     {
         let ops = made.regions[region].ops;
@@ -66,10 +123,12 @@ fn rewritten(source: &Program, found: Vec<Found>) -> Program {
     made
 }
 
-struct Found {
-    region: RegionId,
-    function: FunctionId,
-    args: Range,
+/// A call ending `region` of `caller`, whose results `caller` returns.
+pub(super) struct Site {
+    pub(super) caller: FunctionId,
+    pub(super) region: RegionId,
+    pub(super) function: FunctionId,
+    pub(super) args: Range,
 }
 
 /// Whether what a region's yield or break leaves with is what its function
@@ -94,11 +153,7 @@ impl Onward {
 struct Finder<'a> {
     p: &'a Program,
     caller: FunctionId,
-    owned: &'a [Vec<bool>],
-    plan: &'a Plan,
-    lent: &'a Lent,
-    addresses: &'a Addresses,
-    found: Vec<Found>,
+    found: Vec<Site>,
 }
 
 impl Finder<'_> {
@@ -146,16 +201,6 @@ impl Finder<'_> {
     }
 
     fn call(&mut self, region: RegionId, function: FunctionId, args: Range) {
-        if self.can_become(function, args) {
-            self.found.push(Found {
-                region,
-                function,
-                args,
-            });
-        }
-    }
-
-    fn can_become(&self, function: FunctionId, args: Range) -> bool {
         let p = self.p;
         let callee = p.function(function);
         let returns = match (callee.returns, p.function(self.caller).returns) {
@@ -165,17 +210,43 @@ impl Finder<'_> {
             }
             (Returns::Values(_), Returns::Never) => false,
         };
-        let owned = &self.owned[function.index()];
-        returns
-            && callee.body().is_some()
-            && !self.plan.is_region_function(function)
-            && p.values(args).iter().zip(owned).all(|(&arg, &owned)| {
-                !self.plan.roots.contains(&arg)
-                    && !self.addresses.is_in_buffer(arg)
-                    && p.class(arg) != Class::Frame(Slot::Own)
-                    && (owned || !managed(p.class(arg)) || self.lent.is(arg))
-            })
+        if returns && callee.body().is_some() {
+            self.found.push(Site {
+                caller: self.caller,
+                region,
+                function,
+                args,
+            });
+        }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Refusals<'a> {
+    owned: &'a [Vec<bool>],
+    plan: &'a Plan,
+    lent: &'a Lent,
+    addresses: &'a Addresses,
+}
+
+/// Whether nothing would be left for the caller of `site` to do after it.
+fn can_become(p: &Program, site: &Site, refusals: Refusals<'_>) -> bool {
+    let Refusals {
+        owned,
+        plan,
+        lent,
+        addresses,
+    } = refusals;
+    !plan.is_region_function(site.function)
+        && p.values(site.args)
+            .iter()
+            .zip(&owned[site.function.index()])
+            .all(|(&arg, &owned)| {
+                !plan.roots.contains(&arg)
+                    && !addresses.is_in_buffer(arg)
+                    && p.class(arg) != Class::Frame(Slot::Own)
+                    && (owned || !managed(p.class(arg)) || lent.is(arg))
+            })
 }
 
 /// The values a function's caller keeps alive until the function returns:
@@ -183,11 +254,10 @@ impl Finder<'_> {
 /// one goes round with, and objects laid out before the program runs. A
 /// tail call may pass them to a borrowed parameter, since nothing is given
 /// up after it.
-struct Lent(Vec<bool>);
+pub(super) struct Lent(Vec<bool>);
 
 impl Lent {
-    fn of(p: &Program, owned: &[Vec<bool>]) -> Self {
-        let borrows = Borrows::of(p, owned);
+    pub(super) fn of(p: &Program, owned: &[Vec<bool>], borrows: &Borrows) -> Self {
         let mut lent = Self(vec![false; p.values_count()]);
         for (id, function) in p.functions.iter_enumerated() {
             let Some(body) = function.body() else {
@@ -200,12 +270,12 @@ impl Lent {
             {
                 lent.0[param.index()] = !owns;
             }
-            lent.region(p, &borrows, body);
+            lent.region(p, borrows, body);
         }
         lent
     }
 
-    fn is(&self, value: ValueId) -> bool {
+    pub(super) fn is(&self, value: ValueId) -> bool {
         self.0[value.index()]
     }
 
