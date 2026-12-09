@@ -8,31 +8,53 @@ owns why the analysis has the shape it has.
 
 ## The domain
 
-Every value that a body binds has an interval. Some values have more: a
-constraint of the form `±x ±y <= c` between two of them, which is an
-octagon (Miné, 2006). `i < len` is `i - len <= -1`. `bit + 9 <= total` is
-`bit - total <= -9`. A count beside the list it walks keeps `count + rest
-<= C`. A bound learned later on one side reaches the other through the
-constraint, once the octagon is closed (Bagnara, Hill and Zaffanella,
-2008).
+Every value that a body binds has an interval. A pentagon adds the
+relations `x < y` and `x <= y` between values. A bound narrowed on one
+side reaches the other through these relations. The Rust constant
+`RELATIONAL_DOMAIN` in `crates/barb/src/ranges.rs` can select octagons
+for comparison for one release. Octagons also keep `±x ±y <= c`.
 
 A comparison's `Bool` carries the constraint that each of its tags states,
 and matching the `Bool` applies it. A match that returns tags carries what
 each arm learned, so the `True` of `a < n & b < m` says that both hold. A
-sum states the difference between itself and each operand. A call passes
-its callee the intervals of its arguments and the constraints between them,
-and a definition starts from what every call passes it, joined.
+call passes its callee the intervals of its arguments and their order.
+A definition starts from the join of what every call passes it.
 
 A constructor's field has one interval, which covers every value built into
 it. Fields are global and relate to nothing.
 
+### Bounds derived from the program
+
+- A loop's entry arguments and recursive calls give the bounds of stepped
+  parameters. Opposing constant steps can preserve a weighted sum. A
+  bound on the sum also holds when each recursive edge can only decrease
+  it. A tokenizer moves one byte from remaining input to the current run,
+  or consumes a separator and resets the run. Returning a slice proves
+  that the separator edge can only shorten the remaining input.
+- A loop that consumes one item and builds one per call returns the
+  counted length, subject to the target's maximum sequence length.
+  The result bound follows called definitions and length-preserving
+  operations, including into fields that store a built table.
+- A remainder by a positive divisor is strictly below it. The divisor
+  can be a field, such as the positive capacity of a map. Contracts on
+  external results also give bounds on the fields of the particular call.
+- For naturals with `low < high`, the midpoint `(low + high) / 2` is at
+  least `low` and below `high`. These are the bounds a binary search needs.
+- The argument reader keeps its one required symbolic offset. A subtraction
+  can also read a chain of additions by constants back to its source, so
+  a later guard on the source bounds the earlier shifted operand.
+
 ## Rationale
 
-### Why octagons, and not intervals or zones?
+### Why pentagons?
 
 Intervals lose every fact that relates two values, and a walk's bound is
 such a fact: `i < len`, or a count that falls as another number rises. A
-zone keeps differences, `x - y <= c`, and an octagon keeps sums as well.
+A zone keeps differences with arbitrary constant offsets. The measured
+uses of sums came from the structures above. On 145 x86-64 programs,
+pentagons with these rules used about 41% fewer solver instructions.
+
+### Why were octagons originally used?
 
 Measured on 98 programs for x86-64. Naturals are the values that machine IR
 stores as a natural and not as a word, so fewer is better. Compiling is the
@@ -45,30 +67,26 @@ compiler's instructions for all the programs:
 | octagons in loops   | 22,007   | 158.2 G   |
 | octagons everywhere | 21,923   | 167.8 G   |
 
-A zone costs what an octagon does, because it is one whose sums are
-forgotten after every step. Sums remove 810 more naturals at the same cost,
-the counters among them. The cost accepted against intervals is about a
-seventh more compile time in this table, which the engine below reduced.
+That zone implementation ran octagon closure and then discarded sums.
+Sums removed 810 more naturals at the same cost, including counters. The
+engine changes below reduced the compile cost of the old octagon solver.
 
-The solver is generic over its domain, and reads a numeric program that
-contains nothing of Barb. So the tests write numeric programs by hand,
-solve each with intervals, zones and octagons, and check that octagons
-prove at least what the others do.
+The solver is generic over its domain and reads a numeric program. The
+solver tests can supply such programs directly and exercise each proof.
 
 ### Why relate values only in packs?
 
-An octagon over `n` values is a matrix of `2n` by `2n` bounds, and closing
-it is the largest cost of the analysis. So a value is related only where
-the program relates it: the two sides of a comparison, a sum and its
-operands, a step and what it steps, a list and its length, and the numbers
-that a recursive call passes with the parameters they become. Each such
-group is a pack with one octagon. Every other value is an interval alone.
+The matrix of bounds grows with the square of the number of values. A
+pack limits closure to values the program relates. Examples include the
+two sides of a comparison, a sum and its operands, a list and its length,
+and the arguments a recursive call passes as its next parameters. Every
+other value is an interval alone.
 
 Packs are small. Of 5,339 definitions compiled, 3,073 have a pack. A
 pack's matrix relates 3 values at the median and 24 at most. A pack is
 capped at 96 values.
 
-### Why octagons in every definition, and not only in loops?
+### Why did octagons also cover nonrecursive definitions?
 
 Keeping octagons only in definitions that iterate costs less. It also makes
 a cliff of where a guard is written: the same `bit + 9 <= total` bounds
@@ -159,6 +177,8 @@ for one.
 
 ## History
 
+- **2026-12-09:** pentagons and bounds derived from recursive edges,
+  counted results, remainders and midpoints became the default.
 - **2026-11-18:** octagons in packs replaced an interval analysis that had
   a special case for each relation and a limit of 32 rounds.
 

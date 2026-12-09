@@ -17,13 +17,10 @@ use crate::Bounds;
 )]
 enum RelationalDomain {
     Octagons,
-    Zones,
     Pentagons,
 }
 
-const RELATIONAL_DOMAIN: RelationalDomain = RelationalDomain::Octagons;
-
-const COUNT_SOLVER_INSTRUCTIONS: bool = option_env!("FAUN_SOLVER_PERF").is_some();
+const RELATIONAL_DOMAIN: RelationalDomain = RelationalDomain::Pentagons;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Ranges {
@@ -43,11 +40,10 @@ pub(super) fn analyze(
     assumed: &Assumed,
 ) -> Ranges {
     let numeric = numeric(program, recognised, assumed);
-    let solved = measured(|| match RELATIONAL_DOMAIN {
+    let solved = match RELATIONAL_DOMAIN {
         RelationalDomain::Octagons => solve::<Octagon>(&numeric),
-        RelationalDomain::Zones => solve::<Differences<false>>(&numeric),
         RelationalDomain::Pentagons => solve::<Differences<true, true>>(&numeric),
-    });
+    };
     mapped(program, solved)
 }
 
@@ -57,11 +53,10 @@ pub(super) fn fields(
     assumed: &Assumed,
 ) -> Vec<Bounds> {
     let numeric = numeric(program, recognised, assumed);
-    let solved = measured(|| match RELATIONAL_DOMAIN {
+    let solved = match RELATIONAL_DOMAIN {
         RelationalDomain::Octagons => climbed::<Intervals>(&numeric),
-        RelationalDomain::Zones => climbed::<Intervals<true>>(&numeric),
         RelationalDomain::Pentagons => climbed::<Intervals<true, true>>(&numeric),
-    });
+    };
     mapped(program, solved).fields
 }
 
@@ -77,50 +72,6 @@ fn numeric(
         numeric.slices = super::pieces::analyze(program, &|id| recognised.sequences[id.index()]);
     }
     numeric
-}
-
-fn measured(solve: impl FnOnce() -> Solution) -> Solution {
-    if COUNT_SOLVER_INSTRUCTIONS && let Some(mut counter) = Counter::open() {
-        counter.send(b"enable\n");
-        let solution = solve();
-        counter.send(b"disable\n");
-        return solution;
-    }
-    solve()
-}
-
-struct Counter {
-    control: std::fs::File,
-    acknowledgements: std::io::BufReader<std::fs::File>,
-}
-
-impl Counter {
-    fn open() -> Option<Self> {
-        let control = std::env::var_os("FAUN_SOLVER_PERF_CONTROL")?;
-        let acknowledgements = std::env::var_os("FAUN_SOLVER_PERF_ACK")?;
-        Some(Self {
-            control: std::fs::OpenOptions::new()
-                .write(true)
-                .open(control)
-                .expect("open perf stat control FIFO"),
-            acknowledgements: std::io::BufReader::new(
-                std::fs::File::open(acknowledgements).expect("open perf stat acknowledgement FIFO"),
-            ),
-        })
-    }
-
-    fn send(&mut self, command: &[u8]) {
-        use std::io::{BufRead, Write};
-
-        self.control.write_all(command).expect("control perf stat");
-        let mut response = Vec::new();
-        self.acknowledgements
-            .read_until(b'\n', &mut response)
-            .expect("read perf stat acknowledgement");
-        // Some perf versions terminate each acknowledgement with a NUL.
-        let reply = response.strip_prefix(&[0]).unwrap_or(&response);
-        assert_eq!(reply, b"ack\n", "perf stat must acknowledge the command");
-    }
 }
 
 /// An unvisited term has unrestricted bounds when exported to lowering.
