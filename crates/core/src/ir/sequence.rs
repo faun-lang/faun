@@ -49,11 +49,14 @@ use super::{
 const A: Class = Class::Address;
 const W: Class = Class::Word;
 
-use super::data_layout::CAPACITY;
 pub(super) use super::data_layout::Header;
+use super::data_layout::{CAPACITY, stored_buffer_capacity};
 const LOW: i32 = 3;
 const HIGH: i32 = 4;
 const VARIANT: i32 = 5;
+// A full capacity word guarantees this many slots. An append beyond it
+// takes the slow path, where the allocator can supply the full size.
+const LARGE_CAPACITY: u64 = 0xffff_ffff;
 
 impl Header {
     fn capacity(
@@ -63,16 +66,43 @@ impl Header {
         stride: u64,
         runtime: Runtime,
     ) -> ValueId {
-        if self.compact() {
+        if self.queried() {
             let size = runtime.block_size(b, buffer);
             return self.slots(b, size, stride, runtime.word_bits());
         }
-        let word = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
+        let word = self.load_capacity(b, buffer);
+        if matches!(self, Self::StoredScalar(_)) && runtime.word_bits() > 32 {
+            let sentinel = number(b, LARGE_CAPACITY);
+            let large = b.compare(Relation::Equal, word, sentinel);
+            return b.if_(
+                large,
+                &[W],
+                |b| {
+                    let size = runtime.block_size(b, buffer);
+                    let slots = self.slots(b, size, stride, runtime.word_bits());
+                    b.yield_(&[slots]);
+                },
+                |b| b.yield_(&[word]),
+            )[0];
+        }
         if self == Self::Described {
             let mask = number(b, (1 << (runtime.word_bits() - 1)) - 1);
             return b.binary(Binary::And, word, mask);
         }
         word
+    }
+
+    fn load_capacity(self, b: &mut Builder<'_>, buffer: ValueId) -> ValueId {
+        let (width, offset) = self.capacity_field();
+        b.load(width, buffer, offset)
+    }
+
+    const fn capacity_field(self) -> (Width, Offset) {
+        match self {
+            Self::StoredScalar(_) => (Width::Bits32, Offset::Bytes(4)),
+            Self::StoredDescribed => (Width::Word, Offset::Words(4)),
+            _ => (Width::Word, Offset::Words(CAPACITY)),
+        }
     }
 
     fn slots(self, b: &mut Builder<'_>, size: ValueId, stride: u64, word_bits: u16) -> ValueId {
@@ -97,8 +127,22 @@ impl Header {
             }
             Self::CompactScalar(_) => return,
             Self::CompactDescribed => return allocator::describe(b, buffer),
+            Self::StoredScalar(_) => {
+                if word_bits > 32 {
+                    let limit = number(b, LARGE_CAPACITY);
+                    let excess = b.binary(Binary::Monus, capacity, limit);
+                    b.binary(Binary::Sub, capacity, excess)
+                } else {
+                    capacity
+                }
+            }
+            Self::StoredDescribed => {
+                allocator::describe(b, buffer);
+                capacity
+            }
         };
-        b.store(Width::Word, buffer, Offset::Words(CAPACITY), word);
+        let (width, offset) = self.capacity_field();
+        b.store(width, buffer, offset, word);
     }
 
     fn is_described(b: &mut Builder<'_>, buffer: ValueId, runtime: Runtime) -> ValueId {
@@ -295,6 +339,10 @@ impl Library {
 
     pub(super) const fn compact(&self) -> bool {
         self.runtime.compact()
+    }
+
+    pub(super) const fn queries_capacity(&self) -> bool {
+        self.compact() && !stored_buffer_capacity()
     }
 
     pub(super) fn take(&self, b: &mut Builder<'_>, buffer: ValueId) {
@@ -1042,8 +1090,7 @@ impl Library {
         element: Element<'_>,
         count: ValueId,
     ) -> ValueId {
-        let capacity =
-            (!self.compact()).then(|| b.load(Width::Word, buffer, Offset::Words(CAPACITY)));
+        let capacity = (!element.header.queried()).then(|| element.header.load_capacity(b, buffer));
         let end = b.binary(Binary::Add, start, len);
         let past = b.binary(Binary::Add, end, count);
         if let Some(capacity) = capacity {
@@ -1388,7 +1435,7 @@ fn has_room_after(
     element: Element<'_>,
     runtime: Runtime,
 ) -> ValueId {
-    if runtime.compact() {
+    if element.header.queried() {
         let end = b.binary(Binary::Add, start, len);
         let one = number(b, 1);
         let past = b.binary(Binary::Add, end, one);
@@ -1396,7 +1443,7 @@ fn has_room_after(
         let zero = number(b, 0);
         return b.compare(Relation::Equal, short, zero);
     }
-    let capacity = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
+    let capacity = element.header.load_capacity(b, buffer);
     let end = b.binary(Binary::Add, start, len);
     b.compare(Relation::Less, end, capacity)
 }

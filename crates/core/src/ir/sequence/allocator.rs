@@ -43,7 +43,11 @@ impl Allocator {
             release: library.release,
         };
         let pool = sweep.map(|sweep| Pool::append(program, config, sweep, heap, requests, start));
-        let groups = Groups { pool, heap };
+        let groups = Groups {
+            workspace: word == 8 && requests == BufferRequests::Variable,
+            pool,
+            heap,
+        };
         let size = groups.define_size(program);
         let free = groups.define_free(program);
         let grow = if requests == BufferRequests::Variable {
@@ -138,6 +142,7 @@ impl Pool {
 struct Groups {
     pool: Option<Pool>,
     heap: HeapBlocks,
+    workspace: bool,
 }
 
 impl Groups {
@@ -162,6 +167,10 @@ impl Groups {
                 b.ret(&[nil]);
             });
             let Some(pool) = &self.pool else {
+                if self.workspace {
+                    let group = group(b, block);
+                    workspace_size(b, group);
+                }
                 self.heap.size(b, block);
                 return;
             };
@@ -172,12 +181,9 @@ impl Groups {
             }
             let group = group(b, block);
             b.exit_unless(group, |b| self.heap.size(b, block));
-            let workspace = number(b, WORKSPACE);
-            let fixed = b.compare(Relation::Equal, group, workspace);
-            b.exit_if(fixed, |b| {
-                let bytes = number(b, 8 + super::runtime::SMALL_BYTES);
-                b.ret(&[bytes]);
-            });
+            if self.workspace {
+                workspace_size(b, group);
+            }
             let slot = pool.slot(b, group);
             let physical = Runs::buffer_size(b, slot);
             let one = number(b, 1);
@@ -192,6 +198,10 @@ impl Groups {
         program.define(free, |b, args| {
             let block = args[0];
             let Some(pool) = &self.pool else {
+                if self.workspace {
+                    let group = group(b, block);
+                    free_workspace(b, block, group);
+                }
                 self.heap.free(b, block);
                 return;
             };
@@ -204,19 +214,34 @@ impl Groups {
             }
             let group = group(b, block);
             b.exit_unless(group, |b| self.heap.free(b, block));
-            let workspace = number(b, WORKSPACE);
-            let fixed = b.compare(Relation::Equal, group, workspace);
-            b.exit_if(fixed, |b| {
-                let zero = number(b, 0);
-                b.store(Width::Bits32, block, Offset::Words(0), zero);
-                b.ret(&[]);
-            });
+            if self.workspace {
+                free_workspace(b, block, group);
+            }
             let slot = pool.slot(b, group);
             Runs::free_buffer(b, block, slot);
             b.ret(&[]);
         });
         free
     }
+}
+
+fn workspace_size(b: &mut Builder<'_>, group: ValueId) {
+    let workspace = number(b, WORKSPACE);
+    let fixed = b.compare(Relation::Equal, group, workspace);
+    b.exit_if(fixed, |b| {
+        let bytes = number(b, 8 + super::runtime::SMALL_BYTES);
+        b.ret(&[bytes]);
+    });
+}
+
+fn free_workspace(b: &mut Builder<'_>, block: ValueId, group: ValueId) {
+    let workspace = number(b, WORKSPACE);
+    let fixed = b.compare(Relation::Equal, group, workspace);
+    b.exit_if(fixed, |b| {
+        let zero = number(b, 0);
+        b.store(Width::Bits32, block, Offset::Words(0), zero);
+        b.ret(&[]);
+    });
 }
 
 fn group_sizes(word: u64) -> Vec<u64> {
@@ -432,6 +457,36 @@ mod tests {
             &mut evaluate::RejectHost,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn stores_a_capacity_without_overwriting_the_reference_count() {
+        use super::super::{Header, LARGE_CAPACITY};
+
+        let Fixture {
+            mut program,
+            entry,
+            blocks,
+        } = fixture(Heap::Requested { first_bytes: 65536 });
+        program.define(entry, |b, _| {
+            let bytes = number(b, 32);
+            let buffer = b.call_one(blocks.allocate, &[bytes]);
+            let header = Header::StoredScalar(8);
+            let mut correct = number(b, 1);
+            for (capacity, expected) in [(17, 17), (LARGE_CAPACITY + 6, LARGE_CAPACITY)] {
+                let requested = number(b, capacity);
+                header.store_capacity(b, buffer, requested, 64);
+                let stored = header.load_capacity(b, buffer);
+                let expected = number(b, expected);
+                let matches = b.compare(Relation::Equal, stored, expected);
+                correct = b.binary(Binary::And, correct, matches);
+            }
+            b.call(blocks.claims.release, &[buffer]);
+            b.ret(&[correct]);
+        });
+        let result = run(&program, entry);
+        assert_eq!(result.returned().unwrap(), &[1u8.into()]);
+        assert_eq!(natural::live_objects(&program, &result), Some(0));
     }
 
     #[test]

@@ -5,3 +5,5 @@ pub(in crate::ir) const TAG_IN_ADDRESS: bool = true;
 pub(super) const REGIONS: bool = true;
 pub(super) const CELL_RUNS: bool = true;
 pub(super) const GROUPED_BUFFERS: bool = false;
+pub(super) const COMPACT_BUFFERS: bool = false;
+pub(super) const STORED_BUFFER_CAPACITY: bool = true;

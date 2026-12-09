@@ -7,6 +7,10 @@ use crate::ir::cell::{byte_offset, number};
 use crate::ir::packing::Packed;
 use crate::ir::{Binary, BufferSlice, Builder, Class, Offset, TypeId, ValueId};
 
+pub(in crate::ir) const fn stored_buffer_capacity() -> bool {
+    super::switches::STORED_BUFFER_CAPACITY
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ListForm {
     #[default]
@@ -72,6 +76,13 @@ impl ListForm {
 
     pub(in crate::ir) fn header(self, element: &Packed, compact: bool) -> Header {
         let described = element.managed().next().is_some();
+        if compact && stored_buffer_capacity() {
+            return if described {
+                Header::StoredDescribed
+            } else {
+                Header::StoredScalar(8u64.next_multiple_of(element.align))
+            };
+        }
         match (self, compact, described) {
             (Self::Slice, false, false) => Header::Scalar,
             (Self::Slice, false, true) => Header::Described,
@@ -102,6 +113,10 @@ pub(in crate::ir) enum Header {
     CompactScalar(u64),
     /// The compact count, the live bounds and the variant, in whole words.
     CompactDescribed,
+    /// A count and capacity of four bytes each, padded to the element alignment.
+    StoredScalar(u64),
+    /// The compact count, the live bounds, the variant and the capacity.
+    StoredDescribed,
 }
 
 impl Header {
@@ -113,6 +128,8 @@ impl Header {
             }
             Self::CompactScalar(_) => "count",
             Self::CompactDescribed => "count, first live slot, end of live slots, variant",
+            Self::StoredScalar(_) => "count, capacity",
+            Self::StoredDescribed => "count, first live slot, end of live slots, variant, capacity",
         }
     }
 
@@ -120,8 +137,9 @@ impl Header {
         match self {
             Self::Scalar => 3 * word,
             Self::Described => 6 * word,
-            Self::CompactScalar(bytes) => bytes,
+            Self::CompactScalar(bytes) | Self::StoredScalar(bytes) => bytes,
             Self::CompactDescribed => 4 * word,
+            Self::StoredDescribed => 5 * word,
         }
     }
 
@@ -136,7 +154,10 @@ impl Header {
                 let capacity = count | 1 << (word_bits - 1);
                 vec![0, immortal, capacity, 0, count, 0]
             }
-            Self::CompactScalar(_) | Self::CompactDescribed => {
+            Self::CompactScalar(_)
+            | Self::CompactDescribed
+            | Self::StoredScalar(_)
+            | Self::StoredDescribed => {
                 let len = usize::try_from(self.bytes(u64::from(word_bits / 8))).expect("a header");
                 let mut data = vec![0; len];
                 data[..4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -151,12 +172,16 @@ impl Header {
 
     pub(in crate::ir) const fn field(self, legacy: i32) -> Offset {
         match self {
-            Self::CompactDescribed => Offset::Words(legacy - 2),
+            Self::CompactDescribed | Self::StoredDescribed => Offset::Words(legacy - 2),
             _ => Offset::Words(legacy),
         }
     }
 
     pub(in crate::ir) const fn compact(self) -> bool {
+        self.queried() || matches!(self, Self::StoredScalar(_) | Self::StoredDescribed)
+    }
+
+    pub(in crate::ir) const fn queried(self) -> bool {
         matches!(self, Self::CompactScalar(_) | Self::CompactDescribed)
     }
 }

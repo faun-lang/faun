@@ -1351,10 +1351,10 @@ impl Pass<'_> {
     }
 
     fn append_bound_places(&self, body: RegionId) -> impl Iterator<Item = usize> + '_ {
-        let compact = self
+        let queried = self
             .sequences
             .as_ref()
-            .is_some_and(SequenceLibrary::compact);
+            .is_some_and(SequenceLibrary::queries_capacity);
         let reserved = self
             .reserved
             .loops
@@ -1366,7 +1366,7 @@ impl Pass<'_> {
             .into_iter()
             .flatten()
             .copied()
-            .filter(move |&at| compact && reserved != Some(at))
+            .filter(move |&at| queried && reserved != Some(at))
     }
 
     fn loop_body(
