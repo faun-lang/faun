@@ -24,9 +24,8 @@ use heap::{
     Arena, CountRoutines, Rover, SizeClasses, cell_blocks, counting, growing, marked_cell_blocks,
 };
 pub(super) use heap::{
-    CellBlocks, KeptHeap, KeptRuns, RunsHeap, SizeWord, block_bytes, most_block_bytes,
+    CellBlocks, KeptHeap, KeptRuns, Maintenance, RunsHeap, SizeWord, block_bytes, most_block_bytes,
 };
-pub(super) use large::LARGE_BYTES;
 mod owned;
 use owned::allocator;
 mod operations;
@@ -356,7 +355,6 @@ impl SmallPaths {
 pub(super) struct Library {
     pub retain: FunctionId,
     pub release: FunctionId,
-    pub fail: FunctionId,
     /// Sharing one call reduces code size at sites that retain naturals.
     keep: FunctionId,
     drop: FunctionId,
@@ -382,12 +380,6 @@ impl Library {
     pub(super) fn resume_at(&self, b: &mut Builder<'_>, block: ValueId) {
         if let Some(rover) = self.rover {
             rover.resume_at(b, block);
-        }
-    }
-
-    pub(super) fn rejoin_remainder(&self, b: &mut Builder<'_>, block: ValueId) {
-        if let Some(rover) = self.rover {
-            rover.rejoin_remainder(b, block);
         }
     }
 
@@ -903,7 +895,7 @@ pub(super) fn append(
     config: Config,
     needs: Needs,
     cells: Option<SizeWord>,
-    sweep: Option<FunctionId>,
+    maintenance: Maintenance,
 ) -> Result<Library, String> {
     let sizes = cells.unwrap_or_default();
     let (word, max) = config.checked()?;
@@ -914,7 +906,7 @@ pub(super) fn append(
     });
     let classes = config
         .size_classes
-        .then(|| SizeClasses::append(program, word, max, sizes, config.heap, sweep));
+        .then(|| SizeClasses::append(program, word, max, sizes, config.heap, maintenance));
     let (
         CountRoutines {
             retain,
@@ -926,7 +918,6 @@ pub(super) fn append(
     let mut library = Library {
         retain,
         release,
-        fail,
         keep: unless_small(program, "nat.keep", retain),
         drop: unless_small(program, "nat.drop", release),
         small_paths: SmallPaths::from_config(config),
