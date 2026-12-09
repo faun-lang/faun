@@ -295,20 +295,20 @@ impl Builder<'_> {
         )
     }
 
-    /// The index of the first of `count` pairs from `left` and `right` whose
-    /// elements' bytes differ, or `count`.
+    /// The index of the first element pair of `left` and `right` whose bytes
+    /// differ, or the shorter length.
     pub fn buffer_difference(
         &mut self,
-        [left, right]: [BufferPosition; 2],
-        count: ValueId,
+        [left, right]: [BufferSlice; 2],
         shape: ShapeId,
     ) -> ValueId {
         let operands = self.program.store_operands(&[
             left.buffer,
             left.start,
+            left.len,
             right.buffer,
             right.start,
-            count,
+            right.len,
         ]);
         self.push_one(Op::BufferDifference { operands, shape }, Class::Word)
     }

@@ -1109,13 +1109,11 @@ impl Lowering<'_> {
             return;
         };
         let shape = self.sequence_shape(b, ty);
-        let longer = b.binary_at(Class::Word, Binary::Monus, left_len, right_len);
-        let count = b.binary_at(Class::Word, Binary::Sub, left_len, longer);
         let runs = [
-            BufferPosition::new(left_buffer, left_start),
-            BufferPosition::new(right_buffer, right_start),
+            BufferSlice::new(left_buffer, left_start, left_len),
+            BufferSlice::new(right_buffer, right_start, right_len),
         ];
-        let same = b.buffer_difference(runs, count, shape);
+        let same = b.buffer_difference(runs, shape);
         for (sequence, [buffer, start, len]) in [
             (left, [left_buffer, left_start, left_len]),
             (right, [right_buffer, right_start, right_len]),

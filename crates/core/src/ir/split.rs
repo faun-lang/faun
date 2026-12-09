@@ -1113,10 +1113,10 @@ impl Split {
                 let split = split(b, shape)?.shape;
                 let o = rebuild.args(operands);
                 let runs = [
-                    BufferPosition::new(o[0], o[1]),
-                    BufferPosition::new(o[2], o[3]),
+                    BufferSlice::new(o[0], o[1], o[2]),
+                    BufferSlice::new(o[3], o[4], o[5]),
                 ];
-                vec![b.buffer_difference(runs, o[4], split)]
+                vec![b.buffer_difference(runs, split)]
             }
             _ => return None,
         })

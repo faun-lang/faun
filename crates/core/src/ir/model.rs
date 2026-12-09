@@ -483,9 +483,9 @@ pub enum Op {
         operands: Range,
         shape: ShapeId,
     },
-    /// The index of the first of `count` element pairs whose bytes differ,
-    /// or `count` where none do, of the left run then the right, each a
-    /// buffer and a start. Borrows both buffers.
+    /// The index of the first element pair of two sequences, each a buffer,
+    /// a start and a length, whose bytes differ, or the shorter length where
+    /// none do. Borrows both buffers.
     BufferDifference {
         operands: Range,
         shape: ShapeId,

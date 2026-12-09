@@ -694,13 +694,12 @@ impl Checker<'_> {
             }
             Op::BufferDifference { operands, .. } => {
                 let operands = self.program.values(operands);
-                let &[left, left_start, right, right_start, count] = operands else {
-                    return Err("a difference names two runs and a count".into());
+                let Ok(both) = <[ValueId; 6]>::try_from(operands) else {
+                    return Err("a difference names two sequences".into());
                 };
-                self.require_object(left, Class::is_buffer)?;
-                self.require_object(right, Class::is_buffer)?;
-                for length in [left_start, right_start, count] {
-                    self.length(length)?;
+                let buffer = self.sequence([both[0], both[1], both[2]])?;
+                if self.sequence([both[3], both[4], both[5]])? != buffer {
+                    return Err("two sequences compared are of different types".into());
                 }
                 self.results(results, &[Class::Word])?;
             }

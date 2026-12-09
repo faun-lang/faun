@@ -1474,10 +1474,17 @@ impl Pass<'_> {
                     .element(b, v(buffer), self.shapes.packed(shape), start)
             }
             Op::BufferDifference { operands, shape } => {
-                let operands = self.source.values(operands);
-                let runs = [0, 2]
-                    .map(|at| BufferPosition::new(v(operands[at]), word(b, v(operands[at + 1]))));
-                let count = word(b, v(operands[4]));
+                let o: Vec<_> = self
+                    .source
+                    .values(operands)
+                    .iter()
+                    .map(|&old| v(old))
+                    .collect();
+                let runs = [0, 3].map(|at| BufferPosition::new(o[at], word(b, o[at + 1])));
+                let [left, right] = [o[2], o[5]].map(|len| word(b, len));
+                let shorter = b.compare(Relation::Less, left, right);
+                let shorter = b.convert(Class::fixed(1), shorter);
+                let count = b.select(shorter, left, right);
                 self.difference(b, runs, count, shape)
             }
             // What it holds is released after it, as after any last use.
