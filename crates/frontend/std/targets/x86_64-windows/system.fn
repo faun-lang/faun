@@ -14,37 +14,24 @@ export {Handle, input, output, errors, longest_read, longest_append, outcome, op
 Handle : [Handle(U32)].(
   read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   write! : (Handle, List(U8)) => Nat
-  status! : (Handle, Nat) => (List(U8), Nat)
+  size! : Handle => Nat
   close! : Handle => Nat
 
   # Some of the bytes of `pieces`: each in turn, while each goes whole, as
   # Windows writes one run of bytes at a time.
   write_pieces! : (Handle, List(List(U8))) => Nat
   write_pieces!(handle, pieces) -> pieces_written!(handle, pieces, 0)
-
-  # How many bytes the file holds, as `GetFileSizeEx` says, or the error.
-  size! : Handle => Result(Nat, Nat)
-  size!(handle) -> (
-    (size, answer) = handle.status!(8)
-    sized(size, answer)
-  )
 )
 
 # One of the streams a program starts with, which it never closes: 0, 1 and 2.
 Stream : [Stream(U32)].(
   read! : (Stream, List(U8), Nat) => (List(U8), Nat)
   write! : (Stream, List(U8)) => Nat
-  status! : (Stream, Nat) => (List(U8), Nat)
+  size! : Stream => Nat
   read_console! : (Stream, Nat) => (List(U8), Nat)
 
   write_pieces! : (Stream, List(List(U8))) => Nat
   write_pieces!(stream, pieces) -> pieces_written!(stream, pieces, 0)
-
-  size! : Stream => Result(Nat, Nat)
-  size!(stream) -> (
-    (size, answer) = stream.status!(8)
-    sized(size, answer)
-  )
 )
 
 # Standard input. What is typed into a console is UTF-16, which makes at most
@@ -59,7 +46,7 @@ Input : [Input].(
     typed!(bytes, count, units, outcome(answer))
   )
 
-  size! : Input => Result(Nat, Nat)
+  size! : Input => Nat
   size!(_) -> Stream(0).size!()
 )
 
@@ -73,9 +60,6 @@ typed!(bytes, _, units, _) -> (
   (bytes.concat(text), text.len())
 )
 
-# The size `GetFileSizeEx` fills, a 64-bit number.
-sized : (List(U8), Nat) -> Result(Nat, Nat)
-sized(size, answer) -> outcome(answer).map_ok(|_| [7, 6, 5, 4, 3, 2, 1, 0].fold(0, |total, k| total * 256 + size.get(k).ok_or(0).to_nat()))
 
 # How many bytes writing `pieces` in turn moves after `went` did: until one
 # does not go whole. An error is returned only where nothing went before it.

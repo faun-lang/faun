@@ -145,7 +145,7 @@ File : [File(Handle)].(
   size! : File => Result(Nat, [Other(Nat)])
   size!(File(handle)) -> (
     size = handle.size!()
-    size.map_err(Other)
+    outcome(size).map_err(Other)
   )
 
   # Some of `bytes`, from the first: how many went.

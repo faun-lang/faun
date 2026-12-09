@@ -14,8 +14,11 @@ const ARGUMENT_COUNT: u64 = u64::MAX;
 const ARGUMENT_ARRAY: u64 = u64::MAX - 1;
 const SIGNAL_MASK: u64 = u64::MAX - 2;
 const REMAP: u64 = u64::MAX - 3;
-const FILE_STATUS: u64 = u64::MAX - 4;
+const FILE_SIZE: u64 = u64::MAX - 4;
 const SYS_FSTAT: u64 = 5;
+/// `struct stat` on x86-64, and where in it the size is.
+const STAT_BYTES: i32 = 144;
+const STAT_SIZE: i32 = 48;
 const SYS_MUNMAP: u64 = 11;
 const SYS_BRK: u64 = 12;
 const SYS_MREMAP: u64 = 25;
@@ -194,19 +197,25 @@ impl System for Linux {
                 out.asm.pop(Reg::R10);
                 out.forget_all();
             }
-            Operation::Numbered(FILE_STATUS) => {
-                // `fstat` returns zero where it filled the buffer, and a
-                // filling routine returns how many bytes it filled: as many
-                // as it was given room for, which `rdx` still holds.
+            Operation::Numbered(FILE_SIZE) => {
+                // `fstat` fills a `struct stat` on the stack, and the routine
+                // returns the size it holds, or `-errno`. `rsi` is kept.
                 let done = out.asm.label();
+                out.asm.push_reg(Reg::Rsi);
+                out.asm
+                    .alu_immediate(Alu::Subtract, Reg::Rsp, STAT_BYTES, 64);
+                out.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
                 out.materialize(Reg::Rax, SYS_FSTAT);
                 out.asm.syscall();
                 out.forget_all();
                 out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
                 out.asm.jump_if(Condition::NotEqual, done);
-                out.mov_reg(Reg::Rax, Reg::Rdx, RegisterWidth::Word);
+                out.asm
+                    .load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, STAT_SIZE);
                 out.asm.bind(done);
-                out.forget(Reg::Rax);
+                out.asm.alu_immediate(Alu::Add, Reg::Rsp, STAT_BYTES, 64);
+                out.asm.pop(Reg::Rsi);
+                out.forget_all();
             }
             Operation::Numbered(number) => {
                 // The arguments are already where the kernel reads them.
@@ -399,7 +408,7 @@ pub(crate) fn number(routine: &str) -> Option<u64> {
         "argument_array" => Some(ARGUMENT_ARRAY),
         "signal_mask!" => Some(SIGNAL_MASK),
         "remap" => Some(REMAP),
-        "status!" => Some(FILE_STATUS),
+        "size!" => Some(FILE_SIZE),
         "unmap" => Some(SYS_MUNMAP),
         "set_heap_end" => Some(SYS_BRK),
         _ => syscall_number(routine),

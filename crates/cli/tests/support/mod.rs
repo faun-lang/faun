@@ -747,19 +747,16 @@ impl Streams {
         Ok(bytes.len())
     }
 
-    /// Linux's `struct stat`, with only its size: of a file, or of what is
-    /// left of standard input, as a file redirected there says.
-    fn status(&mut self, fd: u64) -> Result<Vec<u8>, u64> {
+    /// The size of a file, or of what is left of standard input, as a file
+    /// redirected there says.
+    fn size(&mut self, fd: u64) -> Result<u64, u64> {
         let size = if fd == 0 {
             self.input.len()
         } else {
             let name = self.find_open(fd).ok_or(9u64)?.name.clone();
             self.files[&name].len()
         };
-        let mut status = vec![0; 144];
-        let size = u64::try_from(size).expect("a size");
-        status[48..56].copy_from_slice(&size.to_le_bytes());
-        Ok(status)
+        Ok(u64::try_from(size).expect("a size"))
     }
 
     fn close(&mut self, fd: u64) -> Result<u64, u64> {
@@ -810,7 +807,7 @@ impl Host for Streams {
                 word(&args[1]),
                 self.read_from(word(&args[0]), count(&args[2])),
             ),
-            "status!" => filled(memory, word(&args[1]), self.status(word(&args[0]))),
+            "size!" => self.size(word(&args[0])),
             "write_pieces!" => {
                 let bytes = gathered(memory, word(&args[1]), word(&args[2]))?;
                 self.write_to(word(&args[0]), &bytes)
