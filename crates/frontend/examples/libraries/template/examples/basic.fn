@@ -10,9 +10,10 @@ package {
 
 import template {compile_template}
 
-app : {stdin: List(U8), args: List(Str)} -> Result(Str, _)
+app : {stdin: List(U8), args: List(List(U8))} -> Result(Str, _)
 app({stdin: _, args: []}) -> Err(Usage("template_builder <function-name> < template"))
-app({stdin: bytes, args: [name, *]}) -> (
+app({stdin: bytes, args: [name_bytes, *]}) -> (
+  name = Str.from_utf8(name_bytes)?
   text = Str.from_utf8(bytes)?
   compile_template(name, text).map_err(Invalid)
 )

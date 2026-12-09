@@ -21,7 +21,7 @@ h2(D1(f)) -> (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   host.println!("${h2(if n > 3 then D1(A1) else A1).all(|x| False)}")
   host.exit!(0)
 )

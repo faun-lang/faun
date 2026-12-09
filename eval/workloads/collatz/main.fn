@@ -25,7 +25,7 @@ expect longest(10) == (9, 19)
 
 main! : Host => []
 main!(host) -> (
-  limit = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  limit = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   (start, count) = longest(limit)
   host.println!("${start} ${count}")
   host.exit!(0)

@@ -7,7 +7,7 @@ import std.host {Host, Stdin, Stdout, Stderr, Files, File, Reader, Line, Chunk, 
 host_exit! : (Host, U8) => []
 host_exit!(host, status) -> host.exit!(status)
 
-host_args : Host -> List(Str)
+host_args : Host -> List(List(U8))
 host_args(host) -> host.args
 
 host_argument_count : Host -> Nat
@@ -34,10 +34,10 @@ host_println!(host, text) -> host.println!(text)
 host_print_lines! : (Host, List(Str)) => Result({}, WriteError)
 host_print_lines!(host, lines) -> host.print_lines!(lines)
 
-host_run! : (Host, {args: List(Str)} -> a) => [] where Printable(a)
+host_run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
 host_run!(host, app) -> host.run!(app)
 
-host_run_stdin! : (Host, {args: List(Str), stdin: List(U8)} -> a) => [] where Printable(a)
+host_run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => [] where Printable(a)
 host_run_stdin!(host, app) -> host.run_stdin!(app)
 
 stdin_read! : (Stdin, Nat) => Result(Chunk, ReadError)

@@ -61,7 +61,7 @@ weight_at({ids, letters, ends, quantities, prices}, i) -> (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   sales = built(n)
   total = List.range(n).fold(0, |sum, i| (sum * 31 + weight_at(sales, i * 7919 % n)) % 65521)
   host.println!("${sales.ids.len()} ${mixed(sales, total)}")

@@ -17,7 +17,7 @@ walk(input, at, sum)
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   input = List.range(4 * n).map(|i| U8.of_nat(i * 7919 % 251))
   host.println!("${walk(input, 0, 0)}")
   host.exit!(0)

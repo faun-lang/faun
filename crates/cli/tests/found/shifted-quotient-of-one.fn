@@ -7,7 +7,7 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("7")).ok_or(7)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   t = n % (1 >> n)
   host.println!("${t}")
   host.exit!(0)

@@ -81,7 +81,7 @@ replaced(events, at, i) -> (
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   events = List.range(n / 8).fold(built(n), |events, j| replaced(events, j * 7919 % n, j + 5))
   host.println!("${events.tags.len()} ${mixed(events, 0)}")
   host.exit!(0)

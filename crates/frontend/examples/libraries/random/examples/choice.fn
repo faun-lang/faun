@@ -16,19 +16,19 @@ package {
 
 import random {Pcg32}
 
-app : {args: List(Str)} -> Result(Str, [Empty, Malformed, OutOfBounds, TooBig])
+app : {args: List(List(U8))} -> Result(Str, [Empty, Malformed, OutOfBounds, TooBig])
 app(input) -> (
-  seed = U64.from_nat(Nat.from_str(input.args.get(0)?)?)?
+  seed = U64.from_nat(Nat.from_utf8(input.args.get(0)?)?)?
   (winner, _) = Pcg32.seed(seed).choice(input.args.drop(1))?
-  Ok(winner)
+  Str.from_utf8(winner).err_as(Malformed)
 )
 
 # The first word `next` yields from seed 42 reduces to index 2 of three.
-expect app({args: ["42", "rock", "paper", "scissors"]}) == Ok("scissors")
-expect app({args: ["42"]}) == Err(Empty)
+expect app({args: ["42", "rock", "paper", "scissors"].map(Str.to_utf8)}) == Ok("scissors")
+expect app({args: ["42"].map(Str.to_utf8)}) == Err(Empty)
 expect app({args: []}) == Err(OutOfBounds)
 
 main!(host) -> host.run!(cli)
 
-cli : {args: List(Str)} -> Result(Str, [Empty, Malformed, OutOfBounds, TooBig])
+cli : {args: List(List(U8))} -> Result(Str, [Empty, Malformed, OutOfBounds, TooBig])
 cli(input) -> app({args: input.args.drop(1)})

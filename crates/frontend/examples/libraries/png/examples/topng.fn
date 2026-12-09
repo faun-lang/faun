@@ -62,7 +62,8 @@ number(text) -> Nat.from_str(text).map_err(|_| NotPam)
 
 main! : Host => []
 main!(host) -> (
-  asked = options_of(host.args.drop(1), {level: Level.default, filter: Adaptive})
+  args = host.args.drop(1).try_map(Str.from_utf8).err_as(Usage)
+  asked = args.and_then(|flags| options_of(flags, {level: Level.default, filter: Adaptive}))
   asked is Ok(options) else return (
     _ = host.stderr.write_all!("${usage}\n".to_utf8())
     host.exit!(2)

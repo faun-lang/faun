@@ -132,9 +132,16 @@ Nat : [Zero, Succ(Nat)].(
   # `Ok` of the number `text` writes in decimal: one digit or more, and
   # nothing else, no sign and no space.
   from_str : Str -> Result(Nat, [Malformed])
-  from_str(text) -> nat_digits(text.to_utf8(), 0, False)
+  from_str(text) -> from_utf8(text.to_utf8())
   expect Nat.from_str("007") == Ok(7)
   expect Nat.from_str("-1") == Err(Malformed)
+
+  from_utf8 : List(U8) -> Result(Nat, [Malformed])
+  from_utf8(bytes) -> nat_digits(bytes, 0, False)
+  expect Nat.from_utf8([48, 55]) == Ok(7)
+  expect Nat.from_utf8([]) == Err(Malformed)
+  expect Nat.from_utf8([49, 255]) == Err(Malformed)
+  expect Nat.from_utf8("１２".to_utf8()) == Err(Malformed)
 
   # `Ok(n)` when `i` is the natural `n`; otherwise `Err(Negative)`: the
   # fallible narrowing `Int.of_nat` widens from, where `Int.abs` drops the

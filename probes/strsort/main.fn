@@ -24,7 +24,7 @@ mixed(words, sum) -> words.fold(sum, |sum, word| (sum * 31 + weight(word)) % 655
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   sorted = built(n).sort()
   host.println!("${sorted.len()} ${mixed(sorted, 0)}")
   host.exit!(0)

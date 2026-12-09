@@ -69,15 +69,15 @@ lineup(seed) -> [
 Settings = {seed: Nat, rounds: Nat}
 
 # The arguments after the program's own name.
-configure : List(Str) -> Result(Settings, Str)
-configure([_, seed]) -> settings(seed, "100")
+configure : List(List(U8)) -> Result(Settings, Str)
+configure([_, seed]) -> settings(seed, "100".to_utf8())
 configure([_, seed, rounds]) -> settings(seed, rounds)
 configure(_) -> Err(usage)
 
-settings : (Str, Str) -> Result(Settings, Str)
+settings : (List(U8), List(U8)) -> Result(Settings, Str)
 settings(seed, rounds) -> (
-  seed_nat = Nat.from_str(seed).err_as(usage)?
-  rounds_nat = Nat.from_str(rounds).err_as(usage)?
+  seed_nat = Nat.from_utf8(seed).err_as(usage)?
+  rounds_nat = Nat.from_utf8(rounds).err_as(usage)?
   Ok({seed: seed_nat, rounds: rounds_nat})
 )
 

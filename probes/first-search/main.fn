@@ -15,7 +15,7 @@ first_sum(items, seed) -> choices(items, [seed]).first().ok_or([]).fold(0, |tota
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   items = List.range(10)
   host.println!("${List.range(n).fold(0, |total, seed| (total + first_sum(items, seed)) % 65521)}")
   host.exit!(0)

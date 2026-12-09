@@ -9,7 +9,7 @@ dot(xs, ys) -> xs.zip(ys).map(|(x, y)| x * y).sum()
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   xs = List.range(n).map(|i| i * 7919 % 251)
   ys = List.range(n).map(|i| i * 31 % 97)
   host.println!("${dot(xs, ys)}")

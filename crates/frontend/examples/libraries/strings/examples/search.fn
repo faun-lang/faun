@@ -19,9 +19,9 @@ letters(count) -> List.range(count).map(|index| U8.of_nat('a' + ((U64.of_nat(ind
 
 Tally = {found: Nat, distance: Nat, common: Nat}
 
-app : {args: List(Str)} -> Result(Tally, [Malformed])
+app : {args: List(List(U8))} -> Result(Tally, [Malformed])
 app({args}) -> (
-  count = Nat.from_str(args.get(1).ok_or("1000000"))?
+  count = Nat.from_utf8(args.get(1).ok_or("1000000".to_utf8()))?
   text = letters(count)
   found = find_all(text, "cadbac".to_utf8()).len()
   run = (count / 1000).max(10)
@@ -32,4 +32,4 @@ app({args}) -> (
 
 main!(host) -> host.run!(app)
 
-expect app({args: ["search", "1000"]}).map_ok(|{found, *}| found > 0) == Ok(True)
+expect app({args: ["search", "1000"].map(Str.to_utf8)}).map_ok(|{found, *}| found > 0) == Ok(True)

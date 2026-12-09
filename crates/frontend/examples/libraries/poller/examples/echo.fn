@@ -12,7 +12,7 @@ import std.host {Host, Ip, TcpListener, BindError, WatchError}
 import poller {Poller, Source.*, Event.*, Next.*}
 
 main!(host) -> (
-  port = U16.from_str(host.args.get(1).ok_or("8080")).ok_or(8080)
+  port = Nat.from_utf8(host.args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(8080)
   bound = host.listen.bind!({ip: Ip.loopback, port})
   opened = Poller.open!(host)
   status = started!(host, bound, opened)

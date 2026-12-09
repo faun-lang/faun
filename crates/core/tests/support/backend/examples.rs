@@ -136,7 +136,7 @@ fn preserves_effect_order_in_recursive_walks() {
     assert_eq!(results, [(46, "1;3;".to_owned()), (46, "1;3;".to_owned())]);
 }
 
-/// The arguments a program is run with are a list of strings, its own name
+/// The arguments a program is run with are a list of byte lists, its own name
 /// first: a greeting names the first after it, or the world where there is
 /// none, and the count is how many there are.
 #[test]
@@ -146,7 +146,7 @@ fn reads_optional_greeting_argument() {
 
          main! : Host => []
          main!(host) -> (
-           name = host.args.get(1).ok_or(\"world\")
+           name = Str.from_utf8(host.args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            host.println!(\"Hello, ${name}!\")
            host.exit!(U8.of_nat(host.argument_count))
          )",
@@ -212,7 +212,7 @@ fn keeps_argument_strings_distinct_from_number_lists() {
 
          main! : Host => []
          main!(host) -> (
-           name = host.args.get(1).ok_or(\"world\")
+           name = Str.from_utf8(host.args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            sizes = [name.len(), host.argument_count]
            host.println!(\"Hello, ${name}!\")
            host.exit!(U8.of_nat((sizes.len() + sizes.sum()) % 8))

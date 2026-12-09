@@ -70,7 +70,7 @@ expect square(3, Grey, grey) == "3x3 crc32 2bddc531 matches"
 
 main! : Host => []
 main!(host) -> (
-  size = Nat.from_str(host.args.get(1).ok_or("64")).ok_or(64)
+  size = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(64)
   wrote = host.println!("rgba ${square(size, Rgba, rgba)}\ngrey ${square(size, Grey, grey)}")
   host.exit!(if wrote.is_ok() then 0 else 1)
 )

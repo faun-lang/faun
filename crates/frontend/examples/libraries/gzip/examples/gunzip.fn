@@ -34,7 +34,7 @@ text(Err(Missing)) -> "-"
 
 main! : Host => []
 main!(host) -> (
-  list = host.args.drop(1) is (
+  list = host.args.drop(1).map(|arg| Str.from_utf8(arg).ok_or("")) is (
     [] then False
     ["--list"] then True
     _ return (
