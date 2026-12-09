@@ -64,7 +64,7 @@ fn candidate(p: &Program, owner: RegionId, window: &[(&Op, &[ValueId])]) -> Opti
                 initial,
                 body: producer,
             },
-            &[root, _, _],
+            &[root, start, len],
         ),
         (
             &Op::Loop {
@@ -79,7 +79,7 @@ fn candidate(p: &Program, owner: RegionId, window: &[(&Op, &[ValueId])]) -> Opti
         return None;
     };
     if value != root
-        || p.shaped(shape) != [Class::fixed(8)]
+        || !byte_slice(p, shape, empty, [root, start, len])
         || read.iter().any(|&v| p.class(v).is_object())
         || uses(p, owner, root) != 2
         || uses(p, owner, empty) != 1
@@ -96,6 +96,13 @@ fn candidate(p: &Program, owner: RegionId, window: &[(&Op, &[ValueId])]) -> Opti
         append,
         producer,
     })
+}
+
+fn byte_slice(p: &Program, shape: crate::ir::ShapeId, empty: ValueId, slice: [ValueId; 3]) -> bool {
+    let [buffer, start, len] = slice;
+    p.shaped(shape) == [Class::fixed(8)]
+        && p.class(buffer) == p.class(empty)
+        && [start, len].iter().all(|&v| p.class(v).is_number())
 }
 
 fn accumulator(p: &Program, owner: RegionId, initial: &[ValueId], empty: ValueId) -> Option<usize> {
