@@ -132,7 +132,7 @@ fn runs_select_programs() {
     use faun_core::programs::selects;
     let mut programs = selects::narrow().to_vec();
     programs.push(("wide numbers", selects::chooses_wide_numbers(), 2));
-    programs.push(("frame slots", selects::chooses_frame_slots(), 21));
+    programs.extend(selects::views());
     for (name, program, status) in programs {
         let moves = allocate(&program)
             .expect("an allocated program")

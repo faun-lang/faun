@@ -156,8 +156,9 @@ pub enum Class {
     /// A value known to be zero remains a scalar even at zero bits.
     Bounded(Bounds),
     Address,
-    /// The address of a frame slot. It lives no longer than the activation
-    /// whose frame holds it, so it is never stored, returned or converted.
+    /// An address limited to the lifetime of a frame, including a choice
+    /// between a frame slot and a raw address. It is never stored, returned
+    /// or converted.
     Frame(super::Slot),
 }
 
@@ -580,9 +581,9 @@ pub enum Op {
         align: super::Alignment,
     },
     /// `then` where `condition` is one and `otherwise` where it is zero,
-    /// chosen without a branch. Both are of the result's class, a number, an
-    /// address or a frame address, never an object, whose choice would need
-    /// claims.
+    /// chosen without a branch. The result can be a number, an address or
+    /// a frame address. A choice including a frame slot preserves its
+    /// lifetime. Choosing an object would need claims.
     Select {
         condition: ValueId,
         then: ValueId,

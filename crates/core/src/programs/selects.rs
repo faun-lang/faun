@@ -127,3 +127,12 @@ pub fn narrow() -> [(&'static str, Program, u8); 2] {
         ("chooses addresses", chooses_addresses(), 7),
     ]
 }
+
+/// Choices that use frame slots on targets with addressable frames.
+#[must_use]
+pub fn views() -> [(&'static str, Program, u8); 2] {
+    [
+        ("frame slots", chooses_frame_slots(), 21),
+        ("chooses a view", super::frames::chooses_a_view(), 42),
+    ]
+}

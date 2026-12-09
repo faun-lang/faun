@@ -1,5 +1,7 @@
 //! Invariants checked before a target consumes machine IR.
 
+use std::cell::OnceCell;
+
 use super::model::{
     Binary, Class, Definition, Exit, Function, FunctionId, Op, Origin, Range, RegionId, Returns,
     ShapeId, Symbol, Terminator, ValueId, Width,
@@ -47,6 +49,7 @@ pub fn validate(program: &Program) -> Result<(), String> {
     }
     let mut checker = Checker {
         program,
+        has_managed_views: OnceCell::new(),
         defined: vec![false; program.classes.len()],
         visible: vec![false; program.classes.len()],
         entered: Vec::new(),
@@ -392,6 +395,7 @@ impl Flow {
 
 struct Checker<'a> {
     program: &'a Program,
+    has_managed_views: OnceCell<bool>,
     // Definitions must be unique across the program. Visibility is lexical.
     defined: Vec<bool>,
     visible: Vec<bool>,
@@ -454,10 +458,12 @@ impl Checker<'_> {
 
     fn require(&self, value: ValueId, expected: Class) -> Result<(), String> {
         let actual = self.read(value)?;
-        if !self.program.fits(actual, expected) {
-            return Err(format!("{actual:?} read as {expected:?}"));
+        if self.program.fits(actual, expected)
+            || actual == Class::Address && expected.is_frame() && self.raw_views()
+        {
+            return Ok(());
         }
-        Ok(())
+        Err(format!("{actual:?} read as {expected:?}"))
     }
 
     fn classes(&self, values: &[ValueId]) -> Vec<Class> {
@@ -1291,6 +1297,16 @@ impl Checker<'_> {
                 return Ok(());
             }
             self.require(value, class)
+        })
+    }
+
+    // A select of a managed view would have to keep its buffer live.
+    fn raw_views(&self) -> bool {
+        !self.has_managed_views.get_or_init(|| {
+            self.program
+                .ops
+                .iter()
+                .any(|op| matches!(op, Op::BufferAt { .. }))
         })
     }
 

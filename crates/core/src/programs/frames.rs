@@ -246,6 +246,38 @@ pub fn recurses_without_end() -> Program {
     program
 }
 
+/// A view selected between a stack slot and static bytes: 11 + 31.
+#[must_use]
+pub fn chooses_a_view() -> Program {
+    let (mut program, main) = Program::new("main");
+    let read = program.declare("read", &[Class::Frame(Slot::Borrowed)], &[Word]);
+    program.define(read, |b, args| {
+        let byte = b.load(Width::Byte, args[0], Offset::Bytes(0));
+        let byte = b.convert(Word, byte);
+        b.ret(&[byte]);
+    });
+    let choose = program.declare("choose", &[Class::fixed(1)], &[Word]);
+    program.define(choose, |b, args| {
+        let frame = slot(b);
+        let eleven = b.constant(Word, 11);
+        b.store(Width::Byte, frame, Offset::Bytes(0), eleven);
+        let data = b.data(&[31]);
+        let image = b.address_of(data);
+        let view = b.select(args[0], frame, image);
+        let result = b.call_one(read, &[view]);
+        b.ret(&[result]);
+    });
+    program.define(main, |b, _| {
+        let yes = b.constant(Class::fixed(1), 1);
+        let no = b.constant(Class::fixed(1), 0);
+        let from_frame = b.call_one(choose, &[yes]);
+        let from_image = b.call_one(choose, &[no]);
+        let sum = b.binary(Binary::Add, from_frame, from_image);
+        b.ret(&[sum]);
+    });
+    program
+}
+
 /// Every program here, with the status it exits with.
 #[must_use]
 pub fn all() -> [(&'static str, Program, u8); 7] {

@@ -129,7 +129,7 @@ fn runs_frame_programs() {
 fn runs_select_programs() {
     let mut cases = Vec::new();
     let mut programs = programs::selects::narrow().to_vec();
-    programs.push(("frame slots", programs::selects::chooses_frame_slots(), 21));
+    programs.extend(programs::selects::views());
     for (name, program, status) in programs {
         assert!(
             Armv6mMkr1010.accepts(&program).is_err(),

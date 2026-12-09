@@ -369,3 +369,73 @@ fn prints_slots_and_their_classes() {
         assert!(text.contains(expected), "{expected} in {text}");
     }
 }
+
+#[test]
+fn a_choice_keeps_the_frames_lifetime() {
+    assert_rejected(&[
+        (
+            "selected frame returned as an address",
+            function(&[Class::fixed(1)], &[Class::Address], |b, args| {
+                let data = b.data(&[1]);
+                let raw = b.address_of(data);
+                let frame = b.frame(1, Alignment::BYTE);
+                let selected = b.select(args[0], raw, frame);
+                b.ret(&[selected]);
+            }),
+        ),
+        (
+            "selected frame tail-called as a borrowed address",
+            function(&[BORROWED, Class::fixed(1)], &[], |b, args| {
+                let data = b.data(&[1]);
+                let raw = b.address_of(data);
+                let frame = b.frame(1, Alignment::BYTE);
+                let selected = b.select(args[1], frame, raw);
+                b.tail_call(FunctionId::at(1), &[selected, args[1]]);
+            }),
+        ),
+    ]);
+}
+
+#[test]
+fn a_managed_buffer_address_requires_an_owner_before_selection() {
+    let result = checked(|b| {
+        let shape = b.shape(&[Class::fixed(8)]);
+        let buffer = b.buffer_empty(crate::programs::BUFFERS, shape);
+        let zero = b.constant(Class::Word, 0);
+        let address = b.buffer_at(BufferPosition::new(buffer, zero), shape);
+        let condition = b.constant(Class::fixed(1), 0);
+        let frame = b.frame(1, Alignment::BYTE);
+        let selected = b.select(condition, frame, address);
+        b.load(Width::Byte, selected, Offset::Bytes(0));
+    });
+    assert!(result.unwrap_err().contains("Frame"));
+}
+
+#[test]
+fn a_known_heap_choice_retains_the_result_class() {
+    let (mut program, main) = Program::new("main");
+    program.define(main, |b, _| {
+        let data = b.data(&[7]);
+        let raw = b.address_of(data);
+        let frame = b.frame(1, Alignment::BYTE);
+        let no = b.constant(Class::fixed(1), 0);
+        let selected = b.select(no, frame, raw);
+        let offset = b.constant(Class::Word, 0);
+        let selected = b.binary(Binary::Add, selected, offset);
+        let n = b.load(Width::Byte, selected, Offset::Bytes(0));
+        let n = b.convert(Class::Word, n);
+        b.ret(&[n]);
+    });
+    let optimized = optimize(&program);
+    validate(&optimized).unwrap();
+    let body = optimized.function(main).body().unwrap();
+    assert!(optimized.walk_within(body).any(|(op, results)| {
+        matches!(op, Op::Select { .. }) && optimized.class(results[0]) == OWN
+    }));
+}
+
+#[test]
+fn a_raw_address_keeps_its_lifetime_in_an_expanded_select() {
+    let expanded = expand_selects(&frames::chooses_a_view());
+    validate(&expanded).unwrap();
+}
