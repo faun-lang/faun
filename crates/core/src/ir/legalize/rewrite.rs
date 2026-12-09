@@ -863,7 +863,7 @@ impl Pass<'_> {
         b: &mut Builder,
         operands: crate::ir::Range,
         shape: ShapeId,
-        maximum: Option<u64>,
+        maximum: Option<std::num::NonZeroU64>,
     ) -> ValueId {
         let operands = self.source.values(operands);
         let element = self.element(operands[0], shape);
@@ -879,7 +879,7 @@ impl Pass<'_> {
             .collect();
         let most = u64::MAX >> (64 - self.word_bytes * 8);
         let fail = maximum
-            .is_none_or(|maximum| maximum > most)
+            .is_none_or(|maximum| maximum.get() > most)
             .then_some(self.library.fail);
         self.sequences
             .as_ref()

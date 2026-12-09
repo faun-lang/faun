@@ -1,6 +1,8 @@
 //! Machine IR values and IDs are created through [`super::Program`].
 //! IDs refer to pools owned by that program.
 
+use std::num::NonZeroU64;
+
 use barb::Bounds;
 pub use barb::index::Range;
 use barb::index::index;
@@ -490,7 +492,7 @@ pub enum Op {
         operands: Range,
         shape: ShapeId,
         /// Sum of the bounds on the lengths, where each is known.
-        maximum: Option<u64>,
+        maximum: Option<NonZeroU64>,
     },
     /// Operands are the buffer, start, length, and a count. Consumes the
     /// buffer claim and requires elements that own no claims. Returns a
