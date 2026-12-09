@@ -25,13 +25,13 @@ host_stderr(host) -> host.stderr
 host_files : Host -> Files
 host_files(host) -> host.files
 
-host_print! : (Host, Str) => Result({}, WriteError)
+host_print! : (Host, Str) => {}
 host_print!(host, text) -> host.print!(text)
 
-host_println! : (Host, Str) => Result({}, WriteError)
+host_println! : (Host, Str) => {}
 host_println!(host, text) -> host.println!(text)
 
-host_print_lines! : (Host, List(Str)) => Result({}, WriteError)
+host_print_lines! : (Host, List(Str)) => {}
 host_print_lines!(host, lines) -> host.print_lines!(lines)
 
 host_run! : (Host, {args: List(Str)} -> a) => [] where Printable(a)

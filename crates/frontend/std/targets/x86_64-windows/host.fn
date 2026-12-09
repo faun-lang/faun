@@ -67,19 +67,24 @@ Host : [Host].(
   wall_clock : Host -> WallClock
   wall_clock(_) -> WallClock
 
-  # `text` on standard output, all of it.
-  print! : (Host, Str) => Result({}, WriteError)
+  # `text` on standard output, all of it, now. A write that fails ends the
+  # program with status one: quietly where nothing reads standard output any
+  # more, and saying why on standard error otherwise. A program that would
+  # handle the failure itself writes with `host.stdout.write_all!` or a
+  # `Writer`, which return it.
+  print! : (Host, Str) => {}
   print!(host, text) -> (
     wrote = host.stdout.write_all!(text.to_utf8())
-    wrote.map_ok(|_| {})
+    printed!(host, wrote)
   )
 
-  # `text` and a line's end on standard output.
-  println! : (Host, Str) => Result({}, WriteError)
+  # `text` and a line's end on standard output, as `print!` writes it.
+  println! : (Host, Str) => {}
   println!(host, text) -> host.print!("${text}\n")
 
-  # Each of `lines`, and a line's end after each, on standard output.
-  print_lines! : (Host, List(Str)) => Result({}, WriteError)
+  # Each of `lines`, and a line's end after each, on standard output, as
+  # `print!` writes them.
+  print_lines! : (Host, List(Str)) => {}
   print_lines!(host, lines) -> host.print!(lines.map(|line| "${line}\n").join(""))
 
   # Run `app` on the arguments the program was run with, its own name
@@ -112,4 +117,19 @@ units_from : (Nat, List(U8)) -> List(U8)
 units_from(place, units) -> command_unit(place) is (
   0 then units
   unit then units_from(place + 1, units.append(U8.wrap(unit)).append(U8.wrap(unit >> 8)))
+)
+
+# Nothing, after a print that went; a print that failed ends the program.
+# Each failure says a fixed message, as formatting one would cost every
+# program that prints its formatter.
+printed! : (Host, Result(Nat, WriteError)) => {}
+printed!(_, Ok(_)) -> {}
+printed!(host, Err(BrokenPipe)) -> host.exit!(1)
+printed!(host, Err(NoSpace)) -> failed!(host, "error: no space to write standard output\n")
+printed!(host, Err(Other(_))) -> failed!(host, "error: standard output could not be written\n")
+
+failed! : (Host, Str) => []
+failed!(host, message) -> (
+  _ = host.stderr.write_all!(message.to_utf8())
+  host.exit!(1)
 )

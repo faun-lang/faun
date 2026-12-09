@@ -207,26 +207,32 @@ not seen. Requiring `_ = call!(…)` wherever a result other than `{}` or
 `[]` is dropped was tried on 2026-10-04 and rejected: it would cost every
 program that prints, and catch little.
 
-- **Printing returns a `Result`,** since a write can fail, so every print on
-  a line of its own would need `_ =`, hello world first. `main!` returns
-  `[]` and cannot pass the failure on with `?`. A marker on every print
-  stops marking anything: a `_ =` before a write to a file that matters
-  would look like all the others.
+- **Every print would have needed `_ =`** while printing returned a
+  `Result`, hello world first. `main!` returns `[]` and cannot pass the
+  failure on with `?`. A marker on every print stops marking anything: a
+  `_ =` before a write to a file that matters would look like all the
+  others.
 - **A debugging print** would need `_ =`, or a `?` its function's error
   type may not contain.
 - **A print added to a function with a closed error row** and passed on
   with `?` puts `WriteError` in that row and in every caller's above it, as
   a checked exception does.
 
-Printing could return `{}`, with the host ending the program on a failed
-write as Python does on a broken pipe. Printing would then be the one
-effect whose failure no program can see, and a program that writes a report
-it must not lose could not know that it was lost.
+A dropped `Result` gets a [warning](../lints.md) instead.
 
-A dropped `Result` gets a [warning](../lints.md) instead, except from
-printing, for the reasons above.
+### Why does a failed print end the program?
 
-The cost is that a failed print is silent where nothing checks it.
+`print!`, `println!` and `print_lines!` return `{}`. A write that fails ends
+the program with status one: quietly where nothing reads standard output
+any more, as `| head` expects, and with a line on standard error otherwise,
+as Python and GNU's tools do. Before, they returned a `Result` that a
+warning let every program drop, so a failed print was silent wherever
+nothing checked it, which was nearly everywhere. A program that must handle
+the failure itself writes with `host.stdout.write_all!` or a
+[writer](../effects/README.md#why-is-a-writer-a-value), which return it.
+
+The cost is a print that cannot be recovered from in place, which is what a
+program that prints and moves on expects.
 
 ## History
 
@@ -238,6 +244,8 @@ The cost is that a failed print is silent where nothing checks it.
 - **2026-12-07:** `=>` came to mark an effect's type, and a lambda passed
   for a `!` parameter came to call effects. Before, an effect could be
   passed to a callback that was a pure function.
+- **2026-12-08:** printing came to return `{}` and to end the program on a
+  failed write, and its dropped `Result` stopped needing an exemption.
 
 ## Related
 

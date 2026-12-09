@@ -1,5 +1,5 @@
 //! A writer of taken standard output: what it writes, how many calls that
-//! takes, and what a program learns when its writes fail.
+//! takes, and what a program learns when the writes fail.
 mod support;
 
 use support::{Exited, Package, run_counting_calls, run_with_failing_writes};
@@ -44,4 +44,27 @@ fn writer_reports_failed_writes() {
     let package = Package::new("writer-full", NUMBERS);
     let Exited { status, written } = run_with_failing_writes(&package.entry(), b"", Some(28));
     assert_eq!((status, written.as_str()), (1, ""));
+}
+
+/// A print that fails ends the program with status one, and one into a pipe
+/// nobody reads does so quietly.
+#[test]
+fn failed_print_ends_program() {
+    let package = Package::new(
+        "print-full",
+        "import std.host {Host}
+
+         main! : Host => []
+         main!(host) -> (
+           host.println!(\"hi\")
+           host.exit!(0)
+         )",
+    );
+    for errno in [28, 32] {
+        let Exited { status, written } =
+            run_with_failing_writes(&package.entry(), b"", Some(errno));
+        assert_eq!((status, written.as_str()), (1, ""), "errno {errno}");
+    }
+    let Exited { status, written } = run_with_failing_writes(&package.entry(), b"", None);
+    assert_eq!((status, written.as_str()), (0, "hi\n"));
 }

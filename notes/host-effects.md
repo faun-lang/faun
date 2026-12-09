@@ -61,8 +61,8 @@ have a `Host`. A private constructor makes `Host` unforgeable. So authority
 needs no feature of its own, and a target can pass its `main!` something
 different without a change to the compiler.
 
-The compiler does know `dbg`, which writes although it is pure, and the
-printing methods, whose results a program may ignore without a warning.
+The compiler does know `dbg`, which writes although it is pure, and whose
+result a program may ignore without a warning.
 
 ### Why is `Host` not a resource?
 

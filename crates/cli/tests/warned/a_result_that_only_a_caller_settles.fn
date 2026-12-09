@@ -9,13 +9,13 @@ save!(files, name) -> (
   Ok({})
 )
 
-# Printing is exempt through a caller and through a bound.
+# Printing returns nothing, through a caller and through a bound.
 greet!(out) -> (
   out.println!("hello")
   {}
 )
 
-say! : (a, Str) => {} where a.println! : (a, Str) => Result({}, e)
+say! : (a, Str) => {} where a.println! : (a, Str) => {}
 say!(out, text) -> (
   out.println!(text)
   {}

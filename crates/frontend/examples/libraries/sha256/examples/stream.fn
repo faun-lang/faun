@@ -18,8 +18,8 @@ hash!(host, hasher) -> (
   read is Ok(chunk) else return host.exit!(1)
   if chunk is Data(bytes) then hash!(host, hasher.update(bytes))
   else (
-    wrote = host.println!(hasher.digest().to_hex())
-    host.exit!(if wrote.is_ok() then 0 else 1)
+    host.println!(hasher.digest().to_hex())
+    host.exit!(0)
   )
 )
 

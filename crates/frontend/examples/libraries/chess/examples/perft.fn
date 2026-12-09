@@ -32,11 +32,11 @@ expect report(["perft", "1", "8/8/8/8/8/8/8/8 w - - 0 1"]) == Err(InvalidKings)
 
 main!(host) -> report(host.args) is (
   Ok(text) then (
-    printed = host.println!(text)
-    host.exit!(if printed.is_ok() then 0 else 1)
+    host.println!(text)
+    host.exit!(0)
   )
   Err(error) then (
-    _ = host.println!("perft: ${error}")
+    host.println!("perft: ${error}")
     host.exit!(2)
   )
 )

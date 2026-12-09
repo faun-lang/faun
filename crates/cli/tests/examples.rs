@@ -245,8 +245,8 @@ fn forwarded_failure_continues() {
 
          greet! : Host => Result({}, WriteError)
          greet!(host) -> (
-           host.print!(\"Hi, \")?
-           host.println!(\"Faun\")?
+           _ = host.stdout.write_all!(\"Hi, \".to_utf8())?
+           _ = host.stdout.write_all!(\"Faun\\n\".to_utf8())?
            Ok({})
          )",
     );

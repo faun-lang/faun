@@ -4,8 +4,7 @@ error: mismatched types
 3 | main! : Host => []
   |                 -- expected because of this return type
 4 | main!(host) -> host.println!("hi")
-  |                ^^^^^^^^^^^^^^^^^^^ expected one type, found another
+  |                ^^^^^^^^^^^^^^^^^^^ expected `[]`, found `{}`
   |
-  = note: expected `[]`
-             found `Result({}, [BrokenPipe, NoSpace, Other(Nat), *])`
+  = note: a block ending in a binding or an early-return line returns `{}`
   = help: end the body with a call that never returns, such as `host.exit!(0)`

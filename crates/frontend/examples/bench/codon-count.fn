@@ -24,6 +24,6 @@ main! : Host => []
 main!(host) -> (
   input = host.stdin.read_to_end!()
   input is Ok(dna) else return host.exit!(1)
-  wrote = host.print_lines!(usage(dna))
-  host.exit!(if wrote.is_ok() then 0 else 1)
+  host.print_lines!(usage(dna))
+  host.exit!(0)
 )

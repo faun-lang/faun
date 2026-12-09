@@ -342,13 +342,13 @@ program that writes.
   within Linux, but a write still ends the program.
 - **Rust**, **Python** and **Node** ignore the signal, as Faun does. Their
   known cost is `rust-tool | head` printing "failed printing to stdout:
-  Broken pipe", because each program must handle the error. Faun's runners
-  handle it for the common case: a runner whose output meets `BrokenPipe`
-  finishes quietly with status one.
+  Broken pipe", because each program must handle the error. Faun's
+  printing and runners handle it for the common case: a print or a runner
+  whose output meets `BrokenPipe` finishes quietly with status one.
 
 The cost is that a program that discards its write results keeps running
 after its reader is gone, until its loop ends. A warning for a discarded
-write `Result` would catch it.
+write `Result` catches it.
 
 ### Why is a reader a value?
 
