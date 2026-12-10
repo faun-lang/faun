@@ -10,6 +10,7 @@ use super::super::{
     RegionId, ShapeId, TypeId, ValueId,
 };
 use super::decimal::{self, Decimal};
+use super::signed::Signed;
 
 #[derive(Default)]
 pub(super) struct Joins {
@@ -17,6 +18,7 @@ pub(super) struct Joins {
     removed: HashMap<ValueId, ValueId>,
     decimals: HashMap<ValueId, Decimal>,
     decimal_length: Option<FunctionId>,
+    prepared: HashMap<ValueId, BufferSlice>,
 }
 
 impl Joins {
@@ -52,8 +54,31 @@ impl Joins {
         self.decimal_length = Some(length);
     }
 
+    pub(super) fn signed(&self, results: &[ValueId]) -> Option<(Signed, FunctionId)> {
+        let &[buffer, _, _] = results else {
+            return None;
+        };
+        match self.decimals.get(&buffer)? {
+            Decimal::Signed(signed) => Some((*signed, self.decimal_length?)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn finish_signed(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder<'_>,
+        results: &[ValueId],
+        piece: BufferSlice,
+    ) {
+        self.prepared.insert(results[0], piece);
+        let mask = b.constant(Class::Word, !super::super::sequence::DECIMAL_FLAGS);
+        let length = b.binary(Binary::And, piece.len, mask);
+        rebuild.stands_for(results[2], length);
+    }
+
     pub(super) fn write_decimal(
-        &self,
+        &mut self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder<'_>,
         results: &[ValueId],
@@ -61,15 +86,35 @@ impl Joins {
         let &[buffer, _, len] = results else {
             return false;
         };
-        let Some(decimal) = self.decimals.get(&buffer) else {
+        let Some(&decimal) = self.decimals.get(&buffer) else {
             return false;
         };
-        let length = if let Some(exact) = decimal.exact() {
-            b.constant(Class::Word, exact)
-        } else {
-            let needs = self.decimal_length.expect("a decimal length routine");
-            let value = b.convert(Class::Word, rebuild.value(decimal.value));
-            b.call_one(needs, &[value])
+        let value = |old| rebuild.value(old);
+        let length = match decimal {
+            Decimal::Word {
+                value: magnitude, ..
+            } => {
+                if let Some(exact) = decimal.exact() {
+                    b.constant(Class::Word, exact)
+                } else {
+                    let needs = self.decimal_length.expect("a decimal length routine");
+                    let magnitude = b.convert(Class::Word, value(magnitude));
+                    b.call_one(needs, &[magnitude])
+                }
+            }
+            Decimal::Natural {
+                formatter,
+                number,
+                seed,
+            } => {
+                let needs = self.decimal_length.expect("a decimal length routine");
+                let piece =
+                    decimal::prepare_natural(b, formatter, needs, value(number), value(seed));
+                self.prepared.insert(buffer, piece);
+                let mask = b.constant(Class::Word, !super::super::sequence::DECIMAL_TAG);
+                b.binary(Binary::And, piece.len, mask)
+            }
+            Decimal::Signed(_) => return false,
         };
         rebuild.stands_for(len, length);
         true
@@ -91,23 +136,30 @@ impl Joins {
         results: &[ValueId],
     ) -> bool {
         if let Some(concat) = self.joined.get(&results[0]) {
-            let value = |old| rebuild.value(old);
-            let parts: Vec<_> = concat
-                .pieces
-                .iter()
-                .map(|piece| match piece {
-                    Piece::Borrowed { part, .. } => {
-                        BufferSlice::new(value(part.buffer), value(part.start), value(part.len))
-                    }
-                    Piece::Static { ty, bytes } => literal(b, *ty, shape, bytes),
-                    Piece::Decimal { part, decimal } => {
-                        let magnitude = b.convert(Class::Word, value(decimal.value));
-                        let start = b.constant(Class::Word, 0);
-                        BufferSlice::new(magnitude, start, value(part.len))
-                    }
-                })
-                .collect();
-            let written = b.buffer_concat(&parts, shape, concat.maximum);
+            let mut dynamic = 0;
+            let mut signed = false;
+            let mut parts = Vec::with_capacity(concat.pieces.len());
+            for (at, piece) in concat.pieces.iter().enumerate() {
+                if let Piece::Decimal {
+                    part,
+                    decimal: Decimal::Natural { .. } | Decimal::Signed(_),
+                } = piece
+                {
+                    dynamic |= 1 << at;
+                    signed |= matches!(
+                        piece,
+                        Piece::Decimal {
+                            decimal: Decimal::Signed(_),
+                            ..
+                        }
+                    );
+                    parts.push(self.prepared[&part.buffer]);
+                } else {
+                    parts.push(piece.write(rebuild, b, shape));
+                }
+            }
+            let format = super::super::ConcatFormat::new(dynamic, signed, concat.maximum);
+            let written = b.buffer_concat(&parts, shape, format);
             concat.keep_anchors(rebuild, b);
             let start = b.constant(Class::Word, 0);
             rebuild.stands_for(results[0], written);
@@ -130,13 +182,29 @@ impl Joins {
     }
 
     fn keeps_join(&self, source: &Program) -> bool {
+        let prefixed: rustc_hash::FxHashSet<_> = self
+            .joined
+            .values()
+            .flat_map(|concat| &concat.pieces)
+            .filter_map(|piece| match piece {
+                Piece::Decimal {
+                    decimal: Decimal::Signed(signed),
+                    ..
+                } => Some(signed.prefix),
+                _ => None,
+            })
+            .collect();
         // Even other shapes can share the same packed join routine.
         source
             .functions()
             .iter()
             .filter_map(super::super::Function::body)
             .flat_map(|body| source.walk_within(body))
-            .any(|(op, results)| matches!(*op, Op::BufferExtend { .. }) && !self.covers(results[0]))
+            .any(|(op, results)| {
+                matches!(*op, Op::BufferExtend { .. })
+                    && !self.covers(results[0])
+                    && !prefixed.contains(&results[0])
+            })
     }
 
     fn region(
@@ -183,8 +251,10 @@ impl Joins {
     }
 
     fn record(&mut self, scan: &Scan<'_>, end: &Join, joined: Joined, sequence_limit: Option<u64>) {
+        let mut pieces = scan.coalesced(&joined.parts, end.run);
+        keep_repeated_decimals(&mut pieces);
         let concat = Concat {
-            pieces: scan.coalesced(&joined.parts, end.run),
+            pieces,
             runs: joined.parts.len(),
             maximum: scan.maximum(&joined.parts, sequence_limit, end.run),
         };
@@ -227,6 +297,56 @@ enum Piece {
         part: BufferSlice,
         decimal: Decimal,
     },
+}
+
+fn keep_repeated_decimals(pieces: &mut [Piece]) {
+    let mut counts = HashMap::<_, usize>::default();
+    for piece in &*pieces {
+        if let Piece::Decimal {
+            decimal: Decimal::Natural { number, .. },
+            ..
+        } = piece
+        {
+            *counts.entry(*number).or_default() += 1;
+        }
+    }
+    // Preserve the existing formatter calls until their dynamic preparation can be shared.
+    for piece in pieces {
+        if let Piece::Decimal {
+            part,
+            decimal: Decimal::Natural { number, .. },
+        } = piece
+            && counts[number] > 1
+        {
+            *piece = Piece::Borrowed {
+                part: *part,
+                anchor: None,
+            };
+        }
+    }
+}
+
+impl Piece {
+    fn write(&self, rebuild: &Rebuild<'_>, b: &mut Builder<'_>, shape: ShapeId) -> BufferSlice {
+        let value = |old| rebuild.value(old);
+        match self {
+            Self::Borrowed { part, .. } => {
+                BufferSlice::new(value(part.buffer), value(part.start), value(part.len))
+            }
+            Self::Static { ty, bytes } => literal(b, *ty, shape, bytes),
+            Self::Decimal {
+                part,
+                decimal: Decimal::Word {
+                    value: magnitude, ..
+                },
+            } => {
+                let magnitude = b.convert(Class::Word, value(*magnitude));
+                let start = b.constant(Class::Word, 0);
+                BufferSlice::new(magnitude, start, value(part.len))
+            }
+            Self::Decimal { .. } => unreachable!("a prepared decimal has a conditional owner"),
+        }
+    }
 }
 
 fn literal(b: &mut Builder<'_>, ty: TypeId, shape: ShapeId, bytes: &[u8]) -> BufferSlice {
@@ -295,15 +415,34 @@ impl Scan<'_> {
         if self.decimal_words
             && let Op::Call { function, args } = op
             && self.source.function(function).contract.prepends_decimal
-            && let Some(written) = self.decimal_call(args, results)
+            && let Some(written) = self.decimal_call(function, args, results)
         {
             self.decimals.insert(written.bytes.buffer, written);
+        }
+        if self.decimal_words
+            && let Op::If {
+                then_region,
+                else_region,
+                ..
+            } = op
+            && let &[buffer, start, len] = results
+            && let Some(signed) = Signed::read(self.source, self.uses, then_region, else_region)
+        {
+            self.decimals.insert(
+                buffer,
+                WrittenDecimal {
+                    bytes: BufferSlice::new(buffer, start, len),
+                    decimal: Decimal::Signed(signed),
+                    run: self.run,
+                },
+            );
         }
         self.wrote.extend(results.iter().map(|&value| (value, op)));
     }
 
     fn decimal_call(
         &self,
+        formatter: FunctionId,
         args: super::super::Range,
         results: &[ValueId],
     ) -> Option<WrittenDecimal> {
@@ -323,14 +462,26 @@ impl Scan<'_> {
             (Class::Natural, Some(Op::Convert { value })) => *value,
             _ => number,
         };
-        let bounds = self.source.class(value).facts()?;
-        Some(WrittenDecimal {
-            bytes: BufferSlice::new(buffer, front, digits),
-            decimal: Decimal {
+        let decimal = if let Some(bounds) = self.source.class(value).facts()
+            && let Some(high) = bounds.high
+        {
+            Decimal::Word {
                 value,
                 low: bounds.low,
-                high: bounds.high?,
-            },
+                high,
+            }
+        } else if self.source.class(number) == Class::Natural {
+            Decimal::Natural {
+                formatter,
+                number,
+                seed,
+            }
+        } else {
+            return None;
+        };
+        Some(WrittenDecimal {
+            bytes: BufferSlice::new(buffer, front, digits),
+            decimal,
             run: self.run,
         })
     }
@@ -479,10 +630,7 @@ impl Scan<'_> {
             .try_fold(0u64, |sum, part| {
                 let maximum = self
                     .number(part.len)
-                    .or_else(|| {
-                        self.decimal(*part, run)
-                            .map(|decimal| decimal::digits(decimal.high))
-                    })
+                    .or_else(|| self.decimal(*part, run).and_then(Decimal::maximum))
                     .or(sequence_limit)?;
                 sum.checked_add(maximum)
             })

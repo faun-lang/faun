@@ -1,23 +1,71 @@
 use super::super::{
-    Binary, Class, Direction, FunctionId, Offset, Program, Relation, ValueId, Width,
+    Binary, BufferSlice, Builder, Class, Direction, FunctionId, Offset, Program, Relation, ValueId,
+    Width, sequence::DECIMAL_TAG,
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct Decimal {
-    pub(super) value: ValueId,
-    pub(super) low: u64,
-    pub(super) high: u64,
+pub(super) enum Decimal {
+    Word {
+        value: ValueId,
+        low: u64,
+        high: u64,
+    },
+    Natural {
+        formatter: FunctionId,
+        number: ValueId,
+        seed: ValueId,
+    },
+    Signed(super::signed::Signed),
 }
 
 impl Decimal {
     pub(super) fn exact(self) -> Option<u64> {
-        let high = digits(self.high);
-        (digits(self.low) == high).then_some(high)
+        let Self::Word { low, high, .. } = self else {
+            return None;
+        };
+        let high = digits(high);
+        (digits(low) == high).then_some(high)
+    }
+
+    pub(super) fn maximum(self) -> Option<u64> {
+        match self {
+            Self::Word { high, .. } => Some(digits(high)),
+            Self::Natural { .. } | Self::Signed(_) => None,
+        }
     }
 }
 
-pub(super) fn digits(n: u64) -> u64 {
+fn digits(n: u64) -> u64 {
     n.checked_ilog10().map_or(1, |power| u64::from(power) + 1)
+}
+
+pub(super) fn prepare_natural(
+    b: &mut Builder<'_>,
+    formatter: FunctionId,
+    length: FunctionId,
+    number: ValueId,
+    seed: ValueId,
+) -> BufferSlice {
+    let word = Class::Word;
+    let zero = b.constant(word, 0);
+    let tag = b.constant(word, DECIMAL_TAG);
+    let limit = b.natural(&DECIMAL_TAG.into());
+    let small = b.compare(Relation::Less, number, limit);
+    let prepared = b.if_(
+        small,
+        &[b.class(seed), word, word],
+        |b| {
+            let magnitude = b.convert(word, number);
+            let digits = b.call_one(length, &[magnitude]);
+            let marked = b.binary(Binary::Or, digits, tag);
+            b.yield_(&[seed, magnitude, marked]);
+        },
+        |b| {
+            let bytes = b.call(formatter, &[number, seed, zero, zero]);
+            b.yield_(&bytes);
+        },
+    );
+    BufferSlice::read(&prepared)
 }
 
 pub(super) fn define_length(program: &mut Program) -> FunctionId {
@@ -34,11 +82,11 @@ pub(super) fn define_length(program: &mut Program) -> FunctionId {
             },
             pattern,
         );
-        let width = b.constant(word, 64);
-        let bits = b.binary(Binary::Sub, width, zeros);
         // At each possible bit length this equals floor(bits * log10(2)).
-        let factor = b.constant(word, 1233);
-        let logarithm = b.binary(Binary::Mul, bits, factor);
+        let factor = b.constant(word, 1233u64.wrapping_neg());
+        let discount = b.binary_at(word, Binary::Mul, zeros, factor);
+        let full = b.constant(word, 64 * 1233);
+        let logarithm = b.binary(Binary::Add, full, discount);
         let digits = b.shift(word, Direction::Down, logarithm, 12);
         let powers: Vec<_> = std::iter::once(0u64)
             .chain((1..20).map(|power| 10u64.pow(power)))
@@ -49,10 +97,11 @@ pub(super) fn define_length(program: &mut Program) -> FunctionId {
         let offset = b.shift(word, Direction::Up, digits, 3);
         let limit = super::super::cell::byte_offset(b, base, offset);
         let threshold = b.load(Width::Word, limit, Offset::Bytes(0));
-        let correction = b.compare(Relation::Less, value, threshold);
         let one = b.constant(word, 1);
         let above = b.binary(Binary::Add, digits, one);
-        let length = b.binary(Binary::Sub, above, correction);
+        let below = b.compare(Relation::Less, value, threshold);
+        let below = b.convert(Class::fixed(1), below);
+        let length = b.select(below, digits, above);
         b.ret(&[length]);
     });
     id

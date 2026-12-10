@@ -438,27 +438,29 @@ fn managed_runtime(
 /// The one byte concatenation routine checks sums if any caller lacks a
 /// bound that fits the target word.
 fn concat_check(source: &Program, word_bits: u16) -> ByteConcat {
-    let most = u64::MAX >> (64 - word_bits);
     let mut found = false;
     let mut checked = false;
     let mut decimal = false;
+    let mut signed = false;
     for op in &source.ops {
         if let Op::BufferConcat {
-            operands, maximum, ..
+            operands, format, ..
         } = *op
         {
             found = true;
-            checked |= maximum.is_none_or(|maximum| maximum.get() > most);
-            decimal |= source
-                .values(operands)
-                .iter()
-                .step_by(3)
-                .any(|&value| source.class(value).is_number());
+            checked |= format.needs_length_check(word_bits);
+            signed |= format.has_sign();
+            decimal |= format.dynamic() != 0
+                || source
+                    .values(operands)
+                    .iter()
+                    .step_by(3)
+                    .any(|&value| source.class(value).is_number());
         }
     }
     match (found, decimal, checked) {
         (false, _, _) => ByteConcat::Unused,
-        (true, true, checked) => ByteConcat::Decimal { checked },
+        (true, true, checked) => ByteConcat::Decimal { checked, signed },
         (true, false, true) => ByteConcat::Checked,
         (true, false, false) => ByteConcat::Bounded,
     }
