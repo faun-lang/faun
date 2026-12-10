@@ -97,10 +97,11 @@ pub(super) fn define_length(program: &mut Program) -> FunctionId {
         let offset = b.shift(word, Direction::Up, digits, 3);
         let limit = super::super::cell::byte_offset(b, base, offset);
         let threshold = b.load(Width::Word, limit, Offset::Bytes(0));
-        let correction = b.compare(Relation::Less, value, threshold);
         let one = b.constant(word, 1);
         let above = b.binary(Binary::Add, digits, one);
-        let length = b.binary(Binary::Sub, above, correction);
+        let below = b.compare(Relation::Less, value, threshold);
+        let below = b.convert(Class::fixed(1), below);
+        let length = b.select(below, digits, above);
         b.ret(&[length]);
     });
     id

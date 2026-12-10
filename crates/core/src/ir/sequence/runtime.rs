@@ -386,32 +386,21 @@ fn write_decimal(b: &mut Builder<'_>, cursor: ValueId, len: ValueId, value: Valu
     let end = byte_offset(b, cursor, len);
     let one = number(b, 1);
     let ten = number(b, 10);
-    let reciprocal = b.data(&0xcccc_cccc_cccc_cccdu64.to_le_bytes());
-    let address = b.address_of(reciprocal);
-    let reciprocal = b.load(Width::Word, address, Offset::Bytes(0));
+    let zero = number(b, u64::from(b'0'));
     b.loop_(&[end, value], &[], |b, state| {
         let [at, n] = [state[0], state[1]];
+        let done = b.compare(Relation::Equal, at, cursor);
+        b.exit_if(done, |b| b.break_(&[]));
+        let quotient = b.binary(Binary::Div, n, ten);
+        let tens = b.binary(Binary::Mul, quotient, ten);
+        let digit = b.binary(Binary::Sub, n, tens);
+        let byte = b.binary(Binary::Add, digit, zero);
         let address = b.convert(W, at);
         let previous = b.binary(Binary::Sub, address, one);
         let previous = b.convert(A, previous);
-        let last = b.compare(Relation::Less, n, ten);
-        b.exit_if(last, |b| {
-            write_digit(b, previous, n);
-            b.break_(&[]);
-        });
-        let high = b.binary(Binary::MulHigh, n, reciprocal);
-        let quotient = b.shift(W, Direction::Down, high, 3);
-        let tens = b.binary(Binary::Mul, quotient, ten);
-        let digit = b.binary(Binary::Sub, n, tens);
-        write_digit(b, previous, digit);
+        b.store(Width::Byte, previous, Offset::Bytes(0), byte);
         b.continue_(&[previous, quotient]);
     });
-}
-
-fn write_digit(b: &mut Builder<'_>, address: ValueId, digit: ValueId) {
-    let zero = number(b, u64::from(b'0'));
-    let byte = b.binary(Binary::Add, digit, zero);
-    b.store(Width::Byte, address, Offset::Bytes(0), byte);
 }
 
 fn unmarked(b: &mut Builder<'_>, len: ValueId, tag: Option<u64>) -> ValueId {
