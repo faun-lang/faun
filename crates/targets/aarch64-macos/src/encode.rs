@@ -1,10 +1,12 @@
 //! `AArch64` instruction encoding, and the placement of labels and data.
 //!
 //! Count the words before each label, expanding out-of-range conditional
-//! branches until positions are stable. Write the final code afterwards.
+//! branches and literal loads until positions are stable. Write the final
+//! code afterwards.
 
 use barb::float::Format;
 use faun_core::ir::{DataId, FunctionId};
+use rustc_hash::FxHashMap;
 
 use crate::machine::{
     AddImmediate, AddOp, Address, Allocated, Alu, BitfieldKind, BitmaskImmediate, FloatOp,
@@ -48,14 +50,39 @@ fn fits(value: i64, bits: u32) -> bool {
     (-limit..limit).contains(&value)
 }
 
+/// A PC-relative literal load and a branch over eight aligned data
+/// bytes. Reserve one padding word, before or after those bytes, so an
+/// earlier expansion never changes this fragment's length.
+const INLINE_LITERAL_WORDS: usize = 5;
+
 struct Layout {
     starts: Vec<usize>,
     expanded: Vec<bool>,
+    inline_literals: Vec<bool>,
+    literals: Vec<u64>,
+    literal_at: FxHashMap<u64, usize>,
+    pool: usize,
 }
 
 fn layout(allocated: &Allocated) -> Layout {
     let insts = allocated.instructions();
     let sizes: Vec<_> = insts.iter().map(|&inst| words(inst).len()).collect();
+    let mut literals = Vec::new();
+    let mut literal_at = FxHashMap::default();
+    let loads: Vec<_> = insts
+        .iter()
+        .enumerate()
+        .filter_map(|(from, &inst)| {
+            let Inst::LoadLiteral { value, .. } = inst else {
+                return None;
+            };
+            let index = *literal_at.entry(value).or_insert_with(|| {
+                literals.push(value);
+                literals.len() - 1
+            });
+            Some((from, index * 2))
+        })
+        .collect();
     let branches: Vec<_> = insts
         .iter()
         .enumerate()
@@ -66,17 +93,24 @@ fn layout(allocated: &Allocated) -> Layout {
         .collect();
     let mut starts = vec![0; insts.len() + 1];
     let mut expanded = vec![false; insts.len()];
+    let mut inline_literals = vec![false; insts.len()];
     loop {
         let mut word = 0;
         for (at, &length) in sizes.iter().enumerate() {
             starts[at] = word;
-            word += length + usize::from(expanded[at]);
+            word += length
+                + usize::from(expanded[at])
+                + usize::from(inline_literals[at]) * (INLINE_LITERAL_WORDS - 1);
         }
         starts[insts.len()] = word;
+        // The literal pool follows the code and is aligned to eight bytes.
+        let pool = word.next_multiple_of(2);
 
-        // Growing code only increases the magnitude of a displacement.
-        // A new expansion can push another branch across its boundary,
-        // so repeat until every remaining short branch fits.
+        // A widened branch can move the pool out of reach of an LDR,
+        // and an inline literal can put a branch out of range. Repeat
+        // until every remaining short instruction fits. Expansions are
+        // never undone, even if a change in pool alignment would make
+        // a previously expanded load fit again.
         let mut changed = false;
         for &(from, to, bits) in &branches {
             if !expanded[from] && !fits(displacement(starts[to], starts[from]), bits) {
@@ -84,8 +118,21 @@ fn layout(allocated: &Allocated) -> Layout {
                 changed = true;
             }
         }
+        for &(from, pooled) in &loads {
+            if !inline_literals[from] && !fits(displacement(pool + pooled, starts[from]), 19) {
+                inline_literals[from] = true;
+                changed = true;
+            }
+        }
         if !changed {
-            return Layout { starts, expanded };
+            return Layout {
+                starts,
+                expanded,
+                inline_literals,
+                literals,
+                literal_at,
+                pool,
+            };
         }
     }
 }
@@ -114,24 +161,47 @@ fn conditional_word(inst: Inst, offset: i64) -> u32 {
     }
 }
 
+fn literal_word(dst: Reg, delta: i64) -> u32 {
+    let base = if dst.is_vector() {
+        0x5C00_0000
+    } else {
+        0x5800_0000
+    };
+    base | field(delta, 19, 5) | dst.code()
+}
+
+fn literal_data(value: u64) -> [u32; 2] {
+    [
+        u32::try_from(value & 0xFFFF_FFFF).expect("low half"),
+        u32::try_from(value >> 32).expect("high half"),
+    ]
+}
+
+fn inline_literal(dst: Reg, value: u64, here: usize) -> [u32; INLINE_LITERAL_WORDS] {
+    // Mach-O's code offset is eight-byte aligned (as is the pool).
+    // The label after this fragment is its first executable word.
+    const _: () = assert!(crate::macho::CODE_OFFSET.is_multiple_of(8));
+    let data_at = 2 + here % 2;
+    let mut words = [0; INLINE_LITERAL_WORDS];
+    words[0] = literal_word(dst, i64::try_from(data_at).expect("nearby literal"));
+    let skip = i64::try_from(INLINE_LITERAL_WORDS - 1).expect("nearby instruction");
+    words[1] = 0x1400_0000 | field(skip, 26, 0);
+    words[data_at..data_at + 2].copy_from_slice(&literal_data(value));
+    words
+}
+
 pub(crate) fn encode(allocated: &Allocated) -> Code {
     let insts = allocated.instructions();
-    let Layout { starts, expanded } = layout(allocated);
-    let end = starts[insts.len()];
-    let mut literals: Vec<u64> = Vec::new();
-    let mut literal_at = rustc_hash::FxHashMap::<u64, usize>::default();
-    for inst in insts {
-        if let Inst::LoadLiteral { value, .. } = *inst {
-            literal_at.entry(value).or_insert_with(|| {
-                literals.push(value);
-                literals.len() - 1
-            });
-        }
-    }
-    // The literal pool follows the code and is aligned to eight bytes.
-    let pool = end.next_multiple_of(2);
+    let Layout {
+        starts,
+        expanded,
+        inline_literals,
+        literals,
+        literal_at,
+        pool,
+    } = layout(allocated);
     let label_word = |label: Label| starts[allocated.label_position(label)];
-    let mut words_out = Vec::with_capacity(end);
+    let mut words_out = Vec::with_capacity(pool + 2 * literals.len());
     let mut relocs = Vec::new();
     for (index, inst) in insts.iter().enumerate() {
         let here = starts[index];
@@ -153,15 +223,12 @@ pub(crate) fn encode(allocated: &Allocated) -> Code {
                 }
             }
             Inst::LoadLiteral { dst, value } => {
-                let word = pool + 2 * literal_at[&value];
-                let distance =
-                    i64::try_from(word).expect("small") - i64::try_from(here).expect("small");
-                let base = if dst.is_vector() {
-                    0x5C00_0000
+                if inline_literals[index] {
+                    words_out.extend(inline_literal(dst, value, here));
                 } else {
-                    0x5800_0000
-                };
-                words_out.push(base | field(distance, 19, 5) | dst.code());
+                    let word = pool + 2 * literal_at[&value];
+                    words_out.push(literal_word(dst, displacement(word, here)));
+                }
             }
             Inst::Adr { dst, target } => {
                 let bytes = offset(target) * 4;
@@ -181,8 +248,7 @@ pub(crate) fn encode(allocated: &Allocated) -> Code {
     }
     words_out.resize(pool, 0);
     for value in literals {
-        words_out.push(u32::try_from(value & 0xFFFF_FFFF).expect("low half"));
-        words_out.push(u32::try_from(value >> 32).expect("high half"));
+        words_out.extend(literal_data(value));
     }
     let functions = allocated
         .functions
@@ -714,6 +780,129 @@ mod tests {
         );
         assert_eq!(encoded.words[8193], 0xD65F_03C0);
         assert_eq!(encoded.words[8195], 0xD65F_03C0);
+    }
+
+    const WIDE_LITERAL: u64 = 0x0123_4567_89AB_CDEF;
+
+    fn large_literal_image(
+        len: usize,
+        placements: impl FnOnce(&mut Instructions<Inst>),
+    ) -> Allocated {
+        let mut code = Instructions::default();
+        for _ in 0..len {
+            code.push(NOP);
+        }
+        placements(&mut code);
+        Allocated {
+            code,
+            functions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn distant_gpr_load_is_inline_but_in_range_vector_shares_the_pool() {
+        let allocated = large_literal_image(262_144, |code| {
+            code.insts_mut()[0] = Inst::LoadLiteral {
+                dst: Reg::x(3),
+                value: WIDE_LITERAL,
+            };
+            code.insts_mut()[1] = Inst::LoadLiteral {
+                dst: Reg::v(5),
+                value: WIDE_LITERAL,
+            };
+        });
+        let image = encode(&allocated);
+        assert_eq!(
+            &image.words[..7],
+            &[
+                0x5800_0043,
+                0x1400_0004,
+                0x89AB_CDEF,
+                0x0123_4567,
+                0,
+                0x5C7F_FFE5,
+                0xD503_201F
+            ]
+        );
+        assert_eq!(&image.words[262_148..], &[0x89AB_CDEF, 0x0123_4567]);
+    }
+
+    #[test]
+    fn distant_vector_load_uses_aligned_inline_data_at_an_odd_instruction() {
+        let allocated = large_literal_image(262_146, |code| {
+            code.insts_mut()[1] = Inst::LoadLiteral {
+                dst: Reg::v(5),
+                value: WIDE_LITERAL,
+            };
+        });
+        let image = encode(&allocated);
+        assert_eq!(
+            &image.words[1..7],
+            &[
+                0x5C00_0065,
+                0x1400_0004,
+                0,
+                0x89AB_CDEF,
+                0x0123_4567,
+                0xD503_201F
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_literal_can_push_a_short_branch_out_of_range() {
+        let mut code = Instructions::default();
+        let target = code.label();
+        code.push(bit(target));
+        code.push(Inst::LoadLiteral {
+            dst: Reg::x(3),
+            value: WIDE_LITERAL,
+        });
+        for _ in 2..8191 {
+            code.push(NOP);
+        }
+        code.bind(target);
+        code.push(Inst::Return);
+        for _ in 8192..262_146 {
+            code.push(NOP);
+        }
+        let allocated = Allocated {
+            code,
+            functions: Vec::new(),
+        };
+        let grown = layout(&allocated);
+        assert!(grown.inline_literals[1] && grown.expanded[0]);
+        let image = encode(&allocated);
+        assert_eq!(&image.words[..2], &[0xB718_0043, 0x1400_2003]);
+        assert_eq!(image.words[8196], 0xD65F_03C0);
+    }
+
+    #[test]
+    fn widening_a_branch_can_push_a_literal_pool_load_out_of_range() {
+        let mut code = Instructions::default();
+        let target = code.label();
+        code.bind(target);
+        code.push(NOP);
+        code.push(Inst::LoadLiteral {
+            dst: Reg::v(5),
+            value: WIDE_LITERAL,
+        });
+        for _ in 2..8193 {
+            code.push(NOP);
+        }
+        code.push(bit(target));
+        for _ in 8194..262_144 {
+            code.push(NOP);
+        }
+        let allocated = Allocated {
+            code,
+            functions: Vec::new(),
+        };
+        let grown = layout(&allocated);
+        assert!(grown.expanded[8193] && grown.inline_literals[1]);
+        let image = encode(&allocated);
+        assert_eq!(image.words[1], 0x5C00_0065);
+        assert_eq!(image.words[8197], 0xB718_0043);
     }
 
     fn single_word(inst: Inst) -> u32 {
