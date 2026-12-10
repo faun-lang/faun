@@ -139,11 +139,101 @@ fn decimal_joins_on_the_6502_keep_their_existing_formatter() {
 }
 
 #[test]
-fn unbounded_decimal_uses_the_original_formatter() {
-    let source = DECIMAL.replace("input % 1000", "input");
-    let emitted = Emitted::of(Stage::Target, &source);
+fn unbounded_decimal_selects_its_writer_at_runtime() {
+    let source = r#"
+        main!(host) -> (
+          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+          host.print!("[${n} units]")
+          host.exit!(0)
+        )
+    "#;
+    let emitted = Emitted::of(Stage::Target, source);
+    let main = emitted.function("main!");
+    assert_eq!(main.count("call seq.decimal_length("), 1);
+    assert_eq!(main.count("call nat_decimal_onto("), 1);
+    assert_eq!(main.count("call seq.concat_bytes("), 1);
+    assert_eq!(main.count("call nat.from_word(9223372036854775808)"), 0);
+}
+
+#[test]
+fn printing_one_number_keeps_the_single_formatter_loop() {
+    let source = r#"
+        main!(host) -> (
+          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+          host.println!("${n}")
+          host.exit!(0)
+        )
+    "#;
+    let emitted = Emitted::of(Stage::Target, source);
+    assert!(!emitted.has("nat_decimal_onto"));
     assert!(!emitted.has("seq.decimal_length"));
-    assert!(emitted.function("main!").count("call nat_decimal_onto(") > 0);
+}
+
+#[test]
+fn repeating_an_unbounded_decimal_keeps_its_formatter() {
+    let source = r#"
+        main!(host) -> (
+          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+          host.print!("[${n} by ${n}]")
+          host.exit!(0)
+        )
+    "#;
+    let emitted = Emitted::of(Stage::Target, source);
+    let main = emitted.function("main!");
+    assert!(main.count("call nat_decimal_onto(") > 0);
+    assert_eq!(main.count("call seq.decimal_length("), 0);
+}
+
+const SIGNED_DECIMAL: &str = r#"
+    main!(host) -> (
+      n = Int.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+      piece = n.to_str()
+      host.print!("[${piece} units]")
+      host.exit!(0)
+    )
+"#;
+
+#[test]
+fn a_signed_decimal_is_written_in_the_join() {
+    let emitted = Emitted::of(Stage::Target, SIGNED_DECIMAL);
+    let main = emitted.function("main!");
+    assert_eq!(main.count("call seq.decimal_length("), 1);
+    assert_eq!(main.count("call nat_decimal_onto("), 1);
+    assert_eq!(main.count("call seq.concat_bytes("), 1);
+}
+
+#[test]
+fn a_signed_decimal_with_a_second_reader_is_materialized() {
+    let source = SIGNED_DECIMAL.replace(
+        "piece = n.to_str()",
+        "piece = n.to_str()\n      host.print!(piece)",
+    );
+    let emitted = Emitted::of(Stage::Target, &source);
+    assert_eq!(
+        emitted.function("main!").count("call seq.decimal_length("),
+        0
+    );
+}
+
+#[test]
+fn destination_decimals_write_zero_and_cross_the_word_boundary() {
+    let source = SIGNED_DECIMAL.replace(
+        "n = Int.from_utf8(host.args.get(1).ok_or([])).ok_or(0)",
+        "read = host.stdin.read_to_end!()\n      n = Int.from_utf8(read.ok_or([])).ok_or(0)",
+    );
+    let package = support::Package::new("destination-decimals", &source);
+    for text in [
+        "0",
+        "9",
+        "10",
+        "-10",
+        "9223372036854775807",
+        "-9223372036854775808",
+    ] {
+        let ran = support::run_file(&package.entry(), text.as_bytes());
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, format!("[{text} units]"));
+    }
 }
 
 #[test]

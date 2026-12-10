@@ -1,6 +1,6 @@
 use crate::ir::block::{Block, BlockKind, Native, Overlap, Placement, is_short};
 use crate::ir::natural::WordAccess;
-use crate::ir::{Class, DataId, Slot};
+use crate::ir::{Class, DataId, Direction, Slot};
 
 use super::{
     A, Binary, BufferMove, BufferSlice, Builder, CAPACITY, Claims, Copies, Element, FunctionId,
@@ -332,13 +332,18 @@ fn write_piece(
 ) -> ValueId {
     let data = b.load(Width::Word, piece, Offset::Words(0));
     let raw = b.load(Width::Word, piece, Offset::Words(1));
-    let len = unmarked(b, raw, decimal);
+    let full = unmarked(b, raw, decimal);
+    let (cursor, len) = if decimal == Some(super::DECIMAL_FLAGS) {
+        write_sign(b, cursor, raw, full)
+    } else {
+        (cursor, full)
+    };
     let copy = |b: &mut Builder<'_>| {
         let address = b.convert(A, data);
         mover.copy(b, BufferMove::new(address, len, cursor), Overlap::Disjoint);
     };
-    if let Some(decimal) = decimal {
-        let tag = number(b, decimal);
+    if decimal.is_some() {
+        let tag = number(b, super::DECIMAL_TAG);
         let borrowed = b.compare(Relation::Less, raw, tag);
         b.if_(
             borrowed,
@@ -355,7 +360,26 @@ fn write_piece(
     } else {
         copy(b);
     }
-    len
+    full
+}
+
+fn write_sign(
+    b: &mut Builder<'_>,
+    cursor: ValueId,
+    raw: ValueId,
+    len: ValueId,
+) -> (ValueId, ValueId) {
+    let shift = b.shift(W, Direction::Down, raw, 62);
+    let one = number(b, 1);
+    let negative = b.binary(Binary::And, shift, one);
+    b.when(negative, |b| {
+        let minus = number(b, u64::from(b'-'));
+        b.store(Width::Byte, cursor, Offset::Bytes(0), minus);
+    });
+    (
+        byte_offset(b, cursor, negative),
+        b.binary(Binary::Sub, len, negative),
+    )
 }
 
 fn write_decimal(b: &mut Builder<'_>, cursor: ValueId, len: ValueId, value: ValueId) {
