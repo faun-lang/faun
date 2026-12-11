@@ -15,7 +15,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::ownership::{Addresses, Borrows, managed};
+use super::ownership::{Addresses, Borrows, held_by_address, managed};
 use super::region::Plan;
 use super::{
     Class, Exit, Function, FunctionId, Op, Program, Range, RegionId, Returns, Slot, Terminator,
@@ -282,8 +282,15 @@ impl Lent {
     fn region(&mut self, p: &Program, borrows: &Borrows, region: RegionId) {
         for (op, results) in p.walk(region) {
             match *op {
-                Op::CellField { cell: holder, .. } | Op::BufferField { buffer: holder, .. } => {
-                    self.0[results[0].index()] = self.is(holder);
+                Op::CellField { cell, .. } => {
+                    self.0[results[0].index()] = self.is(cell);
+                }
+                Op::BufferField { buffer, .. } => {
+                    // Natural loads take a claim even on a borrowed buffer.
+                    // A returning callee that borrows the natural therefore
+                    // needs the caller to release it after the call.
+                    self.0[results[0].index()] =
+                        held_by_address(p.class(results[0])) && self.is(buffer);
                 }
                 Op::BufferEmpty { .. } | Op::Known(_) => self.0[results[0].index()] = true,
                 Op::If {
