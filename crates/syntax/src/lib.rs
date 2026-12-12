@@ -83,24 +83,29 @@ pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
             return (Module::default(), vec![lex_error]);
         }
     };
+    let file = grammar::file(&tokens, source);
+    validate(file, &tokens, source)
+}
+
+fn validate(
+    file: grammar::File,
+    tokens: &[lex::Token],
+    source: &str,
+) -> (Module, Vec<SyntaxError>) {
     let grammar::File {
-        items,
-        first_error,
-        mut tree,
+        mut module,
+        grouping,
         mut errors,
-    } = grammar::file(&tokens, source);
+    } = file;
+    // Only a complete file can be checked for invalid patterns and literals.
     if !errors.is_empty() {
-        if errors.len() >= ERRORS_SHOWN {
-            errors.truncate(ERRORS_SHOWN);
-            errors[0].advice.notes.push(format!(
-                "the compiler stops reading a file after {ERRORS_SHOWN} errors"
-            ));
-        }
-        return (Module { items, tree }, errors);
+        return (module, errors);
     }
-    let first_error = first_error
-        .map_or_else(|| lines::validate(&items, &mut tree, source), Err)
-        .err()
-        .or_else(|| literal::validate(&tokens, source).err());
-    (Module { items, tree }, first_error.into_iter().collect())
+    let result = grouping
+        .and_then(|()| lines::validate(&module.items, &mut module.tree, source))
+        .and_then(|()| literal::validate(tokens, source));
+    if let Err(error) = result {
+        errors.push(error);
+    }
+    (module, errors)
 }
