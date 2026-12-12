@@ -4,7 +4,7 @@
 
 package {
   uses: {
-    chess: "../../../crates/frontend/examples/libraries/chess/src/chess"
+    chess: "../../../examples/libraries/chess/src/chess"
   }
 }
 

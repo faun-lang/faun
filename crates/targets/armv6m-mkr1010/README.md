@@ -25,7 +25,7 @@ pins and the timer use, either.
 
 ## Pins and waiting
 
-[`button.fn`](../../frontend/examples/mkr1010/button.fn) is an example.
+[`button.fn`](../../../examples/mkr1010/button.fn) is an example.
 `host.wait!` sleeps until one of its sources is ready and returns the value
 paired with it. A pin that changes while the program is busy is ready at the next
 wait, once, however often it changed.
@@ -48,7 +48,7 @@ board over USB:
 
 ```sh
 cargo run --release -- build --target armv6m-mkr1010 -o blink \
-  crates/frontend/examples/mkr1010/blink.fn
+  examples/mkr1010/blink.fn
 nix develop .#mkr1010 --command \
   bossac --port=ttyACM0 -U --offset=0x2000 -w -v -R blink.bin
 ```

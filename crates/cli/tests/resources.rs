@@ -11,7 +11,7 @@ use support::{Directory, ExitedAmongFiles, Package};
 
 fn example(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../frontend/examples/files")
+        .join("../../examples/files")
         .join(name)
 }
 

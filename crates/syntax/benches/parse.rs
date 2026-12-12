@@ -28,7 +28,7 @@ fn main() {
     // generated source.
     let tzdb = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../frontend/examples/libraries/datetime/src/tzdb.fn"
+        "/../../examples/libraries/datetime/src/tzdb.fn"
     ))
     .expect("the bundled time zone database is readable from the crate");
     let items = faun_syntax::parse(&tzdb)

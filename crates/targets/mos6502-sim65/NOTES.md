@@ -44,14 +44,14 @@ cartridge run it without one, a script holding the controller:
 
 ```sh
 nix develop .#nes --command cargo run --release -- \
-  run --target mos6502-nes crates/frontend/examples/nes/bricks/main.fn
+  run --target mos6502-nes examples/nes/bricks/main.fn
 nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored all
 ```
 
 ## Where it stands
 
-`just standings` gives the 6502 beside cc65's C, and
-[the kernels](../../frontend/examples/nes/kernels/README.md) beside
+`just eval::standings` gives the 6502 beside cc65's C, and
+[the kernels](../../../examples/nes/kernels/README.md) beside
 [NESFab](https://pubby.games/nesfab.html), a language made for the NES.
 The aim for a game is a breakout written by hand in assembly,
 [NES-Breakout](https://github.com/rsandor/NES-Breakout): 2,289 bytes of

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 fn example(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../frontend/examples")
+        .join("../../examples")
         .join(name)
 }
 
@@ -712,7 +712,7 @@ fn stdin_runner_passes_input() {
 #[test]
 fn ported_programs_pass() {
     let mut files = Vec::new();
-    let probes = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../probes");
+    let probes = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/probes");
     let mut pending = vec![example("aoc"), example("libraries"), probes];
     while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {

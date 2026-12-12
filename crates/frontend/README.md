@@ -41,7 +41,7 @@ sequence, and `faun_driver::platform` reads a `Platform` off a target.
 Names, types, the coverage of clauses and arms, that functions stay second
 class, that each resource is consumed exactly once, effects, and that
 `main!` and the host meet the application's ABI. The
-[notes](../../notes/README.md) own the rules. What the syntax itself must
+[notes](../../docs/README.md) own the rules. What the syntax itself must
 keep is listed under [grammar invariants](../syntax/README.md#grammar-invariants).
 
 ## From typed definitions to pattern decisions
@@ -97,7 +97,7 @@ is compiled, so `from_nat` is lowered to Barb and evaluated there, by the
 evaluator Barb folds constants with. The blessing still says nothing of
 what `from_nat` means, which is whatever its code returns.
 
-The notes own the rules themselves: [numbers](../../notes/values/numbers.md)
-for numerals, [operators](../../notes/forms/operators.md) for operators,
-and [methods](../../notes/forms/methods.md) for the members a type gets
+The notes own the rules themselves: [numbers](../../docs/language/values/numbers.md)
+for numerals, [operators](../../docs/language/forms/operators.md) for operators,
+and [methods](../../docs/language/forms/methods.md) for the members a type gets
 without declaring them.

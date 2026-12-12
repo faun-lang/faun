@@ -1,0 +1,45 @@
+name: Release binaries
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  binary:
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: x86_64-linux
+          - runner: macos-15
+            platform: aarch64-macos
+          - runner: windows-latest
+            platform: x86_64-windows
+            extension: .exe
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --release
+      - name: Test the standalone compiler and package it
+        env:
+          BINARY: faun${{ matrix.extension }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir dist
+          cp "target/release/$BINARY" LICENSE dist/
+          "dist/$BINARY" run examples/hello.fn
+          "dist/$BINARY" test examples/squares.fn
+          tar -czf "faun-$PLATFORM.tar.gz" -C dist "$BINARY" LICENSE
+      - name: Attach the archive to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" faun-*.tar.gz --repo "$GITHUB_REPOSITORY"

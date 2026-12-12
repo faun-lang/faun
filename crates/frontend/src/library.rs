@@ -216,8 +216,8 @@ mod tests {
     fn preserves_checked_library() {
         let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
         let checked = library.types.typed.clone();
-        let entry =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/benchmarks-game/n-body/main.fn");
+        let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/benchmarks-game/n-body/main.fn");
         let LoadedWithLibrary {
             loaded,
             names,
@@ -263,7 +263,7 @@ mod tests {
         let error = Library::load(&standard::built_in_root(), entry, invalid).unwrap_err();
         assert!(error.to_string().contains("snapshot is unreadable"));
 
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("std/std.fn");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/std.fn");
         let library = Library::load(&root, entry, invalid).unwrap();
         assert!(library.names.prelude.is_some());
     }
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn snapshot_preserves_compiler_output() {
         let snapshot = standard_snapshot().unwrap();
-        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         let mut entries = Vec::new();
         programs(&examples, &mut entries);
         entries.sort();

@@ -16,11 +16,7 @@
       # crate's.
       cargoToml = builtins.fromTOML (builtins.readFile ./crates/cli/Cargo.toml);
       workspace = builtins.fromTOML (builtins.readFile ./Cargo.toml);
-      # What the tests run beside the compiler: the backends' programs on
-      # wasmtime and cc65's sim65, and gzip, which the flate tests read
-      # their output back with. The dev shell has them for `just test`, and
-      # the package's check for `cargo test`; each shell brings its own
-      # Python, which the tests read back with too.
+      # Shared by the package checks and the full test shell.
       testTools =
         pkgs: with pkgs; [
           wasmtime
@@ -82,36 +78,20 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          # Every tool but Python, which the evaluator's shell takes with a
-          # library the default one has no use for.
-          tools =
-            with pkgs;
-            [
-              just
-              dprint
-              fd
-              ripgrep
-              nixfmt
-              cargo
-              rustc
-              clippy
-              rustfmt
-              rust-analyzer
-              # `just test` runs the tests with nextest.
-              cargo-nextest
-              # `just tree-sitter` generates the grammar from grammar.js,
-              # which tree-sitter evaluates with node.
-              tree-sitter
-              nodejs
-              # The benchmarks game's C pidigits does its arithmetic with GMP,
-              # and the C twins of the compression workloads compress with zlib.
-              gmp
-              zlib
-            ]
-            ++ testTools pkgs;
+          tools = with pkgs; [
+            just
+            cargo
+            rustc
+            clippy
+            rustfmt
+            rust-analyzer
+            dprint
+            nixfmt
+          ];
+          tests = tools ++ [ pkgs.cargo-nextest ];
           # cc65's sim65 saying, where `SIM65_METRICS` is set, how many cycles
           # a program took and how many bytes of memory it wrote. Only the
-          # simulator is built, the rest of cc65 being the default shell's.
+          # simulator is built, the regular cc65 supplies the other tools.
           sim65 = pkgs.gccStdenv.mkDerivation {
             pname = "sim65-metrics";
             inherit (pkgs.cc65) version src;
@@ -129,16 +109,32 @@
         in
         {
           default = pkgs.mkShell {
-            packages = tools ++ [ (testPython pkgs) ];
+            packages = tools ++ [ pkgs.python3 ];
           };
-          # What `just eval` measures with, as RATCHET.md says: kept out of
+          test = pkgs.mkShell {
+            packages =
+              tests
+              ++ testTools pkgs
+              ++ [
+                (testPython pkgs)
+                pkgs.tree-sitter
+                pkgs.nodejs
+                pkgs.fd
+              ];
+          };
+          # What `just eval::compare` measures with, as RATCHET.md says: kept out of
           # the default shell so that everyday work and CI need not fetch a
           # second C compiler or build an emulator.
           eval = pkgs.mkShell {
-            packages = tools ++ [
-              pkgs.wasm-tools
-              (pkgs.python3.withPackages (python: [ python.wasmtime ]))
-            ];
+            packages =
+              tools
+              ++ testTools pkgs
+              ++ [
+                pkgs.gmp
+                pkgs.zlib
+                pkgs.wasm-tools
+                (pkgs.python3.withPackages (python: [ python.wasmtime ]))
+              ];
             # Named rather than put on the path: a cross compiler there
             # would become the shell's `CC`, and this sim65 is not the tests'.
             WASI_CC = wasiCc;
@@ -149,7 +145,7 @@
           # Nintendo Entertainment System. Kept out of the default shell as
           # the evaluator's tools are, being a gigabyte to fetch.
           nes = pkgs.mkShell {
-            packages = tools ++ [
+            packages = tests ++ [
               pkgs.python3
               pkgs.mesen
             ];
@@ -158,7 +154,7 @@
           # run --target x86_64-windows`. The prefix is the tests' own, so
           # that they neither read nor change one a person uses.
           windows = pkgs.mkShell {
-            packages = tools ++ [
+            packages = tests ++ [
               pkgs.python3
               pkgs.wine64Packages.minimal
             ];
