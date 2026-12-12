@@ -9,7 +9,7 @@
 //!
 //! Parsing resumes at the line after an error, so one run finds them all.
 
-use super::ast::Item;
+use super::ast::Module;
 use super::ast::{
     Align, Arm, Arrow, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export,
     ExportsDecl, Exposure, Expr, ExprId, ExprKind, Field, Guarded, HeaderDecl, HeaderField,
@@ -26,7 +26,7 @@ type Parsed<T> = Result<T, SyntaxError>;
 /// The parser skips the rest of a file once it has found this many errors.
 pub(crate) const ERRORS_SHOWN: usize = 20;
 
-pub(crate) fn file(tokens: &[Token], source: &str) -> File {
+pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
     let mut parser = Parser {
         tokens,
         source,
@@ -43,19 +43,25 @@ pub(crate) fn file(tokens: &[Token], source: &str) -> File {
         grouping.add_line(&mut parser.tree, line, span);
     });
     let Grouped { items, first_error } = grouping.finish();
+    if parser.errors.len() >= ERRORS_SHOWN {
+        parser.errors.truncate(ERRORS_SHOWN);
+        parser.errors[0].advice.notes.push(format!(
+            "the compiler stops reading a file after {ERRORS_SHOWN} errors"
+        ));
+    }
     File {
-        items,
+        module: Module {
+            items,
+            tree: parser.tree,
+        },
         first_error,
-        tree: parser.tree,
         errors: parser.errors,
     }
 }
 
-/// Where any line failed to parse, the errors of those lines are reported.
 pub(crate) struct File {
-    pub(crate) items: Vec<Item>,
+    pub(crate) module: Module,
     pub(crate) first_error: Option<SyntaxError>,
-    pub(crate) tree: Tree,
     pub(crate) errors: Vec<SyntaxError>,
 }
 

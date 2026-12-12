@@ -1,9 +1,8 @@
 use std::fmt;
 
-use super::ast::Module;
-use super::ast::Span;
-use super::diagnostic::{Advice, Advised};
-use super::source::SourceId;
+use super::ast::{Module, Span};
+use super::diagnostic::{Advice, Advised, Diagnostic};
+use super::source::{Source, SourceId};
 
 /// A lexical or grammatical error at a source position.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +36,7 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Parse the currently implemented strict subset of Ori source syntax.
+/// Parse a standalone Faun module.
 ///
 /// The parser retains byte spans into `source`; it does not allocate strings
 /// for names. Parsing performs no name resolution, typing, or lowering.
@@ -65,14 +64,7 @@ pub fn parse(source: &str) -> Result<Module, ParseError> {
 /// Panics only on a target whose address space cannot represent a `u32` byte
 /// offset; such a target cannot hold a maximum-size accepted source.
 pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError> {
-    let module = faun_syntax::parse(source).map_err(|errors| {
-        let mut errors = errors.into_iter().map(|error| syntax(source, error));
-        let mut first = errors
-            .next()
-            .expect("a parse failure must include a diagnostic");
-        first.also = errors.collect();
-        first
-    })?;
+    let module = faun_syntax::parse(source).map_err(|errors| parse_errors(source, errors))?;
     Ok(Module {
         source: source_id,
         items: module.items,
@@ -80,42 +72,53 @@ pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError>
     })
 }
 
-/// A syntax error, with what it advises.
-fn syntax(source: &str, error: faun_syntax::SyntaxError) -> ParseError {
+pub(crate) fn parse_module(file: &Source) -> Result<Module, Diagnostic> {
+    parse_in(file.text(), file.id()).map_err(|error| error.into_diagnostic(file))
+}
+
+fn parse_errors(source: &str, errors: Vec<faun_syntax::SyntaxError>) -> ParseError {
+    let mut errors = errors.into_iter().map(|error| parse_error(source, error));
+    let mut first = errors
+        .next()
+        .expect("a failed parse reports at least one error");
+    first.also = errors.collect();
+    first
+}
+
+fn parse_error(source: &str, error: faun_syntax::SyntaxError) -> ParseError {
     let error = error.into_inner();
-    let mut spanned = spanned(source, error.span, error.message);
-    spanned.advice = Box::new(Advice {
-        label: error.advice.label,
-        types: None,
-        notes: error.advice.notes,
-        help: error.advice.help,
-    });
-    spanned
-}
-
-/// An error about the text `span` covers.
-fn spanned(source: &str, span: Span, message: String) -> ParseError {
-    let mut error = error_at(
-        source,
-        usize::try_from(span.start).expect("u32 fits usize"),
-        message,
-    );
-    error.end = usize::try_from(span.end).expect("u32 fits usize");
-    error
-}
-
-fn error_at(source: &str, offset: usize, message: String) -> ParseError {
+    let offset = usize::try_from(error.span.start).expect("u32 fits usize");
+    let end = usize::try_from(error.span.end).expect("u32 fits usize");
     let before = &source[..offset.min(source.len())];
     let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
     let line_start = before.rfind('\n').map_or(0, |at| at + 1);
     let column = before[line_start..].chars().count() + 1;
     ParseError {
         offset,
-        end: offset,
+        end,
         line,
         column,
-        message,
-        advice: Box::default(),
+        message: error.message,
+        advice: Box::new(Advice {
+            label: error.advice.label,
+            types: None,
+            notes: error.advice.notes,
+            help: error.advice.help,
+        }),
         also: Vec::new(),
+    }
+}
+
+impl ParseError {
+    pub(crate) fn into_diagnostic(self, file: &Source) -> Diagnostic {
+        let mut diagnostic = Diagnostic::new(self.message)
+            .at(file, Span::new(self.offset, self.end))
+            .advised(*self.advice);
+        diagnostic.also = self
+            .also
+            .into_iter()
+            .map(|error| error.into_diagnostic(file))
+            .collect();
+        diagnostic
     }
 }

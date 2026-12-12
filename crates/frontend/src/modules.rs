@@ -4,7 +4,6 @@
 //! The compiler exposes the target's host at the virtual path `std.host`.
 //! Only a package's root module may declare its dependencies.
 
-// Keeping the state transitions together makes loading easier to audit.
 #![allow(
     clippy::too_many_lines,
     clippy::useless_let_if_seq,
@@ -12,6 +11,7 @@
 )]
 
 mod errors;
+mod graph;
 mod similar;
 
 use rustc_hash::FxHashMap as HashMap;
@@ -24,9 +24,9 @@ use super::ast::{
     HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
-use super::packages::{DependencyScope, PackageError, PackageUrl, Packages};
+use super::packages::{self, DependencyScope, DependencySpec, PackageError, PackageUrl, Packages};
 use super::spelling::closest;
-use super::{ParseError, Source, SourceId, Sources, Symbol, Symbols, parse_in};
+use super::{Source, SourceId, Sources, Symbol, Symbols};
 use errors::{LoadError, ModuleFileError, NotExportedCause, OtherName};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -190,6 +190,23 @@ impl LoadedProgram {
         &self.modules[id.index()]
     }
 
+    /// # Panics
+    /// Panics if the module or its source is missing from this program.
+    #[must_use]
+    pub fn source(&self, id: ModuleId) -> &Source {
+        self.sources
+            .get(self.module(id).source)
+            .expect("a loaded module has a source")
+    }
+
+    /// Includes dependencies declared but never imported.
+    ///
+    /// # Errors
+    /// Reports invalid package headers.
+    pub fn declared_dependencies(&self) -> Result<Vec<DependencySpec>, Diagnostic> {
+        packages::dependencies(&self.module(self.entry).syntax, self.source(self.entry))
+    }
+
     pub(crate) fn view(&self) -> Modules<'_> {
         Modules {
             symbols: &self.symbols,
@@ -225,7 +242,7 @@ pub fn load_program(
     prelude: &Path,
     host: &Path,
 ) -> Result<LoadedProgram, Diagnostic> {
-    load_program_using(entry, prelude, host, &Packages::default())
+    load_program_using(entry, prelude, host, Packages::default())
 }
 
 /// Supplies [`load_program`] with resolved URL dependencies.
@@ -236,7 +253,7 @@ pub fn load_program_using(
     entry: &Path,
     prelude: &Path,
     host: &Path,
-    packages: &Packages,
+    packages: Packages,
 ) -> Result<LoadedProgram, Diagnostic> {
     Loader::standard(prelude)?.load_package(entry, host, packages)
 }
@@ -348,7 +365,6 @@ pub(crate) struct Loader {
     packages_of: Vec<usize>,
     #[serde(serialize_with = "crate::sorted::map")]
     loaded: HashMap<PathBuf, ModuleId>,
-    visiting: Vec<PathBuf>,
     /// The prelude's own modules do not see its exports.
     prelude: Option<Interface>,
     /// The host cannot import itself.
@@ -431,9 +447,9 @@ impl Loader {
         mut self,
         entry: &Path,
         host: &Path,
-        packages: &Packages,
+        packages: Packages,
     ) -> Result<LoadedProgram, Diagnostic> {
-        self.fetched = packages.clone();
+        self.fetched = packages;
         let prelude = self.prelude();
         let root = self.package_at(host);
         let host_id = self.load_module(host, Loading::Package(root))?;
@@ -493,203 +509,17 @@ impl Loader {
         }
     }
 
-    fn load_module(
-        &mut self,
-        written: &Path,
-        loading: Loading<'_>,
-    ) -> Result<ModuleId, Diagnostic> {
-        // Built-in module names are already canonical.
-        let built_in = crate::standard::built_in(written);
-        let path = match built_in {
-            Some(_) => written.to_path_buf(),
-            None => written
-                .canonicalize()
-                .map_err(|error| unreadable(written, &error))?,
-        };
-        if let Some(&id) = self.loaded.get(&path) {
-            return Ok(id);
-        }
-        if let Some(first) = self.visiting.iter().position(|visited| *visited == path) {
-            return Err(import_cycle(&self.visiting[first..]));
-        }
-        if matches!(loading, Loading::Standard(_)) {
-            self.standard_root = path.parent().map(Path::to_path_buf);
-        }
-        let text = match built_in {
-            Some(text) => text.to_owned(),
-            // Reading a device or a pipe may block indefinitely.
-            None if !path.is_file() => {
-                return Err(unreadable(&path, &"not a file"));
-            }
-            None => fs::read_to_string(&path).map_err(|error| unreadable(&path, &error))?,
-        };
-        let name = self.shown(&path);
-        let source = self.sources.add(name, text.clone());
-        let syntax = parse_in(&text, source).map_err(|error| {
-            let text = self.sources.get(source).expect("the source just added");
-            let to_diagnostic = |error: &ParseError| {
-                Diagnostic::new(error.message.clone())
-                    .at(text, Span::new(error.offset, error.end))
-                    .advised((*error.advice).clone())
-            };
-            let mut diagnostic = to_diagnostic(&error);
-            diagnostic.also = error.also.iter().map(to_diagnostic).collect();
-            diagnostic
-        })?;
-        let file = self
-            .sources
-            .get(source)
-            .expect("the source just added")
-            .clone();
-        let root = self.root(loading, &syntax, &path, source)?;
-        let id =
-            ModuleId(u32::try_from(self.pending.len()).expect("fewer than 2^32 loaded modules"));
-        let namespace_text = self.namespace(&path, id);
-        let namespace = self.symbols.intern(&namespace_text);
-        let own = declarations(&syntax, &file, namespace, &mut self.symbols)?;
-
-        // Reserve the ID now so an import cycle can name the module.
-        self.pending.push(LoadedModule {
-            id,
-            path: path.clone(),
-            source,
-            syntax,
-            namespace,
-            scope: Interface::default(),
-            public: Interface::default(),
-            import_sources: Vec::new(),
-        });
-        self.packages_of.push(root.package);
-        self.visiting.push(path.clone());
-
-        let syntax = &self.pending[id.index()].syntax;
-        let imports: Vec<_> = syntax
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| match item {
-                Item::Import(import) => Some(ImportPath {
-                    item_index: index,
-                    span: import.span,
-                    parts: syntax.tree[import.path]
-                        .iter()
-                        .map(|part| part.text(&text).to_owned())
-                        .collect(),
-                    part_spans: syntax.tree[import.path].iter().map(|part| part.0).collect(),
-                }),
-                _ => None,
-            })
-            .collect();
-        let mut linked_imports = Vec::with_capacity(imports.len());
-        let standard = self.standard.as_ref().map(|standard| ImportSource {
-            path: "std".to_owned(),
-            module: standard.module,
-        });
-        let mut import_sources: Vec<_> = standard.into_iter().collect();
-        for ImportPath {
-            item_index,
-            span,
-            parts: path_parts,
-            part_spans,
-        } in imports
-        {
-            let dependency = if path_parts == ["std", "host"] {
-                self.host
-                    .ok_or_else(|| LoadError::HostImportsItself.at(&file, span))?
-            } else if let Some(package) = self
-                .package_root(&root, &path_parts[0])
-                .map_err(|diagnostic| diagnostic.or_at(&file, span))?
-            {
-                self.exported_module(package, &path_parts)
-                    .map_err(|not_public| {
-                        let at = part_spans[not_public.at];
-                        self.not_public(package, &path_parts, &not_public)
-                            .at(&file, at)
-                    })?
-            } else {
-                let module = module_path(&root.directory, &path_parts).map_err(|error| {
-                    let written = part_spans[0].through(part_spans[part_spans.len() - 1]);
-                    LoadError::ImportedModule {
-                        path: path_parts.join("."),
-                        similar: similar::module(self, &root, &path_parts, &path),
-                        error,
-                    }
-                    .at(&file, written)
-                })?;
-                self.load_module(&module, Loading::Within(&root))
-                    .map_err(|diagnostic| diagnostic.or_at(&file, span))?
-            };
-            linked_imports.push(LinkedImport {
-                item_index,
-                dependency,
-            });
-            import_sources.push(ImportSource {
-                path: path_parts.join("."),
-                module: dependency,
-            });
-        }
-        self.visiting.pop();
-        if let Some(clash) =
-            module_name_clash(&linked_imports, &self.pending[id.index()].syntax, &file)
-        {
-            return Err(clash);
-        }
-
-        let mut scope = self.prelude.clone().unwrap_or_default();
-        for LinkedImport {
-            item_index,
-            dependency,
-        } in linked_imports
-        {
-            let imported = &self.pending[dependency.index()];
-            expose_import(
-                &mut scope,
-                ImportedModule {
-                    id: dependency,
-                    face: &imported.public,
-                    own_package: (self.packages_of[dependency.index()] == root.package)
-                        .then_some(&imported.scope),
-                },
-                ImportItem {
-                    syntax: &self.pending[id.index()].syntax,
-                    index: item_index,
-                },
-                &file,
-                &mut self.symbols,
-            )?;
-        }
-        scope.merge(&own).map_err(|clash| {
-            let syntax = &self.pending[id.index()].syntax;
-            name_clash(clash, &self.symbols, &file, syntax)
-        })?;
-        let public = exports(
-            &self.pending[id.index()].syntax,
-            &file,
-            &scope,
-            self.prelude.as_ref(),
-            &mut self.symbols,
-        )?;
-
-        let module = &mut self.pending[id.index()];
-        module.scope = scope;
-        module.public = public;
-        module.import_sources = import_sources;
-        self.loaded.insert(path, id);
-        Ok(id)
-    }
-
     fn root(
         &self,
         loading: Loading<'_>,
         syntax: &Module,
         path: &Path,
-        source: SourceId,
+        text: &Source,
     ) -> Result<Root, Diagnostic> {
         let header = syntax.items.iter().find_map(|item| match item {
             Item::Header(header) => Some(header),
             _ => None,
         });
-        let text = self.sources.get(source).expect("the source just added");
         match (loading, header) {
             (Loading::Within(root), None) => Ok(root.clone()),
             (Loading::Package(root) | Loading::Standard(root), None) => Ok(root),
@@ -743,30 +573,6 @@ impl Loader {
                 Ok(root)
             }
         }
-    }
-
-    /// The root module of the package `name` names from inside `root`:
-    /// `std`, or one of `root`'s dependencies. None where it names neither,
-    /// so the import is a path within `root`'s own package.
-    fn package_root(&mut self, root: &Root, name: &str) -> Result<Option<ModuleId>, Diagnostic> {
-        if name == "std"
-            && let Some(standard) = &self.standard
-        {
-            return Ok(Some(standard.module));
-        }
-        let Some(dependency) = root.dependencies.get(name) else {
-            return Ok(None);
-        };
-        let package = self.package_at(&dependency.path);
-        let module = self.load_module(&dependency.path, Loading::Package(package))?;
-        self.imported.push(ImportedDependency {
-            package: root.package,
-            dependency: LoadedDependency {
-                module,
-                scope: dependency.scope,
-            },
-        });
-        Ok(Some(module))
     }
 
     /// Each name past the first is a module the one before it exports.
@@ -960,6 +766,37 @@ pub(crate) fn decoded(parts: &[Span], file: &Source) -> String {
                 .expect("literals were validated while parsing")
         })
         .collect()
+}
+
+fn import_paths(syntax: &Module, file: &Source) -> Vec<ImportPath> {
+    syntax
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            Item::Import(import) => Some(ImportPath {
+                item_index: index,
+                span: import.span,
+                parts: syntax.tree[import.path]
+                    .iter()
+                    .map(|part| part.text(file.text()).to_owned())
+                    .collect(),
+                part_spans: syntax.tree[import.path].iter().map(|part| part.0).collect(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn read_source(path: &Path, built_in: Option<&str>) -> Result<String, Diagnostic> {
+    if let Some(text) = built_in {
+        return Ok(text.to_owned());
+    }
+    // Reading a device or a pipe may block indefinitely.
+    if !path.is_file() {
+        return Err(unreadable(path, &"not a file"));
+    }
+    fs::read_to_string(path).map_err(|error| unreadable(path, &error))
 }
 
 fn unreadable(path: &Path, reason: &dyn std::fmt::Display) -> Diagnostic {
@@ -1659,6 +1496,95 @@ mod tests {
         fn host(&self) -> PathBuf {
             self.write("host/host.fn", "export {Host}\nHost : {argc: Nat}\n")
         }
+    }
+
+    struct LocalFiles;
+
+    impl packages::Fetch for LocalFiles {
+        fn fetch(&mut self, _: &PackageUrl) -> Result<PathBuf, Diagnostic> {
+            unreachable!("the fixture uses only local files")
+        }
+    }
+
+    #[test]
+    fn reuses_the_entry_and_dependency_read_during_resolution() {
+        let fixture = Fixture::new("resolved-roots");
+        fixture.write("lib/main.fn", "export {answer}\nanswer = 42\n");
+        let entry = fixture.write(
+            "main.fn",
+            "package {uses: {lib: \"lib/main.fn\"}}\nimport lib {answer}\n",
+        );
+        let packages = packages::resolve(&entry, &mut LocalFiles).unwrap();
+        fixture.write("main.fn", "@");
+        fixture.write("lib/main.fn", "@");
+        let loaded =
+            load_program_using(&entry, &fixture.empty_prelude(), &fixture.host(), packages)
+                .unwrap();
+        assert_eq!(loaded.dependencies.len(), 1);
+        for id in [loaded.entry, loaded.dependencies[0].module] {
+            let module = loaded.module(id);
+            assert_eq!(module.syntax.source, module.source);
+            assert!(
+                loaded
+                    .sources
+                    .get(module.source)
+                    .unwrap()
+                    .text()
+                    .contains("answer")
+            );
+        }
+    }
+
+    #[test]
+    fn links_a_shared_module_once() {
+        let fixture = Fixture::new("diamond");
+        let shared = fixture.write("shared.fn", "export {number}\nnumber = 42\n");
+        fixture.write(
+            "left.fn",
+            "import shared {number}\nexport {left}\nleft = number\n",
+        );
+        fixture.write(
+            "right.fn",
+            "import shared {number}\nexport {right}\nright = number\n",
+        );
+        let entry = fixture.write("main.fn", "import left {left}\nimport right {right}\n");
+        let program = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
+        assert_eq!(program.package.len(), 4);
+        let targets: Vec<_> = program
+            .package
+            .iter()
+            .flat_map(|&id| &program.module(id).import_sources)
+            .filter(|import| import.path == "shared")
+            .map(|import| import.module)
+            .collect();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0], targets[1]);
+        assert_eq!(
+            program.module(targets[0]).path,
+            shared.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn follows_a_reexport_instead_of_guessing_its_file_path() {
+        let fixture = Fixture::new("reexport");
+        let tools_path = fixture.write("lib/inner/tools.fn", "export {answer}\nanswer = 42\n");
+        fixture.write("lib/main.fn", "import inner.tools\nexport {tools}\n");
+        let entry = fixture.write(
+            "main.fn",
+            "package {uses: {lib: \"lib/main\"}}\nimport lib.tools {answer}\n",
+        );
+        let program = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
+        let entry = program.module(program.entry);
+        let target = entry
+            .import_sources
+            .iter()
+            .find(|import| import.path == "lib.tools")
+            .unwrap();
+        assert_eq!(
+            program.module(target.module).path,
+            tools_path.canonicalize().unwrap()
+        );
     }
 
     #[test]

@@ -509,7 +509,7 @@ pub(crate) fn repository_sources() -> impl Iterator<Item = (String, String)> {
 fn parse_with_both(grammar: &Grammar, label: &str, source: &str) -> bool {
     let tokens = lex::lex(source).expect("a small source");
     let grammar_reads = grammar.reads(&tokens);
-    let parser_reads = super::grammar::file(&tokens, source).errors.is_empty();
+    let parser_reads = super::grammar::parse(&tokens, source).errors.is_empty();
     assert_eq!(
         grammar_reads.is_ok(),
         parser_reads,

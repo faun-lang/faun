@@ -459,7 +459,7 @@ fn evaluate_expectations(
     } = faun_frontend::lower_tests_to_barb_using(
         entry,
         &faun_driver::platform(&X86_64Linux),
-        &faun_frontend::packages::Packages::default(),
+        faun_frontend::packages::Packages::default(),
         reporting,
     )
     .unwrap_or_else(|error| panic!("{}", error.message));
