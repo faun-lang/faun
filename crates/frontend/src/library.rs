@@ -66,7 +66,7 @@ impl StandardLibrary<'_> {
         self,
         entry: &Path,
         host: &Path,
-        packages: &Packages,
+        packages: Packages,
     ) -> Result<LoadedWithLibrary, Diagnostic> {
         if let Self::Snapshot(bytes) = self {
             let library = Library::read(bytes)?;
@@ -178,7 +178,7 @@ impl Library {
         self,
         entry: &Path,
         host: &Path,
-        packages: &Packages,
+        packages: Packages,
     ) -> Result<LoadedWithLibrary, Diagnostic> {
         Ok(LoadedWithLibrary {
             loaded: self.loader.load_package(entry, host, packages)?,
@@ -201,7 +201,7 @@ mod tests {
             loaded,
             mut earlier,
         } = library
-            .load_package(&entry, &crate::test_host(), &Packages::default())
+            .load_package(&entry, &crate::test_host(), Packages::default())
             .unwrap();
         let crate::ResolvedProgram {
             program,
@@ -258,7 +258,7 @@ mod tests {
         let platform = crate::test_platform();
         let host = crate::host_path(&platform).unwrap();
         let compile = |entry: &Path, library: StandardLibrary<'_>| match library
-            .load_package(entry, &host, &Packages::default())
+            .load_package(entry, &host, Packages::default())
             .and_then(|package| crate::check_loaded(package, &platform))
             .map(|checked| checked.output)
         {
