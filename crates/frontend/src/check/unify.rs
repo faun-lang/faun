@@ -311,27 +311,22 @@ impl Infer {
                 resolved
             }
             View::Rigid(_) => ty,
-            View::Named(name, arguments) => {
-                let resolved = self.resolve_all(arguments);
-                if resolved == arguments {
-                    return ty;
-                }
-                Ty::named(name, resolved)
-            }
+            View::Named(name, arguments) => changed(arguments, |part| self.resolve(part))
+                .map_or(ty, |args| Ty::named(name, args)),
             View::Function(parameters, result) => {
-                let (resolved, resolved_result) =
-                    (self.resolve_all(parameters), self.resolve(result));
-                if resolved == parameters && resolved_result == result {
-                    return ty;
-                }
-                Ty::function(resolved, ty.arrow(), resolved_result)
+                map_function(ty, parameters, result, |part| self.resolve(part))
             }
             // Flatten a linked tail into the row so only an unbound tail can
             // remain.
             View::Variants(tags, tail) => {
                 let mut tags: Vec<_> = tags
                     .iter()
-                    .map(|(name, fields)| (*name, self.resolve_all(fields)))
+                    .map(|(name, fields)| {
+                        (
+                            *name,
+                            fields.iter().map(|field| self.resolve(*field)).collect(),
+                        )
+                    })
                     .collect();
                 let tail = tail.map(|tail| self.resolve(tail));
                 let tail = match tail.map(Ty::view) {
@@ -359,17 +354,9 @@ impl Infer {
                 Ty::record(fields, tail)
             }
             View::Tuple(members) => {
-                let resolved = self.resolve_all(members);
-                if resolved == members {
-                    return ty;
-                }
-                Ty::tuple(resolved)
+                changed(members, |part| self.resolve(part)).map_or(ty, Ty::tuple)
             }
         }
-    }
-
-    fn resolve_all(&self, types: &[Ty]) -> Vec<Ty> {
-        types.iter().map(|ty| self.resolve(*ty)).collect()
     }
 
     pub(super) fn unify(
@@ -896,32 +883,58 @@ pub(super) fn substitute(ty: impl Into<Ty>, replacements: &HashMap<u32, Ty>) -> 
     })
 }
 
+/// Interned types already own their parts. Copy only when a part changes,
+/// visiting each part once even when substitutions allocate fresh variables.
+fn changed(types: &[Ty], mut apply: impl FnMut(Ty) -> Ty) -> Option<Vec<Ty>> {
+    let mut result = None;
+    for (at, &ty) in types.iter().enumerate() {
+        let next = apply(ty);
+        if next != ty {
+            result.get_or_insert_with(|| types.to_vec())[at] = next;
+        }
+    }
+    result
+}
+
+fn map_function(ty: Ty, parameters: &[Ty], result: Ty, apply: impl Fn(Ty) -> Ty) -> Ty {
+    let args = changed(parameters, &apply);
+    let mapped = apply(result);
+    if args.is_none() && mapped == result {
+        return ty;
+    }
+    Ty::function(
+        args.unwrap_or_else(|| parameters.to_vec()),
+        ty.arrow(),
+        mapped,
+    )
+}
+
 pub(super) fn replaced(ty: impl Into<Ty>, leaf: &impl Fn(Ty) -> Option<Ty>) -> Ty {
     let ty = ty.into();
     if !ty.has_variables() {
         return ty;
     }
-    let all = |types: &[Ty]| -> Vec<Ty> { types.iter().map(|ty| replaced(*ty, leaf)).collect() };
+    let replace = |ty| replaced(ty, leaf);
     match ty.view() {
         View::Var(_) | View::Rigid(_) => leaf(ty).unwrap_or(ty),
-        View::Named(name, arguments) => Ty::named(name, all(arguments)),
-        View::Function(parameters, result) => {
-            Ty::function(all(parameters), ty.arrow(), replaced(result, leaf))
+        View::Named(name, arguments) => {
+            changed(arguments, replace).map_or(ty, |args| Ty::named(name, args))
         }
+        View::Function(parameters, result) => map_function(ty, parameters, result, replace),
         View::Variants(tags, tail) => Ty::variants(
             tags.iter()
-                .map(|(name, fields)| (*name, all(fields)))
+                .map(|(name, fields)| (*name, fields.iter().copied().map(replace).collect()))
                 .collect(),
-            tail.map(|tail| replaced(tail, leaf)),
+            tail.map(replace),
         ),
         View::Record(fields, tail) => Ty::record(
             fields
                 .iter()
                 .map(|(name, ty)| (*name, replaced(*ty, leaf)))
                 .collect(),
-            tail.map(|tail| replaced(tail, leaf)),
+            tail.map(replace),
         ),
-        View::Tuple(members) => Ty::tuple(all(members)),
+        View::Tuple(members) => changed(members, replace).map_or(ty, Ty::tuple),
     }
 }
 
@@ -1051,6 +1064,32 @@ pub(super) const OTHER_REST: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn substitutions_visit_unchanged_and_changed_parts_once_in_order() {
+        use crate::ast::Arrow;
+        let args = vec![Ty::var(0), Ty::var(1), Ty::var(2)];
+        let ty = Ty::function(args.clone(), Arrow::Pure, Ty::var(3));
+        let visited = RefCell::new(Vec::new());
+        let mapped = replaced(ty, &|leaf| {
+            visited.borrow_mut().push(leaf);
+            (leaf == Ty::var(1)).then_some(Ty::rigid(5))
+        });
+        assert_eq!(
+            *visited.borrow(),
+            [Ty::var(0), Ty::var(1), Ty::var(2), Ty::var(3)]
+        );
+        assert_eq!(
+            mapped,
+            Ty::function(
+                vec![Ty::var(0), Ty::rigid(5), Ty::var(2)],
+                Arrow::Pure,
+                Ty::var(3)
+            )
+        );
+        let result_only = replaced(ty, &|leaf| (leaf == Ty::var(3)).then_some(Ty::rigid(6)));
+        assert_eq!(result_only, Ty::function(args, Arrow::Pure, Ty::rigid(6)));
+    }
 
     fn produced_id(infer: &mut Infer) -> u32 {
         match infer.fresh_produced().view() {
