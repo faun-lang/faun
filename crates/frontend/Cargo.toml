@@ -24,3 +24,7 @@ faun-barb = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "barb"
+harness = false
