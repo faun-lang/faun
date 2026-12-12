@@ -15,7 +15,7 @@ use support::{Checked, Package, Ran, faun};
 
 fn example(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../frontend/examples/nes")
+        .join("../../examples/nes")
         .join(name)
 }
 

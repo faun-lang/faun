@@ -7,6 +7,6 @@ its system calls, and the image.
 
 ```sh
 nix develop -c cargo build --locked --release -p faun
-target/release/faun build crates/frontend/examples/hello.fn -o target/hello
-target/release/faun emit target crates/frontend/examples/hello.fn
+target/release/faun build examples/hello.fn -o target/hello
+target/release/faun emit target examples/hello.fn
 ```

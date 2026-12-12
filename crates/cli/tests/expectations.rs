@@ -443,7 +443,7 @@ fn standard_library_passes() {
 ))]
 #[test]
 fn checks_standard_library_source() {
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .env("FAUN_STD", &source)
         .arg("test")
@@ -683,8 +683,7 @@ fn reads_float_from_stdin() {
 #[test]
 #[ignore = "longer than the rest of the suite; run with --run-ignored only"]
 fn floats_follow_ieee() {
-    let floats =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../frontend/examples/floats");
+    let floats = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/floats");
     for (entry, count) in [("f32.fn", 105), ("f64.fn", 75)] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .arg("test")

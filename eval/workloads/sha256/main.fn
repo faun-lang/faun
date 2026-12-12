@@ -3,7 +3,7 @@
 
 package {
   uses: {
-    sha256: "../../../crates/frontend/examples/libraries/sha256/src/sha256"
+    sha256: "../../../examples/libraries/sha256/src/sha256"
   }
 }
 

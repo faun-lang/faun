@@ -31,7 +31,7 @@ check:
 
 # Run the test suite: every test at once, the doc tests nextest skips, then the tree-sitter grammar's
 test:
-    python3 -B crates/frontend/examples/benchmarks-game/test_lab.py
+    python3 -B examples/benchmarks-game/test_lab.py
     python3 -B eval/test_ratchet.py
     cargo nextest run --workspace
     cargo test --workspace --doc
@@ -70,18 +70,18 @@ helix:
 # Score the benchmarks-game programs against the game's C programs; `--game` measures at its sizes
 benchmarks-game *args:
     cargo build --release -q -p faun
-    python3 crates/frontend/examples/benchmarks-game/run.py {{ args }}
+    python3 examples/benchmarks-game/run.py {{ args }}
 
 # Verify and compare x86 compilers and sources; run from the trusted prep tree
 codegen-lab *args:
-    python3 -B crates/frontend/examples/benchmarks-game/lab.py {{ args }}
+    python3 -B examples/benchmarks-game/lab.py {{ args }}
 
 # Time the benchmark programs pinned to `cpu`; `--faun LABEL=PATH` compares compilers
 bench cpu *args:
     cargo build --release -q -p faun
-    python3 crates/frontend/examples/bench/run.py --cpu {{ cpu }} {{ args }}
+    python3 examples/bench/run.py --cpu {{ cpu }} {{ args }}
 
-# Score this checkout (or a revision) against origin/main, or a named incumbent; `--log` appends the row, its idea the commit's subject or `--idea TEXT`; see RATCHET.md
+# Score this checkout (or a revision) against origin/main, or a named incumbent; `--log` appends the row, its idea the commit's subject or `--idea TEXT`; see eval/RATCHET.md
 [positional-arguments]
 eval *args:
     nix develop .#eval --command python3 eval/ratchet.py eval "$@"
@@ -91,10 +91,10 @@ eval *args:
 noise *args:
     nix develop .#eval --command python3 eval/ratchet.py noise "$@"
 
-# On the trunk after a merge: measure origin/main against itself and write ratchet/standings.md, Faun beside C, from that report
+# On the trunk after a merge: measure origin/main against itself and write eval/ratchet/standings.md, Faun beside C, from that report
 standings:
     just noise
-    python3 eval/ratchet.py standings > ratchet/standings.md
+    python3 eval/ratchet.py standings > eval/ratchet/standings.md
 
 # Write every refused program's .err, and Barb's table of the standard's float code, from what the compiler says now; read the diff
 bless:
@@ -103,7 +103,7 @@ bless:
 
 # Run the standard library's expectations, read from its source so an edit needs no rebuild
 test-std:
-    FAUN_STD=crates/frontend/std cargo run -q -- test crates/frontend/std/std.fn
+    FAUN_STD=std cargo run -q -- test std/std.fn
 
 # Generate random programs and run each on the interpreter and every target; a disagreement is shrunk and written to fuzz-findings. `--seed N --count 1` replays a seed, `--seconds`, `--jobs`, `--targets` bound the run, and `--incumbent FAUN` instead compares this compiler's wasm32 fuel and memory with another's; see crates/fuzz/README.md
 [positional-arguments]

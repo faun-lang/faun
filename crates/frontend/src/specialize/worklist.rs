@@ -368,7 +368,10 @@ mod tests {
     /// The error for a definition of `utilities.fn` once one it reaches is
     /// lost.
     fn error_without(lost: &str, entry: &str) -> String {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
         let checked = crate::checked_for_test(&root.join("examples/utilities.fn"));
         let crate::Checked {
             mut program,
@@ -382,7 +385,7 @@ mod tests {
         cx.package = vec![entry.module];
         cx.report(monomorphize_from_entry(&program, &cx, entry))
             .unwrap_err()
-            .relative_to(root)
+            .relative_to(&root)
             .to_string()
     }
 

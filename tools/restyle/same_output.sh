@@ -17,7 +17,7 @@ while IFS= read -r program; do
   new_image="$(ls "$out"/new* 2>/dev/null | head -1)"
   if [ $a -eq $b ] && [ -n "$base_image" ] && cmp -s "$base_image" "$new_image"; then same=$((same+1)); else differ=$((differ+1)); echo "DIFFERS: $program"; fi
   rm -f "$out"/base* "$out"/new*
-done < <(grep -rlE '^main!?( *:|\()' --include='*.fn' crates/frontend/examples eval probes 2>/dev/null | sort)
+done < <(grep -rlE '^main!?( *:|\()' --include='*.fn' examples eval 2>/dev/null | sort)
 rm -rf "$out"
 echo "$target: $same identical, $differ differ, $skipped built by neither"
 [ "$differ" -eq 0 ]

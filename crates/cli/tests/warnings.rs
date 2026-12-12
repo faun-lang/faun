@@ -62,12 +62,7 @@ fn warning_is_yellow() {
 fn repository_has_no_warnings() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut programs = Vec::new();
-    for directory in [
-        "crates/frontend/examples",
-        "crates/core/tests",
-        "probes",
-        "eval",
-    ] {
+    for directory in ["examples", "crates/core/tests", "eval"] {
         collect_programs(&root.join(directory), &mut programs);
     }
     assert!(programs.len() >= 300, "{}", programs.len());
@@ -115,7 +110,7 @@ fn warnings_of(program: &Path) -> Option<String> {
 
 #[test]
 fn standard_library_has_no_warnings() {
-    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std");
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["check", "--deny-warnings", "--target", "x86_64-linux"])
         .arg(library.join("std.fn"))

@@ -43,7 +43,7 @@ fn run_within(package: &Package) -> Command {
 #[cfg_attr(not(windows), ignore = "needs Wine, which the `windows` shell has")]
 fn probes_match_their_twins() {
     let mut count = 0;
-    for entry in std::fs::read_dir(repository("probes")).unwrap() {
+    for entry in std::fs::read_dir(repository("eval/probes")).unwrap() {
         let probe = entry.unwrap().path();
         let Ok(sizes) = std::fs::read_to_string(probe.join("sizes")) else {
             continue;
@@ -72,7 +72,7 @@ fn expectations_hold() {
         "libraries/datetime/src/datetime.fn",
         "libraries/flate/src/flate.fn",
     ] {
-        let entry = repository("crates/frontend/examples").join(package);
+        let entry = repository("examples").join(package);
         let tested = support::faun(&["test", "--target", TARGET], &entry, &[], b"");
         assert_eq!(tested.status, Some(0), "{package}: {}", tested.stderr);
     }

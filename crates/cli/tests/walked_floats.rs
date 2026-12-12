@@ -15,8 +15,8 @@ use faun_core::targets::{SymbolTable, Target};
 use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
 
-fn crates_directory() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+fn repository() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 #[derive(Clone, Copy)]
@@ -36,9 +36,9 @@ struct Program {
 /// routines walked.
 #[expect(clippy::too_many_lines, reason = "one list of every program")]
 fn collect_programs() -> Vec<Program> {
-    let game = crates_directory().join("frontend/examples/benchmarks-game");
-    let kernels = crates_directory().join("../eval/workloads");
-    let examples = crates_directory().join("frontend/examples");
+    let game = repository().join("examples/benchmarks-game");
+    let kernels = repository().join("eval/workloads");
+    let examples = repository().join("examples");
     let mut programs: Vec<Program> = [
         ("binary-trees", Input::Argument("10")),
         ("fannkuch-redux", Input::Argument("7")),
@@ -76,7 +76,7 @@ fn collect_programs() -> Vec<Program> {
             input,
         }),
     );
-    let mut probes: Vec<_> = std::fs::read_dir(crates_directory().join("../probes"))
+    let mut probes: Vec<_> = std::fs::read_dir(repository().join("eval/probes"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.join("sizes").exists())
@@ -183,10 +183,9 @@ fn run(image: &[u8], backend: Backend, input: Input, path: &Path) -> Finished {
 fn input_bytes(input: Input) -> Vec<u8> {
     match input {
         Input::Argument(_) | Input::Nothing => Vec::new(),
-        Input::Fasta => std::fs::read(
-            crates_directory().join("frontend/examples/benchmarks-game/fasta/1000.out"),
-        )
-        .unwrap(),
+        Input::Fasta => {
+            std::fs::read(repository().join("examples/benchmarks-game/fasta/1000.out")).unwrap()
+        }
         // The walk is fixed and reaches every byte value.
         Input::Bytes(count) => (0..count)
             .map(|at| u8::try_from((at * 167 + 13) % 256).unwrap())
