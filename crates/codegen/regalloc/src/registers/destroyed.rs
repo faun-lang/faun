@@ -49,12 +49,25 @@ enum Room {
 /// The registers each function may hold values in, by function.
 pub(super) struct Files {
     files: Vec<RegSet>,
+    clobbers: Vec<RegSet>,
 }
 
 impl Files {
     /// Every register for every function, as the convention gives.
     pub(super) const fn whole() -> Self {
-        Self { files: Vec::new() }
+        Self {
+            files: Vec::new(),
+            clobbers: Vec::new(),
+        }
+    }
+
+    /// Only the clobber mask can change when we narrow a call.
+    pub(super) fn instruction<R: Register>(&self, code: &Code<R>, id: InstId) -> super::Inst {
+        let mut inst = code.instructions[id];
+        if let Some(&mask) = self.clobbers.get(id.index()) {
+            inst.clobbers = mask;
+        }
+        inst
     }
 
     pub(super) fn of(&self, function: FunctionId) -> RegSet {
@@ -81,18 +94,18 @@ impl Files {
     }
 }
 
-/// `code` with each call's clobbers narrowed to what its callee destroys, and
-/// the file each function is allocated in.
+/// Compute each function's register file and what each call destroys.
 pub(super) fn narrow<R: Register>(
     code: &Code<R>,
     liveness: &Liveness,
     calls: &Calls,
-) -> (Code<R>, Files) {
+    homes: &[RegSet],
+) -> Files {
     let graph = Graph::of(code, calls);
     let parts = Parts::of(code, liveness);
-    let homes = super::preferred_sets(code);
-    let mut narrowed = code.clone();
+
     let mut files = Files {
+        clobbers: code.instructions.iter().map(|inst| inst.clobbers).collect(),
         files: vec![RegSet(u64::MAX); super::function_count(code)],
     };
     let mut destroyed = vec![RegSet::EMPTY; super::function_count(code)];
@@ -103,14 +116,14 @@ pub(super) fn narrow<R: Register>(
                 let part = parts.part(function);
                 let room = graph.room(function);
                 files.files[function.index()] =
-                    file(code, liveness, &homes, part, calls.unsaved, room);
+                    file(code, liveness, homes, part, calls.unsaved, room);
             }
         }
         for &function in &component {
             for site in graph.sites(function) {
                 if !component.contains(&site.callee) {
                     let callee = destroyed[site.callee.index()].union(calls.always);
-                    let clobbers = &mut narrowed.instructions[site.instruction].clobbers;
+                    let clobbers = &mut files.clobbers[site.instruction.index()];
                     *clobbers = RegSet(clobbers.0 & callee.0);
                 }
             }
@@ -119,13 +132,13 @@ pub(super) fn narrow<R: Register>(
             written
                 .union(graph.destroyed_by_tails(function, &destroyed))
                 .union(RegSet(files.of(function).0 & calls.unsaved.0))
-                .union(overwritten(&narrowed, parts.part(function)))
+                .union(overwritten(code, parts.part(function), &files))
         });
         for &function in &component {
             destroyed[function.index()] = written;
         }
     }
-    (narrowed, files)
+    files
 }
 
 /// Each function's blocks, and where liveness lays each out.
@@ -161,12 +174,12 @@ impl Parts {
 }
 
 /// What the instructions of a function overwrite besides their results.
-fn overwritten<R: Register>(code: &Code<R>, part: &Part) -> RegSet {
+fn overwritten<R: Register>(code: &Code<R>, part: &Part, files: &Files) -> RegSet {
     part.blocks
         .iter()
         .flat_map(|&block| &code.order[code.blocks[block].instructions.range()])
         .fold(RegSet::EMPTY, |set, &id| {
-            let inst = code.instructions[id];
+            let inst = files.instruction(code, id);
             set.union(inst.clobbers).union(inst.scratch)
         })
 }
