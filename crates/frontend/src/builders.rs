@@ -9,21 +9,19 @@
 use rustc_hash::FxHashSet as HashSet;
 
 use crate::Symbol;
-use crate::context::Context;
 use crate::hir as h;
 
 /// Recognize pairings from earlier modules and signatures whose aliases are
 /// already expanded.
 pub(crate) fn desugar(
     mut program: h::Program,
-    cx: &mut Context,
+    sites: &mut h::Sites,
     pairings: &mut HashSet<Symbol>,
 ) -> h::Program {
-    pairings.extend(self::pairings(&program.modules));
+    collect_pairings(&program.modules, pairings);
     if pairings.is_empty() {
         return program;
     }
-    let sites = &mut cx.sites;
     for module in &mut program.modules {
         for item in &mut module.items {
             match item {
@@ -42,27 +40,26 @@ pub(crate) fn desugar(
     program
 }
 
-fn pairings(modules: &[h::Module]) -> HashSet<Symbol> {
-    let signatures = modules
-        .iter()
-        .flat_map(|module| &module.items)
-        .flat_map(|item| {
-            let own: Box<dyn Iterator<Item = &h::SignatureDecl>> = match item {
-                h::Item::Signature(signature) => Box::new(std::iter::once(signature)),
-                h::Item::Data(data) => {
-                    Box::new(data.methods.iter().filter_map(|method| match method {
-                        h::MethodItem::Signature(signature) => Some(signature),
-                        h::MethodItem::Clause(_) => None,
-                    }))
+fn collect_pairings(modules: &[h::Module], pairings: &mut HashSet<Symbol>) {
+    for item in modules.iter().flat_map(|module| &module.items) {
+        match item {
+            h::Item::Signature(signature) => record_pairing(signature, pairings),
+            h::Item::Data(data) => {
+                for method in &data.methods {
+                    if let h::MethodItem::Signature(signature) = method {
+                        record_pairing(signature, pairings);
+                    }
                 }
-                h::Item::Clause(_) => Box::new(std::iter::empty()),
-            };
-            own
-        });
-    signatures
-        .filter(|signature| pairs(signature))
-        .map(|signature| signature.name)
-        .collect()
+            }
+            h::Item::Clause(_) => {}
+        }
+    }
+}
+
+fn record_pairing(signature: &h::SignatureDecl, pairings: &mut HashSet<Symbol>) {
+    if pairs(signature) {
+        pairings.insert(signature.name);
+    }
 }
 
 fn pairs(signature: &h::SignatureDecl) -> bool {

@@ -51,7 +51,7 @@ fn preserves_numeral_and_guard_decisions() {
             row(Pattern::Wild, &checked),
         ];
         let plan = compiler.plan(&rows, &subjects, &mut 1).unwrap();
-        assert_eq!(plan.tests_numerals(), tested);
+        assert_eq!(matches!(plan, Decision::Numeral { .. }), tested);
         assert_eq!(matches!(plan, Decision::Match { .. }), !tested);
     }
     let mut guarded = row(Pattern::Wild, &checked);
@@ -118,5 +118,59 @@ fn orders_unpacks_and_locates_errors() {
         defect("a binding's constructor is one of several")
             .at(value.site())
             .into()
+    );
+}
+
+#[test]
+fn a_failed_guard_jumps_to_the_remaining_clauses() {
+    use crate::specialize::Instance;
+
+    let files = crate::scratch::Scratch::new("joins");
+    let entry = files.write(
+        "main.fn",
+        "pick : Nat -> Nat
+pick(n) if n > 4 then 1
+pick(0) -> 2
+pick(n) -> n
+
+answer : Nat
+answer = pick(3)
+",
+    );
+    let checked = crate::checked_for_test(&entry);
+    let answer = checked
+        .program
+        .functions
+        .iter()
+        .find(|function| checked.cx.symbols.text(function.name).ends_with("$$answer"))
+        .unwrap();
+    let specialized =
+        crate::specialize::monomorphize_from_entry(&checked.program, &checked.cx, answer).unwrap();
+    let first_order = crate::callbacks::lower(specialized).unwrap();
+    let compiled = compile(first_order, &checked.cx).unwrap();
+    let pick = compiled
+        .functions
+        .iter()
+        .find(|f| {
+            matches!(f.key.instance, Instance::Written)
+                && checked.cx.symbols.text(f.key.name).ends_with("$$pick")
+        })
+        .unwrap();
+    let Definition::Body(decision) = &pick.definition else {
+        panic!("expected a body")
+    };
+    let Decision::Guard { otherwise, .. } = decision.as_ref() else {
+        panic!("expected a guard")
+    };
+    let Decision::Body { body, .. } = otherwise.as_ref() else {
+        panic!("expected a fallback")
+    };
+    let ExprKind::DirectCall(key, _) = &body.result.kind else {
+        panic!("expected a join call")
+    };
+    assert!(matches!(key.instance, Instance::Join(_)));
+    assert_eq!(
+        compiled.functions.iter().filter(|f| &f.key == key).count(),
+        1
     );
 }

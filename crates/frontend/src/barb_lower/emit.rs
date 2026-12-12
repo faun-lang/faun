@@ -3,17 +3,61 @@ use super::{
     Symbol, Type, TypeKind, Unpack, Value, p,
 };
 
-pub(super) fn emit_decision(
+/// Decision values are local to a match. A nested match can also see the
+/// enclosing body's locals.
+struct Scope<'a> {
+    values: HashMap<Value, Atom>,
+    outer: &'a HashMap<LocalId, Atom>,
+}
+
+impl Scope<'_> {
+    fn locals(&self, bindings: &HashMap<LocalId, Value>) -> HashMap<LocalId, Atom> {
+        let mut locals = self.outer.clone();
+        locals.extend(
+            bindings
+                .iter()
+                .map(|(local, value)| (*local, self.values[value])),
+        );
+        locals
+    }
+
+    fn bind(&self, bindings: impl IntoIterator<Item = (Value, Atom)>) -> Self {
+        let mut values = self.values.clone();
+        values.extend(bindings);
+        Self {
+            values,
+            outer: self.outer,
+        }
+    }
+}
+
+pub(super) fn function(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
     decision: &Decision,
-    values: &HashMap<Value, Atom>,
-    outer: &HashMap<LocalId, Atom>,
+    parameters: &[Atom],
+) -> Atom {
+    let values = parameters
+        .iter()
+        .enumerate()
+        .map(|(index, atom)| (Value(u32::try_from(index).expect("a sane arity")), *atom))
+        .collect();
+    let scope = Scope {
+        values,
+        outer: &HashMap::default(),
+    };
+    emit_decision(context, builder, decision, &scope)
+}
+
+fn emit_decision(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    decision: &Decision,
+    scope: &Scope<'_>,
 ) -> Atom {
     match decision {
         Decision::Body { body, locals } => {
-            let mut within = outer.clone();
-            within.extend(locals.iter().map(|(local, value)| (*local, values[value])));
+            let within = scope.locals(locals);
             emit_body(context, builder, body, within)
         }
         Decision::Match {
@@ -22,18 +66,22 @@ pub(super) fn emit_decision(
             arms,
         } => {
             let owner_id = context.type_ids[owner];
-            builder.match_(values[subject], owner_id, |builder, constructor, fields| {
-                let arm = arms
-                    .iter()
-                    .find(|arm| context.constructor_ids[&(arm.constructor, *owner)] == constructor)
-                    .expect("the plan has one arm per constructor");
-                let fields = context.arm_fields(builder, *owner, fields);
-                let mut nested = values.clone();
-                for (value, atom) in arm.fields.iter().zip(fields) {
-                    nested.insert(*value, atom);
-                }
-                emit_decision(context, builder, &arm.decision, &nested, outer)
-            })
+            // Pattern compilation and Barb both use declaration order.
+            let mut arms = arms.iter();
+            builder.match_(
+                scope.values[subject],
+                owner_id,
+                |builder, constructor, fields| {
+                    let arm = arms.next().expect("one match arm per constructor");
+                    assert_eq!(
+                        context.constructor_ids[&(arm.constructor, *owner)],
+                        constructor
+                    );
+                    let fields = context.arm_fields(builder, *owner, fields);
+                    let nested = scope.bind(arm.fields.iter().copied().zip(fields.iter().copied()));
+                    emit_decision(context, builder, &arm.decision, &nested)
+                },
+            )
         }
         Decision::Record {
             subject,
@@ -41,14 +89,11 @@ pub(super) fn emit_decision(
             fields,
             decision,
         } => builder.match_(
-            values[subject],
+            scope.values[subject],
             context.type_ids[owner],
             |builder, _, atoms| {
-                let mut nested = values.clone();
-                for (value, atom) in fields.iter().zip(atoms) {
-                    nested.insert(*value, *atom);
-                }
-                emit_decision(context, builder, decision, &nested, outer)
+                let nested = scope.bind(fields.iter().copied().zip(atoms.iter().copied()));
+                emit_decision(context, builder, decision, &nested)
             },
         ),
         Decision::Let {
@@ -57,36 +102,29 @@ pub(super) fn emit_decision(
             locals,
             decision,
         } => {
-            let mut within = outer.clone();
-            within.extend(locals.iter().map(|(local, value)| (*local, values[value])));
+            let within = scope.locals(locals);
             let evaluated = emit_body(context, builder, subject, within);
-            let mut values = values.clone();
-            values.insert(*value, evaluated);
-            emit_decision(context, builder, decision, &values, outer)
+            let nested = scope.bind([(*value, evaluated)]);
+            emit_decision(context, builder, decision, &nested)
         }
         Decision::Guard {
             condition,
             locals,
-            false_constructor,
-            true_constructor,
             otherwise,
             matched,
         } => {
-            let mut within = outer.clone();
-            within.extend(locals.iter().map(|(local, value)| (*local, values[value])));
+            let within = scope.locals(locals);
             let condition = emit_body(context, builder, condition, within);
-            let bool_ty = Type::named(context.prelude.bool_, Vec::new());
-            let bool_id = context.type_ids[&bool_ty];
-            let false_id = context.constructor_ids[&(*false_constructor, bool_ty)];
-            let true_id = context.constructor_ids[&(*true_constructor, bool_ty)];
-            builder.match_(condition, bool_id, |builder, constructor, _| {
-                if constructor == false_id {
-                    emit_decision(context, builder, otherwise, values, outer)
-                } else {
-                    assert_eq!(constructor, true_id, "Bool has exactly two constructors");
-                    emit_decision(context, builder, matched, values, outer)
-                }
-            })
+            emit_if(
+                context,
+                builder,
+                condition,
+                DecisionBranches {
+                    yes: matched,
+                    no: otherwise,
+                },
+                scope,
+            )
         }
         Decision::Numeral {
             subject,
@@ -95,14 +133,14 @@ pub(super) fn emit_decision(
             otherwise,
         } => {
             if let Some(cases) = dense_run(decision) {
-                return emit_dense(context, builder, *subject, &cases, values, outer);
+                return emit_dense(context, builder, *subject, &cases, scope);
             }
             let equals = context
                 .numerals
                 .expect("a numeral's test is written before it is read")
                 .equals;
             let known = numeral(context, builder, number);
-            let test = builder.call(equals, &[values[subject], known]);
+            let test = builder.call(equals, &[scope.values[subject], known]);
             emit_if(
                 context,
                 builder,
@@ -111,8 +149,7 @@ pub(super) fn emit_decision(
                     yes: equal,
                     no: otherwise,
                 },
-                values,
-                outer,
+                scope,
             )
         }
         Decision::Split {
@@ -133,7 +170,7 @@ pub(super) fn emit_decision(
                 )
                 .expect("Nat has a natural's shape");
             let count = builder.known(count);
-            let list = values[subject];
+            let list = scope.values[subject];
             let (len, take, drop) = (
                 context.function_ids[len],
                 context.function_ids[take],
@@ -141,13 +178,14 @@ pub(super) fn emit_decision(
             );
             let beyond = builder.call(drop, &[list, count]);
             let kept = builder.call(len, &[beyond]);
-            let mut nested = values.clone();
-            nested.insert(*front, builder.call(take, &[list, kept]));
-            nested.insert(*back, builder.call(drop, &[list, kept]));
-            emit_decision(context, builder, decision, &nested, outer)
+            let nested = scope.bind([
+                (*front, builder.call(take, &[list, kept])),
+                (*back, builder.call(drop, &[list, kept])),
+            ]);
+            emit_decision(context, builder, decision, &nested)
         }
         Decision::Unreachable { subject, ty } => {
-            builder.call(context.unreachable_ids[ty], &[values[subject]])
+            builder.call(context.unreachable_ids[ty], &[scope.values[subject]])
         }
     }
 }
@@ -251,15 +289,14 @@ fn emit_dense(
     builder: &mut Builder<'_>,
     subject: Value,
     DenseCases { run, others, rest }: &DenseCases<'_>,
-    values: &HashMap<Value, Atom>,
-    outer: &HashMap<LocalId, Atom>,
+    scope: &Scope<'_>,
 ) -> Atom {
     let numerals = context
         .numerals
         .expect("a numeral's test is written before it is read");
     let first = numeral(context, builder, run[0].number);
     let end = numeral(context, builder, &(run[run.len() - 1].number + 1u32));
-    let within = builder.call(numerals.within, &[values[&subject], first, end]);
+    let within = builder.call(numerals.within, &[scope.values[&subject], first, end]);
     branch(context, builder, within, |builder, matched| {
         if matched {
             emit_search(
@@ -270,8 +307,7 @@ fn emit_dense(
                     compare: numerals.less,
                 },
                 run,
-                values,
-                outer,
+                scope,
             )
         } else {
             emit_each(
@@ -285,8 +321,7 @@ fn emit_dense(
                     numbered: others,
                     rest,
                 },
-                values,
-                outer,
+                scope,
             )
         }
     })
@@ -299,8 +334,7 @@ fn emit_each(
     builder: &mut Builder<'_>,
     test: NumeralTest,
     RemainingCases { numbered, rest }: RemainingCases<'_, '_>,
-    values: &HashMap<Value, Atom>,
-    outer: &HashMap<LocalId, Atom>,
+    scope: &Scope<'_>,
 ) -> Atom {
     let Some((
         NumeralCase {
@@ -310,13 +344,13 @@ fn emit_each(
         later,
     )) = numbered.split_first()
     else {
-        return emit_decision(context, builder, rest, values, outer);
+        return emit_decision(context, builder, rest, scope);
     };
     let known = numeral(context, builder, number);
-    let result = builder.call(test.compare, &[values[&test.subject], known]);
+    let result = builder.call(test.compare, &[scope.values[&test.subject], known]);
     branch(context, builder, result, |builder, matched| {
         if matched {
-            emit_decision(context, builder, equal, values, outer)
+            emit_decision(context, builder, equal, scope)
         } else {
             emit_each(
                 context,
@@ -326,8 +360,7 @@ fn emit_each(
                     numbered: later,
                     rest,
                 },
-                values,
-                outer,
+                scope,
             )
         }
     })
@@ -340,18 +373,17 @@ fn emit_search(
     builder: &mut Builder<'_>,
     test: NumeralTest,
     run: &[NumeralCase<'_>],
-    values: &HashMap<Value, Atom>,
-    outer: &HashMap<LocalId, Atom>,
+    scope: &Scope<'_>,
 ) -> Atom {
     if let [NumeralCase { matched: only, .. }] = run {
-        return emit_decision(context, builder, only, values, outer);
+        return emit_decision(context, builder, only, scope);
     }
     let (low, high) = run.split_at(run.len() / 2);
     let pivot = numeral(context, builder, high[0].number);
-    let below = builder.call(test.compare, &[values[&test.subject], pivot]);
+    let below = builder.call(test.compare, &[scope.values[&test.subject], pivot]);
     branch(context, builder, below, |builder, matched| {
         let half = if matched { low } else { high };
-        emit_search(context, builder, test, half, values, outer)
+        emit_search(context, builder, test, half, scope)
     })
 }
 
@@ -374,17 +406,10 @@ fn emit_if(
     builder: &mut Builder<'_>,
     test: Atom,
     DecisionBranches { yes, no }: DecisionBranches<'_>,
-    values: &HashMap<Value, Atom>,
-    outer: &HashMap<LocalId, Atom>,
+    scope: &Scope<'_>,
 ) -> Atom {
     branch(context, builder, test, |builder, matched| {
-        emit_decision(
-            context,
-            builder,
-            if matched { yes } else { no },
-            values,
-            outer,
-        )
+        emit_decision(context, builder, if matched { yes } else { no }, scope)
     })
 }
 
@@ -473,7 +498,7 @@ fn emit_bindings(
                 context.construct(
                     builder,
                     context.prelude.result_err,
-                    *context.result_type,
+                    context.result_type,
                     &[error],
                 )
             }
@@ -496,25 +521,22 @@ fn emit_bound(
         p::Bound::Match { subject, decision } => {
             let tested = emit_expr(context, builder, subject, locals);
             let values = std::iter::once((Value(0), tested)).collect();
-            emit_decision(context, builder, decision, &values, locals)
+            emit_decision(
+                context,
+                builder,
+                decision,
+                &Scope {
+                    values,
+                    outer: locals,
+                },
+            )
         }
         p::Bound::If { condition, yes, no } => {
             let test = emit_expr(context, builder, condition, locals);
-            let true_ = context.constructor_ids[&(context.prelude.bool_true, condition.ty)];
-            builder.match_(
-                test,
-                context.type_ids[&condition.ty],
-                |builder, built, _| {
-                    let branch = if built == true_ { yes } else { no };
-                    emit_bindings(
-                        context,
-                        builder,
-                        &branch.bindings,
-                        &branch.result,
-                        locals.clone(),
-                    )
-                },
-            )
+            branch(context, builder, test, |builder, matched| {
+                let body = if matched { yes } else { no };
+                emit_body(context, builder, body, locals.clone())
+            })
         }
     }
 }
@@ -734,7 +756,7 @@ fn emit_projection(
         });
     }
     // A record wrapper holds its record's fields itself.
-    let TypeKind::Record(fields) = context.record_wrappers[&receiver_ty].kind() else {
+    let TypeKind::Record(fields) = context.record_wrappers[&receiver_ty].record.kind() else {
         unreachable!("record wrappers map to record types")
     };
     let index = fields

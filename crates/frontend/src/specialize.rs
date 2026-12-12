@@ -12,7 +12,6 @@
 use crate::diagnostic::ModuleSite;
 use crate::literal::{IntegerLiteral, Notation, Sign};
 use rustc_hash::FxHashMap as HashMap;
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use num_bigint::BigUint;
@@ -512,7 +511,7 @@ pub(crate) fn monomorphize_from_entry(
 ) -> Result<Program, PassError> {
     let specializer = Specializer::new(program, cx);
     let entry = specializer.entry_key(entry)?;
-    specializer.run(Some(entry), Vec::new())
+    specializer.specialize(Some(entry), Vec::new())
 }
 
 /// Compile-time numeral evaluation shares the compilation's narrowing state.
@@ -522,7 +521,7 @@ pub(crate) fn monomorphize_definition<'a>(
     key: FunctionKey,
     narrowings: Rc<Narrowings<'a>>,
 ) -> Result<Program, PassError> {
-    Specializer::within(program, cx, narrowings).run(Some(key), Vec::new())
+    Specializer::within(program, cx, narrowings).specialize(Some(key), Vec::new())
 }
 
 /// Specialize independently callable package definitions even if the entry
@@ -533,17 +532,25 @@ pub(crate) fn monomorphize_package(
     entry: Option<Symbol>,
 ) -> Result<Program, PassError> {
     let mut specializer = Specializer::new(program, cx);
-    // Check numerals in definitions that specialization may never reach.
-    for written in &program.narrowed {
-        if cx.package.contains(&written.module) {
-            let ty = Type::named(written.ty, Vec::new());
-            specializer.literal(written.module, written.span, &written.numeral, ty)?;
-        }
-    }
+    specializer.check_numerals(&program.narrowed)?;
     let entry = entry
         .map(|entry| specializer.entry_key(specializer.definitions[&entry]))
         .transpose()?;
-    specializer.run(entry, package_roots(program, cx)?)
+    let roots = package_roots(program, cx)?;
+    specializer.specialize(entry, roots)
+}
+
+impl Specializer<'_> {
+    fn check_numerals(&mut self, literals: &[t::Written]) -> Result<(), PassError> {
+        // Check numerals in definitions that specialization may never reach.
+        for written in literals {
+            if self.package.contains(&written.module) {
+                let ty = Type::named(written.ty, Vec::new());
+                self.literal(written.module, written.span, &written.numeral, ty)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>, PassError> {
@@ -559,20 +566,7 @@ fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>,
         if !scheme.bounds.is_empty() && !scheme.variables.is_empty() {
             continue;
         }
-        // An unconstrained generic forwards its values, so one specialization
-        // at the empty type suffices. An unconstrained row tail closes to its
-        // empty row.
-        let mut ordinary = Vec::new();
-        ordinary_variables(&scheme.ty, &mut ordinary);
-        let placeholder = scheme
-            .variables
-            .iter()
-            .filter(|variable| ordinary.contains(variable))
-            .map(|variable| (*variable, Type::empty()))
-            .collect();
-        let signature = substitute_type(&scheme.ty, &placeholder, &cx.symbols)
-            .and_then(Type::into_signature)
-            .or_defect_at(function.site())?;
+        let signature = root_signature(function, &cx.symbols)?;
         if signature.parameters.iter().copied().any(has_function) {
             continue;
         }
@@ -583,6 +577,24 @@ fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>,
         });
     }
     Ok(roots)
+}
+
+fn root_signature(function: &t::Function, symbols: &Symbols) -> Result<Signature, PassError> {
+    let scheme = &function.scheme;
+    // An unconstrained generic forwards its values, so one specialization
+    // at the empty type suffices. An unconstrained row tail closes to its
+    // empty row.
+    let mut ordinary = Vec::new();
+    ordinary_variables(&scheme.ty, &mut ordinary);
+    let placeholder = scheme
+        .variables
+        .iter()
+        .filter(|variable| ordinary.contains(variable))
+        .map(|variable| (*variable, Type::empty()))
+        .collect();
+    substitute_type(&scheme.ty, &placeholder, symbols)
+        .and_then(Type::into_signature)
+        .or_defect_at(function.site())
 }
 
 fn has_function(ty: Type) -> bool {
@@ -597,18 +609,6 @@ fn has_function(ty: Type) -> bool {
             .copied()
             .any(has_function),
     }
-}
-
-struct Origin {
-    key: FunctionKey,
-    caller: Option<usize>,
-    depth: usize,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct CallSite {
-    name: Symbol,
-    location: ModuleSite,
 }
 
 struct RowBody {
@@ -634,13 +634,8 @@ struct Specializer<'a> {
     members: &'a HashMap<(Symbol, Symbol), Symbol>,
     definitions: HashMap<Symbol, &'a t::Function>,
     data: HashMap<Symbol, Data>,
-    requested: HashMap<FunctionKey, usize>,
+    work: worklist::Worklist,
     structural: HashMap<FunctionKey, ModuleSite>,
-    queue: VecDeque<FunctionKey>,
-    functions: Vec<Option<Function>>,
-    origins: Vec<Origin>,
-    instances_by_call_site: HashMap<CallSite, Vec<usize>>,
-    current: Option<usize>,
     /// Generated literal tests use locals numbered separately from clause
     /// locals.
     test_locals: u32,
