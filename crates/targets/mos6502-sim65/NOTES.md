@@ -50,7 +50,7 @@ nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored a
 
 ## Where it stands
 
-`just standings` gives the 6502 beside cc65's C, and
+`just eval::standings` gives the 6502 beside cc65's C, and
 [the kernels](../../../examples/nes/kernels/README.md) beside
 [NESFab](https://pubby.games/nesfab.html), a language made for the NES.
 The aim for a game is a breakout written by hand in assembly,

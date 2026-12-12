@@ -147,9 +147,6 @@ optimizer tried on these loops is in
   size. The deflate test compares every output's size with zlib's. That
   mix of operators without parentheses is now rejected
   ([operators](../language/forms/operators.md)).
-- **Byte fixtures need an `.ignore`.** `just format` ends every text file
-  with a newline, and a fixture of bytes that reads as text is changed by
-  it.
 - **`faun build --symbols` makes `perf` usable.** It names every function
   and chains frames, so `perf record -g` reads a Faun program as it reads
   C. The profile is coarse after inlining.

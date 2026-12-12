@@ -8,8 +8,12 @@ The source is the reference. Each public method has `expect` lines beneath
 it, which are its examples and its tests:
 
 ```sh
+cargo build --locked
 just test-std
 ```
+
+Run `cargo build` again after changing the compiler. For edits to `.fn` files
+in `std/`, repeat only `just test-std`.
 
 The library is built into the compiler. `FAUN_STD` names a directory to
 read it from instead, which is how `just test-std` checks the copy being

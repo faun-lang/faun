@@ -3,7 +3,7 @@
 #
 # Compiles every program in the repository that has a `main!` with both
 # compilers for TARGET, and compares the images byte for byte.
-# For a target `just eval` does not measure.
+# For a target `just eval::compare` does not measure.
 set -u
 base="$1"; new="$2"; target="$3"
 out="$(mktemp -d)"
