@@ -30,7 +30,7 @@ fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Pas
     crate::second_class::check(&specialized, &checked.program, cx)?;
     let program = crate::callbacks::lower(specialized)?;
     let program = p::compile(program, cx)?;
-    Lowerer::new(program, cx)?.lower()
+    lower_package_to_barb(program, cx, false)
 }
 
 /// The Barb entry preserves the source `main!` and its host parameter.
@@ -42,40 +42,65 @@ pub(crate) fn lower_package_to_barb(
     cx: &Context,
     source_locations: bool,
 ) -> Result<barb::Program, PassError> {
-    let mut lowerer = Lowerer::new(program, cx)?;
-    lowerer.source_locations = source_locations;
-    lowerer.lower()
+    Ok(lower(program, cx, source_locations)?.program)
 }
 
 pub(crate) struct Definition {
     pub(crate) program: barb::Program,
-    pub(crate) function: FnId,
     pub(crate) constructors: HashMap<CtorId, Symbol>,
 }
 
 pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Definition, PassError> {
-    let mut lowerer = Lowerer::new(program, cx)?;
-    let function = lowerer.emit()?;
-    let constructors = lowerer
+    let lowered = lower(program, cx, false)?;
+    let constructors = lowered
         .constructor_ids
-        .iter()
-        .map(|((name, _), id)| (*id, *name))
+        .into_iter()
+        .map(|((name, _), id)| (id, name))
         .collect();
     Ok(Definition {
-        program: lowerer.output,
-        function,
+        program: lowered.program,
         constructors,
     })
+}
+
+struct Lowered {
+    program: barb::Program,
+    constructor_ids: HashMap<(Symbol, Type), CtorId>,
+}
+
+fn lower(program: p::Program, cx: &Context, source_locations: bool) -> Result<Lowered, PassError> {
+    let plan = plan::discover(&program, cx)?;
+    let declared = declare(program, &plan, cx, source_locations)?;
+    Ok(define(declared))
+}
+
+struct Declared<'a> {
+    functions: Vec<p::Function>,
+    bindings: Bindings<'a>,
+    output: barb::Program,
+}
+
+fn define(declared: Declared<'_>) -> Lowered {
+    let Declared {
+        functions,
+        bindings,
+        mut output,
+    } = declared;
+    bindings.define_functions(functions, &mut output);
+    bindings.define_widenings(&mut output);
+    bindings.define_unreachables(&mut output);
+    Lowered {
+        program: output,
+        constructor_ids: bindings.constructor_ids,
+    }
 }
 
 mod plan;
 use plan::{FieldWidening, Plan};
 
-struct Lowerer<'a> {
+struct Bindings<'a> {
     cx: &'a Context,
-    prelude: &'a PreludeIds,
-    program: p::Program,
-    plan: Plan,
+    plan: &'a Plan,
     type_ids: HashMap<Type, TypeId>,
     constructor_ids: HashMap<(Symbol, Type), CtorId>,
     record_constructor_ids: HashMap<Type, CtorId>,
@@ -84,140 +109,134 @@ struct Lowerer<'a> {
     unreachable_ids: HashMap<Type, FnId>,
     /// Comparisons are absent unless the program matches a numeral.
     numerals: Option<Numerals>,
-    output: barb::Program,
     source_locations: bool,
 }
 
-impl<'a> Lowerer<'a> {
-    fn new(program: p::Program, cx: &'a Context) -> Result<Self, PassError> {
-        let plan = plan::discover(&program, cx)?;
-        Ok(Self {
-            plan,
-            cx,
-            prelude: &cx.prelude,
-            program,
-            type_ids: HashMap::default(),
-            constructor_ids: HashMap::default(),
-            record_constructor_ids: HashMap::default(),
-            function_ids: HashMap::default(),
-            widen_ids: HashMap::default(),
-            unreachable_ids: HashMap::default(),
-            numerals: None,
-            output: barb::Program::default(),
-            source_locations: false,
-        })
-    }
+fn declare<'a>(
+    program: p::Program,
+    plan: &'a Plan,
+    cx: &'a Context,
+    source_locations: bool,
+) -> Result<Declared<'a>, PassError> {
+    let mut output = barb::Program::default();
+    let entry = program
+        .entry
+        .as_ref()
+        .expect("only programs with an entry reach Barb");
+    let site = program
+        .functions
+        .iter()
+        .find(|function| &function.key == entry)
+        .expect("the entry is declared in this program")
+        .site;
+    let mut bindings = Bindings {
+        cx,
+        plan,
+        source_locations,
+        type_ids: HashMap::default(),
+        constructor_ids: HashMap::default(),
+        record_constructor_ids: HashMap::default(),
+        function_ids: HashMap::with_capacity_and_hasher(
+            program.functions.len(),
+            rustc_hash::FxBuildHasher,
+        ),
+        widen_ids: HashMap::default(),
+        unreachable_ids: HashMap::default(),
+        numerals: None,
+    };
+    bindings.declare_types(&mut output);
+    bindings.define_types(&mut output).or_defect_at(site)?;
+    bindings.declare_functions(&program.functions, &mut output);
+    bindings.declare_helpers(&mut output);
+    output.set_entry(bindings.function_ids[entry]);
+    Ok(Declared {
+        functions: program.functions,
+        bindings,
+        output,
+    })
+}
 
-    fn lower(mut self) -> Result<barb::Program, PassError> {
-        self.emit()?;
-        Ok(self.output)
-    }
-
-    fn emit(&mut self) -> Result<FnId, PassError> {
-        let entry = self
-            .program
-            .entry
-            .clone()
-            .expect("only an application, which has an entry, is lowered to Barb");
-        let mut functions = self.program.functions.iter();
-        let site = functions
-            .find(|function| function.key == entry)
-            .expect("an entry is one of its program's functions")
-            .site;
-        self.define(&entry).or_defect_at(site)
-    }
-
-    fn define(&mut self, entry: &FunctionKey) -> Result<FnId, Defect> {
-        self.declare_types();
-        self.define_types()?;
-        self.declare_functions();
-        self.define_functions();
-        self.define_widenings();
-        self.define_unreachables();
-        // Barb validation failures indicate a compiler bug.
-        let entry = self.function_ids[entry];
-        self.output.set_entry(entry);
-        Ok(entry)
-    }
-
-    fn declare_types(&mut self) {
+impl<'a> Bindings<'a> {
+    fn declare_types(&mut self, output: &mut barb::Program) {
         for ty in &self.plan.types {
             let name = type_name(*ty, &self.cx.symbols);
             let id = if matches!(
                 ty.kind(),
                 TypeKind::Variants(_) | TypeKind::Record(_) | TypeKind::Tuple(_)
             ) {
-                self.output.declare_inline_type(&name)
+                output.declare_inline_type(&name)
             } else {
-                self.output.declare_type(&name)
+                output.declare_type(&name)
             };
             self.type_ids.insert(*ty, id);
         }
     }
 
-    fn define_types(&mut self) -> Result<(), Defect> {
-        let types: Vec<_> = self.plan.types.iter().copied().collect();
-        for ty in types {
+    fn define_types(&mut self, output: &mut barb::Program) -> Result<(), Defect> {
+        for &ty in &self.plan.types {
             let id = self.type_ids[&ty];
             match ty.kind() {
                 TypeKind::Named(_, _) if self.plan.record_wrappers.contains_key(&ty) => {
-                    self.define_record_wrapper(ty, id);
+                    self.define_record_wrapper(ty, id, output);
                 }
-                TypeKind::Named(_, _) | TypeKind::Variants(_) => {
-                    let constructors = match ty.kind() {
-                        TypeKind::Variants(tags) => tags,
-                        _ => &self.plan.named[&ty],
-                    };
-                    let variants: Vec<_> = constructors
-                        .iter()
-                        .map(|(name, fields)| {
-                            (
-                                self.cx.symbols.spelling(*name).to_owned(),
-                                fields
-                                    .iter()
-                                    .map(|field| self.type_ids[field])
-                                    .collect::<Vec<_>>(),
-                            )
-                        })
-                        .collect();
-                    let borrowed: Vec<_> = variants
-                        .iter()
-                        .map(|(name, fields)| barb::constructor(name.as_str(), fields))
-                        .collect();
-                    self.output.define_type(id, &borrowed);
-                    for (tag, (name, _)) in constructors.iter().enumerate() {
-                        let tag = u32::try_from(tag).expect("a sane constructor count");
-                        self.constructor_ids
-                            .insert((*name, ty), self.output.ctor_at(id, tag));
-                    }
-                }
+                TypeKind::Named(_, _) => self.define_variants(ty, &self.plan.named[&ty], output),
+                TypeKind::Variants(tags) => self.define_variants(ty, tags, output),
                 TypeKind::Record(fields) => {
                     let fields = self.named_fields(fields);
-                    self.output
-                        .define_fields(id, &[barb::constructor("Record", fields.as_slice())]);
+                    output.define_fields(id, &[barb::constructor("Record", fields.as_slice())]);
                     self.record_constructor_ids
-                        .insert(ty, self.output.ctor_at(id, 0));
+                        .insert(ty, output.ctor_at(id, 0));
                 }
                 TypeKind::Tuple(members) => {
                     let members: Vec<_> =
                         members.iter().map(|member| self.type_ids[member]).collect();
-                    self.output
-                        .define_type(id, &[barb::constructor("Tuple", members.as_slice())]);
+                    output.define_type(id, &[barb::constructor("Tuple", members.as_slice())]);
                     self.record_constructor_ids
-                        .insert(ty, self.output.ctor_at(id, 0));
+                        .insert(ty, output.ctor_at(id, 0));
                 }
                 TypeKind::Function(..) => {
                     unreachable!("type collection must exclude function types")
                 }
             }
         }
-        let nat = Type::named(self.prelude.nat, Vec::new());
+        let nat = Type::named(self.cx.prelude.nat, Vec::new());
         if let Some(&nat) = self.type_ids.get(&nat) {
-            self.output
+            output
                 .intern_number(nat, 0)
                 .map_err(|cause| defect(cause.to_string()))?;
         }
         Ok(())
+    }
+
+    fn define_variants(
+        &mut self,
+        ty: Type,
+        constructors: &[(Symbol, Vec<Type>)],
+        output: &mut barb::Program,
+    ) {
+        let id = self.type_ids[&ty];
+        let variants: Vec<_> = constructors
+            .iter()
+            .map(|(name, fields)| {
+                (
+                    self.cx.symbols.spelling(*name),
+                    fields
+                        .iter()
+                        .map(|field| self.type_ids[field])
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let borrowed: Vec<_> = variants
+            .iter()
+            .map(|(name, fields)| barb::constructor(name, fields))
+            .collect();
+        output.define_type(id, &borrowed);
+        for (tag, (name, _)) in constructors.iter().enumerate() {
+            let tag = u32::try_from(tag).expect("a sane constructor count");
+            self.constructor_ids
+                .insert((*name, ty), output.ctor_at(id, tag));
+        }
     }
 
     fn named_fields(&self, fields: &[(Symbol, Type)]) -> Vec<barb::Field<'a>> {
@@ -228,28 +247,20 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The target finds startup values by their field names on `Host`.
-    fn define_record_wrapper(&mut self, ty: Type, id: TypeId) {
-        let TypeKind::Named(name, _) = ty.kind() else {
-            unreachable!("a record wrapper is a named type")
-        };
-        let TypeKind::Record(fields) = self.plan.record_wrappers[&ty].kind() else {
+    fn define_record_wrapper(&mut self, ty: Type, id: TypeId, output: &mut barb::Program) {
+        let wrapper = &self.plan.record_wrappers[&ty];
+        let TypeKind::Record(fields) = wrapper.record.kind() else {
             unreachable!("record wrappers map to record types")
         };
         let fields = self.named_fields(fields);
-        let wrapper = self.program.data[name]
-            .wrapper
-            .as_ref()
-            .expect("a record wrapper")
-            .constructor;
-        let spelled = self.cx.symbols.spelling(wrapper).to_owned();
-        self.output
-            .define_fields(id, &[barb::constructor(spelled.as_str(), &fields)]);
+        let spelled = self.cx.symbols.spelling(wrapper.constructor);
+        output.define_fields(id, &[barb::constructor(spelled, &fields)]);
         self.constructor_ids
-            .insert((wrapper, ty), self.output.ctor_at(id, 0));
+            .insert((wrapper.constructor, ty), output.ctor_at(id, 0));
     }
 
-    fn declare_functions(&mut self) {
-        for function in &self.program.functions {
+    fn declare_functions(&mut self, functions: &[p::Function], output: &mut barb::Program) {
+        for function in functions {
             let parameters = &function.key.signature.parameters;
             let result = function.key.signature.result;
             let parameters: Vec<_> = parameters
@@ -263,61 +274,68 @@ impl<'a> Lowerer<'a> {
                 .collect();
             let result = self.type_ids[&result];
             let name = function_name(&function.key, &self.cx.symbols);
-            let id = self.output.declare_named(&name, &borrowed, result);
+            let id = output.declare_named(&name, &borrowed, result);
             if self.source_locations {
                 let site = function.site;
                 let location = self.cx.location(site.module, site.span);
-                self.output
-                    .note_definition(id, &source_name(&location), location.line);
+                output.note_definition(id, &source_name(&location), location.line);
             }
             if let p::Definition::External(provider) = function.definition {
                 let provider = self.cx.symbols.text(provider);
-                self.output.set_external_symbol(id, provider);
+                output.set_external_symbol(id, provider);
             }
             self.function_ids.insert(function.key.clone(), id);
         }
+    }
+
+    fn declare_helpers(&mut self, output: &mut barb::Program) {
         for (from, to) in self.plan.widenings.keys() {
-            let id = self
-                .output
-                .declare("widen", &[self.type_ids[from]], self.type_ids[to]);
+            let id = output.declare("widen", &[self.type_ids[from]], self.type_ids[to]);
             self.widen_ids.insert((*from, *to), id);
         }
         for list in &self.plan.unreachables {
-            let id = self.output.declare(
+            let id = output.declare(
                 "unreachable",
                 &[self.type_ids[list]],
                 self.type_ids[&Type::empty()],
             );
             self.unreachable_ids.insert(*list, id);
         }
+        self.numerals = self
+            .plan
+            .needs_numerals
+            .then(|| self.define_numerals(output));
+    }
+
+    const fn context(&self, result_type: Type, source: Option<Source<'a>>) -> EmitContext<'_> {
+        EmitContext {
+            type_ids: &self.type_ids,
+            constructor_ids: &self.constructor_ids,
+            record_constructor_ids: &self.record_constructor_ids,
+            record_wrappers: &self.plan.record_wrappers,
+            function_ids: &self.function_ids,
+            widen_ids: &self.widen_ids,
+            unreachable_ids: &self.unreachable_ids,
+            prelude: &self.cx.prelude,
+            numerals: self.numerals,
+            result_type,
+            source,
+        }
     }
 
     /// The self-call never returns, so its `[]` fits any result type.
     /// The split list is unknown on this path, so constant folding skips it.
-    fn define_unreachables(&mut self) {
+    fn define_unreachables(&self, output: &mut barb::Program) {
         for id in self.unreachable_ids.values().copied() {
-            self.output
-                .define(id, |builder, parameters| builder.call(id, parameters));
+            output.define(id, |builder, parameters| builder.call(id, parameters));
         }
     }
 
-    fn define_widenings(&mut self) {
+    fn define_widenings(&self, output: &mut barb::Program) {
         for (&(from, to), plan) in &self.plan.widenings {
             let id = self.widen_ids[&(from, to)];
-            let context = EmitContext {
-                type_ids: &self.type_ids,
-                constructor_ids: &self.constructor_ids,
-                record_constructor_ids: &self.record_constructor_ids,
-                record_wrappers: &self.plan.record_wrappers,
-                function_ids: &self.function_ids,
-                widen_ids: &self.widen_ids,
-                unreachable_ids: &self.unreachable_ids,
-                prelude: self.prelude,
-                numerals: self.numerals,
-                result_type: &to,
-                source: None,
-            };
-            self.output.define(id, |builder, parameters| {
+            let context = self.context(to, None);
+            output.define(id, |builder, parameters| {
                 builder.match_(
                     parameters[0],
                     context.type_ids[&from],
@@ -353,32 +371,18 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn define_functions(&mut self) {
-        self.numerals = self.plan.needs_numerals.then(|| self.define_numerals());
-        let functions = std::mem::take(&mut self.program.functions);
+    fn define_functions(&self, functions: Vec<p::Function>, output: &mut barb::Program) {
         for function in functions {
             let p::Definition::Body(decision) = function.definition else {
                 continue;
             };
             let function_id = self.function_ids[&function.key];
-            let result_type = &function.key.signature.result;
-            let context = EmitContext {
-                type_ids: &self.type_ids,
-                constructor_ids: &self.constructor_ids,
-                record_constructor_ids: &self.record_constructor_ids,
-                record_wrappers: &self.plan.record_wrappers,
-                function_ids: &self.function_ids,
-                widen_ids: &self.widen_ids,
-                unreachable_ids: &self.unreachable_ids,
-                prelude: self.prelude,
-                numerals: self.numerals,
-                result_type,
-                source: self.source_locations.then_some(Source {
-                    cx: self.cx,
-                    function: function_id,
-                }),
-            };
-            self.output.define(function_id, |builder, parameters| {
+            let source = self.source_locations.then_some(Source {
+                cx: self.cx,
+                function: function_id,
+            });
+            let context = self.context(function.key.signature.result, source);
+            output.define(function_id, |builder, parameters| {
                 let values = parameters
                     .iter()
                     .enumerate()
@@ -392,14 +396,14 @@ impl<'a> Lowerer<'a> {
     }
 
     /// These definitions use the comparison forms recognized by Barb.
-    fn define_numerals(&mut self) -> Numerals {
-        let nat_ty = Type::named(self.prelude.nat, Vec::new());
-        let bool_ty = Type::named(self.prelude.bool_, Vec::new());
+    fn define_numerals(&self, output: &mut barb::Program) -> Numerals {
+        let nat_ty = Type::named(self.cx.prelude.nat, Vec::new());
+        let bool_ty = Type::named(self.cx.prelude.bool_, Vec::new());
         let (nat, bool_) = (self.type_ids[&nat_ty], self.type_ids[&bool_ty]);
-        let yes = self.constructor_ids[&(self.prelude.bool_true, bool_ty)];
-        let no = self.constructor_ids[&(self.prelude.bool_false, bool_ty)];
-        let equals = self.output.declare("numeral.equals", &[nat, nat], bool_);
-        self.output.define(equals, |b, args| {
+        let yes = self.constructor_ids[&(self.cx.prelude.bool_true, bool_ty)];
+        let no = self.constructor_ids[&(self.cx.prelude.bool_false, bool_ty)];
+        let equals = output.declare("numeral.equals", &[nat, nat], bool_);
+        output.define(equals, |b, args| {
             let other = args[1];
             b.match_(args[0], nat, |b, _, fields| {
                 let first = fields.first().copied();
@@ -410,8 +414,8 @@ impl<'a> Lowerer<'a> {
                 })
             })
         });
-        let less = self.output.declare("numeral.less", &[nat, nat], bool_);
-        self.output.define(less, |b, args| {
+        let less = output.declare("numeral.less", &[nat, nat], bool_);
+        output.define(less, |b, args| {
             let first = args[0];
             b.match_(args[1], nat, |b, _, rest| match rest.first().copied() {
                 None => b.con(no, &[]),
@@ -421,10 +425,8 @@ impl<'a> Lowerer<'a> {
                 }),
             })
         });
-        let within = self
-            .output
-            .declare("numeral.within", &[nat, nat, nat], bool_);
-        self.output.define(within, |b, args| {
+        let within = output.declare("numeral.within", &[nat, nat, nat], bool_);
+        output.define(within, |b, args| {
             let below = b.call(less, &[args[0], args[1]]);
             b.match_(below, bool_, |b, constructor, _| {
                 if constructor == yes {
@@ -466,14 +468,14 @@ struct EmitContext<'a> {
     type_ids: &'a HashMap<Type, TypeId>,
     constructor_ids: &'a HashMap<(Symbol, Type), CtorId>,
     record_constructor_ids: &'a HashMap<Type, CtorId>,
-    record_wrappers: &'a HashMap<Type, Type>,
+    record_wrappers: &'a HashMap<Type, plan::RecordWrapper>,
     function_ids: &'a HashMap<FunctionKey, FnId>,
     widen_ids: &'a HashMap<(Type, Type), FnId>,
     unreachable_ids: &'a HashMap<Type, FnId>,
     prelude: &'a PreludeIds,
     numerals: Option<Numerals>,
     /// The function's result type is the destination for a propagated `Err`.
-    result_type: &'a Type,
+    result_type: Type,
     source: Option<Source<'a>>,
 }
 
@@ -506,7 +508,7 @@ impl EmitContext<'_> {
         fields: &[Atom],
     ) -> Atom {
         let id = self.constructor_ids[&(constructor, ty)];
-        let Some(record) = self.record_wrappers.get(&ty) else {
+        let Some(wrapper) = self.record_wrappers.get(&ty) else {
             return builder.con(id, fields);
         };
         let [record_value] = fields else {
@@ -514,7 +516,7 @@ impl EmitContext<'_> {
         };
         builder.match_(
             *record_value,
-            self.type_ids[record],
+            self.type_ids[&wrapper.record],
             |builder, _, fields| builder.con(id, fields),
         )
     }
@@ -522,7 +524,7 @@ impl EmitContext<'_> {
     fn arm_fields(&self, builder: &mut Builder<'_>, owner: Type, fields: &[Atom]) -> Vec<Atom> {
         self.record_wrappers.get(&owner).map_or_else(
             || fields.to_vec(),
-            |record| vec![builder.con(self.record_constructor_ids[record], fields)],
+            |wrapper| vec![builder.con(self.record_constructor_ids[&wrapper.record], fields)],
         )
     }
 }

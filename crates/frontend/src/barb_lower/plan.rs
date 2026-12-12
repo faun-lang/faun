@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Plan {
     pub(super) types: BTreeSet<Type>,
     pub(super) named: HashMap<Type, Vec<(Symbol, Vec<Type>)>>,
-    pub(super) record_wrappers: HashMap<Type, Type>,
+    pub(super) record_wrappers: HashMap<Type, RecordWrapper>,
     pub(super) widenings: BTreeMap<(Type, Type), Vec<Widening>>,
     pub(super) unreachables: BTreeSet<Type>,
     pub(super) needs_numerals: bool,
@@ -37,6 +37,11 @@ struct Collector<'a> {
     data: &'a HashMap<Symbol, Data>,
     plan: Plan,
     unexpanded: Vec<Type>,
+}
+
+pub(super) struct RecordWrapper {
+    pub(super) constructor: Symbol,
+    pub(super) record: Type,
 }
 
 pub(super) struct Widening {
@@ -79,11 +84,17 @@ impl Collector<'_> {
                 }
             }
             if self.data[name].wrapper.is_some()
-                && let [(_, fields)] = constructors.as_slice()
+                && let [(constructor, fields)] = constructors.as_slice()
                 && let [field] = fields.as_slice()
                 && matches!(field.kind(), TypeKind::Record(_))
             {
-                self.plan.record_wrappers.insert(ty, *field);
+                self.plan.record_wrappers.insert(
+                    ty,
+                    RecordWrapper {
+                        constructor: *constructor,
+                        record: *field,
+                    },
+                );
             } else {
                 self.plan.named.insert(ty, constructors);
             }

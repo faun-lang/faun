@@ -140,11 +140,12 @@ impl<'a> Narrowings<'a> {
         let program = crate::callbacks::lower(program)?;
         let program = crate::pattern_compile::compile(program, cx)?;
         let lowered = crate::barb_lower::lower_definition(program, cx)?;
+        let function = lowered.program.entry();
         let evaluator = ConstEvaluator::new(lowered.program)
             .map_err(|error| defect(error.to_string()).at(at))?;
         Ok(Narrowing {
             evaluator,
-            function: lowered.function,
+            function,
             constructors: lowered.constructors,
         })
     }
