@@ -3,15 +3,34 @@ use super::component_bounds::divide;
 use super::failures::Failures;
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
-    FUNCTION_USE_NOTE, Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, PassError,
-    RequiredBound, RequiredMembers, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod, Untyped,
-    View, component_name_set, components, failure, free_variables, n, parameter_counts,
+    FUNCTION_USE_NOTE, Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, Marks,
+    PassError, RequiredBound, RequiredMembers, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod,
+    Untyped, View, component_name_set, components, failure, free_variables, n, parameter_counts,
 };
 use crate::ast::Arrow;
 use crate::pass_errors::PassErrors;
 
+type Methods = HashMap<Symbol, Vec<UnsignedMethod>>;
+type Monotypes = HashMap<Symbol, Ty>;
+
+struct Definitions<'a> {
+    by_name: HashMap<Symbol, &'a n::Function>,
+    unsigned: HashSet<Symbol>,
+    methods: Methods,
+}
+
 impl<'a> Checker<'a> {
     pub(super) fn check(&mut self, program: &'a n::Program) -> Result<Facts, PassErrors> {
+        let definitions = self.definitions(program);
+        let mut failures = Failures::new(&definitions.by_name, &definitions.methods, self.symbols);
+        let postponed = self.infer_unsigned(program, &definitions, &mut failures);
+        self.check_requirements(program, &definitions, postponed, &mut failures);
+        self.check_signatures(program, &definitions.unsigned, &mut failures);
+        failures.finish()?;
+        Ok(self.facts(program, &definitions.methods))
+    }
+
+    fn definitions(&self, program: &'a n::Program) -> Definitions<'a> {
         let definitions: HashMap<_, _> = program
             .functions
             .iter()
@@ -24,23 +43,40 @@ impl<'a> Checker<'a> {
             .copied()
             .collect();
         let methods = self.unsigned_methods(program, &unsigned);
+        Definitions {
+            by_name: definitions,
+            unsigned,
+            methods,
+        }
+    }
+
+    fn infer_unsigned(
+        &mut self,
+        program: &'a n::Program,
+        definitions: &Definitions<'a>,
+        failures: &mut Failures<'_>,
+    ) -> Vec<Postponed> {
+        let Definitions {
+            by_name,
+            unsigned,
+            methods,
+        } = definitions;
         let required = if methods.is_empty() {
             RequiredMembers::default()
         } else {
             RequiredMembers::new(&self.bounds, &self.methods)
         };
 
-        let mut failures = Failures::new(&definitions, &methods, self.symbols);
         let mut postponed = Vec::new();
-        self.untyped = Untyped::new(&methods);
-        for component in components(&definitions, &unsigned, &methods, &required, self.symbols) {
-            let functions: Vec<_> = component.iter().map(|name| definitions[name]).collect();
+        self.untyped = Untyped::new(methods);
+        for component in components(by_name, unsigned, methods, &required, self.symbols) {
+            let functions: Vec<_> = component.iter().map(|name| by_name[name]).collect();
             if functions.iter().any(|it| failures.uses_broken(it)) {
                 failures.add_broken(&component);
                 continue;
             }
             let start = self.pending_methods.len();
-            let inferred = self.infer_component(&component, &definitions, &methods);
+            let inferred = self.infer_component(&functions, methods);
             let requirements = self.untyped.take_requirements();
             if inferred.is_ok() && !failures.requires_broken(&self.pending_methods[start..]) {
                 failures.add_typed(&component);
@@ -57,6 +93,16 @@ impl<'a> Checker<'a> {
             self.discard(program, &component.into_iter().collect());
         }
         self.untyped = Untyped::default();
+        postponed
+    }
+
+    fn check_requirements(
+        &mut self,
+        program: &'a n::Program,
+        definitions: &Definitions<'a>,
+        postponed: Vec<Postponed>,
+        failures: &mut Failures<'_>,
+    ) {
         for Postponed {
             component,
             requirement,
@@ -67,12 +113,23 @@ impl<'a> Checker<'a> {
             }
             let start = self.pending_methods.len();
             if let Err(error) = self.check_postponed(requirement) {
-                let functions: Vec<_> = component.iter().map(|name| definitions[name]).collect();
+                let functions: Vec<_> = component
+                    .iter()
+                    .map(|name| definitions.by_name[name])
+                    .collect();
                 failures.add(error, &functions, &self.pending_methods[start..]);
                 failures.add_broken(&component);
                 self.discard(program, &component.into_iter().collect());
             }
         }
+    }
+
+    fn check_signatures(
+        &mut self,
+        program: &'a n::Program,
+        unsigned: &HashSet<Symbol>,
+        failures: &mut Failures<'_>,
+    ) {
         for function in &program.functions {
             if function.clauses.is_empty() || unsigned.contains(&function.name) {
                 continue;
@@ -88,20 +145,37 @@ impl<'a> Checker<'a> {
                 self.discard(program, &HashSet::default());
             }
         }
-        failures.finish()?;
-        Ok(self.facts(program, &methods))
     }
 
+    /// Recursive calls share provisional types until all clauses have been checked.
     fn infer_component(
         &mut self,
-        component: &[Symbol],
-        definitions: &HashMap<Symbol, &'a n::Function>,
-        methods: &HashMap<Symbol, Vec<UnsignedMethod>>,
+        functions: &[&'a n::Function],
+        methods: &Methods,
     ) -> Result<(), PassError> {
         let marks = self.marks();
+        let monotypes = self.provisional_types(functions, methods)?;
+        self.check_bodies(functions, &monotypes)?;
+        let types: Vec<Ty> = monotypes.values().copied().collect();
+        let names = component_name_set(&monotypes);
+        self.finish_pending(marks, Finish::Unsigned(&types, &names))?;
+        self.causes.clear();
+        self.close_parameters(functions, &monotypes)?;
+        self.check_results(functions, &monotypes)?;
+        let bounds = self.component_bounds(functions, marks)?;
+        let fixed = self.fixed(&names);
+        self.generalize_component(functions, methods, &monotypes, bounds, &fixed);
+        Ok(())
+    }
+
+    fn provisional_types(
+        &mut self,
+        functions: &[&n::Function],
+        methods: &Methods,
+    ) -> Result<Monotypes, PassError> {
         let mut monotypes = HashMap::default();
-        for name in component {
-            let function = definitions[name];
+        for &function in functions {
+            let name = &function.name;
             let clauses = &function.clauses;
             let arity = clauses.first().map_or(0, |clause| clause.patterns.len());
             parameter_counts::check(function, self.symbols)?;
@@ -112,25 +186,24 @@ impl<'a> Checker<'a> {
                 let arrow = Arrow::of_name(self.symbols.text(*name));
                 Ty::function(parameters, arrow, self.infer.fresh())
             };
-            self.set_value(
-                *name,
-                Scheme {
-                    variables: Vec::new(),
-                    ty,
-                },
-            );
+            let scheme = Scheme {
+                variables: Vec::new(),
+                ty,
+            };
+            self.set_value(*name, scheme.clone());
             monotypes.insert(*name, ty);
-            self.register_unsigned(
-                methods,
-                *name,
-                Scheme {
-                    variables: Vec::new(),
-                    ty,
-                },
-            );
+            self.register_unsigned(methods, *name, scheme);
         }
-        for name in component {
-            let function = definitions[name];
+        Ok(monotypes)
+    }
+
+    fn check_bodies(
+        &mut self,
+        functions: &[&'a n::Function],
+        monotypes: &Monotypes,
+    ) -> Result<(), PassError> {
+        for &function in functions {
+            let name = &function.name;
             let View::Function(_, result) = self.infer.resolve(monotypes[name]).view() else {
                 unreachable!("a definition's type is a function")
             };
@@ -143,15 +216,19 @@ impl<'a> Checker<'a> {
             self.close_join(join)?;
             self.signature = None;
         }
-        let types: Vec<Ty> = monotypes.values().copied().collect();
-        let names = component_name_set(&monotypes);
-        self.finish_pending(marks, Finish::Unsigned(&types, &names))?;
-        self.causes.clear();
-        for name in component {
+        Ok(())
+    }
+
+    fn close_parameters(
+        &mut self,
+        functions: &[&n::Function],
+        monotypes: &Monotypes,
+    ) -> Result<(), PassError> {
+        for &function in functions {
+            let name = &function.name;
             let View::Function(parameters, _) = self.infer.resolve(monotypes[name]).view() else {
                 continue;
             };
-            let function = definitions[name];
             let clauses = &function.clauses;
             for (column, parameter) in parameters.iter().enumerate() {
                 let rows = clauses
@@ -168,11 +245,20 @@ impl<'a> Checker<'a> {
                     .map_err(|message| failure(module, clause.span, message))?;
             }
         }
-        for name in component {
+        Ok(())
+    }
+
+    fn check_results(
+        &self,
+        functions: &[&n::Function],
+        monotypes: &Monotypes,
+    ) -> Result<(), PassError> {
+        for &function in functions {
+            let name = &function.name;
             if let View::Function(_, result) = self.infer.resolve(monotypes[name]).view()
                 && matches!(result.view(), View::Function(..))
             {
-                let (module, clause) = (definitions[name].module, &definitions[name].clauses[0]);
+                let (module, clause) = (function.module, &function.clauses[0]);
                 let name = self.symbols.spelling(*name);
                 let message = format!("`{name}` cannot return a function");
                 return Err(
@@ -180,6 +266,14 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+        Ok(())
+    }
+
+    fn component_bounds(
+        &mut self,
+        functions: &[&n::Function],
+        marks: Marks,
+    ) -> Result<HashMap<Symbol, Vec<Bound>>, PassError> {
         // Resolve bound types so instantiation freshens all their
         // variables.
         let mut bounds = self.inferred_bounds(marks)?;
@@ -187,11 +281,11 @@ impl<'a> Checker<'a> {
             bound.owner = self.infer.resolve(bound.owner);
             bound.ty = self.infer.resolve(bound.ty);
         }
-        let functions: Vec<_> = component.iter().map(|name| definitions[name]).collect();
         let uses = std::mem::take(&mut self.component_uses);
-        let mut bounds = divide(&functions, &uses, &bounds);
-        for name in component {
-            for clause in &definitions[name].clauses {
+        let bounds = divide(functions, &uses, &bounds);
+        for &function in functions {
+            let name = &function.name;
+            for clause in &function.clauses {
                 if let Some(site) = self
                     .clause_types
                     .iter_mut()
@@ -202,10 +296,21 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let fixed = self.fixed(&names);
-        for &name in component {
+        Ok(bounds)
+    }
+
+    fn generalize_component(
+        &mut self,
+        functions: &[&n::Function],
+        methods: &Methods,
+        monotypes: &Monotypes,
+        mut bounds: HashMap<Symbol, Vec<Bound>>,
+        fixed: &HashSet<u32>,
+    ) {
+        for function in functions {
+            let name = function.name;
             let ty = self.infer.resolve(monotypes[&name]);
-            let mut scheme = self.generalize(&ty, &fixed);
+            let mut scheme = self.generalize(&ty, fixed);
             let bounds = bounds.remove(&name).unwrap_or_default();
             // Quantify variables that occur only in bounds too.
             let mentioned = bounds
@@ -220,7 +325,6 @@ impl<'a> Checker<'a> {
             self.register_unsigned(methods, name, scheme.clone());
             self.set_value(name, scheme);
         }
-        Ok(())
     }
 
     fn check_signed(&mut self, function: &'a n::Function) -> Result<(), PassError> {

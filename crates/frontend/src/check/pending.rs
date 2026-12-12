@@ -28,6 +28,15 @@ use crate::diagnostic::{Advised, PassError, counted, defect, given};
 use crate::hir as h;
 use crate::{ModuleId, Symbol};
 
+/// A written literal or a conversion required by an inferred bound.
+struct DefaultCandidate {
+    site: ModuleSite,
+    written: ModuleSite,
+    ty: Ty,
+    decimal: bool,
+    sign: Sign,
+}
+
 /// A record a declared type holds in a constructor's fields.
 struct ConstructorRecord {
     constructor: Symbol,
@@ -396,11 +405,6 @@ impl Checker<'_> {
 
     /// [`Self::finish_pending`]'s settling, before what it built is looked at.
     fn settle_pending(&mut self, marks: Marks, finish: Finish<'_>) -> Result<(), PassError> {
-        let (method_start, numeral_start) = (marks.methods, marks.numerals);
-        // Once its definition is done, a receiver nothing typed is the one
-        // type in scope whose method fits, before anything takes a default,
-        // so `'a'.is_digit()` reads its numeral as a `U8`; a generic one
-        // stays open, and is a bound. A binding leaves it to its definition.
         let (pass, open) = match finish {
             Finish::Binding => (Pass::Waiting, HashSet::default()),
             Finish::Signed => (Pass::Choosing, HashSet::default()),
@@ -408,11 +412,39 @@ impl Checker<'_> {
                 (Pass::Choosing, self.generic_variables(types, names))
             }
         };
-        self.settle_by(marks, pass, &open)?;
+        self.resolve_constructors(marks, pass, &open)?;
+        if matches!(finish, Finish::Binding) {
+            return self.finish_binding(marks);
+        }
+        if self.settle_bare(TagResolution::Default)? {
+            self.settle_by(marks, pass, &open)?;
+        }
+        let generic = self.link_generic_shapes(marks, finish)?;
+        let generic = self.default_numerals(marks, generic)?;
+        self.defer_generic_numerals(marks.numerals, &generic)?;
+        self.settle_methods(marks.methods, Pass::Final, &generic)?;
+        self.elaborate_numerals(marks.numerals)?;
+        let closings = self.pending_closings.split_off(marks.closings);
+        for closing in closings {
+            self.close_rows(&closing.ty, closing.rows)
+                .map_err(|message| failure(closing.module, closing.span, message))?;
+        }
+        self.settle_rest_flows()
+    }
+
+    fn resolve_constructors(
+        &mut self,
+        marks: Marks,
+        pass: Pass,
+        open: &HashSet<u32>,
+    ) -> Result<(), PassError> {
+        // Resolve receivers and joins before choosing the only remaining
+        // constructor. Each choice can settle another tag's type.
+        self.settle_by(marks, pass, open)?;
         // A way into a join whose type nothing decided answers the join's
         // type, before anything takes a default.
         if self.resolve_join_inputs(marks, super::joins::JoinResolution::Flush)? {
-            self.settle_by(marks, pass, &open)?;
+            self.settle_by(marks, pass, open)?;
         }
         // A word nothing decided takes its one declared reading, before a
         // numeral does its default: `W(3)` builds a `W`, whatever `3` is.
@@ -425,7 +457,7 @@ impl Checker<'_> {
             let pending = self.pending_tags[index].clone();
             self.settle_nominal(&pending)?;
             self.pending_tags[index].resolved = true;
-            self.settle_by(marks, pass, &open)?;
+            self.settle_by(marks, pass, open)?;
         }
         if let Some(pending) = self.pending_tags[marks.tags..]
             .iter()
@@ -433,130 +465,133 @@ impl Checker<'_> {
         {
             return Err(self.ambiguous(pending));
         }
-        if matches!(finish, Finish::Binding) {
-            return self.finish_binding(marks);
-        }
-        if self.settle_bare(TagResolution::Default)? {
-            self.settle_by(marks, pass, &open)?;
-        }
-        let mut generic = match finish {
-            Finish::Unsigned(types, names) => {
-                let generic = self.generic_variables(types, names);
-                self.link_shapes(method_start, &generic);
-                self.settle_by(marks, pass, &generic)?;
-                generic
-            }
-            _ => HashSet::default(),
+        Ok(())
+    }
+
+    fn link_generic_shapes(
+        &mut self,
+        marks: Marks,
+        finish: Finish<'_>,
+    ) -> Result<HashSet<u32>, PassError> {
+        let Finish::Unsigned(types, names) = finish else {
+            return Ok(HashSet::default());
         };
-        let is_generic = |checker: &Self, generic: &HashSet<u32>, ty: &Ty| matches!(checker.infer.resolve(ty).view(), View::Var(variable) if generic.contains(&variable));
-        // Spread once, before the first default: nothing to spread from
-        // where nothing is generic.
-        let mut spread = generic.is_empty();
-        // A numeral nothing typed takes its default one at a time, a
-        // negative one first since only `Int` holds it, and what that
-        // settles may type the rest: in `-2 < 1` the `1` is compared with an
-        // `Int`, so it is one. A numeral a definition used here carries in
-        // is owed as its type's `from_nat`, `of_decimal` or `neg`, and takes
-        // its default as a written one does: `t = 200` used where nothing
-        // types it is a `Nat`. One whose type only a generic receiver's
-        // member reaches is as generic as the receiver, as the bound on it
-        // says: in `fail!(host) -> host.exit!(1)` the `1` is whatever
-        // `exit!` takes where `host` is known.
-        loop {
-            let undecided = |sign: Sign| {
-                (numeral_start..self.pending_numerals.len()).find(|&index| {
-                    let numeral = &self.pending_numerals[index];
-                    !numeral.resolved
-                        && numeral.sign == sign
-                        && matches!(self.infer.resolve(numeral.ty).view(), View::Var(_))
-                        && !is_generic(self, &generic, &numeral.ty)
-                })
-            };
-            let conversion = |sign: Sign| {
-                (method_start..self.pending_methods.len()).find(|&index| {
-                    let pending = &self.pending_methods[index];
-                    pending.numeral.is_some()
-                        && !pending.resolved
-                        && (pending.numeral == Some(NumeralOperation::Negation))
-                            == sign.is_negative()
-                        && matches!(self.infer.resolve(pending.receiver).view(), View::Var(_))
-                        && !is_generic(self, &generic, &pending.receiver)
-                })
-            };
-            // Where it stands, its type, whether it is a decimal, and
-            // where it is written.
-            let next = |sign: Sign| {
-                let written = undecided(sign).map(|index| {
-                    let numeral = &self.pending_numerals[index];
-                    let decimal = numeral.scale.is_some();
-                    let at = ModuleSite {
-                        module: numeral.module,
-                        span: numeral.span,
-                    };
-                    (numeral.module, numeral.span, numeral.ty, decimal, at)
-                });
-                let carried = || {
-                    let pending = &self.pending_methods[conversion(sign)?];
-                    let ty = pending.receiver;
-                    let decimal = self.requires_decimal(method_start, &ty);
-                    let at = pending.origin.unwrap_or(ModuleSite {
-                        module: pending.module,
-                        span: pending.span,
-                    });
-                    Some((pending.module, pending.span, ty, decimal, at))
-                };
-                written.or_else(carried)
-            };
-            let negative = next(Sign::Negative);
-            let negated = negative.is_some();
-            let Some((module, span, ty, decimal, written)) =
-                negative.or_else(|| next(Sign::Nonnegative))
-            else {
-                break;
-            };
-            if !spread {
-                spread = true;
-                self.spread_generic(method_start, &mut generic);
-                continue;
-            }
-            let default = match (decimal, self.prelude.floats.first()) {
+        let generic = self.generic_variables(types, names);
+        self.link_shapes(marks.methods, &generic);
+        self.settle_by(marks, Pass::Choosing, &generic)?;
+        Ok(generic)
+    }
+
+    fn default_numerals(
+        &mut self,
+        marks: Marks,
+        mut generic: HashSet<u32>,
+    ) -> Result<HashSet<u32>, PassError> {
+        // Only spread genericity when there is a potential default. A method
+        // on a generic receiver can keep its argument generic too.
+        if !generic.is_empty() && self.next_default(marks, &generic).is_some() {
+            self.spread_generic(marks.methods, &mut generic);
+        }
+        // Settle one default at a time. In `-2 < 1`, choosing Int for -2
+        // also decides the type of 1.
+        while let Some(candidate) = self.next_default(marks, &generic) {
+            let default = match (candidate.decimal, self.prelude.floats.first()) {
                 (true, Some(float)) => Ty::named(float.ty, Vec::new()),
-                (true, None) => {
-                    return Err(defect("the prelude has no float").at(ModuleSite { module, span }));
+                (true, None) => return Err(defect("the prelude has no float").at(candidate.site)),
+                (false, _) if candidate.sign.is_negative() => {
+                    Ty::named(self.prelude.int, Vec::new())
                 }
-                (false, _) if negated => Ty::named(self.prelude.int, Vec::new()),
                 (false, _) => Ty::named(self.prelude.nat, Vec::new()),
             };
-            let marked = self.mark_defaulted(method_start, written, &default);
-            self.unify_at(module, span, &ty, &default)?;
-            self.settle_by(marks, pass, &generic)?;
+            let marked = self.mark_defaulted(marks.methods, candidate.written, &default);
+            self.unify_at(
+                candidate.site.module,
+                candidate.site.span,
+                &candidate.ty,
+                &default,
+            )?;
+            self.settle_by(marks, Pass::Choosing, &generic)?;
             self.unmark(&marked);
         }
-        for index in numeral_start..self.pending_numerals.len() {
-            let numeral = self.pending_numerals[index].clone();
-            // A signature's variable is as generic as one inferred: the
-            // numeral owes the same members, which its `where` gives.
-            let signed = matches!(self.infer.resolve(numeral.ty).view(), View::Rigid(_));
-            if !numeral.resolved && (signed || is_generic(self, &generic, &numeral.ty)) {
-                self.defer_numeral(&numeral)?;
-                self.pending_numerals[index].resolved = true;
+        Ok(generic)
+    }
+
+    fn next_default(&self, marks: Marks, generic: &HashSet<u32>) -> Option<DefaultCandidate> {
+        let undecided =
+            |ty| matches!(self.infer.resolve(ty).view(), View::Var(id) if !generic.contains(&id));
+        for sign in [Sign::Negative, Sign::Nonnegative] {
+            let written = self.pending_numerals[marks.numerals..]
+                .iter()
+                .find(|literal| !literal.resolved && literal.sign == sign && undecided(literal.ty));
+            if let Some(literal) = written {
+                let site = ModuleSite {
+                    module: literal.module,
+                    span: literal.span,
+                };
+                return Some(DefaultCandidate {
+                    site,
+                    written: site,
+                    ty: literal.ty,
+                    decimal: literal.scale.is_some(),
+                    sign,
+                });
+            }
+            let conversion = self.pending_methods[marks.methods..].iter().find(|method| {
+                !method.resolved
+                    && method.numeral.is_some()
+                    && (method.numeral == Some(NumeralOperation::Negation)) == sign.is_negative()
+                    && undecided(method.receiver)
+            });
+            if let Some(method) = conversion {
+                let site = ModuleSite {
+                    module: method.module,
+                    span: method.span,
+                };
+                return Some(DefaultCandidate {
+                    site,
+                    written: method.origin.unwrap_or(site),
+                    ty: method.receiver,
+                    decimal: self.requires_decimal(marks.methods, &method.receiver),
+                    sign,
+                });
             }
         }
-        self.settle_methods(method_start, Pass::Final, &generic)?;
-        for index in numeral_start..self.pending_numerals.len() {
-            let numeral = self.pending_numerals[index].clone();
+        None
+    }
+
+    fn defer_generic_numerals(
+        &mut self,
+        start: usize,
+        generic: &HashSet<u32>,
+    ) -> Result<(), PassError> {
+        for index in start..self.pending_numerals.len() {
+            let numeral = &self.pending_numerals[index];
             if numeral.resolved {
                 continue;
             }
+            let deferred = match self.infer.resolve(numeral.ty).view() {
+                View::Rigid(_) => true,
+                View::Var(variable) => generic.contains(&variable),
+                _ => false,
+            };
+            if deferred {
+                self.defer_numeral(&numeral.clone())?;
+                self.pending_numerals[index].resolved = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn elaborate_numerals(&mut self, start: usize) -> Result<(), PassError> {
+        for index in start..self.pending_numerals.len() {
+            if self.pending_numerals[index].resolved {
+                continue;
+            }
+            let numeral = self.pending_numerals[index].clone();
             self.elaborate(&numeral)?;
             self.pending_numerals[index].resolved = true;
         }
-        let closings = self.pending_closings.split_off(marks.closings);
-        for closing in closings {
-            self.close_rows(&closing.ty, closing.rows)
-                .map_err(|message| failure(closing.module, closing.span, message))?;
-        }
-        self.settle_rest_flows()
+        Ok(())
     }
 }
 
