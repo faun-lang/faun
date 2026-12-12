@@ -14,8 +14,8 @@ pub use room::stack_argument_room;
 pub use select::{Machine, Selected, Selection, Selector, owner_of, select, source_function, vreg};
 
 use barb::index::{Pool, Range};
-use faun_core::ir::natural::Run;
-use faun_core::ir::{DataId, Direction, FunctionId, Offset, Width};
+use faun_machine::ir::natural::Run;
+use faun_machine::ir::{DataId, Direction, FunctionId, Offset, Width};
 
 use crate::FunctionId as Owner;
 use crate::registers::{BlockId, InstId, OperandSpec, Rounds, Terminator, VReg};
@@ -124,7 +124,7 @@ pub enum Immediate {
     },
     Function(Callee),
     Run(Run),
-    Block(faun_core::ir::block::Block),
+    Block(faun_machine::ir::block::Block),
     Float(barb::float::Float),
     Count(barb::BitCount),
     /// A word slot in a call's area, where overflow arguments precede

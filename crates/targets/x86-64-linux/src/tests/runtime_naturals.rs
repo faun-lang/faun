@@ -1,6 +1,6 @@
 use super::faun;
 
-include!("../../../../core/tests/support/runtime_naturals.rs");
+include!("../../../../machine/tests/support/runtime_naturals.rs");
 
 #[test]
 fn compares_source_naturals_before_exit() {
@@ -9,7 +9,7 @@ fn compares_source_naturals_before_exit() {
 
 #[test]
 fn wrappers_fit_programs_to_abi_limits() {
-    use faun_core::programs::abi;
+    use faun_machine::programs::abi;
     let (mut pair_of_naturals, main) = Program::new("main");
     pair_of_naturals.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
@@ -40,7 +40,7 @@ fn runtime_naturals_write_all_result_bytes() {
 
 #[test]
 fn naturals_passed_as_words_compare_correctly() {
-    use faun_core::programs::comparisons;
+    use faun_machine::programs::comparisons;
     for (program, expected) in [
         (comparisons::of_words().0, 3),
         (comparisons::one_past_a_word(), 5),
@@ -150,7 +150,7 @@ fn bit_counts_use_scans_not_popcnt() {
 
 #[test]
 fn sign_bit_comparison_tests_full_width() {
-    use faun_core::ir::Relation;
+    use faun_machine::ir::Relation;
     use faun_x86_64::{Condition, Inst};
     for bits in [32, 64] {
         let word = Class::fixed(bits);

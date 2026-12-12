@@ -15,7 +15,7 @@ use super::{
     HOOK_BYTES, HOOK_CLOSE, HOOK_OPEN, HOOK_READ, HOOK_WRITE, PTR, R0, RESULT_COUNT, T0, T1, nes,
 };
 use crate::WORD_BITS;
-use faun_core::ir::{
+use faun_machine::ir::{
     Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op, Origin, Program, RegionId,
     Relation, Terminator, ValueId, Width,
 };

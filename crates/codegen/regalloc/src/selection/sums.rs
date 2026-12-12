@@ -1,6 +1,6 @@
 //! Keep a pair of bytes live until its sum is available.
 
-use faun_core::ir::Width;
+use faun_machine::ir::Width;
 use rustc_hash::FxHashMap;
 
 use crate::Register;

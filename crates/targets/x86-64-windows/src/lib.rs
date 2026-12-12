@@ -11,8 +11,8 @@ mod tests;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use faun_core::ir::Program;
-use faun_core::targets::{SymbolTable, Target, write_image};
+use faun_machine::ir::Program;
+use faun_machine::targets::{SymbolTable, Target, write_image};
 use faun_x86_64::{FramePointers, Options};
 use import::Import;
 use system::Windows;
@@ -21,7 +21,7 @@ use system::Windows;
 pub struct X86_64Windows;
 
 impl Target for X86_64Windows {
-    fn call_abi(&self) -> faun_core::targets::CallAbi {
+    fn call_abi(&self) -> faun_machine::targets::CallAbi {
         faun_x86_64::CALL_ABI
     }
 

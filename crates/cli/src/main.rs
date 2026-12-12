@@ -20,7 +20,7 @@ use std::process::{Command as Process, ExitCode};
 use args::{Color, Command, Invocation, OnWarnings, Reports};
 use faun_aarch64_macos::Aarch64Macos;
 use faun_armv6m_mkr1010::Armv6mMkr1010;
-use faun_core::targets::{SymbolTable, Target};
+use faun_machine::targets::{SymbolTable, Target};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::{DependencyScope, Packages};
 use faun_frontend::platform::DebugMode;

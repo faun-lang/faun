@@ -1,8 +1,8 @@
 use crate::X86_64Linux;
-use faun_core::ir::BufferPosition;
-use faun_core::ir::{Class, legalize, natural::Config};
-use faun_core::programs::{self, BUFFERS};
-use faun_core::targets::Target;
+use faun_machine::ir::BufferPosition;
+use faun_machine::ir::{Class, legalize, natural::Config};
+use faun_machine::programs::{self, BUFFERS};
+use faun_machine::targets::Target;
 
 #[test]
 fn rejects_foreign_runtime_layouts() {
@@ -83,14 +83,14 @@ main!(host) -> (
     assert!(
         machine
             .walk(entry)
-            .any(|(op, _)| matches!(op, faun_core::ir::Op::Known(_)))
+            .any(|(op, _)| matches!(op, faun_machine::ir::Op::Known(_)))
     );
     assert_eq!(
         machine
             .every(entry)
             .filter(|op| matches!(
                 op,
-                faun_core::ir::Op::Known(_) | faun_core::ir::Op::BufferPush { .. }
+                faun_machine::ir::Op::Known(_) | faun_machine::ir::Op::BufferPush { .. }
             ))
             .count(),
         1
@@ -129,7 +129,7 @@ main!(host) -> (
 
 #[test]
 fn buffer_room_covers_parameter_range() {
-    use faun_core::ir::{Offset, Width};
+    use faun_machine::ir::{Offset, Width};
     let (mut p, main) = programs::program("main");
     let byte = Class::fixed(8);
     let narrow = Class::Bounded(barb::Bounds::at(128));
@@ -189,13 +189,13 @@ main!(host) -> (
 fn config(word_bits: u16) -> Config {
     Config {
         word_bits,
-        heap: faun_core::ir::natural::Heap::Globals { bytes: 128 },
+        heap: faun_machine::ir::natural::Heap::Globals { bytes: 128 },
         inline_small: true,
-        reference_counts: faun_core::ir::natural::ReferenceCounts::Calls,
+        reference_counts: faun_machine::ir::natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
-        word_access: faun_core::ir::natural::WordAccess::Anywhere,
-        blocks: faun_core::ir::block::Native::Nothing,
+        word_access: faun_machine::ir::natural::WordAccess::Anywhere,
+        blocks: faun_machine::ir::block::Native::Nothing,
     }
 }

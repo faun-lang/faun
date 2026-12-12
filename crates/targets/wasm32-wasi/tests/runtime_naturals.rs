@@ -1,7 +1,7 @@
-#[path = "../../../core/tests/support/faun.rs"]
+#[path = "../../../machine/tests/support/faun.rs"]
 mod faun;
 
-include!("../../../core/tests/support/runtime_naturals.rs");
+include!("../../../machine/tests/support/runtime_naturals.rs");
 
 #[test]
 fn compares_source_naturals_before_exit() {
@@ -10,7 +10,7 @@ fn compares_source_naturals_before_exit() {
 
 #[test]
 fn compile_accepts_multivalue_abis() {
-    use faun_core::programs::abi;
+    use faun_machine::programs::abi;
     let target = faun_wasm32_wasi::Wasm32Wasi;
     for p in [
         abi::function(7, 3),

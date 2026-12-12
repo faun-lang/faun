@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use faun_core::targets::Target;
+use faun_machine::targets::Target;
 use faun_frontend::ast::{HeaderValue, Item, Module};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::modules::LoadedProgram;

@@ -6,8 +6,8 @@
 
 use std::path::Path;
 
-use faun_core::ir::{Detail, Program, Rendering};
-use faun_core::targets::Target;
+use faun_machine::ir::{Detail, Program, Rendering};
+use faun_machine::targets::Target;
 use faun_frontend::diagnostic::Diagnostic;
 
 use crate::args::Stage;
@@ -36,8 +36,8 @@ pub(crate) fn emit(
         },
         Stage::Machine => rendered(&machine()?, only)?,
         Stage::Claims => rendered(
-            &faun_core::ir::elide_claims(
-                &faun_core::ir::place_claims(&machine()?, target.word(), target.heap()),
+            &faun_machine::ir::elide_claims(
+                &faun_machine::ir::place_claims(&machine()?, target.word(), target.heap()),
                 target.word(),
             ),
             only,

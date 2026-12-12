@@ -1,16 +1,16 @@
 //! Tests of the limits specific to this target. The conformance cases and
 //! size baselines are shared.
-use faun_core::programs;
-use faun_core::targets::Target;
+use faun_machine::programs;
+use faun_machine::targets::Target;
 
 use crate::Wasm32Wasi;
 use shared::{EXIT_ZERO, bytes, execute, narrow, read, status, wide};
 
-use faun_core as backend_core;
-#[path = "../../../core/tests/support/faun.rs"]
+use faun_machine as backend_core;
+#[path = "../../../machine/tests/support/faun.rs"]
 mod faun;
 
-#[path = "../../../core/tests/support/backend.rs"]
+#[path = "../../../machine/tests/support/backend.rs"]
 mod shared;
 
 const TARGET: Wasm32Wasi = Wasm32Wasi;
@@ -104,7 +104,7 @@ fn runs_multivalue_function_and_region_abis() {
 /// A 64-bit word is counted one half at a time.
 #[test]
 fn counts_bits_one_word_at_a_time() {
-    use faun_core::ir::{Function, Op};
+    use faun_machine::ir::{Function, Op};
     for (word, bits) in [("U8", 8), ("U16", 16), ("U32", 32), ("U64", 32)] {
         for method in ["count_ones", "trailing_zeros", "leading_zeros"] {
             let source = format!(
@@ -151,7 +151,7 @@ fn folded_list(number: &str) -> String {
 /// What [`folded_list`] leaves with, whether a value is 64 bits wide, and
 /// whether one is loaded or stored eight bytes at once.
 fn held(number: &str) -> (i32, bool, bool) {
-    use faun_core::ir::{Op, ValueId, Width};
+    use faun_machine::ir::{Op, ValueId, Width};
     let prepared = TARGET
         .prepare(&faun::lower(&folded_list(number), &TARGET).unwrap())
         .unwrap();
@@ -233,17 +233,17 @@ fn float_checks(float: &str, patterns: [u64; 5]) -> String {
 
 const FLOAT_CHECKS: i32 = 12 + 5 + 4 + 7;
 
-fn prepared_ops(prepared: &faun_core::ir::Program) -> impl Iterator<Item = &faun_core::ir::Op> {
+fn prepared_ops(prepared: &faun_machine::ir::Program) -> impl Iterator<Item = &faun_machine::ir::Op> {
     prepared
         .functions()
         .iter()
-        .filter_map(faun_core::ir::Function::body)
+        .filter_map(faun_machine::ir::Function::body)
         .flat_map(|body| prepared.every(body))
 }
 
 #[test]
 fn computes_binary32_in_a_word() {
-    use faun_core::ir::{Op, Relation};
+    use faun_machine::ir::{Op, Relation};
     let (a, b) = (3.0f32, 7.0f32);
     let patterns = [a + b, a - b, a * b, a / b, a.sqrt()].map(|x| u64::from(x.to_bits()));
     let lowered = faun::lower(&float_checks("F32", patterns), &TARGET).unwrap();
@@ -259,7 +259,7 @@ fn computes_binary32_in_a_word() {
     assert!(prepared_ops(&prepared).any(is_float_order));
 }
 
-fn binary64_checks() -> faun_core::ir::Program {
+fn binary64_checks() -> faun_machine::ir::Program {
     let (a, b) = (3.0f64, 7.0f64);
     let patterns = [a + b, a - b, a * b, a / b, a.sqrt()].map(f64::to_bits);
     let lowered = faun::lower(&float_checks("F64", patterns), &TARGET).unwrap();
@@ -270,10 +270,10 @@ fn binary64_checks() -> faun_core::ir::Program {
 /// the target writes where it is called.
 #[test]
 fn computes_binary64_by_routines() {
-    use faun_core::ir::Op;
+    use faun_machine::ir::Op;
     let prepared = binary64_checks();
     assert_eq!(status(&prepared), FLOAT_CHECKS);
-    for routine in faun_core::platform::WideFloat::ALL {
+    for routine in faun_machine::platform::WideFloat::ALL {
         let calls_routine = |op: &Op| {
             let Op::Call { function, .. } = *op else {
                 return false;
@@ -303,7 +303,7 @@ fn holds_pattern_read_only_by_floats_as_a_float() {
 /// the pattern as one 64-bit number, not as two words.
 #[test]
 fn loop_carries_binary64_whole() {
-    use faun_core::ir::Op;
+    use faun_machine::ir::Op;
     let prepared = binary64_checks();
     let carries_whole = |op: &Op| {
         let Op::Loop { body, .. } = *op else {

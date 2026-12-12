@@ -1,6 +1,6 @@
-use faun_core::{ir, targets};
+use faun_machine::{ir, targets};
 
-#[path = "../../../core/tests/support/runtime_lifetimes.rs"]
+#[path = "../../../machine/tests/support/runtime_lifetimes.rs"]
 mod fixture;
 
 /// The full natural result survives, not only its low exit byte.

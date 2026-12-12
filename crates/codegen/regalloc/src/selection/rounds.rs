@@ -6,7 +6,7 @@
 //! Any other loop stops on what it reads, as a search does, and is expected
 //! to run few: a hash table's probe usually stops at its first place.
 
-use faun_core::ir::{Binary, Exit, Op, Program, RegionId, Terminator, ValueId};
+use faun_machine::ir::{Binary, Exit, Op, Program, RegionId, Terminator, ValueId};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::registers::Rounds;
@@ -194,7 +194,7 @@ impl<'a> Read<'a> {
 
 #[cfg(test)]
 mod tests {
-    use faun_core::ir::{Builder, Class, Relation};
+    use faun_machine::ir::{Builder, Class, Relation};
 
     use super::*;
 

@@ -1,6 +1,6 @@
-use faun_core::ir::{Binary, Class, Program, validate};
-use faun_core::programs::abi::{self, Transfer};
-use faun_core::targets::Target;
+use faun_machine::ir::{Binary, Class, Program, validate};
+use faun_machine::programs::abi::{self, Transfer};
+use faun_machine::targets::Target;
 
 use crate::Mos6502Sim65;
 

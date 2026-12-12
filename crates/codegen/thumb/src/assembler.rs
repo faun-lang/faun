@@ -5,8 +5,8 @@
 //! literals placed after an unconditional branch, within 1020 bytes of the
 //! load.
 
-use faun_core::targets::bytes::Bytes;
-use faun_core::targets::code::{Code, Label};
+use faun_machine::targets::bytes::Bytes;
+use faun_machine::targets::code::{Code, Label};
 use faun_regalloc::Register;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -3,17 +3,17 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use faun_core::ir::{Binary, Class, Direction, FunctionId, Offset, Program, Relation, Width};
-use faun_core::targets::Target;
+use faun_machine::ir::{Binary, Class, Direction, FunctionId, Offset, Program, Relation, Width};
+use faun_machine::targets::Target;
 
 use crate::{Mos6502Sim65, T0, T1};
 use shared::{narrow, wide};
 
-use faun_core as backend_core;
-#[path = "../../../core/tests/support/faun.rs"]
+use faun_machine as backend_core;
+#[path = "../../../machine/tests/support/faun.rs"]
 mod faun;
 
-#[path = "../../../core/tests/support/backend.rs"]
+#[path = "../../../machine/tests/support/backend.rs"]
 mod shared;
 
 const TARGET: Mos6502Sim65 = Mos6502Sim65;
@@ -31,7 +31,7 @@ fn byte_arithmetic_uses_6502_carry() {
     const BYTE_MULTIPLY: &[u8] = &[
         0xA9, 0x00, 0xF0, 0x05, 0x18, 0x65, T0, 0x06, T0, 0x46, T1, 0xB0, 0xF7, 0xD0, 0xF8,
     ];
-    let product = code(&faun_core::programs::arithmetic::byte_products());
+    let product = code(&faun_machine::programs::arithmetic::byte_products());
     assert!(
         product
             .windows(BYTE_MULTIPLY.len())
@@ -39,7 +39,7 @@ fn byte_arithmetic_uses_6502_carry() {
         "low-byte products should use the fifteen-byte loop"
     );
 
-    let average = code(&faun_core::programs::arithmetic::widened_byte_average());
+    let average = code(&faun_machine::programs::arithmetic::widened_byte_average());
     assert!(
         average
             .windows(6)
@@ -117,7 +117,7 @@ fn frame_spanning_pages_keeps_every_value() {
 
 #[test]
 fn narrow_equality_skips_zero_high_bytes() {
-    let code = code(&faun_core::programs::arithmetic::widened_byte_average());
+    let code = code(&faun_machine::programs::arithmetic::widened_byte_average());
     assert!(
         code.windows(2).any(|bytes| matches!(bytes, [0xC5, _])),
         "the fixture should compare its byte result"
@@ -156,7 +156,7 @@ fn byte_arm_result_read_in_full() {
 #[test]
 fn halved_sum_reads_operands_where_shifted() {
     let (mut program, main) = Program::new("main");
-    let argument_count = faun_core::programs::declare_argument_count(&mut program);
+    let argument_count = faun_machine::programs::declare_argument_count(&mut program);
     let exit = TARGET.routines().declare(&mut program, "exit!");
     program.define(main, |b, _| {
         let count = b.call_one(argument_count, &[]);
@@ -177,9 +177,9 @@ fn halved_sum_reads_operands_where_shifted() {
 
 #[test]
 fn byte_arm_result_in_pair_read_in_full() {
-    use faun_core::ir::Direction;
+    use faun_machine::ir::Direction;
     let (mut program, main) = Program::new("main");
-    let argument_count = faun_core::programs::declare_argument_count(&mut program);
+    let argument_count = faun_machine::programs::declare_argument_count(&mut program);
     let exit = TARGET.routines().declare(&mut program, "exit!");
     program.define(main, |b, _| {
         let count = b.call_one(argument_count, &[]);
@@ -207,7 +207,7 @@ fn byte_arm_result_in_pair_read_in_full() {
 /// Choices, which preparation writes as short branches.
 #[test]
 fn runs_select_programs() {
-    for (name, program, status) in faun_core::programs::selects::narrow() {
+    for (name, program, status) in faun_machine::programs::selects::narrow() {
         let refused = TARGET.accepts(&program).unwrap_err();
         assert!(refused.contains("chooses by a branch"), "{refused}");
         let prepared = TARGET.prepare(&program).expect("a program that chooses");
@@ -218,7 +218,7 @@ fn runs_select_programs() {
 #[test]
 fn rejects_frame_slots() {
     let refused = TARGET
-        .accepts(&faun_core::programs::frames::lends_a_slot())
+        .accepts(&faun_machine::programs::frames::lends_a_slot())
         .unwrap_err();
     assert!(refused.contains("`Op::Frame`"), "{refused}");
 }
@@ -256,12 +256,12 @@ fn sets_stack_only_when_program_calls() {
         "one that calls nothing"
     );
     assert!(
-        sets_stack(&faun_core::programs::calls_a_function()),
+        sets_stack(&faun_machine::programs::calls_a_function()),
         "one that calls something"
     );
     // A hook is reached by `jsr`, so a program that writes calls something.
     assert!(
-        sets_stack(&faun_core::programs::hello_world()),
+        sets_stack(&faun_machine::programs::hello_world()),
         "one that writes"
     );
 }
@@ -270,7 +270,7 @@ fn sets_stack_only_when_program_calls() {
 fn function_returns_every_result() {
     for params in [0, 1, 4] {
         for returns in 1..=4 {
-            let program = faun_core::programs::abi::function(params, returns);
+            let program = faun_machine::programs::abi::function(params, returns);
             let Run {
                 status,
                 stderr: said,

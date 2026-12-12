@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use bpaf::{
     Args, Doc, OptionParser, ParseFailure, Parser, choice, construct, long, positional, short,
 };
-use faun_core::targets::{SymbolTable, Target};
+use faun_machine::targets::{SymbolTable, Target};
 use faun_frontend::platform::DebugMode;
 
 use crate::{NATIVE, TARGETS};

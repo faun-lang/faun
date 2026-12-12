@@ -9,9 +9,9 @@
 //! `PT_DYNAMIC`, relocation processing or interpreter. An absolute immediate
 //! is two bytes shorter but needs a fixed load address.
 
-use faun_core::ir::{Origin, Program};
-use faun_core::targets::SymbolTable;
-use faun_core::targets::bytes::{Bytes, len32};
+use faun_machine::ir::{Origin, Program};
+use faun_machine::targets::SymbolTable;
+use faun_machine::targets::bytes::{Bytes, len32};
 use faun_x86_64::Code;
 
 pub(crate) const EHDR_LEN: u16 = 64;
@@ -426,12 +426,12 @@ fn len16(count: usize) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use faun_core::targets::Target;
+    use faun_machine::targets::Target;
 
     use super::*;
 
     fn hello() -> Vec<u8> {
-        crate::X86_64Linux.emit(&faun_core::programs::hello_world())
+        crate::X86_64Linux.emit(&faun_machine::programs::hello_world())
     }
 
     #[test]
@@ -453,7 +453,7 @@ mod tests {
     fn appends_symbol_table_after_segment() {
         let plain = hello();
         let named =
-            crate::X86_64Linux.emit_with(&faun_core::programs::hello_world(), SymbolTable::Written);
+            crate::X86_64Linux.emit_with(&faun_machine::programs::hello_world(), SymbolTable::Written);
 
         assert!(named.len() > plain.len());
         assert_eq!(&named[96..104], &plain[96..104], "the segment is unchanged");
@@ -487,7 +487,7 @@ mod tests {
 
     #[test]
     fn globals_keep_their_place_in_a_page_as_the_code_grows() {
-        let program = faun_core::programs::branches_on_a_flag_it_read();
+        let program = faun_machine::programs::branches_on_a_flag_it_read();
         let (offset, _, len) = writable_segment(&grown_by(&program, 0));
         for bytes in [1, 63, 4000, 9000] {
             let image = grown_by(&program, bytes);

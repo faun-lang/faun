@@ -19,8 +19,8 @@ pub use lower::StackUse;
 pub use routines::performs;
 pub use select::WORD_BITS;
 
-use faun_core::ir::Program;
-use faun_core::targets::code::Label;
+use faun_machine::ir::Program;
+use faun_machine::targets::code::Label;
 
 #[derive(Debug)]
 pub struct Generated {
@@ -56,7 +56,7 @@ pub fn generate(program: &Program) -> Result<Generated, String> {
     })
 }
 
-pub const CALL_ABI: faun_core::targets::CallAbi = faun_core::targets::CallAbi::Registers {
+pub const CALL_ABI: faun_machine::targets::CallAbi = faun_machine::targets::CallAbi::Registers {
     arguments: select::CALL_REGISTERS.len(),
     results: select::CALL_REGISTERS.len(),
 };

@@ -12,7 +12,7 @@
 use rustc_hash::FxHashSet as HashSet;
 
 use super::machine::{Alu, Condition, Inst, Reg};
-use faun_core::targets::code::{Code, Label};
+use faun_machine::targets::code::{Code, Label};
 
 /// The most instructions a jump is replaced by, not counting the jump or
 /// return that ends them.

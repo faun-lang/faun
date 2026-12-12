@@ -9,12 +9,12 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use faun_core::targets::Target;
+use faun_machine::targets::Target;
 use faun_mos6502_sim65::Mos6502Sim65;
 
-#[path = "../../../core/tests/support/expressions.rs"]
+#[path = "../../../machine/tests/support/expressions.rs"]
 mod expressions;
-#[path = "../../../core/tests/support/faun.rs"]
+#[path = "../../../machine/tests/support/faun.rs"]
 mod faun;
 
 use expressions::{CASES, COUNTS, Case};

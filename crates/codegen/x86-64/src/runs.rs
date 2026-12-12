@@ -10,7 +10,7 @@
 //! counts up to zero, so the index says when to stop.
 
 use super::machine::{Alu, Assembler, Condition, IndexedAddress, MemoryWidth, Reg, RegisterWidth};
-use faun_core::ir::natural::Run;
+use faun_machine::ir::natural::Run;
 
 const WORD: MemoryWidth = MemoryWidth::Word;
 

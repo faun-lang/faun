@@ -1,8 +1,8 @@
 //! Finds the vDSO's `clock_gettime`, which reads a clock without entering the
 //! kernel, and calls it.
 
-use faun_core::ir::DataId;
-use faun_core::targets::code::Label;
+use faun_machine::ir::DataId;
+use faun_machine::targets::code::Label;
 use faun_x86_64::{Alu, Condition, Emitter, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
 
 const AT_SYSINFO_EHDR: i32 = 33;

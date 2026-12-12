@@ -3,10 +3,10 @@ members = [
   "crates/barb",
   "crates/cli",
   "crates/codegen/*",
-  "crates/core",
   "crates/driver",
   "crates/frontend",
   "crates/fuzz",
+  "crates/machine",
   "crates/syntax",
   "crates/targets/*",
 ]
@@ -28,9 +28,9 @@ serde = { version = "1.0.230", features = ["derive"] }
 faun-aarch64-macos = { path = "crates/targets/aarch64-macos", version = "0.1.0" }
 faun-armv6m-mkr1010 = { path = "crates/targets/armv6m-mkr1010", version = "0.1.0" }
 faun-barb = { path = "crates/barb", version = "0.1.0" }
-faun-core = { path = "crates/core", version = "0.1.0" }
 faun-driver = { path = "crates/driver", version = "0.1.0" }
 faun-frontend = { path = "crates/frontend", version = "0.1.0" }
+faun-machine = { path = "crates/machine", version = "0.1.0" }
 faun-mos6502-sim65 = { path = "crates/targets/mos6502-sim65", version = "0.1.0" }
 faun-regalloc = { path = "crates/codegen/regalloc", version = "0.1.0" }
 faun-syntax = { path = "crates/syntax", version = "0.1.0" }

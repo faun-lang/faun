@@ -6,8 +6,8 @@ mod register_allocate;
 
 use super::machine::Reg;
 use crate::{Options, System, WORD_BITS};
-use faun_core::ir::block::BlockKind;
-use faun_core::ir::{Program, ValueId, Width};
+use faun_machine::ir::block::BlockKind;
+use faun_machine::ir::{Program, ValueId, Width};
 
 use faun_regalloc::RegSet;
 use faun_regalloc::registers;
@@ -428,7 +428,7 @@ type Inst = selection::Inst<Extra>;
 /// results past these are returned on the stack.
 const RESULT_REGISTERS: [Reg; 6] = [Reg::Rax, Reg::Rdx, Reg::Rcx, Reg::Rsi, Reg::Rdi, Reg::R8];
 
-pub const CALL_ABI: faun_core::targets::CallAbi = faun_core::targets::CallAbi::Registers {
+pub const CALL_ABI: faun_machine::targets::CallAbi = faun_machine::targets::CallAbi::Registers {
     arguments: X86::ARG_REGISTERS.len(),
     results: RESULT_REGISTERS.len(),
 };
@@ -470,12 +470,12 @@ mod tests {
     use super::*;
     use crate::tests::NoSystem;
     use barb::index::Range;
-    use faun_core::ir::{Binary, Class, FunctionId, Offset, validate};
+    use faun_machine::ir::{Binary, Class, FunctionId, Offset, validate};
     use faun_regalloc::selection::{Callee, vreg};
 
     #[test]
     fn allocated_code_encodes() {
-        let program = faun_core::programs::carries_a_total_into_an_arm(3);
+        let program = faun_machine::programs::carries_a_total_into_an_arm(3);
         let allocated = select_and_allocate(&program).unwrap();
         let code = crate::encode::encode(&allocated);
         assert!(!code.bytes.is_empty());
@@ -635,7 +635,7 @@ mod tests {
                 let base = b.load_as(Width::Byte, address, Offset::Bytes(0), Class::fixed(8));
                 let index = b.load_as(Width::Byte, address, Offset::Bytes(1), Class::fixed(8));
                 let small = Class::fixed(16);
-                let scaled = b.shift(small, faun_core::ir::Direction::Up, index, 2);
+                let scaled = b.shift(small, faun_machine::ir::Direction::Up, index, 2);
                 let sum = b.binary_at(small, Binary::Add, base, scaled);
                 let sum = if shared {
                     b.binary_at(small, Binary::Add, sum, scaled)
@@ -706,7 +706,7 @@ mod tests {
             let bound = b.constant(Class::Word, 100);
             let address = b.address_of(data);
             let result = b.loop_(&[zero, zero], &[Class::Word; 2], |b, args| {
-                let again = b.compare(faun_core::ir::Relation::Less, args[0], bound);
+                let again = b.compare(faun_machine::ir::Relation::Less, args[0], bound);
                 let sum = b.if_(
                     again,
                     &[Class::Word],
@@ -724,7 +724,7 @@ mod tests {
         program
     }
 
-    fn read_byte_sum(b: &mut faun_core::ir::Builder, address: ValueId, shared: bool) -> ValueId {
+    fn read_byte_sum(b: &mut faun_machine::ir::Builder, address: ValueId, shared: bool) -> ValueId {
         let bytes = [0, 1, 2, 3].map(|at| b.load(Width::Byte, address, Offset::Bytes(at)));
         let pair = Class::fixed(10);
         let first = b.binary_at(pair, Binary::Add, bytes[0], bytes[1]);
@@ -784,7 +784,7 @@ mod tests {
             let base = b.convert(Class::Word, buffer);
             b.loop_(&[zero], &[], |b, state| {
                 let at = state[0];
-                let done = b.compare(faun_core::ir::Relation::Equal, at, end);
+                let done = b.compare(faun_machine::ir::Relation::Equal, at, end);
                 b.exit_if(done, |b| b.break_(&[]));
                 let one = b.constant(Class::Word, 1);
                 for (mask, displacement) in [(1, 0), (2, 0), (3, 0), (4, 127), (5, 0)] {
@@ -814,7 +814,7 @@ mod tests {
 
     #[test]
     fn regions_become_blocks_with_edge_arguments() {
-        let program = faun_core::programs::carries_a_total_into_an_arm(3);
+        let program = faun_machine::programs::carries_a_total_into_an_arm(3);
         validate(&program).unwrap();
         let selected = select(&program, &NoSystem).unwrap();
         assert!(selected.blocks.len() > program.functions().len());
@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn functions_use_system_v_registers() {
-        let program = faun_core::programs::abi::function(2, 1);
+        let program = faun_machine::programs::abi::function(2, 1);
         let selected = select(&program, &NoSystem).unwrap();
         let function = selected
             .functions

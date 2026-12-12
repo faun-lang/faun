@@ -5,9 +5,9 @@
 //! forms an address.
 
 use barb::index::{Pool, Range};
-use faun_core::ir::Frequency;
-use faun_core::ir::natural::Run;
-use faun_core::ir::{
+use faun_machine::ir::Frequency;
+use faun_machine::ir::natural::Run;
+use faun_machine::ir::{
     Binary, Class, Direction, Exit, FrameLayout, FunctionId, Offset, Op as SourceOp, Program,
     RegionId, Relation, Slot, Terminator as SourceTerminator, ValueId, word_rotates as rotates,
 };
@@ -680,7 +680,7 @@ impl<'a, M: Machine> Selector<'a, M> {
             },
             preheaders: Vec::new(),
             indexed: Indexed::of::<M>(source),
-            whole: faun_core::ir::conversions_taking_nothing(source),
+            whole: faun_machine::ir::conversions_taking_nothing(source),
             forwarded: vec![None; source.values_count()],
             passed_to_blocks: passed_to_blocks(source),
             locals: FrameLayout::default(),

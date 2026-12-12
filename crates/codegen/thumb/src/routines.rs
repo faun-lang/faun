@@ -2,7 +2,7 @@
 
 use crate::assembler::Literal;
 use crate::select::Operation;
-use faun_core::ir::Width;
+use faun_machine::ir::Width;
 
 /// The operation that performs a routine.
 ///

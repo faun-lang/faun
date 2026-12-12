@@ -154,11 +154,11 @@ mod tests {
     use super::*;
     use crate::selected::select;
     use crate::tests::NoSystem;
-    use faun_core::ir::{Binary, Builder, Class, FunctionId, Program, Relation, ValueId};
+    use faun_machine::ir::{Binary, Builder, Class, FunctionId, Program, Relation, ValueId};
 
     #[test]
     fn loops_record_results_and_edge_costs() {
-        let program = faun_core::programs::carries_a_total_into_an_arm(3);
+        let program = faun_machine::programs::carries_a_total_into_an_arm(3);
         let selected = select(&program, &NoSystem).unwrap();
         let (_, allocation) =
             registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
@@ -204,9 +204,9 @@ mod tests {
             let mut values: Vec<_> = (0..17)
                 .map(|word| {
                     builder.load(
-                        faun_core::ir::Width::Word,
+                        faun_machine::ir::Width::Word,
                         at,
-                        faun_core::ir::Offset::Words(word),
+                        faun_machine::ir::Offset::Words(word),
                     )
                 })
                 .collect();
@@ -316,7 +316,7 @@ mod tests {
     /// a slot it borrowed may still be a jump.
     #[test]
     fn call_lending_a_slot_stays_a_call() {
-        use faun_core::programs::frames;
+        use faun_machine::programs::frames;
         for (program, expected) in [
             // `main` calls `outer`, which calls `read`.
             (frames::returns_what_a_borrower_returns(), 2),

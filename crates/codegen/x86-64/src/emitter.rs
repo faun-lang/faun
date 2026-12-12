@@ -1,6 +1,6 @@
 //! Writes code while tracking which registers hold a known constant.
 
-use faun_core::ir::DataId;
+use faun_machine::ir::DataId;
 
 use crate::machine::{Assembler, Reg, RegisterWidth};
 

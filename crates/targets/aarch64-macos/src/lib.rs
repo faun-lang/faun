@@ -14,8 +14,8 @@ mod select;
 #[cfg(all(test, runs_images))]
 mod tests;
 
-use faun_core::ir::{DataId, Program};
-use faun_core::targets::{SymbolTable, Target, write_image};
+use faun_machine::ir::{DataId, Program};
+use faun_machine::targets::{SymbolTable, Target, write_image};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -30,7 +30,7 @@ pub(crate) const ARG_COUNT: usize = 8;
 pub struct Aarch64Macos;
 
 impl Target for Aarch64Macos {
-    fn call_abi(&self) -> faun_core::targets::CallAbi {
+    fn call_abi(&self) -> faun_machine::targets::CallAbi {
         select::CALL_ABI
     }
 
@@ -115,7 +115,7 @@ fn arguments_slot(program: &Program) -> Option<ProgramSlot> {
     let reads_arguments = program
         .functions()
         .iter()
-        .filter_map(faun_core::ir::Function::external)
+        .filter_map(faun_machine::ir::Function::external)
         .any(|symbol| ["argument_count", "argument_array"].contains(&program.name(symbol)));
     reads_arguments.then(|| {
         let mut extended = program.clone();

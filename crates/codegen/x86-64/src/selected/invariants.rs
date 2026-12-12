@@ -126,7 +126,7 @@ impl Hoisted {
 mod tests {
     use super::*;
     use barb::float::{Float, Format, Operation};
-    use faun_core::ir::{Binary, Class, Program, Relation};
+    use faun_machine::ir::{Binary, Class, Program, Relation};
 
     fn adding(has_call: bool) -> Program {
         let (mut program, main) = Program::new("main");

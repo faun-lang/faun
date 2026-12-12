@@ -9,7 +9,7 @@ use super::machine::{
 };
 use super::{Code, Reloc};
 use barb::index::Range;
-use faun_core::targets::code::{self, BranchWidth, Layout};
+use faun_machine::targets::code::{self, BranchWidth, Layout};
 
 #[expect(
     clippy::too_many_lines,
