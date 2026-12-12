@@ -136,7 +136,7 @@ impl<'a> Narrowings<'a> {
             key.clone(),
             Rc::clone(self),
         )?;
-        crate::second_class::check(&program, self.program, cx)?;
+        crate::second_class::check(&program, self.program, &cx.package, &cx.symbols)?;
         let program = crate::callbacks::lower(program)?;
         let program = crate::pattern_compile::compile(program, cx)?;
         let lowered = crate::barb_lower::lower_definition(program, cx)?;

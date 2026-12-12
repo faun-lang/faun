@@ -20,7 +20,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
 
-use crate::context::Context;
+use crate::blessed::PreludeIds;
 use crate::diagnostic::{ModuleSite as Place, PassError};
 use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
@@ -43,9 +43,11 @@ use errors::{Disagreement, GoneBy, JoinKind, ResourceError};
 pub(crate) fn check(
     program: &d::Program,
     declared: &crate::typed::Program,
-    cx: &Context,
+    symbols: &Symbols,
+    prelude: &PreludeIds,
+    opaque: &HashSet<Symbol>,
 ) -> Result<(), PassError> {
-    let facts = Facts::of(program, declared, cx);
+    let facts = Facts::of(program, declared, symbols, prelude, opaque);
     if facts.resources.is_empty() {
         return Ok(());
     }
@@ -157,8 +159,13 @@ struct Facts<'a> {
 }
 
 impl<'a> Facts<'a> {
-    fn of(program: &'a d::Program, declared: &crate::typed::Program, cx: &'a Context) -> Self {
-        let prelude = &cx.prelude;
+    fn of(
+        program: &'a d::Program,
+        declared: &crate::typed::Program,
+        symbols: &'a Symbols,
+        prelude: &PreludeIds,
+        opaque: &'a HashSet<Symbol>,
+    ) -> Self {
         let uses_up = program
             .functions
             .iter()
@@ -166,14 +173,14 @@ impl<'a> Facts<'a> {
                 let d::Definition::External(provider) = function.definition else {
                     return None;
                 };
-                (cx.symbols.text(provider) == CLOSE).then_some(0)
+                (symbols.text(provider) == CLOSE).then_some(0)
             })
             .collect();
         Self {
             program,
-            symbols: &cx.symbols,
-            opaque: &cx.host().opaque,
-            resources: resources(declared, &cx.symbols),
+            symbols,
+            opaque,
+            resources: resources(declared, symbols),
             functions: program
                 .functions
                 .iter()
