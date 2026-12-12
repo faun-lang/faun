@@ -9,7 +9,6 @@
 //! likely meant.
 
 use crate::ast::{BinaryOp, Span, UnaryOp};
-use crate::context::Context;
 use crate::declarations as n;
 use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
@@ -49,20 +48,15 @@ impl Prefix {
 /// `refused`, with what to write instead where it falls on the right of a
 /// bitwise operator whose other side, or whose right, is an unparenthesized
 /// comparison.
-pub(super) fn add_hint(mut error: PassError, program: &n::Program, cx: &Context) -> PassError {
+pub(super) fn add_hint(mut error: PassError, program: &n::Program, text: &str) -> PassError {
     let crate::diagnostic::ModuleSite { module, span: at } = error.at;
-    let text = cx.source(module).text();
-    let mut found = None;
-    for function in program.functions.iter().filter(|f| f.module == module) {
-        for clause in &function.clauses {
-            let body = clause.body.exprs().chain(clause.guard.as_ref());
-            for expression in body {
-                if found.is_none() {
-                    found = hint(expression, at, text);
-                }
-            }
-        }
-    }
+    let found = program
+        .functions
+        .iter()
+        .filter(|function| function.module == module)
+        .flat_map(|function| &function.clauses)
+        .flat_map(|clause| clause.body.exprs().chain(clause.guard.as_ref()))
+        .find_map(|expression| hint(expression, at, text));
     if let Some(Regrouped {
         looser,
         tighter,

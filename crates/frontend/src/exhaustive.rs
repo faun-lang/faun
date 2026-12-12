@@ -22,7 +22,7 @@ use crate::ast::Span;
 use crate::blessed::PreludeIds;
 use crate::check::{Ty, View};
 use crate::context::Context;
-use crate::diagnostic::{Diagnostic, PassError};
+use crate::diagnostic::PassError;
 use crate::hir as h;
 use crate::typed as t;
 use crate::warnings::Warning;
@@ -48,10 +48,10 @@ pub(crate) fn check(
     from: usize,
     visible_constructors: &VisibleConstructors,
     cx: &mut Context,
-) -> Result<(), Diagnostic> {
+) -> Result<(), PassError> {
     let checker = Coverage::new(program, visible_constructors, cx);
     let functions = &program.functions[from..];
-    covered(functions, &checker, cx).map_err(|error| cx.to_diagnostic(error))?;
+    covered(functions, &checker, cx)?;
     let mut certain = Vec::new();
     for function in functions {
         let source = cx.source(function.module).text();
