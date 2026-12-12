@@ -171,8 +171,6 @@ pub(crate) enum Decision {
     Guard {
         condition: Body,
         locals: HashMap<LocalId, Value>,
-        false_constructor: Symbol,
-        true_constructor: Symbol,
         otherwise: Box<Self>,
         matched: Box<Self>,
     },
@@ -740,8 +738,6 @@ impl Compiler<'_> {
             return Ok(Decision::Guard {
                 condition,
                 locals,
-                false_constructor: self.prelude.bool_false,
-                true_constructor: self.prelude.bool_true,
                 otherwise: Box::new(otherwise),
                 matched: Box::new(matched),
             });

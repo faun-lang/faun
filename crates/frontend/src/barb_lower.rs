@@ -336,22 +336,17 @@ impl<'a> Bindings<'a> {
             let id = self.widen_ids[&(from, to)];
             let context = self.context(to, None);
             output.define(id, |builder, parameters| {
+                // Both discovery and Barb enumerate the source constructors in tag order.
+                let mut cases = plan.iter();
                 builder.match_(
                     parameters[0],
                     context.type_ids[&from],
                     |builder, built, fields| {
-                        let widening = plan
-                            .iter()
-                            .find(|widening| {
-                                widening.constructor.is_none_or(|constructor| {
-                                    context.constructor_ids[&(constructor, from)] == built
-                                })
-                            })
-                            .expect("the plan has every constructor of its source");
-                        let fields = match widening.constructor {
-                            Some(_) => context.arm_fields(builder, from, fields),
-                            None => fields.to_vec(),
-                        };
+                        let widening = cases.next().expect("a widening case per constructor");
+                        if let Some(name) = widening.constructor {
+                            assert_eq!(context.constructor_ids[&(name, from)], built);
+                        }
+                        let fields = context.arm_fields(builder, from, fields);
                         let widened: Vec<_> = fields
                             .iter()
                             .zip(&widening.fields)
@@ -383,14 +378,7 @@ impl<'a> Bindings<'a> {
             });
             let context = self.context(function.key.signature.result, source);
             output.define(function_id, |builder, parameters| {
-                let values = parameters
-                    .iter()
-                    .enumerate()
-                    .map(|(index, atom)| {
-                        (Value(u32::try_from(index).expect("a sane arity")), *atom)
-                    })
-                    .collect();
-                emit_decision(&context, builder, &decision, &values, &HashMap::default())
+                emit::function(&context, builder, &decision, parameters)
             });
         }
     }
@@ -521,16 +509,21 @@ impl EmitContext<'_> {
         )
     }
 
-    fn arm_fields(&self, builder: &mut Builder<'_>, owner: Type, fields: &[Atom]) -> Vec<Atom> {
-        self.record_wrappers.get(&owner).map_or_else(
-            || fields.to_vec(),
-            |wrapper| vec![builder.con(self.record_constructor_ids[&wrapper.record], fields)],
-        )
+    fn arm_fields<'b>(
+        &self,
+        builder: &mut Builder<'_>,
+        owner: Type,
+        fields: &'b [Atom],
+    ) -> std::borrow::Cow<'b, [Atom]> {
+        let Some(wrapper) = self.record_wrappers.get(&owner) else {
+            return std::borrow::Cow::Borrowed(fields);
+        };
+        let record = builder.con(self.record_constructor_ids[&wrapper.record], fields);
+        std::borrow::Cow::Owned(vec![record])
     }
 }
 
 mod emit;
-use emit::emit_decision;
 
 fn type_name(ty: Type, symbols: &crate::Symbols) -> String {
     match ty.kind() {
@@ -652,6 +645,55 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn declares_numeral_helpers_once_only_for_matches() {
+        let files = crate::scratch::Scratch::new("numerals");
+        let entry = files.write(
+            "numbers.fn",
+            "plain : Nat
+plain = 10
+
+pick : Nat -> Nat
+pick(9) -> 1
+pick(12) -> 2
+pick(_) -> 0
+
+chosen : Nat
+chosen = pick(12)
+",
+        );
+        let checked = crate::checked_for_test(&entry);
+        for (suffix, expected) in [("$$plain", 0), ("$$chosen", 1)] {
+            let program = program(&checked, named(&checked, suffix)).unwrap();
+            barb::test_support::validate(&program).unwrap();
+            let comparisons = program
+                .functions()
+                .iter()
+                .filter(|function| program.name(function.name) == "numeral.equals")
+                .count();
+            assert_eq!(comparisons, expected, "{suffix}");
+        }
+    }
+
+    #[test]
+    fn source_locations_follow_the_application_setting() {
+        let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/main.fn");
+        let platform = crate::test_platform();
+        let plain = crate::lower_to_barb(&entry, &platform).unwrap();
+        assert!(
+            plain
+                .function_ids()
+                .all(|id| plain.source_location(id).is_none())
+        );
+        let located = crate::lower_to_barb(&entry, &platform.with_source_locations()).unwrap();
+        assert!(
+            located
+                .function_ids()
+                .any(|id| { matches!(located.source_location(id), Some(("main.fn", _))) })
+        );
+        assert_eq!(plain.functions().len(), located.functions().len());
     }
 
     #[test]
