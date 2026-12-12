@@ -14,7 +14,7 @@ use super::ast as s;
 use super::diagnostic::{Advised, Diagnostic, PassError, Unplaced, counted, given};
 use super::hir as h;
 use super::literal;
-use super::modules::{Interface, LoadedModule, ModuleId, TypeBinding, name_clash};
+use super::modules::{Interface, LoadedModule, LoadedSources, ModuleId, TypeBinding, name_clash};
 use super::pass_errors::PassErrors;
 use super::spelling::closest;
 use super::unimported::{QualifiedWord, UnimportedConstructor, UnimportedMember};
@@ -24,6 +24,7 @@ use super::{Sources, Symbol, Symbols};
 /// Incremental resolution reuses globals and aliases from earlier modules.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Resolution {
+    resolved_modules: usize,
     #[serde(serialize_with = "crate::sorted::set")]
     values: Values,
     #[serde(serialize_with = "crate::sorted::map")]
@@ -32,19 +33,6 @@ pub(crate) struct Resolution {
     constraint_aliases: ConstraintAliases,
     #[serde(serialize_with = "crate::sorted::map")]
     expanded: Aliases,
-}
-
-pub(crate) struct ResolutionInput<'a> {
-    pub(crate) modules: &'a [LoadedModule],
-    pub(crate) from: usize,
-    /// The entry package's modules.
-    pub(crate) package: &'a [ModuleId],
-    pub(crate) prelude: ModuleId,
-    pub(crate) dbg: Option<Symbol>,
-    pub(crate) sources: &'a Sources,
-    pub(crate) symbols: &'a mut Symbols,
-    pub(crate) sites: &'a mut h::Sites,
-    pub(crate) warnings: &'a mut Warnings,
 }
 
 #[derive(Clone, Copy)]
@@ -102,18 +90,17 @@ impl Resolution {
     /// Panics if a loaded module's source is absent from the source collection.
     pub(crate) fn resolve(
         &mut self,
-        ResolutionInput {
+        input: LoadedSources<'_>,
+        package: &[ModuleId],
+        prelude: &Interface,
+        sites: &mut h::Sites,
+        warnings: &mut Warnings,
+    ) -> Result<h::Program, Diagnostic> {
+        let LoadedSources {
             modules,
-            from,
-            package,
-            prelude,
-            dbg,
             sources,
             symbols,
-            sites,
-            warnings,
-        }: ResolutionInput<'_>,
-    ) -> Result<Vec<h::Module>, Diagnostic> {
+        } = input;
         let to_diagnostic = |errors: PassErrors| {
             errors.into_diagnostic(|module| {
                 sources
@@ -121,12 +108,7 @@ impl Resolution {
                     .expect("loaded module has source")
             })
         };
-        let mut prelude = modules[prelude.index()].public.clone();
-        // The prelude exposes the host's `dbg` in every module.
-        if let Some(dbg) = dbg {
-            prelude.values.insert(symbols.intern("dbg"), dbg);
-        }
-        let part = &modules[from..];
+        let part = &modules[self.resolved_modules..];
         let mut resolved = Vec::with_capacity(part.len());
         let mut aliases = HashMap::default();
         let mut constraint_aliases = HashMap::default();
@@ -183,7 +165,8 @@ impl Resolution {
             symbols,
         )
         .map_err(to_diagnostic)?;
-        Ok(resolved)
+        self.resolved_modules = modules.len();
+        Ok(h::Program { modules: resolved })
     }
 }
 
