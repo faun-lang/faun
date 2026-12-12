@@ -40,9 +40,8 @@
 //! value hands it on, so what it calls may now be handed one value
 //! everywhere, and a definition holding one hands it on in turn, so the
 //! calls are read again until nothing more is held: a value handed down a
-//! chain of definitions is held by each of them. Each definition given a
-//! value is simplified again, with a budget
-//! of its own, so what it asks of that value is answered too.
+//! chain of definitions is held by each of them. The candidates share one
+//! folding budget, with the usual limit per definition.
 //!
 //! Only known values are followed, only parameters every call of the
 //! definition by itself passes on as they came, and only calls from
@@ -84,9 +83,14 @@ pub(crate) fn specialize(program: &mut Program) {
     super::normalize::resimplify(program, &changed);
 }
 
-/// Copy each definition callers hand different values for each of them,
-/// and send each call handing them to its simplified copy.
+struct Candidate {
+    original: FnId,
+    copy: FnId,
+    key: Key,
+}
+
 fn copy_for_values(program: &mut Program) {
+    let mut candidates = Vec::new();
     let sites = Sites::of(program);
     for (at, calls) in sites.calls.iter().enumerate() {
         let id = FnId::at(at);
@@ -107,22 +111,51 @@ fn copy_for_values(program: &mut Program) {
         if keys.len() < 2 || super::inline::cost(program, body) > LARGEST {
             continue;
         }
-        let before = branches(program, body);
-        let size = super::inline::cost(program, body);
+        if branches(program, body) == 0 {
+            continue;
+        }
         for key in keys.into_iter().filter(Key::known).take(COPIES) {
-            let copied = copied(program, id, body, &key);
-            super::normalize::resimplify(program, &[copied]);
-            let body = program.function(copied).body().expect("a copy has a body");
-            if branches(program, body) >= before
-                || !worth_copying(size, super::inline::cost(program, body))
-            {
-                continue;
-            }
-            for call in calls.iter().filter(|call| call.key(passed) == key) {
+            let copy = copied(program, id, body, &key);
+            candidates.push(Candidate {
+                original: id,
+                copy,
+                key,
+            });
+        }
+    }
+    // All candidates see the same callers. Compute purity and recognition once.
+    let copies: Vec<_> = candidates.iter().map(|candidate| candidate.copy).collect();
+    super::normalize::resimplify(program, &copies);
+    for candidate in candidates {
+        candidate.redirect(program, &sites);
+    }
+}
+
+impl Candidate {
+    fn redirect(self, program: &mut Program, sites: &Sites) {
+        let original = program
+            .function(self.original)
+            .body()
+            .expect("copied a body");
+        let body = program
+            .function(self.copy)
+            .body()
+            .expect("a copy has a body");
+        if branches(program, body) >= branches(program, original)
+            || !worth_copying(
+                super::inline::cost(program, original),
+                super::inline::cost(program, body),
+            )
+        {
+            return;
+        }
+        let at = self.original.index();
+        for call in &sites.calls[at] {
+            if call.key(&sites.passed[at]) == self.key {
                 let Expr::Call(_, args) = program.expr(call.expr) else {
                     unreachable!("a call site is a call");
                 };
-                program.write(call.expr, Expr::Call(copied, args));
+                program.write(call.expr, Expr::Call(self.copy, args));
             }
         }
     }

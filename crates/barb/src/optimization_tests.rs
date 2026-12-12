@@ -1312,3 +1312,46 @@ fn callees(program: &Program, id: FnId) -> Vec<FnId> {
     }
     found
 }
+
+#[test]
+fn redirects_each_constant_to_its_own_simplified_copy() {
+    let library = super::fixture::Library::new();
+    let (nat, zero, succ) = (library.nat, library.zero, library.succ);
+    let mut p = library.program;
+    let choose = p.declare("choose", &[nat, nat], nat);
+    p.define(choose, |b, args| {
+        b.match_(args[0], nat, |b, ctor, _| {
+            if ctor == zero {
+                args[1]
+            } else {
+                b.con(succ, &[args[1]])
+            }
+        })
+    });
+    let callers = [
+        p.declare("first", &[nat], nat),
+        p.declare("second", &[nat], nat),
+    ];
+    for (number, caller) in [0, 1].into_iter().zip(callers) {
+        let flag = p.intern_number(nat, number).unwrap();
+        p.define(caller, |b, args| {
+            let flag = b.known(flag);
+            b.call(choose, &[flag, args[0]])
+        });
+    }
+    super::fixture::enter(&mut p, &callers);
+    validate(&p).unwrap();
+    super::specialize::specialize(&mut p);
+    validate(&p).unwrap();
+    for (caller, expected) in callers.into_iter().zip([3, 4]) {
+        let Expr::Call(copy, _) = p.expr(p.function(caller).body().unwrap().tail) else {
+            panic!("{}", p.render());
+        };
+        assert_ne!(copy, choose);
+        let input = super::tests::nat(&p, nat, 3);
+        assert_eq!(
+            run(&p, caller, vec![input], &mut vec![]),
+            super::tests::nat(&p, nat, expected)
+        );
+    }
+}

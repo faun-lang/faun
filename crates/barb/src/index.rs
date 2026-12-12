@@ -83,7 +83,8 @@ impl<I, T> Default for Pool<I, T> {
 
 impl<I: Id, T> FromIterator<T> for Pool<I, T> {
     fn from_iter<V: IntoIterator<Item = T>>(values: V) -> Self {
-        let mut pool = Self::default();
+        let values = values.into_iter();
+        let mut pool = Self::with_capacity(values.size_hint().0);
         for value in values {
             pool.push(value);
         }
@@ -92,6 +93,14 @@ impl<I: Id, T> FromIterator<T> for Pool<I, T> {
 }
 
 impl<I: Id, T> Pool<I, T> {
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(capacity),
+            ..Self::default()
+        }
+    }
+
     /// Validate the index before adding an entry so failure leaves storage
     /// intact.
     pub fn push(&mut self, value: T) -> I {
