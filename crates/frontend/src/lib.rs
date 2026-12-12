@@ -108,7 +108,7 @@ pub enum Package {
 /// # Errors
 /// Reports loading, resolution, checking or lowering errors.
 pub fn check_package(source: &Path, platform: &Platform) -> Result<Package, Diagnostic> {
-    Ok(check_package_using(source, platform, &Packages::default())?.output)
+    Ok(check_package_using(source, platform, Packages::default())?.output)
 }
 
 /// Supplies [`check_package`] with resolved URL dependencies, and gives its
@@ -119,7 +119,7 @@ pub fn check_package(source: &Path, platform: &Platform) -> Result<Package, Diag
 pub fn check_package_using(
     source: &Path,
     platform: &Platform,
-    packages: &Packages,
+    packages: Packages,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
     let package = load_package(source, platform, packages)?;
     check_loaded(package, platform)
@@ -157,7 +157,7 @@ fn check_loaded(
 /// # Errors
 /// Reports a missing `main!` or a frontend error.
 pub fn lower_to_barb(source: &Path, platform: &Platform) -> Result<barb::Program, Diagnostic> {
-    Ok(lower_to_barb_using(source, platform, &Packages::default())?.output)
+    Ok(lower_to_barb_using(source, platform, Packages::default())?.output)
 }
 
 /// Supplies [`lower_to_barb`] with resolved URL dependencies, and gives its
@@ -168,7 +168,7 @@ pub fn lower_to_barb(source: &Path, platform: &Platform) -> Result<barb::Program
 pub fn lower_to_barb_using(
     source: &Path,
     platform: &Platform,
-    packages: &Packages,
+    packages: Packages,
 ) -> Result<WithWarnings<barb::Program>, Diagnostic> {
     let WithWarnings { output, warnings } = check_package_using(source, platform, packages)?;
     match output {
@@ -288,7 +288,7 @@ fn parse_comparison<'a>(units: &mut impl Iterator<Item = &'a str>) -> Option<Com
 pub fn lower_tests_to_barb(source: &Path, platform: &Platform) -> Result<Tests, Diagnostic> {
     let packages = Packages::default();
     let reporting = Reporting::Failures;
-    Ok(lower_tests_to_barb_using(source, platform, &packages, reporting)?.output)
+    Ok(lower_tests_to_barb_using(source, platform, packages, reporting)?.output)
 }
 
 /// Builds the runner with resolved URL dependencies and a reporting mode, and
@@ -299,7 +299,7 @@ pub fn lower_tests_to_barb(source: &Path, platform: &Platform) -> Result<Tests, 
 pub fn lower_tests_to_barb_using(
     source: &Path,
     platform: &Platform,
-    packages: &Packages,
+    packages: Packages,
     reporting: Reporting,
 ) -> Result<WithWarnings<Tests>, Diagnostic> {
     let LoadedWithLibrary {
@@ -343,7 +343,7 @@ pub fn lower_tests_to_barb_using(
 fn load(
     source: &Path,
     platform: &Platform,
-    packages: &Packages,
+    packages: Packages,
 ) -> Result<LoadedProgram, Diagnostic> {
     modules::load_program_using(source, standard_path(), &host_path(platform)?, packages)
 }
@@ -351,7 +351,7 @@ fn load(
 fn load_package(
     source: &Path,
     platform: &Platform,
-    packages: &Packages,
+    packages: Packages,
 ) -> Result<LoadedWithLibrary, Diagnostic> {
     let host = host_path(platform)?;
     let library = standard::library();
@@ -374,7 +374,7 @@ pub struct ModuleSource {
 pub fn package_modules(
     source: &Path,
     platform: &Platform,
-    packages: &Packages,
+    packages: Packages,
 ) -> Result<Vec<ModuleSource>, Diagnostic> {
     let loaded = load(source, platform, packages)?;
     let mut modules = vec![loaded.entry];

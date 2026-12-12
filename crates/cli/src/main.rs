@@ -189,7 +189,7 @@ fn check_package(
 ) -> Result<Package, Diagnostic> {
     let platform = faun_driver::platform(target).with_debug(debug);
     let packages = resolve_packages(source)?;
-    let checked = faun_frontend::check_package_using(source, &platform, &packages)?;
+    let checked = faun_frontend::check_package_using(source, &platform, packages)?;
     report_warnings(checked, reports)
 }
 
@@ -232,7 +232,7 @@ fn run(
     let checked = faun_frontend::lower_to_barb_using(
         source,
         &faun_driver::platform(target).with_debug(debug),
-        &resolve_packages(source)?,
+        resolve_packages(source)?,
     )?;
     let barb = report_warnings(checked, reports)?;
     let image = faun_driver::compile_barb(barb, target, SymbolTable::Omitted)?;
@@ -274,7 +274,7 @@ fn test(
     let checked = faun_frontend::lower_tests_to_barb_using(
         source,
         &faun_driver::platform(target).with_debug(debug),
-        &packages,
+        packages,
         Reporting::Each,
     )?;
     let mut tests = report_warnings(checked, reports)?;

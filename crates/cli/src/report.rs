@@ -15,7 +15,7 @@ pub(crate) fn report(command: ReportCommand, reports: Reports) -> Result<ExitCod
     let checked = faun_frontend::lower_to_barb_using(
         &source,
         &faun_driver::platform(target).with_source_locations(),
-        &resolve_packages(&source)?,
+        resolve_packages(&source)?,
     )?;
     let barb = faun_driver::optimize(report_warnings(checked, reports)?, target);
     let mut report = Report::default();

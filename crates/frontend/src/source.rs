@@ -45,6 +45,10 @@ impl Source {
         }
     }
 
+    pub(crate) fn into_text(self) -> String {
+        self.text
+    }
+
     pub(crate) const fn id(&self) -> SourceId {
         self.id
     }
