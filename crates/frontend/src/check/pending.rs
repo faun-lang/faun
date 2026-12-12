@@ -74,7 +74,7 @@ impl Checker<'_> {
         fields: Option<Vec<Ty>>,
         field_sites: Vec<ExpressionSite>,
     ) -> Ty {
-        let result = self.infer.fresh();
+        let result = self.env.infer.fresh();
         self.pending_tags.push(PendingTag {
             module,
             span,
@@ -104,10 +104,14 @@ impl Checker<'_> {
                 .unify_at(module, pending.span, field, expected_type)
                 .map_err(|error| self.explain_recorded(error, pending.at(), None));
         };
-        let subsumption = self.infer.subsume(field, expected_type).map_err(|reason| {
-            let error = self.mismatch(module, span, field, expected_type, &reason);
-            self.explain_recorded(error, ModuleSite { module, span }, None)
-        })?;
+        let subsumption = self
+            .env
+            .infer
+            .subsume(field, expected_type)
+            .map_err(|reason| {
+                let error = self.mismatch(module, span, field, expected_type, &reason);
+                self.explain_recorded(error, ModuleSite { module, span }, None)
+            })?;
         let flow = RestFlow {
             site,
             module,
@@ -122,7 +126,7 @@ impl Checker<'_> {
     /// A value of any row holding `label` with these fields: open, so it
     /// flows to whatever handles more.
     pub(super) fn tag(&mut self, label: Symbol, fields: Vec<Ty>) -> Ty {
-        Ty::variants(vec![(label, fields)], Some(self.infer.fresh_produced()))
+        Ty::variants(vec![(label, fields)], Some(self.env.infer.fresh_produced()))
     }
 
     /// A call of `name` on `receiver`, a method's where the member is
@@ -206,7 +210,7 @@ impl Checker<'_> {
             places,
         }: MethodCall,
     ) -> Ty {
-        let result = self.infer.fresh();
+        let result = self.env.infer.fresh();
         self.pending_methods.push(PendingMethod {
             site: Some(site),
             module,
@@ -240,7 +244,7 @@ impl Checker<'_> {
         definition: Symbol,
         replacements: &HashMap<u32, Ty>,
     ) -> Result<(), PassError> {
-        let Some(bounds) = self.bounds.get(&definition).cloned() else {
+        let Some(bounds) = self.env.bounds.get(&definition).cloned() else {
             self.component_uses.push(ComponentUse {
                 site: ModuleSite { module, span },
                 definition,
@@ -253,7 +257,7 @@ impl Checker<'_> {
                 continue;
             };
             let skipped = usize::from(bound.reach != Reach::Type);
-            let required_ty = self.infer.resolve(Ty::function(
+            let required_ty = self.env.infer.resolve(Ty::function(
                 std::iter::once(bound.owner)
                     .chain(parameters.iter().skip(skipped).copied())
                     .collect(),
@@ -318,7 +322,7 @@ impl Checker<'_> {
             };
             inherited.get_or_insert(requirement.repeats);
             if pending.name == member && requirement.definition == definition {
-                let earlier = self.infer.resolve(Ty::function(
+                let earlier = self.env.infer.resolve(Ty::function(
                     std::iter::once(pending.receiver)
                         .chain(pending.arguments.iter().copied())
                         .collect(),
@@ -383,14 +387,14 @@ impl Checker<'_> {
     /// known only there.
     fn stored_function(&self, function_inputs: usize) -> Result<(), PassError> {
         for inputs in &self.function_inputs[function_inputs..] {
-            let resolved = self.infer.resolve(inputs.ty);
+            let resolved = self.env.infer.resolve(inputs.ty);
             if matches!(resolved.view(), View::Function(..)) || !contains_function(&resolved) {
                 continue;
             }
             let has_function_input = inputs
                 .types
                 .iter()
-                .any(|ty| matches!(self.infer.resolve(ty).view(), View::Function(..)));
+                .any(|ty| matches!(self.env.infer.resolve(ty).view(), View::Function(..)));
             if !has_function_input {
                 continue;
             }
@@ -517,8 +521,7 @@ impl Checker<'_> {
     }
 
     fn next_default(&self, marks: Marks, generic: &HashSet<u32>) -> Option<DefaultCandidate> {
-        let undecided =
-            |ty| matches!(self.infer.resolve(ty).view(), View::Var(id) if !generic.contains(&id));
+        let undecided = |ty| matches!(self.env.infer.resolve(ty).view(), View::Var(id) if !generic.contains(&id));
         for sign in [Sign::Negative, Sign::Nonnegative] {
             let written = self.pending_numerals[marks.numerals..]
                 .iter()
@@ -569,7 +572,7 @@ impl Checker<'_> {
             if numeral.resolved {
                 continue;
             }
-            let deferred = match self.infer.resolve(numeral.ty).view() {
+            let deferred = match self.env.infer.resolve(numeral.ty).view() {
                 View::Rigid(_) => true,
                 View::Var(variable) => generic.contains(&variable),
                 _ => false,

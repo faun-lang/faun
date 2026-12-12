@@ -122,7 +122,7 @@ impl Checker<'_> {
         cause: Cause,
     ) -> Result<(), PassError> {
         self.record_cause(module, expression, actual, cause);
-        self.infer.unify(actual, expected).map_err(|reason| {
+        self.env.infer.unify(actual, expected).map_err(|reason| {
             let error = self.mismatch_in(module, expression, actual, expected, &reason);
             self.explain(error, module, cause, None)
         })
@@ -137,7 +137,7 @@ impl Checker<'_> {
         actual: &Ty,
         cause: Cause,
     ) {
-        if self.infer.resolve(actual).flexible() {
+        if self.env.infer.resolve(actual).flexible() {
             self.set_cause(module, expression, cause);
         }
     }
@@ -207,7 +207,7 @@ impl Checker<'_> {
             }
             Cause::Equal(value) => {
                 let is_equal = expected.is_none_or(|expected| {
-                    self.infer.resolve(value.ty) == self.infer.resolve(expected)
+                    self.env.infer.resolve(value.ty) == self.env.infer.resolve(expected)
                 });
                 if is_equal {
                     self.point_at_value(error, module, value)
@@ -240,7 +240,7 @@ impl Checker<'_> {
         module: ModuleId,
         TypedSpan { span, ty }: TypedSpan,
     ) -> PassError {
-        let shown = show(self.infer.resolve(ty), &self.names);
+        let shown = show(self.env.infer.resolve(ty), &self.names);
         let label = if is_small(&shown) {
             format!("expected because this is `{shown}`")
         } else {
@@ -257,7 +257,10 @@ impl Checker<'_> {
         label: String,
     ) -> PassError {
         let error = error.also(module, callee.span, label);
-        match callee.definition.and_then(|name| self.defined.get(&name)) {
+        match callee
+            .definition
+            .and_then(|name| self.env.defined.get(&name))
+        {
             Some(&ModuleSite { module, span }) => {
                 error.also(module, span, format!("{} defined here", callee.kind.noun()))
             }
@@ -276,7 +279,7 @@ impl Checker<'_> {
     ) -> PassError {
         let mut wrong = Part {
             expression,
-            expected: self.infer.resolve(expected),
+            expected: self.env.infer.resolve(expected),
         };
         let mut actual = *actual;
         if matches!(reason, Mismatch::Reason(INCOMPATIBLE)) {
@@ -340,7 +343,7 @@ impl Checker<'_> {
             .rev()
             .find(|typed| typed.site == expression.site)
             .expect("a checked expression has a type");
-        self.infer.resolve(typed.ty)
+        self.env.infer.resolve(typed.ty)
     }
 
     /// The parts of a written value, if it has the form that is expected.

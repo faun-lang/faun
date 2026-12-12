@@ -107,7 +107,7 @@ impl Checker<'_> {
         kind: JoinKind,
         result_ty: Ty,
     ) -> usize {
-        let result = if matches!(self.infer.resolve(result_ty).view(), View::Var(_)) {
+        let result = if matches!(self.env.infer.resolve(result_ty).view(), View::Var(_)) {
             JoinResult::Unconstrained
         } else {
             JoinResult::Constrained
@@ -158,7 +158,7 @@ impl Checker<'_> {
         ty: &Ty,
         constraint: JoinConstraint,
     ) -> Result<(), PassError> {
-        let resolved = self.infer.resolve(ty);
+        let resolved = self.env.infer.resolve(ty);
         if is_never(&resolved) {
             return Ok(());
         }
@@ -197,12 +197,13 @@ impl Checker<'_> {
         mismatch: impl Fn(&Self, &Ty, &Mismatch) -> PassError,
     ) -> Result<(), PassError> {
         let PendingJoinInput { join, span, ty, .. } = input;
-        let is_known = !matches!(self.infer.resolve(ty).view(), View::Var(_));
+        let is_known = !matches!(self.env.infer.resolve(ty).view(), View::Var(_));
         self.joins[join].result = JoinResult::Constrained;
         let result_ty = self.joins[join].result_ty;
         let joined = match input.constraint {
-            JoinConstraint::Unified => self.infer.unify(ty, result_ty).map(|()| None),
+            JoinConstraint::Unified => self.env.infer.unify(ty, result_ty).map(|()| None),
             JoinConstraint::Subsumed(site) => self
+                .env
                 .infer
                 .subsume(ty, result_ty)
                 .map(|subsumption| Some((site, subsumption))),
@@ -262,7 +263,7 @@ impl Checker<'_> {
         }
         // Independently quantified signature tails cannot unify.
         let error = if matches!(reason, Mismatch::Reason(OTHER_REST)) {
-            let row = if rests_tags(self.infer.resolve(result_ty)) {
+            let row = if rests_tags(self.env.infer.resolve(result_ty)) {
                 "row"
             } else {
                 "record"
@@ -273,7 +274,7 @@ impl Checker<'_> {
         } else {
             error
         };
-        if is_never(&self.infer.resolve(result_ty)) {
+        if is_never(&self.env.infer.resolve(result_ty)) {
             error.help(super::NEVER_RETURNS_HELP)
         } else {
             error
@@ -295,7 +296,7 @@ impl Checker<'_> {
 
     /// Decide each body's rest, and widen each value whose rest closed.
     pub(super) fn settle_rest_flows(&mut self) -> Result<(), PassError> {
-        self.infer.settle_body_rests();
+        self.env.infer.settle_body_rests();
         for flow in std::mem::take(&mut self.rest_flows) {
             let RestFlow {
                 site,
@@ -305,6 +306,7 @@ impl Checker<'_> {
                 expected,
             } = flow;
             let widened = self
+                .env
                 .infer
                 .widens(actual, expected)
                 .map_err(|reason| self.mismatch(module, span, &actual, &expected, &reason))?;
@@ -380,7 +382,7 @@ impl Checker<'_> {
                 let Some(input) = self.pending_join_inputs[index] else {
                     continue;
                 };
-                let resolved = self.infer.resolve(input.ty);
+                let resolved = self.env.infer.resolve(input.ty);
                 if matches!(resolved.view(), View::Var(_)) && resolution == JoinResolution::Known {
                     continue;
                 }
