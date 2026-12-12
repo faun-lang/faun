@@ -10,9 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use faun_core::targets::Target;
-use faun_frontend::ModuleSource;
-use faun_frontend::ast::{HeaderValue, Item};
+use faun_frontend::ast::{HeaderValue, Item, Module};
 use faun_frontend::diagnostic::Diagnostic;
+use faun_frontend::modules::LoadedProgram;
 use faun_frontend::packages::{self, DependencySpec, PackageUrl};
 
 use crate::fetch::Fetcher;
@@ -26,14 +26,13 @@ pub(crate) fn bundle(
     target: &dyn Target,
 ) -> Result<PathBuf, Diagnostic> {
     let packages = Fetcher::new()?.resolve(source)?;
-    let modules =
-        faun_frontend::package_modules(source, &faun_driver::platform(target), &packages)?;
+    let program = faun_frontend::load_program(source, &faun_driver::platform(target), packages)?;
     for DependencySpec {
         name,
         written,
         location,
         ..
-    } in packages::dependencies(&modules[0].path)?
+    } in program.declared_dependencies()?
     {
         if !PackageUrl::is_url(&written) {
             return Err(
@@ -44,7 +43,7 @@ pub(crate) fn bundle(
             );
         }
     }
-    let mut files = collect_files(&modules)?;
+    let mut files = collect_files(&program)?;
     files.sort();
     let bytes = build_archive(&files)?;
     let hash = packages::base58(blake3::hash(&bytes).as_bytes());
@@ -67,17 +66,19 @@ struct File {
     text: String,
 }
 
-fn collect_files(modules: &[ModuleSource]) -> Result<Vec<File>, Diagnostic> {
-    let ModuleSource {
-        path: root,
-        text: root_text,
-    } = &modules[0];
-    let base = root.parent().unwrap_or_else(|| Path::new("."));
+fn collect_files(program: &LoadedProgram) -> Result<Vec<File>, Diagnostic> {
+    let root = program.module(program.entry);
+    let text = program.source(program.entry).text();
+    let base = root.path.parent().unwrap_or_else(|| Path::new("."));
     let mut files = vec![File {
         path: "main.fn".to_owned(),
-        text: add_language_version(root_text)?,
+        text: add_language_version(text, &root.syntax),
     }];
-    for ModuleSource { path, text } in &modules[1..] {
+    for &id in &program.package {
+        if id == program.entry {
+            continue;
+        }
+        let path = &program.module(id).path;
         let relative = path
             .strip_prefix(base)
             .map_err(|_| {
@@ -97,7 +98,7 @@ fn collect_files(modules: &[ModuleSource]) -> Result<Vec<File>, Diagnostic> {
         }
         files.push(File {
             path: relative,
-            text: text.clone(),
+            text: program.source(id).text().to_owned(),
         });
     }
     files.extend(find_licenses(base));
@@ -133,8 +134,7 @@ fn find_licenses(base: &Path) -> Vec<File> {
     Vec::new()
 }
 
-fn add_language_version(text: &str) -> Result<String, Diagnostic> {
-    let module = faun_frontend::parse(text).map_err(|error| Diagnostic::new(error.message))?;
+fn add_language_version(text: &str, module: &Module) -> String {
     let header = module.items.iter().find_map(|item| match item {
         Item::Header(header) => Some(header),
         _ => None,
@@ -147,13 +147,13 @@ fn add_language_version(text: &str) -> Result<String, Diagnostic> {
         "\""
     );
     let Some(header) = header else {
-        return Ok(format!("package {{{version}}}\n\n{text}"));
+        return format!("package {{{version}}}\n\n{text}");
     };
     let has_version = module.tree[header.fields].iter().any(|field| {
         field.name.text(text) == "faun" && matches!(field.value, HeaderValue::Text(_))
     });
     if has_version {
-        return Ok(text.to_owned());
+        return text.to_owned();
     }
     let start = usize::try_from(header.span.start).expect("a span fits usize");
     let open = start + text[start..].find('{').expect("a header opens");
@@ -165,7 +165,7 @@ fn add_language_version(text: &str) -> Result<String, Diagnostic> {
     } else {
         format!("{version}, ")
     };
-    Ok(format!("{}{inserted}{after}", &text[..=open]))
+    format!("{}{inserted}{after}", &text[..=open])
 }
 
 fn build_archive(files: &[File]) -> Result<Vec<u8>, Diagnostic> {
@@ -195,6 +195,8 @@ mod tests {
 
     #[test]
     fn root_names_language_version() {
+        let versioned =
+            |text: &str| add_language_version(text, &faun_frontend::parse(text).unwrap());
         let version = concat!(
             "\"",
             env!("CARGO_PKG_VERSION_MAJOR"),
@@ -203,23 +205,23 @@ mod tests {
             "\""
         );
         assert_eq!(
-            add_language_version("double(n) -> n * 2\n").unwrap(),
+            versioned("double(n) -> n * 2\n"),
             format!("package {{faun: {version}}}\n\ndouble(n) -> n * 2\n")
         );
         assert_eq!(
-            add_language_version("package {}\n").unwrap(),
+            versioned("package {}\n"),
             format!("package {{faun: {version}}}\n")
         );
         assert_eq!(
-            add_language_version("package {uses: {}}\n").unwrap(),
+            versioned("package {uses: {}}\n"),
             format!("package {{faun: {version}, uses: {{}}}}\n")
         );
         assert_eq!(
-            add_language_version("package {\n  uses: {},\n}\n").unwrap(),
+            versioned("package {\n  uses: {},\n}\n"),
             format!("package {{\n  faun: {version},\n  uses: {{}},\n}}\n")
         );
         assert_eq!(
-            add_language_version("package {faun: \"0.0\"}\n").unwrap(),
+            versioned("package {faun: \"0.0\"}\n"),
             "package {faun: \"0.0\"}\n"
         );
     }

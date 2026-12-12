@@ -107,6 +107,20 @@ fn keeps_expect_in_method_block() {
 }
 
 #[test]
+fn stops_after_the_error_limit() {
+    let source = "f(x) -> @\n".repeat(super::ERRORS_SHOWN + 1);
+    let (_, errors) = parse_lenient(&source);
+    assert_eq!(errors.len(), super::ERRORS_SHOWN);
+    assert_eq!(
+        errors[0].advice.notes,
+        [format!(
+            "the compiler stops reading a file after {} errors",
+            super::ERRORS_SHOWN
+        )]
+    );
+}
+
+#[test]
 fn lenient_parse_marks_failed_lines_as_errors() {
     let source = "f(x) -> x\ng(x) -> @\nh(x) -> (x\n";
     let (module, errors) = parse_lenient(source);

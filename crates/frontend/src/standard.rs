@@ -13,6 +13,8 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::library::StandardLibrary;
+
 /// Each built-in module's text, by its path under the root.
 static FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
@@ -43,12 +45,13 @@ pub(crate) fn set_snapshot(snapshot: &'static [u8]) {
     let _ = SNAPSHOT.set(snapshot);
 }
 
-/// The snapshot to read the library from: none where none was passed
-/// over, or where `FAUN_STD` names the library's text.
-pub(crate) fn snapshot() -> Option<&'static [u8]> {
-    (root_module() == built_in_root())
-        .then(|| SNAPSHOT.get().copied())
-        .flatten()
+pub(crate) fn library() -> StandardLibrary<'static> {
+    if root_module() == built_in_root()
+        && let Some(bytes) = SNAPSHOT.get()
+    {
+        return StandardLibrary::Snapshot(bytes);
+    }
+    StandardLibrary::Sources
 }
 
 /// The text of the built-in module at `path`, where it names one.

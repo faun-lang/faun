@@ -24,7 +24,7 @@ pub(crate) fn emit(
     let barb = faun_frontend::lower_to_barb_using(
         source,
         &faun_driver::platform(target),
-        &resolve_packages(source)?,
+        resolve_packages(source)?,
     )?
     .output;
     let barb = faun_driver::optimize(barb, target);
