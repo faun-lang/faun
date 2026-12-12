@@ -188,7 +188,7 @@ it gained, and `just eval::standings` writes where Faun stands beside C today.
 - **A cached incumbent compiler can be stale.** Exports share one target
   directory and `git archive` gives every file its commit's time, so
   cargo can take an older build as fresh. Delete
-  `~/.cache/faun-eval/ratchet/bin/<commit>` and touch the export's files. The
+  `~/.cache/faun-ratchet/bin/<commit>` and touch the export's files. The
   evaluator is protected, so a fix is a pull request of its own.
 
 ## The 6502

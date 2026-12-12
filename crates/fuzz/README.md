@@ -9,7 +9,7 @@ just fuzz --seconds 300                 # five minutes from seed 0
 just fuzz --seed 5000 --count 2000      # a range of seeds
 just fuzz --seed 3094 --count 1         # replay one seed
 just fuzz --targets x86_64-linux,wasm32-wasi --jobs 12
-just fuzz --incumbent ~/.cache/faun-eval/ratchet/compilers/COMMIT/faun
+just fuzz --incumbent ~/.cache/faun-ratchet/compilers/COMMIT/faun
 cargo run --release -p faun-fuzz -- show 3094   # print a seed's program
 ```
 
@@ -124,7 +124,7 @@ the argument on its first line and the output after it.
 
 `just fuzz --incumbent FAUN` compares the checkout's compiler (or
 `--faun`) with another, such as one `just eval::compare` has cached in
-`~/.cache/faun-eval/ratchet/compilers`: it builds the same programs for wasm32
+`~/.cache/faun-ratchet/compilers`: it builds the same programs for wasm32
 with both and runs them at `--size` (200) under `eval/wasm.py`, with the
 Python of the evaluator's shell (`nix develop .#eval`). A program whose
 output differs, or that takes over `--factor` (2) times the fuel or the
