@@ -35,6 +35,7 @@ pub mod lex;
 mod library;
 mod linearity;
 pub mod literal;
+mod lower;
 pub mod modules;
 mod narrow;
 mod package_names;
@@ -132,7 +133,8 @@ fn check_loaded(
 ) -> Result<WithWarnings<Package>, Diagnostic> {
     let resolved = analysis::resolve_package(package, platform.debug())?;
     let checked = analysis::check_package(resolved)?;
-    lower(checked, platform.source_locations())
+    let prepared = lower::prepare(checked)?;
+    prepared.package(platform.source_locations())
 }
 
 /// Lowers an application to unoptimized Barb.
@@ -287,23 +289,16 @@ pub fn lower_tests_to_barb_using(
 ) -> Result<WithWarnings<Tests>, Diagnostic> {
     let mut package = load_package(source, platform, packages)?;
     let runner = expectations::main(&mut package.loaded);
-    let mut resolved = analysis::resolve_package(package, platform.debug())?;
-    let expectations::TestProgram {
-        program,
-        expectations,
-    } = expectations::enter(resolved.program, &mut resolved.context, &runner, reporting);
-    resolved.program = program;
-    resolved.main = Some(runner);
-    let checked = analysis::check_package(resolved)?;
-    let WithWarnings { output, warnings } = lower(checked, platform.source_locations())?;
-    let Package::Application(barb) = output else {
-        unreachable!("the expectations' runner is an application")
-    };
+    let resolved = analysis::resolve_package(package, platform.debug())?;
+    let (tests, expectations) = expectations::add_runner(resolved, runner, reporting);
+    let checked = analysis::check_package(tests)?;
+    let prepared = lower::prepare(checked)?;
+    let WithWarnings {
+        output: barb,
+        warnings,
+    } = prepared.emit(platform.source_locations())?;
     Ok(WithWarnings {
-        output: Tests {
-            barb: *barb,
-            expectations,
-        },
+        output: Tests { barb, expectations },
         warnings,
     })
 }
@@ -387,40 +382,6 @@ fn resolve_after(
     Ok(ResolvedProgram {
         program,
         context: cx,
-    })
-}
-
-fn lower(
-    checked: CheckedProgram,
-    source_locations: bool,
-) -> Result<WithWarnings<Package>, Diagnostic> {
-    let CheckedProgram {
-        program: mut typed,
-        context: mut cx,
-        main,
-    } = checked;
-    let main = main.as_ref();
-    let entry = main
-        .map(|main| host::start(&mut typed, &mut cx, main))
-        .transpose()?;
-    let program = specialize::monomorphize_package(&typed, &cx, entry)
-        .map_err(|error| cx.to_diagnostic(error))?;
-    ignored_results::warn(&typed, &program, &mut cx);
-    let to_diagnostic = |error| cx.to_diagnostic(error);
-    second_class::check(&program, &typed, &cx).map_err(to_diagnostic)?;
-    let program = callbacks::lower(program).map_err(to_diagnostic)?;
-    linearity::check(&program, &typed, &cx)?;
-    let program = pattern_compile::compile(program, &cx).map_err(to_diagnostic)?;
-    let output = if main.is_some() {
-        let barb = barb_lower::lower_package_to_barb(program, &cx, source_locations)
-            .map_err(to_diagnostic)?;
-        Package::Application(Box::new(barb))
-    } else {
-        Package::Library
-    };
-    Ok(WithWarnings {
-        output,
-        warnings: cx.take_warnings(),
     })
 }
 
