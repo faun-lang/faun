@@ -187,14 +187,15 @@ struct PlacedAllocation<R> {
 fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String> {
     verify_register_sets(code)?;
     let liveness = Liveness::build(code)?;
+    let homes = preferred_sets(code);
     if let Some(calls) = &code.calls {
-        let (narrowed, files) = destroyed::narrow(code, &liveness, calls);
-        let placed = Allocator::allocate(&narrowed, &liveness, &files)?;
-        placed.allocation.verify(&narrowed, &liveness)?;
+        let files = destroyed::narrow(code, &liveness, calls, &homes);
+        let placed = Allocator::allocate(code, &liveness, &files, &homes)?;
+        placed.allocation.verify(code, &liveness)?;
         let kept = files.check(
             &liveness,
             |point| placed.allocation.occupied(point),
-            |block| narrowed.blocks[block].owner,
+            |block| code.blocks[block].owner,
         );
         debug_assert!(kept, "a function held a value outside its file");
         if kept {
@@ -206,7 +207,8 @@ fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String
         }
     }
     let whole = destroyed::Files::whole();
-    let PlacedAllocation { allocation, states } = Allocator::allocate(code, &liveness, &whole)?;
+    let PlacedAllocation { allocation, states } =
+        Allocator::allocate(code, &liveness, &whole, &homes)?;
     allocation.verify(code, &liveness)?;
     Ok(Recorded {
         liveness,
@@ -865,7 +867,7 @@ struct Allocator<'a, R: 'static> {
     preferred: Vec<Option<R>>,
     /// Definitions bound each value's bank, and uses that agree narrow it. A
     /// use can still request another bank.
-    homes: Vec<RegSet>,
+    homes: &'a [RegSet],
     passed_to: Vec<Vec<PassedAs>>,
     loop_heads: Vec<bool>,
     operand_locations: Vec<Option<Vec<Location<R>>>>,
@@ -970,15 +972,17 @@ impl<'a, R: Register> Allocator<'a, R> {
         code: &'a Code<R>,
         liveness: &'a Liveness,
         files: &'a destroyed::Files,
+        homes: &'a [RegSet],
     ) -> Result<PlacedAllocation<R>, String> {
         let flow = Flow::new(code, liveness);
-        Self::new(code, liveness, files, &flow)?.run(flow)
+        Self::new(code, liveness, files, homes, &flow)?.run(flow)
     }
 
     fn new(
         code: &'a Code<R>,
         liveness: &'a Liveness,
         files: &'a destroyed::Files,
+        homes: &'a [RegSet],
         flow: &Flow,
     ) -> Result<Self, String> {
         if code.values > usize::try_from(u32::MAX).expect("u32 fits usize") {
@@ -991,7 +995,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             states: States::new(liveness),
             placement: Placement::new(code.values),
             preferred: preferred_registers(code),
-            homes: preferred_sets(code),
+            homes,
             passed_to: passed_to(code),
             loop_heads: distance::loop_heads(code, &flow.traversal),
             operand_locations: vec![None; code.instructions.len()],
@@ -1007,7 +1011,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             // Slot zero is reserved for breaking parallel-copy cycles.
             next_spill: vec![1; function_count(code)],
             busy: RegSet::EMPTY,
-            hazards: hazards(code, liveness),
+            hazards: hazards(code, liveness, files),
             distances: Distances::new(code, liveness, flow),
             now: Position::START,
             pressure: pressures(liveness),
@@ -1381,7 +1385,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .iter()
             .take_while(|inner| inner.block.index() <= last);
         for points in inner.flat_map(|inner| &inner.instructions) {
-            let inst = self.code.instructions[points.instruction];
+            let inst = self.files.instruction(self.code, points.instruction);
             disturbed = disturbed.union(inst.clobbers).union(inst.scratch);
             let offset = usize::from(inst.result.is_some());
             if inst.result.is_some()
@@ -1678,7 +1682,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         reason = "early uses, clobbers, and late definitions are allocated as one instruction"
     )]
     fn allocate_instruction(&mut self, block: BlockId, points: &InstPoints) -> Result<(), String> {
-        let inst = self.code.instructions[points.instruction];
+        let inst = self.files.instruction(self.code, points.instruction);
         // A value that waits in a register the instruction clobbers would
         // only wait there to be moved again.
         let requirements = inst;
@@ -2252,7 +2256,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn place_instruction(&self, points: &InstPoints, placed: &mut Placed<R>) -> Result<(), String> {
-        let inst = self.code.instructions[points.instruction];
+        let inst = self.files.instruction(self.code, points.instruction);
         let before = Point(points.early.0 - 1);
         let assigned = self.operand_locations[points.instruction.index()]
             .as_ref()
@@ -2311,6 +2315,14 @@ impl<'a, R: Register> Allocator<'a, R> {
         before: &[Option<Location<R>>],
         assigned: &[Location<R>],
     ) -> Result<(), String> {
+        if before
+            .iter()
+            .copied()
+            .eq(assigned.iter().copied().map(Some))
+        {
+            self.operand_moves[instruction.index()] = Some(Vec::new());
+            return Ok(());
+        }
         let mut copies = Vec::new();
         let mut distinct = parallel_copy::Distinct::default();
         for ((&value, &source), &destination) in operands.iter().zip(before).zip(assigned) {
@@ -2322,7 +2334,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             }
         }
         let plan = parallel_copy::plan(&copies, Some(self.code.temporary(&copies)))?;
-        self.operand_moves[instruction.index()] = Some(plan.moves().to_vec());
+        self.operand_moves[instruction.index()] = Some(plan.into_moves());
         Ok(())
     }
 
@@ -2378,10 +2390,11 @@ impl<'a, R: Register> Allocator<'a, R> {
                     }
                 }
                 let plan = parallel_copy::plan(&copies, Some(self.code.temporary(&copies)))?;
+                let cost = plan.cost();
                 self.edge_moves.push(EdgeMoves {
                     from: layout.block,
                     target,
-                    moves: plan.moves().to_vec(),
+                    moves: plan.into_moves(),
                 });
                 self.edges = self
                     .edges
@@ -2390,12 +2403,12 @@ impl<'a, R: Register> Allocator<'a, R> {
                 self.edge_cost.instructions = self
                     .edge_cost
                     .instructions
-                    .checked_add(plan.cost().instructions)
+                    .checked_add(cost.instructions)
                     .ok_or_else(|| "edge-copy instruction cost overflow".to_owned())?;
                 self.edge_cost.memory_accesses = self
                     .edge_cost
                     .memory_accesses
-                    .checked_add(plan.cost().memory_accesses)
+                    .checked_add(cost.memory_accesses)
                     .ok_or_else(|| "edge-copy memory cost overflow".to_owned())?;
             }
         }
@@ -2446,7 +2459,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 }
             }
             for points in &layout.instructions {
-                let inst = self.code.instructions[points.instruction];
+                let inst = self.files.instruction(self.code, points.instruction);
                 let operands = &self.code.operands[inst.operands.range()];
                 let def_offset = usize::from(inst.result.is_some());
                 let allocated = self.operand_locations[points.instruction.index()]
@@ -2570,20 +2583,15 @@ fn pressures(liveness: &Liveness) -> Vec<usize> {
 /// A call is heavy whatever its callee destroys, as it was when every call
 /// destroyed most registers: moving a spill next to one still costs little.
 fn heavy_blocks<R: Register>(code: &Code<R>) -> Vec<bool> {
-    let half = code.registers.len() / 2;
+    let file = RegSet::of(&code.registers);
+    let half = file.0.count_ones() / 2;
     let mut calls: BitSet<InstId> = BitSet::new(code.instructions.len());
     for site in code.calls.iter().flat_map(|calls| &calls.sites) {
         calls.insert(site.instruction);
     }
     let overwrites_most = |id: &InstId| {
         let clobbers = code.instructions[*id].clobbers;
-        calls.contains(*id)
-            || code
-                .registers
-                .iter()
-                .filter(|&&reg| clobbers.contains(reg))
-                .count()
-                > half
+        calls.contains(*id) || (clobbers.0 & file.0).count_ones() > half
     };
     (code.blocks.iter_enumerated())
         .map(|(id, block)| {
@@ -2810,11 +2818,15 @@ fn preferred_registers<R: Register>(code: &Code<R>) -> Vec<Option<R>> {
     preferred
 }
 
-fn hazards<R: Register>(code: &Code<R>, liveness: &Liveness) -> Vec<RegSet> {
+fn hazards<R: Register>(
+    code: &Code<R>,
+    liveness: &Liveness,
+    files: &destroyed::Files,
+) -> Vec<RegSet> {
     let mut hazards = vec![RegSet::EMPTY; code.values];
     for layout in &liveness.blocks {
         for points in &layout.instructions {
-            let inst = code.instructions[points.instruction];
+            let inst = files.instruction(code, points.instruction);
             let requirements = inst;
             let mut disturbed = requirements.clobbers.0 | requirements.scratch.0;
             let count = usize::from(inst.result.is_some()) + inst.operands.range().len();
@@ -3850,6 +3862,19 @@ mod tests {
         code
     }
 
+    #[test]
+    fn next_read_at_loop_end_distinguishes_back_edge_from_exit() {
+        let code = value_live_across_loop();
+        let liveness = Liveness::build(&code).unwrap();
+        let distances = Distances::new(&code, &liveness, &Flow::new(&code, &liveness));
+        let body = &liveness.blocks[1];
+        let next = |value| distances.next(&liveness, body.block, body.terminator, value);
+        // Both successors read a value in their first instruction.
+        assert_eq!(next(VReg::at(1)), 2);
+        assert_eq!(next(VReg::at(0)), distance::LOOP_EXIT_COST + 2);
+        assert_eq!(next(VReg::at(3)), 0);
+    }
+
     /// Keeping `v0` in memory gives the loop's own values both registers, so
     /// nothing is reloaded on each iteration.
     #[test]
@@ -4253,7 +4278,8 @@ mod tests {
         let liveness = Liveness::build(&code).unwrap();
         let whole = destroyed::Files::whole();
         let flow = Flow::new(&code, &liveness);
-        let mut allocator = Allocator::new(&code, &liveness, &whole, &flow).unwrap();
+        let homes = preferred_sets(&code);
+        let mut allocator = Allocator::new(&code, &liveness, &whole, &homes, &flow).unwrap();
         allocator.allocate_blocks(&flow).unwrap();
         let spills = allocator.place_spills(&flow.incoming);
         allocator.plan_edges(&spills).unwrap();

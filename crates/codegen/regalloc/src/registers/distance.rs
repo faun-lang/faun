@@ -5,8 +5,7 @@
 //! reloaded. Leaving a loop costs as much as a long path, so a value read
 //! after a loop is evicted ahead of one read inside the loop.
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::VecDeque;
 
 use super::{
     BlockId, Code, Flow, Liveness, Point, Register, VReg, successors, visit_terminator_values,
@@ -17,11 +16,16 @@ pub(super) const LOOP_EXIT_COST: u32 = 1 << 16;
 pub(super) const NEVER: u32 = u32::MAX;
 
 pub(super) struct Distances {
-    reads: Vec<Vec<Read>>,
-    /// The entries are in the order the values are live at the block's end.
-    out: Vec<Vec<u32>>,
-    ends: Vec<Point>,
+    blocks: Vec<BlockDistances>,
+    reads: Vec<Read>,
+    out: Vec<u32>,
     loop_depths: Vec<u32>,
+}
+
+struct BlockDistances {
+    reads: std::ops::Range<usize>,
+    /// Offset into out, in the order values are live at the terminator.
+    out: usize,
 }
 
 /// Reads sort by value first, then by point.
@@ -44,39 +48,39 @@ impl Distances {
     }
 
     pub(super) fn new<R: Register>(code: &Code<R>, liveness: &Liveness, flow: &Flow) -> Self {
-        let blocks = code.blocks.len();
-        let mut reads = vec![Vec::new(); blocks];
-        let mut out = vec![Vec::new(); blocks];
-        let mut ends = vec![Point(0); blocks];
+        let mut blocks = Vec::with_capacity(code.blocks.len());
+        let mut reads = Vec::with_capacity(code.operands.len());
+        let mut slots = 0;
         for layout in &liveness.blocks {
-            let at = layout.block.index();
             let block = code.blocks[layout.block];
-            let read = &mut reads[at];
+            let first = reads.len();
             for points in &layout.instructions {
                 let inst = code.instructions[points.instruction];
                 for &operand in &code.operands[inst.operands.range()] {
-                    read.push(Read {
+                    reads.push(Read {
                         value: operand,
                         at: points.early.0,
                     });
                 }
             }
             visit_terminator_values(code, block.terminator, |value| {
-                read.push(Read {
+                reads.push(Read {
                     value,
                     at: layout.terminator.0,
                 });
             });
-            read.sort_unstable();
-            read.dedup();
-            out[at] = vec![NEVER; liveness.live(layout.terminator).len()];
-            ends[at] = layout.terminator;
+            reads[first..].sort_unstable();
+            blocks.push(BlockDistances {
+                reads: first..reads.len(),
+                out: slots,
+            });
+            slots += liveness.live(layout.terminator).len();
         }
         let exits = exit_costs(code, flow);
         let mut distances = Self {
             reads,
-            out,
-            ends,
+            blocks,
+            out: vec![NEVER; slots],
             loop_depths: exits.loop_depths,
         };
         distances.solve(code, liveness, &exits.costs, flow);
@@ -93,15 +97,9 @@ impl Distances {
         exit_costs: &[[u32; 2]],
         flow: &Flow,
     ) {
-        let finished = &flow.traversal.finished;
-        let mut rank = vec![0; code.blocks.len()];
-        for (order, id) in finished.iter().enumerate() {
-            rank[id.index()] = order;
-        }
-        let mut pending: BinaryHeap<Reverse<usize>> = (0..finished.len()).map(Reverse).collect();
+        let mut pending = VecDeque::from(flow.traversal.finished.clone());
         let mut queued = vec![true; code.blocks.len()];
-        while let Some(Reverse(order)) = pending.pop() {
-            let id = finished[order];
+        while let Some(id) = pending.pop_front() {
             let at = id.index();
             queued[at] = false;
             let mut changed = false;
@@ -118,7 +116,7 @@ impl Distances {
                     let from = edge.from;
                     if !queued[from.index()] {
                         queued[from.index()] = true;
-                        pending.push(Reverse(rank[from.index()]));
+                        pending.push_back(from);
                     }
                 }
             }
@@ -134,7 +132,7 @@ impl Distances {
         exit_cost: u32,
     ) -> bool {
         let at = from.index();
-        let end = liveness.live(self.ends[at]);
+        let end = liveness.live(liveness.blocks[at].terminator);
         let entry = liveness.blocks[target.index()].entry;
         let params = &code.block_params[code.blocks[target].params.range()];
         let mut changed = false;
@@ -149,7 +147,7 @@ impl Distances {
                 .next(liveness, target, entry, value)
                 .saturating_add(exit_cost)
                 .saturating_add(1);
-            let current = &mut self.out[at][position];
+            let current = &mut self.out[self.blocks[at].out + position];
             if far < *current {
                 *current = far;
                 changed = true;
@@ -166,7 +164,7 @@ impl Distances {
         value: VReg,
     ) -> u32 {
         let at = block.index();
-        let reads = &self.reads[at];
+        let reads = &self.reads[self.blocks[at].reads.clone()];
         let ahead = reads.partition_point(|&read| read < Read { value, at: point.0 });
         if let Some(&Read {
             value: read,
@@ -176,12 +174,12 @@ impl Distances {
         {
             return read_at - point.0;
         }
-        let end = self.ends[at];
+        let end = liveness.blocks[at].terminator;
         liveness
             .live(end)
             .position(value)
             .map_or(NEVER, |position| {
-                self.out[at][position].saturating_add(end.0 - point.0)
+                self.out[self.blocks[at].out + position].saturating_add(end.0 - point.0)
             })
     }
 }
