@@ -9,10 +9,10 @@
 //! see source. This crate depends on no target, so the command chooses the
 //! targets and back ends, and a target's own tests can run the whole pipeline.
 
-use faun_machine::ir;
-use faun_machine::targets::{SymbolTable, Target};
 use faun_frontend::Diagnostic;
 use faun_frontend::platform::Platform;
+use faun_machine::ir;
+use faun_machine::targets::{SymbolTable, Target};
 
 /// Describes `target` to the frontend.
 #[must_use]

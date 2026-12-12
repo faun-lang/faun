@@ -1,6 +1,8 @@
 use super::shared::status;
 use barb::float::{Float, Format, Operation};
-use faun_machine::ir::{Binary, Builder, Class, Offset, Program, Relation, ValueId, Width, WordWidth};
+use faun_machine::ir::{
+    Binary, Builder, Class, Offset, Program, Relation, ValueId, Width, WordWidth,
+};
 use faun_regalloc::FrameSlot;
 use faun_x86_64::{Allocated, Assembler, Inst, MemoryWidth, Reg, RegisterWidth};
 

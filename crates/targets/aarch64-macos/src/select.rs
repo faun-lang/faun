@@ -371,10 +371,11 @@ type Inst = selection::Inst<Extra>;
 
 /// A function returns results in these registers and any further results
 /// on the stack.
-pub(super) const CALL_ABI: faun_machine::targets::CallAbi = faun_machine::targets::CallAbi::Registers {
-    arguments: ARG_COUNT,
-    results: RESULT_REGISTERS.len(),
-};
+pub(super) const CALL_ABI: faun_machine::targets::CallAbi =
+    faun_machine::targets::CallAbi::Registers {
+        arguments: ARG_COUNT,
+        results: RESULT_REGISTERS.len(),
+    };
 
 const RESULT_REGISTERS: [Reg; 8] = [
     Reg::x(0),

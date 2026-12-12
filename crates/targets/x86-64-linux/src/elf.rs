@@ -452,8 +452,8 @@ mod tests {
     #[test]
     fn appends_symbol_table_after_segment() {
         let plain = hello();
-        let named =
-            crate::X86_64Linux.emit_with(&faun_machine::programs::hello_world(), SymbolTable::Written);
+        let named = crate::X86_64Linux
+            .emit_with(&faun_machine::programs::hello_world(), SymbolTable::Written);
 
         assert!(named.len() > plain.len());
         assert_eq!(&named[96..104], &plain[96..104], "the segment is unchanged");

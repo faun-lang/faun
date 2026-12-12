@@ -233,7 +233,9 @@ fn float_checks(float: &str, patterns: [u64; 5]) -> String {
 
 const FLOAT_CHECKS: i32 = 12 + 5 + 4 + 7;
 
-fn prepared_ops(prepared: &faun_machine::ir::Program) -> impl Iterator<Item = &faun_machine::ir::Op> {
+fn prepared_ops(
+    prepared: &faun_machine::ir::Program,
+) -> impl Iterator<Item = &faun_machine::ir::Op> {
     prepared
         .functions()
         .iter()
