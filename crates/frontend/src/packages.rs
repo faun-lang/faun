@@ -352,7 +352,7 @@ pub fn resolve(entry: &Path, fetch: &mut dyn Fetch) -> Result<Packages, Diagnost
         } = walk;
         let next = choose(mentions)?;
         if next == chosen {
-            return Ok(Packages { urls, tree, roots });
+            return Ok(Packages { urls, roots, tree });
         }
         chosen = next;
     }
