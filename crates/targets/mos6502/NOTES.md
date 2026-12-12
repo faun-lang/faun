@@ -2,11 +2,10 @@
 
 ## Two machines
 
-The crate is named for sim65, the first machine it wrote for, and holds a
-second: `mos6502-nes`, a Nintendo Entertainment System cartridge. Lowering
-is shared whole. `src/machine.rs` is the list of what differs, and
-`src/nes.rs` the cartridge: its header, the routines it opens with, and the
-vectors it ends with.
+Both `mos6502-sim65` and `mos6502-nes` use the same lowering in
+`faun-mos6502`. [Machine](src/machine.rs) describes where the two systems
+differ. [NES](src/nes.rs) builds the cartridge header, startup routines
+and interrupt vectors.
 
 | What           | sim65                     | NES                      |
 | -------------- | ------------------------- | ------------------------ |
