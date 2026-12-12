@@ -1,0 +1,336 @@
+//! Share the work after early returns and failed guards in generated functions.
+
+use super::{
+    Body, Clauses, Compiler, Decision, Definition, Expr, ExprKind, Function, FunctionKey, HashMap,
+    LiveLocal, LocalId, ModuleSite, Pattern, Row, RunOut, StepError, Subject, Type, Value,
+    branches_leave, d, defect, hoisted, irrefutable, live_in,
+};
+use crate::specialize::{Instance, Signature};
+use std::cell::{Cell, RefCell};
+
+struct JoinContinuation {
+    key: FunctionKey,
+    live: Vec<LiveLocal>,
+}
+
+/// Use program-wide local numbers to prevent collisions with parameters passed
+/// to joins.
+#[derive(Default)]
+pub(super) struct Joins {
+    functions: RefCell<Vec<Function>>,
+    next_join: Cell<u32>,
+    hoisted: Cell<u32>,
+    minted: Cell<u32>,
+}
+
+impl Joins {
+    pub(super) fn hoist(&self, body: d::Body) -> d::Body {
+        let mut fresh = self.hoisted.get();
+        let body = hoisted(body, &mut fresh);
+        self.hoisted.set(fresh);
+        body
+    }
+
+    pub(super) fn finish(self) -> Vec<Function> {
+        self.functions.into_inner()
+    }
+
+    fn define(&self, key: FunctionKey, site: ModuleSite, decision: Decision) {
+        self.functions.borrow_mut().push(Function {
+            key,
+            site,
+            definition: Definition::Body(Box::new(decision)),
+        });
+    }
+
+    fn minted_local(&self) -> LocalId {
+        let index = self.minted.get();
+        self.minted.set(index + 1);
+        LocalId((1 << 31) + index)
+    }
+
+    fn key(&self, key: &FunctionKey, parameters: Vec<Type>) -> FunctionKey {
+        let index = self.next_join.get();
+        self.next_join.set(index + 1);
+        FunctionKey {
+            name: key.name,
+            signature: Signature {
+                parameters,
+                result: key.signature.result,
+            },
+            instance: Instance::Join(index),
+        }
+    }
+
+    fn call(&self, key: FunctionKey, site: ModuleSite, inputs: &[Subject], arity: usize) -> Row {
+        let ModuleSite { module, span } = site;
+        let mut locals = HashMap::default();
+        let arguments = inputs
+            .iter()
+            .map(|entry| {
+                let local = self.minted_local();
+                locals.insert(local, entry.value);
+                Expr {
+                    module,
+                    span,
+                    ty: entry.ty,
+                    kind: ExprKind::Local(local),
+                }
+            })
+            .collect();
+        let call = Expr {
+            module,
+            span,
+            ty: key.signature.result,
+            kind: ExprKind::DirectCall(key, arguments),
+        };
+        Row {
+            patterns: vec![Pattern::Wild; arity],
+            guard: Vec::new(),
+            body: Body {
+                bindings: Vec::new(),
+                result: call,
+            },
+            locals,
+        }
+    }
+}
+
+impl Clauses {
+    fn inputs(&self, rest: &[Row], subjects: &[Subject]) -> Result<Vec<Subject>, StepError> {
+        let mut inputs = subjects.to_vec();
+        let mut bound: Vec<Value> = rest
+            .iter()
+            .flat_map(|row| row.locals.values().copied())
+            .filter(|value| !inputs.iter().any(|entry| entry.value == *value))
+            .collect();
+        bound.sort_unstable_by_key(|value| value.0);
+        bound.dedup();
+        {
+            let types = self.types.borrow();
+            for value in bound {
+                let ty = types
+                    .get(&value)
+                    .copied()
+                    .ok_or_else(|| defect("a value a row binds has no type"))?;
+                inputs.push(Subject { value, ty });
+            }
+        }
+        Ok(inputs)
+    }
+}
+
+impl Compiler<'_> {
+    /// Share the lines after a branch through a join function. Early returns
+    /// bypass the join.
+    pub(super) fn joined(
+        &self,
+        mut body: d::Body,
+        key: &FunctionKey,
+    ) -> Result<d::Body, StepError> {
+        let Some(at) = body
+            .bindings
+            .iter()
+            .position(|binding| branches_leave(&binding.value))
+        else {
+            return Ok(body);
+        };
+        let result_type = key.signature.result;
+        let rest = d::Body {
+            bindings: body.bindings.split_off(at + 1),
+            result: body.result,
+        };
+        let construct = body.bindings.pop().expect("the binding found");
+        let Pattern::Bind(local) = construct.pattern else {
+            unreachable!("hoisting binds each `if` and arms to a local of its own")
+        };
+        let last = rest.bindings.is_empty()
+            && matches!(rest.result.kind, ExprKind::Local(result_local) if result_local == local);
+        let join = if last {
+            None
+        } else {
+            Some(self.continuation(rest, local, &construct.value, key)?)
+        };
+        let (module, span) = (construct.value.module, construct.value.span);
+        let value =
+            self.lower_returning_branches(construct.value, result_type, join.as_ref(), key)?;
+        body.bindings.push(d::Binding {
+            pattern: Pattern::Bind(local),
+            value,
+        });
+        body.result = Expr {
+            module,
+            span,
+            ty: result_type,
+            kind: ExprKind::Local(local),
+        };
+        Ok(body)
+    }
+
+    fn continuation(
+        &self,
+        rest: d::Body,
+        local: LocalId,
+        value: &Expr,
+        key: &FunctionKey,
+    ) -> Result<JoinContinuation, StepError> {
+        let live = live_in(&rest, local);
+        let mut parameters = vec![value.ty];
+        parameters.extend(live.iter().map(|entry| entry.ty));
+        let join = self.joins.key(key, parameters);
+        let rest = self.joined(rest, key)?;
+        let locals = std::iter::once(local)
+            .chain(live.iter().map(|entry| entry.local))
+            .enumerate()
+            .map(|(at, local)| (local, Value(u32::try_from(at).expect("a sane arity"))))
+            .collect();
+        let body = self.compiled(rest)?;
+        self.joins
+            .define(join.clone(), value.site(), Decision::Body { body, locals });
+        Ok(JoinContinuation { key: join, live })
+    }
+
+    fn lower_returning_branches(
+        &self,
+        construct: Expr,
+        result_type: Type,
+        join: Option<&JoinContinuation>,
+        key: &FunctionKey,
+    ) -> Result<Expr, StepError> {
+        let branch = |branch: Expr| -> Result<Expr, StepError> {
+            let ExprKind::Block(body) = branch.kind else {
+                unreachable!("a hoisted branch must have a block body")
+            };
+            let mut body = *body;
+            body.result = match body.result.kind {
+                ExprKind::Return(value) => *value,
+                kind => {
+                    let result = Expr {
+                        kind,
+                        ..body.result
+                    };
+                    match join {
+                        Some(JoinContinuation { key: join, live }) => {
+                            let mut arguments = vec![result];
+                            arguments.extend(live.iter().map(|entry| Expr {
+                                module: branch.module,
+                                span: branch.span,
+                                ty: entry.ty,
+                                kind: ExprKind::Local(entry.local),
+                            }));
+                            Expr {
+                                module: branch.module,
+                                span: branch.span,
+                                ty: result_type,
+                                kind: ExprKind::DirectCall(join.clone(), arguments),
+                            }
+                        }
+                        None => result,
+                    }
+                }
+            };
+            Ok(Expr {
+                module: branch.module,
+                span: branch.span,
+                ty: result_type,
+                kind: ExprKind::Block(Box::new(self.joined(body, key)?)),
+            })
+        };
+        let kind = match construct.kind {
+            ExprKind::If(condition, yes, no) => {
+                ExprKind::If(condition, Box::new(branch(*yes)?), Box::new(branch(*no)?))
+            }
+            ExprKind::Match(subject, arms) => ExprKind::Match(
+                subject,
+                arms.into_iter()
+                    .map(|arm| {
+                        Ok(d::Arm {
+                            rows: arm.rows,
+                            body: branch(arm.body)?,
+                        })
+                    })
+                    .collect::<Result<_, StepError>>()?,
+            ),
+            _ => unreachable!("only an `if` or arms has branches that leave"),
+        };
+        Ok(Expr {
+            module: construct.module,
+            span: construct.span,
+            ty: result_type,
+            kind,
+        })
+    }
+
+    /// Reuse one join for subsequent clauses instead of copying them after each
+    /// failed guard or test.
+    pub(super) fn rest(&self, rest: &[Row], subjects: &[Subject]) -> Result<Vec<Row>, StepError> {
+        let Some(clauses) = self.clauses else {
+            return Ok(rest.to_vec());
+        };
+        let plain = |row: &Row| row.guard.is_empty() && row.patterns.iter().all(irrefutable);
+        if rest.is_empty() || matches!(rest, [only] if plain(only)) {
+            return Ok(rest.to_vec());
+        }
+        let inputs = clauses.inputs(rest, subjects)?;
+        let key = self.joins.key(
+            &clauses.function,
+            inputs.iter().map(|entry| entry.ty).collect(),
+        );
+        let decision = self.fallthrough(clauses, rest, subjects, &inputs)?;
+        let site = rest[0].body.result.site();
+        self.joins.define(key.clone(), site, decision);
+        let call = self.joins.call(key, site, &inputs, subjects.len());
+        Ok(vec![call])
+    }
+
+    fn fallthrough(
+        &self,
+        clauses: &Clauses,
+        rest: &[Row],
+        subjects: &[Subject],
+        inputs: &[Subject],
+    ) -> Result<Decision, StepError> {
+        let renumbered: HashMap<Value, Value> = inputs
+            .iter()
+            .enumerate()
+            .map(|(at, entry)| (entry.value, Value(u32::try_from(at).expect("a sane arity"))))
+            .collect();
+        let join_subjects: Vec<Subject> = subjects
+            .iter()
+            .map(|subject| Subject {
+                value: renumbered[&subject.value],
+                ty: subject.ty,
+            })
+            .collect();
+        let join_rows: Vec<Row> = rest
+            .iter()
+            .map(|row| Row {
+                locals: row
+                    .locals
+                    .iter()
+                    .map(|(local, value)| (*local, renumbered[value]))
+                    .collect(),
+                ..row.clone()
+            })
+            .collect();
+        // Earlier rows already cover the missing case if a fallthrough plan
+        // cannot see them.
+        let run_out = join_subjects.first().map_or_else(
+            || self.run_out.clone(),
+            |subject| RunOut::Unreachable(subject.clone()),
+        );
+        let joined = Clauses::of(&clauses.function);
+        joined.types.borrow_mut().extend(
+            inputs
+                .iter()
+                .map(|entry| (renumbered[&entry.value], entry.ty)),
+        );
+        let planning = Compiler {
+            clauses: Some(&joined),
+            run_out,
+            ..self.clone()
+        };
+        let mut next = u32::try_from(inputs.len()).expect("a sane arity");
+        planning.plan(&join_rows, &join_subjects, &mut next)
+    }
+}
