@@ -189,7 +189,7 @@ fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String
     let liveness = Liveness::build(code)?;
     if let Some(calls) = &code.calls {
         let (narrowed, files) = destroyed::narrow(code, &liveness, calls);
-        let placed = Allocator::new(&narrowed, &liveness, &files)?.run()?;
+        let placed = Allocator::allocate(&narrowed, &liveness, &files)?;
         placed.allocation.verify(&narrowed, &liveness)?;
         let kept = files.check(
             &liveness,
@@ -206,7 +206,7 @@ fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String
         }
     }
     let whole = destroyed::Files::whole();
-    let PlacedAllocation { allocation, states } = Allocator::new(code, &liveness, &whole)?.run()?;
+    let PlacedAllocation { allocation, states } = Allocator::allocate(code, &liveness, &whole)?;
     allocation.verify(code, &liveness)?;
     Ok(Recorded {
         liveness,
@@ -966,10 +966,20 @@ struct EntryLocation<R> {
 }
 
 impl<'a, R: Register> Allocator<'a, R> {
+    fn allocate(
+        code: &'a Code<R>,
+        liveness: &'a Liveness,
+        files: &'a destroyed::Files,
+    ) -> Result<PlacedAllocation<R>, String> {
+        let flow = Flow::new(code, liveness);
+        Self::new(code, liveness, files, &flow)?.run(flow)
+    }
+
     fn new(
         code: &'a Code<R>,
         liveness: &'a Liveness,
         files: &'a destroyed::Files,
+        flow: &Flow,
     ) -> Result<Self, String> {
         if code.values > usize::try_from(u32::MAX).expect("u32 fits usize") {
             return Err("selected allocation has over 4G values".to_owned());
@@ -983,7 +993,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             preferred: preferred_registers(code),
             homes: preferred_sets(code),
             passed_to: passed_to(code),
-            loop_heads: distance::loop_heads(code),
+            loop_heads: distance::loop_heads(code, &flow.traversal),
             operand_locations: vec![None; code.instructions.len()],
             transitions: Vec::new(),
             occupancy: vec![Occupancy::default(); liveness.points()],
@@ -998,7 +1008,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             next_spill: vec![1; function_count(code)],
             busy: RegSet::EMPTY,
             hazards: hazards(code, liveness),
-            distances: Distances::new(code, liveness),
+            distances: Distances::new(code, liveness, flow),
             now: Position::START,
             pressure: pressures(liveness),
             heavy: heavy_blocks(code),
@@ -1006,11 +1016,10 @@ impl<'a, R: Register> Allocator<'a, R> {
         })
     }
 
-    fn run(mut self) -> Result<PlacedAllocation<R>, String> {
-        let incoming = predecessors(self.code, self.liveness);
-        self.allocate_blocks(&incoming)?;
-        let spills = self.place_spills(&incoming);
-        drop(incoming);
+    fn run(mut self, flow: Flow) -> Result<PlacedAllocation<R>, String> {
+        self.allocate_blocks(&flow)?;
+        let spills = self.place_spills(&flow.incoming);
+        drop(flow);
         self.share_slots();
         self.plan_edges(&spills)?;
         // The allocation's own `verify` checks what leaves; this checks every point.
@@ -1064,9 +1073,9 @@ impl<'a, R: Register> Allocator<'a, R> {
         Ok(spill_slots)
     }
 
-    fn allocate_blocks(&mut self, predecessors: &[Vec<Predecessor>]) -> Result<(), String> {
-        let successors = successor_lists(self.code, self.liveness);
-        for at in allocation_order(self.liveness, predecessors, &successors, &self.heavy) {
+    fn allocate_blocks(&mut self, flow: &Flow) -> Result<(), String> {
+        let predecessors = &flow.incoming;
+        for at in allocation_order(self.liveness, flow, &self.heavy) {
             let layout = &self.liveness.blocks[at];
             self.owner = self.code.blocks[layout.block].owner;
             self.placement.keep(|_| false);
@@ -3149,21 +3158,16 @@ fn verify_constraint<R: Register>(
 /// A block allocated before all its predecessors makes each of them move
 /// values to match it. One allocated after only heavy predecessors makes the
 /// light edge move back what they moved out around their calls.
-fn allocation_order(
-    liveness: &Liveness,
-    predecessors: &[Vec<Predecessor>],
-    successors: &[Vec<BlockId>],
-    heavy: &[bool],
-) -> Vec<usize> {
+fn allocation_order(liveness: &Liveness, flow: &Flow, heavy: &[bool]) -> Vec<usize> {
     let count = liveness.blocks.len();
-    let mut position = vec![usize::MAX; predecessors.len()];
+    let mut position = vec![usize::MAX; flow.incoming.len()];
     for (at, layout) in liveness.blocks.iter().enumerate() {
         position[layout.block.index()] = at;
     }
     let mut order = Ordering {
         liveness,
-        predecessors,
-        successors,
+        predecessors: &flow.incoming,
+        successors: &flow.forward,
         heavy,
         position,
         done: vec![false; count],
@@ -3171,7 +3175,7 @@ fn allocation_order(
         deferred_for_light: vec![false; count],
         released: vec![false; count],
         marks: Marks {
-            seen: vec![0; successors.len()],
+            seen: vec![0; flow.forward.len()],
             search: 0,
         },
         order: Vec::with_capacity(count),
@@ -3193,7 +3197,7 @@ fn allocation_order(
 struct Ordering<'a> {
     liveness: &'a Liveness,
     predecessors: &'a [Vec<Predecessor>],
-    successors: &'a [Vec<BlockId>],
+    successors: &'a [[Option<BlockId>; 2]],
     heavy: &'a [bool],
     /// Indexed by block.
     position: Vec<usize>,
@@ -3305,32 +3309,50 @@ impl Ordering<'_> {
     }
 }
 
-fn reach_from(block: BlockId, successors: &[Vec<BlockId>], marks: &mut Marks) {
+fn reach_from(block: BlockId, successors: &[[Option<BlockId>; 2]], marks: &mut Marks) {
     let Marks { seen, search } = marks;
     *search += 1;
-    let mut stack = successors[block.index()].clone();
+    let mut stack: Vec<_> = successors[block.index()].into_iter().flatten().collect();
     while let Some(next) = stack.pop() {
         if seen[next.index()] == *search {
             continue;
         }
         seen[next.index()] = *search;
-        stack.extend(&successors[next.index()]);
+        stack.extend(successors[next.index()].into_iter().flatten());
     }
 }
 
-/// The lists leave out the edges that close a loop.
-fn successor_lists<R: Register>(code: &Code<R>, liveness: &Liveness) -> Vec<Vec<BlockId>> {
-    let back = distance::depth_first(code).back;
-    let mut found = vec![Vec::new(); code.blocks.len()];
-    for layout in &liveness.blocks {
-        let at = layout.block.index();
-        found[at] = successors(code.blocks[layout.block].terminator)
-            .into_iter()
-            .zip(back[at])
-            .filter_map(|(target, back)| target.filter(|_| !back))
+/// Distance solving, allocation order and spill placement use the same graph.
+struct Flow {
+    traversal: distance::DepthFirst,
+    incoming: Vec<Vec<Predecessor>>,
+    /// Successors excluding edges that close a loop.
+    forward: Vec<[Option<BlockId>; 2]>,
+}
+
+impl Flow {
+    fn new<R: Register>(code: &Code<R>, liveness: &Liveness) -> Self {
+        let traversal = distance::depth_first(code);
+        let forward = code
+            .blocks
+            .iter()
+            .zip(&traversal.back)
+            .map(|(block, back)| {
+                let mut targets = successors(block.terminator);
+                for (target, &closes_loop) in targets.iter_mut().zip(back) {
+                    if closes_loop {
+                        *target = None;
+                    }
+                }
+                targets
+            })
             .collect();
+        Self {
+            traversal,
+            incoming: predecessors(code, liveness),
+            forward,
+        }
     }
-    found
 }
 
 fn predecessors<R: Register>(code: &Code<R>, liveness: &Liveness) -> Vec<Vec<Predecessor>> {
@@ -4230,10 +4252,10 @@ mod tests {
         let code = two_calls_on_arms(&[], true);
         let liveness = Liveness::build(&code).unwrap();
         let whole = destroyed::Files::whole();
-        let mut allocator = Allocator::new(&code, &liveness, &whole).unwrap();
-        let incoming = predecessors(&code, &liveness);
-        allocator.allocate_blocks(&incoming).unwrap();
-        let spills = allocator.place_spills(&incoming);
+        let flow = Flow::new(&code, &liveness);
+        let mut allocator = Allocator::new(&code, &liveness, &whole, &flow).unwrap();
+        allocator.allocate_blocks(&flow).unwrap();
+        let spills = allocator.place_spills(&flow.incoming);
         allocator.plan_edges(&spills).unwrap();
         allocator.stores(&spills).unwrap();
         let error = allocator.verify_slots_written(&[]).unwrap_err();
@@ -4276,12 +4298,7 @@ mod tests {
     fn exit_before_loop_allocated_after_predecessor() {
         let code = exit_laid_out_first();
         let liveness = Liveness::build(&code).unwrap();
-        let order = allocation_order(
-            &liveness,
-            &predecessors(&code, &liveness),
-            &successor_lists(&code, &liveness),
-            &code.rare,
-        );
+        let order = allocation_order(&liveness, &Flow::new(&code, &liveness), &code.rare);
         assert_eq!(order, [0, 2, 3, 1]);
         let Recorded { allocation, .. } = allocate_recording(&code).unwrap();
         let out = allocation
@@ -4348,22 +4365,12 @@ mod tests {
         for shape in [Shape::Straight, Shape::Loop] {
             let code = rare_arm_first(shape);
             let liveness = Liveness::build(&code).unwrap();
-            let order = allocation_order(
-                &liveness,
-                &predecessors(&code, &liveness),
-                &successor_lists(&code, &liveness),
-                &code.rare,
-            );
+            let order = allocation_order(&liveness, &Flow::new(&code, &liveness), &code.rare);
             assert_eq!(order, [0, 1, 2, 4, 3, 5], "{shape:?}");
             let mut common = code.clone();
             common.rare = Vec::new();
             let liveness = Liveness::build(&common).unwrap();
-            let order = allocation_order(
-                &liveness,
-                &predecessors(&common, &liveness),
-                &successor_lists(&common, &liveness),
-                &common.rare,
-            );
+            let order = allocation_order(&liveness, &Flow::new(&common, &liveness), &common.rare);
             assert_eq!(order, [0, 1, 2, 3, 4, 5], "{shape:?}");
             allocate_recording(&code).unwrap();
         }
@@ -4399,7 +4406,7 @@ mod tests {
     fn back_edges_sharing_head_form_one_loop() {
         let code = loop_with_two_back_edges();
         let liveness = Liveness::build(&code).unwrap();
-        let distances = Distances::new(&code, &liveness);
+        let distances = Distances::new(&code, &liveness, &Flow::new(&code, &liveness));
         let head = liveness.blocks[1].entry;
         let next = distances.next(&liveness, BlockId::at(1), head, VReg::at(0));
         assert!(next < distance::LOOP_EXIT_COST, "{next}");
