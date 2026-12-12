@@ -146,7 +146,7 @@ or a call of its body is the machine tier's choice.
 
 `optimize` is the one way in. It returns the program and its facts
 together, since rewriting a program renumbers what its facts are indexed
-by. [The Barb note](../../notes/machine/barb.md) has the reasons for this
+by. [The Barb note](../../docs/compiler/barb.md) has the reasons for this
 shape.
 
 ## Why this over LLVM

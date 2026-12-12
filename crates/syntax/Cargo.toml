@@ -10,11 +10,11 @@ name = "parse"
 harness = false
 
 [dependencies]
-num-bigint = { version = "0.4.8", features = ["serde"] }
-serde = { version = "1.0.229", features = ["derive"] }
+num-bigint = { workspace = true, features = ["serde"] }
+serde.workspace = true
 
 [dev-dependencies]
-mimalloc = { version = "0.1.52", features = ["no_thp"] }
+mimalloc.workspace = true
 regex-lite = "0.1.8"
 
 [lints]

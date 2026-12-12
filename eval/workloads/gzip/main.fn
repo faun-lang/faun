@@ -5,8 +5,8 @@
 
 package {
   uses: {
-    crc: "../../../crates/frontend/examples/libraries/crc/src/crc",
-    gzip: "../../../crates/frontend/examples/libraries/gzip/src/gzip"
+    crc: "../../../examples/libraries/crc/src/crc",
+    gzip: "../../../examples/libraries/gzip/src/gzip"
   }
 }
 

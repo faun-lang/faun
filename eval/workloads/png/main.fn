@@ -8,8 +8,8 @@
 
 package {
   uses: {
-    crc: "../../../crates/frontend/examples/libraries/crc/src/crc",
-    png: "../../../crates/frontend/examples/libraries/png/src/png"
+    crc: "../../../examples/libraries/crc/src/crc",
+    png: "../../../examples/libraries/png/src/png"
   }
 }
 

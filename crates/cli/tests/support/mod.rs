@@ -94,7 +94,7 @@ impl Package {
 
 pub(crate) fn library(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../frontend/examples/libraries")
+        .join("../../examples/libraries")
         .join(name)
 }
 

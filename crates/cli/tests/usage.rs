@@ -58,7 +58,7 @@ fn help_examples_work() {
     );
     let directory = package.entry().parent().unwrap().to_owned();
     std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/examples/hello.fn"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.fn"),
         directory.join("hello.fn"),
     )
     .unwrap();

@@ -125,7 +125,7 @@ pub(super) const LADDER: [(&str, &str); 9] = [
     ),
     (
         "a greeting",
-        include_str!("../../../frontend/examples/minimal-hello.fn"),
+        include_str!("../../../../examples/minimal-hello.fn"),
     ),
 ];
 

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("std");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
     println!("cargo:rerun-if-changed={}", root.display());
     let mut files = Vec::new();
     sources(&root, &mut files);

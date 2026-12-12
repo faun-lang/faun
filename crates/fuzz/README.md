@@ -13,7 +13,7 @@ just fuzz --incumbent ~/.cache/faun-ratchet/compilers/COMMIT/faun
 cargo run --release -p faun-fuzz -- show 3094   # print a seed's program
 ```
 
-The run needs `wasmtime` and `sim65` on the `PATH`, as the dev shell has.
+The run needs `wasmtime` and `sim65` on the `PATH`, as provided by `nix develop .#test`.
 Every build and every run of a generated program is given a time limit
 and an address-space limit, `--memory-mb`, 256 unless said; the reference
 is evaluated by the command run again, under the same limits, so a
@@ -123,7 +123,7 @@ the argument on its first line and the output after it.
 ## Two compilers
 
 `just fuzz --incumbent FAUN` compares the checkout's compiler (or
-`--faun`) with another, such as one `just eval` has cached in
+`--faun`) with another, such as one `just eval::compare` has cached in
 `~/.cache/faun-ratchet/compilers`: it builds the same programs for wasm32
 with both and runs them at `--size` (200) under `eval/wasm.py`, with the
 Python of the evaluator's shell (`nix develop .#eval`). A program whose

@@ -106,11 +106,10 @@ MEMORY = 256 << 20
 FUEL = 200_000_000_000
 CYCLES = 4_000_000_000
 
-GAME = ROOT / "crates/frontend/examples/benchmarks-game"
+GAME = ROOT / "examples/benchmarks-game"
 KERNELS = ROOT / "eval/workloads"
-# Outside eval/, so adding one needs no approval; read from the evaluator's
-# export, the trunk's, so a branch cannot add one and score itself by it.
-PROBES = ROOT / "probes"
+# Read probes from the evaluator's export so a candidate cannot score itself.
+PROBES = ROOT / "eval/probes"
 PROBE = "probe-"  # what a probe's workload name starts with
 # What a spelling's measure is held against in its family: the four each
 # target measures. Compiling is one group across targets, and its counts
@@ -189,7 +188,7 @@ WORKLOADS = [
 
 
 def probes(folder=PROBES):
-    """The probes: each folder under `probes/` holding `main.fn`, `twin.fn`
+    """The probes: each folder under `eval/probes/` holding `main.fn`, `twin.fn`
     and `sizes`, a line for each target it runs on, the target and the size
     its argument is there."""
     found = []
@@ -243,7 +242,9 @@ def main_checkout():
 
 
 # Reports live in the main checkout, so they outlast per-idea worktrees.
-REPORTS = Path(os.environ.get("RATCHET_REPORTS", main_checkout() / "ratchet/reports"))
+REPORTS = Path(
+    os.environ.get("RATCHET_REPORTS", main_checkout() / "eval/ratchet/reports")
+)
 
 
 def export(commit, dest):
@@ -344,7 +345,7 @@ def cargo_build(path, target):
 
 # What the compiler is built from. Not every change here changes the binary,
 # a test or a comment, but a change to the binary is a change here.
-SOURCES = ("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml")
+SOURCES = ("crates", "std", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml")
 
 
 def source_of(commit):
@@ -1507,7 +1508,7 @@ def standings(report):
         "# Standings",
         "",
         f"Faun at `{commit}` beside each program's C twin, from the report of",
-        f"{report['started'][:10]}; `just standings` writes this file and",
+        f"{report['started'][:10]}; `just eval::standings` writes this file and",
         "[RATCHET.md](../RATCHET.md) says what is measured. Speed is counted in",
         "instructions on x86-64, fuel on wasm32 and cycles on the 6502; memory",
         "and sizes are bytes. K, M and G are thousands, millions and billions.",
@@ -1713,9 +1714,9 @@ def evaluate(args):
     print(json.dumps(summary, indent=1))
     row = log_row(summary, idea_of(candidate, args.idea))
     if args.log:
-        with (REPO / "ratchet/log.tsv").open("a") as file:
+        with (REPO / "eval/ratchet/log.tsv").open("a") as file:
             file.write(row + "\n")
-        print("logged to ratchet/log.tsv", file=sys.stderr)
+        print("logged to eval/ratchet/log.tsv", file=sys.stderr)
     else:
         print("log row, for --log:", row, sep="\n", file=sys.stderr)
     # Only a broken program, or noise, fails the run: whether the rest is
@@ -1748,7 +1749,7 @@ def summarize(report, path):
     return summary
 
 
-# The columns of ratchet/log.tsv, as RATCHET.md states them.
+# The columns of eval/ratchet/log.tsv, as RATCHET.md states them.
 LOG = ("series", "idea", "score", *METRICS, "worst", "verdict", "report")
 
 
@@ -1763,7 +1764,7 @@ def idea_of(side, given=None):
 
 
 def log_row(summary, idea):
-    """A run's row of ratchet/log.tsv, in the evaluator's series."""
+    """A run's row of eval/ratchet/log.tsv, in the evaluator's series."""
     verdict, said = summary["verdict"], False
     headings = (
         ("flagged", "; "),
@@ -1803,7 +1804,7 @@ def parser():
         s.add_argument(
             "--log",
             action="store_true",
-            help="append the run's row to ratchet/log.tsv",
+            help="append the run's row to eval/ratchet/log.tsv",
         )
         s.add_argument(
             "--idea",
@@ -1853,5 +1854,7 @@ if __name__ == "__main__":
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         sys.exit("the evaluator measures on x86-64 Linux")
     if "WASI_CC" not in os.environ or "SIM65" not in os.environ:
-        sys.exit("run in the evaluator's shell: nix develop .#eval, or just eval")
+        sys.exit(
+            "run in the evaluator's shell: nix develop .#eval, or just eval::compare"
+        )
     sys.exit(0 if evaluate(args) else 1)

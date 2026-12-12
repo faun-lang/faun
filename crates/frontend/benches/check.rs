@@ -4,7 +4,7 @@
 //! checker does, at a size where a cost that grows faster than the program
 //! shows.
 //!
-//! `cargo bench -p faun --bench check`, or with a name to run the cases
+//! `cargo bench -p faun-frontend --bench check`, or with a name to run the cases
 //! whose names hold it.
 
 use std::fmt::Write as _;

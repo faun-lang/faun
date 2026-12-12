@@ -2,7 +2,7 @@
 //!
 //! A stage adds a [`Warning`] with its facts to the [`Warnings`] of the
 //! [`Context`](crate::context::Context) and goes on. Only this file writes
-//! sentences, by `notes/diagnostics.md`. `notes/lints.md` says what deserves
+//! sentences, by `docs/compiler/diagnostics.md`. `docs/compiler/lints.md` says what deserves
 //! a warning.
 
 use faun_syntax::ERRORS_SHOWN;

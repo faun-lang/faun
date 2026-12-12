@@ -1,6 +1,6 @@
 # Pruning comments
 
-The repository's style guide (`STYLE.md`, section "Comments") says the
+The repository's style guide (`docs/development/STYLE.md`, section "Comments") says the
 default is no comment, and that a comment never says what the code does
 or how. This guide is for going through a file and applying that. Only
 comments change. `check.py` proves it.
@@ -47,7 +47,7 @@ what is returned. Then cut the rest to three lines or fewer.
 
 - Full sentences with a subject and a verb. One fact to a sentence.
 - Standard words: returns, passes, evaluates, consumes, destructures,
-  contains, needs, path. The table is in `STYLE.md` under "Names".
+  contains, needs, path. The table is in `docs/development/STYLE.md` under "Names".
 - Do not change a fact, a quantifier or a condition in what you keep, and
   do not add a fact you learned from the code.
 - Names from the code go in backticks, spelled as in the code.
