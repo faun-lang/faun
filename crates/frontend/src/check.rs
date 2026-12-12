@@ -24,7 +24,6 @@ use super::pass_errors::PassErrors;
 use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
-use crate::unimported::UnimportedConstructor;
 
 pub(crate) use effects::{CALLBACK_HELP, CALLBACK_NOTE, wrong_arrow};
 pub(crate) use equations::{Equations, Instance};
@@ -274,18 +273,15 @@ pub(crate) fn type_check_after(
     let dbg_shown = cx.host.as_ref().and_then(|host| host.dbg_shown);
     cx.report(effects::check(&program, &cx.symbols, dbg_shown))?;
 
-    let input = InferenceProgram {
-        program: &program,
-        earlier,
-    };
     let checker = cx.report(Checker::declare_program(
         environment,
-        input,
+        &program,
+        earlier,
         &cx.symbols,
         &cx.prelude,
         &cx.sites,
     ))?;
-    let inferred = checker.infer(&program).map_err(|errors| {
+    let inferred = checker.infer().map_err(|errors| {
         errors.map(|error| {
             let text = cx.source(error.at.module).text();
             precedence::add_hint(error, &program, text)
@@ -458,11 +454,6 @@ struct ClauseType {
 struct ExpressionSite {
     site: h::SiteId,
     span: super::ast::Span,
-}
-
-struct InferenceProgram<'a> {
-    program: &'a n::Program,
-    earlier: &'a HashMap<Symbol, n::Data>,
 }
 
 struct ClauseExpectation<'a> {
@@ -731,14 +722,19 @@ fn passable(ty: &h::Type) -> bool {
 }
 
 struct Checker<'a> {
+    program: &'a n::Program,
+    earlier: &'a HashMap<Symbol, n::Data>,
     symbols: &'a Symbols,
     prelude: &'a PreludeIds,
-    data: &'a HashMap<Symbol, n::Data>,
-    earlier: &'a HashMap<Symbol, n::Data>,
-    visible_methods: &'a HashMap<ModuleId, HashSet<Symbol>>,
-    visible_constructors: &'a HashMap<ModuleId, HashSet<Symbol>>,
-    unimported_constructors: &'a HashMap<ModuleId, Vec<UnimportedConstructor>>,
     sites: &'a h::Sites,
+    env: Environment,
+    untyped: Untyped,
+    names: TypeNames<'a>,
+    work: InferenceWork<'a>,
+}
+
+#[derive(Default)]
+struct InferenceWork<'a> {
     pending_methods: Vec<PendingMethod>,
     resolving_requirement: Option<usize>,
     pending_numerals: Vec<PendingNumeral>,
@@ -749,7 +745,6 @@ struct Checker<'a> {
     joins: Vec<Join>,
     pending_join_inputs: Vec<Option<PendingJoinInput>>,
     current: Vec<Bound>,
-    names: TypeNames<'a>,
     bound_sites: Vec<BoundSite>,
     /// The innermost result join comes last, and a guard has none.
     return_joins: Vec<Option<usize>>,
@@ -761,12 +756,10 @@ struct Checker<'a> {
     expression_types: Vec<TypedSite>,
     function_inputs: Vec<FunctionInputs>,
     component_uses: Vec<ComponentUse>,
-    untyped: Untyped,
     clause_types: Vec<ClauseType>,
     widenings: Vec<TypedSite>,
     rest_flows: Vec<RestFlow>,
     checked: Facts,
-    env: Environment,
 }
 
 mod calls;

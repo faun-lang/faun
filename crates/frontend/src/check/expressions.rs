@@ -170,10 +170,10 @@ impl Checker<'_> {
         expression: &h::Expr,
         locals: &mut Vec<Option<Scheme>>,
     ) -> Result<Ty, PassError> {
-        let children = self.expression_types.len();
+        let children = self.work.expression_types.len();
         let ty = self.infer_expr(module, expression, locals)?;
         self.record_function_inputs(module, expression, &ty, children);
-        self.expression_types.push(TypedSite {
+        self.work.expression_types.push(TypedSite {
             site: expression.site,
             ty,
         });
@@ -201,7 +201,7 @@ impl Checker<'_> {
                 .collect(),
             _ => return,
         };
-        let noted = &self.expression_types[child_count..];
+        let noted = &self.work.expression_types[child_count..];
         let mut function_types = Vec::new();
         for child in children {
             if !names_a_function(&child.kind) {
@@ -215,7 +215,7 @@ impl Checker<'_> {
         if function_types.is_empty() {
             return;
         }
-        self.function_inputs.push(FunctionInputs {
+        self.work.function_inputs.push(FunctionInputs {
             module,
             span: expression.span,
             ty: *ty,
@@ -298,7 +298,7 @@ impl Checker<'_> {
             // expression type is free because execution never continues there.
             h::ExprKind::Return(value) => {
                 let branch_ty = self.expr(module, value, locals)?;
-                let Some(Some(join)) = self.return_joins.last().copied() else {
+                let Some(Some(join)) = self.work.return_joins.last().copied() else {
                     return Err(
                         failure(module, expression.span, "this guard cannot return early")
                             .help("return in the clause's body"),
@@ -320,7 +320,7 @@ impl Checker<'_> {
                     pattern_span,
                 } = &**test;
                 if let h::ExprKind::Unary(crate::ast::UnaryOp::Not, _) = value.kind {
-                    self.prefixes.insert(value.site, Prefix::Tested);
+                    self.work.prefixes.insert(value.site, Prefix::Tested);
                 }
                 let tested = self.tested_value(module, value, locals)?;
                 self.tested_pattern(module, pattern, tested, locals, *pattern_span)?;
@@ -353,7 +353,7 @@ impl Checker<'_> {
                     .iter()
                     .map(|arm| CoverageRow::for_guard(arm.pattern.clone(), arm.guard.as_ref()))
                     .collect();
-                self.pending_closings.push(PendingClosing {
+                self.work.pending_closings.push(PendingClosing {
                     module,
                     span: value.span,
                     ty: tested.ty,
@@ -380,7 +380,7 @@ impl Checker<'_> {
                 let span = expression.span;
                 let ty = self.env.infer.fresh();
                 self.record_tag(ModuleSite { module, span }, *label, ty);
-                self.pending_bare.push(PendingBare {
+                self.work.pending_bare.push(PendingBare {
                     module,
                     span,
                     label: *label,
@@ -403,7 +403,7 @@ impl Checker<'_> {
                     _ => unreachable!("guarded"),
                 };
                 let ty = self.env.infer.fresh();
-                self.pending_numerals.push(PendingNumeral {
+                self.work.pending_numerals.push(PendingNumeral {
                     site: Some(expression.site),
                     module,
                     span: expression.span,
@@ -418,7 +418,7 @@ impl Checker<'_> {
             }
             h::ExprKind::Decimal(digits, scale) => {
                 let ty = self.env.infer.fresh();
-                self.pending_numerals.push(PendingNumeral {
+                self.work.pending_numerals.push(PendingNumeral {
                     site: Some(expression.site),
                     module,
                     span: expression.span,
@@ -451,7 +451,8 @@ impl Checker<'_> {
                         })
                         .copied()
                         .collect::<Vec<_>>();
-                    self.checked
+                    self.work
+                        .checked
                         .literals
                         .insert(expression.site, blessed::string(&bytes, self.prelude));
                 }
@@ -548,14 +549,14 @@ impl Checker<'_> {
                     JoinKind::Lambda(expression.span),
                     join_ty,
                 );
-                self.return_joins.push(Some(join));
+                self.work.return_joins.push(Some(join));
                 let result = self.expr(module, body, locals);
-                self.return_joins.pop();
+                self.work.return_joins.pop();
                 let result = result?;
                 self.add_join_input(join, module, body, &result, JoinConstraint::Unified)?;
                 self.close_join(join)?;
                 for (pattern, parameter) in patterns.iter().zip(&parameters) {
-                    self.pending_closings.push(PendingClosing {
+                    self.work.pending_closings.push(PendingClosing {
                         module,
                         span: expression.span,
                         ty: *parameter,
@@ -655,7 +656,7 @@ impl Checker<'_> {
                     _ => unreachable!("guarded"),
                 };
                 let ty = self.env.infer.fresh();
-                self.pending_numerals.push(PendingNumeral {
+                self.work.pending_numerals.push(PendingNumeral {
                     site: Some(expression.site),
                     module,
                     span: expression.span,
@@ -679,7 +680,8 @@ impl Checker<'_> {
                         | h::ExprKind::Member(..)
                         | h::ExprKind::Try(..)
                 ) {
-                    self.prefixes
+                    self.work
+                        .prefixes
                         .entry(expression.site)
                         .or_insert(Prefix::BeforePostfix(*operator));
                 }

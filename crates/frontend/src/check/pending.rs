@@ -75,7 +75,7 @@ impl Checker<'_> {
         field_sites: Vec<ExpressionSite>,
     ) -> Ty {
         let result = self.env.infer.fresh();
-        self.pending_tags.push(PendingTag {
+        self.work.pending_tags.push(PendingTag {
             module,
             span,
             dual: dual.clone(),
@@ -211,7 +211,7 @@ impl Checker<'_> {
         }: MethodCall,
     ) -> Ty {
         let result = self.env.infer.fresh();
-        self.pending_methods.push(PendingMethod {
+        self.work.pending_methods.push(PendingMethod {
             site: Some(site),
             module,
             span,
@@ -230,7 +230,7 @@ impl Checker<'_> {
             shown: self
                 .sites
                 .is_shown(site)
-                .then_some(self.pending_methods.len()),
+                .then_some(self.work.pending_methods.len()),
         });
         result
     }
@@ -245,7 +245,7 @@ impl Checker<'_> {
         replacements: &HashMap<u32, Ty>,
     ) -> Result<(), PassError> {
         let Some(bounds) = self.env.bounds.get(&definition).cloned() else {
-            self.component_uses.push(ComponentUse {
+            self.work.component_uses.push(ComponentUse {
                 site: ModuleSite { module, span },
                 definition,
             });
@@ -273,7 +273,7 @@ impl Checker<'_> {
             else {
                 continue;
             };
-            self.pending_methods.push(PendingMethod {
+            self.work.pending_methods.push(PendingMethod {
                 site: None,
                 module,
                 span,
@@ -288,14 +288,15 @@ impl Checker<'_> {
                     through: bound.through,
                     repeats,
                 }),
-                parent_requirement: self.resolving_requirement,
+                parent_requirement: self.work.resolving_requirement,
                 numeral: bound.numeral,
                 origin: bound.origin,
                 defaulted: None,
                 places: None,
                 shown: self
+                    .work
                     .resolving_requirement
-                    .and_then(|index| self.pending_methods[index].shown),
+                    .and_then(|index| self.work.pending_methods[index].shown),
             });
         }
         Ok(())
@@ -313,9 +314,9 @@ impl Checker<'_> {
     ) -> Result<Option<usize>, PassError> {
         let mut inherited = None;
         let mut repeated = None;
-        let mut parent_requirement = self.resolving_requirement;
+        let mut parent_requirement = self.work.resolving_requirement;
         while let Some(index) = parent_requirement {
-            let pending = &self.pending_methods[index];
+            let pending = &self.work.pending_methods[index];
             parent_requirement = pending.parent_requirement;
             let Some(requirement) = pending.required_by else {
                 continue;
@@ -357,12 +358,12 @@ impl Checker<'_> {
 
     pub(super) const fn marks(&self) -> Marks {
         Marks {
-            methods: self.pending_methods.len(),
-            numerals: self.pending_numerals.len(),
-            tags: self.pending_tags.len(),
-            closings: self.pending_closings.len(),
-            function_inputs: self.function_inputs.len(),
-            join_inputs: self.pending_join_inputs.len(),
+            methods: self.work.pending_methods.len(),
+            numerals: self.work.pending_numerals.len(),
+            tags: self.work.pending_tags.len(),
+            closings: self.work.pending_closings.len(),
+            function_inputs: self.work.function_inputs.len(),
+            join_inputs: self.work.pending_join_inputs.len(),
         }
     }
 
@@ -386,7 +387,7 @@ impl Checker<'_> {
     /// is left to specialization, which also catches one whose type is
     /// known only there.
     fn stored_function(&self, function_inputs: usize) -> Result<(), PassError> {
-        for inputs in &self.function_inputs[function_inputs..] {
+        for inputs in &self.work.function_inputs[function_inputs..] {
             let resolved = self.env.infer.resolve(inputs.ty);
             if matches!(resolved.view(), View::Function(..)) || !contains_function(&resolved) {
                 continue;
@@ -428,7 +429,7 @@ impl Checker<'_> {
         self.defer_generic_numerals(marks.numerals, &generic)?;
         self.settle_methods(marks.methods, Pass::Final, &generic)?;
         self.elaborate_numerals(marks.numerals)?;
-        let closings = self.pending_closings.split_off(marks.closings);
+        let closings = self.work.pending_closings.split_off(marks.closings);
         for closing in closings {
             self.close_rows(&closing.ty, closing.rows)
                 .map_err(|message| failure(closing.module, closing.span, message))?;
@@ -454,16 +455,16 @@ impl Checker<'_> {
         // numeral does its default: `W(3)` builds a `W`, whatever `3` is.
         // One at a time, since reading one may prove another's position a
         // tag row.
-        while let Some(index) = (marks.tags..self.pending_tags.len()).find(|&index| {
-            let pending = &self.pending_tags[index];
+        while let Some(index) = (marks.tags..self.work.pending_tags.len()).find(|&index| {
+            let pending = &self.work.pending_tags[index];
             !pending.resolved && pending.dual.candidates.len() == 1
         }) {
-            let pending = self.pending_tags[index].clone();
+            let pending = self.work.pending_tags[index].clone();
             self.settle_nominal(&pending)?;
-            self.pending_tags[index].resolved = true;
+            self.work.pending_tags[index].resolved = true;
             self.settle_by(marks, pass, open)?;
         }
-        if let Some(pending) = self.pending_tags[marks.tags..]
+        if let Some(pending) = self.work.pending_tags[marks.tags..]
             .iter()
             .find(|pending| !pending.resolved)
         {
@@ -523,7 +524,7 @@ impl Checker<'_> {
     fn next_default(&self, marks: Marks, generic: &HashSet<u32>) -> Option<DefaultCandidate> {
         let undecided = |ty| matches!(self.env.infer.resolve(ty).view(), View::Var(id) if !generic.contains(&id));
         for sign in [Sign::Negative, Sign::Nonnegative] {
-            let written = self.pending_numerals[marks.numerals..]
+            let written = self.work.pending_numerals[marks.numerals..]
                 .iter()
                 .find(|literal| !literal.resolved && literal.sign == sign && undecided(literal.ty));
             if let Some(literal) = written {
@@ -539,12 +540,15 @@ impl Checker<'_> {
                     sign,
                 });
             }
-            let conversion = self.pending_methods[marks.methods..].iter().find(|method| {
-                !method.resolved
-                    && method.numeral.is_some()
-                    && (method.numeral == Some(NumeralOperation::Negation)) == sign.is_negative()
-                    && undecided(method.receiver)
-            });
+            let conversion = self.work.pending_methods[marks.methods..]
+                .iter()
+                .find(|method| {
+                    !method.resolved
+                        && method.numeral.is_some()
+                        && (method.numeral == Some(NumeralOperation::Negation))
+                            == sign.is_negative()
+                        && undecided(method.receiver)
+                });
             if let Some(method) = conversion {
                 let site = ModuleSite {
                     module: method.module,
@@ -567,8 +571,8 @@ impl Checker<'_> {
         start: usize,
         generic: &HashSet<u32>,
     ) -> Result<(), PassError> {
-        for index in start..self.pending_numerals.len() {
-            let numeral = &self.pending_numerals[index];
+        for index in start..self.work.pending_numerals.len() {
+            let numeral = &self.work.pending_numerals[index];
             if numeral.resolved {
                 continue;
             }
@@ -579,20 +583,20 @@ impl Checker<'_> {
             };
             if deferred {
                 self.defer_numeral(&numeral.clone())?;
-                self.pending_numerals[index].resolved = true;
+                self.work.pending_numerals[index].resolved = true;
             }
         }
         Ok(())
     }
 
     fn elaborate_numerals(&mut self, start: usize) -> Result<(), PassError> {
-        for index in start..self.pending_numerals.len() {
-            if self.pending_numerals[index].resolved {
+        for index in start..self.work.pending_numerals.len() {
+            if self.work.pending_numerals[index].resolved {
                 continue;
             }
-            let numeral = self.pending_numerals[index].clone();
+            let numeral = self.work.pending_numerals[index].clone();
             self.elaborate(&numeral)?;
-            self.pending_numerals[index].resolved = true;
+            self.work.pending_numerals[index].resolved = true;
         }
         Ok(())
     }

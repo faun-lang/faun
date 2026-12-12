@@ -36,7 +36,7 @@ impl Checker<'_> {
             .open
             .iter()
             .any(|name| mentions(self.env.values[name].ty))
-            || self.pending_methods.iter().any(|pending| {
+            || self.work.pending_methods.iter().any(|pending| {
                 // A row's own methods only read it.
                 !pending.resolved
                     && !matches!(
@@ -48,10 +48,11 @@ impl Checker<'_> {
                         || pending.arguments.iter().any(|argument| mentions(*argument)))
             })
             || self
+                .work
                 .pending_join_inputs
                 .iter()
                 .flatten()
-                .any(|input| mentions(input.ty) || mentions(self.joins[input.join].result_ty))
+                .any(|input| mentions(input.ty) || mentions(self.work.joins[input.join].result_ty))
     }
 
     /// Close a tag row when its patterns enumerate all accepted tags.
@@ -234,7 +235,7 @@ impl Checker<'_> {
             return self.desugared(*pattern);
         }
         if let h::Pattern::Dual(dual, fields) = pattern {
-            return match self.checked.readings.get(&dual.site) {
+            return match self.work.checked.readings.get(&dual.site) {
                 Some(Reading::Constructor(constructor)) => {
                     h::Pattern::Constructor(*constructor, fields)
                 }

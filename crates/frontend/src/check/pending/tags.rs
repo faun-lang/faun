@@ -17,8 +17,8 @@ impl Checker<'_> {
         marks: Marks,
     ) -> Result<Vec<RequiredBound>, PassError> {
         let mut bounds: Vec<RequiredBound> = Vec::new();
-        for index in marks.methods..self.pending_methods.len() {
-            let pending = self.pending_methods[index].clone();
+        for index in marks.methods..self.work.pending_methods.len() {
+            let pending = self.work.pending_methods[index].clone();
             if pending.resolved {
                 continue;
             }
@@ -60,7 +60,7 @@ impl Checker<'_> {
                 }),
             }
             if let Some(site) = pending.site {
-                self.bound_sites.push(BoundSite {
+                self.work.bound_sites.push(BoundSite {
                     site,
                     binding: BoundMember {
                         owner,
@@ -68,7 +68,7 @@ impl Checker<'_> {
                     },
                 });
             }
-            self.pending_methods[index].resolved = true;
+            self.work.pending_methods[index].resolved = true;
         }
         Ok(bounds)
     }
@@ -100,11 +100,11 @@ impl Checker<'_> {
     /// a declared constructor.
     pub(in crate::check) fn settle_tags(&mut self, start: usize) -> Result<bool, PassError> {
         let mut progress = self.settle_bare(TagResolution::Wait)?;
-        for index in start..self.pending_tags.len() {
-            if self.pending_tags[index].resolved {
+        for index in start..self.work.pending_tags.len() {
+            if self.work.pending_tags[index].resolved {
                 continue;
             }
-            let pending = self.pending_tags[index].clone();
+            let pending = self.work.pending_tags[index].clone();
             match self.env.infer.resolve(pending.result).view() {
                 View::Var(_) => continue,
                 View::Variants(tags, _) => {
@@ -133,13 +133,14 @@ impl Checker<'_> {
                     let row = self.tag(pending.dual.spelling, fields);
                     self.unify_at(pending.module, pending.span, &row, &pending.result)
                         .map_err(|error| self.explain_recorded(error, pending.at(), None))?;
-                    self.checked
+                    self.work
+                        .checked
                         .readings
                         .insert(pending.dual.site, Reading::Tag(pending.dual.spelling));
                 }
                 _ => self.settle_nominal(&pending)?,
             }
-            self.pending_tags[index].resolved = true;
+            self.work.pending_tags[index].resolved = true;
             progress = true;
         }
         Ok(progress)
@@ -149,8 +150,8 @@ impl Checker<'_> {
     /// it has no fields, including when defaulting.
     pub(super) fn settle_bare(&mut self, resolution: TagResolution) -> Result<bool, PassError> {
         let mut progress = false;
-        for index in 0..self.pending_bare.len() {
-            let pending = self.pending_bare[index].clone();
+        for index in 0..self.work.pending_bare.len() {
+            let pending = self.work.pending_bare[index].clone();
             if pending.resolved {
                 continue;
             }
@@ -168,7 +169,7 @@ impl Checker<'_> {
             };
             self.unify_at(pending.module, pending.span, &expected_type, &pending.ty)
                 .map_err(|error| self.explain_recorded(error, at, None))?;
-            self.pending_bare[index].resolved = true;
+            self.work.pending_bare[index].resolved = true;
             progress = true;
         }
         Ok(progress)
@@ -296,13 +297,14 @@ impl Checker<'_> {
                             module: pending.module,
                             span: written.span,
                         };
-                        self.causes.insert(site, cause);
+                        self.work.causes.insert(site, cause);
                     }
                     self.field_flows(pending, at, field, parameter)?;
                 }
             }
         }
-        self.checked
+        self.work
+            .checked
             .readings
             .insert(pending.dual.site, Reading::Constructor(chosen));
         Ok(())
