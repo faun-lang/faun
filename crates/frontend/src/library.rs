@@ -95,7 +95,6 @@ impl StandardLibrary<'_> {
 impl Library {
     pub(crate) fn check(mut loader: Loader) -> Result<Self, Diagnostic> {
         let mut names = Names::default();
-        let mut types = Types::default();
         let crate::ResolvedProgram {
             program,
             context: mut cx,
@@ -106,7 +105,7 @@ impl Library {
             .flat_map(|module| module.expectations.iter().copied())
             .collect();
         let program = builders::desugar(program, &mut cx.sites, &mut names.pairings);
-        crate::checked_after(program, &mut cx, &mut types)?;
+        let mut types = crate::analysis::check_program(program, &mut cx, Types::default())?;
         names.pairings.retain(|name| !expectations.contains(name));
         types.forget(&expectations);
         loader.forget_syntax();
@@ -205,7 +204,7 @@ mod tests {
         let LoadedWithLibrary {
             loaded,
             names,
-            mut types,
+            types,
         } = library
             .load_package(&entry, &crate::test_host(), Packages::default())
             .unwrap();
@@ -213,7 +212,7 @@ mod tests {
             program,
             context: mut cx,
         } = crate::resolve_after(loaded, names, crate::platform::DebugMode::Disabled).unwrap();
-        crate::checked_after(program, &mut cx, &mut types).unwrap();
+        let types = crate::analysis::check_program(program, &mut cx, types).unwrap();
         let whole = &types.typed;
         let functions = checked.functions.len();
         assert!(whole.functions.len() > functions);

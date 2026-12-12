@@ -7,13 +7,13 @@
 use std::path::{Path, PathBuf};
 
 use context::Context;
-use host::Main;
-use library::{Library, LoadedWithLibrary, Names, Types};
+use library::{Library, LoadedWithLibrary, Names};
 use modules::{LoadedProgram, Loader};
 use packages::Packages;
 use platform::DebugMode;
 use warnings::Warnings;
 
+mod analysis;
 pub mod ast;
 mod barb_lower;
 pub mod blessed;
@@ -59,6 +59,7 @@ mod unimported;
 mod unused_definitions;
 mod warnings;
 
+pub use analysis::{CheckedProgram, analyze_package, checked};
 pub use diagnostic::Diagnostic;
 pub use expectations::Reporting;
 pub use modules::ModuleId;
@@ -129,28 +130,9 @@ fn check_loaded(
     package: LoadedWithLibrary,
     platform: &Platform,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
-    let LoadedWithLibrary {
-        loaded,
-        names,
-        types,
-    } = package;
-    let main = Main::find_in(&loaded)?;
-    let facts = test_uses::Facts::of(&loaded);
-    let entrances = unused_definitions::Entrances::of(&loaded);
-    let ResolvedProgram {
-        program,
-        context: mut cx,
-    } = resolve_after(loaded, names, platform.debug())?;
-    test_uses::check(&program, &cx, &facts)?;
-    unused_definitions::warn(&program, &entrances, &mut cx);
-    let program = host::sign_main(program, &cx, main.as_ref());
-    lower(
-        program,
-        cx,
-        types,
-        main.as_ref(),
-        platform.source_locations(),
-    )
+    let resolved = analysis::resolve_package(package, platform.debug())?;
+    let checked = analysis::check_package(resolved)?;
+    lower(checked, platform.source_locations())
 }
 
 /// Lowers an application to unoptimized Barb.
@@ -303,28 +285,17 @@ pub fn lower_tests_to_barb_using(
     packages: Packages,
     reporting: Reporting,
 ) -> Result<WithWarnings<Tests>, Diagnostic> {
-    let LoadedWithLibrary {
-        mut loaded,
-        names,
-        types,
-    } = load_package(source, platform, packages)?;
-    let application = Main::find_in(&loaded)?;
-    let main = expectations::main(&mut loaded);
-    let facts = test_uses::Facts::of(&loaded);
-    let entrances = unused_definitions::Entrances::of(&loaded);
-    let ResolvedProgram {
-        program,
-        context: mut cx,
-    } = resolve_after(loaded, names, platform.debug())?;
-    test_uses::check(&program, &cx, &facts)?;
-    unused_definitions::warn(&program, &entrances, &mut cx);
-    let program = host::sign_main(program, &cx, application.as_ref());
+    let mut package = load_package(source, platform, packages)?;
+    let runner = expectations::main(&mut package.loaded);
+    let mut resolved = analysis::resolve_package(package, platform.debug())?;
     let expectations::TestProgram {
         program,
         expectations,
-    } = expectations::enter(program, &mut cx, &main, reporting);
-    let WithWarnings { output, warnings } =
-        lower(program, cx, types, Some(&main), platform.source_locations())?;
+    } = expectations::enter(resolved.program, &mut resolved.context, &runner, reporting);
+    resolved.program = program;
+    resolved.main = Some(runner);
+    let checked = analysis::check_package(resolved)?;
+    let WithWarnings { output, warnings } = lower(checked, platform.source_locations())?;
     let Package::Application(barb) = output else {
         unreachable!("the expectations' runner is an application")
     };
@@ -420,14 +391,15 @@ fn resolve_after(
 }
 
 fn lower(
-    program: hir::Program,
-    mut cx: Context,
-    mut types: Types,
-    main: Option<&Main>,
+    checked: CheckedProgram,
     source_locations: bool,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
-    checked_after(program, &mut cx, &mut types)?;
-    let mut typed = types.typed;
+    let CheckedProgram {
+        program: mut typed,
+        context: mut cx,
+        main,
+    } = checked;
+    let main = main.as_ref();
     let entry = main
         .map(|main| host::start(&mut typed, &mut cx, main))
         .transpose()?;
@@ -450,34 +422,6 @@ fn lower(
         output,
         warnings: cx.take_warnings(),
     })
-}
-
-/// Checks types and pattern coverage.
-///
-/// # Errors
-/// Reports type errors and non-exhaustive clauses.
-pub fn checked(program: hir::Program, cx: &mut Context) -> Result<typed::Program, Diagnostic> {
-    let mut types = Types::default();
-    checked_after(program, cx, &mut types)?;
-    Ok(types.typed)
-}
-
-fn checked_after(
-    program: hir::Program,
-    cx: &mut Context,
-    types: &mut Types,
-) -> Result<(), Diagnostic> {
-    let program = declarations::normalize(program);
-    let program = derive::requested(program, cx)?;
-    let visible_constructors = program.visible_constructors.clone();
-    let typed = check::type_check_after(program, cx, &mut types.environment, &types.typed.data)?;
-    let whole = &mut types.typed;
-    let from = whole.functions.len();
-    whole.functions.extend(typed.functions);
-    whole.data.extend(typed.data);
-    whole.members.extend(typed.members);
-    whole.narrowed.extend(typed.narrowed);
-    exhaustive::check(whole, from, &visible_constructors, cx)
 }
 
 #[cfg(test)]
