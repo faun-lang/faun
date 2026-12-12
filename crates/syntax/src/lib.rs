@@ -76,26 +76,25 @@ pub fn parse(source: &str) -> Result<Module, Vec<SyntaxError>> {
 /// It reports up to [`ERRORS_SHOWN`] failed lines, else the first later error.
 #[must_use]
 pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
-    let tokens = match lex::lex(source) {
-        Ok(tokens) => tokens,
-        Err(error) => {
-            let lex_error = SyntaxError::new(Span::default(), error.to_string());
-            return (Module::default(), vec![lex_error]);
-        }
-    };
-    let file = grammar::file(&tokens, source);
-    validate(file, &tokens, source)
+    parse_file(source).unwrap_or_else(|error| {
+        let error = SyntaxError::new(Span::default(), error.to_string());
+        (Module::default(), vec![error])
+    })
 }
 
-fn validate(
-    file: grammar::File,
-    tokens: &[lex::Token],
-    source: &str,
-) -> (Module, Vec<SyntaxError>) {
+fn parse_file(source: &str) -> Result<(Module, Vec<SyntaxError>), lex::SourceTooLarge> {
+    let tokens = lex::lex(source)?;
+    let file = grammar::parse(&tokens, source);
+    Ok(validate(file))
+}
+
+fn validate(file: grammar::File<'_>) -> (Module, Vec<SyntaxError>) {
     let grammar::File {
         mut module,
-        grouping,
         mut errors,
+        grouping,
+        tokens,
+        source,
     } = file;
     // Only a complete file can be checked for invalid patterns and literals.
     if !errors.is_empty() {
