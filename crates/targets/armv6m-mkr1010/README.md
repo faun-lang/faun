@@ -1,7 +1,7 @@
 # Arduino MKR WiFi 1010 target
 
 The board's processor is an Arm Cortex-M0+, which runs Armv6-M Thumb code
-with no operating system. [`faun-thumb`](../../thumb) generates the code, and
+with no operating system. [`faun-thumb`](../../codegen/thumb) generates the code, and
 would for another board with such a processor. This crate adds what is this
 board's own: the vectors, the start of the program, and where everything goes
 in memory.
