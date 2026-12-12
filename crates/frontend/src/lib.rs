@@ -340,12 +340,17 @@ pub fn lower_tests_to_barb_using(
     })
 }
 
-fn load(
+/// Load and link the module graph without resolving expressions or checking types.
+///
+/// # Errors
+/// Reports source, declaration and import errors.
+pub fn load_program(
     source: &Path,
     platform: &Platform,
     packages: Packages,
 ) -> Result<LoadedProgram, Diagnostic> {
-    modules::load_program_using(source, standard_path(), &host_path(platform)?, packages)
+    let host = host_path(platform)?;
+    modules::load_program_using(source, standard_path(), &host, packages)
 }
 
 fn load_package(
@@ -356,45 +361,6 @@ fn load_package(
     let host = host_path(platform)?;
     let library = standard::library();
     library.load_package(source, &host, packages)
-}
-
-#[derive(Debug)]
-pub struct ModuleSource {
-    pub path: PathBuf,
-    pub text: String,
-}
-
-/// Lists the modules for bundling, with the root first.
-///
-/// # Errors
-/// Reports loading errors.
-///
-/// # Panics
-/// Panics if a loaded module has no source.
-pub fn package_modules(
-    source: &Path,
-    platform: &Platform,
-    packages: Packages,
-) -> Result<Vec<ModuleSource>, Diagnostic> {
-    let loaded = load(source, platform, packages)?;
-    let mut modules = vec![loaded.entry];
-    modules.extend(loaded.package.iter().filter(|&&id| id != loaded.entry));
-    Ok(modules
-        .into_iter()
-        .map(|id| {
-            let module = loaded.module(id);
-            let text = loaded
-                .sources
-                .get(module.source)
-                .expect("a loaded module has its source")
-                .text()
-                .to_owned();
-            ModuleSource {
-                path: module.path.clone(),
-                text,
-            }
-        })
-        .collect())
 }
 
 #[derive(Debug)]
