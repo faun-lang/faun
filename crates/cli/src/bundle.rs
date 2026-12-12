@@ -9,11 +9,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use faun_machine::targets::Target;
 use faun_frontend::ast::{HeaderValue, Item, Module};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::modules::LoadedProgram;
 use faun_frontend::packages::{self, DependencySpec, PackageUrl};
+use faun_machine::targets::Target;
 
 use crate::fetch::Fetcher;
 

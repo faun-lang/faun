@@ -6,9 +6,9 @@
 
 use std::path::Path;
 
+use faun_frontend::diagnostic::Diagnostic;
 use faun_machine::ir::{Detail, Program, Rendering};
 use faun_machine::targets::Target;
-use faun_frontend::diagnostic::Diagnostic;
 
 use crate::args::Stage;
 use crate::resolve_packages;

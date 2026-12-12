@@ -109,10 +109,7 @@ fn reports_same_counts_on_every_target() {
     let wasm = bit_counts(&package, &faun_wasm32_wasi::Wasm32Wasi);
     assert!(!wasm.is_empty());
     assert_eq!(bit_counts(&package, &X86_64Linux), wasm);
-    assert_eq!(
-        bit_counts(&package, &faun_mos6502::Mos6502Sim65),
-        wasm
-    );
+    assert_eq!(bit_counts(&package, &faun_mos6502::Mos6502Sim65), wasm);
 }
 
 #[test]
