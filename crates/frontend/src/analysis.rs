@@ -122,6 +122,29 @@ mod tests {
     use crate::scratch::Scratch;
 
     #[test]
+    fn inference_recovers_for_independent_definitions() {
+        let files = Scratch::new("recover");
+        let entry = files.write(
+            "lib.fn",
+            "broken(x) -> x + True
+dependent(x) -> broken(x)
+first : Nat -> Bool
+first(x) -> x
+second : Bool -> Nat
+second(x) -> x
+",
+        );
+        let error =
+            analyze_package(&entry, &crate::test_platform(), Packages::default()).unwrap_err();
+        assert!(error.message.contains("no method `add`"));
+        let [first, second] = &*error.also else {
+            panic!("expected only the two independent errors after the first: {error}");
+        };
+        assert!(first.to_string().contains("expected `Bool`, found `Nat`"));
+        assert!(second.to_string().contains("expected `Nat`, found `Bool`"));
+    }
+
+    #[test]
     fn analysis_keeps_unused_generic_definitions_and_their_warnings() {
         let files = Scratch::new("analyze");
         let entry = files.write(

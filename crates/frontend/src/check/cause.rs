@@ -154,7 +154,7 @@ impl Checker<'_> {
         };
         // Derived code has one span throughout, and would explain itself.
         if outer != Some(span) {
-            self.causes.insert(ModuleSite { module, span }, cause);
+            self.work.causes.insert(ModuleSite { module, span }, cause);
         }
     }
 
@@ -164,7 +164,7 @@ impl Checker<'_> {
         ModuleSite { module, span }: ModuleSite,
         expected: Option<Ty>,
     ) -> PassError {
-        match self.causes.get(&ModuleSite { module, span }) {
+        match self.work.causes.get(&ModuleSite { module, span }) {
             Some(&cause) => self.explain(error, module, cause, expected),
             None => error,
         }
@@ -332,12 +332,13 @@ impl Checker<'_> {
                 .into_iter()
                 .any(|part| self.is_wrong(module, part, evidence));
         }
-        let was_unknown = self.causes.contains_key(&ModuleSite { module, span });
+        let was_unknown = self.work.causes.contains_key(&ModuleSite { module, span });
         (evidence == Evidence::Any || !was_unknown) && differ(self.type_of(expression), expected)
     }
 
     fn type_of(&self, expression: &h::Expr) -> Ty {
         let typed = self
+            .work
             .expression_types
             .iter()
             .rev()

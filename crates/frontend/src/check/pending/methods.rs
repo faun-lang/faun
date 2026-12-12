@@ -34,8 +34,8 @@ impl Checker<'_> {
     ) -> Result<(), PassError> {
         let final_pass = pass == Pass::Final;
         let mut generic = generic.clone();
-        let mut unresolved: Vec<_> = (start..self.pending_methods.len())
-            .filter(|index| !self.pending_methods[*index].resolved)
+        let mut unresolved: Vec<_> = (start..self.work.pending_methods.len())
+            .filter(|index| !self.work.pending_methods[*index].resolved)
             .collect();
         loop {
             if pass != Pass::Waiting && self.may_spread(&unresolved, &generic) {
@@ -43,13 +43,13 @@ impl Checker<'_> {
             }
             let mut progress = false;
             let mut next = Vec::new();
-            let pushed = self.pending_methods.len();
+            let pushed = self.work.pending_methods.len();
             for index in unresolved {
-                let pending = self.pending_methods[index].clone();
+                let pending = self.work.pending_methods[index].clone();
                 let fields = self.field_candidates(&pending);
                 if let [field] = fields.as_slice() {
                     self.apply_field(&pending, field)?;
-                    self.pending_methods[index].resolved = true;
+                    self.work.pending_methods[index].resolved = true;
                     progress = true;
                     continue;
                 }
@@ -59,7 +59,7 @@ impl Checker<'_> {
                 }
                 match self.structural(&pending, pass)? {
                     Some(true) => {
-                        self.pending_methods[index].resolved = true;
+                        self.work.pending_methods[index].resolved = true;
                         progress = true;
                         continue;
                     }
@@ -105,7 +105,7 @@ impl Checker<'_> {
                         .collect()
                 };
                 if unknown && let [chosen] = candidates.as_slice() {
-                    self.checked.visible_owners.insert(VisibleOwner {
+                    self.work.checked.visible_owners.insert(VisibleOwner {
                         module: pending.module,
                         owner: chosen.owner,
                     });
@@ -123,7 +123,7 @@ impl Checker<'_> {
                         if final_pass && !generic_receiver {
                             let projection = Self::projection(pending.name);
                             self.apply_field(&pending, &projection)?;
-                            self.pending_methods[index].resolved = true;
+                            self.work.pending_methods[index].resolved = true;
                             progress = true;
                         } else {
                             next.push(index);
@@ -140,21 +140,21 @@ impl Checker<'_> {
                     // bound.
                     [] if !final_pass => next.push(index),
                     [] if self.postpone(&pending) => {
-                        self.pending_methods[index].resolved = true;
+                        self.work.pending_methods[index].resolved = true;
                         progress = true;
                     }
                     // Report a type mismatch for an existing field rather than
                     // reporting a missing member.
                     [] if let Some(field) = self.declared_field(&pending) => {
                         self.apply_field(&pending, &field)?;
-                        self.pending_methods[index].resolved = true;
+                        self.work.pending_methods[index].resolved = true;
                         progress = true;
                     }
                     // Report the side's type when an expectation cannot display
                     // its value.
                     [] if let Some(root) = pending.shown => {
                         self.unshow(root, &pending);
-                        self.pending_methods[index].resolved = true;
+                        self.work.pending_methods[index].resolved = true;
                         progress = true;
                     }
                     [] => {
@@ -175,27 +175,27 @@ impl Checker<'_> {
                         if let Some(error) = self.no_numeral(&pending) {
                             return Err(error);
                         }
-                        self.resolving_requirement = Some(index);
+                        self.work.resolving_requirement = Some(index);
                         let applied = self.apply_method(&pending, candidate);
-                        self.resolving_requirement = None;
+                        self.work.resolving_requirement = None;
                         applied?;
-                        self.pending_methods[index].resolved = true;
+                        self.work.pending_methods[index].resolved = true;
                         progress = true;
                     }
                     _ => next.push(index),
                 }
             }
-            next.extend(pushed..self.pending_methods.len());
+            next.extend(pushed..self.work.pending_methods.len());
             if next.is_empty() {
                 return Ok(());
             }
             if !progress {
                 let waiting = next.iter().find(|index| {
-                    !matches!(self.env.infer.resolve(self.pending_methods[**index].receiver).view(),
+                    !matches!(self.env.infer.resolve(self.work.pending_methods[**index].receiver).view(),
                         View::Var(variable) if generic.contains(&variable))
                 });
                 if final_pass && let Some(&index) = waiting {
-                    let pending = self.pending_methods[index].clone();
+                    let pending = self.work.pending_methods[index].clone();
                     if self.is_only_consumed(pending.receiver, &next) {
                         let empty = Ty::variants(Vec::new(), None);
                         self.unify_at(pending.module, pending.span, &pending.receiver, &empty)?;
@@ -206,7 +206,7 @@ impl Checker<'_> {
                         return Err(self.undecided(&pending));
                     };
                     self.unshow(root, &pending);
-                    self.pending_methods[index].resolved = true;
+                    self.work.pending_methods[index].resolved = true;
                     next.retain(|&waiting| waiting != index);
                     unresolved = next;
                     continue;
@@ -281,7 +281,7 @@ impl Checker<'_> {
             }
             None => failure(pending.module, pending.span, message),
         };
-        if let Some(prefix) = pending.site.and_then(|site| self.prefixes.get(&site)) {
+        if let Some(prefix) = pending.site.and_then(|site| self.work.prefixes.get(&site)) {
             return prefix.explain(error);
         }
         let error = self.explain_use(error, pending);
@@ -388,11 +388,11 @@ impl Checker<'_> {
     }
 
     pub(in crate::check) fn unshow(&mut self, root: usize, pending: &PendingMethod) {
-        let site = self.pending_methods[root]
+        let site = self.work.pending_methods[root]
             .site
             .expect("a shown side is a written call");
         let receiver = show(self.env.infer.resolve(pending.receiver), &self.names);
-        self.checked.unshown.entry(site).or_insert(receiver);
+        self.work.checked.unshown.entry(site).or_insert(receiver);
     }
 
     pub(in crate::check) fn derivable(&self, member: Symbol, receiver: &Ty) -> Option<String> {
@@ -467,7 +467,7 @@ impl Checker<'_> {
             .values()
             .flatten()
             .find(|method| self.env.defined.get(&method.target) == Some(&at))
-            .and_then(|method| self.data.get(&method.owner));
+            .and_then(|method| self.program.data.get(&method.owner));
         if let Some(data) = deriving {
             let name = self.symbols.spelling(data.name);
             let message = format!("the compiler cannot derive `cmp` for `{name}`");
@@ -556,7 +556,7 @@ impl Checker<'_> {
         let consumers = [self.prelude.equals, self.prelude.to_str];
         waiting
             .iter()
-            .map(|&index| &self.pending_methods[index])
+            .map(|&index| &self.work.pending_methods[index])
             .filter(|pending| self.env.infer.resolve(pending.receiver) == receiver)
             .all(|pending| pending.numeral.is_none() && consumers.contains(&Some(pending.name)))
     }
@@ -566,7 +566,7 @@ impl Checker<'_> {
         let message = format!("the compiler cannot infer which `{member}` this calls");
         let mut origin = pending;
         while let Some(index) = origin.parent_requirement {
-            origin = &self.pending_methods[index];
+            origin = &self.work.pending_methods[index];
         }
         let note = if std::ptr::eq(origin, pending) {
             format!("more than one type has a `{member}`")
@@ -584,7 +584,7 @@ impl Checker<'_> {
         let member = self.symbols.text(pending.name);
         let receiver = self.env.infer.resolve(pending.receiver);
         let variable = self.names.variable(receiver);
-        let is_type_member = self.current.iter().any(|bound| {
+        let is_type_member = self.work.current.iter().any(|bound| {
             bound.reach == Reach::Type
                 && bound.member == pending.name
                 && self.env.infer.resolve(bound.owner) == receiver
@@ -728,7 +728,7 @@ impl Checker<'_> {
         !generic.is_empty()
             && unresolved.iter().any(|&index| {
                 matches!(
-                    self.env.infer.resolve(self.pending_methods[index].receiver).view(),
+                    self.env.infer.resolve(self.work.pending_methods[index].receiver).view(),
                     View::Var(variable) if !generic.contains(&variable)
                 )
             })
@@ -742,7 +742,7 @@ impl Checker<'_> {
                 .flat_map(|&variable| free_variables(self.env.infer.resolve(Ty::var(variable))))
                 .collect();
             generic.extend(bound);
-            for pending in &self.pending_methods[start..] {
+            for pending in &self.work.pending_methods[start..] {
                 let receiver = free_variables(self.env.infer.resolve(pending.receiver));
                 if receiver.iter().any(|variable| generic.contains(variable)) {
                     generic.extend(receiver);
@@ -861,7 +861,7 @@ impl Checker<'_> {
             } else {
                 vec![*component]
             };
-            self.pending_methods.push(PendingMethod {
+            self.work.pending_methods.push(PendingMethod {
                 site: None,
                 module: pending.module,
                 span: pending.span,
@@ -881,7 +881,7 @@ impl Checker<'_> {
             });
         }
         if let Some(site) = pending.site {
-            self.checked.methods.insert(site, pending.name);
+            self.work.checked.methods.insert(site, pending.name);
         }
         Ok(Some(true))
     }
@@ -896,6 +896,7 @@ impl Checker<'_> {
         // A bound is a candidate for an unknown receiver because it may resolve
         // to a rigid variable.
         let bounded = self
+            .work
             .current
             .iter()
             .filter(|bound| {
@@ -921,7 +922,7 @@ impl Checker<'_> {
         }
         // A known type can use its own methods even when the type is outside
         // the current import scope.
-        let visible = &self.visible_methods[&pending.module];
+        let visible = &self.program.visible_methods[&pending.module];
         implementations
             .iter()
             .filter(|implementation| match receiver.view() {
@@ -954,7 +955,7 @@ impl Checker<'_> {
             .map_err(|misfit| self.misfit(pending, misfit, None))?;
         // A bound satisfied by a field needs no method at the original access.
         if let Some(site) = pending.site {
-            self.checked.projections.insert(site, pending.name);
+            self.work.checked.projections.insert(site, pending.name);
         }
         Ok(())
     }
@@ -1129,7 +1130,7 @@ impl Checker<'_> {
             module: pending.module,
             span: pending.span,
         };
-        if self.causes.contains_key(&at) || matches!(reason, Mismatch::NotAmong { .. }) {
+        if self.work.causes.contains_key(&at) || matches!(reason, Mismatch::NotAmong { .. }) {
             let error = self.mismatch(at.module, at.span, &returned, &pending.result, reason);
             return self.explain_recorded(error, at, Some(pending.result));
         }
@@ -1217,7 +1218,7 @@ impl Checker<'_> {
         // specialization.
         if implementation.source == MethodSource::Bound {
             if let Some(site) = pending.site {
-                self.bound_sites.push(BoundSite {
+                self.work.bound_sites.push(BoundSite {
                     site,
                     binding: BoundMember {
                         owner: pending.receiver,
@@ -1227,7 +1228,10 @@ impl Checker<'_> {
             }
         } else {
             if let Some(site) = pending.site {
-                self.checked.methods.insert(site, implementation.target);
+                self.work
+                    .checked
+                    .methods
+                    .insert(site, implementation.target);
             }
             self.oblige(
                 pending.module,
