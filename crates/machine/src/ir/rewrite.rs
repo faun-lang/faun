@@ -104,6 +104,10 @@ pub(super) fn rebuild_declared<P: Pass>(
     pass: &mut P,
 ) -> Program {
     let mut output = skeleton(source, declared);
+    // Most rewrites keep about as many instructions as they read.
+    output.ops.reserve_exact(source.ops.len());
+    output.results.reserve_exact(source.results.len());
+    output.operands.reserve_exact(source.operands.len());
     let rebuild = Rebuild {
         source,
         values: vec![Cell::new(None); source.values_count()],

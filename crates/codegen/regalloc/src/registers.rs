@@ -218,9 +218,6 @@ fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String
 /// See [`Allocator::entry_location`].
 const ENTRY_RELOAD_DISTANCE: u32 = 64;
 
-/// This is enough for a short run of arithmetic, but not for a whole body.
-const DESTINATION_SEARCH_STEPS: usize = 8;
-
 #[must_use]
 pub const fn successors<R: Copy>(terminator: Terminator<R>) -> [Option<BlockId>; 2] {
     match terminator {
@@ -870,7 +867,6 @@ struct Allocator<'a, R: 'static> {
     /// use can still request another bank.
     homes: Vec<RegSet>,
     passed_to: Vec<Vec<PassedAs>>,
-    overwritten: Vec<Option<VReg>>,
     loop_heads: Vec<bool>,
     operand_locations: Vec<Option<Vec<Location<R>>>>,
     transitions: Vec<Transition<R>>,
@@ -987,7 +983,6 @@ impl<'a, R: Register> Allocator<'a, R> {
             preferred: preferred_registers(code),
             homes: preferred_sets(code),
             passed_to: passed_to(code),
-            overwritten: overwritten(code),
             loop_heads: distance::loop_heads(code),
             operand_locations: vec![None; code.instructions.len()],
             transitions: Vec::new(),
@@ -1012,8 +1007,10 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn run(mut self) -> Result<PlacedAllocation<R>, String> {
-        self.allocate_blocks()?;
-        let spills = self.place_spills(&predecessors(self.code, self.liveness));
+        let incoming = predecessors(self.code, self.liveness);
+        self.allocate_blocks(&incoming)?;
+        let spills = self.place_spills(&incoming);
+        drop(incoming);
         self.share_slots();
         self.plan_edges(&spills)?;
         // The allocation's own `verify` checks what leaves; this checks every point.
@@ -1067,10 +1064,9 @@ impl<'a, R: Register> Allocator<'a, R> {
         Ok(spill_slots)
     }
 
-    fn allocate_blocks(&mut self) -> Result<(), String> {
-        let predecessors = predecessors(self.code, self.liveness);
+    fn allocate_blocks(&mut self, predecessors: &[Vec<Predecessor>]) -> Result<(), String> {
         let successors = successor_lists(self.code, self.liveness);
-        for at in allocation_order(self.liveness, &predecessors, &successors, &self.heavy) {
+        for at in allocation_order(self.liveness, predecessors, &successors, &self.heavy) {
             let layout = &self.liveness.blocks[at];
             self.owner = self.code.blocks[layout.block].owner;
             self.placement.keep(|_| false);
@@ -1367,12 +1363,9 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn disturbed_in_loop(&self, layout: &BlockPoints, last: usize) -> LoopClobbers<R> {
-        let start = self
-            .liveness
-            .blocks
-            .iter()
-            .position(|other| other.block == layout.block)
-            .expect("a block laid out");
+        // number_points emits blocks in BlockId order.
+        let start = layout.block.index();
+        debug_assert_eq!(self.liveness.blocks[start].block, layout.block);
         let mut disturbed = RegSet::EMPTY;
         let mut fixed_reads = Vec::new();
         let inner = self.liveness.blocks[start..]
@@ -1964,38 +1957,21 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// register where the loop's start keeps what it becomes.
     fn destination_registers(&self, value: VReg) -> Destinations<R> {
         let mut first = None;
-        if self.passed_to[value.index()].is_empty() && self.overwritten[value.index()].is_none() {
-            return Destinations {
-                loop_head: None,
-                first,
+        // Only an allocated successor has a register we can actually match.
+        for &PassedAs { target, param } in &self.passed_to[value.index()] {
+            let entry = self.liveness.blocks[target.index()].entry;
+            let Some(Location::Register(reg)) =
+                self.state(entry).and_then(|state| state.location(param))
+            else {
+                continue;
             };
-        }
-        let mut next = vec![value];
-        for _ in 0..DESTINATION_SEARCH_STEPS {
-            let mut later = Vec::new();
-            for value in next {
-                for &PassedAs { target, param } in &self.passed_to[value.index()] {
-                    let entry = self.liveness.blocks[target.index()].entry;
-                    match self.state(entry).map(|state| state.location(param)) {
-                        Some(Some(Location::Register(reg))) => {
-                            if self.loop_heads[target.index()] {
-                                return Destinations {
-                                    loop_head: Some(reg),
-                                    first: first.or(Some(reg)),
-                                };
-                            }
-                            first = first.or(Some(reg));
-                        }
-                        Some(_) => {}
-                        None => later.push(param),
-                    }
-                }
-                later.extend(self.overwritten[value.index()]);
+            first.get_or_insert(reg);
+            if self.loop_heads[target.index()] {
+                return Destinations {
+                    loop_head: Some(reg),
+                    first,
+                };
             }
-            if later.is_empty() {
-                break;
-            }
-            next = later;
         }
         Destinations {
             loop_head: None,
@@ -2772,19 +2748,6 @@ fn preferred_sets<R: Register>(code: &Code<R>) -> Vec<RegSet> {
         }
     }
     homes
-}
-
-fn overwritten<R: Register>(code: &Code<R>) -> Vec<Option<VReg>> {
-    let mut overwritten = vec![None; code.values];
-    for inst in &code.instructions {
-        if let (Some(result), Some(&tied)) =
-            (inst.result, code.operands[inst.operands.range()].first())
-            && code.spec(inst, 1).map(|spec| spec.constraint) == Some(Constraint::Tied(0))
-        {
-            overwritten[tied.index()].get_or_insert(result);
-        }
-    }
-    overwritten
 }
 
 fn passed_to<R: Register>(code: &Code<R>) -> Vec<Vec<PassedAs>> {
@@ -4268,8 +4231,9 @@ mod tests {
         let liveness = Liveness::build(&code).unwrap();
         let whole = destroyed::Files::whole();
         let mut allocator = Allocator::new(&code, &liveness, &whole).unwrap();
-        allocator.allocate_blocks().unwrap();
-        let spills = allocator.place_spills(&predecessors(&code, &liveness));
+        let incoming = predecessors(&code, &liveness);
+        allocator.allocate_blocks(&incoming).unwrap();
+        let spills = allocator.place_spills(&incoming);
         allocator.plan_edges(&spills).unwrap();
         allocator.stores(&spills).unwrap();
         let error = allocator.verify_slots_written(&[]).unwrap_err();
