@@ -21,6 +21,12 @@ edition = "2024"
 license = "0BSD"
 
 [workspace.dependencies]
+mimalloc = { version = "0.1.52", features = ["no_thp"] }
+num-bigint = "0.4.8"
+num-traits = "0.2"
+rustc-hash = "2.1.3"
+serde = { version = "1.0.230", features = ["derive"] }
+
 faun-aarch64-macos = { path = "crates/targets/aarch64-macos", version = "0.1.0" }
 faun-armv6m-mkr1010 = { path = "crates/targets/armv6m-mkr1010", version = "0.1.0" }
 faun-barb = { path = "crates/barb", version = "0.1.0" }
