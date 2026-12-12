@@ -1,8 +1,7 @@
 use std::fmt;
 
 use super::ast::{Module, Span};
-use super::diagnostic::Diagnostic;
-use super::diagnostic::{Advice, Advised};
+use super::diagnostic::{Advice, Advised, Diagnostic};
 use super::source::{Source, SourceId};
 
 /// A lexical or grammatical error at a source position.
@@ -65,14 +64,7 @@ pub fn parse(source: &str) -> Result<Module, ParseError> {
 /// Panics only on a target whose address space cannot represent a `u32` byte
 /// offset; such a target cannot hold a maximum-size accepted source.
 pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError> {
-    let module = faun_syntax::parse(source).map_err(|errors| {
-        let mut errors = errors.into_iter().map(|error| syntax(source, error));
-        let mut first = errors
-            .next()
-            .expect("a parse failure must include a diagnostic");
-        first.also = errors.collect();
-        first
-    })?;
+    let module = faun_syntax::parse(source).map_err(|errors| parse_errors(source, errors))?;
     Ok(Module {
         source: source_id,
         items: module.items,
@@ -80,8 +72,16 @@ pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError>
     })
 }
 
-/// A syntax error, with what it advises.
-fn syntax(source: &str, error: faun_syntax::SyntaxError) -> ParseError {
+fn parse_errors(source: &str, errors: Vec<faun_syntax::SyntaxError>) -> ParseError {
+    let mut errors = errors.into_iter().map(|error| parse_error(source, error));
+    let mut first = errors
+        .next()
+        .expect("a failed parse reports at least one error");
+    first.also = errors.collect();
+    first
+}
+
+fn parse_error(source: &str, error: faun_syntax::SyntaxError) -> ParseError {
     let error = error.into_inner();
     let offset = usize::try_from(error.span.start).expect("u32 fits usize");
     let end = usize::try_from(error.span.end).expect("u32 fits usize");
