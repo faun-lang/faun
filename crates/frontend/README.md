@@ -20,6 +20,22 @@ The frontend depends on `faun-barb` alone. What becomes of its Barb --
 optimization, machine IR, a target's image -- is `faun-driver`'s to
 sequence, and `faun_driver::platform` reads a `Platform` off a target.
 
+## Where tools can stop
+
+- `load_program` reads and parses each module as imports lead to it, then
+  links the module graph. A syntax tool can inspect the trees here.
+- `resolve` gives names their identities, expands aliases and rewrites
+  record builders. `checked` takes that program and its context through
+  type inference and pattern coverage.
+- `analyze_package` runs the package path through the same point. It
+  includes the host signature for `main!`, checks uses of test code and
+  returns the typed definitions, source context and warnings so far.
+  A linter can still see generic functions that nobody calls.
+- `check_package_using` continues through specialization, callback
+  lowering, resource checks and pattern compilation. This is where
+  warnings about ignored results become available. Only applications
+  go on to Barb.
+
 ## What it checks
 
 Names, types, the coverage of clauses and arms, that functions stay second
