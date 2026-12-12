@@ -5,24 +5,14 @@
 //! module read from disk shares: every other path the loader holds is
 //! canonical, so absolute. Setting `FAUN_STD` to a directory reads the
 //! standard library from there instead, to work on it without rebuilding.
-//!
-//! The command builds in a snapshot of the built-in library checked, and
-//! hands it here: a compile reads that in place of checking the library,
-//! unless `FAUN_STD` names other text.
-
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
-
-use crate::library::StandardLibrary;
 
 /// Each built-in module's text, by its path under the root.
 static FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 /// The root built-in modules are named under.
 const BUILT_IN: &str = "<std>";
-
-/// The snapshot of the built-in library, once the command hands it over.
-static SNAPSHOT: OnceLock<&'static [u8]> = OnceLock::new();
 
 /// The standard library's root module: built in, or `FAUN_STD`'s where set.
 pub(crate) fn root_module() -> &'static Path {
@@ -37,21 +27,6 @@ pub(crate) fn root_module() -> &'static Path {
 /// The built-in library's root module, whatever `FAUN_STD` says.
 pub(crate) fn built_in_root() -> PathBuf {
     Path::new(BUILT_IN).join("std.fn")
-}
-
-/// Read the built-in library from `snapshot` from now on.
-pub(crate) fn set_snapshot(snapshot: &'static [u8]) {
-    // A second snapshot would be the same compiler's, so the same.
-    let _ = SNAPSHOT.set(snapshot);
-}
-
-pub(crate) fn library() -> StandardLibrary<'static> {
-    if root_module() == built_in_root()
-        && let Some(bytes) = SNAPSHOT.get()
-    {
-        return StandardLibrary::Snapshot(bytes);
-    }
-    StandardLibrary::Sources
 }
 
 /// The text of the built-in module at `path`, where it names one.

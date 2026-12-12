@@ -67,6 +67,7 @@ impl Checker<'_> {
             });
         };
         let Some(bound) = self
+            .work
             .current
             .iter()
             .find(|bound| {
@@ -116,7 +117,7 @@ impl Checker<'_> {
             let cause = Callee::of(head).argument(at, arguments.len());
             self.expect_type(module, argument, &given, parameter, cause)?;
         }
-        self.bound_sites.push(BoundSite {
+        self.work.bound_sites.push(BoundSite {
             site,
             binding: BoundMember { owner, member },
         });
@@ -139,7 +140,7 @@ impl Checker<'_> {
             self.record_cause(module, argument, &ty, callee.argument(at, arguments.len()));
             argument_types.push(ty);
         }
-        let resolved = self.infer.resolve(head_type);
+        let resolved = self.env.infer.resolve(head_type);
         match resolved.view() {
             View::Function(parameters, _) if parameters.len() != arguments.len() => {
                 let call = WrittenCall {
@@ -155,7 +156,7 @@ impl Checker<'_> {
             View::Function(parameters, result) => {
                 for (at, argument) in arguments.iter().enumerate() {
                     let (ty, parameter) = (argument_types[at], parameters[at]);
-                    self.infer.unify(ty, parameter).map_err(|reason| {
+                    self.env.infer.unify(ty, parameter).map_err(|reason| {
                         let error = self.mismatch_in(module, argument, &ty, &parameter, &reason);
                         let spans: Vec<_> =
                             arguments.iter().map(|argument| argument.span).collect();
@@ -171,7 +172,7 @@ impl Checker<'_> {
                 Ok(result)
             }
             View::Var(_) => {
-                let result = self.infer.fresh();
+                let result = self.env.infer.fresh();
                 let function = Ty::function(argument_types, Arrow::Pure, result);
                 self.unify_at(module, span, &function, &head_type)?;
                 Ok(result)
@@ -236,14 +237,14 @@ impl Checker<'_> {
         at: usize,
     ) -> Option<String> {
         let (span, actual, parameter) = (spans[at], types[at], parameters[at]);
-        let fitted = self.infer.probe(|trial| {
+        let fitted = self.env.infer.probe(|trial| {
             let fits = trial.unify(actual, parameter).is_ok();
             fits.then(|| trial.resolve(parameter))
         });
         let Some(expected) = fitted else {
-            let expected = self.infer.resolve(parameter);
+            let expected = self.env.infer.resolve(parameter);
             let TypePair { expected, found } =
-                show_pair(expected, self.infer.resolve(actual), &self.names);
+                show_pair(expected, self.env.infer.resolve(actual), &self.names);
             return Some(format!("expected `{expected}`, found `{found}`"));
         };
         (self.is_numeral(ModuleSite { module, span }) && !self.is_numeric(expected)).then(|| {
@@ -253,7 +254,8 @@ impl Checker<'_> {
     }
 
     pub(super) fn is_numeral(&self, ModuleSite { module, span }: ModuleSite) -> bool {
-        self.pending_numerals
+        self.work
+            .pending_numerals
             .iter()
             .any(|numeral| numeral.module == module && numeral.span == span)
     }
@@ -315,12 +317,14 @@ impl Checker<'_> {
             let extra: Vec<_> = arguments[parameter_count..]
                 .iter()
                 .zip(&argument_types[parameter_count..])
-                .map(|(argument, ty)| (argument.span, show(self.infer.resolve(ty), &self.names)))
+                .map(|(argument, ty)| {
+                    (argument.span, show(self.env.infer.resolve(ty), &self.names))
+                })
                 .collect();
             return extra_arguments(error, module, &extra);
         }
         let names = &self.names;
-        let missing: Vec<String> = self.infer.probe(|trial| {
+        let missing: Vec<String> = self.env.infer.probe(|trial| {
             for (argument, parameter) in argument_types.iter().zip(parameters) {
                 let _ = trial.unify(*argument, parameter);
             }
@@ -365,14 +369,14 @@ impl Checker<'_> {
         value: &h::Expr,
         locals: &mut Vec<Option<Scheme>>,
     ) -> Result<Ty, PassError> {
-        let marks = self.clause_marks.unwrap_or_else(|| self.marks());
+        let marks = self.work.clause_marks.unwrap_or_else(|| self.marks());
         let operand_ty = self.expr(module, value, locals)?;
-        let (ok, error) = (self.infer.fresh(), self.infer.fresh());
+        let (ok, error) = (self.env.infer.fresh(), self.env.infer.fresh());
         let result = Ty::named(self.prelude.result, vec![ok, error]);
         self.expect_type(module, value, &operand_ty, &result, Cause::QuestionMark)?;
         // Settle the operand first so the join sees the producer's own row.
         self.settle(marks)?;
-        let Some(Some(join)) = self.return_joins.last().copied() else {
+        let Some(Some(join)) = self.work.return_joins.last().copied() else {
             return Err(
                 failure(module, span, "this guard cannot return early with `?`")
                     .help("match the `Result` in the clause's body"),
@@ -381,21 +385,25 @@ impl Checker<'_> {
         // An early `Err` counts as a result input.
         self.record_return_input(join);
         let join_ty = self.join_type(join);
-        let returned_error = self.infer.fresh();
-        let unknown = self.infer.fresh();
+        let returned_error = self.env.infer.fresh();
+        let unknown = self.env.infer.fresh();
         let early_return_ty = Ty::named(self.prelude.result, vec![unknown, returned_error]);
-        self.infer.unify(join_ty, early_return_ty).map_err(|_| {
-            failure(
-                module,
-                span,
-                format!(
-                    "`?` can return an `Err` early, but this body returns `{}`",
-                    show(self.infer.resolve(join_ty), &self.names)
-                ),
-            )
-            .help("return a `Result` from this body or match the value with `is`")
-        })?;
-        self.infer
+        self.env
+            .infer
+            .unify(join_ty, early_return_ty)
+            .map_err(|_| {
+                failure(
+                    module,
+                    span,
+                    format!(
+                        "`?` can return an `Err` early, but this body returns `{}`",
+                        show(self.env.infer.resolve(join_ty), &self.names)
+                    ),
+                )
+                .help("return a `Result` from this body or match the value with `is`")
+            })?;
+        self.env
+            .infer
             .subsume(error, returned_error)
             .map_err(|reason| {
                 let returned = Ty::named(self.prelude.result, vec![unknown, error]);
@@ -425,7 +433,8 @@ impl Checker<'_> {
         actual: &Ty,
         expected: &Ty,
     ) -> Result<(), PassError> {
-        self.infer
+        self.env
+            .infer
             .unify(actual, expected)
             .map_err(|reason| self.mismatch(module, span, actual, expected, &reason))
     }
@@ -487,14 +496,14 @@ impl Checker<'_> {
             }
             None => {}
         }
-        let actual = self.infer.resolve(actual);
-        let types = [actual, self.infer.resolve(expected)];
-        if let Some(counts) = callback_counts(&self.infer.resolve(expected), &actual) {
+        let actual = self.env.infer.resolve(actual);
+        let types = [actual, self.env.infer.resolve(expected)];
+        if let Some(counts) = callback_counts(&self.env.infer.resolve(expected), &actual) {
             return miscounted_callback(module, span, counts);
         }
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
         let TypePair { expected, found } =
-            show_pair(self.infer.resolve(expected), actual, &self.names);
+            show_pair(self.env.infer.resolve(expected), actual, &self.names);
         let error = failure(module, span, "mismatched types").expected_found(expected, found);
         if let Some(error) = self.unimported_in_mismatch(&error, module, types, reason) {
             return error;
@@ -511,7 +520,7 @@ impl Checker<'_> {
     }
 
     fn similar_entry(&self, name: Symbol, row: Ty) -> Option<&str> {
-        let entries: Vec<Symbol> = match self.infer.resolve(row).view() {
+        let entries: Vec<Symbol> = match self.env.infer.resolve(row).view() {
             View::Record(fields, _) => fields.iter().map(|(field, _)| *field).collect(),
             View::Variants(tags, _) => tags.iter().map(|(tag, _)| *tag).collect(),
             _ => return None,
@@ -531,10 +540,10 @@ impl Checker<'_> {
         actual: &Ty,
         expected: &Ty,
     ) -> Option<MissingConstructor<'_>> {
-        let View::Variants([(tag, _)], _) = self.infer.resolve(actual).view() else {
+        let View::Variants([(tag, _)], _) = self.env.infer.resolve(actual).view() else {
             return None;
         };
-        let View::Named(owner, _) = self.infer.resolve(expected).view() else {
+        let View::Named(owner, _) = self.env.infer.resolve(expected).view() else {
             return None;
         };
         let tag = *tag;
@@ -553,7 +562,7 @@ impl Checker<'_> {
     /// Suggest only what the module can name: a type may keep its constructors
     /// to itself.
     fn similar_constructor(&self, module: ModuleId, owner: Symbol, tag: Symbol) -> Option<&str> {
-        let visible = &self.visible_constructors[&module];
+        let visible = &self.program.visible_constructors[&module];
         let constructors = self
             .declaration(owner)?
             .constructors
@@ -564,7 +573,10 @@ impl Checker<'_> {
     }
 
     pub(super) fn declaration(&self, owner: Symbol) -> Option<&n::Data> {
-        self.data.get(&owner).or_else(|| self.earlier.get(&owner))
+        self.program
+            .data
+            .get(&owner)
+            .or_else(|| self.earlier.get(&owner))
     }
 
     pub(super) fn bool_type(&self) -> Ty {
@@ -576,7 +588,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn generalize(&self, ty: &Ty, fixed: &HashSet<u32>) -> Scheme {
-        let ty = self.infer.resolve(ty);
+        let ty = self.env.infer.resolve(ty);
         let mut variables = free_variables(ty);
         variables.retain(|variable| !fixed.contains(variable));
         Scheme { variables, ty }
@@ -585,20 +597,21 @@ impl Checker<'_> {
     /// Track names with free variables so generalization can find them cheaply.
     pub(super) fn set_value(&mut self, name: Symbol, scheme: Scheme) {
         if free_scheme(&scheme).is_empty() {
-            self.open.remove(&name);
+            self.env.open.remove(&name);
         } else {
-            self.open.insert(name);
+            self.env.open.insert(name);
         }
-        self.values.insert(name, scheme);
+        self.env.values.insert(name, scheme);
     }
 
     /// Leave variables free when definitions outside the current component
     /// refer to them.
     pub(super) fn fixed(&self, excluded: &HashSet<Symbol>) -> HashSet<u32> {
-        self.open
+        self.env
+            .open
             .iter()
             .filter(|name| !excluded.contains(name))
-            .flat_map(|name| free_scheme(&self.values[name]))
+            .flat_map(|name| free_scheme(&self.env.values[name]))
             .collect()
     }
 }

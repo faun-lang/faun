@@ -1,14 +1,17 @@
 //! The frontend checks packages and lowers applications and tests to Barb.
 //!
 //! Start with [`check_package`] or [`lower_tests_to_barb`].
+//! To inspect intermediate results, use [`resolve_package`], [`check_resolved`]
+//! and [`lower_checked`] in order. For single-file tools, [`parse`] needs no package.
 //! The standard package never imports the host, so every target can share
 //! its checked state.
 
 use std::path::{Path, PathBuf};
 
 use context::Context;
-use library::{Library, LoadedWithLibrary, Names};
-use modules::{LoadedProgram, Loader};
+use library::{LoadedWithLibrary, Names};
+pub use library::{standard_snapshot, use_standard_snapshot};
+use modules::LoadedProgram;
 use packages::Packages;
 use platform::DebugMode;
 use warnings::Warnings;
@@ -60,7 +63,9 @@ mod unimported;
 mod unused_definitions;
 mod warnings;
 
-pub use analysis::{CheckedProgram, analyze_package, checked};
+pub use analysis::{
+    CheckedProgram, ResolvedPackage, analyze_package, check_resolved, checked, resolve_package,
+};
 pub use diagnostic::Diagnostic;
 pub use expectations::Reporting;
 pub use modules::ModuleId;
@@ -73,21 +78,6 @@ pub use symbol::{Symbol, Symbols};
 #[must_use]
 pub fn standard_path() -> &'static Path {
     standard::root_module()
-}
-
-/// Builds the snapshot from the built-in sources regardless of `FAUN_STD`.
-///
-/// # Errors
-/// Reports errors loading or checking the standard package.
-pub fn standard_snapshot() -> Result<Vec<u8>, Diagnostic> {
-    let modules = Loader::standard(&standard::built_in_root())?;
-    let library = Library::check(modules)?;
-    Ok(library.write())
-}
-
-/// Uses [`standard_snapshot`]'s bytes unless `FAUN_STD` selects other sources.
-pub fn use_standard_snapshot(snapshot: &'static [u8]) {
-    standard::set_snapshot(snapshot);
 }
 
 /// What compiling gives, with the warnings of the package's own modules.
@@ -123,16 +113,21 @@ pub fn check_package_using(
     platform: &Platform,
     packages: Packages,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
-    let package = load_package(source, platform, packages)?;
-    check_loaded(package, platform)
+    let resolved = resolve_package(source, platform, packages)?;
+    let checked = check_resolved(resolved)?;
+    lower_checked(checked, platform)
 }
 
-fn check_loaded(
-    package: LoadedWithLibrary,
+/// Specialize and lower a checked application to unoptimized Barb.
+/// Libraries run the same checks and return [`Package::Library`].
+/// Use the same platform as for [`resolve_package`].
+///
+/// # Errors
+/// Reports specialization, resource and lowering errors.
+pub fn lower_checked(
+    checked: CheckedProgram,
     platform: &Platform,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
-    let resolved = analysis::resolve_package(package, platform.debug())?;
-    let checked = analysis::check_package(resolved)?;
     let prepared = lower::prepare(checked)?;
     prepared.package(platform.source_locations())
 }
@@ -289,9 +284,9 @@ pub fn lower_tests_to_barb_using(
 ) -> Result<WithWarnings<Tests>, Diagnostic> {
     let mut package = load_package(source, platform, packages)?;
     let runner = expectations::main(&mut package.loaded);
-    let resolved = analysis::resolve_package(package, platform.debug())?;
+    let resolved = analysis::resolve_loaded(package, platform.debug())?;
     let (tests, expectations) = expectations::add_runner(resolved, runner, reporting);
-    let checked = analysis::check_package(tests)?;
+    let checked = check_resolved(tests)?;
     let prepared = lower::prepare(checked)?;
     let WithWarnings {
         output: barb,
@@ -322,8 +317,7 @@ fn load_package(
     packages: Packages,
 ) -> Result<LoadedWithLibrary, Diagnostic> {
     let host = host_path(platform)?;
-    let library = standard::library();
-    library.load_package(source, &host, packages)
+    library::load_package(source, &host, packages)
 }
 
 #[derive(Debug)]

@@ -107,12 +107,12 @@ impl Checker<'_> {
         kind: JoinKind,
         result_ty: Ty,
     ) -> usize {
-        let result = if matches!(self.infer.resolve(result_ty).view(), View::Var(_)) {
+        let result = if matches!(self.env.infer.resolve(result_ty).view(), View::Var(_)) {
             JoinResult::Unconstrained
         } else {
             JoinResult::Constrained
         };
-        self.joins.push(Join {
+        self.work.joins.push(Join {
             module,
             span,
             kind,
@@ -122,11 +122,11 @@ impl Checker<'_> {
             waiting: 0,
             phase: JoinPhase::Collecting,
         });
-        self.joins.len() - 1
+        self.work.joins.len() - 1
     }
 
     pub(super) fn return_kind(&self) -> JoinKind {
-        match self.signature {
+        match self.work.signature {
             Some(signature) if signature.result != h::Type::Hole => match signature.source {
                 h::SignatureSource::Written { result, .. } if signature.parameters.is_empty() => {
                     JoinKind::Value(result)
@@ -140,13 +140,13 @@ impl Checker<'_> {
     }
 
     pub(super) fn join_type(&self, join: usize) -> Ty {
-        self.joins[join].result_ty
+        self.work.joins[join].result_ty
     }
 
     /// An early `Err` counts as a returning input even though `?` continues
     /// with the success value.
     pub(super) fn record_return_input(&mut self, join: usize) {
-        self.joins[join].result = JoinResult::Constrained;
+        self.work.joins[join].result = JoinResult::Constrained;
     }
 
     /// Skip a diverging input and defer one that may still diverge.
@@ -158,14 +158,14 @@ impl Checker<'_> {
         ty: &Ty,
         constraint: JoinConstraint,
     ) -> Result<(), PassError> {
-        let resolved = self.infer.resolve(ty);
+        let resolved = self.env.infer.resolve(ty);
         if is_never(&resolved) {
             return Ok(());
         }
         self.record_cause(module, expression, ty, Cause::Join(join));
         if matches!(resolved.view(), View::Var(_)) && may_diverge(expression) {
-            self.joins[join].waiting += 1;
-            self.pending_join_inputs.push(Some(PendingJoinInput {
+            self.work.joins[join].waiting += 1;
+            self.work.pending_join_inputs.push(Some(PendingJoinInput {
                 join,
                 module,
                 span: expression.span,
@@ -187,7 +187,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn close_join(&mut self, join: usize) -> Result<(), PassError> {
-        self.joins[join].phase = JoinPhase::Closed;
+        self.work.joins[join].phase = JoinPhase::Closed;
         self.finalize_join(join)
     }
 
@@ -197,12 +197,13 @@ impl Checker<'_> {
         mismatch: impl Fn(&Self, &Ty, &Mismatch) -> PassError,
     ) -> Result<(), PassError> {
         let PendingJoinInput { join, span, ty, .. } = input;
-        let is_known = !matches!(self.infer.resolve(ty).view(), View::Var(_));
-        self.joins[join].result = JoinResult::Constrained;
-        let result_ty = self.joins[join].result_ty;
+        let is_known = !matches!(self.env.infer.resolve(ty).view(), View::Var(_));
+        self.work.joins[join].result = JoinResult::Constrained;
+        let result_ty = self.work.joins[join].result_ty;
         let joined = match input.constraint {
-            JoinConstraint::Unified => self.infer.unify(ty, result_ty).map(|()| None),
+            JoinConstraint::Unified => self.env.infer.unify(ty, result_ty).map(|()| None),
             JoinConstraint::Subsumed(site) => self
+                .env
                 .infer
                 .subsume(ty, result_ty)
                 .map(|subsumption| Some((site, subsumption))),
@@ -221,8 +222,8 @@ impl Checker<'_> {
             };
             self.record_subsumption(subsumption, flow);
         }
-        if is_known && self.joins[join].decided_by.is_none() {
-            self.joins[join].decided_by = Some(span);
+        if is_known && self.work.joins[join].decided_by.is_none() {
+            self.work.joins[join].decided_by = Some(span);
         }
         Ok(())
     }
@@ -240,7 +241,7 @@ impl Checker<'_> {
             ref result_ty,
             decided_by,
             ..
-        } = self.joins[join];
+        } = self.work.joins[join];
         let is_missing_tag = matches!(reason, Mismatch::NotAmong { .. })
             || !error.advice.help.is_empty()
             || self.missing_constructor(module, &ty, result_ty).is_some();
@@ -262,7 +263,7 @@ impl Checker<'_> {
         }
         // Independently quantified signature tails cannot unify.
         let error = if matches!(reason, Mismatch::Reason(OTHER_REST)) {
-            let row = if rests_tags(self.infer.resolve(result_ty)) {
+            let row = if rests_tags(self.env.infer.resolve(result_ty)) {
                 "row"
             } else {
                 "record"
@@ -273,7 +274,7 @@ impl Checker<'_> {
         } else {
             error
         };
-        if is_never(&self.infer.resolve(result_ty)) {
+        if is_never(&self.env.infer.resolve(result_ty)) {
             error.help(super::NEVER_RETURNS_HELP)
         } else {
             error
@@ -285,18 +286,18 @@ impl Checker<'_> {
     pub(super) fn record_subsumption(&mut self, subsumption: Subsumption, flow: RestFlow) {
         match subsumption {
             Subsumption::Exact => {}
-            Subsumption::Widened => self.widenings.push(TypedSite {
+            Subsumption::Widened => self.work.widenings.push(TypedSite {
                 site: flow.site,
                 ty: flow.expected,
             }),
-            Subsumption::Undecided => self.rest_flows.push(flow),
+            Subsumption::Undecided => self.work.rest_flows.push(flow),
         }
     }
 
     /// Decide each body's rest, and widen each value whose rest closed.
     pub(super) fn settle_rest_flows(&mut self) -> Result<(), PassError> {
-        self.infer.settle_body_rests();
-        for flow in std::mem::take(&mut self.rest_flows) {
+        self.env.infer.settle_body_rests();
+        for flow in std::mem::take(&mut self.work.rest_flows) {
             let RestFlow {
                 site,
                 module,
@@ -305,11 +306,12 @@ impl Checker<'_> {
                 expected,
             } = flow;
             let widened = self
+                .env
                 .infer
                 .widens(actual, expected)
                 .map_err(|reason| self.mismatch(module, span, &actual, &expected, &reason))?;
             if widened {
-                self.widenings.push(TypedSite { site, ty: expected });
+                self.work.widenings.push(TypedSite { site, ty: expected });
             }
         }
         Ok(())
@@ -317,8 +319,8 @@ impl Checker<'_> {
 
     /// The expression whose own cause explains a join that no input decided.
     pub(super) fn outer_span(&self, join: usize) -> Option<Span> {
-        match self.joins[join].kind {
-            JoinKind::Branches | JoinKind::Arms => Some(self.joins[join].span),
+        match self.work.joins[join].kind {
+            JoinKind::Branches | JoinKind::Arms => Some(self.work.joins[join].span),
             JoinKind::Lambda(span) => Some(span),
             JoinKind::Value(_) | JoinKind::Returns(_) | JoinKind::Expect => None,
         }
@@ -330,7 +332,7 @@ impl Checker<'_> {
             kind,
             decided_by,
             ..
-        } = self.joins[join];
+        } = self.work.joins[join];
         match (kind, decided_by, self.outer_span(join)) {
             (JoinKind::Expect, ..) => error.note("`expect` takes a `Bool`"),
             (JoinKind::Value(written), ..) => {
@@ -357,7 +359,7 @@ impl Checker<'_> {
             waiting,
             phase,
             ..
-        } = self.joins[join];
+        } = self.work.joins[join];
         if phase != JoinPhase::Closed || waiting > 0 || result == JoinResult::Constrained {
             return Ok(());
         }
@@ -376,16 +378,16 @@ impl Checker<'_> {
         let mut progress = false;
         loop {
             let mut moved = false;
-            for index in marks.join_inputs..self.pending_join_inputs.len() {
-                let Some(input) = self.pending_join_inputs[index] else {
+            for index in marks.join_inputs..self.work.pending_join_inputs.len() {
+                let Some(input) = self.work.pending_join_inputs[index] else {
                     continue;
                 };
-                let resolved = self.infer.resolve(input.ty);
+                let resolved = self.env.infer.resolve(input.ty);
                 if matches!(resolved.view(), View::Var(_)) && resolution == JoinResolution::Known {
                     continue;
                 }
-                self.pending_join_inputs[index] = None;
-                self.joins[input.join].waiting -= 1;
+                self.work.pending_join_inputs[index] = None;
+                self.work.joins[input.join].waiting -= 1;
                 if !is_never(&resolved) {
                     self.constrain_input(input, |checker, result_ty, reason| {
                         checker.mismatch(input.module, input.span, &input.ty, result_ty, reason)

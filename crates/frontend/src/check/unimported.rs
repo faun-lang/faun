@@ -16,9 +16,9 @@ pub(super) struct SuspectTag {
 
 impl Checker<'_> {
     pub(super) fn record_tag(&mut self, at: ModuleSite, tag: Symbol, ty: Ty) {
-        let unimported = &self.unimported_constructors[&at.module];
+        let unimported = &self.program.unimported_constructors[&at.module];
         if unimported.iter().any(|found| found.spelling == tag) {
-            self.suspect_tags.push(SuspectTag { at, tag, ty });
+            self.work.suspect_tags.push(SuspectTag { at, tag, ty });
         }
     }
 
@@ -30,9 +30,11 @@ impl Checker<'_> {
         owner: Symbol,
         tag: Symbol,
     ) -> Option<&UnimportedConstructor> {
-        self.unimported_constructors[&module].iter().find(|found| {
-            found.spelling == tag && self.constructor_owner(found.constructor) == Some(owner)
-        })
+        self.program.unimported_constructors[&module]
+            .iter()
+            .find(|found| {
+                found.spelling == tag && self.constructor_owner(found.constructor) == Some(owner)
+            })
     }
 
     pub(super) fn not_imported(
@@ -61,12 +63,12 @@ impl Checker<'_> {
     /// `f(Succ(n)) -> f(n)` makes a tag contain its own type, which only a
     /// constructor can.
     fn unimported_recursive(&self, types: [Ty; 2]) -> Option<PassError> {
-        self.suspect_tags.iter().find_map(|suspect| {
-            let row = self.infer.resolve(suspect.ty);
+        self.work.suspect_tags.iter().find_map(|suspect| {
+            let row = self.env.infer.resolve(suspect.ty);
             if !types.iter().any(|ty| contains(*ty, row)) {
                 return None;
             }
-            let unimported = self.unimported_constructors[&suspect.at.module]
+            let unimported = self.program.unimported_constructors[&suspect.at.module]
                 .iter()
                 .filter(|found| found.spelling == suspect.tag)
                 .find(|found| {
@@ -80,7 +82,7 @@ impl Checker<'_> {
     fn is_recursive(&self, owner: Symbol) -> bool {
         let declared = self.declaration(owner).into_iter();
         declared.flat_map(|data| &data.constructors).any(|found| {
-            let scheme = self.constructors.get(&found.name);
+            let scheme = self.env.constructors.get(&found.name);
             scheme.is_some_and(|scheme| match scheme.ty.view() {
                 View::Function(fields, built) => fields.iter().any(|field| contains(*field, built)),
                 _ => false,
@@ -110,7 +112,7 @@ impl Checker<'_> {
         owner: Symbol,
         row: Ty,
     ) -> Option<PassError> {
-        let row = self.infer.resolve(row);
+        let row = self.env.infer.resolve(row);
         let View::Variants(tags, _) = row.view() else {
             return None;
         };
@@ -118,7 +120,8 @@ impl Checker<'_> {
             return None;
         }
         let suspects = || {
-            self.suspect_tags
+            self.work
+                .suspect_tags
                 .iter()
                 .filter(|suspect| tags.iter().any(|(tag, _)| *tag == suspect.tag))
                 .filter_map(|suspect| {
@@ -128,7 +131,7 @@ impl Checker<'_> {
                 })
         };
         if let Some((suspect, unimported)) =
-            suspects().find(|(suspect, _)| is_same(self.infer.resolve(suspect.ty), row))
+            suspects().find(|(suspect, _)| is_same(self.env.infer.resolve(suspect.ty), row))
         {
             return Some(self.not_imported(suspect.at, unimported));
         }

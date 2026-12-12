@@ -8,14 +8,14 @@ impl Checker<'_> {
     /// tags, and a test must not join it. A row still being inferred may gain
     /// the tag from a definition or a method not yet settled.
     pub(super) fn impossible_tag(&self, label: Symbol, ty: Ty) -> Option<Mismatch> {
-        let View::Variants(tags, Some(tail)) = self.infer.resolve(ty).view() else {
+        let View::Variants(tags, Some(tail)) = self.env.infer.resolve(ty).view() else {
             return None;
         };
         let View::Var(rest) = tail.view() else {
             return None;
         };
         if tags.iter().any(|(found, _)| *found == label)
-            || !self.infer.is_produced(rest)
+            || !self.env.infer.is_produced(rest)
             || self.is_undecided(rest)
         {
             return None;
@@ -31,13 +31,16 @@ impl Checker<'_> {
     }
 
     fn is_undecided(&self, rest: u32) -> bool {
-        let mentions = |ty: Ty| contains(self.infer.resolve(ty), rest);
-        self.open.iter().any(|name| mentions(self.values[name].ty))
-            || self.pending_methods.iter().any(|pending| {
+        let mentions = |ty: Ty| contains(self.env.infer.resolve(ty), rest);
+        self.env
+            .open
+            .iter()
+            .any(|name| mentions(self.env.values[name].ty))
+            || self.work.pending_methods.iter().any(|pending| {
                 // A row's own methods only read it.
                 !pending.resolved
                     && !matches!(
-                        self.infer.resolve(pending.receiver).view(),
+                        self.env.infer.resolve(pending.receiver).view(),
                         View::Variants(..)
                     )
                     && (mentions(pending.receiver)
@@ -45,10 +48,11 @@ impl Checker<'_> {
                         || pending.arguments.iter().any(|argument| mentions(*argument)))
             })
             || self
+                .work
                 .pending_join_inputs
                 .iter()
                 .flatten()
-                .any(|input| mentions(input.ty) || mentions(self.joins[input.join].result_ty))
+                .any(|input| mentions(input.ty) || mentions(self.work.joins[input.join].result_ty))
     }
 
     /// Close a tag row when its patterns enumerate all accepted tags.
@@ -86,7 +90,7 @@ impl Checker<'_> {
         {
             return Ok(());
         }
-        match self.infer.resolve(ty).view() {
+        match self.env.infer.resolve(ty).view() {
             View::Variants(tags, tail) => {
                 let tagged = rows
                     .iter()
@@ -101,10 +105,11 @@ impl Checker<'_> {
                 match tail.map(Ty::view) {
                     Some(View::Rigid(_)) => {}
                     // Unless something else closes it, it is the caller's.
-                    Some(View::Var(rest)) if self.infer.is_body_rest(rest) => {}
+                    Some(View::Var(rest)) if self.env.infer.is_body_rest(rest) => {}
                     Some(_) if tagged => {
-                        let resolved = self.infer.resolve(ty);
-                        self.infer
+                        let resolved = self.env.infer.resolve(ty);
+                        self.env
+                            .infer
                             .unify(resolved, closed())
                             .map_err(|reason| reason.describe(&self.names))?;
                     }
@@ -134,15 +139,16 @@ impl Checker<'_> {
                     }
                 }
                 for constructor in constructors {
-                    let Some(scheme) = self.constructors.get(&constructor).cloned() else {
+                    let Some(scheme) = self.env.constructors.get(&constructor).cloned() else {
                         continue;
                     };
-                    let instantiated = self.infer.instantiate(&scheme);
+                    let instantiated = self.env.infer.instantiate(&scheme);
                     let (fields, result) = match instantiated.view() {
                         View::Function(fields, result) => (fields, result),
                         _ => (&[][..], instantiated),
                     };
-                    self.infer
+                    self.env
+                        .infer
                         .unify(ty, result)
                         .map_err(|reason| reason.describe(&self.names))?;
                     let constructor_rows: Vec<_> = rows
@@ -229,7 +235,7 @@ impl Checker<'_> {
             return self.desugared(*pattern);
         }
         if let h::Pattern::Dual(dual, fields) = pattern {
-            return match self.checked.readings.get(&dual.site) {
+            return match self.work.checked.readings.get(&dual.site) {
                 Some(Reading::Constructor(constructor)) => {
                     h::Pattern::Constructor(*constructor, fields)
                 }
