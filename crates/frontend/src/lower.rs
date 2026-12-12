@@ -36,9 +36,15 @@ fn compile_patterns(
 ) -> Result<pattern_compile::Program, PassError> {
     let specialized = specialize::monomorphize_package(&typed, cx, entry)?;
     ignored_results::warn(&typed, &specialized, cx);
-    second_class::check(&specialized, &typed, cx)?;
+    second_class::check(&specialized, &typed, &cx.package, &cx.symbols)?;
     let first_order = callbacks::lower(specialized)?;
-    linearity::check(&first_order, &typed, cx)?;
+    linearity::check(
+        &first_order,
+        &typed,
+        &cx.symbols,
+        &cx.prelude,
+        &cx.host().opaque,
+    )?;
     drop(typed);
     pattern_compile::compile(first_order, cx)
 }
