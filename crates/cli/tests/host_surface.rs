@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use support::{Ran, faun};
 
 fn standard() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std")
 }
 
 /// Every target, by its Faun package.
@@ -119,11 +119,11 @@ fn copied_target_modules_agree() {
     }
 }
 
-/// `notes/machine/adding-a-target.md` gives the smallest package that runs a program.
+/// `docs/compiler/adding-a-target.md` gives the smallest package that runs a program.
 #[test]
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn guide_package_runs() {
-    let notes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../notes/machine");
+    let notes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/compiler");
     let guide = std::fs::read_to_string(notes.join("adding-a-target.md")).unwrap();
     let blocks: Vec<&str> = guide
         .split("```ruby ignore\n")

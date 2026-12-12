@@ -608,7 +608,7 @@ totals: 6 4 5 1 2 3 1 1 0 3 2
         )
         summary["caveats"] = ["uncommitted changes in the candidate"]
         row = log_row(summary, "an idea").split("\t")
-        header = (ratchet.REPO / "ratchet/log.tsv").read_text().splitlines()[0]
+        header = (ratchet.REPO / "eval/ratchet/log.tsv").read_text().splitlines()[0]
         self.assertEqual(tuple(header.split("\t")), LOG)
         self.assertNotIn("commit", LOG)
         self.assertEqual(len(row), len(LOG))
@@ -1096,15 +1096,15 @@ class Series(unittest.TestCase):
             compile=1.0,
         )
         with tempfile.TemporaryDirectory() as directory:
-            log = Path(directory, "ratchet/log.tsv")
-            log.parent.mkdir()
+            log = Path(directory, "eval/ratchet/log.tsv")
+            log.parent.mkdir(parents=True)
             log.write_text("\t".join(LOG) + "\n" + "2\tolder\n")
             with mock.patch.object(ratchet, "REPO", Path(directory)):
                 row = log_row(summary, "idea").split("\t")
         self.assertEqual(row[0], str(SERIES))
 
     def test_the_series_is_at_least_the_logs(self):
-        rows = (ratchet.REPO / "ratchet/log.tsv").read_text().splitlines()[1:]
+        rows = (ratchet.REPO / "eval/ratchet/log.tsv").read_text().splitlines()[1:]
         logged = max(int(row.split("\t")[0]) for row in rows)
         self.assertGreaterEqual(SERIES, logged)
 

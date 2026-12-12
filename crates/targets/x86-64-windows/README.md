@@ -12,7 +12,7 @@ passes as one string of UTF-16, and turns a name into a path.
 
 ```sh
 nix develop -c cargo run -- build --target x86_64-windows \
-  crates/frontend/examples/hello.fn -o hello
+  examples/hello.fn -o hello
 nix develop .#windows --command cargo nextest run -p faun --test windows \
   --run-ignored all
 ```

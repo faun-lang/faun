@@ -607,7 +607,7 @@ mod tests {
 
     fn checked_example(name: &str) -> crate::Checked {
         let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("examples")
+            .join("../../examples")
             .join(name);
         crate::checked_for_test(&entry)
     }
@@ -679,7 +679,7 @@ chosen = pick(12)
 
     #[test]
     fn source_locations_follow_the_application_setting() {
-        let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/main.fn");
+        let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/main.fn");
         let platform = crate::test_platform();
         let plain = crate::lower_to_barb(&entry, &platform).unwrap();
         assert!(
@@ -698,7 +698,7 @@ chosen = pick(12)
 
     #[test]
     fn preserves_host_entry() {
-        let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/main.fn");
+        let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/main.fn");
         let loaded =
             crate::modules::load_program(&entry, crate::standard_path(), &crate::test_host())
                 .unwrap();
