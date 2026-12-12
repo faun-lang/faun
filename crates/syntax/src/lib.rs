@@ -5,9 +5,8 @@
 //! and literals are byte ranges into the source; nothing is resolved or
 //! typed here. The tree keeps the source as written, for a formatter or a
 //! linter as much as for the compiler. Nothing is desugared: the frontend
-//! does that as it resolves names. Comments are whitespace between tokens,
-//! where [`lex::comments`] finds them. [`parse_lenient`] serves tools that
-//! read a file while it is being written.
+//! does that as it resolves names. [`parse_file`] keeps tokens, comments and
+//! diagnostics available to tools even while a file is being written.
 
 /// Defines an enum and, for a test to pin, `ALL`: its variants in order.
 macro_rules! listed {
@@ -76,35 +75,74 @@ pub fn parse(source: &str) -> Result<Module, Vec<SyntaxError>> {
 /// It reports up to [`ERRORS_SHOWN`] failed lines, else the first later error.
 #[must_use]
 pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
-    parse_file(source).unwrap_or_else(|error| {
-        let error = SyntaxError::new(Span::default(), error.to_string());
-        (Module::default(), vec![error])
-    })
+    match parse_file(source) {
+        Ok(file) => (file.module, file.errors),
+        Err(error) => (
+            Module::default(),
+            vec![SyntaxError::new(Span::default(), error.to_string())],
+        ),
+    }
 }
 
-fn parse_file(source: &str) -> Result<(Module, Vec<SyntaxError>), lex::SourceTooLarge> {
+/// A syntax tree and its original text, including trivia between tokens.
+#[derive(Debug)]
+pub struct ParsedFile<'a> {
+    source: &'a str,
+    tokens: Vec<lex::Token>,
+    pub module: Module,
+    pub errors: Vec<SyntaxError>,
+}
+
+impl<'a> ParsedFile<'a> {
+    #[must_use]
+    pub const fn source(&self) -> &'a str {
+        self.source
+    }
+
+    #[must_use]
+    pub fn tokens(&self) -> &[lex::Token] {
+        &self.tokens
+    }
+
+    pub fn comments(&self) -> impl Iterator<Item = Span> + '_ {
+        lex::comments(self.source, &self.tokens)
+    }
+}
+
+/// Recover the tree and diagnostics without resolving imports or names.
+///
+/// # Errors
+/// Returns an error only if the source is too large for byte spans.
+pub fn parse_file(source: &str) -> Result<ParsedFile<'_>, lex::SourceTooLarge> {
     let tokens = lex::lex(source)?;
-    let file = grammar::parse(&tokens, source);
-    Ok(validate(file))
+    let syntax = grammar::parse(&tokens, source);
+    Ok(validate(syntax, tokens, source))
 }
 
-fn validate(file: grammar::File<'_>) -> (Module, Vec<SyntaxError>) {
+fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> ParsedFile<'_> {
     let grammar::File {
         mut module,
+        first_error,
         mut errors,
-        grouping,
-        tokens,
-        source,
     } = file;
-    // Only a complete file can be checked for invalid patterns and literals.
-    if !errors.is_empty() {
-        return (module, errors);
+    // Broken lines take precedence over errors that need a complete tree.
+    if errors.is_empty() {
+        let error = first_error.or_else(|| validate_module(&mut module, &tokens, source).err());
+        errors.extend(error);
     }
-    let result = grouping
-        .and_then(|()| lines::validate(&module.items, &mut module.tree, source))
-        .and_then(|()| literal::validate(tokens, source));
-    if let Err(error) = result {
-        errors.push(error);
+    ParsedFile {
+        source,
+        tokens,
+        module,
+        errors,
     }
-    (module, errors)
+}
+
+fn validate_module(
+    module: &mut Module,
+    tokens: &[lex::Token],
+    source: &str,
+) -> Result<(), SyntaxError> {
+    lines::validate(&module.items, &mut module.tree, source)?;
+    literal::validate(tokens, source)
 }
