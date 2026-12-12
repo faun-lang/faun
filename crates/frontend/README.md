@@ -52,6 +52,19 @@ keep is listed under [grammar invariants](../syntax/README.md#grammar-invariants
 - Exactly one entry, `main!`'s.
 - Nothing about what a function means. Barb recognizes that from the code.
 
+## How a program becomes Barb
+
+1. **Discover** the concrete types and helper functions that the pattern
+   decisions need. Follow constructor fields to find types that only
+   appear inside other types.
+2. **Declare** the types, constructors and functions in Barb. Assigning
+   IDs before emitting bodies lets recursive calls refer to each other.
+3. **Define** the bodies using those IDs. Each match binds its own
+   values while retaining access to locals from the enclosing body.
+
+The same passes compile an individual definition when the frontend
+needs to evaluate a numeric conversion at compile time.
+
 ## What's blessed
 
 Some syntax must become something, and the language says what: a literal
