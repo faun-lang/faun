@@ -14,33 +14,35 @@ use crate::check;
 use crate::context::Context;
 use crate::diagnostic::Diagnostic;
 use crate::hir as h;
-use crate::modules::{LoadedProgram, LoadedSources, Loader};
+use crate::modules::{LoadedProgram, Loader};
 use crate::packages::Packages;
-use crate::resolve::{Resolution, ResolutionInput};
+use crate::resolve::Resolution;
 use crate::typed;
 use crate::warnings::Warnings;
 use crate::{Symbol, builders};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub(crate) struct Earlier {
-    pub(crate) modules: usize,
+pub(crate) struct Names {
     pub(crate) sites: h::Sites,
     /// The prelude is available once the standard package has been checked.
     pub(crate) prelude: Option<PreludeIds>,
     pub(crate) resolution: Resolution,
     #[serde(serialize_with = "crate::sorted::set")]
     pub(crate) pairings: HashSet<Symbol>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Types {
     pub(crate) environment: check::Environment,
     pub(crate) typed: typed::Program,
 }
 
-impl Earlier {
+impl Types {
     /// Only a test of the library itself runs the library's expectations.
     fn forget(&mut self, forgotten: &HashSet<Symbol>) {
         self.typed
             .functions
             .retain(|function| !forgotten.contains(&function.name));
-        self.pairings.retain(|name| !forgotten.contains(name));
         self.environment.forget(forgotten);
     }
 }
@@ -48,12 +50,14 @@ impl Earlier {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Library {
     loader: Loader,
-    earlier: Earlier,
+    names: Names,
+    types: Types,
 }
 
 pub(crate) struct LoadedWithLibrary {
     pub(crate) loaded: LoadedProgram,
-    pub(crate) earlier: Earlier,
+    pub(crate) names: Names,
+    pub(crate) types: Types,
 }
 
 pub(crate) enum StandardLibrary<'a> {
@@ -79,7 +83,8 @@ impl StandardLibrary<'_> {
         if loader.contains(entry) {
             return Ok(LoadedWithLibrary {
                 loaded: loader.load_package(entry, host, packages)?,
-                earlier: Earlier::default(),
+                names: Names::default(),
+                types: Types::default(),
             });
         }
         let library = Library::check(loader)?;
@@ -89,57 +94,55 @@ impl StandardLibrary<'_> {
 
 impl Library {
     pub(crate) fn check(mut loader: Loader) -> Result<Self, Diagnostic> {
-        let mut earlier = Earlier::default();
+        let mut names = Names::default();
         let crate::ResolvedProgram {
             program,
             context: mut cx,
-        } = Self::resolve_standard(&mut loader, &mut earlier)?;
+        } = Self::resolve_standard(&mut loader, &mut names)?;
         let expectations: HashSet<Symbol> = program
             .modules
             .iter()
             .flat_map(|module| module.expectations.iter().copied())
             .collect();
-        let program = builders::desugar(program, &mut cx, &mut earlier.pairings);
-        crate::checked_after(program, &mut cx, &mut earlier)?;
-        earlier.forget(&expectations);
+        let program = builders::desugar(program, &mut cx.sites, &mut names.pairings);
+        let mut types = crate::analysis::check_program(program, &mut cx, Types::default())?;
+        names.pairings.retain(|name| !expectations.contains(name));
+        types.forget(&expectations);
         loader.forget_syntax();
         loader.sources = cx.sources;
         loader.symbols = cx.symbols;
-        earlier.sites = cx.sites;
-        earlier.prelude = Some(cx.prelude);
-        Ok(Self { loader, earlier })
+        names.sites = cx.sites;
+        names.prelude = Some(cx.prelude);
+        Ok(Self {
+            loader,
+            names,
+            types,
+        })
     }
 
     fn resolve_standard(
         loader: &mut Loader,
-        earlier: &mut Earlier,
+        names: &mut Names,
     ) -> Result<crate::ResolvedProgram, Diagnostic> {
         let prelude = PreludeIds::find_among(&loader.view())?;
         let prelude_module = loader.prelude();
-        let LoadedSources {
-            modules,
-            sources,
-            symbols,
-        } = loader.parts();
-        let resolved = earlier.resolution.resolve(ResolutionInput {
-            modules,
-            from: 0,
-            package: &[],
-            prelude: prelude_module,
-            dbg: None,
-            sources,
-            symbols,
-            sites: &mut earlier.sites,
-            // The library's own package reports them.
-            warnings: &mut Warnings::default(),
-        })?;
-        earlier.modules = modules.len();
+        let input = loader.parts();
+        let modules = input.modules;
+        let implicit = &modules[prelude_module.index()].public;
+        // Only the library's own package reports its warnings.
+        let program = names.resolution.resolve(
+            input,
+            &[],
+            implicit,
+            &mut names.sites,
+            &mut Warnings::default(),
+        )?;
         let module_sources = modules.iter().map(|module| module.source).collect();
         let package = modules.iter().map(|module| module.id).collect();
         let cx = Context {
             sources: std::mem::take(&mut loader.sources),
             symbols: std::mem::take(&mut loader.symbols),
-            sites: std::mem::take(&mut earlier.sites),
+            sites: std::mem::take(&mut names.sites),
             module_sources,
             package,
             target: Vec::new(),
@@ -148,7 +151,7 @@ impl Library {
             warnings: Warnings::default(),
         };
         Ok(crate::ResolvedProgram {
-            program: h::Program { modules: resolved },
+            program,
             context: cx,
         })
     }
@@ -158,7 +161,7 @@ impl Library {
     /// # Panics
     /// Serializing a checked library to memory cannot fail.
     pub(crate) fn write(mut self) -> Vec<u8> {
-        self.earlier.environment.close();
+        self.types.environment.close();
         postcard::to_allocvec(&self).expect("a library is written to memory")
     }
 
@@ -182,7 +185,8 @@ impl Library {
     ) -> Result<LoadedWithLibrary, Diagnostic> {
         Ok(LoadedWithLibrary {
             loaded: self.loader.load_package(entry, host, packages)?,
-            earlier: self.earlier,
+            names: self.names,
+            types: self.types,
         })
     }
 }
@@ -194,22 +198,22 @@ mod tests {
     #[test]
     fn preserves_checked_library() {
         let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
-        let checked = library.earlier.typed.clone();
+        let checked = library.types.typed.clone();
         let entry =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/benchmarks-game/n-body/main.fn");
         let LoadedWithLibrary {
             loaded,
-            mut earlier,
+            names,
+            types,
         } = library
             .load_package(&entry, &crate::test_host(), Packages::default())
             .unwrap();
         let crate::ResolvedProgram {
             program,
             context: mut cx,
-        } = crate::resolve_after(loaded, &mut earlier, crate::platform::DebugMode::Disabled)
-            .unwrap();
-        crate::checked_after(program, &mut cx, &mut earlier).unwrap();
-        let whole = &earlier.typed;
+        } = crate::resolve_after(loaded, names, crate::platform::DebugMode::Disabled).unwrap();
+        let types = crate::analysis::check_program(program, &mut cx, types).unwrap();
+        let whole = &types.typed;
         let functions = checked.functions.len();
         assert!(whole.functions.len() > functions);
         assert_eq!(
@@ -228,11 +232,11 @@ mod tests {
     fn omits_library_expectations() {
         let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
         let symbols = &library.loader.symbols;
-        let expectations = (library.earlier.typed.functions.iter())
+        let expectations = (library.types.typed.functions.iter())
             .filter(|function| symbols.text(function.name).contains("$$expect "))
             .count();
         assert_eq!(expectations, 0);
-        assert!(!library.earlier.typed.functions.is_empty());
+        assert!(!library.types.typed.functions.is_empty());
     }
 
     fn snapshot() -> Vec<u8> {

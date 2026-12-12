@@ -200,7 +200,7 @@ impl Specializer<'_> {
             .ok_or_else(|| defect("a shape has no text"))
             .or_defect_at(at)?;
         for next in pieces {
-            self.request(concat.clone());
+            self.work.add(concat.clone());
             result = expr(
                 at,
                 str_,
@@ -251,7 +251,7 @@ impl Specializer<'_> {
         if let Some(last) = compared.pop() {
             result = last;
             if let Some(join) = &join {
-                self.request(join.clone());
+                self.work.add(join.clone());
             }
         }
         // From the last position back, so the first decides first.

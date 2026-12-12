@@ -188,6 +188,7 @@ pub fn type_check(
         &mut Environment::default(),
         &HashMap::default(),
     )
+    .map(|inferred| inferred.program)
 }
 
 /// Later inference variables continue numbering after this environment's.
@@ -259,21 +260,26 @@ impl Environment {
     }
 }
 
+pub(crate) struct Inferred {
+    pub(crate) program: crate::typed::Program,
+    pub(crate) visible_constructors: HashMap<ModuleId, HashSet<Symbol>>,
+}
+
 pub(crate) fn type_check_after(
-    program: n::Program,
+    mut program: n::Program,
     cx: &mut Context,
     environment: &mut Environment,
     earlier: &HashMap<Symbol, n::Data>,
-) -> Result<crate::typed::Program, Diagnostic> {
+) -> Result<Inferred, Diagnostic> {
     let facts = infer(&program, cx, environment, earlier)
         .map_err(|errors| errors.into_diagnostic(|module| cx.source(module)))?;
     cx.warnings.keep_imports(&facts.visible_owners);
-    Ok(elaborate::finish(
+    let visible_constructors = std::mem::take(&mut program.visible_constructors);
+    let program = elaborate::finish(program, facts, &cx.prelude, &mut cx.sites);
+    Ok(Inferred {
         program,
-        facts,
-        &cx.prelude,
-        &mut cx.sites,
-    ))
+        visible_constructors,
+    })
 }
 
 fn infer(

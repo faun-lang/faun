@@ -1,12 +1,114 @@
 use super::members::Undischarged;
 use super::{
-    Advised, CONCRETE, CallSite, Context, Definition, Function, FunctionKey, HashMap,
-    InferredBound, Instance, LocateDefect, ModuleSite, Narrowings, Origin, PassError, Program, Rc,
-    Specializer, StepError, Symbol, Ty, Type, VecDeque, concrete_scheme, defect, embeds_signature,
-    located, match_parameters, t,
+    Advised, CONCRETE, Context, Definition, Function, FunctionKey, HashMap, InferredBound,
+    Instance, LocateDefect, ModuleSite, Narrowings, PassError, Program, Rc, Specializer, StepError,
+    Symbol, Ty, Type, concrete_scheme, defect, embeds_signature, located, match_parameters, t,
 };
 use crate::ast::Span;
 use crate::check::Reach;
+use rustc_hash::FxHashSet as HashSet;
+
+struct Origin {
+    key: FunctionKey,
+    caller: Option<usize>,
+    depth: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct CallSite {
+    name: Symbol,
+    location: ModuleSite,
+}
+
+/// Requests stay in discovery order so their indices also identify callers
+/// when reporting an error in a dependency.
+#[derive(Default)]
+pub(super) struct Worklist {
+    requested: HashSet<FunctionKey>,
+    origins: Vec<Origin>,
+    instances_by_call_site: HashMap<CallSite, Vec<usize>>,
+    current: Option<usize>,
+}
+
+impl Worklist {
+    fn start_root(&mut self, key: FunctionKey) {
+        self.current = None;
+        self.add(key);
+    }
+
+    pub(super) fn add(&mut self, key: FunctionKey) {
+        if self.requested.insert(key.clone()) {
+            let depth = self
+                .current
+                .map_or(0, |caller| self.origins[caller].depth + 1);
+            self.origins.push(Origin {
+                key,
+                caller: self.current,
+                depth,
+            });
+        }
+    }
+
+    fn next(&mut self, index: usize) -> Option<FunctionKey> {
+        let origin = self.origins.get(index)?;
+        self.current = Some(index);
+        Some(origin.key.clone())
+    }
+
+    /// A recursive call at a larger type would generate infinitely many instances.
+    fn add_call(
+        &mut self,
+        key: FunctionKey,
+        at: ModuleSite,
+        symbols: &crate::Symbols,
+    ) -> Result<(), PassError> {
+        if self.requested.contains(&key) {
+            return Ok(());
+        }
+        // Compare only requests first made at this call site that are ancestors
+        // of the current request.
+        let site = CallSite {
+            name: key.name,
+            location: at,
+        };
+        let grows = self
+            .instances_by_call_site
+            .get(&site)
+            .into_iter()
+            .flatten()
+            .any(|&earlier| {
+                embeds_signature(&self.origins[earlier].key.signature, &key.signature)
+                    && self.reached_through(earlier)
+            });
+        if grows {
+            let name = symbols.spelling(key.name);
+            let message = format!("this recursive call uses `{name}` at a larger type");
+            return Err(located(at.module, at.span, &message)
+                .note("the compiler builds a definition for each type, without end")
+                .help(format!("pass `{name}` arguments of the same types")));
+        }
+        let index = self.origins.len();
+        self.add(key);
+        self.instances_by_call_site
+            .entry(site)
+            .or_default()
+            .push(index);
+        Ok(())
+    }
+
+    fn reached_through(&self, earlier: usize) -> bool {
+        let depth = self.origins[earlier].depth;
+        let mut at = self.current;
+        while let Some(index) = at {
+            let origin = &self.origins[index];
+            if index == earlier || origin.depth <= depth {
+                return index == earlier;
+            }
+            at = origin.caller;
+        }
+        false
+    }
+}
 
 impl<'a> Specializer<'a> {
     pub(super) fn new(program: &'a t::Program, cx: &'a Context) -> Self {
@@ -31,13 +133,8 @@ impl<'a> Specializer<'a> {
                 .map(|function| (function.name, function))
                 .collect(),
             data: program.data.clone(),
-            requested: HashMap::default(),
+            work: Worklist::default(),
             structural: HashMap::default(),
-            queue: VecDeque::new(),
-            functions: Vec::new(),
-            origins: Vec::new(),
-            instances_by_call_site: HashMap::default(),
-            current: None,
             test_locals: 1 << 30,
             narrowings,
         }
@@ -59,38 +156,39 @@ impl<'a> Specializer<'a> {
 
     /// Specialize the entry's reachable definitions first to preserve their
     /// order.
-    pub(super) fn run(
+    pub(super) fn specialize(
         mut self,
         entry: Option<FunctionKey>,
         roots: Vec<FunctionKey>,
     ) -> Result<Program, PassError> {
-        for key in entry.iter().cloned().chain(roots) {
-            // A root has no parent request.
-            self.current = None;
-            self.request(key);
-            while let Some(key) = self.queue.pop_front() {
-                let index = self.requested[&key];
-                self.current = Some(index);
-                let function = self
-                    .specialize_function(&key)
-                    .or_defect_at(
-                        self.nearest_site(index, |_| true)
-                            .expect("a root is defined"),
-                    )
-                    .map_err(|error| self.traced_to_package(error, index))?;
-                self.functions[index] = Some(function);
+        let mut functions = Vec::new();
+        for root in entry.iter().cloned().chain(roots) {
+            self.work.start_root(root);
+            // Each body can request more callees. The completed prefix is
+            // exactly the set of requests already processed.
+            while let Some(key) = self.work.next(functions.len()) {
+                let function = self.specialize_instance(&key, functions.len())?;
+                functions.push(function);
             }
         }
-        let program = Program {
+        Ok(Program {
             entry,
-            functions: self
-                .functions
-                .into_iter()
-                .map(|function| function.expect("every requested function was specialized"))
-                .collect(),
+            functions,
             data: self.data,
-        };
-        Ok(program)
+        })
+    }
+
+    fn specialize_instance(
+        &mut self,
+        key: &FunctionKey,
+        index: usize,
+    ) -> Result<Function, PassError> {
+        self.specialize_function(key)
+            .or_defect_at(
+                self.nearest_site(index, |_| true)
+                    .expect("a root is defined"),
+            )
+            .map_err(|error| self.traced_to_package(error, index))
     }
 
     /// The site of the nearest request that `accept` takes, from `index` up
@@ -102,7 +200,7 @@ impl<'a> Specializer<'a> {
     ) -> Option<ModuleSite> {
         let mut at = Some(index);
         while let Some(index) = at {
-            let Origin { key, caller, .. } = &self.origins[index];
+            let Origin { key, caller, .. } = &self.work.origins[index];
             let written = self.definitions.get(&key.name).map(|found| found.site());
             let site = self.structural.get(key).copied().or(written);
             if let Some(site) = site.filter(|site| accept(*site)) {
@@ -126,29 +224,6 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    pub(super) fn request(&mut self, key: FunctionKey) {
-        self.enqueue(key);
-    }
-
-    pub(super) fn enqueue(&mut self, key: FunctionKey) -> usize {
-        if let Some(&index) = self.requested.get(&key) {
-            return index;
-        }
-        let index = self.functions.len();
-        self.requested.insert(key.clone(), index);
-        self.functions.push(None);
-        let depth = self
-            .current
-            .map_or(0, |caller| self.origins[caller].depth + 1);
-        self.origins.push(Origin {
-            key: key.clone(),
-            caller: self.current,
-            depth,
-        });
-        self.queue.push_back(key);
-        index
-    }
-
     pub(super) fn request_at(&mut self, key: FunctionKey, at: ModuleSite) -> Result<(), PassError> {
         if self.is_structural(key.name, &key.signature.parameters) {
             self.structural.entry(key.clone()).or_insert(at);
@@ -156,60 +231,15 @@ impl<'a> Specializer<'a> {
         self.request_from(key, at)
     }
 
-    /// Reject a recursive request at a larger type. Repeating a call that grows
-    /// its types would produce infinitely many definitions.
     pub(super) fn request_from(
         &mut self,
         key: FunctionKey,
         at: ModuleSite,
     ) -> Result<(), PassError> {
-        if self.requested.contains_key(&key) {
-            return Ok(());
-        }
-        // Compare only requests first made at this call site that are ancestors
-        // of the current request.
-        let site = CallSite {
-            name: key.name,
-            location: at,
-        };
-        let grows = self
-            .instances_by_call_site
-            .get(&site)
-            .into_iter()
-            .flatten()
-            .any(|&earlier| {
-                embeds_signature(&self.origins[earlier].key.signature, &key.signature)
-                    && self.reached_through(earlier)
-            });
-        if grows {
-            let name = self.symbols.spelling(key.name);
-            let message = format!("this recursive call uses `{name}` at a larger type");
-            return Err(located(at.module, at.span, &message)
-                .note("the compiler builds a definition for each type, without end")
-                .help(format!("pass `{name}` arguments of the same types")));
-        }
-        let index = self.enqueue(key);
-        self.instances_by_call_site
-            .entry(site)
-            .or_default()
-            .push(index);
-        Ok(())
+        self.work.add_call(key, at, self.symbols)
     }
 
-    pub(super) fn reached_through(&self, earlier: usize) -> bool {
-        let depth = self.origins[earlier].depth;
-        let mut at = self.current;
-        while let Some(index) = at {
-            let origin = &self.origins[index];
-            if index == earlier || origin.depth <= depth {
-                return index == earlier;
-            }
-            at = origin.caller;
-        }
-        false
-    }
-
-    pub(super) fn specialize_function(&mut self, key: &FunctionKey) -> Result<Function, StepError> {
+    fn specialize_function(&mut self, key: &FunctionKey) -> Result<Function, StepError> {
         if let Some(&at) = self.structural.get(key) {
             return Ok(self.structural_function(key, at)?);
         }

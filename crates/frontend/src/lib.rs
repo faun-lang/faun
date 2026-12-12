@@ -7,13 +7,13 @@
 use std::path::{Path, PathBuf};
 
 use context::Context;
-use host::Main;
-use library::{Earlier, Library, LoadedWithLibrary};
+use library::{Library, LoadedWithLibrary, Names};
 use modules::{LoadedProgram, Loader};
 use packages::Packages;
 use platform::DebugMode;
 use warnings::Warnings;
 
+mod analysis;
 pub mod ast;
 mod barb_lower;
 pub mod blessed;
@@ -35,6 +35,7 @@ pub mod lex;
 mod library;
 mod linearity;
 pub mod literal;
+mod lower;
 pub mod modules;
 mod narrow;
 mod package_names;
@@ -59,6 +60,7 @@ mod unimported;
 mod unused_definitions;
 mod warnings;
 
+pub use analysis::{CheckedProgram, analyze_package, checked};
 pub use diagnostic::Diagnostic;
 pub use expectations::Reporting;
 pub use modules::ModuleId;
@@ -129,27 +131,10 @@ fn check_loaded(
     package: LoadedWithLibrary,
     platform: &Platform,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
-    let LoadedWithLibrary {
-        loaded,
-        mut earlier,
-    } = package;
-    let main = Main::find_in(&loaded)?;
-    let facts = test_uses::Facts::of(&loaded);
-    let entrances = unused_definitions::Entrances::of(&loaded);
-    let ResolvedProgram {
-        program,
-        context: mut cx,
-    } = resolve_after(loaded, &mut earlier, platform.debug())?;
-    test_uses::check(&program, &cx, &facts)?;
-    unused_definitions::warn(&program, &entrances, &mut cx);
-    let program = host::sign_main(program, &cx, main.as_ref());
-    lower(
-        program,
-        cx,
-        earlier,
-        main.as_ref(),
-        platform.source_locations(),
-    )
+    let resolved = analysis::resolve_package(package, platform.debug())?;
+    let checked = analysis::check_package(resolved)?;
+    let prepared = lower::prepare(checked)?;
+    prepared.package(platform.source_locations())
 }
 
 /// Lowers an application to unoptimized Barb.
@@ -302,40 +287,18 @@ pub fn lower_tests_to_barb_using(
     packages: Packages,
     reporting: Reporting,
 ) -> Result<WithWarnings<Tests>, Diagnostic> {
-    let LoadedWithLibrary {
-        mut loaded,
-        mut earlier,
-    } = load_package(source, platform, packages)?;
-    let application = Main::find_in(&loaded)?;
-    let main = expectations::main(&mut loaded);
-    let facts = test_uses::Facts::of(&loaded);
-    let entrances = unused_definitions::Entrances::of(&loaded);
-    let ResolvedProgram {
-        program,
-        context: mut cx,
-    } = resolve_after(loaded, &mut earlier, platform.debug())?;
-    test_uses::check(&program, &cx, &facts)?;
-    unused_definitions::warn(&program, &entrances, &mut cx);
-    let program = host::sign_main(program, &cx, application.as_ref());
-    let expectations::TestProgram {
-        program,
-        expectations,
-    } = expectations::enter(program, &mut cx, &main, reporting);
-    let WithWarnings { output, warnings } = lower(
-        program,
-        cx,
-        earlier,
-        Some(&main),
-        platform.source_locations(),
-    )?;
-    let Package::Application(barb) = output else {
-        unreachable!("the expectations' runner is an application")
-    };
+    let mut package = load_package(source, platform, packages)?;
+    let runner = expectations::main(&mut package.loaded);
+    let resolved = analysis::resolve_package(package, platform.debug())?;
+    let (tests, expectations) = expectations::add_runner(resolved, runner, reporting);
+    let checked = analysis::check_package(tests)?;
+    let prepared = lower::prepare(checked)?;
+    let WithWarnings {
+        output: barb,
+        warnings,
+    } = prepared.emit(platform.source_locations())?;
     Ok(WithWarnings {
-        output: Tests {
-            barb: *barb,
-            expectations,
-        },
+        output: Tests { barb, expectations },
         warnings,
     })
 }
@@ -374,38 +337,37 @@ pub struct ResolvedProgram {
 /// # Errors
 /// Reports missing declarations, duplicate declarations or unresolved names.
 pub fn resolve(loaded: LoadedProgram) -> Result<ResolvedProgram, Diagnostic> {
-    resolve_after(loaded, &mut Earlier::default(), DebugMode::Disabled)
+    resolve_after(loaded, Names::default(), DebugMode::Disabled)
 }
 
 fn resolve_after(
     mut loaded: LoadedProgram,
-    earlier: &mut Earlier,
+    mut names: Names,
     debug: DebugMode,
 ) -> Result<ResolvedProgram, Diagnostic> {
-    let prelude = match earlier.prelude.take() {
+    let prelude = match names.prelude {
         Some(prelude) => prelude,
         None => blessed::PreludeIds::find_in(&loaded)?,
     };
     let host = host::HostIds::find_in(&loaded);
-    let dbg = debug::written_as(&loaded, debug);
-    let mut sites = std::mem::take(&mut earlier.sites);
+    let (implicit, dbg) = debug::prelude(&mut loaded, debug);
     let mut warnings = Warnings::default();
-    let modules = earlier.resolution.resolve(resolve::ResolutionInput {
+    let input = modules::LoadedSources {
         modules: &loaded.modules,
-        from: earlier.modules,
-        package: &loaded.package,
-        prelude: loaded.prelude,
-        dbg,
         sources: &loaded.sources,
         symbols: &mut loaded.symbols,
-        sites: &mut sites,
-        warnings: &mut warnings,
-    })?;
-    earlier.modules = loaded.modules.len();
+    };
+    let mut program = names.resolution.resolve(
+        input,
+        &loaded.package,
+        &implicit,
+        &mut names.sites,
+        &mut warnings,
+    )?;
     let mut cx = Context {
         sources: loaded.sources,
         symbols: loaded.symbols,
-        sites,
+        sites: names.sites,
         module_sources: loaded.modules.iter().map(|module| module.source).collect(),
         package: loaded.package,
         target: loaded.target,
@@ -413,77 +375,14 @@ fn resolve_after(
         host: Some(host),
         warnings,
     };
-    let mut program = hir::Program { modules };
     if let Some(dbg) = dbg {
         debug::locate(&mut program, dbg, debug, &mut cx);
     }
-    let program = builders::desugar(program, &mut cx, &mut earlier.pairings);
+    let program = builders::desugar(program, &mut cx.sites, &mut names.pairings);
     Ok(ResolvedProgram {
         program,
         context: cx,
     })
-}
-
-fn lower(
-    program: hir::Program,
-    mut cx: Context,
-    mut earlier: Earlier,
-    main: Option<&Main>,
-    source_locations: bool,
-) -> Result<WithWarnings<Package>, Diagnostic> {
-    checked_after(program, &mut cx, &mut earlier)?;
-    let mut typed = earlier.typed;
-    let entry = main
-        .map(|main| host::start(&mut typed, &mut cx, main))
-        .transpose()?;
-    let program = specialize::monomorphize_package(&typed, &cx, entry)
-        .map_err(|error| cx.to_diagnostic(error))?;
-    ignored_results::warn(&typed, &program, &mut cx);
-    let to_diagnostic = |error| cx.to_diagnostic(error);
-    second_class::check(&program, &typed, &cx).map_err(to_diagnostic)?;
-    let program = callbacks::lower(program).map_err(to_diagnostic)?;
-    linearity::check(&program, &typed, &cx)?;
-    let program = pattern_compile::compile(program, &cx).map_err(to_diagnostic)?;
-    let output = if main.is_some() {
-        let barb = barb_lower::lower_package_to_barb(program, &cx, source_locations)
-            .map_err(to_diagnostic)?;
-        Package::Application(Box::new(barb))
-    } else {
-        Package::Library
-    };
-    Ok(WithWarnings {
-        output,
-        warnings: cx.take_warnings(),
-    })
-}
-
-/// Checks types and pattern coverage.
-///
-/// # Errors
-/// Reports type errors and non-exhaustive clauses.
-pub fn checked(program: hir::Program, cx: &mut Context) -> Result<typed::Program, Diagnostic> {
-    let mut earlier = Earlier::default();
-    checked_after(program, cx, &mut earlier)?;
-    Ok(earlier.typed)
-}
-
-fn checked_after(
-    program: hir::Program,
-    cx: &mut Context,
-    earlier: &mut Earlier,
-) -> Result<(), Diagnostic> {
-    let program = declarations::normalize(program);
-    let program = derive::requested(program, cx)?;
-    let visible_constructors = program.visible_constructors.clone();
-    let typed =
-        check::type_check_after(program, cx, &mut earlier.environment, &earlier.typed.data)?;
-    let whole = &mut earlier.typed;
-    let from = whole.functions.len();
-    whole.functions.extend(typed.functions);
-    whole.data.extend(typed.data);
-    whole.members.extend(typed.members);
-    whole.narrowed.extend(typed.narrowed);
-    exhaustive::check(whole, from, &visible_constructors, cx)
 }
 
 #[cfg(test)]
