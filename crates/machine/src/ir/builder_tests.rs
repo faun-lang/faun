@@ -149,3 +149,21 @@ fn converts_constant_its_class_does_not_hold() {
         assert!(matches!(op, Op::Convert { .. }), "{number} to {to:?}");
     }
 }
+
+#[test]
+fn known_numbers_stay_local_to_the_open_region() {
+    let (mut program, main) = Program::new_with_params("main", &[]);
+    program.define(main, |b, _| {
+        let outer = b.constant(Class::Word, 1);
+        let arm = |b: &mut super::Builder| {
+            assert_eq!(b.known_number(outer), None);
+            let local = b.constant(Class::Word, 2);
+            assert_eq!(b.known_number(local), Some(2));
+            b.yield_(&[local]);
+        };
+        let result = b.if_(outer, &[Class::Word], arm, arm);
+        assert_eq!(b.known_number(outer), Some(1));
+        b.ret(&result);
+    });
+    validate(&program).unwrap();
+}
