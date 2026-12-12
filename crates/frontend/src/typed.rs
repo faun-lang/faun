@@ -26,6 +26,15 @@ pub struct Program {
     pub narrowed: Vec<Written>,
 }
 
+impl Program {
+    pub(crate) fn extend(&mut self, next: Self) {
+        self.functions.extend(next.functions);
+        self.data.extend(next.data);
+        self.members.extend(next.members);
+        self.narrowed.extend(next.narrowed);
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Written {
     pub module: ModuleId,
