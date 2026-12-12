@@ -26,7 +26,7 @@ type Parsed<T> = Result<T, SyntaxError>;
 /// The parser skips the rest of a file once it has found this many errors.
 pub(crate) const ERRORS_SHOWN: usize = 20;
 
-pub(crate) fn file(tokens: &[Token], source: &str) -> File {
+pub(crate) fn parse<'a>(tokens: &'a [Token], source: &'a str) -> File<'a> {
     let mut parser = Parser {
         tokens,
         source,
@@ -50,6 +50,8 @@ pub(crate) fn file(tokens: &[Token], source: &str) -> File {
         ));
     }
     File {
+        tokens,
+        source,
         module: Module {
             items,
             tree: parser.tree,
@@ -60,7 +62,9 @@ pub(crate) fn file(tokens: &[Token], source: &str) -> File {
 }
 
 /// Where any line failed to parse, the errors of those lines are reported.
-pub(crate) struct File {
+pub(crate) struct File<'a> {
+    pub(crate) tokens: &'a [Token],
+    pub(crate) source: &'a str,
     pub(crate) module: Module,
     pub(crate) grouping: Parsed<()>,
     pub(crate) errors: Vec<SyntaxError>,
