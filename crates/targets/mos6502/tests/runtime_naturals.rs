@@ -1,6 +1,6 @@
 use faun_machine::ir::{Class, Program};
 use faun_machine::targets::Target;
-use faun_mos6502_sim65::Mos6502Sim65;
+use faun_mos6502::Mos6502Sim65;
 
 /// Raw acceptance enforces the native convention, but the compilation
 /// wrappers fit a program to it first.

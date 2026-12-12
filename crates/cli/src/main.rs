@@ -25,7 +25,7 @@ use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::{DependencyScope, Packages};
 use faun_frontend::platform::DebugMode;
 use faun_frontend::{Comparison, Failure, Package, Reporting, Side, WithWarnings};
-use faun_mos6502_sim65::{Mos6502Nes, Mos6502Sim65};
+use faun_mos6502::{Mos6502Nes, Mos6502Sim65};
 use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
 use faun_x86_64_windows::X86_64Windows;

@@ -1,9 +1,9 @@
 [package]
-name = "faun-mos6502-sim65"
+name = "faun-mos6502"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The mos6502-sim65 target for Faun"
+description = "The MOS 6502 targets for sim65 and NES"
 
 [dependencies]
 faun-machine.workspace = true
