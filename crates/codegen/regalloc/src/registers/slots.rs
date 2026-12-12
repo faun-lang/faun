@@ -15,7 +15,7 @@ use std::cmp::Reverse;
 use super::spills::Words;
 use super::{
     Allocator, BlockPoints, CopyMove, CopySource, FrameSlot, Location, Place, Point, Register,
-    SpillSlot, Store, VReg, edges, place, span,
+    SpillSlot, Store, VReg, edges, place,
 };
 
 impl<R: Register> Allocator<'_, R> {
@@ -207,15 +207,18 @@ impl<R: Register> Allocator<'_, R> {
                     *slot = SpillSlot(numbers.slot(owner, slot.0));
                 }
             }
-            // Liveness appends a block's points together, in reverse order.
-            let start = self.liveness.at[layout.terminator.index()].start;
-            let end = self.liveness.at[layout.entry.index()].end;
-            for location in &mut self.states.locations[span(start, end)] {
+            let start = self.states.starts[layout.entry.index()].expect("allocated entry");
+            let last = self.states.starts[layout.terminator.index()].expect("allocated terminator");
+            let end = index(last) + self.liveness.live(layout.terminator).len();
+            for location in &mut self.states.locations[index(start)..end] {
                 *location = numbers.location(owner, *location);
             }
             for points in &layout.instructions {
                 let at = points.instruction.index();
-                for location in self.operand_locations[at].iter_mut().flatten() {
+                // Operands and results are assigned registers. Their incoming
+                // sources may still be on the stack.
+                let range = self.code.instructions[points.instruction].operands;
+                for location in &mut self.placed.sources[range.range()] {
                     *location = numbers.location(owner, *location);
                 }
                 for movement in self.operand_moves[at].iter_mut().flatten() {

@@ -452,10 +452,11 @@ impl SortedSet {
     }
 }
 
-/// The locations are stored at the same positions as the live values.
+/// Edges need both block boundaries. The verifier also inspects every
+/// instruction. Snapshots are appended in allocation order, one block at a time.
 struct States<R> {
     locations: Vec<Location<R>>,
-    blocks: Vec<Option<BlockId>>,
+    starts: Vec<Option<u32>>,
 }
 
 impl<R: Copy> States<R> {
@@ -466,26 +467,23 @@ impl<R: Copy> States<R> {
 
     fn new(liveness: &Liveness) -> Self {
         Self {
-            locations: vec![Location::Spill(SpillSlot(0)); liveness.live.len()],
-            blocks: vec![None; liveness.points()],
+            locations: Vec::new(),
+            starts: vec![None; liveness.points()],
         }
     }
 
-    /// Returns `None` until the point numbered `at` is allocated.
     fn at<'a>(&'a self, liveness: &'a Liveness, at: usize) -> Option<PointState<'a, R>> {
-        let block = self.blocks[at]?;
-        let LiveSpan { start, end } = liveness.at[at];
+        let start = usize::try_from(self.starts[at]?).expect("u32 fits usize");
+        let live = liveness.live_at(at);
         Some(PointState {
-            block,
-            live: liveness.live_at(at),
-            locations: &self.locations[span(start, end)],
+            live,
+            locations: &self.locations[start..start + live.len()],
         })
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 struct PointState<'a, R> {
-    block: BlockId,
     live: LiveSet<'a>,
     locations: &'a [Location<R>],
 }
@@ -790,13 +788,13 @@ fn visit_terminator_values<R: Register>(
     }
 }
 
-/// The occupants and the list of placed values make a register lookup, or a
-/// release of values no longer live, cost time in proportion to the placed
-/// values rather than to every value in the program.
+/// Locations between consecutive points. Only a move of an existing
+/// value can cause a transition.
 struct Placement<R> {
     locations: Vec<Option<Location<R>>>,
     occupants: [Option<VReg>; 64],
-    placed: Vec<VReg>,
+    occupied: RegSet,
+    changes: Vec<(VReg, Location<R>)>,
 }
 
 impl<R: Register> Placement<R> {
@@ -804,7 +802,8 @@ impl<R: Register> Placement<R> {
         Self {
             locations: vec![None; values],
             occupants: [None; 64],
-            placed: Vec::new(),
+            occupied: RegSet::EMPTY,
+            changes: Vec::new(),
         }
     }
 
@@ -812,19 +811,26 @@ impl<R: Register> Placement<R> {
         self.locations[value.index()]
     }
 
+    fn remove(&mut self, value: VReg) {
+        if let Some(Location::Register(reg)) = self.locations[value.index()].take() {
+            self.occupants[usize::from(reg.number())] = None;
+            self.occupied.0 &= !RegSet::of(&[reg]).0;
+        }
+    }
+
     /// The register's previous occupant must already have left `location`.
     fn set(&mut self, value: VReg, location: Location<R>) {
-        match self.locations[value.index()] {
-            Some(Location::Register(reg)) => {
-                if self.occupants[usize::from(reg.number())] == Some(value) {
-                    self.occupants[usize::from(reg.number())] = None;
-                }
+        if let Some(from) = self.get(value) {
+            if from == location {
+                return;
             }
-            Some(Location::Spill(_)) => {}
-            None => self.placed.push(value),
+            self.changes.push((value, from));
+            self.remove(value);
         }
         if let Location::Register(reg) = location {
+            debug_assert!(self.occupant(reg).is_none());
             self.occupants[usize::from(reg.number())] = Some(value);
+            self.occupied.0 |= RegSet::of(&[reg]).0;
         }
         self.locations[value.index()] = Some(location);
     }
@@ -833,18 +839,22 @@ impl<R: Register> Placement<R> {
         self.occupants[usize::from(reg.number())]
     }
 
-    fn keep(&mut self, keep: impl Fn(VReg) -> bool) {
-        let (locations, occupants) = (&mut self.locations, &mut self.occupants);
-        self.placed.retain(|&value| {
-            if keep(value) {
-                return true;
+    fn transitions(&mut self, at: Point, out: &mut Vec<Transition<R>>) {
+        // A value may move several times while satisfying constraints.
+        // Keep its first source and its final destination, in value order.
+        self.changes.sort_by_key(|&(value, _)| value);
+        self.changes.dedup_by_key(|(value, _)| *value);
+        for (value, from) in self.changes.drain(..) {
+            let to = self.locations[value.index()].expect("a moved value is live");
+            if from != to {
+                out.push(Transition {
+                    value,
+                    at,
+                    from,
+                    to,
+                });
             }
-            if let Some(Location::Register(reg)) = locations[value.index()] {
-                occupants[usize::from(reg.number())] = None;
-            }
-            locations[value.index()] = None;
-            false
-        });
+        }
     }
 }
 
@@ -854,6 +864,24 @@ struct Placed<R> {
     results: Vec<Option<Location<R>>>,
     params: Vec<Location<R>>,
     conditions: Vec<Option<Location<R>>>,
+}
+
+impl<R: Register> Placed<R> {
+    fn new(code: &Code<R>) -> Self {
+        let unset = Location::Spill(SpillSlot(0));
+        Self {
+            operands: vec![unset; code.operands.len()],
+            sources: vec![unset; code.operands.len()],
+            results: vec![None; code.instructions.len()],
+            params: vec![unset; code.block_params.len()],
+            conditions: vec![None; code.blocks.len()],
+        }
+    }
+}
+
+struct OperandScratch<R> {
+    assigned: Vec<Option<Location<R>>>,
+    protected: Vec<VReg>,
 }
 
 struct Allocator<'a, R: 'static> {
@@ -870,7 +898,7 @@ struct Allocator<'a, R: 'static> {
     homes: &'a [RegSet],
     passed_to: Vec<Vec<PassedAs>>,
     loop_heads: Vec<bool>,
-    operand_locations: Vec<Option<Vec<Location<R>>>>,
+    placed: Placed<R>,
     transitions: Vec<Transition<R>>,
     occupancy: Vec<Occupancy>,
     operand_moves: Vec<Option<Vec<CopyMove<R>>>>,
@@ -998,7 +1026,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             homes,
             passed_to: passed_to(code),
             loop_heads: distance::loop_heads(code, &flow.traversal),
-            operand_locations: vec![None; code.instructions.len()],
+            placed: Placed::new(code),
             transitions: Vec::new(),
             occupancy: vec![Occupancy::default(); liveness.points()],
             operand_moves: vec![None; code.instructions.len()],
@@ -1032,17 +1060,17 @@ impl<'a, R: Register> Allocator<'a, R> {
         }
         let mut stores = self.stores(&spills)?;
         let slot_uses = self.order_slots(&mut stores);
-        let placed = self.placed()?;
+        self.place_boundaries()?;
         let operand_moves =
             collect_instruction_data(std::mem::take(&mut self.operand_moves), "operand move plan")?;
         let spill_slots = self.frame_sizes(&stores, &operand_moves)?;
         let mut allocation = Allocation {
             index: Index::default(),
-            operands: placed.operands,
-            sources: placed.sources,
-            results: placed.results,
-            params: placed.params,
-            conditions: placed.conditions,
+            operands: self.placed.operands,
+            sources: self.placed.sources,
+            results: self.placed.results,
+            params: self.placed.params,
+            conditions: self.placed.conditions,
             transitions: self.transitions,
             occupancy: self.occupancy,
             operand_moves,
@@ -1078,20 +1106,31 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn allocate_blocks(&mut self, flow: &Flow) -> Result<(), String> {
+        let mut scratch = OperandScratch {
+            assigned: Vec::new(),
+            protected: Vec::new(),
+        };
         let predecessors = &flow.incoming;
         for at in allocation_order(self.liveness, flow, &self.heavy) {
             let layout = &self.liveness.blocks[at];
             self.owner = self.code.blocks[layout.block].owner;
-            self.placement.keep(|_| false);
             self.inherit(layout, &predecessors[layout.block.index()]);
             self.spill_across_loop(layout, &predecessors[layout.block.index()])?;
             self.settle_for_loop(layout, &predecessors[layout.block.index()]);
             self.load_for_loop(layout, &predecessors[layout.block.index()]);
             self.allocate_entry(layout)?;
+            let block = self.code.blocks[layout.block];
+            let mut definitions = &self.code.block_params[block.params.range()];
             for points in &layout.instructions {
-                self.allocate_instruction(layout.block, points)?;
+                self.expire(definitions, points.early);
+                self.allocate_instruction(layout.block, points, &mut scratch)?;
+                definitions = self.code.instructions[points.instruction].result.as_slice();
             }
+            self.expire(definitions, layout.terminator);
             self.allocate_terminator(layout)?;
+            for value in self.liveness.live(layout.terminator).iter() {
+                self.placement.remove(value);
+            }
         }
         // A deferred block is allocated out of order, and each block's moves
         // are recorded as it is allocated.
@@ -1110,10 +1149,10 @@ impl<'a, R: Register> Allocator<'a, R> {
 
     fn stores(&self, spills: &spills::Spills) -> Result<Vec<Store<R>>, String> {
         let mut stores = Vec::new();
-        let mut record_store = |point: Point, value: VReg| {
+        let mut record_store = |point: Point, value: VReg, location| {
             if let Some(slot) = self.value_spills[value.index()]
                 && spills.at_definition[value.index()]
-                && let Ok(Location::Register(reg)) = self.location(point, value)
+                && let Some(Location::Register(reg)) = location
             {
                 stores.push(Store {
                     at: point,
@@ -1125,11 +1164,15 @@ impl<'a, R: Register> Allocator<'a, R> {
         for layout in &self.liveness.blocks {
             let block = self.code.blocks[layout.block];
             for &param in &self.code.block_params[block.params.range()] {
-                record_store(layout.entry, param);
+                record_store(layout.entry, param, self.location(layout.entry, param).ok());
             }
             for points in &layout.instructions {
                 if let Some(result) = self.code.instructions[points.instruction].result {
-                    record_store(points.late, result);
+                    record_store(
+                        points.late,
+                        result,
+                        self.placed.results[points.instruction.index()],
+                    );
                 }
             }
         }
@@ -1656,7 +1699,6 @@ impl<'a, R: Register> Allocator<'a, R> {
             block: layout.block,
             point: layout.entry,
         };
-        self.expire_to(layout.entry);
         let params = &self.code.block_params[block.params.range()];
         let specs = &self.code.block_param_specs[block.params.range()];
         let mut protected = Vec::new();
@@ -1673,7 +1715,8 @@ impl<'a, R: Register> Allocator<'a, R> {
             }
         }
         self.fill_live(layout.entry, &protected, RegSet::EMPTY)?;
-        self.record(layout.block, layout.entry);
+        self.placement.changes.clear();
+        self.record(layout.entry);
         Ok(())
     }
 
@@ -1681,7 +1724,12 @@ impl<'a, R: Register> Allocator<'a, R> {
         clippy::too_many_lines,
         reason = "early uses, clobbers, and late definitions are allocated as one instruction"
     )]
-    fn allocate_instruction(&mut self, block: BlockId, points: &InstPoints) -> Result<(), String> {
+    fn allocate_instruction(
+        &mut self,
+        block: BlockId,
+        points: &InstPoints,
+        scratch: &mut OperandScratch<R>,
+    ) -> Result<(), String> {
         let inst = self.files.instruction(self.code, points.instruction);
         // A value that waits in a register the instruction clobbers would
         // only wait there to be moved again.
@@ -1691,17 +1739,23 @@ impl<'a, R: Register> Allocator<'a, R> {
             block,
             point: points.early,
         };
-        self.expire_to(points.early);
-        self.fill_live(points.early, &[], inst.scratch)?;
         let operands = &self.code.operands[inst.operands.range()];
-        let before: Vec<_> = operands
-            .iter()
-            .map(|&value| self.placement.get(value))
-            .collect();
+        for (at, &value) in inst.operands.range().zip(operands) {
+            self.placed.sources[at] = self
+                .placement
+                .get(value)
+                .ok_or_else(|| format!("operand v{} has no incoming location", value.index()))?;
+        }
         let def_offset = usize::from(inst.result.is_some());
-        let mut protected = Vec::new();
+        let OperandScratch {
+            assigned,
+            protected,
+        } = scratch;
+        protected.clear();
+        assigned.clear();
+        assigned.resize(operands.len(), None);
         let mut tied = None;
-        let mut assigned = vec![None; operands.len()];
+        let mut read = 0;
 
         for (at, &value) in operands.iter().enumerate() {
             let spec = self
@@ -1714,8 +1768,9 @@ impl<'a, R: Register> Allocator<'a, R> {
                 }) {
                     return Err("fixed register holds two simultaneous operands".to_owned());
                 }
-                self.put_in_register(value, reg, &protected)?;
+                self.put_in_register(value, reg, protected)?;
                 assigned[at] = Some(Location::Register(reg));
+                read |= RegSet::of(&[reg]).0;
                 self.busy.0 |= RegSet::of(&[reg]).0;
                 protected.push(value);
             }
@@ -1744,16 +1799,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 }
                 Constraint::Fixed(_) => unreachable!(),
             }
-            let reserved = assigned
-                .iter()
-                .flatten()
-                .fold(inst.scratch.0, |set, location| {
-                    if let Location::Register(reg) = location {
-                        set | RegSet::of(&[*reg]).0
-                    } else {
-                        set
-                    }
-                });
+            let reserved = read | inst.scratch.0;
             self.busy.0 |= reserved;
             // Repeated operands may need several physical copies, even in
             // different banks.
@@ -1777,7 +1823,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 if reserved & RegSet::of(&[reg]).0 != 0 {
                     return Err("tied result conflicts with an assigned operand".to_owned());
                 }
-                self.put_in_register(value, reg, &protected)?;
+                self.put_in_register(value, reg, protected)?;
                 reg
             } else if spec.constraint == Constraint::Tied(0)
                 && let Some(reg) = self.copy_for_result(
@@ -1789,7 +1835,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             {
                 reg
             } else {
-                self.put_in_some_register(value, &protected, RegSet(reserved | !allowed.0))?
+                self.put_in_some_register(value, protected, RegSet(reserved | !allowed.0))?
             };
             if spec.constraint == Constraint::Tied(0) {
                 if tied.is_some_and(|before| before != reg) {
@@ -1798,29 +1844,23 @@ impl<'a, R: Register> Allocator<'a, R> {
                 tied = Some(reg);
             }
             assigned[at] = Some(Location::Register(reg));
+            read |= RegSet::of(&[reg]).0;
             self.busy.0 |= RegSet::of(&[reg]).0;
             protected.push(value);
         }
-        let assigned = assigned
-            .into_iter()
-            .map(|location| location.ok_or_else(|| "use has no allocated location".to_owned()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let read = assigned
-            .iter()
-            .fold(0, |registers, location| match *location {
-                Location::Register(reg) => registers | RegSet::of(&[reg]).0,
-                Location::Spill(_) => registers,
-            });
-        self.plan_operand_moves(points.instruction, operands, &before, &assigned)?;
-        self.operand_locations[points.instruction.index()] = Some(assigned);
-        self.evict_reserved(inst.scratch, &protected)?;
-        self.record(block, points.early);
+        for (at, &location) in inst.operands.range().zip(assigned.iter()) {
+            self.placed.operands[at] =
+                location.ok_or_else(|| "use has no allocated location".to_owned())?;
+        }
+        self.plan_operand_moves(points.instruction, inst.operands)?;
+        self.evict_reserved(inst.scratch, protected)?;
+        self.record(points.early);
 
         self.now = Position {
             block,
             point: points.late,
         };
-        self.expire_to(points.late);
+        self.expire(operands, points.late);
         let requirements = inst;
         let result = inst.result;
         let result_register = match self.code.spec(&inst, 0).map(|spec| spec.constraint) {
@@ -1833,9 +1873,12 @@ impl<'a, R: Register> Allocator<'a, R> {
                 | result_register.map_or(0, |reg| RegSet::of(&[reg]).0),
         );
         self.busy = written;
-        for &reg in &self.code.registers {
-            if requirements.clobbers.contains(reg) || requirements.scratch.contains(reg) {
-                self.evacuate(reg, result)?;
+        let disturbed = inst.clobbers.union(inst.scratch);
+        if disturbed.0 & self.placement.occupied.0 != 0 {
+            for &reg in &self.code.registers {
+                if disturbed.contains(reg) {
+                    self.evacuate(reg, result)?;
+                }
             }
         }
         if let Some(value) = result {
@@ -1871,12 +1914,9 @@ impl<'a, R: Register> Allocator<'a, R> {
                 }
             }
         }
-        self.fill_live(
-            points.late,
-            &result.into_iter().collect::<Vec<_>>(),
-            requirements.scratch,
-        )?;
-        self.record(block, points.late);
+        self.placed.results[points.instruction.index()] =
+            result.and_then(|value| self.placement.get(value));
+        self.record(points.late);
         self.busy = RegSet::EMPTY;
         Ok(())
     }
@@ -1887,8 +1927,6 @@ impl<'a, R: Register> Allocator<'a, R> {
             block: layout.block,
             point: layout.terminator,
         };
-        self.expire_to(layout.terminator);
-        self.fill_live(layout.terminator, &[], RegSet::EMPTY)?;
         let mut protected = Vec::new();
         match block.terminator {
             Terminator::Branch {
@@ -1907,7 +1945,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             }
             Terminator::Jump { .. } | Terminator::Halt => {}
         }
-        self.record(layout.block, layout.terminator);
+        self.record(layout.terminator);
         Ok(())
     }
 
@@ -1932,9 +1970,15 @@ impl<'a, R: Register> Allocator<'a, R> {
         Ok(())
     }
 
-    fn expire_to(&mut self, point: Point) {
-        let live = &self.liveness.live(point);
-        self.placement.keep(|value| live.contains(value));
+    /// Walking forward, only the operands can die at an instruction,
+    /// and only unused definitions can die before the next one.
+    fn expire(&mut self, candidates: &[VReg], point: Point) {
+        let live = self.liveness.live(point);
+        for &value in candidates {
+            if !live.contains(value) {
+                self.placement.remove(value);
+            }
+        }
     }
 
     fn put_anywhere(
@@ -2136,6 +2180,9 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn evict_reserved(&mut self, reserved: RegSet, protected: &[VReg]) -> Result<(), String> {
+        if reserved.0 & self.placement.occupied.0 == 0 {
+            return Ok(());
+        }
         for &reg in &self.code.registers {
             if reserved.contains(reg)
                 && let Some(value) = self.register_occupant(reg)
@@ -2157,12 +2204,12 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn free_register(&self, reserved: RegSet) -> Option<R> {
-        let outside = RegSet(reserved.0 | !self.files.of(self.owner).0);
+        let outside = RegSet(reserved.0 | !self.files.of(self.owner).0 | self.placement.occupied.0);
         self.code
             .registers
             .iter()
             .copied()
-            .find(|&reg| !outside.contains(reg) && self.register_occupant(reg).is_none())
+            .find(|&reg| !outside.contains(reg))
     }
 
     fn free_register_for(&self, value: VReg, reserved: RegSet) -> Option<R> {
@@ -2173,71 +2220,31 @@ impl<'a, R: Register> Allocator<'a, R> {
             .or_else(|| self.free_register(reserved))
     }
 
-    fn record(&mut self, block: BlockId, point: Point) {
-        let LiveSpan { start, end } = self.liveness.at[point.index()];
-        let locations = &mut self.states.locations[span(start, end)];
-        let (mut occupied, mut spilled) = (RegSet::EMPTY, false);
-        for (value, location) in self.liveness.live(point).iter().zip(locations) {
-            *location = self
-                .placement
-                .get(value)
-                .expect("every live value has a location");
-            match *location {
-                Location::Register(reg) => occupied = occupied.union(RegSet::of(&[reg])),
-                Location::Spill(_) => spilled = true,
-            }
-        }
+    fn record(&mut self, point: Point) {
+        let live = self.liveness.live(point);
+        let occupied = self.placement.occupied;
+        let spilled =
+            live.len() > usize::try_from(occupied.0.count_ones()).expect("at most 64 registers");
         self.occupancy[point.index()] = Occupancy { occupied, spilled };
-        self.states.blocks[point.index()] = Some(block);
-        self.note_transitions(point);
-    }
+        if !self.placement.changes.is_empty() {
+            self.placement.transitions(point, &mut self.transitions);
+        }
 
-    fn note_transitions(&mut self, point: Point) {
-        let Some(before) = point.index().checked_sub(1) else {
-            return;
-        };
-        let (states, transitions) = (&self.states, &mut self.transitions);
-        let now = states
-            .at(self.liveness, point.index())
-            .expect("a point just recorded");
-        let Some(earlier) = states
-            .at(self.liveness, before)
-            .filter(|earlier| earlier.block == now.block)
-        else {
-            return;
-        };
-        let (mut was, mut is) = (0, 0);
-        while was < earlier.live.0.len() && is < now.live.0.len() {
-            let (old, new) = (earlier.live.0[was], now.live.0[is]);
-            match old.cmp(&new) {
-                std::cmp::Ordering::Less => was += 1,
-                std::cmp::Ordering::Greater => is += 1,
-                std::cmp::Ordering::Equal => {
-                    let (from, to) = (earlier.locations[was], now.locations[is]);
-                    if from != to {
-                        transitions.push(Transition {
-                            value: new,
-                            at: point,
-                            from,
-                            to,
-                        });
-                    }
-                    was += 1;
-                    is += 1;
-                }
-            }
+        let layout = &self.liveness.blocks[self.now.block.index()];
+        if cfg!(any(debug_assertions, test)) || point == layout.entry || point == layout.terminator
+        {
+            let start = self.states.locations.len();
+            self.states.starts[point.index()] =
+                Some(u32::try_from(start).expect("fewer than 4G live entries"));
+            self.states.locations.extend(live.iter().map(|value| {
+                self.placement
+                    .get(value)
+                    .expect("every live value has a location")
+            }));
         }
     }
 
-    fn placed(&self) -> Result<Placed<R>, String> {
-        let unset = Location::Spill(SpillSlot(0));
-        let mut placed = Placed {
-            operands: vec![unset; self.code.operands.len()],
-            sources: vec![unset; self.code.operands.len()],
-            results: vec![None; self.code.instructions.len()],
-            params: vec![unset; self.code.block_params.len()],
-            conditions: vec![None; self.code.blocks.len()],
-        };
+    fn place_boundaries(&mut self) -> Result<(), String> {
         for layout in &self.liveness.blocks {
             let block = self.code.blocks[layout.block];
             for (at, &param) in block
@@ -2245,89 +2252,52 @@ impl<'a, R: Register> Allocator<'a, R> {
                 .range()
                 .zip(&self.code.block_params[block.params.range()])
             {
-                placed.params[at] = self.location(layout.entry, param)?;
+                self.placed.params[at] = self.location(layout.entry, param)?;
             }
-            for points in &layout.instructions {
-                self.place_instruction(points, &mut placed)?;
-            }
-            self.place_terminator(layout, &mut placed)?;
+            self.place_terminator(layout)?;
         }
-        Ok(placed)
-    }
-
-    fn place_instruction(&self, points: &InstPoints, placed: &mut Placed<R>) -> Result<(), String> {
-        let inst = self.files.instruction(self.code, points.instruction);
-        let before = Point(points.early.0 - 1);
-        let assigned = self.operand_locations[points.instruction.index()]
-            .as_ref()
-            .ok_or_else(|| "instruction operands were not allocated".to_owned())?;
-        for ((at, &value), &location) in inst
-            .operands
-            .range()
-            .zip(&self.code.operands[inst.operands.range()])
-            .zip(assigned)
-        {
-            placed.operands[at] = location;
-            placed.sources[at] = self.location(before, value)?;
-        }
-        placed.results[points.instruction.index()] = inst
-            .result
-            .map(|result| self.location(points.late, result))
-            .transpose()?;
         Ok(())
     }
 
-    fn place_terminator(&self, layout: &BlockPoints, placed: &mut Placed<R>) -> Result<(), String> {
-        let read = |range: Range, placed: &mut Placed<R>| -> Result<(), String> {
-            for (at, &value) in range.range().zip(&self.code.operands[range.range()]) {
-                let location = self.location(layout.terminator, value)?;
-                placed.operands[at] = location;
-                placed.sources[at] = location;
-            }
-            Ok(())
-        };
-        match self.code.blocks[layout.block].terminator {
-            Terminator::Jump { args, .. } => read(args, placed),
+    fn place_terminator(&mut self, layout: &BlockPoints) -> Result<(), String> {
+        if let Terminator::Branch { condition, .. } = self.code.blocks[layout.block].terminator {
+            self.placed.conditions[layout.block.index()] =
+                Some(self.location(layout.terminator, condition)?);
+        }
+        let ranges = match self.code.blocks[layout.block].terminator {
+            Terminator::Jump { args, .. } => [args, Range::EMPTY],
             Terminator::Branch {
-                condition,
                 then_args,
                 else_args,
                 ..
-            } => {
-                placed.conditions[layout.block.index()] =
-                    Some(self.location(layout.terminator, condition)?);
-                read(then_args, placed)?;
-                read(else_args, placed)
+            } => [then_args, else_args],
+            Terminator::Return { values, .. } => [values, Range::EMPTY],
+            Terminator::Halt => [Range::EMPTY; 2],
+        };
+        for range in ranges {
+            for (at, &value) in range.range().zip(&self.code.operands[range.range()]) {
+                let location = self.location(layout.terminator, value)?;
+                self.placed.operands[at] = location;
+                self.placed.sources[at] = location;
             }
-            Terminator::Return { values, .. } => read(values, placed),
-            Terminator::Halt => Ok(()),
         }
+        Ok(())
     }
 
     fn state(&self, point: Point) -> Option<PointState<'_, R>> {
         self.states.at(self.liveness, point.index())
     }
 
-    fn plan_operand_moves(
-        &mut self,
-        instruction: InstId,
-        operands: &[VReg],
-        before: &[Option<Location<R>>],
-        assigned: &[Location<R>],
-    ) -> Result<(), String> {
-        if before
-            .iter()
-            .copied()
-            .eq(assigned.iter().copied().map(Some))
-        {
+    fn plan_operand_moves(&mut self, instruction: InstId, range: Range) -> Result<(), String> {
+        let before = &self.placed.sources[range.range()];
+        let assigned = &self.placed.operands[range.range()];
+        if before == assigned {
             self.operand_moves[instruction.index()] = Some(Vec::new());
             return Ok(());
         }
         let mut copies = Vec::new();
         let mut distinct = parallel_copy::Distinct::default();
-        for ((&value, &source), &destination) in operands.iter().zip(before).zip(assigned) {
-            let source = source
-                .ok_or_else(|| format!("operand v{} has no incoming location", value.index()))?;
+        for (&source, &destination) in before.iter().zip(assigned) {
             let copy = ParallelCopy::between(place(source), place(destination));
             if distinct.new_copy(&copies, copy) {
                 copies.push(copy);
@@ -2460,14 +2430,8 @@ impl<'a, R: Register> Allocator<'a, R> {
             }
             for points in &layout.instructions {
                 let inst = self.files.instruction(self.code, points.instruction);
-                let operands = &self.code.operands[inst.operands.range()];
                 let def_offset = usize::from(inst.result.is_some());
-                let allocated = self.operand_locations[points.instruction.index()]
-                    .as_ref()
-                    .ok_or_else(|| "instruction operands were not allocated".to_owned())?;
-                if allocated.len() != operands.len() {
-                    return Err("instruction operand allocation has the wrong arity".to_owned());
-                }
+                let allocated = &self.placed.operands[inst.operands.range()];
                 let mut tied = None;
                 for (at, &location) in allocated.iter().enumerate() {
                     let spec = self
@@ -3104,12 +3068,13 @@ fn note_points<R: Register>(
     states: &States<R>,
     frame: &mut [FrameUse],
 ) {
-    for at in 0..liveness.points() {
-        let Some(state) = states.at(liveness, at) else {
-            continue;
-        };
-        let owner = code.blocks[state.block].owner;
-        for &location in state.locations {
+    // Every spill after entry starts with a transition or a store.
+    for layout in &liveness.blocks {
+        let owner = code.blocks[layout.block].owner;
+        let entry = states
+            .at(liveness, layout.entry.index())
+            .expect("allocated entry");
+        for &location in entry.locations {
             frame_note(frame, owner, place(location));
         }
     }
@@ -3552,6 +3517,65 @@ mod tests {
         constraint: Constraint::Any,
         allowed: RegSet(u64::MAX),
     };
+
+    #[test]
+    fn moves_at_one_point_use_only_the_first_source_and_final_destination() {
+        let mut placement = Placement::new(2);
+        let a = Location::Register(Two::A);
+        let b = Location::Register(Two::B);
+        let x = VReg::at(0);
+        let y = VReg::at(1);
+        let slot = Location::Spill(SpillSlot(1));
+        placement.set(x, a);
+        placement.set(y, b);
+        placement.set(y, slot);
+        placement.set(x, b);
+        placement.set(y, a);
+        let mut moves = Vec::new();
+        let at = Point(1);
+        placement.transitions(at, &mut moves);
+        assert_eq!(
+            moves,
+            [
+                Transition {
+                    value: x,
+                    at,
+                    from: a,
+                    to: b
+                },
+                Transition {
+                    value: y,
+                    at,
+                    from: b,
+                    to: a
+                },
+            ]
+        );
+        placement.set(x, slot);
+        placement.set(x, b);
+        moves.clear();
+        placement.transitions(Point(2), &mut moves);
+        assert!(moves.is_empty());
+    }
+
+    #[test]
+    fn last_use_of_repeated_operand_frees_register_for_result() {
+        let mut code = defines_then_reads(0, &[]);
+        code.blocks = Pool::default();
+        code.values = 3;
+        code.registers = vec![Two::A];
+        let x = VReg::at(0);
+        append(&mut code, &[], Some(x));
+        append(&mut code, &[x, x], Some(VReg::at(1)));
+        append(&mut code, &[], Some(VReg::at(2)));
+        close(&mut code, 0, Terminator::Halt);
+        let (_, allocation) = allocate(&code).unwrap();
+        assert!(allocation.transitions.is_empty());
+        assert_eq!(
+            allocation.results,
+            vec![Some(Location::Register(Two::A)); 3]
+        );
+    }
 
     fn under_pressure(count: usize) -> Code<Two> {
         let reads: Vec<_> = (0..count).rev().collect();
