@@ -20,14 +20,18 @@ struct Definitions<'a> {
 }
 
 impl<'a> Checker<'a> {
-    pub(super) fn check(&mut self, program: &'a n::Program) -> Result<Facts, PassErrors> {
+    pub(super) fn infer(
+        mut self,
+        program: &'a n::Program,
+    ) -> Result<(super::Environment, Facts), PassErrors> {
         let definitions = self.definitions(program);
         let mut failures = Failures::new(&definitions.by_name, &definitions.methods, self.symbols);
         let postponed = self.infer_unsigned(program, &definitions, &mut failures);
         self.check_requirements(program, &definitions, postponed, &mut failures);
         self.check_signatures(program, &definitions.unsigned, &mut failures);
         failures.finish()?;
-        Ok(self.facts(program, &definitions.methods))
+        let facts = self.facts(program, &definitions.methods);
+        Ok((self.take_environment(), facts))
     }
 
     fn definitions(&self, program: &'a n::Program) -> Definitions<'a> {

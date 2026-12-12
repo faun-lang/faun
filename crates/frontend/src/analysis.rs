@@ -97,15 +97,23 @@ pub fn checked(program: hir::Program, cx: &mut Context) -> Result<typed::Program
 pub(crate) fn check_program(
     program: hir::Program,
     cx: &mut Context,
-    mut types: Types,
+    types: Types,
 ) -> Result<Types, Diagnostic> {
     let declarations = declarations::normalize(program);
     let derived = derive::requested(declarations, cx)?;
-    let inferred = check::type_check_after(derived, cx, &mut types.environment, &types.typed.data)?;
-    let from = types.typed.functions.len();
-    types.typed.extend(inferred.program);
-    exhaustive::check(&types.typed, from, &inferred.visible_constructors, cx)?;
-    Ok(types)
+    let Types {
+        environment,
+        mut typed,
+    } = types;
+    let inferred = check::type_check_after(derived, cx, environment, &typed.data)?;
+    let from = typed.functions.len();
+    typed.extend(inferred.program);
+    let coverage = exhaustive::check(&typed, from, &inferred.visible_constructors, cx);
+    cx.report(coverage)?;
+    Ok(Types {
+        environment: inferred.environment,
+        typed,
+    })
 }
 
 #[cfg(test)]

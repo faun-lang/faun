@@ -380,8 +380,10 @@ mod tests {
         let entry = functions.rfind(|function| cx.symbols.spelling(function.name) == entry);
         let entry = entry.unwrap();
         cx.package = vec![entry.module];
-        let error = monomorphize_from_entry(&program, &cx, entry).unwrap_err();
-        cx.to_diagnostic(error).relative_to(root).to_string()
+        cx.report(monomorphize_from_entry(&program, &cx, entry))
+            .unwrap_err()
+            .relative_to(root)
+            .to_string()
     }
 
     #[test]
