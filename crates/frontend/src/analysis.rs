@@ -156,4 +156,26 @@ mod tests {
             "{error}"
         );
     }
+
+    #[test]
+    fn a_library_still_checks_resources_after_analysis() {
+        let files = Scratch::new("resources");
+        let entry = files.write(
+            "lib.fn",
+            "import std.host {File}
+
+close_twice! : File => Nat
+close_twice!(file) -> (
+  x = file.close!()
+  y = file.close!()
+  0
+)
+",
+        );
+        let platform = crate::test_platform();
+        let analyzed = analyze_package(&entry, &platform, Packages::default()).unwrap();
+        assert!(analyzed.output.main.is_none());
+        let error = crate::check_package(&entry, &platform).unwrap_err();
+        assert!(error.to_string().contains("already consumed"), "{error}");
+    }
 }
