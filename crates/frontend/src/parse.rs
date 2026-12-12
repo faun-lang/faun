@@ -72,6 +72,10 @@ pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError>
     })
 }
 
+pub(crate) fn parse_module(file: &Source) -> Result<Module, Diagnostic> {
+    parse_in(file.text(), file.id()).map_err(|error| error.into_diagnostic(file))
+}
+
 fn parse_errors(source: &str, errors: Vec<faun_syntax::SyntaxError>) -> ParseError {
     let mut errors = errors.into_iter().map(|error| parse_error(source, error));
     let mut first = errors
@@ -106,7 +110,7 @@ fn parse_error(source: &str, error: faun_syntax::SyntaxError) -> ParseError {
 }
 
 impl ParseError {
-    pub(crate) fn into_diagnostic(self, file: &Source) -> Diagnostic {
+    fn into_diagnostic(self, file: &Source) -> Diagnostic {
         let mut diagnostic = Diagnostic::new(self.message)
             .at(file, Span::new(self.offset, self.end))
             .advised(*self.advice);
