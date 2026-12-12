@@ -1,4 +1,4 @@
-use super::faun_core::targets::Target as _;
+use super::faun_machine::targets::Target as _;
 use super::{
     Binary, Class, LADDER, Op, Program, TARGET, ValueId, bytes, execute, execute_counts,
     expressions, optimized, programs, read, read_unoptimized, status,
@@ -70,15 +70,15 @@ fn encodes_successor_chain_as_scalar() {
 fn lowers_constructed_barb_to_native_arithmetic() {
     let barb = programs::two_and_two_in_barb();
     let routines = TARGET.routines();
-    let facts = faun_core::ir::barb_target(&barb, &routines);
+    let facts = faun_machine::ir::barb_target(&barb, &routines);
     let built = barb::test_support::unoptimized(barb, &facts);
-    let machine = faun_core::ir::lower(&built, &routines).expect("a representable program");
+    let machine = faun_machine::ir::lower(&built, &routines).expect("a representable program");
     // Recognized addition becomes an instruction; only the entry survives.
     assert_eq!(
         machine
             .functions()
             .iter()
-            .filter_map(faun_core::ir::Function::body)
+            .filter_map(faun_machine::ir::Function::body)
             .count(),
         1
     );
@@ -98,7 +98,7 @@ fn folds_constants_in_guarded_runtime_arithmetic() {
         let instructions: Vec<_> = program
             .functions()
             .iter()
-            .filter_map(faun_core::ir::Function::body)
+            .filter_map(faun_machine::ir::Function::body)
             .flat_map(|body| program.walk_within(body))
             .collect();
         assert!(

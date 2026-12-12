@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use faun_core::targets::{SymbolTable, Target};
+use faun_machine::targets::{SymbolTable, Target};
 use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
 
@@ -125,7 +125,7 @@ fn build_image(source: &Path, backend: Backend, floats: Floats) -> Vec<u8> {
         barb::test_support::walk_floats(&mut program);
     }
     let program = faun_driver::optimize(program, target);
-    let built = faun_core::lower_to_machine_ir(&program, &target.routines())
+    let built = faun_machine::lower_to_machine_ir(&program, &target.routines())
         .and_then(|ir| target.compile_machine_ir_with(&ir, SymbolTable::Omitted));
     built.unwrap_or_else(|error| panic!("{} on {backend:?}: {error}", source.display()))
 }

@@ -248,9 +248,9 @@ dependencies = [
  "faun-aarch64-macos",
  "faun-armv6m-mkr1010",
  "faun-barb",
- "faun-core",
  "faun-driver",
  "faun-frontend",
+ "faun-machine",
  "faun-mos6502-sim65",
  "faun-wasm32-wasi",
  "faun-x86-64-linux",
@@ -269,9 +269,9 @@ name = "faun-aarch64-macos"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
- "faun-core",
  "faun-driver",
  "faun-frontend",
+ "faun-machine",
  "faun-regalloc",
  "rustc-hash",
  "sha2",
@@ -281,7 +281,7 @@ dependencies = [
 name = "faun-armv6m-mkr1010"
 version = "0.1.0"
 dependencies = [
- "faun-core",
+ "faun-machine",
  "faun-thumb",
 ]
 
@@ -295,22 +295,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "faun-core"
-version = "0.1.0"
-dependencies = [
- "faun-barb",
- "num-bigint",
- "num-traits",
- "rustc-hash",
-]
-
-[[package]]
 name = "faun-driver"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
- "faun-core",
  "faun-frontend",
+ "faun-machine",
 ]
 
 [[package]]
@@ -333,11 +323,21 @@ name = "faun-fuzz"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
- "faun-core",
  "faun-driver",
  "faun-frontend",
+ "faun-machine",
  "faun-x86-64-linux",
  "num-bigint",
+]
+
+[[package]]
+name = "faun-machine"
+version = "0.1.0"
+dependencies = [
+ "faun-barb",
+ "num-bigint",
+ "num-traits",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -345,9 +345,9 @@ name = "faun-mos6502-sim65"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
- "faun-core",
  "faun-driver",
  "faun-frontend",
+ "faun-machine",
  "rustc-hash",
 ]
 
@@ -356,7 +356,7 @@ name = "faun-regalloc"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
- "faun-core",
+ "faun-machine",
  "rustc-hash",
 ]
 
@@ -375,7 +375,7 @@ name = "faun-thumb"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
- "faun-core",
+ "faun-machine",
  "faun-regalloc",
 ]
 
@@ -384,9 +384,9 @@ name = "faun-wasm32-wasi"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
- "faun-core",
  "faun-driver",
  "faun-frontend",
+ "faun-machine",
 ]
 
 [[package]]
@@ -394,7 +394,7 @@ name = "faun-x86-64"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
- "faun-core",
+ "faun-machine",
  "faun-regalloc",
  "rustc-hash",
 ]
@@ -404,9 +404,9 @@ name = "faun-x86-64-linux"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
- "faun-core",
  "faun-driver",
  "faun-frontend",
+ "faun-machine",
  "faun-regalloc",
  "faun-x86-64",
 ]
@@ -416,9 +416,9 @@ name = "faun-x86-64-windows"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
- "faun-core",
  "faun-driver",
  "faun-frontend",
+ "faun-machine",
  "faun-x86-64",
 ]
 

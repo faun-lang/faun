@@ -9,7 +9,7 @@
 //! bytes are known before it runs, and a program that would not fit is
 //! rejected rather than built.
 
-use faun_core::ir::{FunctionId, Op, Program};
+use faun_machine::ir::{FunctionId, Op, Program};
 
 pub(crate) const RETURN_ADDRESS: u32 = 2;
 

@@ -8,7 +8,7 @@
 //! Lowering reads the differences here, so a program becomes the same
 //! instructions on both.
 
-use faun_core::ir::Program;
+use faun_machine::ir::Program;
 
 use super::{CSTACK_TOP, HOOK_EXIT, LOAD, globals_offset, nes};
 

@@ -6,7 +6,7 @@
 //! the return.
 
 use crate::machine::{Inst, Label};
-use faun_core::targets::code::Code;
+use faun_machine::targets::code::Code;
 
 /// Keeps every label in `kept`, such as where each function starts.
 pub(crate) fn thread(code: &mut Code<Inst>, kept: &[Label]) {

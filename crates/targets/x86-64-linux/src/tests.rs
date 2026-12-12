@@ -1,5 +1,5 @@
 //! Target-specific limits; conformance cases and size baselines are shared.
-use faun_core::targets::Target;
+use faun_machine::targets::Target;
 use faun_x86_64::{Allocated, FramePointers, Options};
 
 use crate::X86_64Linux;
@@ -17,22 +17,22 @@ mod runtime_lifetimes;
 mod runtime_naturals;
 mod system_memory;
 
-use faun_core as backend_core;
-#[path = "../../../core/tests/support/faun.rs"]
+use faun_machine as backend_core;
+#[path = "../../../machine/tests/support/faun.rs"]
 mod faun;
 
-#[path = "../../../core/tests/support/backend.rs"]
+#[path = "../../../machine/tests/support/backend.rs"]
 mod shared;
 
 const TARGET: X86_64Linux = X86_64Linux;
 const RUNNER: Option<&str> = None;
 
-fn allocate(program: &faun_core::ir::Program) -> Result<Allocated, String> {
+fn allocate(program: &faun_machine::ir::Program) -> Result<Allocated, String> {
     allocate_with(program, FramePointers::Omitted)
 }
 
 fn allocate_with(
-    program: &faun_core::ir::Program,
+    program: &faun_machine::ir::Program,
     frame_pointers: FramePointers,
 ) -> Result<Allocated, String> {
     let options = Options { frame_pointers };
@@ -82,8 +82,8 @@ fn ladder_code_size_ratchets() {
     );
 }
 
-fn bottomless(globals: &[u8]) -> faun_core::ir::Program {
-    use faun_core::ir::{Binary, Class, Program};
+fn bottomless(globals: &[u8]) -> faun_machine::ir::Program {
+    use faun_machine::ir::{Binary, Class, Program};
     let (mut program, main) = Program::new("main");
     if !globals.is_empty() {
         program.global(globals);
@@ -114,7 +114,7 @@ fn reports_stack_overflow_from_globals_or_its_frame() {
 /// Frame slots, as written and as preparation leaves them.
 #[test]
 fn runs_frame_programs() {
-    for (name, program, status) in faun_core::programs::frames::all() {
+    for (name, program, status) in faun_machine::programs::frames::all() {
         let prepared = TARGET
             .prepare(&program)
             .expect("a program with frame slots");
@@ -129,7 +129,7 @@ fn runs_frame_programs() {
 /// each a `cmov`.
 #[test]
 fn runs_select_programs() {
-    use faun_core::programs::selects;
+    use faun_machine::programs::selects;
     let mut programs = selects::narrow().to_vec();
     programs.push(("wide numbers", selects::chooses_wide_numbers(), 2));
     programs.push(("frame slots", selects::chooses_frame_slots(), 21));
@@ -151,7 +151,7 @@ fn runs_select_programs() {
 
 #[test]
 fn reports_stack_overflow_with_frame_slots() {
-    let program = faun_core::programs::frames::recurses_without_end();
+    let program = faun_machine::programs::frames::recurses_without_end();
     assert_eq!(shared::execute(&program).0, 3);
 }
 
@@ -168,8 +168,8 @@ fn division_case(
     numerator: u64,
     denominator: u64,
     constant_divisor: bool,
-) -> faun_core::ir::Program {
-    use faun_core::ir::{Binary, Class, Program, Relation};
+) -> faun_machine::ir::Program {
+    use faun_machine::ir::{Binary, Class, Program, Relation};
     let (mut program, main) = Program::new("main");
     let left = Class::fixed(dividend_bits);
     let right = Class::fixed(divisor_bits);
@@ -238,7 +238,7 @@ fn unsigned_division_handles_widths_and_zero() {
 
 #[test]
 fn low_word_multiplication_preserves_unsigned_high_bits() {
-    use faun_core::ir::{Binary, Class, Program, Relation};
+    use faun_machine::ir::{Binary, Class, Program, Relation};
     for (left, right) in [
         (u64::MAX, u64::MAX),
         (1 << 63, 3),
@@ -311,7 +311,7 @@ struct Operand {
 
 /// The operands pass through a call so that nothing folds them.
 fn run_comparisons(left: Operand, right: Operand) -> i32 {
-    use faun_core::ir::{Binary, Class, Direction, Program, Relation};
+    use faun_machine::ir::{Binary, Class, Direction, Program, Relation};
     let class = |bits: u16| {
         if bits == 64 {
             Class::Word
@@ -355,7 +355,7 @@ fn run_comparisons(left: Operand, right: Operand) -> i32 {
 #[test]
 fn early_return_saves_no_registers() {
     use faun_x86_64::Inst;
-    let program = TARGET.prepare(&faun_core::programs::recurses()).unwrap();
+    let program = TARGET.prepare(&faun_machine::programs::recurses()).unwrap();
     let allocated = allocate(&program).unwrap();
     let (_, start) = allocated
         .functions()
@@ -370,7 +370,7 @@ fn early_return_saves_no_registers() {
 #[test]
 fn kept_frame_pointers_chain_frames() {
     use faun_x86_64::{Inst, Reg, RegisterWidth};
-    let program = TARGET.prepare(&faun_core::programs::recurses()).unwrap();
+    let program = TARGET.prepare(&faun_machine::programs::recurses()).unwrap();
     let allocated = allocate_with(&program, FramePointers::Kept).unwrap();
     let code = allocated.instructions();
     for (function, start) in allocated.functions() {
@@ -401,14 +401,14 @@ fn kept_frame_pointers_chain_frames() {
 /// the stack one word further up.
 #[test]
 fn chained_frames_keep_program_output() {
-    use faun_core::targets::SymbolTable;
+    use faun_machine::targets::SymbolTable;
     let mut programs = vec![
-        faun_core::programs::recurses(),
-        faun_core::programs::values_survive_a_call(),
-        faun_core::programs::calls_a_function(),
+        faun_machine::programs::recurses(),
+        faun_machine::programs::values_survive_a_call(),
+        faun_machine::programs::calls_a_function(),
     ];
     programs.extend(
-        faun_core::programs::printing()
+        faun_machine::programs::printing()
             .into_iter()
             .map(|(_, program, _)| program),
     );
@@ -437,7 +437,7 @@ fn chained_frames_keep_program_output() {
 /// The expected instruction is `lea d, [a + b]`.
 #[test]
 fn sum_beside_operand_is_one_instruction() {
-    use faun_core::ir::Class;
+    use faun_machine::ir::Class;
     // A sum bounded below 2^47 is still computed in the full register, so
     // it gives the same result as a word sum.
     let bounded = |high| {
@@ -454,7 +454,7 @@ fn sum_beside_operand_is_one_instruction() {
     }
 }
 
-fn sum_is_one_instruction(operand: faun_core::ir::Class, sum: faun_core::ir::Class) {
+fn sum_is_one_instruction(operand: faun_machine::ir::Class, sum: faun_machine::ir::Class) {
     use faun_x86_64::{Alu, Inst};
     let program = TARGET.prepare(&sum_then_its_operand(operand, sum)).unwrap();
     let allocated = allocate(&program).unwrap();
@@ -483,10 +483,10 @@ fn sum_is_one_instruction(operand: faun_core::ir::Class, sum: faun_core::ir::Cla
 }
 
 fn sum_then_its_operand(
-    operand: faun_core::ir::Class,
-    sum: faun_core::ir::Class,
-) -> faun_core::ir::Program {
-    use faun_core::ir::{Binary, Class, Program};
+    operand: faun_machine::ir::Class,
+    sum: faun_machine::ir::Class,
+) -> faun_machine::ir::Program {
+    use faun_machine::ir::{Binary, Class, Program};
     let (mut program, main) = Program::new("main");
     let mixed = program.declare("mixed", &[operand, operand], &[Class::Word]);
     program.define(mixed, |b, params| {
@@ -539,8 +539,8 @@ fn store_folds_index_into_address() {
 }
 
 /// The program returns zero when both stored values read back.
-fn stored_at_an_index() -> faun_core::ir::Program {
-    use faun_core::ir::{Binary, Class, Offset, Program, Relation, Width};
+fn stored_at_an_index() -> faun_machine::ir::Program {
+    use faun_machine::ir::{Binary, Class, Offset, Program, Relation, Width};
     let (mut program, main) = Program::new("main");
     let memory = program.global(&[0; 32]);
     let put = program.declare("put", &[Class::Address, Class::Word, Class::Word], &[]);
@@ -575,7 +575,7 @@ fn stored_at_an_index() -> faun_core::ir::Program {
 
 #[test]
 fn kept_condition_is_not_retested() {
-    use faun_core::ir::{Binary, Class, Program, Relation};
+    use faun_machine::ir::{Binary, Class, Program, Relation};
     use faun_x86_64::{Alu, Inst};
     let (mut source, main) = Program::new("main");
     let chosen = source.declare("chosen", &[Class::Word, Class::Word], &[Class::Word]);
@@ -614,7 +614,7 @@ fn kept_condition_is_not_retested() {
 
 #[test]
 fn low_bit_branch_tests_the_value_where_it_is() {
-    use faun_core::ir::{Binary, Class, Program};
+    use faun_machine::ir::{Binary, Class, Program};
     use faun_x86_64::{Alu, Inst};
     let (mut source, main) = Program::new("main");
     let odd = source.declare("odd", &[Class::Word, Class::Word], &[Class::Word]);
@@ -653,7 +653,7 @@ fn low_bit_branch_tests_the_value_where_it_is() {
     );
 }
 
-fn first_function_body(program: &faun_core::ir::Program) -> Vec<faun_x86_64::Inst> {
+fn first_function_body(program: &faun_machine::ir::Program) -> Vec<faun_x86_64::Inst> {
     use faun_x86_64::Inst;
     let allocated = allocate(program).unwrap();
     let code = allocated.instructions();
@@ -706,8 +706,8 @@ fn shifted_index_uses_address_scale() {
 
 /// The program returns zero when the word read was zero and `value` reads
 /// back.
-fn swapped_at_a_scaled_index() -> faun_core::ir::Program {
-    use faun_core::ir::{Binary, Class, Direction, Offset, Program, Relation, Width};
+fn swapped_at_a_scaled_index() -> faun_machine::ir::Program {
+    use faun_machine::ir::{Binary, Class, Direction, Offset, Program, Relation, Width};
     let (mut source, main) = Program::new("main");
     let memory = source.global(&[0; 32]);
     let swap = source.declare(

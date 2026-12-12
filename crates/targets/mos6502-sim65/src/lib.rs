@@ -24,9 +24,9 @@ mod tests;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use faun_core::ir::natural::Heap;
-use faun_core::ir::{Budget, Op, Program};
-use faun_core::targets::{CodeSpace, Target, write_image};
+use faun_machine::ir::natural::Heap;
+use faun_machine::ir::{Budget, Op, Program};
+use faun_machine::targets::{CodeSpace, Target, write_image};
 
 use machine::Machine;
 pub use nes::Mos6502Nes;
@@ -92,8 +92,8 @@ pub(crate) const WORD_BITS: u16 = 16;
 pub struct Mos6502Sim65;
 
 impl Target for Mos6502Sim65 {
-    fn call_abi(&self) -> faun_core::targets::CallAbi {
-        faun_core::targets::CallAbi::ZeroPage
+    fn call_abi(&self) -> faun_machine::targets::CallAbi {
+        faun_machine::targets::CallAbi::ZeroPage
     }
 
     fn name(&self) -> &'static str {

@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use faun_core::ir::evaluate::{self, Error, Host, HostResult, Memory};
-use faun_core::targets::Target;
+use faun_machine::ir::evaluate::{self, Error, Host, HostResult, Memory};
+use faun_machine::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
 use num_bigint::BigUint;
 
@@ -576,8 +576,8 @@ fn try_run_on(barb: &mut barb::Program, streams: &mut Streams, fuel: u64) -> Res
 
 /// Puts a program's name in its globals, as its one argument. Returns where
 /// the addresses of the arguments are.
-fn place_arguments(program: &mut faun_core::ir::Program) -> u64 {
-    let address = |program: &faun_core::ir::Program, data| {
+fn place_arguments(program: &mut faun_machine::ir::Program) -> u64 {
+    let address = |program: &faun_machine::ir::Program, data| {
         let base = evaluate::globals_base(program).expect("a small program");
         base + u64::from(program.datum(data).start)
     };
@@ -601,7 +601,7 @@ fn try_run_spending(
     fuel: u64,
 ) -> Result<Spent, Error> {
     let optimized = faun_driver::optimize(std::mem::take(barb), &X86_64Linux);
-    let machine = faun_core::lower_to_machine_ir(&optimized, &X86_64Linux.routines())
+    let machine = faun_machine::lower_to_machine_ir(&optimized, &X86_64Linux.routines())
         .unwrap_or_else(|error| panic!("{error}"));
     let mut prepared = X86_64Linux
         .prepare(&machine)

@@ -6,7 +6,7 @@
 //! largest of them takes, and its stack results lie past that room: at
 //! one place for all of them, where the first caller reads them.
 
-use faun_core::ir::Program;
+use faun_machine::ir::Program;
 
 /// For each function, the words of stack arguments its caller reserves,
 /// where the first `in_registers` arguments travel in registers.

@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use faun_core::ir::Report;
+use faun_machine::ir::Report;
 use faun_frontend::diagnostic::Diagnostic;
 
 use crate::args::{ReportCommand, Reports};
@@ -23,7 +23,7 @@ pub(crate) fn report(command: ReportCommand, reports: Reports) -> Result<ExitCod
         report.include_runtime();
     }
     report.variants(barb.program());
-    let machine = faun_core::lower_to_machine_ir_reported(&barb, &target.routines(), &mut report)
+    let machine = faun_machine::lower_to_machine_ir_reported(&barb, &target.routines(), &mut report)
         .map_err(Diagnostic::compiler_bug)?;
     target
         .prepare_reported(&machine, &mut report)

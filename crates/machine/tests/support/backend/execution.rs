@@ -1,5 +1,5 @@
-use super::faun_core::programs::CELLS;
-use super::faun_core::targets::Target as _;
+use super::faun_machine::programs::CELLS;
+use super::faun_machine::targets::Target as _;
 use super::{
     Binary, Class, Directory, Op, Program, TARGET, ValueId, execute, execute_among, execute_counts,
     execute_with_input, faun, programs, read, status,
@@ -41,7 +41,7 @@ fn passes_managed_products_through_calls_and_matches() {
     machine.define(value, |b, params| {
         let tag = b.cell_tag(params[0]);
         let expected = b.constant(Class::Word, 1);
-        let matches = b.compare(faun_core::ir::Relation::Equal, tag, expected);
+        let matches = b.compare(faun_machine::ir::Relation::Equal, tag, expected);
         let result = b.if_(
             matches,
             &[Class::Word],
@@ -70,7 +70,7 @@ fn passes_managed_products_through_calls_and_matches() {
         program
             .functions()
             .iter()
-            .filter_map(faun_core::ir::Function::body)
+            .filter_map(faun_machine::ir::Function::body)
             .flat_map(|body| program.every(body))
             .any(|op| {
                 matches!(
@@ -115,8 +115,8 @@ fn preserves_managed_fields_across_calls() {
         let sum = b.binary(Binary::Add, first, second);
         b.ret(&[sum]);
     });
-    faun_core::ir::validate(&machine).unwrap();
-    let optimized = faun_core::ir::optimize(&machine);
+    faun_machine::ir::validate(&machine).unwrap();
+    let optimized = faun_machine::ir::optimize(&machine);
     let body = optimized.function(main).body().unwrap();
     let cells = optimized
         .every(body)
@@ -265,7 +265,7 @@ fn counts_bits(program: &Program) -> bool {
     program
         .functions()
         .iter()
-        .filter_map(faun_core::ir::Function::body)
+        .filter_map(faun_machine::ir::Function::body)
         .flat_map(|body| program.every(body))
         .any(|op| matches!(op, Op::Count { .. }))
 }
@@ -588,7 +588,7 @@ fn counts_arguments() {
         let count = b.call_one(argument_count, &[]);
         b.call(exit, &[count]);
     });
-    faun_core::ir::validate(&program).unwrap();
+    faun_machine::ir::validate(&program).unwrap();
     let results = execute_counts(&program, &[1, 4, 9]);
     assert_eq!(
         results

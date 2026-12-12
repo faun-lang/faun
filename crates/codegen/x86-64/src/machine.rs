@@ -4,8 +4,8 @@
 //! physical registers, while labels, frame slots, and data references remain
 //! symbolic until encoding.
 
-use faun_core::ir::{DataId, FunctionId};
-use faun_core::targets::code::Code;
+use faun_machine::ir::{DataId, FunctionId};
+use faun_machine::targets::code::Code;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -203,7 +203,7 @@ pub struct Address {
     pub(crate) scale: u8,
 }
 
-pub(crate) use faun_core::targets::code::Label;
+pub(crate) use faun_machine::targets::code::Label;
 
 /// A slot is eight bytes, and its byte offset is assigned only when the
 /// instruction is encoded.

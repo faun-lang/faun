@@ -5,7 +5,7 @@
 
 mod support;
 
-use faun_core::targets::Target;
+use faun_machine::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
 use support::{Exited, Package};
 
@@ -271,7 +271,7 @@ fn take_is_view() {
     let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
         .unwrap();
     let barb = faun_driver::optimize(barb, &X86_64Linux);
-    let machine = faun_core::lower_to_machine_ir(&barb, &X86_64Linux.routines()).unwrap();
+    let machine = faun_machine::lower_to_machine_ir(&barb, &X86_64Linux.routines()).unwrap();
     assert!(!machine.render().contains("take_into"));
 }
 

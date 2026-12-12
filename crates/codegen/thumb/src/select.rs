@@ -8,7 +8,7 @@
 
 use crate::assembler::{Literal, Reg, Section};
 use barb::index::{Pool, Range};
-use faun_core::ir::{
+use faun_machine::ir::{
     Binary, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program, RegionId,
     Relation, Terminator as SourceTerminator, ValueId, Width,
 };
@@ -237,7 +237,7 @@ pub(crate) fn select(source: &Program) -> Selected {
         source,
         constants: constants(source),
         forwarded: vec![None; source.values_count()],
-        whole: faun_core::ir::conversions_taking_nothing(source),
+        whole: faun_machine::ir::conversions_taking_nothing(source),
         branch_comparisons: branch_comparisons(source),
         values: source.values_count(),
         operands: Vec::new(),
@@ -283,7 +283,7 @@ fn operations(source: &Program) -> impl Iterator<Item = (&Op, &[ValueId])> {
     source
         .functions()
         .iter()
-        .filter_map(faun_core::ir::Function::body)
+        .filter_map(faun_machine::ir::Function::body)
         .flat_map(|body| source.walk_within(body))
 }
 

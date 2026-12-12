@@ -1,6 +1,6 @@
 //! Share the invariant part of several byte addresses without another counter.
 
-use faun_core::ir::{Offset, Program, ValueId, Width};
+use faun_machine::ir::{Offset, Program, ValueId, Width};
 use rustc_hash::FxHashSet as Set;
 
 use crate::Register;

@@ -7,12 +7,12 @@ description = "x86-64 code generation for Faun targets"
 
 [dependencies]
 faun-barb.workspace = true
-faun-core.workspace = true
+faun-machine.workspace = true
 faun-regalloc.workspace = true
 rustc-hash.workspace = true
 
 [dev-dependencies]
-faun-core = { workspace = true, features = ["test-support"] }
+faun-machine = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

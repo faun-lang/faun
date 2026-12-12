@@ -1,4 +1,4 @@
-use super::faun_core::targets::Target as _;
+use super::faun_machine::targets::Target as _;
 use super::{
     Binary, EXAMPLES, LADDER, SIZES, TARGET, bytes, corpus, crates, execute, execute_counts,
     execute_with_input, faun, fs, programs, read, status, written,

@@ -21,7 +21,7 @@ use super::machine::{
     Alu, Assembler, Condition, IndexedAddress, Label, MemoryWidth, Reg, RegisterWidth,
     ShiftDirection, StringMove,
 };
-use faun_core::ir::block::{Block, BlockKind, Overlap};
+use faun_machine::ir::block::{Block, BlockKind, Overlap};
 
 /// Below this, a run is copied by words rather than by `rep movsb`.
 const STRING_BYTES: i32 = 256;

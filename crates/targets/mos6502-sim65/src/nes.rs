@@ -14,9 +14,9 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use faun_core::ir::natural::Heap;
-use faun_core::ir::{Budget, Program};
-use faun_core::targets::{CodeSpace, Target, write_image};
+use faun_machine::ir::natural::Heap;
+use faun_machine::ir::{Budget, Program};
+use faun_machine::targets::{CodeSpace, Target, write_image};
 
 use super::machine::Machine;
 use super::{Code, T0, T1, WORD_BITS, budget, check_limits, lower};
@@ -82,8 +82,8 @@ const CONTROL_AT_START: u8 = 0x88;
 pub struct Mos6502Nes;
 
 impl Target for Mos6502Nes {
-    fn call_abi(&self) -> faun_core::targets::CallAbi {
-        faun_core::targets::CallAbi::ZeroPage
+    fn call_abi(&self) -> faun_machine::targets::CallAbi {
+        faun_machine::targets::CallAbi::ZeroPage
     }
 
     fn name(&self) -> &'static str {

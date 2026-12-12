@@ -22,7 +22,7 @@ mod system;
 #[cfg(test)]
 mod tests;
 
-use faun_core::ir::{DataId, FunctionId, Program};
+use faun_machine::ir::{DataId, FunctionId, Program};
 
 pub use emitter::Emitter;
 pub use encode::encode;

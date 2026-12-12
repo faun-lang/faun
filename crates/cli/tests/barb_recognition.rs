@@ -4,7 +4,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use faun_core::targets::Target;
+use faun_machine::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
 use support::Package;
 
@@ -758,7 +758,7 @@ fn every_call_passes_what_its_callee_holds() {
     let program =
         faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
             .unwrap();
-    let target = faun_core::ir::barb_target(&program, &X86_64Linux.routines());
+    let target = faun_machine::ir::barb_target(&program, &X86_64Linux.routines());
     let optimized = faun_driver::optimize(program, &X86_64Linux);
     assert_eq!(barb::test_support::unheld_call(&optimized, &target), None);
 }
@@ -803,7 +803,7 @@ fn calls_never_reached_pass_nothing() {
         let program =
             faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
                 .unwrap();
-        let target = faun_core::ir::barb_target(&program, &X86_64Linux.routines());
+        let target = faun_machine::ir::barb_target(&program, &X86_64Linux.routines());
         let optimized = faun_driver::optimize(program, &X86_64Linux);
         assert_eq!(barb::test_support::unheld_call(&optimized, &target), None);
     }

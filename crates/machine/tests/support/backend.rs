@@ -1,16 +1,16 @@
 //! Shared backend conformance tests. Each target supplies its runner and size
 //! baselines; every test here still runs independently against every emitter.
 
-use super::{backend_core as faun_core, faun};
+use super::{backend_core as faun_machine, faun};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 
-use faun_core::ir::{Binary, Class, Op, Program, ValueId};
-use faun_core::programs;
-use faun_core::targets::Target;
+use faun_machine::ir::{Binary, Class, Op, Program, ValueId};
+use faun_machine::programs;
+use faun_machine::targets::Target;
 
 use super::{RUNNER, TARGET};
 
@@ -212,17 +212,17 @@ const SIZES: &[(&str, [usize; 3])] = &[
 ];
 
 /// The `crates` directory, found from whichever crate includes this file:
-/// `core` itself, or a target under `crates/targets`.
+/// `machine` itself, or a target under `crates/targets`.
 fn crates() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
-        .find(|dir| dir.join("core/tests/support").is_dir())
+        .find(|dir| dir.join("machine/tests/support").is_dir())
         .expect("a crate inside the crates directory")
         .to_path_buf()
 }
 
 fn written() -> PathBuf {
-    crates().join("core/tests/support/examples")
+    crates().join("machine/tests/support/examples")
 }
 
 /// Compile a Faun program for this target through the primary frontend.
@@ -258,7 +258,7 @@ pub(super) fn execute_with_input(program: &Program, input: &[u8]) -> (i32, Strin
 fn execute_cases(program: &Program, cases: &[(u16, &[u8])]) -> Vec<(i32, String)> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-    faun_core::ir::validate(program).expect("a well-formed program");
+    faun_machine::ir::validate(program).expect("a well-formed program");
     TARGET
         .accepts(program)
         .expect("this target must support the test program");
@@ -379,7 +379,7 @@ fn scratch(prefix: &str) -> PathBuf {
 /// "what does a backend do with this"; a shape only the passes produce has
 /// to be asked for separately.
 fn optimized(program: &Program) -> Program {
-    faun_core::ir::optimize(program)
+    faun_machine::ir::optimize(program)
 }
 
 pub(super) fn bytes(program: &Program) -> Vec<u8> {

@@ -10,8 +10,8 @@ use crate::assembler::{
     Size, Sum,
 };
 use crate::select::{Operation, Selected, Terminator, owner_of};
-use faun_core::ir::{Direction, FrameLayout, FunctionId, Program, Width};
-use faun_core::targets::code::Label;
+use faun_machine::ir::{Direction, FrameLayout, FunctionId, Program, Width};
+use faun_machine::targets::code::Label;
 use faun_regalloc::layout;
 use faun_regalloc::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move, Place};
 use faun_regalloc::registers::{
@@ -197,12 +197,12 @@ fn stacked(values: usize) -> u32 {
 
 fn callees(
     program: &Program,
-    body: Option<faun_core::ir::RegionId>,
+    body: Option<faun_machine::ir::RegionId>,
 ) -> impl Iterator<Item = FunctionId> {
     body.into_iter()
         .flat_map(|body| program.every(body))
         .filter_map(|op| match *op {
-            faun_core::ir::Op::Call { function, .. } => Some(function),
+            faun_machine::ir::Op::Call { function, .. } => Some(function),
             _ => None,
         })
 }

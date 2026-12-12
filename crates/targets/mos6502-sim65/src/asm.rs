@@ -9,8 +9,8 @@
 //! over a `jmp`. Widths depend on addresses and addresses depend on widths,
 //! so the widths are settled first by measuring, without writing any bytes.
 
-pub(crate) use faun_core::targets::code::Label;
-use faun_core::targets::code::{self, BranchWidth, Code, Layout};
+pub(crate) use faun_machine::targets::code::Label;
+use faun_machine::targets::code::{self, BranchWidth, Code, Layout};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Cc {

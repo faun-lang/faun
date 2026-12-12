@@ -1,4 +1,4 @@
-//! The Faun compiler core, down to the tier a target reads.
+//! Machine IR, its optimization passes and the interface to each target.
 //!
 //! Source-language policy lives in the sibling `faun-frontend` crate, and
 //! Barb, the shared functional core, in `faun-barb`: this crate says what

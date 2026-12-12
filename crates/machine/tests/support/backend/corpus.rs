@@ -1,5 +1,5 @@
 use super::execution::PRODUCTS;
-use super::faun_core::targets::Target as _;
+use super::faun_machine::targets::Target as _;
 use super::{EXIT_ZERO, Program, TARGET, execute, execute_counts, programs, read, status};
 
 /// Every program here and what it leaves with. What a program answers is a
@@ -12,8 +12,8 @@ fn running() -> Vec<(&'static str, Program, i32)> {
         ("an arm that leaves", true, 1),
     ] {
         let routines = TARGET.routines();
-        let barb = faun_core::optimize(programs::match_with_exit(select_exit), &routines);
-        let machine = faun_core::lower_to_machine_ir(&barb, &routines).expect("a program");
+        let barb = faun_machine::optimize(programs::match_with_exit(select_exit), &routines);
+        let machine = faun_machine::lower_to_machine_ir(&barb, &routines).expect("a program");
         programs.push((name, machine, expected));
     }
     for (name, text, expected) in WRITTEN {

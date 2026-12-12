@@ -14,7 +14,7 @@ use crate::selected::{
     BlockId, EPOLL_WAIT, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86,
 };
 use crate::{Operation, Options, ProgramUses, System};
-use faun_core::ir::{Direction, Offset, Width};
+use faun_machine::ir::{Direction, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::{Lends, Machine as _};
@@ -197,7 +197,7 @@ impl<'a> Lowering<'a> {
             if let Some(function) = starts[layout.block.index()] {
                 let label = self.block_labels[layout.block.index()];
                 self.out.asm.starts(
-                    faun_core::ir::FunctionId::at(function.source.index()),
+                    faun_machine::ir::FunctionId::at(function.source.index()),
                     label,
                 );
                 self.enter_function(function.source, entry);

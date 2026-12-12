@@ -1,6 +1,6 @@
 // Shared native-backend runtime bigint fixture (included by integration tests).
-use faun_core::ir::{Binary, Class, Offset, Program, Width};
-use faun_core::targets::Target;
+use faun_machine::ir::{Binary, Class, Offset, Program, Width};
+use faun_machine::targets::Target;
 
 #[expect(
     clippy::too_many_lines,
@@ -8,8 +8,8 @@ use faun_core::targets::Target;
 )]
 fn program() -> Program {
     let (mut p, main) = Program::new("main");
-    let write = faun_core::programs::declare_write(&mut p);
-    let argument_count = faun_core::programs::declare_argument_count(&mut p);
+    let write = faun_machine::programs::declare_write(&mut p);
+    let argument_count = faun_machine::programs::declare_argument_count(&mut p);
     let bytes = p.global(&[0; 80]);
     p.define(main, |b, _| {
         let count = b.call_one(argument_count, &[]);
@@ -48,7 +48,7 @@ fn program() -> Program {
             }
         }
         let length = b.constant(Class::Word, 80);
-        faun_core::programs::write_out(b, write, address, length);
+        faun_machine::programs::write_out(b, write, address, length);
         let status = b.constant(Class::Word, 0);
         b.ret(&[status]);
     });
@@ -157,16 +157,16 @@ fn source_check(target: &dyn Target, runner: Option<&str>) {
     let p = faun::lower(SQUARES, target).expect("bounded effect after runtime arithmetic");
     for expected_op in [Binary::Mul, Binary::Div] {
         assert!(
-            p.functions().iter().filter_map(faun_core::ir::Function::body).any(|body| p.every(body).any(|op| {
-                matches!(*op, faun_core::ir::Op::Binary { op, left, .. }
+            p.functions().iter().filter_map(faun_machine::ir::Function::body).any(|body| p.every(body).any(|op| {
+                matches!(*op, faun_machine::ir::Op::Binary { op, left, .. }
                 if op == expected_op && p.class(left) == Class::Natural)
             })),
             "runtime {expected_op:?} must survive source optimization"
         );
     }
     assert!(
-        p.functions().iter().filter_map(faun_core::ir::Function::body).any(|body| p.every(body).any(|op| {
-            matches!(*op, faun_core::ir::Op::NaturalConstant(data) if p.datum(data).len >= 17)
+        p.functions().iter().filter_map(faun_machine::ir::Function::body).any(|body| p.every(body).any(|op| {
+            matches!(*op, faun_machine::ir::Op::NaturalConstant(data) if p.datum(data).len >= 17)
         })),
         "ordinary repeated squaring must construct at least 2^128"
     );

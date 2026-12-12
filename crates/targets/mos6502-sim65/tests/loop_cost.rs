@@ -11,9 +11,9 @@
 use std::fs;
 use std::process::Command;
 
-use faun_core::ir::Class::Word;
-use faun_core::ir::{Binary, Program, Relation};
-use faun_core::targets::Target;
+use faun_machine::ir::Class::Word;
+use faun_machine::ir::{Binary, Program, Relation};
+use faun_machine::targets::Target;
 use faun_mos6502_sim65::Mos6502Sim65;
 
 /// The same loop as `for (i = 0; i < limit; i++) acc += i;` in C.
@@ -47,7 +47,7 @@ fn run(program: &Program) -> (u64, i32) {
     // Tests run at once in one process, so a clock reading can repeat but a
     // counter cannot.
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    faun_core::ir::validate(program).expect("a well-formed program");
+    faun_machine::ir::validate(program).expect("a well-formed program");
     let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("faun-cost-{}-{at}", std::process::id()));
     fs::create_dir_all(&dir).expect("a scratch directory");
@@ -116,7 +116,7 @@ fn arithmetic_cost_bounded_by_word_bits() {
         (Binary::Div, (65535, 32768)),
         (Binary::Mod, (65535, 0)),
     ] {
-        let program = faun_core::programs::arithmetic::cases(16, op, &[pair]);
+        let program = faun_machine::programs::arithmetic::cases(16, op, &[pair]);
         let (cycles, status) = run(&program);
         assert_eq!(status, 0, "{op:?} {pair:?}");
         assert!(cycles <= 1400, "{op:?} {pair:?}: {cycles} cycles");

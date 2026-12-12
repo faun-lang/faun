@@ -6,7 +6,7 @@
 //! calls need. Only recursion can need more than there is sense in keeping
 //! for it, and then frames are kept a quarter of the memory and checked.
 
-use faun_core::ir::Program;
+use faun_machine::ir::Program;
 
 use super::calls;
 use super::machine::Machine;

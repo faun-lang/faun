@@ -6,8 +6,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use faun_core::ir::Program;
-use faun_core::targets::Target;
+use faun_machine::ir::Program;
+use faun_machine::targets::Target;
 
 /// Lower a Faun application to the machine IR `target` compiles: to Barb,
 /// optimized, then to machine IR.
@@ -30,7 +30,7 @@ pub(crate) fn walking_counts(text: &str, target: &dyn Target) -> Result<Program,
     let barb = ::faun_frontend::lower_to_barb(&path, &faun_driver::platform(target));
     fs::remove_dir_all(dir).expect("the scratch source to go");
     let routines = target.routines().with_counts(barb::Counts::NONE);
-    faun_core::lower_to_machine_ir(&faun_core::optimize(barb?, &routines), &routines)
+    faun_machine::lower_to_machine_ir(&faun_machine::optimize(barb?, &routines), &routines)
 }
 
 /// Lower a Faun package's expectations as `faun test` builds them: an
@@ -72,7 +72,7 @@ pub(crate) fn unoptimized(text: &str, target: &dyn Target) -> Result<Program, St
     fs::remove_dir_all(dir).expect("the scratch source to go");
     let barb = barb?;
     let routines = target.routines();
-    let facts = faun_core::ir::barb_target(&barb, &routines);
+    let facts = faun_machine::ir::barb_target(&barb, &routines);
     let built = barb::test_support::unoptimized(barb, &facts);
     faun_driver::lower_to_machine_ir(&built, target).map_err(String::from)
 }

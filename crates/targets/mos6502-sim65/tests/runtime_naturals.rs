@@ -1,12 +1,12 @@
-use faun_core::ir::{Class, Program};
-use faun_core::targets::Target;
+use faun_machine::ir::{Class, Program};
+use faun_machine::targets::Target;
 use faun_mos6502_sim65::Mos6502Sim65;
 
 /// Raw acceptance enforces the native convention, but the compilation
 /// wrappers fit a program to it first.
 #[test]
 fn prepare_fits_programs_to_native_convention() {
-    use faun_core::programs::abi;
+    use faun_machine::programs::abi;
     for p in [
         abi::function(4, 1),
         abi::function(5, 1),
@@ -43,12 +43,12 @@ fn compiles_naturals_past_half_of_memory() {
         let far = b.data(&vec![1; 0x7000]);
         let at = b.address_of(far);
         let byte = b.load(
-            faun_core::ir::Width::Byte,
+            faun_machine::ir::Width::Byte,
             at,
-            faun_core::ir::Offset::Bytes(0),
+            faun_machine::ir::Offset::Bytes(0),
         );
         let natural = b.convert(Class::Natural, byte);
-        let doubled = b.binary(faun_core::ir::Binary::Add, natural, natural);
+        let doubled = b.binary(faun_machine::ir::Binary::Add, natural, natural);
         let result = b.convert(Class::Word, doubled);
         b.ret(&[result]);
     });
