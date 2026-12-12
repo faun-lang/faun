@@ -8,7 +8,9 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use super::{BlockId, Code, Liveness, Point, Register, VReg, successors, visit_terminator_values};
+use super::{
+    BlockId, Code, Flow, Liveness, Point, Register, VReg, successors, visit_terminator_values,
+};
 
 pub(super) const LOOP_EXIT_COST: u32 = 1 << 16;
 
@@ -41,7 +43,7 @@ impl Distances {
         self.loop_depths[block.index()]
     }
 
-    pub(super) fn new<R: Register>(code: &Code<R>, liveness: &Liveness) -> Self {
+    pub(super) fn new<R: Register>(code: &Code<R>, liveness: &Liveness, flow: &Flow) -> Self {
         let blocks = code.blocks.len();
         let mut reads = vec![Vec::new(); blocks];
         let mut out = vec![Vec::new(); blocks];
@@ -70,15 +72,14 @@ impl Distances {
             out[at] = vec![NEVER; liveness.live(layout.terminator).len()];
             ends[at] = layout.terminator;
         }
-        let traversal = depth_first(code);
-        let exits = exit_costs(code, &traversal.back);
+        let exits = exit_costs(code, flow);
         let mut distances = Self {
             reads,
             out,
             ends,
             loop_depths: exits.loop_depths,
         };
-        distances.solve(code, liveness, &exits.costs, &traversal.finished);
+        distances.solve(code, liveness, &exits.costs, flow);
         distances
     }
 
@@ -89,10 +90,10 @@ impl Distances {
         &mut self,
         code: &Code<R>,
         liveness: &Liveness,
-        exit_costs: &[Vec<u32>],
-        finished: &[BlockId],
+        exit_costs: &[[u32; 2]],
+        flow: &Flow,
     ) {
-        let predecessors = predecessors(code);
+        let finished = &flow.traversal.finished;
         let mut rank = vec![0; code.blocks.len()];
         for (order, id) in finished.iter().enumerate() {
             rank[id.index()] = order;
@@ -113,7 +114,8 @@ impl Distances {
                 }
             }
             if changed {
-                for &from in &predecessors[at] {
+                for edge in &flow.incoming[at] {
+                    let from = edge.from;
                     if !queued[from.index()] {
                         queued[from.index()] = true;
                         pending.push(Reverse(rank[from.index()]));
@@ -184,19 +186,9 @@ impl Distances {
     }
 }
 
-fn predecessors<R: Register>(code: &Code<R>) -> Vec<Vec<BlockId>> {
-    let mut predecessors = vec![Vec::new(); code.blocks.len()];
-    for (id, block) in code.blocks.iter_enumerated() {
-        for target in successors(block.terminator).into_iter().flatten() {
-            predecessors[target.index()].push(id);
-        }
-    }
-    predecessors
-}
-
-pub(super) fn loop_heads<R: Register>(code: &Code<R>) -> Vec<bool> {
+pub(super) fn loop_heads<R: Register>(code: &Code<R>, traversal: &DepthFirst) -> Vec<bool> {
     let mut heads = vec![false; code.blocks.len()];
-    for (at, back) in depth_first(code).back.iter().enumerate() {
+    for (at, back) in traversal.back.iter().enumerate() {
         let targets = successors(code.blocks[BlockId::at(at)].terminator);
         for (target, &back) in targets.iter().zip(back) {
             if let (Some(target), true) = (target, back) {
@@ -286,8 +278,7 @@ struct Visit {
     edge: usize,
 }
 
-fn enclosing_loops<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<usize>> {
-    let predecessors = predecessors(code);
+fn enclosing_loops<R: Register>(code: &Code<R>, flow: &Flow) -> Vec<Vec<usize>> {
     let mut enclosing: Vec<Vec<usize>> = vec![Vec::new(); code.blocks.len()];
     // Every edge back to the same head closes the same loop. A tail call
     // taken on several arms gives one such edge from each arm.
@@ -295,7 +286,7 @@ fn enclosing_loops<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<u
     let mut loops = 0;
     for (id, block) in code.blocks.iter_enumerated() {
         for (edge, head) in successors(block.terminator).into_iter().enumerate() {
-            let Some(head) = head.filter(|_| back[id.index()][edge]) else {
+            let Some(head) = head.filter(|_| flow.traversal.back[id.index()][edge]) else {
                 continue;
             };
             let number = *numbers[head.index()].get_or_insert_with(|| {
@@ -307,7 +298,7 @@ fn enclosing_loops<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<u
             while let Some(member) = pending.pop() {
                 if !enclosing[member.index()].contains(&number) {
                     enclosing[member.index()].push(number);
-                    pending.extend(&predecessors[member.index()]);
+                    pending.extend(flow.incoming[member.index()].iter().map(|edge| edge.from));
                 }
             }
         }
@@ -315,24 +306,21 @@ fn enclosing_loops<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<u
     enclosing
 }
 
-fn exit_costs<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> LoopExits {
-    let enclosing = enclosing_loops(code, back);
+fn exit_costs<R: Register>(code: &Code<R>, flow: &Flow) -> LoopExits {
+    let enclosing = enclosing_loops(code, flow);
     let exit_costs = code
         .blocks
         .iter_enumerated()
         .map(|(id, block)| {
-            successors(block.terminator)
-                .into_iter()
-                .map(|target| {
-                    target.map_or(0, |target| {
-                        let exited = enclosing[id.index()]
-                            .iter()
-                            .filter(|found| !enclosing[target.index()].contains(found))
-                            .count();
-                        LOOP_EXIT_COST.saturating_mul(u32::try_from(exited).unwrap_or(u32::MAX))
-                    })
+            successors(block.terminator).map(|target| {
+                target.map_or(0, |target| {
+                    let exited = enclosing[id.index()]
+                        .iter()
+                        .filter(|found| !enclosing[target.index()].contains(found))
+                        .count();
+                    LOOP_EXIT_COST.saturating_mul(u32::try_from(exited).unwrap_or(u32::MAX))
                 })
-                .collect()
+            })
         })
         .collect();
     LoopExits {
@@ -346,6 +334,6 @@ fn exit_costs<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> LoopExits {
 
 #[derive(Debug)]
 struct LoopExits {
-    costs: Vec<Vec<u32>>,
+    costs: Vec<[u32; 2]>,
     loop_depths: Vec<u32>,
 }
