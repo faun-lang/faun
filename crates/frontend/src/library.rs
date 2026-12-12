@@ -286,7 +286,9 @@ mod tests {
         let root = standard::built_in_root();
         let compile = |entry: &Path, bytes: Option<&[u8]>| match Library::load(&root, entry, bytes)
             .and_then(|library| library.load_package(entry, &host, Packages::default()))
-            .and_then(|package| crate::check_loaded(package, &platform))
+            .and_then(|package| crate::analysis::resolve_loaded(package, platform.debug()))
+            .and_then(crate::check_resolved)
+            .and_then(|checked| crate::lower_checked(checked, &platform))
             .map(|checked| checked.output)
         {
             Ok(crate::Package::Application(barb)) => Ok(Some(barb)),
