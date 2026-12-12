@@ -345,7 +345,7 @@ def cargo_build(path, target):
 
 # What the compiler is built from. Not every change here changes the binary,
 # a test or a comment, but a change to the binary is a change here.
-SOURCES = ("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml")
+SOURCES = ("crates", "std", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml")
 
 
 def source_of(commit):
