@@ -1568,7 +1568,7 @@ mod tests {
     #[test]
     fn follows_a_reexport_instead_of_guessing_its_file_path() {
         let fixture = Fixture::new("reexport");
-        let tools = fixture.write("lib/inner/tools.fn", "export {answer}\nanswer = 42\n");
+        let tools_path = fixture.write("lib/inner/tools.fn", "export {answer}\nanswer = 42\n");
         fixture.write("lib/main.fn", "import inner.tools\nexport {tools}\n");
         let entry = fixture.write(
             "main.fn",
@@ -1583,7 +1583,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             program.module(target.module).path,
-            tools.canonicalize().unwrap()
+            tools_path.canonicalize().unwrap()
         );
     }
 
