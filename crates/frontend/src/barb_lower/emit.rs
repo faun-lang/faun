@@ -473,7 +473,7 @@ fn emit_bindings(
                 context.construct(
                     builder,
                     context.prelude.result_err,
-                    *context.result_type,
+                    context.result_type,
                     &[error],
                 )
             }
@@ -734,7 +734,7 @@ fn emit_projection(
         });
     }
     // A record wrapper holds its record's fields itself.
-    let TypeKind::Record(fields) = context.record_wrappers[&receiver_ty].kind() else {
+    let TypeKind::Record(fields) = context.record_wrappers[&receiver_ty].record.kind() else {
         unreachable!("record wrappers map to record types")
     };
     let index = fields
