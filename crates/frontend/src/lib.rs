@@ -7,8 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use context::Context;
-use library::{Library, LoadedWithLibrary, Names};
-use modules::{LoadedProgram, Loader};
+use library::{LoadedWithLibrary, Names};
+pub use library::{standard_snapshot, use_standard_snapshot};
+use modules::LoadedProgram;
 use packages::Packages;
 use platform::DebugMode;
 use warnings::Warnings;
@@ -73,21 +74,6 @@ pub use symbol::{Symbol, Symbols};
 #[must_use]
 pub fn standard_path() -> &'static Path {
     standard::root_module()
-}
-
-/// Builds the snapshot from the built-in sources regardless of `FAUN_STD`.
-///
-/// # Errors
-/// Reports errors loading or checking the standard package.
-pub fn standard_snapshot() -> Result<Vec<u8>, Diagnostic> {
-    let modules = Loader::standard(&standard::built_in_root())?;
-    let library = Library::check(modules)?;
-    Ok(library.write())
-}
-
-/// Uses [`standard_snapshot`]'s bytes unless `FAUN_STD` selects other sources.
-pub fn use_standard_snapshot(snapshot: &'static [u8]) {
-    standard::set_snapshot(snapshot);
 }
 
 /// What compiling gives, with the warnings of the package's own modules.
@@ -322,8 +308,7 @@ fn load_package(
     packages: Packages,
 ) -> Result<LoadedWithLibrary, Diagnostic> {
     let host = host_path(platform)?;
-    let library = standard::library();
-    library.load_package(source, &host, packages)
+    library::load_package(source, &host, packages)
 }
 
 #[derive(Debug)]
