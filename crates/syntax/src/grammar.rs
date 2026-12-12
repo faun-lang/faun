@@ -9,7 +9,7 @@
 //!
 //! Parsing resumes at the line after an error, so one run finds them all.
 
-use super::ast::Item;
+use super::ast::Module;
 use super::ast::{
     Align, Arm, Arrow, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export,
     ExportsDecl, Exposure, Expr, ExprId, ExprKind, Field, Guarded, HeaderDecl, HeaderField,
@@ -43,19 +43,26 @@ pub(crate) fn file(tokens: &[Token], source: &str) -> File {
         grouping.add_line(&mut parser.tree, line, span);
     });
     let Grouped { items, first_error } = grouping.finish();
+    if parser.errors.len() >= ERRORS_SHOWN {
+        parser.errors.truncate(ERRORS_SHOWN);
+        parser.errors[0].advice.notes.push(format!(
+            "the compiler stops reading a file after {ERRORS_SHOWN} errors"
+        ));
+    }
     File {
-        items,
-        first_error,
-        tree: parser.tree,
+        module: Module {
+            items,
+            tree: parser.tree,
+        },
+        grouping: first_error.map_or(Ok(()), Err),
         errors: parser.errors,
     }
 }
 
 /// Where any line failed to parse, the errors of those lines are reported.
 pub(crate) struct File {
-    pub(crate) items: Vec<Item>,
-    pub(crate) first_error: Option<SyntaxError>,
-    pub(crate) tree: Tree,
+    pub(crate) module: Module,
+    pub(crate) grouping: Parsed<()>,
     pub(crate) errors: Vec<SyntaxError>,
 }
 
