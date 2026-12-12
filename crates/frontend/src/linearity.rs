@@ -20,8 +20,8 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
 
-use crate::context::Context;
-use crate::diagnostic::{Diagnostic, ModuleSite as Place, PassError};
+use crate::blessed::PreludeIds;
+use crate::diagnostic::{ModuleSite as Place, PassError};
 use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
 use crate::specialize::{Connective, FunctionKey, Pattern, Type, TypeKind};
@@ -43,9 +43,11 @@ use errors::{Disagreement, GoneBy, JoinKind, ResourceError};
 pub(crate) fn check(
     program: &d::Program,
     declared: &crate::typed::Program,
-    cx: &Context,
-) -> Result<(), Diagnostic> {
-    let facts = Facts::of(program, declared, cx);
+    symbols: &Symbols,
+    prelude: &PreludeIds,
+    opaque: &HashSet<Symbol>,
+) -> Result<(), PassError> {
+    let facts = Facts::of(program, declared, symbols, prelude, opaque);
     if facts.resources.is_empty() {
         return Ok(());
     }
@@ -57,7 +59,7 @@ pub(crate) fn check(
         let mut found = Vec::new();
         facts.walk(at, &settled, Some(&mut found));
         if let Some(first) = found.into_iter().next() {
-            return Err(cx.to_diagnostic(first));
+            return Err(first);
         }
     }
     Ok(())
@@ -145,7 +147,8 @@ impl Contract {
 
 struct Facts<'a> {
     program: &'a d::Program,
-    cx: &'a Context,
+    symbols: &'a Symbols,
+    opaque: &'a HashSet<Symbol>,
     resources: HashSet<Symbol>,
     functions: HashMap<&'a FunctionKey, usize>,
     /// The consumed parameter of each target routine.
@@ -156,8 +159,13 @@ struct Facts<'a> {
 }
 
 impl<'a> Facts<'a> {
-    fn of(program: &'a d::Program, declared: &crate::typed::Program, cx: &'a Context) -> Self {
-        let prelude = &cx.prelude;
+    fn of(
+        program: &'a d::Program,
+        declared: &crate::typed::Program,
+        symbols: &'a Symbols,
+        prelude: &PreludeIds,
+        opaque: &'a HashSet<Symbol>,
+    ) -> Self {
         let uses_up = program
             .functions
             .iter()
@@ -165,13 +173,14 @@ impl<'a> Facts<'a> {
                 let d::Definition::External(provider) = function.definition else {
                     return None;
                 };
-                (cx.symbols.text(provider) == CLOSE).then_some(0)
+                (symbols.text(provider) == CLOSE).then_some(0)
             })
             .collect();
         Self {
             program,
-            cx,
-            resources: resources(declared, &cx.symbols),
+            symbols,
+            opaque,
+            resources: resources(declared, symbols),
             functions: program
                 .functions
                 .iter()
@@ -449,7 +458,7 @@ impl<'a> Facts<'a> {
     }
 
     fn fields(&self, constructor: Symbol, ty: Type) -> Option<Vec<Type>> {
-        let fields = ty.fields_of(constructor, &self.program.data, &self.cx.symbols);
+        let fields = ty.fields_of(constructor, &self.program.data, self.symbols);
         fields.ok().flatten()
     }
 
@@ -458,7 +467,7 @@ impl<'a> Facts<'a> {
     }
 
     fn spelled(&self, name: Symbol) -> &str {
-        self.cx.symbols.spelling(name)
+        self.symbols.spelling(name)
     }
 
     fn called(&self, resource: Option<Symbol>) -> String {
@@ -479,7 +488,7 @@ impl<'a> Facts<'a> {
             }
             match ty.kind() {
                 TypeKind::Named(name, _)
-                    if self.resources.contains(name) || self.cx.host().opaque.contains(name) =>
+                    if self.resources.contains(name) || self.opaque.contains(name) =>
                 {
                     return Some(*name);
                 }

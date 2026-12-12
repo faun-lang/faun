@@ -24,7 +24,6 @@ use super::pass_errors::PassErrors;
 use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
-use crate::unimported::UnimportedConstructor;
 
 pub(crate) use effects::{CALLBACK_HELP, CALLBACK_NOTE, wrong_arrow};
 pub(crate) use equations::{Equations, Instance};
@@ -182,13 +181,8 @@ pub fn type_check(
     program: n::Program,
     cx: &mut Context,
 ) -> Result<crate::typed::Program, Diagnostic> {
-    type_check_after(
-        program,
-        cx,
-        &mut Environment::default(),
-        &HashMap::default(),
-    )
-    .map(|inferred| inferred.program)
+    type_check_after(program, cx, Environment::default(), &HashMap::default())
+        .map(|inferred| inferred.program)
 }
 
 /// Later inference variables continue numbering after this environment's.
@@ -197,6 +191,7 @@ pub(crate) struct Environment {
     infer: Infer,
     #[serde(serialize_with = "crate::sorted::map")]
     values: HashMap<Symbol, Scheme>,
+    /// Generalization only needs to inspect open schemes for free variables.
     #[serde(serialize_with = "crate::sorted::set")]
     open: HashSet<Symbol>,
     #[serde(serialize_with = "crate::sorted::map")]
@@ -209,8 +204,10 @@ pub(crate) struct Environment {
     bounds: HashMap<Symbol, Vec<Bound>>,
     #[serde(serialize_with = "crate::sorted::maps")]
     variable_names: HashMap<Symbol, HashMap<Symbol, u32>>,
+    /// A partial signature constrains inference while leaving its holes open.
     #[serde(serialize_with = "crate::sorted::map")]
     partial: HashMap<Symbol, h::SignatureDecl>,
+    /// A definition's site is its signature or first clause.
     #[serde(serialize_with = "crate::sorted::map")]
     defined: HashMap<Symbol, ModuleSite>,
 }
@@ -261,6 +258,7 @@ impl Environment {
 }
 
 pub(crate) struct Inferred {
+    pub(crate) environment: Environment,
     pub(crate) program: crate::typed::Program,
     pub(crate) visible_constructors: HashMap<ModuleId, HashSet<Symbol>>,
 }
@@ -268,41 +266,36 @@ pub(crate) struct Inferred {
 pub(crate) fn type_check_after(
     mut program: n::Program,
     cx: &mut Context,
-    environment: &mut Environment,
+    environment: Environment,
     earlier: &HashMap<Symbol, n::Data>,
 ) -> Result<Inferred, Diagnostic> {
-    let facts = infer(&program, cx, environment, earlier)
-        .map_err(|errors| errors.into_diagnostic(|module| cx.source(module)))?;
+    cx.report(declared::check(&program, &cx.target, &cx.symbols))?;
+    let dbg_shown = cx.host.as_ref().and_then(|host| host.dbg_shown);
+    cx.report(effects::check(&program, &cx.symbols, dbg_shown))?;
+
+    let checker = cx.report(Checker::declare_program(
+        environment,
+        &program,
+        earlier,
+        &cx.symbols,
+        &cx.prelude,
+        &cx.sites,
+    ))?;
+    let inferred = checker.infer().map_err(|errors| {
+        errors.map(|error| {
+            let text = cx.source(error.at.module).text();
+            precedence::add_hint(error, &program, text)
+        })
+    });
+    let (environment, facts) = cx.report(inferred)?;
     cx.warnings.keep_imports(&facts.visible_owners);
     let visible_constructors = std::mem::take(&mut program.visible_constructors);
     let program = elaborate::finish(program, facts, &cx.prelude, &mut cx.sites);
     Ok(Inferred {
+        environment,
         program,
         visible_constructors,
     })
-}
-
-fn infer(
-    program: &n::Program,
-    cx: &Context,
-    environment: &mut Environment,
-    earlier: &HashMap<Symbol, n::Data>,
-) -> Result<Facts, PassErrors> {
-    declared::check(program, &cx.target, &cx.symbols)?;
-    let dbg_shown = cx.host.as_ref().and_then(|host| host.dbg_shown);
-    effects::check(program, &cx.symbols, dbg_shown)?;
-    let mut checker = Checker::new(
-        std::mem::take(environment),
-        InferenceProgram { program, earlier },
-        &cx.symbols,
-        &cx.prelude,
-        &cx.sites,
-    )?;
-    let facts = checker
-        .check(program)
-        .map_err(|errors| errors.map(|error| precedence::add_hint(error, program, cx)))?;
-    *environment = checker.take_environment();
-    Ok(facts)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -461,11 +454,6 @@ struct ClauseType {
 struct ExpressionSite {
     site: h::SiteId,
     span: super::ast::Span,
-}
-
-struct InferenceProgram<'a> {
-    program: &'a n::Program,
-    earlier: &'a HashMap<Symbol, n::Data>,
 }
 
 struct ClauseExpectation<'a> {
@@ -734,21 +722,19 @@ fn passable(ty: &h::Type) -> bool {
 }
 
 struct Checker<'a> {
+    program: &'a n::Program,
+    earlier: &'a HashMap<Symbol, n::Data>,
     symbols: &'a Symbols,
     prelude: &'a PreludeIds,
-    infer: Infer,
-    values: HashMap<Symbol, Scheme>,
-    /// Generalization only needs to inspect open schemes for free variables.
-    open: HashSet<Symbol>,
-    constructors: HashMap<Symbol, Scheme>,
-    methods: HashMap<Symbol, Vec<MethodImpl>>,
-    fields: HashMap<Symbol, Vec<FieldImpl>>,
-    data: &'a HashMap<Symbol, n::Data>,
-    earlier: &'a HashMap<Symbol, n::Data>,
-    visible_methods: &'a HashMap<ModuleId, HashSet<Symbol>>,
-    visible_constructors: &'a HashMap<ModuleId, HashSet<Symbol>>,
-    unimported_constructors: &'a HashMap<ModuleId, Vec<UnimportedConstructor>>,
     sites: &'a h::Sites,
+    env: Environment,
+    untyped: Untyped,
+    names: TypeNames<'a>,
+    work: InferenceWork<'a>,
+}
+
+#[derive(Default)]
+struct InferenceWork<'a> {
     pending_methods: Vec<PendingMethod>,
     resolving_requirement: Option<usize>,
     pending_numerals: Vec<PendingNumeral>,
@@ -758,26 +744,18 @@ struct Checker<'a> {
     pending_closings: Vec<PendingClosing>,
     joins: Vec<Join>,
     pending_join_inputs: Vec<Option<PendingJoinInput>>,
-    bounds: HashMap<Symbol, Vec<Bound>>,
-    variable_names: HashMap<Symbol, HashMap<Symbol, u32>>,
-    /// A partial signature constrains inference while leaving its holes open.
-    partial: HashMap<Symbol, h::SignatureDecl>,
     current: Vec<Bound>,
-    names: TypeNames<'a>,
     bound_sites: Vec<BoundSite>,
     /// The innermost result join comes last, and a guard has none.
     return_joins: Vec<Option<usize>>,
     /// The signature of the definition being checked.
     signature: Option<&'a h::SignatureDecl>,
     causes: HashMap<ModuleSite, Cause>,
-    /// A definition's site is its signature or first clause.
-    defined: HashMap<Symbol, ModuleSite>,
     clause_marks: Option<Marks>,
     prefixes: HashMap<h::SiteId, precedence::Prefix>,
     expression_types: Vec<TypedSite>,
     function_inputs: Vec<FunctionInputs>,
     component_uses: Vec<ComponentUse>,
-    untyped: Untyped,
     clause_types: Vec<ClauseType>,
     widenings: Vec<TypedSite>,
     rest_flows: Vec<RestFlow>,

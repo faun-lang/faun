@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 
 use crate::ast::Arrow;
 use crate::check::{CALLBACK_HELP, CALLBACK_NOTE, FUNCTION_USE_NOTE, Ty, View};
-use crate::context::Context;
+
 use crate::diagnostic::{Advised, PassError};
 use crate::hir::LocalId;
 use crate::specialize::{
@@ -31,10 +31,11 @@ use crate::{ModuleId, Symbol, Symbols, typed};
 pub(crate) fn check(
     program: &Program,
     typed: &typed::Program,
-    cx: &Context,
+    package: &[ModuleId],
+    symbols: &Symbols,
 ) -> Result<(), PassError> {
-    check_function_values(program, &cx.package)?;
-    first_effect_misplaced(program, typed, &cx.symbols)
+    check_function_values(program, package)?;
+    first_effect_misplaced(program, typed, symbols)
 }
 
 /// Reject the first effectful function passed to a parameter whose type does
