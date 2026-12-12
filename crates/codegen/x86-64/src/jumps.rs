@@ -22,15 +22,15 @@ pub(crate) fn thread(code: &mut Code<Inst>) {
     // Each round drops an instruction or stops, so this ends: a run that
     // takes a jump's place leaves the run it was copied from unreachable.
     loop {
-        while retarget(code) | drop_redundant(code) {}
-        if !(copy_short_runs(code) | copy_returns(code)) {
+        let incoming = simplify(code);
+        if !(copy_short_runs(code, &incoming) | copy_returns(code)) {
             break;
         }
     }
     // Dropping a branch leaves only a jump or two to fold and nothing to
     // copy, because each copied run is already in place.
     if drop_repeated_compares(code) {
-        while retarget(code) | drop_redundant(code) {}
+        simplify(code);
     }
 }
 
@@ -60,9 +60,8 @@ fn copy_returns(code: &mut Code<Inst>) -> bool {
     copied
 }
 
-fn return_run(code: &Code<Inst>, label: Label, landed: &[bool]) -> Option<Vec<Inst>> {
+fn return_run(code: &Code<Inst>, label: Label, landed: &[u8]) -> Option<Vec<Inst>> {
     let start = code.position(label)?;
-    let mut run = Vec::new();
     for (at, inst) in code
         .insts()
         .get(start..)?
@@ -70,16 +69,15 @@ fn return_run(code: &Code<Inst>, label: Label, landed: &[bool]) -> Option<Vec<In
         .enumerate()
         .take(RETURN_COPIED + 1)
     {
-        if at > 0 && landed[start + at] {
+        if at > 0 && landed[start + at] != 0 {
             return None;
         }
         match *inst {
             Inst::Return => {
-                run.push(*inst);
-                return Some(run);
+                return Some(code.insts()[start..=start + at].to_vec());
             }
             Inst::Jump { .. } | Inst::Call { .. } | Inst::CallRegister { .. } => return None,
-            _ => run.push(*inst),
+            _ => {}
         }
     }
     None
@@ -87,9 +85,7 @@ fn return_run(code: &Code<Inst>, label: Label, landed: &[bool]) -> Option<Vec<In
 
 /// Moving only a run that one jump reaches, and nothing falls into, leaves
 /// the original unreachable, so no code grows.
-fn copy_short_runs(code: &mut Code<Inst>) -> bool {
-    let alone = reached_once(code);
-    let landed = landed_on(code);
+fn copy_short_runs(code: &mut Code<Inst>, incoming: &[u8]) -> bool {
     // All runs are chosen over the unchanged code, so a moved run is never
     // moved again. A run copied whole keeps the jump it ended with, which
     // still lands where it did.
@@ -102,33 +98,16 @@ fn copy_short_runs(code: &mut Code<Inst>) -> bool {
             else {
                 return None;
             };
-            let movable = alone[target.index()]
-                && code
-                    .position(target)
-                    .is_some_and(|start| !has_fallthrough_into(code, start));
-            movable
-                .then(|| short_run(code, target, &landed))
-                .flatten()
-                .map(|run| (at, run))
+            let start = code.position(target)?;
+            if incoming[start] != 1 || has_fallthrough_into(code, start) {
+                return None;
+            }
+            short_run(code, start, incoming).map(|run| (at, run))
         })
         .collect();
     let copied = !runs.is_empty();
     code.replace_all(runs);
     copied
-}
-
-fn reached_once(code: &Code<Inst>) -> Vec<bool> {
-    let mut reached = vec![0u32; code.insts().len() + 1];
-    for inst in code.insts() {
-        if let Inst::Jump { target, .. } | Inst::Call { target } = *inst
-            && let Some(position) = code.position(target)
-        {
-            reached[position] += 1;
-        }
-    }
-    code.labels()
-        .map(|(_, position)| position.is_some_and(|position| reached[position] == 1))
-        .collect()
 }
 
 fn has_fallthrough_into(code: &Code<Inst>, at: usize) -> bool {
@@ -142,9 +121,7 @@ fn has_fallthrough_into(code: &Code<Inst>, at: usize) -> bool {
         )
 }
 
-fn short_run(code: &Code<Inst>, label: Label, landed: &[bool]) -> Option<Vec<Inst>> {
-    let start = code.position(label)?;
-    let mut run = Vec::new();
+fn short_run(code: &Code<Inst>, start: usize, landed: &[u8]) -> Option<Vec<Inst>> {
     for (at, inst) in code
         .insts()
         .get(start..)?
@@ -152,7 +129,7 @@ fn short_run(code: &Code<Inst>, label: Label, landed: &[bool]) -> Option<Vec<Ins
         .enumerate()
         .take(COPIED + 1)
     {
-        if at > 0 && landed[start + at] {
+        if at > 0 && landed[start + at] != 0 {
             return None;
         }
         match *inst {
@@ -163,39 +140,55 @@ fn short_run(code: &Code<Inst>, label: Label, landed: &[bool]) -> Option<Vec<Ins
                 if code.position(target) == Some(start) {
                     return None;
                 }
-                run.push(*inst);
-                return (run.len() > 1).then_some(run);
+                return (at > 0).then(|| code.insts()[start..=start + at].to_vec());
             }
             Inst::Return => {
-                run.push(*inst);
-                return (run.len() > 1).then_some(run);
+                return (at > 0).then(|| code.insts()[start..=start + at].to_vec());
             }
-            _ => run.push(*inst),
+            _ => {}
         }
     }
     None
 }
 
-fn retarget(code: &mut Code<Inst>) -> bool {
-    let mut landed = vec![None; code.labels().len()];
-    let finals: Vec<_> = code
-        .insts()
-        .iter()
-        .map(|inst| match *inst {
-            Inst::Jump { target, .. } => Some(follow_jumps(code, target, &mut landed)),
-            _ => None,
-        })
-        .collect();
-    let mut moved = false;
-    for (inst, landed) in code.insts_mut().iter_mut().zip(finals) {
-        if let (Inst::Jump { target, .. }, Some(landed)) = (inst, landed)
-            && *target != landed
-        {
-            *target = landed;
-            moved = true;
+/// Count the incoming jumps and calls at their final positions. Keep only
+/// changed jumps until the scan ends so every chain sees the same code.
+fn simplify(code: &mut Code<Inst>) -> Vec<u8> {
+    loop {
+        let mut incoming = vec![0u8; code.insts().len() + 1];
+        let mut landed = vec![None; code.labels().len()];
+        let mut changes = Vec::new();
+        for (at, inst) in code.insts().iter().enumerate() {
+            let target = match *inst {
+                Inst::Jump { condition, target } => {
+                    let end = follow_jumps(code, target, &mut landed);
+                    if end != target {
+                        changes.push((
+                            at,
+                            Inst::Jump {
+                                condition,
+                                target: end,
+                            },
+                        ));
+                    }
+                    end
+                }
+                Inst::Call { target } => target,
+                _ => continue,
+            };
+            if let Some(position) = code.position(target) {
+                // Only zero, one and many are distinct.
+                incoming[position] = incoming[position].saturating_add(1);
+            }
+        }
+        let moved = !changes.is_empty();
+        for (at, jump) in changes {
+            code.insts_mut()[at] = jump;
+        }
+        if !drop_redundant(code, &incoming) && !moved {
+            return incoming;
         }
     }
-    moved
 }
 
 /// Labels passed on a chain that ends are cached in `landed`, so a chain
@@ -230,13 +223,12 @@ fn follow_jumps(code: &Code<Inst>, mut label: Label, landed: &mut [Option<Label>
     label
 }
 
-fn drop_redundant(code: &mut Code<Inst>) -> bool {
+fn drop_redundant(code: &mut Code<Inst>, labelled: &[u8]) -> bool {
     let count = code.insts().len();
-    let labelled = landed_on(code);
     let mut kept = vec![true; count];
     let mut reached = true;
     for at in 0..count {
-        reached |= labelled[at];
+        reached |= labelled[at] != 0;
         if !reached {
             kept[at] = false;
             continue;
@@ -250,7 +242,7 @@ fn drop_redundant(code: &mut Code<Inst>) -> bool {
                         condition: None,
                         target: over,
                     }) = code.insts().get(at + 1)
-                    && !labelled[at + 1]
+                    && labelled[at + 1] == 0
                     && code.position(target) == Some(at + 2)
                 {
                     code.insts_mut()[at] = Inst::Jump {
@@ -266,7 +258,9 @@ fn drop_redundant(code: &mut Code<Inst>) -> bool {
         }
     }
     let dropped = kept.iter().any(|&keep| !keep);
-    code.keep(&kept);
+    if dropped {
+        code.keep(&kept);
+    }
     dropped
 }
 
@@ -305,7 +299,7 @@ fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
     let mut kept = vec![true; code.insts().len()];
     let mut flags = None::<Comparison>;
     for (at, &inst) in code.insts().iter().enumerate() {
-        if labelled[at] {
+        if labelled[at] != 0 {
             flags = None;
         }
         if compared_registers(inst).is_some() {
@@ -405,13 +399,13 @@ const fn quiet_write(inst: Inst) -> Quiet {
 
 /// A label that nothing names any more marks only where something used to
 /// land, so positions come from the jumps and calls.
-fn landed_on(code: &Code<Inst>) -> Vec<bool> {
-    let mut labelled = vec![false; code.insts().len() + 1];
+fn landed_on(code: &Code<Inst>) -> Vec<u8> {
+    let mut labelled = vec![0; code.insts().len() + 1];
     for inst in code.insts() {
         if let Inst::Jump { target, .. } | Inst::Call { target } = *inst
             && let Some(position) = code.position(target)
         {
-            labelled[position] = true;
+            labelled[position] = 1;
         }
     }
     labelled
@@ -446,6 +440,33 @@ mod tests {
             ]
         );
         assert_eq!(code.position(second), Some(2));
+    }
+
+    #[test]
+    fn incoming_counts_calls_and_jumps_to_the_same_position() {
+        let mut code = Code::default();
+        let (callee, alias) = (code.label(), code.label());
+        code.push(Inst::Call { target: callee });
+        code.push(jump(Some(Condition::Equal), alias));
+        code.push(Inst::Return);
+        code.bind(callee);
+        code.bind(alias);
+        code.push(Inst::Return);
+        let incoming = simplify(&mut code);
+        assert_eq!(incoming[3], 2);
+    }
+
+    #[test]
+    fn many_calls_cannot_wrap_to_a_single_incoming_edge() {
+        let mut code = Code::default();
+        let callee = code.label();
+        for _ in 0..257 {
+            code.push(Inst::Call { target: callee });
+        }
+        code.bind(callee);
+        code.push(Inst::Return);
+        let incoming = simplify(&mut code);
+        assert!(incoming[257] > 1);
     }
 
     #[test]
