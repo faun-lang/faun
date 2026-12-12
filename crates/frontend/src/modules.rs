@@ -524,6 +524,7 @@ impl Loader {
             .clone();
         let syntax = parse_in(file.text(), source).map_err(|error| error.into_diagnostic(&file))?;
         let root = self.root(loading, &syntax, &path, &file)?;
+        let imports = import_paths(&syntax, &file);
         let id =
             ModuleId(u32::try_from(self.pending.len()).expect("fewer than 2^32 loaded modules"));
         let namespace_text = self.namespace(&path, id);
@@ -544,24 +545,6 @@ impl Loader {
         self.packages_of.push(root.package);
         self.visiting.push(path.clone());
 
-        let syntax = &self.pending[id.index()].syntax;
-        let imports: Vec<_> = syntax
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| match item {
-                Item::Import(import) => Some(ImportPath {
-                    item_index: index,
-                    span: import.span,
-                    parts: syntax.tree[import.path]
-                        .iter()
-                        .map(|part| part.text(file.text()).to_owned())
-                        .collect(),
-                    part_spans: syntax.tree[import.path].iter().map(|part| part.0).collect(),
-                }),
-                _ => None,
-            })
-            .collect();
         let mut linked_imports = Vec::with_capacity(imports.len());
         let standard = self.standard.as_ref().map(|standard| ImportSource {
             path: "std".to_owned(),
@@ -939,6 +922,26 @@ pub(crate) fn decoded(parts: &[Span], file: &Source) -> String {
         .map(|part| {
             crate::literal::decode_text(part.text(file.text()))
                 .expect("literals were validated while parsing")
+        })
+        .collect()
+}
+
+fn import_paths(syntax: &Module, file: &Source) -> Vec<ImportPath> {
+    syntax
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            Item::Import(import) => Some(ImportPath {
+                item_index: index,
+                span: import.span,
+                parts: syntax.tree[import.path]
+                    .iter()
+                    .map(|part| part.text(file.text()).to_owned())
+                    .collect(),
+                part_spans: syntax.tree[import.path].iter().map(|part| part.0).collect(),
+            }),
+            _ => None,
         })
         .collect()
 }
