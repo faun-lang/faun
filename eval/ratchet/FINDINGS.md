@@ -4,7 +4,7 @@ Lessons the measurements have taught, for whoever tries the next idea. Read
 the rejected experiments before repeating one: each says what it cost and
 what would have to change first. [log.tsv](log.tsv) has every evaluation
 with its score and verdict, the commit history has what was merged and what
-it gained, and `just standings` writes where Faun stands beside C today.
+it gained, and `just eval::standings` writes where Faun stands beside C today.
 
 ## What moves the score
 

@@ -1,7 +1,7 @@
 # Standings
 
 Faun at `999600c` beside each program's C twin, from the report of
-2026-12-04; `just standings` writes this file and
+2026-12-04; `just eval::standings` writes this file and
 [eval/RATCHET.md](../RATCHET.md) says what is measured. Speed is counted in
 instructions on x86-64, fuel on wasm32 and cycles on the 6502; memory
 and sizes are bytes. K, M and G are thousands, millions and billions.
