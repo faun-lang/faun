@@ -18,10 +18,10 @@ use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use crate::Source;
 use crate::ast::Item;
 use crate::diagnostic::{Diagnostic, Location, Unplaced};
 use crate::modules::{HeaderDependency, decoded, header_fields, module_base};
-use crate::{Sources, parse_in};
 
 pub(crate) use errors::PackageError;
 pub use errors::UrlError;
@@ -565,16 +565,11 @@ pub struct DependencySpec {
 ///
 /// # Errors
 /// Reports an unreadable module or invalid header fields.
-///
-/// # Panics
-/// The source collection always contains the module just inserted.
 pub fn dependencies(root: &Path) -> Result<Vec<DependencySpec>, Diagnostic> {
     let text = std::fs::read_to_string(root)
         .map_err(|error| Diagnostic::new(format!("cannot read `{}`: {error}", root.display())))?;
-    let mut sources = Sources::default();
-    let source = sources.add(root.to_path_buf(), text.clone());
-    let file = sources.get(source).expect("the source just added");
-    let Ok(module) = parse_in(&text, source) else {
+    let file = Source::detached(root, text);
+    let Ok(module) = faun_syntax::parse(file.text()) else {
         return Ok(Vec::new());
     };
     let Some(header) = module.items.iter().find_map(|item| match item {
@@ -583,15 +578,15 @@ pub fn dependencies(root: &Path) -> Result<Vec<DependencySpec>, Diagnostic> {
     }) else {
         return Ok(Vec::new());
     };
-    header_fields(header, &module.tree, file)?
+    header_fields(header, &module.tree, &file)?
         .into_iter()
         .map(|HeaderDependency { dependency, scope }| {
-            let written = decoded(&module.tree[dependency.path], file);
+            let written = decoded(&module.tree[dependency.path], &file);
             Ok(DependencySpec {
-                name: dependency.name.text(&text).to_owned(),
+                name: dependency.name.text(file.text()).to_owned(),
                 written,
                 scope,
-                location: Location::of(file, dependency.span),
+                location: Location::of(&file, dependency.span),
             })
         })
         .collect()

@@ -25,8 +25,9 @@ use super::ast::{
 };
 use super::diagnostic::Diagnostic;
 use super::packages::{DependencyScope, PackageError, PackageUrl, Packages};
+use super::parse::parse_module;
 use super::spelling::closest;
-use super::{Source, SourceId, Sources, Symbol, Symbols, parse_in};
+use super::{Source, SourceId, Sources, Symbol, Symbols};
 use errors::{LoadError, ModuleFileError, NotExportedCause, OtherName};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -516,13 +517,8 @@ impl Loader {
             self.standard_root = path.parent().map(Path::to_path_buf);
         }
         let text = read_source(&path, built_in)?;
-        let source = self.sources.add(self.shown(&path), text);
-        let file = self
-            .sources
-            .get(source)
-            .expect("the source just added")
-            .clone();
-        let syntax = parse_in(file.text(), source).map_err(|error| error.into_diagnostic(&file))?;
+        let file = self.sources.insert(self.shown(&path), text);
+        let syntax = parse_module(&file)?;
         let root = self.root(loading, &syntax, &path, &file)?;
         let imports = import_paths(&syntax, &file);
         let id =
@@ -535,7 +531,7 @@ impl Loader {
         self.pending.push(LoadedModule {
             id,
             path: path.clone(),
-            source,
+            source: file.id(),
             syntax,
             namespace,
             scope: Interface::default(),
