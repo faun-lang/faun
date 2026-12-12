@@ -125,7 +125,7 @@ impl Specializer<'_> {
         let view = self
             .method_key(self.prelude.order_le, order, &[], bool_ty)
             .or_defect_at(site)?;
-        self.request(view.clone());
+        self.work.add(view.clone());
         let compared = Expr {
             module,
             span,
@@ -237,7 +237,7 @@ impl Specializer<'_> {
                     signature,
                     instance: Instance::Written,
                 };
-                self.request(key.clone());
+                self.work.add(key.clone());
                 let arguments = arguments
                     .iter()
                     .zip(&key.signature.parameters)
