@@ -1508,7 +1508,7 @@ def standings(report):
         "# Standings",
         "",
         f"Faun at `{commit}` beside each program's C twin, from the report of",
-        f"{report['started'][:10]}; `just standings` writes this file and",
+        f"{report['started'][:10]}; `just eval::standings` writes this file and",
         "[RATCHET.md](../RATCHET.md) says what is measured. Speed is counted in",
         "instructions on x86-64, fuel on wasm32 and cycles on the 6502; memory",
         "and sizes are bytes. K, M and G are thousands, millions and billions.",
@@ -1854,5 +1854,7 @@ if __name__ == "__main__":
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         sys.exit("the evaluator measures on x86-64 Linux")
     if "WASI_CC" not in os.environ or "SIM65" not in os.environ:
-        sys.exit("run in the evaluator's shell: nix develop .#eval, or just eval")
+        sys.exit(
+            "run in the evaluator's shell: nix develop .#eval, or just eval::compare"
+        )
     sys.exit(0 if evaluate(args) else 1)

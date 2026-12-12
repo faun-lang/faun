@@ -252,7 +252,7 @@ not go out of date. Prefer one more `expect` to a sentence of comment.
   allocation into liveness and assignment". Reasons go in the body.
 - One kind of change to a commit. A rename, a restructuring and a
   behaviour change are three commits.
-- A refactor must not change what the compiler produces. `just eval`
+- A refactor must not change what the compiler produces. `just eval::compare`
   should report every program identical.
 
 ## When you touch a file

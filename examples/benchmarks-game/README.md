@@ -26,16 +26,16 @@ is made, leaving buffering to the host.
 Each folder holds `main.fn`, the game's C program as `main.c`, and the
 game's output at a small size, which the tests hold the Faun program to.
 
-For comparing compilers, see [eval/RATCHET.md](../../eval/RATCHET.md): `just eval`
+For comparing compilers, see [eval/RATCHET.md](../../eval/RATCHET.md): `just eval::compare`
 scores a revision against main on every target, these programs among its
 suite, and `eval/ratchet/standings.md` holds them beside C there.
 
 ## Running
 
 ```console
-$ just benchmarks-game
-$ just benchmarks-game --only fasta --runs 5 --cpu 3
-$ just benchmarks-game --game
+$ just eval::benchmarks-game
+$ just eval::benchmarks-game --only fasta --runs 5 --cpu 3
+$ just eval::benchmarks-game --game
 ```
 
 Each program is built, checked against the game's output, and run
