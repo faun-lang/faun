@@ -493,8 +493,10 @@ fn repository_programs() -> Vec<SourceFile> {
         }
     }
     let mut found = Vec::new();
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    gather(&crates, &mut found);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for directory in ["crates", "std", "examples", "eval"] {
+        gather(&root.join(directory), &mut found);
+    }
     assert!(found.len() > 20, "the repository's programs are found");
     found
 }
