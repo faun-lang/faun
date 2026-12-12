@@ -12,7 +12,15 @@ The tree is the source as written, so a formatter or a linter reads the same tre
 
 Nothing is desugared here. The frontend desugars as it resolves names into its own tree.
 
-A lenient parse returns a module however much of the source reads, for a file that is being written. Each line that does not read is an error item at its span.
+Use `parse` to require a valid module. For a formatter or linter, `parse_file` keeps the tokens and the tree together. It borrows the original source so spans also cover the exact spelling of comments and whitespace. A failed line becomes an error item, and `file.errors` contains the diagnostics.
+
+```rust
+let file = faun_syntax::parse_file("id(x) -> x  # identity\n").unwrap();
+assert!(file.errors.is_empty());
+for span in file.comments() {
+    assert_eq!(span.text(file.source()), "# identity");
+}
+```
 
 `cargo bench -p faun-syntax --bench parse` times lexing and parsing.
 
