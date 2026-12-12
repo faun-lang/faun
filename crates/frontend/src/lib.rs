@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use context::Context;
 use host::Main;
-use library::{Earlier, Library, LoadedWithLibrary};
+use library::{Library, LoadedWithLibrary, Names, Types};
 use modules::{LoadedProgram, Loader};
 use packages::Packages;
 use platform::DebugMode;
@@ -131,7 +131,8 @@ fn check_loaded(
 ) -> Result<WithWarnings<Package>, Diagnostic> {
     let LoadedWithLibrary {
         loaded,
-        mut earlier,
+        names,
+        types,
     } = package;
     let main = Main::find_in(&loaded)?;
     let facts = test_uses::Facts::of(&loaded);
@@ -139,14 +140,14 @@ fn check_loaded(
     let ResolvedProgram {
         program,
         context: mut cx,
-    } = resolve_after(loaded, &mut earlier, platform.debug())?;
+    } = resolve_after(loaded, names, platform.debug())?;
     test_uses::check(&program, &cx, &facts)?;
     unused_definitions::warn(&program, &entrances, &mut cx);
     let program = host::sign_main(program, &cx, main.as_ref());
     lower(
         program,
         cx,
-        earlier,
+        types,
         main.as_ref(),
         platform.source_locations(),
     )
@@ -304,7 +305,8 @@ pub fn lower_tests_to_barb_using(
 ) -> Result<WithWarnings<Tests>, Diagnostic> {
     let LoadedWithLibrary {
         mut loaded,
-        mut earlier,
+        names,
+        types,
     } = load_package(source, platform, packages)?;
     let application = Main::find_in(&loaded)?;
     let main = expectations::main(&mut loaded);
@@ -313,7 +315,7 @@ pub fn lower_tests_to_barb_using(
     let ResolvedProgram {
         program,
         context: mut cx,
-    } = resolve_after(loaded, &mut earlier, platform.debug())?;
+    } = resolve_after(loaded, names, platform.debug())?;
     test_uses::check(&program, &cx, &facts)?;
     unused_definitions::warn(&program, &entrances, &mut cx);
     let program = host::sign_main(program, &cx, application.as_ref());
@@ -321,13 +323,8 @@ pub fn lower_tests_to_barb_using(
         program,
         expectations,
     } = expectations::enter(program, &mut cx, &main, reporting);
-    let WithWarnings { output, warnings } = lower(
-        program,
-        cx,
-        earlier,
-        Some(&main),
-        platform.source_locations(),
-    )?;
+    let WithWarnings { output, warnings } =
+        lower(program, cx, types, Some(&main), platform.source_locations())?;
     let Package::Application(barb) = output else {
         unreachable!("the expectations' runner is an application")
     };
@@ -374,38 +371,37 @@ pub struct ResolvedProgram {
 /// # Errors
 /// Reports missing declarations, duplicate declarations or unresolved names.
 pub fn resolve(loaded: LoadedProgram) -> Result<ResolvedProgram, Diagnostic> {
-    resolve_after(loaded, &mut Earlier::default(), DebugMode::Disabled)
+    resolve_after(loaded, Names::default(), DebugMode::Disabled)
 }
 
 fn resolve_after(
     mut loaded: LoadedProgram,
-    earlier: &mut Earlier,
+    mut names: Names,
     debug: DebugMode,
 ) -> Result<ResolvedProgram, Diagnostic> {
-    let prelude = match earlier.prelude.take() {
+    let prelude = match names.prelude {
         Some(prelude) => prelude,
         None => blessed::PreludeIds::find_in(&loaded)?,
     };
     let host = host::HostIds::find_in(&loaded);
-    let dbg = debug::written_as(&loaded, debug);
-    let mut sites = std::mem::take(&mut earlier.sites);
+    let (implicit, dbg) = debug::prelude(&mut loaded, debug);
     let mut warnings = Warnings::default();
-    let modules = earlier.resolution.resolve(resolve::ResolutionInput {
+    let input = modules::LoadedSources {
         modules: &loaded.modules,
-        from: earlier.modules,
-        package: &loaded.package,
-        prelude: loaded.prelude,
-        dbg,
         sources: &loaded.sources,
         symbols: &mut loaded.symbols,
-        sites: &mut sites,
-        warnings: &mut warnings,
-    })?;
-    earlier.modules = loaded.modules.len();
+    };
+    let mut program = names.resolution.resolve(
+        input,
+        &loaded.package,
+        &implicit,
+        &mut names.sites,
+        &mut warnings,
+    )?;
     let mut cx = Context {
         sources: loaded.sources,
         symbols: loaded.symbols,
-        sites,
+        sites: names.sites,
         module_sources: loaded.modules.iter().map(|module| module.source).collect(),
         package: loaded.package,
         target: loaded.target,
@@ -413,11 +409,10 @@ fn resolve_after(
         host: Some(host),
         warnings,
     };
-    let mut program = hir::Program { modules };
     if let Some(dbg) = dbg {
         debug::locate(&mut program, dbg, debug, &mut cx);
     }
-    let program = builders::desugar(program, &mut cx, &mut earlier.pairings);
+    let program = builders::desugar(program, &mut cx.sites, &mut names.pairings);
     Ok(ResolvedProgram {
         program,
         context: cx,
@@ -427,12 +422,12 @@ fn resolve_after(
 fn lower(
     program: hir::Program,
     mut cx: Context,
-    mut earlier: Earlier,
+    mut types: Types,
     main: Option<&Main>,
     source_locations: bool,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
-    checked_after(program, &mut cx, &mut earlier)?;
-    let mut typed = earlier.typed;
+    checked_after(program, &mut cx, &mut types)?;
+    let mut typed = types.typed;
     let entry = main
         .map(|main| host::start(&mut typed, &mut cx, main))
         .transpose()?;
@@ -462,22 +457,21 @@ fn lower(
 /// # Errors
 /// Reports type errors and non-exhaustive clauses.
 pub fn checked(program: hir::Program, cx: &mut Context) -> Result<typed::Program, Diagnostic> {
-    let mut earlier = Earlier::default();
-    checked_after(program, cx, &mut earlier)?;
-    Ok(earlier.typed)
+    let mut types = Types::default();
+    checked_after(program, cx, &mut types)?;
+    Ok(types.typed)
 }
 
 fn checked_after(
     program: hir::Program,
     cx: &mut Context,
-    earlier: &mut Earlier,
+    types: &mut Types,
 ) -> Result<(), Diagnostic> {
     let program = declarations::normalize(program);
     let program = derive::requested(program, cx)?;
     let visible_constructors = program.visible_constructors.clone();
-    let typed =
-        check::type_check_after(program, cx, &mut earlier.environment, &earlier.typed.data)?;
-    let whole = &mut earlier.typed;
+    let typed = check::type_check_after(program, cx, &mut types.environment, &types.typed.data)?;
+    let whole = &mut types.typed;
     let from = whole.functions.len();
     whole.functions.extend(typed.functions);
     whole.data.extend(typed.data);
