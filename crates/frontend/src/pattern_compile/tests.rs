@@ -51,7 +51,7 @@ fn preserves_numeral_and_guard_decisions() {
             row(Pattern::Wild, &checked),
         ];
         let plan = compiler.plan(&rows, &subjects, &mut 1).unwrap();
-        assert_eq!(plan.tests_numerals(), tested);
+        assert_eq!(matches!(plan, Decision::Numeral { .. }), tested);
         assert_eq!(matches!(plan, Decision::Match { .. }), !tested);
     }
     let mut guarded = row(Pattern::Wild, &checked);

@@ -9,7 +9,6 @@
 )]
 
 use rustc_hash::FxHashMap as HashMap;
-use std::collections::BTreeSet;
 
 use barb::{Atom, Builder, CtorId, FnId, TypeId};
 
@@ -69,39 +68,19 @@ pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Defi
     })
 }
 
-struct Widening {
-    constructor: Option<Symbol>,
-    fields: Vec<FieldWidening>,
-}
-
-struct FieldWidening {
-    source: Type,
-    target: Type,
-}
-
-fn pair_fields(source: Vec<Type>, target: impl IntoIterator<Item = Type>) -> Vec<FieldWidening> {
-    source
-        .into_iter()
-        .zip(target)
-        .map(|(source, target)| FieldWidening { source, target })
-        .collect()
-}
+mod plan;
+use plan::{FieldWidening, Plan};
 
 struct Lowerer<'a> {
     cx: &'a Context,
     prelude: &'a PreludeIds,
     program: p::Program,
-    types: BTreeSet<Type>,
-    unexpanded: Vec<Type>,
+    plan: Plan,
     type_ids: HashMap<Type, TypeId>,
     constructor_ids: HashMap<(Symbol, Type), CtorId>,
     record_constructor_ids: HashMap<Type, CtorId>,
-    record_wrappers: HashMap<Type, Type>,
     function_ids: HashMap<FunctionKey, FnId>,
-    widenings: BTreeSet<(Type, Type)>,
     widen_ids: HashMap<(Type, Type), FnId>,
-    /// Each unreachable list split has a helper with result type `[]`.
-    unreachables: BTreeSet<Type>,
     unreachable_ids: HashMap<Type, FnId>,
     /// Comparisons are absent unless the program matches a numeral.
     numerals: Option<Numerals>,
@@ -111,27 +90,22 @@ struct Lowerer<'a> {
 
 impl<'a> Lowerer<'a> {
     fn new(program: p::Program, cx: &'a Context) -> Result<Self, PassError> {
-        let mut lowerer = Self {
+        let plan = plan::discover(&program, cx)?;
+        Ok(Self {
+            plan,
             cx,
             prelude: &cx.prelude,
             program,
-            types: BTreeSet::new(),
-            unexpanded: Vec::new(),
             type_ids: HashMap::default(),
             constructor_ids: HashMap::default(),
             record_constructor_ids: HashMap::default(),
-            record_wrappers: HashMap::default(),
             function_ids: HashMap::default(),
-            widenings: BTreeSet::new(),
             widen_ids: HashMap::default(),
-            unreachables: BTreeSet::new(),
             unreachable_ids: HashMap::default(),
             numerals: None,
             output: barb::Program::default(),
             source_locations: false,
-        };
-        lowerer.discover()?;
-        Ok(lowerer)
+        })
     }
 
     fn lower(mut self) -> Result<barb::Program, PassError> {
@@ -158,7 +132,7 @@ impl<'a> Lowerer<'a> {
         self.define_types()?;
         self.declare_functions();
         self.define_functions();
-        self.define_widenings()?;
+        self.define_widenings();
         self.define_unreachables();
         // Barb validation failures indicate a compiler bug.
         let entry = self.function_ids[entry];
@@ -166,262 +140,8 @@ impl<'a> Lowerer<'a> {
         Ok(entry)
     }
 
-    fn discover(&mut self) -> Result<(), PassError> {
-        let functions = std::mem::take(&mut self.program.functions);
-        let found = functions
-            .iter()
-            .try_for_each(|function| self.discover_in(function).or_defect_at(function.site));
-        self.program.functions = functions;
-        found
-    }
-
-    fn discover_in(&mut self, function: &p::Function) -> Result<(), StepError> {
-        let result = function.key.signature.result;
-        for parameter in &function.key.signature.parameters {
-            self.collect_type(*parameter)?;
-        }
-        self.collect_type(result)?;
-        if let p::Definition::Body(decision) = &function.definition {
-            self.collect_decision(decision, result)?;
-        }
-        // A declared type can introduce more declared types through its fields.
-        while let Some(ty) = self.unexpanded.pop() {
-            let TypeKind::Named(name, _) = ty.kind() else {
-                continue;
-            };
-            let constructors = ty.constructors(&self.program.data, &self.cx.symbols)?;
-            for (_, fields) in &constructors {
-                for field in fields {
-                    self.collect_type(*field)?;
-                }
-            }
-            if self.program.data[name].wrapper.is_some()
-                && let [(_, fields)] = constructors.as_slice()
-                && let [field] = fields.as_slice()
-                && matches!(field.kind(), TypeKind::Record(_))
-            {
-                self.record_wrappers.insert(ty, *field);
-            }
-        }
-        Ok(())
-    }
-
-    fn collect_decision(
-        &mut self,
-        decision: &Decision,
-        result_type: Type,
-    ) -> Result<(), StepError> {
-        match decision {
-            Decision::Body { body, .. } => self.collect_body(body, result_type)?,
-            Decision::Match { owner, arms, .. } => {
-                self.collect_type(*owner)?;
-                for arm in arms {
-                    self.collect_decision(&arm.decision, result_type)?;
-                }
-            }
-            Decision::Record {
-                owner, decision, ..
-            } => {
-                self.collect_type(*owner)?;
-                self.collect_decision(decision, result_type)?;
-            }
-            Decision::Let {
-                subject, decision, ..
-            } => {
-                self.collect_body(subject, result_type)?;
-                self.collect_decision(decision, result_type)?;
-            }
-            Decision::Guard {
-                condition,
-                otherwise,
-                matched: yes,
-                ..
-            } => {
-                self.collect_body(condition, result_type)?;
-                self.collect_decision(otherwise, result_type)?;
-                self.collect_decision(yes, result_type)?;
-            }
-            Decision::Numeral {
-                equal, otherwise, ..
-            } => {
-                self.collect_type(Type::named(self.prelude.bool_, Vec::new()))?;
-                self.collect_decision(equal, result_type)?;
-                self.collect_decision(otherwise, result_type)?;
-            }
-            Decision::Split { decision, .. } => {
-                self.collect_type(Type::named(self.prelude.nat, Vec::new()))?;
-                self.collect_decision(decision, result_type)?;
-            }
-            Decision::Unreachable { ty, .. } => {
-                self.collect_type(Type::empty())?;
-                self.unreachables.insert(*ty);
-            }
-        }
-        Ok(())
-    }
-
-    fn collect_body(&mut self, body: &p::Body, result_type: Type) -> Result<(), StepError> {
-        for binding in &body.bindings {
-            match &binding.value {
-                p::Bound::Value(value) => self.collect_expr(value, result_type)?,
-                p::Bound::Match { subject, decision } => {
-                    self.collect_expr(subject, result_type)?;
-                    self.collect_decision(decision, result_type)?;
-                }
-                p::Bound::If { condition, yes, no } => {
-                    self.collect_expr(condition, result_type)?;
-                    self.collect_body(yes, result_type)?;
-                    self.collect_body(no, result_type)?;
-                }
-            }
-        }
-        Ok(self.collect_expr(&body.result, result_type)?)
-    }
-
-    fn collect_expr(&mut self, expression: &Expr, result_type: Type) -> Result<(), PassError> {
-        self.collect_within(expression, result_type)
-            .or_defect_at(expression.site())
-    }
-
-    fn collect_within(&mut self, expression: &Expr, result_type: Type) -> Result<(), StepError> {
-        self.collect_type(expression.ty)?;
-        match &expression.kind {
-            ExprKind::Function(_, never)
-            | ExprKind::ConstructorFunction(_, never)
-            | ExprKind::Invoke(.., never)
-            | ExprKind::Lambda(.., never) => never.absurd(),
-            ExprKind::Block(_) => unreachable!("pattern compiling takes a block's bindings out"),
-            ExprKind::If(..) | ExprKind::Is(..) | ExprKind::Match(..) => {
-                unreachable!("pattern compiling binds each `if` on its own")
-            }
-            ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_) => {}
-            ExprKind::Construct(_, fields) | ExprKind::DirectCall(_, fields) => {
-                for field in fields {
-                    self.collect_expr(field, result_type)?;
-                }
-            }
-            ExprKind::Connective(_, left, right) => {
-                self.collect_expr(left, result_type)?;
-                self.collect_expr(right, result_type)?;
-            }
-            ExprKind::Record(fields) => {
-                for (_, field) in fields {
-                    self.collect_expr(field, result_type)?;
-                }
-            }
-            ExprKind::Tuple(members) => {
-                for member in members {
-                    self.collect_expr(member, result_type)?;
-                }
-            }
-            ExprKind::Update(base, fields) => {
-                self.collect_expr(base, result_type)?;
-                for (_, field) in fields {
-                    self.collect_expr(field, result_type)?;
-                }
-            }
-            ExprKind::Project(receiver, _) => self.collect_expr(receiver, result_type)?,
-            ExprKind::Return(value) => self.collect_expr(value, result_type)?,
-            // An early `Err` may need widening to the function's result type.
-            ExprKind::Try(value) => {
-                self.collect_expr(value, result_type)?;
-                if let (TypeKind::Named(_, taken), TypeKind::Named(_, result_types)) =
-                    (value.ty.kind(), result_type.kind())
-                    && let ([_, from], [_, to]) = (taken.as_slice(), result_types.as_slice())
-                {
-                    self.collect_type(result_type)?;
-                    self.collect_widening(*from, *to)?;
-                }
-            }
-            ExprKind::Widen(value) => {
-                self.collect_expr(value, result_type)?;
-                self.collect_widening(value.ty, expression.ty)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn collect_widening(&mut self, from: Type, to: Type) -> Result<(), Defect> {
-        if from == to || !self.widenings.insert((from, to)) {
-            return Ok(());
-        }
-        self.collect_type(from)?;
-        self.collect_type(to)?;
-        for FieldWidening { source, target } in self
-            .widening_fields(from, to)?
-            .into_iter()
-            .flat_map(|widening| widening.fields)
-        {
-            self.collect_widening(source, target)?;
-        }
-        Ok(())
-    }
-
-    fn widening_fields(&self, from: Type, to: Type) -> Result<Vec<Widening>, Defect> {
-        if let (Some(source), Some(target)) = (from.members(), to.members()) {
-            return Ok(vec![Widening {
-                constructor: None,
-                fields: pair_fields(source, target),
-            }]);
-        }
-        let target = to.constructors(&self.program.data, &self.cx.symbols)?;
-        from.constructors(&self.program.data, &self.cx.symbols)?
-            .into_iter()
-            .map(|(constructor, fields)| {
-                let (_, widened) = target
-                    .iter()
-                    .find(|(found, _)| *found == constructor)
-                    .ok_or_else(|| {
-                        defect("a widened type lacks one of its source's constructors")
-                    })?;
-                Ok(Widening {
-                    constructor: Some(constructor),
-                    fields: pair_fields(fields, widened.iter().copied()),
-                })
-            })
-            .collect()
-    }
-
-    fn collect_type(&mut self, ty: Type) -> Result<(), Defect> {
-        if !self.types.insert(ty) {
-            return Ok(());
-        }
-        match ty.kind() {
-            TypeKind::Named(name, _) => {
-                if !self.program.data.contains_key(name) {
-                    return Err(defect(format!(
-                        "type `{}` has no data declaration",
-                        self.cx.symbols.text(*name)
-                    )));
-                }
-                self.unexpanded.push(ty);
-            }
-            TypeKind::Function(..) => {
-                return Err(defect(
-                    "a function is never a value once its callbacks are specialized",
-                ));
-            }
-            TypeKind::Variants(tags) => {
-                for field in tags.iter().flat_map(|(_, fields)| fields) {
-                    self.collect_type(*field)?;
-                }
-            }
-            TypeKind::Record(fields) => {
-                for (_, field) in fields {
-                    self.collect_type(*field)?;
-                }
-            }
-            TypeKind::Tuple(members) => {
-                for member in members {
-                    self.collect_type(*member)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn declare_types(&mut self) {
-        for ty in &self.types {
+        for ty in &self.plan.types {
             let name = type_name(*ty, &self.cx.symbols);
             let id = if matches!(
                 ty.kind(),
@@ -436,15 +156,18 @@ impl<'a> Lowerer<'a> {
     }
 
     fn define_types(&mut self) -> Result<(), Defect> {
-        let types: Vec<_> = self.types.iter().copied().collect();
+        let types: Vec<_> = self.plan.types.iter().copied().collect();
         for ty in types {
             let id = self.type_ids[&ty];
             match ty.kind() {
-                TypeKind::Named(_, _) if self.record_wrappers.contains_key(&ty) => {
+                TypeKind::Named(_, _) if self.plan.record_wrappers.contains_key(&ty) => {
                     self.define_record_wrapper(ty, id);
                 }
                 TypeKind::Named(_, _) | TypeKind::Variants(_) => {
-                    let constructors = ty.constructors(&self.program.data, &self.cx.symbols)?;
+                    let constructors = match ty.kind() {
+                        TypeKind::Variants(tags) => tags,
+                        _ => &self.plan.named[&ty],
+                    };
                     let variants: Vec<_> = constructors
                         .iter()
                         .map(|(name, fields)| {
@@ -509,7 +232,7 @@ impl<'a> Lowerer<'a> {
         let TypeKind::Named(name, _) = ty.kind() else {
             unreachable!("a record wrapper is a named type")
         };
-        let TypeKind::Record(fields) = self.record_wrappers[&ty].kind() else {
+        let TypeKind::Record(fields) = self.plan.record_wrappers[&ty].kind() else {
             unreachable!("record wrappers map to record types")
         };
         let fields = self.named_fields(fields);
@@ -553,13 +276,13 @@ impl<'a> Lowerer<'a> {
             }
             self.function_ids.insert(function.key.clone(), id);
         }
-        for (from, to) in &self.widenings {
+        for (from, to) in self.plan.widenings.keys() {
             let id = self
                 .output
                 .declare("widen", &[self.type_ids[from]], self.type_ids[to]);
             self.widen_ids.insert((*from, *to), id);
         }
-        for list in &self.unreachables {
+        for list in &self.plan.unreachables {
             let id = self.output.declare(
                 "unreachable",
                 &[self.type_ids[list]],
@@ -578,16 +301,14 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn define_widenings(&mut self) -> Result<(), Defect> {
-        let widenings: Vec<_> = self.widenings.iter().copied().collect();
-        for (from, to) in widenings {
-            let plan = self.widening_fields(from, to)?;
+    fn define_widenings(&mut self) {
+        for (&(from, to), plan) in &self.plan.widenings {
             let id = self.widen_ids[&(from, to)];
             let context = EmitContext {
                 type_ids: &self.type_ids,
                 constructor_ids: &self.constructor_ids,
                 record_constructor_ids: &self.record_constructor_ids,
-                record_wrappers: &self.record_wrappers,
+                record_wrappers: &self.plan.record_wrappers,
                 function_ids: &self.function_ids,
                 widen_ids: &self.widen_ids,
                 unreachable_ids: &self.unreachable_ids,
@@ -630,25 +351,22 @@ impl<'a> Lowerer<'a> {
                 )
             });
         }
-        Ok(())
     }
 
     fn define_functions(&mut self) {
+        self.numerals = self.plan.needs_numerals.then(|| self.define_numerals());
         let functions = std::mem::take(&mut self.program.functions);
         for function in functions {
             let p::Definition::Body(decision) = function.definition else {
                 continue;
             };
-            if decision.tests_numerals() && self.numerals.is_none() {
-                self.numerals = Some(self.define_numerals());
-            }
             let function_id = self.function_ids[&function.key];
             let result_type = &function.key.signature.result;
             let context = EmitContext {
                 type_ids: &self.type_ids,
                 constructor_ids: &self.constructor_ids,
                 record_constructor_ids: &self.record_constructor_ids,
-                record_wrappers: &self.record_wrappers,
+                record_wrappers: &self.plan.record_wrappers,
                 function_ids: &self.function_ids,
                 widen_ids: &self.widen_ids,
                 unreachable_ids: &self.unreachable_ids,
