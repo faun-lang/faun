@@ -5,9 +5,11 @@
 //! The compiler build stores its result with [`Library::write`] so later
 //! compiles can use [`Library::read`] to skip checking it again.
 
+use crate::standard;
 use rustc_hash::FxHashSet as HashSet;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::blessed::PreludeIds;
 use crate::check;
@@ -48,7 +50,7 @@ impl Types {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Library {
+struct Library {
     loader: Loader,
     names: Names,
     types: Types,
@@ -60,40 +62,55 @@ pub(crate) struct LoadedWithLibrary {
     pub(crate) types: Types,
 }
 
-pub(crate) enum StandardLibrary<'a> {
-    Sources,
-    Snapshot(&'a [u8]),
+static SNAPSHOT: OnceLock<&'static [u8]> = OnceLock::new();
+
+/// Builds the snapshot from the built-in sources regardless of `FAUN_STD`.
+///
+/// # Errors
+/// Reports errors loading or checking the standard package.
+pub fn standard_snapshot() -> Result<Vec<u8>, Diagnostic> {
+    let modules = Loader::standard(&standard::built_in_root())?;
+    let library = Library::check(modules)?;
+    Ok(library.write())
 }
 
-impl StandardLibrary<'_> {
-    pub(crate) fn load_package(
-        self,
-        entry: &Path,
-        host: &Path,
-        packages: Packages,
-    ) -> Result<LoadedWithLibrary, Diagnostic> {
-        if let Self::Snapshot(bytes) = self {
-            let library = Library::read(bytes)?;
+/// Uses [`standard_snapshot`]'s bytes unless `FAUN_STD` selects other sources.
+pub fn use_standard_snapshot(snapshot: &'static [u8]) {
+    let _ = SNAPSHOT.set(snapshot);
+}
+
+pub(crate) fn load_package(
+    entry: &Path,
+    host: &Path,
+    packages: Packages,
+) -> Result<LoadedWithLibrary, Diagnostic> {
+    let library = Library::load(crate::standard_path(), entry, SNAPSHOT.get().copied())?;
+    library.load_package(entry, host, packages)
+}
+
+impl Library {
+    fn load(root: &Path, entry: &Path, snapshot: Option<&[u8]>) -> Result<Self, Diagnostic> {
+        if let Some(bytes) = snapshot
+            && root == standard::built_in_root()
+        {
+            let library = Self::read(bytes)?;
             if !library.loader.contains(entry) {
-                return library.load_package(entry, host, packages);
+                return Ok(library);
             }
         }
+        let loader = Loader::standard(root)?;
         // A package inside the library needs its own syntax and expectations.
-        let loader = Loader::standard(crate::standard_path())?;
         if loader.contains(entry) {
-            return Ok(LoadedWithLibrary {
-                loaded: loader.load_package(entry, host, packages)?,
+            return Ok(Self {
+                loader,
                 names: Names::default(),
                 types: Types::default(),
             });
         }
-        let library = Library::check(loader)?;
-        library.load_package(entry, host, packages)
+        Self::check(loader)
     }
-}
 
-impl Library {
-    pub(crate) fn check(mut loader: Loader) -> Result<Self, Diagnostic> {
+    fn check(mut loader: Loader) -> Result<Self, Diagnostic> {
         let mut names = Names::default();
         let crate::ResolvedProgram {
             program,
@@ -160,7 +177,7 @@ impl Library {
     ///
     /// # Panics
     /// Serializing a checked library to memory cannot fail.
-    pub(crate) fn write(mut self) -> Vec<u8> {
+    fn write(mut self) -> Vec<u8> {
         self.types.environment.close();
         postcard::to_allocvec(&self).expect("a library is written to memory")
     }
@@ -169,7 +186,7 @@ impl Library {
     ///
     /// # Errors
     /// Reports an unreadable snapshot.
-    pub(crate) fn read(snapshot: &[u8]) -> Result<Self, Diagnostic> {
+    fn read(snapshot: &[u8]) -> Result<Self, Diagnostic> {
         postcard::from_bytes(snapshot).map_err(|error| {
             Diagnostic::new(format!(
                 "the standard library's snapshot is unreadable: {error}"
@@ -177,7 +194,7 @@ impl Library {
         })
     }
 
-    pub(crate) fn load_package(
+    fn load_package(
         self,
         entry: &Path,
         host: &Path,
@@ -239,30 +256,36 @@ mod tests {
         assert!(!library.types.typed.functions.is_empty());
     }
 
-    fn snapshot() -> Vec<u8> {
-        let root = crate::standard::built_in_root();
-        Library::check(Loader::standard(&root).unwrap())
-            .unwrap()
-            .write()
+    #[test]
+    fn only_the_built_in_library_reads_the_snapshot() {
+        let entry = Path::new("app.fn");
+        let invalid = Some([].as_slice());
+        let error = Library::load(&standard::built_in_root(), entry, invalid).unwrap_err();
+        assert!(error.to_string().contains("snapshot is unreadable"));
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("std/std.fn");
+        let library = Library::load(&root, entry, invalid).unwrap();
+        assert!(library.names.prelude.is_some());
     }
 
     #[test]
     fn round_trips_library_snapshot() {
-        let written = snapshot();
+        let written = standard_snapshot().unwrap();
         assert_eq!(Library::read(&written).unwrap().write(), written);
     }
 
     #[test]
     fn snapshot_preserves_compiler_output() {
-        let snapshot = snapshot();
+        let snapshot = standard_snapshot().unwrap();
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
         let mut entries = Vec::new();
         programs(&examples, &mut entries);
         entries.sort();
         let platform = crate::test_platform();
         let host = crate::host_path(&platform).unwrap();
-        let compile = |entry: &Path, library: StandardLibrary<'_>| match library
-            .load_package(entry, &host, Packages::default())
+        let root = standard::built_in_root();
+        let compile = |entry: &Path, bytes: Option<&[u8]>| match Library::load(&root, entry, bytes)
+            .and_then(|library| library.load_package(entry, &host, Packages::default()))
             .and_then(|package| crate::check_loaded(package, &platform))
             .map(|checked| checked.output)
         {
@@ -272,10 +295,10 @@ mod tests {
         };
         let mut built = 0;
         for entry in &entries {
-            let from_text = compile(entry, StandardLibrary::Sources);
+            let from_text = compile(entry, None);
             built += usize::from(matches!(from_text, Ok(Some(_))));
             assert!(
-                compile(entry, StandardLibrary::Snapshot(&snapshot)) == from_text,
+                compile(entry, Some(&snapshot)) == from_text,
                 "{} compiles otherwise from the snapshot",
                 entry.display()
             );
