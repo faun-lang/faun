@@ -23,8 +23,7 @@ faun run examples/hello.fn
 ```
 
 The compiler includes the [standard library](std/README.md). See
-[targets](#targets) for supported hosts and [Contributing](CONTRIBUTING.md)
-for development and testing.
+[targets](#targets) for supported hosts.
 
 ## What stands out
 
