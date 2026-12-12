@@ -18,14 +18,25 @@ pub(crate) struct InlineLimits {
 impl Default for InlineLimits {
     fn default() -> Self {
         Self {
-            // Larger helpers can duplicate whole trees of calls. Charge in
-            // arena entries, keeping the single-use loop exception below.
-            max_callee: 64,
+            max_callee: 256,
             per_function: 4096,
             total: 1_048_576,
             max_depth: 32,
             small_callee: 24,
         }
+    }
+}
+
+impl InlineLimits {
+    /// Large programs can spend the global budget early, leaving later
+    /// callers without room even for small helpers. Limit each expansion
+    /// when the average allowance falls below two full-size helpers.
+    pub(super) fn for_program(program: &Program) -> Self {
+        let mut limits = Self::default();
+        if program.functions().len() > limits.total / (2 * limits.max_callee) {
+            limits.max_callee = 64;
+        }
+        limits
     }
 }
 

@@ -143,7 +143,7 @@ const SIMPLIFICATION: &[Pass] = &[
     ("lift", super::lift::lift),
     ("once", super::once::once),
     ("inline", |program| {
-        super::normalize::inline_with_identities(program, InlineLimits::default());
+        super::normalize::inline_with_identities(program, InlineLimits::for_program(program));
     }),
     ("fuse", super::fuse::fuse),
     ("heads", super::head::heads),

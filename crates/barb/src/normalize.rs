@@ -115,7 +115,7 @@ pub(super) fn reinline(program: &mut Program, changed: &[FnId]) {
     if changed.is_empty() {
         return;
     }
-    let inlining = Inlining::new(program, InlineLimits::default());
+    let inlining = Inlining::new(program, InlineLimits::for_program(program));
     let rules = Rules::Inline;
     rewrite(
         program,
