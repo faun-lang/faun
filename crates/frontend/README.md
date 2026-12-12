@@ -44,6 +44,22 @@ class, that each resource is consumed exactly once, effects, and that
 [notes](../../notes/README.md) own the rules. What the syntax itself must
 keep is listed under [grammar invariants](../syntax/README.md#grammar-invariants).
 
+## From typed definitions to pattern decisions
+
+1. **Specialize calls.** Start with the entry point, then process each
+   independently callable definition in the package. A concrete call
+   discovered while building a body adds work only once. Keep the
+   caller for each request so an error in a dependency can point back
+   to the package.
+2. **Lower callbacks.** Find the values each lambda captures. Replace
+   callback parameters with those values and emit a direct call for
+   each combination of callbacks. The resource checker can now follow
+   the concrete calls.
+3. **Compile patterns.** Normalize tests and bindings, then decide which
+   pattern to test first. A guard can fail and a branch can return
+   early. When several paths continue with the same work, put that
+   work in a shared function called a join.
+
 ## What it lowers to Barb
 
 - Every definition at concrete types: monomorphized.
