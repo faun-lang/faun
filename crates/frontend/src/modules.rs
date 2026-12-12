@@ -4,7 +4,6 @@
 //! The compiler exposes the target's host at the virtual path `std.host`.
 //! Only a package's root module may declare its dependencies.
 
-// Keeping the state transitions together makes loading easier to audit.
 #![allow(
     clippy::too_many_lines,
     clippy::useless_let_if_seq,
@@ -25,7 +24,7 @@ use super::ast::{
     HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
-use super::packages::{DependencyScope, PackageError, PackageUrl, Packages};
+use super::packages::{self, DependencyScope, DependencySpec, PackageError, PackageUrl, Packages};
 use super::spelling::closest;
 use super::{Source, SourceId, Sources, Symbol, Symbols};
 use errors::{LoadError, ModuleFileError, NotExportedCause, OtherName};
@@ -189,6 +188,23 @@ impl LoadedProgram {
     #[must_use]
     pub fn module(&self, id: ModuleId) -> &LoadedModule {
         &self.modules[id.index()]
+    }
+
+    /// # Panics
+    /// Panics if the module or its source is missing from this program.
+    #[must_use]
+    pub fn source(&self, id: ModuleId) -> &Source {
+        self.sources
+            .get(self.module(id).source)
+            .expect("a loaded module has a source")
+    }
+
+    /// Includes dependencies declared but never imported.
+    ///
+    /// # Errors
+    /// Reports invalid package headers.
+    pub fn declared_dependencies(&self) -> Result<Vec<DependencySpec>, Diagnostic> {
+        packages::dependencies(&self.module(self.entry).syntax, self.source(self.entry))
     }
 
     pub(crate) fn view(&self) -> Modules<'_> {
@@ -1484,7 +1500,7 @@ mod tests {
 
     struct LocalFiles;
 
-    impl crate::packages::Fetch for LocalFiles {
+    impl packages::Fetch for LocalFiles {
         fn fetch(&mut self, _: &PackageUrl) -> Result<PathBuf, Diagnostic> {
             unreachable!("the fixture uses only local files")
         }
@@ -1498,7 +1514,7 @@ mod tests {
             "main.fn",
             "package {uses: {lib: \"lib/main.fn\"}}\nimport lib {answer}\n",
         );
-        let packages = crate::packages::resolve(&entry, &mut LocalFiles).unwrap();
+        let packages = packages::resolve(&entry, &mut LocalFiles).unwrap();
         fixture.write("main.fn", "@");
         fixture.write("lib/main.fn", "@");
         let loaded =

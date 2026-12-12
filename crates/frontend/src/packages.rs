@@ -473,7 +473,11 @@ impl Walk<'_> {
                 entry.insert(ParsedRoot::read(root)?)
             }
         };
-        dependency_specs(parsed)
+        // The loader reports the syntax errors of reachable roots.
+        match &parsed.syntax {
+            Ok(module) => dependencies(module, &parsed.file),
+            Err(_) => Ok(Vec::new()),
+        }
     }
 
     fn package(
@@ -597,21 +601,14 @@ pub struct DependencySpec {
     pub location: Location,
 }
 
-/// Read dependencies from a root module's header.
-///
-/// A syntax error leaves an empty dependency list for the loader to diagnose.
+/// Read the dependencies declared in a parsed package root.
 ///
 /// # Errors
-/// Reports an unreadable module or invalid header fields.
-pub fn dependencies(root: &Path) -> Result<Vec<DependencySpec>, Diagnostic> {
-    dependency_specs(&ParsedRoot::read(root)?)
-}
-
-fn dependency_specs(root: &ParsedRoot) -> Result<Vec<DependencySpec>, Diagnostic> {
-    let file = &root.file;
-    let Ok(module) = &root.syntax else {
-        return Ok(Vec::new());
-    };
+/// Reports invalid header fields.
+pub(crate) fn dependencies(
+    module: &Module,
+    file: &Source,
+) -> Result<Vec<DependencySpec>, Diagnostic> {
     let Some(header) = module.items.iter().find_map(|item| match item {
         Item::Header(header) => Some(header),
         _ => None,
