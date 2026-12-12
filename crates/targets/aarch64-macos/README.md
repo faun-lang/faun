@@ -6,7 +6,7 @@ every macOS program must load it, and never called.
 
 ```sh
 nix develop -c cargo build --locked --release -p faun
-target/release/faun build --target aarch64-macos crates/frontend/examples/hello.fn -o target/hello
+target/release/faun build --target aarch64-macos examples/hello.fn -o target/hello
 ```
 
 ## What differs from x86-64

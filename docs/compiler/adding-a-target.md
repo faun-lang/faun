@@ -1,0 +1,118 @@
+# Adding a target
+
+A target is a Rust crate that writes images, and a Faun package that says what a
+program can do there. They meet at a short list of routines. Each routine is declared
+once, in Faun.
+
+## The Faun package
+
+It is a directory, `std/targets/<target>`. Two modules are enough to
+run a program.
+
+`system.fn` declares what the target provides, as definitions without a body:
+
+```ruby ignore
+export {write!, exit!}
+
+write! : (Nat, List(U8)) => Nat
+exit! : U8 => []
+```
+
+`host.fn` is the package's root. What it exports is what a program sees as
+`std.host`, and `start!` runs the program:
+
+```ruby ignore
+package {}
+
+import system {write!, exit!}
+
+export {Host}
+
+start! : (Host => []) => []
+start!(main!) -> main!(Host)
+
+Host : [Host].(
+  println! : (Host, Str) => {}
+  println!(_, text) -> (
+    write!(1, "${text}\n".to_utf8())
+    {}
+  )
+
+  exit! : (Host, U8) => []
+  exit!(_, status) -> exit!(status)
+)
+```
+
+With those two modules, this program runs. A test builds it from this page:
+
+```ruby ignore
+main!(host) -> (
+  host.println!("hello from ${40 + 2}")
+  host.exit!(0)
+)
+```
+
+From there, copy what the target can support from a target that has it.
+`targets/shared` has the types for streams and files and the functions that read or
+write a whole stream. [A target's package](../language/host-effects.md#a-targets-package) says
+what belongs where.
+
+## A routine's signature
+
+The compiler reads how to call a routine off its Faun signature:
+
+| In the signature              | The target is passed, or returns             |
+| ----------------------------- | -------------------------------------------- |
+| `Nat`, `U8`, or a type of one | a word                                       |
+| `U64`, where a word is less   | 64 bits, as words from the least significant |
+| `List(U8)`                    | an address and a length                      |
+| `List(List(U8))`              | address and length pairs, and how many: 64   |
+| `{}`                          | nothing                                      |
+| a result of `[]`              | it does not return                           |
+| a result of `(List(U8), Nat)` | room to fill, as below                       |
+
+A routine that returns bytes takes how many there is room for as its last parameter.
+The target is passed the address of the room before that number, and returns how
+many bytes it filled, or a number above the room for an error. The room is a new
+buffer, or, where the parameter before the number is `List(U8)`, the room after those
+bytes: the routine returns them followed by what it filled, written in place where
+nothing else holds them. So `read!`, which is `(Handle, List(U8), Nat) -> (List(U8),
+Nat)`, is called with a handle, an address and a size, as a kernel's `read` is, and
+a read of a fresh chunk passes `[]`.
+
+The pairs of a list of byte strings are words in the caller's frame, for its first
+64 strings at most. That is what `writev` and WASI's `fd_write` read, so
+`write_pieces!` passes them straight to the system.
+
+- **A name ending in `!` is an effect.** Every call of one is made, in order. A call
+  of any other routine may be dropped where nothing reads its result.
+- **`close!` consumes what it is passed.** That makes the type of its parameter a
+  resource, which a program must consume exactly once.
+- **Nothing checks the signature against the target.** A routine declared with one
+  parameter too few passes the target whatever is in that register, so read both
+  together.
+
+The compiler generates three routines from others: `stop` from `write!` and `exit!`,
+`argument` from `argument_array`, and `command_unit` from `command_line`.
+
+## The Rust crate
+
+The crate implements the compiler's target interface and is added to the command's
+list of targets. Most of it is the processor. What is the system's is:
+
+- **Whether the target implements a routine,** by name. It is read from the table in
+  which the code generator looks a routine up, so there is one list.
+- **Each routine's code.** On Linux, a routine that only passes words to the kernel is
+  one line: its name and its number.
+- **What every program needs**: `exit!`, and memory. A target either grows its memory
+  on request or owns all of it ([memory](memory.md)).
+
+A target for a processor that already has a crate starts from that crate, as the
+x86-64 Windows target does from the x86-64 crate.
+
+## Tests
+
+The compiler's shared programs run on a target that includes them, with a command to
+run an image. The test of the host's surface finds each target's package, and the
+target is added to each tier whose methods it has. A frontend test checks that every
+definition without a body is in a `system.fn`.

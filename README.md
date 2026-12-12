@@ -69,20 +69,20 @@ macOS. For other hosts, choose `--target wasm32-wasi` or `--target mos6502-sim65
 
 `--target mos6502-nes` builds a Nintendo Entertainment System cartridge.
 The flake's `nes` shell has an emulator, Mesen, which `faun run` opens the
-cartridge in; [brick breaker](crates/frontend/examples/nes/bricks/main.fn)
+cartridge in; [brick breaker](examples/nes/bricks/main.fn)
 is the example to start from:
 
 ```sh
 nix develop .#nes --command cargo run --release -- \
-  run --target mos6502-nes crates/frontend/examples/nes/bricks/main.fn
+  run --target mos6502-nes examples/nes/bricks/main.fn
 ```
 
 `--target armv6m-mkr1010` builds for an Arduino MKR WiFi 1010, a
 microcontroller board with no operating system. Its
 [README](crates/targets/armv6m-mkr1010/README.md) says how to load
-[blink](crates/frontend/examples/mkr1010/blink.fn).
+[blink](examples/mkr1010/blink.fn).
 
-[Language notes](notes/README.md) · [Standard library](crates/frontend/std/README.md) ·
-[More examples](crates/frontend/examples) · [Example libraries](crates/frontend/examples/libraries) · [Helix highlighting](editors/tree-sitter-faun/README.md)
+[Language notes](docs/README.md) · [Standard library](std/README.md) ·
+[More examples](examples) · [Example libraries](examples/libraries) · [Helix highlighting](editors/tree-sitter-faun/README.md)
 
 [0BSD](LICENSE), except where a separate license is noted.

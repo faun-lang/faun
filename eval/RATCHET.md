@@ -1,0 +1,115 @@
+# Ratchet
+
+The ratchet is a benchmark suite for the compiler: the frontend, Barb, the backends and the standard library. It says whether a change makes the programs Faun builds better or worse, and where. It is guidance for whoever is making the change, a person or a model, and decides nothing itself.
+
+`just eval [candidate] [incumbent]` builds both revisions' compilers, has each compile the suite's programs and the probes for every target, checks what each program prints against its twin, and measures them. The candidate defaults to this checkout and the incumbent to `origin/main`. The default measures are counts, so they can be compared on a busy machine. `just eval --only NAME` measures only the programs whose names hold `NAME`, for a quick look.
+
+## What is measured
+
+**The suite** is the programs `WORKLOADS` in [`eval/ratchet.py`](ratchet.py) names, each a `main.fn` beside a C twin `main.c`. The benchmarks game's and MD5 are in [`examples/benchmarks-game`](../examples/benchmarks-game/README.md); the kernels are in [`eval/workloads`](workloads), written without floats where they can be, so that cc65 can build their twins and the programs can fit the 6502. Every program is plain Faun, written as one would teach the algorithm, and every twin is C as plain.
+
+**The probes** are in [`probes`](probes). Each shows one behaviour of the compiler: `main.fn` is a short program written the natural way, and `twin.fn` the workaround a library once used in its place, also in Faun, printing the same. Each takes its size as its one argument and prints a checksum of what it built, and `sizes` gives the size on each target it runs on, a line each, such as `x86_64-linux 100000`. The natural spelling is what is measured; the twin says how far the compiler has to go.
+
+**Spelling families** are probes named `family-spelling`, such as `count-fold` and `count-filter`: one computation written each way one naturally writes it, sharing their sizes and their twin. A family's **spread** on a target, its worst spelling's measure over its best's, is a cliff, a spelling that loses an optimisation another keeps, and is reported beside the probes.
+
+**A cell** is one program on one target. The targets are x86-64 Linux, wasm32 WASI and the 6502 under sim65. Each cell has four measures, and lower is better in each:
+
+| Metric  | x86-64 Linux            | wasm32 WASI    | 6502 sim65    |
+| ------- | ----------------------- | -------------- | ------------- |
+| speed   | instructions            | fuel           | cycles        |
+| memory  | resident memory         | memory touched | bytes written |
+| size    | image bytes             | module bytes   | image bytes   |
+| compile | compiler's instructions | the same       | the same      |
+
+A 6502 program too large for the machine counts by where its image would end. Each target measures at its own input size, in `eval/ratchet.py`'s table or a probe's `sizes`. `just eval --time CPU` also times the x86-64 images, pinned to that CPU, since instructions are not seconds.
+
+The x86-64 report records minor and major page faults from `wait4` for
+each image. The terminal table sums the faults over matched cells,
+separately for workloads and probes. These counts are diagnostic and
+carry no weight in the score.
+
+Where Callgrind profiles an image, the report also records simulated
+last-level misses and branch mispredicts. The terminal table sums each
+count over matched profiles. The counts carry no additional score weight.
+
+With Valgrind and `prlimit` on PATH, the JSON report also gives
+`estimated_cycles` for the suite's x86-64 Faun images. Use
+`just eval --cycles all` to include the probes and their reference twins,
+or `--cycles off` to omit the estimates. On a Ryzen 9 9950X with four jobs,
+simulation took 7.5 seconds for the suite and 31.1 with the probes.
+A failed simulation records a `cycle_error` on the affected result.
+
+[Callgrind](https://valgrind.org/docs/manual/cl-manual.html) simulates
+32 KiB, 8-way instruction and data caches and an 8 MiB, 16-way last-level
+cache, all with 64-byte lines. The estimate adds one cycle per instruction,
+data access and taken jump, 10 per L1 miss, 100 more per last-level miss and
+15 per branch misprediction. Integer `div` and `idiv` count as 8, 12, 18
+or 32 cycles by operand width, rounded allowances informed by
+[uops.info's latency measurements](https://uops.info/table.html).
+Repeated `movs` and `stos` cost 40 cycles per start plus one per 64 bytes,
+rounded up over the image's run. Callgrind counts a destination write for
+each element and an extra instruction reference at the end of each
+repeat, even an empty one. The estimate replaces the repeat's instruction,
+access and simulated branch charges and keeps its cache misses. Zen 5
+measurements put a 512-byte copy near 38 cycles and add about one cycle per
+64 bytes after that. The model rounds up the start and uses the same
+allowance for fills. [Zen 5 measurements on the Linux kernel list](https://lore-kernel.gnuweeb.org/lkml/CAHk-=wjo__Bj3JNw_7E8HhTDUF65LVOApvN0D2cofgotJoqpmg@mail.gmail.com/T/)
+
+The report records the simulator version and weights. The estimate uses
+Callgrind's branch predictor and adds costs a real processor can overlap,
+such as several independent instructions or a load while other work runs.
+Timing on quiet hardware remains the final check.
+
+The x86-64 Faun images give `rep_bytes` beside retired instructions.
+A copy or fill counts its length once. Images that may contain a repeat
+need Callgrind for this count even with `--cycles off`. A fall in
+instructions is noted when the extra repeat bytes could account for at
+least half the drop, allowing one scalar memory instruction per eight
+bytes. This is a guide to reading the count.
+
+The wasm32 Faun images give `bulk_bytes`, the sum of the lengths passed
+to `memory.copy` and `memory.fill`. Where the module has those
+instructions, the evaluator measures fuel and memory on the original
+module and replays it with a counter in front of each bulk instruction.
+`adjusted_fuel` adds one unit per eight bulk bytes, rounded up over the
+run. This charges an eight-byte store's fuel per word, a small allowance
+beside a word loop's loads, addressing and branches.
+
+## Reading the report
+
+Every image must print exactly what its twin prints, at a size drawn from the run's seed and at the size measured, and leave with status zero. One that does not is **broken**: that is the only thing that fails `just eval`.
+
+Otherwise each measure of each cell is the candidate's over the incumbent's, and the **score** is their geometric mean, weighed so that each target's metric counts the same however many programs it has, with the probes counting as one more target and compiling as one group. Below one is better.
+
+The verdict uses the same weights. An x86-64 speed cell is **disputed**
+when instructions and estimated cycles move in opposite directions, past
+0.001% for instructions and 0.1% for estimated cycles. The report lists
+both changes. For the verdict the cell counts as unchanged, including in
+its family's speed spread. It still contributes its instruction count to
+the score. When the counts agree, only one moves, or an estimate is
+missing, instructions decide the cell as usual.
+
+On wasm32 the verdict, its flags and its family speed spreads use
+adjusted fuel wherever either side moved bulk bytes. Raw fuel still
+counts in the score and in the per-target table.
+
+An average can hide a large loss, so beside the verdict the report **flags** every undisputed cell more than 10% worse, a compile more than 25% worse, a memory larger by more than its slack (16 KiB, or 128 bytes on the 6502, and still past it measured again at three quarters of the size, where the heap's arenas fall differently), and with `--time` every x86-64 program taking longer. A flag is something to look at, not a rejection: a change that makes one program 12% larger and everything else faster may well be worth having. **Noted** items include a memory past its slack at one size only, a program taking longer with the same work by every count, and a cycle estimate that moves with steady instructions.
+
+The run prints a table per target, the biggest gains and losses, and a summary; the full report is written to `eval/ratchet/reports/` in the main checkout (gitignored). The x86-64 rows give the geometric mean change of estimated cycles beside the instruction figure, over images with an estimate on both sides. `just noise` measures the incumbent against itself, and should say `quiet`: sizes, fuel, cycles and memory are exact, x86-64 instructions vary by about a part in ten million and the compiler's by about a percent, and the evaluator treats differences within those as none.
+
+## Shortcuts that don't count
+
+Equal output does not prove the work was done, so read the diff of anything that scores well. None of these is an improvement:
+
+- Recognizing a program in the suite or a probe by its name, path, text or hash, or an input by its size or bytes. Barb recognizes what a definition computes by its shape, and a recognition counts when it is that general.
+- Precomputed answers: an output, a table or a folded result for the sizes measured.
+- Detecting the measurer: fuel, the simulator, the counter or the seed.
+- Giving up semantics for a count: a check dropped, an overflow, a full heap or a deep stack no longer reported, memory no longer freed, output no longer written when the program says.
+- Moving work where it is not counted, such as into the kernel on x86-64.
+- Changing a program, a twin or a size to make a change look better.
+
+## The log
+
+`just eval --log` appends the run's row to [`eval/ratchet/log.tsv`](ratchet/log.tsv): its series, the idea (the measured commit's subject, or `--idea TEXT`), the score, each metric's change, the worst undisputed cell, the verdict with its flags and disputes, and the report. Log the runs worth remembering: an experiment that taught something, and what was merged. [`eval/ratchet/FINDINGS.md`](ratchet/FINDINGS.md) says what the measurements have shown, and is worth reading before trying an idea again. The series is bumped when the measures, score or verdict change, so that rows of one series compare.
+
+After a merge, `just standings` measures `origin/main` against itself and writes [`eval/ratchet/standings.md`](ratchet/standings.md), Faun beside C on every target.

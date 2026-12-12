@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn lowers_entry_to_machine_ir() {
-        let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/examples/main.fn");
+        let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/main.fn");
         let platform = Platform::new("x86_64-linux");
         let program = faun_frontend::lower_to_barb(&entry, &platform).unwrap();
         for bits in [16, 32, 64] {

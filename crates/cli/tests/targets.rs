@@ -40,8 +40,8 @@ fn both_arms_run() {
 
 #[test]
 fn apple_silicon_builds_hello() {
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../frontend/examples/minimal-hello.fn");
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/minimal-hello.fn");
     let dir = Package::new("macho-greeting", "main!(host) -> host.exit!(0)");
     let path = dir.entry().with_file_name("greeting");
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))

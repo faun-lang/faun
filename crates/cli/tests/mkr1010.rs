@@ -50,8 +50,7 @@ fn run_changing(milliseconds: u32, changes: &[&str], image: &Path) -> String {
 #[test]
 fn blink_keeps_time() {
     let package = Package::new("mkr1010-blink", "main!(host) -> host.exit!(0)");
-    let example =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/examples/mkr1010/blink.fn");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mkr1010/blink.fn");
     let said = run_for(1150, &build(&package, &example));
     let expected = "0 led on; 100 led off; 200 led on; 300 led off; 1000 led on; 1100 led off; ";
     assert!(said.starts_with(expected), "{said}");
@@ -62,8 +61,7 @@ fn blink_keeps_time() {
 #[test]
 fn button_lights_led_and_sleeps_between() {
     let package = Package::new("mkr1010-button", "main!(host) -> host.exit!(0)");
-    let example =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/examples/mkr1010/button.fn");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/mkr1010/button.fn");
     let changes = ["100:d0=0", "250:d0=1", "600:d0=0"];
     assert_eq!(
         run_changing(60_000, &changes, &build(&package, &example)),

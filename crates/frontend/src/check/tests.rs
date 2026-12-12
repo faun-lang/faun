@@ -371,7 +371,7 @@ fn ignores_private_method_candidates() {
 #[test]
 fn checks_polymorphic_utilities() {
     let root = crate::standard_path();
-    let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/utilities.fn");
+    let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/utilities.fn");
     let loaded = modules::load_program(&entry, root, &crate::test_host()).unwrap();
     let crate::ResolvedProgram {
         program,
