@@ -78,7 +78,9 @@ pub fn standard_path() -> &'static Path {
 /// # Errors
 /// Reports errors loading or checking the standard package.
 pub fn standard_snapshot() -> Result<Vec<u8>, Diagnostic> {
-    Ok(Library::check(Loader::standard(&standard::built_in_root())?)?.write())
+    let modules = Loader::standard(&standard::built_in_root())?;
+    let library = Library::check(modules)?;
+    Ok(library.write())
 }
 
 /// Uses [`standard_snapshot`]'s bytes unless `FAUN_STD` selects other sources.
@@ -119,19 +121,18 @@ pub fn check_package_using(
     platform: &Platform,
     packages: &Packages,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
-    check_package_from(source, platform, packages, standard::snapshot())
+    let package = load_package(source, platform, packages)?;
+    check_loaded(package, platform)
 }
 
-fn check_package_from(
-    source: &Path,
+fn check_loaded(
+    package: LoadedWithLibrary,
     platform: &Platform,
-    packages: &Packages,
-    snapshot: Option<&[u8]>,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
     let LoadedWithLibrary {
         loaded,
         mut earlier,
-    } = load_after_library_from(source, platform, packages, snapshot)?;
+    } = package;
     let main = Main::find_in(&loaded)?;
     let facts = test_uses::Facts::of(&loaded);
     let entrances = unused_definitions::Entrances::of(&loaded);
@@ -304,7 +305,7 @@ pub fn lower_tests_to_barb_using(
     let LoadedWithLibrary {
         mut loaded,
         mut earlier,
-    } = load_after_library(source, platform, packages)?;
+    } = load_package(source, platform, packages)?;
     let application = Main::find_in(&loaded)?;
     let main = expectations::main(&mut loaded);
     let facts = test_uses::Facts::of(&loaded);
@@ -347,36 +348,14 @@ fn load(
     modules::load_program_using(source, standard_path(), &host_path(platform)?, packages)
 }
 
-fn load_after_library(
+fn load_package(
     source: &Path,
     platform: &Platform,
     packages: &Packages,
-) -> Result<LoadedWithLibrary, Diagnostic> {
-    load_after_library_from(source, platform, packages, standard::snapshot())
-}
-
-fn load_after_library_from(
-    source: &Path,
-    platform: &Platform,
-    packages: &Packages,
-    snapshot: Option<&[u8]>,
 ) -> Result<LoadedWithLibrary, Diagnostic> {
     let host = host_path(platform)?;
-    if let Some(snapshot) = snapshot {
-        let library = Library::read(snapshot)?;
-        // A package within the library is checked with the library from text.
-        if !library.contains(source) {
-            return library.load_package(source, &host, packages);
-        }
-    }
-    let loader = Loader::standard(standard_path())?;
-    if loader.contains(source) {
-        return Ok(LoadedWithLibrary {
-            loaded: loader.load_package(source, &host, packages)?,
-            earlier: Earlier::default(),
-        });
-    }
-    Library::check(loader)?.load_package(source, &host, packages)
+    let library = standard::library();
+    library.load_package(source, &host, packages)
 }
 
 #[derive(Debug)]
