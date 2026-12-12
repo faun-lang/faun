@@ -199,41 +199,6 @@ pub(crate) enum Decision {
     Unreachable { subject: Value, ty: Type },
 }
 
-impl Decision {
-    pub(crate) fn tests_numerals(&self) -> bool {
-        match self {
-            Self::Unreachable { .. } => false,
-            Self::Body { body, .. } => body.tests_numerals(),
-            Self::Numeral { .. } => true,
-            Self::Match { arms, .. } => arms.iter().any(|arm| arm.decision.tests_numerals()),
-            Self::Record { decision, .. } | Self::Split { decision, .. } => {
-                decision.tests_numerals()
-            }
-            Self::Let {
-                subject, decision, ..
-            } => subject.tests_numerals() || decision.tests_numerals(),
-            Self::Guard {
-                condition,
-                otherwise,
-                matched,
-                ..
-            } => {
-                condition.tests_numerals() || otherwise.tests_numerals() || matched.tests_numerals()
-            }
-        }
-    }
-}
-
-impl Body {
-    fn tests_numerals(&self) -> bool {
-        self.bindings.iter().any(|binding| match &binding.value {
-            Bound::Value(_) => false,
-            Bound::If { yes, no, .. } => yes.tests_numerals() || no.tests_numerals(),
-            Bound::Match { decision, .. } => decision.tests_numerals(),
-        })
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct DecisionArm {
     pub(crate) constructor: Symbol,
