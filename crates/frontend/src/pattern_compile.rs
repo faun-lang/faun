@@ -10,9 +10,8 @@
 
 use crate::literal::Sign;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use num_traits::ToPrimitive;
 
@@ -22,9 +21,7 @@ use crate::declarations::Data;
 use crate::diagnostic::{Defect, LocateDefect, ModuleSite, PassError, StepError, defect};
 use crate::first_order::{self as d, Expr, ExprKind};
 use crate::hir::LocalId;
-use crate::specialize::{
-    Connective, FunctionKey, Instance, Pattern, Signature, Split, Type, TypeKind,
-};
+use crate::specialize::{Connective, FunctionKey, Pattern, Split, Type, TypeKind};
 use crate::{Symbol, Symbols};
 
 #[derive(Clone, Debug)]
@@ -97,7 +94,7 @@ pub(crate) fn compile(program: d::Program, cx: &Context) -> Result<Program, Pass
         let site = function.site;
         functions.push(compiler.function(function).or_defect_at(site)?);
     }
-    functions.extend(joins.functions.into_inner());
+    functions.extend(joins.finish());
     Ok(Program {
         entry: program.entry,
         functions,
@@ -116,11 +113,6 @@ struct PatternMatrix<'a> {
 struct LiveLocal {
     local: LocalId,
     ty: Type,
-}
-
-struct JoinContinuation {
-    key: FunctionKey,
-    live: Vec<LiveLocal>,
 }
 
 /// What a column's patterns are specialized to.
@@ -171,8 +163,6 @@ pub(crate) enum Decision {
     Guard {
         condition: Body,
         locals: HashMap<LocalId, Value>,
-        false_constructor: Symbol,
-        true_constructor: Symbol,
         otherwise: Box<Self>,
         matched: Box<Self>,
     },
@@ -199,41 +189,6 @@ pub(crate) enum Decision {
     Unreachable { subject: Value, ty: Type },
 }
 
-impl Decision {
-    pub(crate) fn tests_numerals(&self) -> bool {
-        match self {
-            Self::Unreachable { .. } => false,
-            Self::Body { body, .. } => body.tests_numerals(),
-            Self::Numeral { .. } => true,
-            Self::Match { arms, .. } => arms.iter().any(|arm| arm.decision.tests_numerals()),
-            Self::Record { decision, .. } | Self::Split { decision, .. } => {
-                decision.tests_numerals()
-            }
-            Self::Let {
-                subject, decision, ..
-            } => subject.tests_numerals() || decision.tests_numerals(),
-            Self::Guard {
-                condition,
-                otherwise,
-                matched,
-                ..
-            } => {
-                condition.tests_numerals() || otherwise.tests_numerals() || matched.tests_numerals()
-            }
-        }
-    }
-}
-
-impl Body {
-    fn tests_numerals(&self) -> bool {
-        self.bindings.iter().any(|binding| match &binding.value {
-            Bound::Value(_) => false,
-            Bound::If { yes, no, .. } => yes.tests_numerals() || no.tests_numerals(),
-            Bound::Match { decision, .. } => decision.tests_numerals(),
-        })
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct DecisionArm {
     pub(crate) constructor: Symbol,
@@ -254,7 +209,7 @@ struct Compiler<'a> {
     symbols: &'a Symbols,
     run_out: RunOut,
     joins: &'a Joins,
-    clauses: Option<Rc<Clauses>>,
+    clauses: Option<&'a Clauses>,
 }
 
 struct Clauses {
@@ -271,15 +226,8 @@ impl Clauses {
     }
 }
 
-/// Use program-wide local numbers to prevent collisions with parameters passed
-/// to joins.
-#[derive(Default)]
-struct Joins {
-    functions: RefCell<Vec<Function>>,
-    next_join: Cell<u32>,
-    hoisted: Cell<u32>,
-    minted: Cell<u32>,
-}
+mod joins;
+use joins::Joins;
 
 #[derive(Clone)]
 enum RunOut {
@@ -294,34 +242,9 @@ impl Compiler<'_> {
         let definition = match function.definition {
             d::Definition::External(provider) => Definition::External(provider),
             d::Definition::Body(clauses) => {
-                let subjects: Vec<_> = function
-                    .key
-                    .signature
-                    .parameters
-                    .iter()
-                    .enumerate()
-                    .map(|(index, ty)| Subject {
-                        value: Value(u32::try_from(index).expect("a sane arity")),
-                        ty: *ty,
-                    })
-                    .collect();
-                let rows = clauses
-                    .into_iter()
-                    .map(|clause| {
-                        Ok(Row {
-                            patterns: clause.patterns,
-                            guard: clause.guard.map(guard_tests).unwrap_or_default(),
-                            body: self.tail_body(clause.body, &function.key)?,
-                            locals: HashMap::default(),
-                        })
-                    })
-                    .collect::<Result<Vec<_>, StepError>>()?;
-                let mut next = u32::try_from(subjects.len()).expect("a sane arity");
-                let planning = Compiler {
-                    clauses: Some(Rc::new(Clauses::of(&function.key))),
-                    ..self.clone()
-                };
-                Definition::Body(Box::new(planning.plan(&rows, &subjects, &mut next)?))
+                let rows = self.clause_rows(clauses, &function.key)?;
+                let decision = self.plan_clauses(&function.key, &rows)?;
+                Definition::Body(Box::new(decision))
             }
         };
         Ok(Function {
@@ -331,8 +254,46 @@ impl Compiler<'_> {
         })
     }
 
-    fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<Body, StepError> {
-        let body = d::Body {
+    fn clause_rows(
+        &self,
+        clauses: Vec<d::Clause>,
+        key: &FunctionKey,
+    ) -> Result<Vec<Row>, StepError> {
+        clauses
+            .into_iter()
+            .map(|clause| {
+                Ok(Row {
+                    patterns: clause.patterns,
+                    guard: clause.guard.map(guard_tests).unwrap_or_default(),
+                    body: self.tail_body(clause.body, key)?,
+                    locals: HashMap::default(),
+                })
+            })
+            .collect()
+    }
+
+    fn plan_clauses(&self, key: &FunctionKey, rows: &[Row]) -> Result<Decision, StepError> {
+        let subjects: Vec<_> = key
+            .signature
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| Subject {
+                value: Value(u32::try_from(index).expect("a sane arity")),
+                ty: *ty,
+            })
+            .collect();
+        let mut next = u32::try_from(subjects.len()).expect("a sane arity");
+        let clauses = Clauses::of(key);
+        let planning = Compiler {
+            clauses: Some(&clauses),
+            ..self.clone()
+        };
+        planning.plan(rows, &subjects, &mut next)
+    }
+
+    fn normalize_tests(&self, body: d::Body) -> d::Body {
+        d::Body {
             bindings: body
                 .bindings
                 .into_iter()
@@ -342,188 +303,19 @@ impl Compiler<'_> {
                 })
                 .collect(),
             result: tested(body.result, self.prelude, self.symbols),
-        };
-        let body = exported(self.hoisted(body));
+        }
+    }
+
+    fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<Body, StepError> {
+        let body = self.normalize_tests(body);
+        let body = self.joins.hoist(body);
+        let body = exported(body);
         let body = self.joined(body, key)?;
         self.compiled(body)
     }
 
-    fn hoisted(&self, body: d::Body) -> d::Body {
-        let mut fresh = self.joins.hoisted.get();
-        let body = hoisted(body, &mut fresh);
-        self.joins.hoisted.set(fresh);
-        body
-    }
-
-    fn minted_local(&self) -> LocalId {
-        let index = self.joins.minted.get();
-        self.joins.minted.set(index + 1);
-        LocalId((1 << 31) + index)
-    }
-
-    fn create_join_key(&self, key: &FunctionKey, parameters: Vec<Type>) -> FunctionKey {
-        let index = self.joins.next_join.get();
-        self.joins.next_join.set(index + 1);
-        FunctionKey {
-            name: key.name,
-            signature: Signature {
-                parameters,
-                result: key.signature.result,
-            },
-            instance: Instance::Join(index),
-        }
-    }
-
-    /// Share the lines after a branch through a join function. Early returns
-    /// bypass the join.
-    fn joined(&self, mut body: d::Body, key: &FunctionKey) -> Result<d::Body, StepError> {
-        let Some(at) = body
-            .bindings
-            .iter()
-            .position(|binding| branches_leave(&binding.value))
-        else {
-            return Ok(body);
-        };
-        let result_type = key.signature.result;
-        let rest = d::Body {
-            bindings: body.bindings.split_off(at + 1),
-            result: body.result,
-        };
-        let construct = body.bindings.pop().expect("the binding found");
-        let Pattern::Bind(local) = construct.pattern else {
-            unreachable!("hoisting binds each `if` and arms to a local of its own")
-        };
-        let last = rest.bindings.is_empty()
-            && matches!(rest.result.kind, ExprKind::Local(result_local) if result_local == local);
-        let join = if last {
-            None
-        } else {
-            let live = live_in(&rest, local);
-            let mut parameters = vec![construct.value.ty];
-            parameters.extend(live.iter().map(|entry| entry.ty));
-            let index = self.joins.next_join.get();
-            self.joins.next_join.set(index + 1);
-            let join = FunctionKey {
-                name: key.name,
-                signature: Signature {
-                    parameters,
-                    result: result_type,
-                },
-                instance: Instance::Join(index),
-            };
-            let rest = self.joined(rest, key)?;
-            let locals = std::iter::once(local)
-                .chain(live.iter().map(|entry| entry.local))
-                .enumerate()
-                .map(|(at, local)| (local, Value(u32::try_from(at).expect("a sane arity"))))
-                .collect();
-            let body = self.compiled(rest)?;
-            self.joins.functions.borrow_mut().push(Function {
-                key: join.clone(),
-                site: construct.value.site(),
-                definition: Definition::Body(Box::new(Decision::Body { body, locals })),
-            });
-            Some(JoinContinuation { key: join, live })
-        };
-        let (module, span) = (construct.value.module, construct.value.span);
-        let value =
-            self.lower_returning_branches(construct.value, result_type, join.as_ref(), key)?;
-        body.bindings.push(d::Binding {
-            pattern: Pattern::Bind(local),
-            value,
-        });
-        body.result = Expr {
-            module,
-            span,
-            ty: result_type,
-            kind: ExprKind::Local(local),
-        };
-        Ok(body)
-    }
-
-    fn lower_returning_branches(
-        &self,
-        construct: Expr,
-        result_type: Type,
-        join: Option<&JoinContinuation>,
-        key: &FunctionKey,
-    ) -> Result<Expr, StepError> {
-        let branch = |branch: Expr| -> Result<Expr, StepError> {
-            let ExprKind::Block(body) = branch.kind else {
-                unreachable!("a hoisted branch must have a block body")
-            };
-            let mut body = *body;
-            body.result = match body.result.kind {
-                ExprKind::Return(value) => *value,
-                kind => {
-                    let result = Expr {
-                        kind,
-                        ..body.result
-                    };
-                    match join {
-                        Some(JoinContinuation { key: join, live }) => {
-                            let mut arguments = vec![result];
-                            arguments.extend(live.iter().map(|entry| Expr {
-                                module: branch.module,
-                                span: branch.span,
-                                ty: entry.ty,
-                                kind: ExprKind::Local(entry.local),
-                            }));
-                            Expr {
-                                module: branch.module,
-                                span: branch.span,
-                                ty: result_type,
-                                kind: ExprKind::DirectCall(join.clone(), arguments),
-                            }
-                        }
-                        None => result,
-                    }
-                }
-            };
-            Ok(Expr {
-                module: branch.module,
-                span: branch.span,
-                ty: result_type,
-                kind: ExprKind::Block(Box::new(self.joined(body, key)?)),
-            })
-        };
-        let kind = match construct.kind {
-            ExprKind::If(condition, yes, no) => {
-                ExprKind::If(condition, Box::new(branch(*yes)?), Box::new(branch(*no)?))
-            }
-            ExprKind::Match(subject, arms) => ExprKind::Match(
-                subject,
-                arms.into_iter()
-                    .map(|arm| {
-                        Ok(d::Arm {
-                            rows: arm.rows,
-                            body: branch(arm.body)?,
-                        })
-                    })
-                    .collect::<Result<_, StepError>>()?,
-            ),
-            _ => unreachable!("only an `if` or arms has branches that leave"),
-        };
-        Ok(Expr {
-            module: construct.module,
-            span: construct.span,
-            ty: result_type,
-            kind,
-        })
-    }
-
     fn body(&self, body: d::Body) -> Result<Body, StepError> {
-        let body = d::Body {
-            bindings: body
-                .bindings
-                .into_iter()
-                .map(|binding| d::Binding {
-                    pattern: binding.pattern,
-                    value: tested(binding.value, self.prelude, self.symbols),
-                })
-                .collect(),
-            result: tested(body.result, self.prelude, self.symbols),
-        };
+        let body = self.normalize_tests(body);
         self.compiled(hoisted(body, &mut 0))
     }
 
@@ -534,10 +326,6 @@ impl Compiler<'_> {
         yes: d::Body,
         no: d::Body,
     ) -> Result<Bound, StepError> {
-        let subjects = [Subject {
-            value: Value(0),
-            ty: subject.ty,
-        }];
         let yes = self.compiled(yes)?;
         let mut rows: Vec<Row> = alternatives
             .into_iter()
@@ -554,19 +342,11 @@ impl Compiler<'_> {
             body: self.compiled(no)?,
             locals: HashMap::default(),
         });
-        let decision = self.plan(&rows, &subjects, &mut 1)?;
-        Ok(Bound::Match {
-            subject,
-            decision: Box::new(decision),
-        })
+        self.match_subject(subject, &rows)
     }
 
     /// Arms are already known to cover the scrutinee.
     fn arms(&self, subject: Expr, arms: Vec<d::Arm>) -> Result<Bound, StepError> {
-        let subjects = [Subject {
-            value: Value(0),
-            ty: subject.ty,
-        }];
         let mut rows = Vec::new();
         for arm in arms {
             let ExprKind::Block(body) = arm.body.kind else {
@@ -582,7 +362,15 @@ impl Compiler<'_> {
                 });
             }
         }
-        let decision = self.plan(&rows, &subjects, &mut 1)?;
+        self.match_subject(subject, &rows)
+    }
+
+    fn match_subject(&self, subject: Expr, rows: &[Row]) -> Result<Bound, StepError> {
+        let subjects = [Subject {
+            value: Value(0),
+            ty: subject.ty,
+        }];
+        let decision = self.plan(rows, &subjects, &mut 1)?;
         Ok(Bound::Match {
             subject,
             decision: Box::new(decision),
@@ -674,7 +462,7 @@ impl Compiler<'_> {
         subjects: &[Subject],
         next: &mut u32,
     ) -> Result<Decision, StepError> {
-        if let Some(clauses) = &self.clauses {
+        if let Some(clauses) = self.clauses {
             let mut types = clauses.types.borrow_mut();
             for subject in subjects {
                 types.entry(subject.value).or_insert_with(|| subject.ty);
@@ -689,54 +477,67 @@ impl Compiler<'_> {
             return self.plan(&peeled, subjects, next);
         }
         let Some(first) = rows.first() else {
-            // A function taking `[]` has no clauses because it cannot be
-            // called.
-            let uninhabited = subjects.iter().find(
-                |subject| matches!(subject.ty.kind(), TypeKind::Variants(tags) if tags.is_empty()),
-            );
-            if let Some(subject) = uninhabited {
-                return Ok(Decision::Unreachable {
-                    subject: subject.value,
-                    ty: subject.ty,
-                });
-            }
-            return match &self.run_out {
-                RunOut::NonExhaustive => Err(defect("these clauses are not exhaustive").into()),
-                RunOut::Unreachable(subject) => Ok(Decision::Unreachable {
-                    subject: subject.value,
-                    ty: subject.ty,
-                }),
-            };
+            return self.unmatched(subjects);
         };
-        let mut first = first.clone();
-        if first.patterns.iter().all(irrefutable) {
-            for (pattern, subject) in first.patterns.iter().zip(subjects) {
-                if let Pattern::Bind(local) = pattern {
-                    first.locals.insert(*local, subject.value);
-                }
+        let matrix = PatternMatrix { rows, subjects };
+        match first
+            .patterns
+            .iter()
+            .position(|pattern| !irrefutable(pattern))
+        {
+            Some(column) => self.test_column(matrix, column, next),
+            None => self.matched_row(first.clone(), matrix, next),
+        }
+    }
+
+    fn unmatched(&self, subjects: &[Subject]) -> Result<Decision, StepError> {
+        // A function taking `[]` has no clauses because it cannot be
+        // called.
+        let uninhabited = subjects.iter().find(
+            |subject| matches!(subject.ty.kind(), TypeKind::Variants(tags) if tags.is_empty()),
+        );
+        if let Some(subject) = uninhabited {
+            return Ok(Decision::Unreachable {
+                subject: subject.value,
+                ty: subject.ty,
+            });
+        }
+        match &self.run_out {
+            RunOut::NonExhaustive => Err(defect("these clauses are not exhaustive").into()),
+            RunOut::Unreachable(subject) => Ok(Decision::Unreachable {
+                subject: subject.value,
+                ty: subject.ty,
+            }),
+        }
+    }
+
+    fn matched_row(
+        &self,
+        mut first: Row,
+        PatternMatrix { rows, subjects }: PatternMatrix<'_>,
+        next: &mut u32,
+    ) -> Result<Decision, StepError> {
+        for (pattern, subject) in first.patterns.iter().zip(subjects) {
+            if let Pattern::Bind(local) = pattern {
+                first.locals.insert(*local, subject.value);
             }
-            if first.guard.is_empty() {
-                return Ok(Decision::Body {
-                    body: first.body,
-                    locals: first.locals,
-                });
-            }
-            let condition = first.guard.remove(0);
-            if let ExprKind::Is(subject, alternatives) = condition.kind {
-                return self.let_test(
-                    first,
-                    *subject,
-                    alternatives,
-                    PatternMatrix { rows, subjects },
-                    next,
-                );
-            }
-            if matches!(condition.kind, ExprKind::Connective(Connective::Or, ..))
-                && binds(&condition)
-            {
-                let ExprKind::Connective(_, left, right) = condition.kind else {
-                    unreachable!("matched above")
-                };
+        }
+        if first.guard.is_empty() {
+            return Ok(Decision::Body {
+                body: first.body,
+                locals: first.locals,
+            });
+        }
+        let condition = first.guard.remove(0);
+        match condition.kind {
+            ExprKind::Is(subject, alternatives) => self.let_test(
+                first,
+                *subject,
+                alternatives,
+                PatternMatrix { rows, subjects },
+                next,
+            ),
+            ExprKind::Connective(Connective::Or, left, right) if binds(&condition) => {
                 let mut either = Vec::with_capacity(rows.len() + 1);
                 for side in [*left, *right] {
                     let mut row = first.clone();
@@ -747,46 +548,64 @@ impl Compiler<'_> {
                     either.push(row);
                 }
                 either.extend(self.rest(&rows[1..], subjects)?);
-                return self.plan(&either, subjects, next);
+                self.plan(&either, subjects, next)
             }
-            let rest = self.rest(&rows[1..], subjects)?;
-            let otherwise = self.plan(&rest, subjects, next)?;
-            let locals = first.locals.clone();
-            let mut matching_rows = vec![first];
-            matching_rows.extend(rest);
-            let matched = self.plan(&matching_rows, subjects, next)?;
-            let booleans = Type::named(self.prelude.bool_, Vec::new())
-                .constructors(self.data, self.symbols)?;
-            if booleans.len() != 2
-                || booleans.iter().any(|(_, fields)| !fields.is_empty())
-                || !booleans
-                    .iter()
-                    .any(|(name, _)| *name == self.prelude.bool_false)
-                || !booleans
-                    .iter()
-                    .any(|(name, _)| *name == self.prelude.bool_true)
-            {
-                return Err(defect("`Bool` is not `[False, True]`").into());
+            _ => {
+                let rest = self.rest(&rows[1..], subjects)?;
+                self.guard(condition, first, rest, subjects, next)
             }
-            let condition = self.body(d::Body {
-                bindings: Vec::new(),
-                result: condition,
-            })?;
-            return Ok(Decision::Guard {
-                condition,
-                locals,
-                false_constructor: self.prelude.bool_false,
-                true_constructor: self.prelude.bool_true,
-                otherwise: Box::new(otherwise),
-                matched: Box::new(matched),
-            });
         }
-        let column = rows
-            .iter()
-            .flat_map(|row| row.patterns.iter().enumerate())
-            .find(|(_, pattern)| !irrefutable(pattern))
-            .map(|(column, _)| column)
-            .expect("a refutable pattern exists");
+    }
+
+    fn guard(
+        &self,
+        condition: Expr,
+        first: Row,
+        rest: Vec<Row>,
+        subjects: &[Subject],
+        next: &mut u32,
+    ) -> Result<Decision, StepError> {
+        let otherwise = self.plan(&rest, subjects, next)?;
+        let locals = first.locals.clone();
+        let mut matching_rows = vec![first];
+        matching_rows.extend(rest);
+        let matched = self.plan(&matching_rows, subjects, next)?;
+        self.check_bool()?;
+        let condition = self.body(d::Body {
+            bindings: Vec::new(),
+            result: condition,
+        })?;
+        Ok(Decision::Guard {
+            condition,
+            locals,
+            otherwise: Box::new(otherwise),
+            matched: Box::new(matched),
+        })
+    }
+
+    fn check_bool(&self) -> Result<(), Defect> {
+        let booleans =
+            Type::named(self.prelude.bool_, Vec::new()).constructors(self.data, self.symbols)?;
+        if booleans.len() != 2
+            || booleans.iter().any(|(_, fields)| !fields.is_empty())
+            || !booleans
+                .iter()
+                .any(|(name, _)| *name == self.prelude.bool_false)
+            || !booleans
+                .iter()
+                .any(|(name, _)| *name == self.prelude.bool_true)
+        {
+            return Err(defect("`Bool` is not `[False, True]`"));
+        }
+        Ok(())
+    }
+
+    fn test_column(
+        &self,
+        PatternMatrix { rows, subjects }: PatternMatrix<'_>,
+        column: usize,
+        next: &mut u32,
+    ) -> Result<Decision, StepError> {
         let subject = &subjects[column];
         if let Some(split) = rows.iter().find_map(|row| ending(&row.patterns[column])) {
             return self.split(rows, subjects, column, split.clone(), next);
@@ -808,42 +627,63 @@ impl Compiler<'_> {
             });
         }
         if let Some(number) = self.numeral_column(rows, column, subject.ty) {
-            let mut equal = Vec::new();
-            let mut otherwise = Vec::new();
-            for row in rows {
-                match &row.patterns[column] {
-                    Pattern::Number { magnitude, .. } if *magnitude == number => {
-                        let mut row = row.clone();
-                        row.patterns[column] = Pattern::Wild;
-                        equal.push(row);
-                    }
-                    Pattern::Number { .. } => otherwise.push(row.clone()),
-                    _ => {
-                        equal.push(row.clone());
-                        otherwise.push(row.clone());
-                    }
+            return self.test_numeral(PatternMatrix { rows, subjects }, column, number, next);
+        }
+        self.match_constructors(PatternMatrix { rows, subjects }, column, next)
+    }
+
+    fn test_numeral(
+        &self,
+        PatternMatrix { rows, subjects }: PatternMatrix<'_>,
+        column: usize,
+        number: num_bigint::BigUint,
+        next: &mut u32,
+    ) -> Result<Decision, StepError> {
+        let subject = &subjects[column];
+        let mut equal = Vec::new();
+        let mut otherwise = Vec::new();
+        for row in rows {
+            match &row.patterns[column] {
+                Pattern::Number { magnitude, .. } if *magnitude == number => {
+                    let mut row = row.clone();
+                    row.patterns[column] = Pattern::Wild;
+                    equal.push(row);
+                }
+                Pattern::Number { .. } => otherwise.push(row.clone()),
+                _ => {
+                    equal.push(row.clone());
+                    otherwise.push(row.clone());
                 }
             }
-            // A constructor branch contradicting an earlier numeral test is
-            // unreachable.
-            let destructured = rows
-                .iter()
-                .any(|row| matches!(row.patterns[column], Pattern::Constructor(..)));
-            let below = if destructured {
-                Self {
-                    run_out: RunOut::Unreachable(subject.clone()),
-                    ..self.clone()
-                }
-            } else {
-                self.clone()
-            };
-            return Ok(Decision::Numeral {
-                subject: subject.value,
-                number,
-                equal: Box::new(below.plan(&equal, subjects, next)?),
-                otherwise: Box::new(below.plan(&otherwise, subjects, next)?),
-            });
         }
+        // A constructor branch contradicting an earlier numeral test is
+        // unreachable.
+        let destructured = rows
+            .iter()
+            .any(|row| matches!(row.patterns[column], Pattern::Constructor(..)));
+        let below = if destructured {
+            Self {
+                run_out: RunOut::Unreachable(subject.clone()),
+                ..self.clone()
+            }
+        } else {
+            self.clone()
+        };
+        Ok(Decision::Numeral {
+            subject: subject.value,
+            number,
+            equal: Box::new(below.plan(&equal, subjects, next)?),
+            otherwise: Box::new(below.plan(&otherwise, subjects, next)?),
+        })
+    }
+
+    fn match_constructors(
+        &self,
+        PatternMatrix { rows, subjects }: PatternMatrix<'_>,
+        column: usize,
+        next: &mut u32,
+    ) -> Result<Decision, StepError> {
+        let subject = &subjects[column];
         let constructors = subject.ty.constructors(self.data, self.symbols)?;
         let mut arms = Vec::with_capacity(constructors.len());
         for (constructor, field_types) in constructors {
@@ -944,117 +784,6 @@ impl Compiler<'_> {
             locals: first.locals,
             decision: Box::new(self.plan(&below, &tested, next)?),
         })
-    }
-
-    /// Reuse one join for subsequent clauses instead of copying them after each
-    /// failed guard or test.
-    fn rest(&self, rest: &[Row], subjects: &[Subject]) -> Result<Vec<Row>, StepError> {
-        let Some(clauses) = &self.clauses else {
-            return Ok(rest.to_vec());
-        };
-        let plain = |row: &Row| row.guard.is_empty() && row.patterns.iter().all(irrefutable);
-        if rest.is_empty() || matches!(rest, [only] if plain(only)) {
-            return Ok(rest.to_vec());
-        }
-        let mut inputs = subjects.to_vec();
-        let mut bound: Vec<Value> = rest
-            .iter()
-            .flat_map(|row| row.locals.values().copied())
-            .filter(|value| !inputs.iter().any(|entry| entry.value == *value))
-            .collect();
-        bound.sort_unstable_by_key(|value| value.0);
-        bound.dedup();
-        {
-            let types = clauses.types.borrow();
-            for value in bound {
-                let ty = types
-                    .get(&value)
-                    .copied()
-                    .ok_or_else(|| defect("a value a row binds has no type"))?;
-                inputs.push(Subject { value, ty });
-            }
-        }
-        let renumbered: HashMap<Value, Value> = inputs
-            .iter()
-            .enumerate()
-            .map(|(at, entry)| (entry.value, Value(u32::try_from(at).expect("a sane arity"))))
-            .collect();
-        let join_subjects: Vec<Subject> = subjects
-            .iter()
-            .map(|subject| Subject {
-                value: renumbered[&subject.value],
-                ty: subject.ty,
-            })
-            .collect();
-        let join_rows: Vec<Row> = rest
-            .iter()
-            .map(|row| Row {
-                locals: row
-                    .locals
-                    .iter()
-                    .map(|(local, value)| (*local, renumbered[value]))
-                    .collect(),
-                ..row.clone()
-            })
-            .collect();
-        let key = self.create_join_key(
-            &clauses.function,
-            inputs.iter().map(|entry| entry.ty).collect(),
-        );
-        // Earlier rows already cover the missing case if a fallthrough plan
-        // cannot see them.
-        let run_out = join_subjects.first().map_or_else(
-            || self.run_out.clone(),
-            |subject| RunOut::Unreachable(subject.clone()),
-        );
-        let joined = Clauses::of(&clauses.function);
-        joined.types.borrow_mut().extend(
-            inputs
-                .iter()
-                .map(|entry| (renumbered[&entry.value], entry.ty)),
-        );
-        let planning = Self {
-            clauses: Some(Rc::new(joined)),
-            run_out,
-            ..self.clone()
-        };
-        let mut next = u32::try_from(inputs.len()).expect("a sane arity");
-        let decision = planning.plan(&join_rows, &join_subjects, &mut next)?;
-        self.joins.functions.borrow_mut().push(Function {
-            key: key.clone(),
-            site: rest[0].body.result.site(),
-            definition: Definition::Body(Box::new(decision)),
-        });
-        let (module, span) = (rest[0].body.result.module, rest[0].body.result.span);
-        let mut locals = HashMap::default();
-        let arguments = inputs
-            .iter()
-            .map(|entry| {
-                let local = self.minted_local();
-                locals.insert(local, entry.value);
-                Expr {
-                    module,
-                    span,
-                    ty: entry.ty,
-                    kind: ExprKind::Local(local),
-                }
-            })
-            .collect();
-        let call = Expr {
-            module,
-            span,
-            ty: clauses.function.signature.result,
-            kind: ExprKind::DirectCall(key, arguments),
-        };
-        Ok(vec![Row {
-            patterns: vec![Pattern::Wild; subjects.len()],
-            guard: Vec::new(),
-            body: Body {
-                bindings: Vec::new(),
-                result: call,
-            },
-            locals,
-        }])
     }
 
     fn split(

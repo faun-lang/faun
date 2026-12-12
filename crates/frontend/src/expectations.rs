@@ -11,6 +11,7 @@
 
 use crate::Expectation;
 use crate::Symbol;
+use crate::analysis::ResolvedPackage;
 use crate::ast::{BinaryOp, Span};
 use crate::context::Context;
 use crate::hir as h;
@@ -41,11 +42,6 @@ pub(crate) fn main(loaded: &mut LoadedProgram) -> Main {
     }
 }
 
-pub(crate) struct TestProgram {
-    pub(crate) program: h::Program,
-    pub(crate) expectations: Vec<Expectation>,
-}
-
 struct IndexedExpectation {
     symbol: Symbol,
     expectation: Expectation,
@@ -63,13 +59,23 @@ enum RecordSource {
     Comparison,
 }
 
-pub(crate) fn enter(
-    mut program: h::Program,
+pub(crate) fn add_runner(
+    mut package: ResolvedPackage,
+    main: Main,
+    reporting: Reporting,
+) -> (ResolvedPackage, Vec<Expectation>) {
+    let expectations = enter(&mut package.program, &mut package.context, &main, reporting);
+    package.main = Some(main);
+    (package, expectations)
+}
+
+fn enter(
+    program: &mut h::Program,
     cx: &mut Context,
     main: &Main,
     reporting: Reporting,
-) -> TestProgram {
-    let indexed = collect_expectations(&program, cx);
+) -> Vec<Expectation> {
+    let indexed = collect_expectations(program, cx);
     let mut records = Vec::with_capacity(indexed.len());
     for (at, expectation) in indexed.iter().enumerate() {
         let record = Record {
@@ -77,7 +83,7 @@ pub(crate) fn enter(
             reporting,
         };
         let symbol = expectation.symbol;
-        let source = if shows_sides(&mut program, cx, symbol, &record) {
+        let source = if shows_sides(program, cx, symbol, &record) {
             RecordSource::Comparison
         } else {
             RecordSource::Predicate
@@ -92,7 +98,7 @@ pub(crate) fn enter(
     let spelling = cx.symbols.intern("expect main!");
     let signature = cx
         .host()
-        .main_signature(&program, clause.span, main.symbol, spelling);
+        .main_signature(program, clause.span, main.symbol, spelling);
     let module = program
         .modules
         .iter_mut()
@@ -100,10 +106,7 @@ pub(crate) fn enter(
         .expect("the entry module was resolved");
     module.items.extend(signature);
     module.items.push(h::Item::Clause(clause));
-    TestProgram {
-        program,
-        expectations: indexed.into_iter().map(|entry| entry.expectation).collect(),
-    }
+    indexed.into_iter().map(|entry| entry.expectation).collect()
 }
 
 fn collect_expectations(program: &h::Program, cx: &Context) -> Vec<IndexedExpectation> {

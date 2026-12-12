@@ -15,7 +15,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::Symbol;
-use crate::diagnostic::{Advised, PassError, defect};
+use crate::diagnostic::{Advised, ModuleSite, PassError, defect};
 use crate::first_order as d;
 use crate::hir::{LocalId, SiteId};
 use crate::specialize::{
@@ -28,7 +28,20 @@ use crate::specialize::{
 /// The input must pass [`crate::second_class::check`]. Site identity
 /// distinguishes lambdas that share a diagnostic span.
 pub(crate) fn lower(program: Program) -> Result<d::Program, PassError> {
-    let mut pass = Callbacks::new(&program);
+    let lambdas = collect_lambdas(&program.functions);
+    let functions = lower_functions(&program, &lambdas)?;
+    Ok(d::Program {
+        entry: program.entry,
+        functions,
+        data: program.data,
+    })
+}
+
+fn lower_functions(
+    program: &Program,
+    lambdas: &Lambdas<'_>,
+) -> Result<Vec<d::Function>, PassError> {
+    let mut pass = Callbacks::new(program, lambdas);
     let mut functions = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
         if takes_function(&function.key) {
@@ -37,14 +50,10 @@ pub(crate) fn lower(program: Program) -> Result<d::Program, PassError> {
         let frame = Frame::written(function.key.clone(), function);
         functions.push(pass.function(function.key.clone(), function, &frame, &[])?);
     }
-    while let Some((source, callbacks, key)) = pass.queue.pop_front() {
-        functions.push(pass.instance(&source, &callbacks, key)?);
+    while let Some((request, key)) = pass.queue.pop_front() {
+        functions.push(pass.instance(&request.source, &request.callbacks, key)?);
     }
-    Ok(d::Program {
-        entry: program.entry,
-        functions,
-        data: program.data,
-    })
+    Ok(functions)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -85,6 +94,7 @@ enum Source {
 }
 
 struct LambdaSite<'a> {
+    captures: Vec<LocalCapture>,
     patterns: &'a [Pattern],
     body: &'a Expr,
     ty: &'a Type,
@@ -116,6 +126,18 @@ impl Frame {
         }
         Self {
             owner,
+            functions: HashMap::default(),
+            next: highest + 1,
+        }
+    }
+
+    fn lambda(owner: &FunctionKey, lambda: &LambdaSite<'_>) -> Self {
+        let mut highest = expr_highest(lambda.body);
+        for pattern in lambda.patterns {
+            pattern.for_each_bound(&mut |local| highest = highest.max(local.0));
+        }
+        Self {
+            owner: owner.clone(),
             functions: HashMap::default(),
             next: highest + 1,
         }
@@ -170,46 +192,87 @@ struct CallArguments {
     arguments: Vec<d::Expr>,
 }
 
-impl CallArguments {
-    fn types(&self) -> Vec<Type> {
-        self.arguments.iter().map(|each| each.ty).collect()
+/// Captures precede explicit parameters. Both consume callbacks in caller order.
+struct Parameters<'a> {
+    patterns: Vec<Pattern>,
+    callbacks: std::slice::Iter<'a, Callback>,
+    lambdas: &'a Lambdas<'a>,
+    site: ModuleSite,
+}
+
+impl<'a> Parameters<'a> {
+    fn new(callbacks: &'a [Callback], lambdas: &'a Lambdas<'a>, site: ModuleSite) -> Self {
+        Self {
+            patterns: Vec::new(),
+            callbacks: callbacks.iter(),
+            lambdas,
+            site,
+        }
+    }
+
+    fn bind(
+        &mut self,
+        frame: &mut Frame,
+        pattern: &Pattern,
+        ty: Type,
+        missing: &'static str,
+    ) -> Result<(), PassError> {
+        if matches!(ty.kind(), TypeKind::Function(..)) {
+            let callback = self
+                .callbacks
+                .next()
+                .ok_or_else(|| defect(missing).at(self.site))?;
+            frame.bind(pattern, callback, self.lambdas, &mut self.patterns);
+        } else {
+            self.patterns.push(pattern.clone());
+        }
+        Ok(())
     }
 }
 
 type Lambdas<'a> = HashMap<(FunctionKey, SiteId), LambdaSite<'a>>;
 
-struct Callbacks<'a> {
-    functions: HashMap<&'a FunctionKey, &'a Function>,
-    lambdas: Lambdas<'a>,
-    instances: HashMap<(Source, Vec<Callback>), FunctionKey>,
-    queue: VecDeque<(Source, Vec<Callback>, FunctionKey)>,
-    next: u32,
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Request {
+    source: Source,
+    callbacks: Vec<Callback>,
 }
 
-impl<'a> Callbacks<'a> {
-    fn new(program: &'a Program) -> Self {
-        let mut lambdas = HashMap::default();
-        for function in &program.functions {
-            let Definition::Body(clauses) = &function.definition else {
-                continue;
-            };
-            for clause in clauses {
-                let mut found = |expression: &'a Expr| {
+struct Callbacks<'a> {
+    functions: HashMap<&'a FunctionKey, &'a Function>,
+    lambdas: &'a Lambdas<'a>,
+    instances: HashMap<Request, FunctionKey>,
+    queue: VecDeque<(Request, FunctionKey)>,
+}
+
+fn collect_lambdas(functions: &[Function]) -> Lambdas<'_> {
+    let mut lambdas = HashMap::default();
+    for function in functions {
+        let Definition::Body(clauses) = &function.definition else {
+            continue;
+        };
+        for clause in clauses {
+            for expression in clause.exprs() {
+                expression.for_each_within(&mut |expression| {
                     if let ExprKind::Lambda(site, patterns, body, _) = &expression.kind {
                         lambdas
                             .entry((function.key.clone(), *site))
-                            .or_insert(LambdaSite {
+                            .or_insert_with(|| LambdaSite {
+                                captures: captures(patterns, body),
                                 patterns,
                                 body,
                                 ty: &expression.ty,
                             });
                     }
-                };
-                for expression in clause.exprs() {
-                    expression.for_each_within(&mut found);
-                }
+                });
             }
         }
+    }
+    lambdas
+}
+
+impl<'a> Callbacks<'a> {
+    fn new(program: &'a Program, lambdas: &'a Lambdas<'a>) -> Self {
         Self {
             functions: program
                 .functions
@@ -219,33 +282,35 @@ impl<'a> Callbacks<'a> {
             lambdas,
             instances: HashMap::default(),
             queue: VecDeque::new(),
-            next: 0,
         }
     }
 
-    fn request(
-        &mut self,
-        source: Source,
-        callbacks: Vec<Callback>,
-        signature: Signature,
-    ) -> FunctionKey {
-        if let Some(key) = self.instances.get(&(source.clone(), callbacks.clone())) {
-            return key.clone();
-        }
-        self.next += 1;
-        let (name, instance) = match &source {
-            Source::Written(key) => (key.name, Instance::Called(self.next)),
-            Source::Lambda(owner, _) => (owner.name, Instance::Lambda(self.next)),
+    fn direct_call(&mut self, source: Source, lowered: CallArguments, result: Type) -> d::ExprKind {
+        let request = Request {
+            source,
+            callbacks: lowered.callbacks,
         };
-        let key = FunctionKey {
-            name,
-            signature,
-            instance,
-        };
-        self.instances
-            .insert((source.clone(), callbacks.clone()), key.clone());
-        self.queue.push_back((source, callbacks, key.clone()));
-        key
+        let instances = self.instances.len();
+        let key = self.instances.entry(request).or_insert_with_key(|request| {
+            let index = u32::try_from(instances + 1).expect("a sane instance count");
+            let (name, instance) = match &request.source {
+                Source::Written(key) => (key.name, Instance::Called(index)),
+                Source::Lambda(owner, _) => (owner.name, Instance::Lambda(index)),
+            };
+            let parameters = lowered
+                .arguments
+                .iter()
+                .map(|argument| argument.ty)
+                .collect();
+            let key = FunctionKey {
+                name,
+                signature: Signature { parameters, result },
+                instance,
+            };
+            self.queue.push_back((request.clone(), key.clone()));
+            key
+        });
+        d::ExprKind::DirectCall(key.clone(), lowered.arguments)
     }
 
     fn instance(
@@ -286,20 +351,17 @@ impl<'a> Callbacks<'a> {
         let mut clauses = Vec::with_capacity(written.len());
         for clause in written {
             let mut frame = frame.again();
-            let mut provided = callbacks.iter();
-            let mut patterns = Vec::with_capacity(clause.patterns.len());
+            let mut bound = Parameters::new(callbacks, self.lambdas, function.site);
             for (pattern, ty) in clause.patterns.iter().zip(parameters) {
-                if matches!(ty.kind(), TypeKind::Function(..)) {
-                    let callback = provided.next().ok_or_else(|| {
-                        defect("a function parameter has no callback").at(function.site)
-                    })?;
-                    frame.bind(pattern, callback, &self.lambdas, &mut patterns);
-                } else {
-                    patterns.push(pattern.clone());
-                }
+                bound.bind(
+                    &mut frame,
+                    pattern,
+                    *ty,
+                    "a function parameter has no callback",
+                )?;
             }
             clauses.push(d::Clause {
-                patterns,
+                patterns: bound.patterns,
                 parameters_span: clause.parameters_span,
                 // Direct calls no longer need effect parameters for callbacks.
                 effects: Vec::new(),
@@ -331,57 +393,35 @@ impl<'a> Callbacks<'a> {
         let lambda = &self.lambdas[&(owner.clone(), id)];
         let (patterns, body, ty) = (lambda.patterns, lambda.body, lambda.ty);
         let site = body.site();
-        let captures = captures(patterns, body);
-        let mut highest = expr_highest(body);
-        for pattern in patterns {
-            pattern.for_each_bound(&mut |local| highest = highest.max(local.0));
-        }
-        for LocalCapture { local, .. } in &captures {
-            highest = highest.max(local.0);
-        }
-        let mut frame = Frame {
-            owner: owner.clone(),
-            functions: HashMap::default(),
-            next: highest + 1,
-        };
-        let mut provided = callbacks.iter();
-        let mut parameters = Vec::new();
-        for LocalCapture { local, ty } in &captures {
-            if matches!(ty.kind(), TypeKind::Function(..)) {
-                let callback = provided
-                    .next()
-                    .ok_or_else(|| defect("a captured function has no callback").at(site))?;
-                frame.bind(
-                    &Pattern::Bind(*local),
-                    callback,
-                    &self.lambdas,
-                    &mut parameters,
-                );
-            } else {
-                parameters.push(Pattern::Bind(*local));
-            }
-        }
-        let own_parameters_from = parameters.len();
         let TypeKind::Function(signature) = ty.kind() else {
             return Err(defect("a lambda does not have a function type").at(site));
         };
+        let mut frame = Frame::lambda(owner, lambda);
+        let mut bound = Parameters::new(callbacks, self.lambdas, site);
+        for capture in &lambda.captures {
+            bound.bind(
+                &mut frame,
+                &Pattern::Bind(capture.local),
+                capture.ty,
+                "a captured function has no callback",
+            )?;
+        }
+        let captured = bound.patterns.len();
         for (pattern, ty) in patterns.iter().zip(&signature.parameters) {
-            if matches!(ty.kind(), TypeKind::Function(..)) {
-                let callback = provided.next().ok_or_else(|| {
-                    defect("a lambda's function parameter has no callback").at(site)
-                })?;
-                frame.bind(pattern, callback, &self.lambdas, &mut parameters);
-            } else {
-                parameters.push(pattern.clone());
-            }
+            bound.bind(
+                &mut frame,
+                pattern,
+                *ty,
+                "a lambda's function parameter has no callback",
+            )?;
         }
         let result = self.expr(&mut frame, body)?;
         Ok(d::Function {
             key,
             site,
-            captured: own_parameters_from,
+            captured,
             definition: d::Definition::Body(vec![d::Clause {
-                patterns: parameters,
+                patterns: bound.patterns,
                 parameters_span: site.span,
                 effects: Vec::new(),
                 guard: None,
@@ -501,7 +541,7 @@ impl<'a> Callbacks<'a> {
             ),
             ExprKind::DirectCall(key, arguments) => self.call(frame, key, arguments)?,
             ExprKind::Invoke(head, arguments, _) => {
-                let CallbackValue { callback, carried } = callback(frame, head)?;
+                let CallbackValue { callback, carried } = callback(frame, head, self.lambdas)?;
                 self.invoke(frame, callback, carried, arguments, expression.ty)?
             }
         };
@@ -526,12 +566,7 @@ impl<'a> Callbacks<'a> {
             ));
         }
         let lowered = self.lower_arguments(frame, arguments)?;
-        let signature = Signature {
-            parameters: lowered.types(),
-            result: key.signature.result,
-        };
-        let instance = self.request(Source::Written(key.clone()), lowered.callbacks, signature);
-        Ok(d::ExprKind::DirectCall(instance, lowered.arguments))
+        Ok(self.direct_call(Source::Written(key.clone()), lowered, key.signature.result))
     }
 
     fn invoke(
@@ -550,22 +585,14 @@ impl<'a> Callbacks<'a> {
             )),
             Callback::Lambda(lambda) => {
                 let lowered = self.lower_arguments(frame, arguments)?;
-                let mut types: Vec<Type> = carried.iter().map(|each| each.ty).collect();
-                types.extend(lowered.types());
-                let signature = Signature {
-                    parameters: types,
-                    result: result_type,
+                let mut passed = CallArguments {
+                    callbacks: lambda.callbacks,
+                    arguments: carried,
                 };
-                let mut callbacks = lambda.callbacks;
-                callbacks.extend(lowered.callbacks);
-                let instance = self.request(
-                    Source::Lambda(lambda.owner, lambda.site),
-                    callbacks,
-                    signature,
-                );
-                let mut passed = carried;
-                passed.extend(lowered.arguments);
-                Ok(d::ExprKind::DirectCall(instance, passed))
+                passed.callbacks.extend(lowered.callbacks);
+                passed.arguments.extend(lowered.arguments);
+                let source = Source::Lambda(lambda.owner, lambda.site);
+                Ok(self.direct_call(source, passed, result_type))
             }
         }
     }
@@ -581,7 +608,7 @@ impl<'a> Callbacks<'a> {
         };
         for argument in arguments {
             if matches!(argument.ty.kind(), TypeKind::Function(..)) {
-                let CallbackValue { callback, carried } = callback(frame, argument)?;
+                let CallbackValue { callback, carried } = callback(frame, argument, self.lambdas)?;
                 lowered.callbacks.push(callback);
                 lowered.arguments.extend(carried);
             } else {
@@ -592,7 +619,11 @@ impl<'a> Callbacks<'a> {
     }
 }
 
-fn callback(frame: &Frame, expression: &Expr) -> Result<CallbackValue<d::Expr>, PassError> {
+fn callback(
+    frame: &Frame,
+    expression: &Expr,
+    lambdas: &Lambdas,
+) -> Result<CallbackValue<d::Expr>, PassError> {
     let local = |LocalCapture { local, ty }: &LocalCapture| d::Expr {
         module: expression.module,
         span: expression.span,
@@ -618,11 +649,12 @@ fn callback(frame: &Frame, expression: &Expr) -> Result<CallbackValue<d::Expr>, 
                 carried: carried.iter().map(local).collect(),
             })
         }
-        ExprKind::Lambda(site, patterns, body, _) => {
+        ExprKind::Lambda(site, ..) => {
             let site = *site;
+            let lambda = &lambdas[&(frame.owner.clone(), site)];
             let mut callbacks = Vec::new();
             let mut carried = Vec::new();
-            for capture in captures(patterns, body) {
+            for capture in &lambda.captures {
                 match frame.functions.get(&capture.local) {
                     Some(CallbackValue {
                         callback,
@@ -631,7 +663,7 @@ fn callback(frame: &Frame, expression: &Expr) -> Result<CallbackValue<d::Expr>, 
                         callbacks.push(callback.clone());
                         carried.extend(captured.iter().map(local));
                     }
-                    None => carried.push(local(&capture)),
+                    None => carried.push(local(capture)),
                 }
             }
             if callbacks
@@ -665,7 +697,7 @@ fn carried(callback: &Callback, lambdas: &Lambdas) -> Vec<Type> {
     let site = &lambdas[&(lambda.owner.clone(), lambda.site)];
     let mut callbacks = lambda.callbacks.iter();
     let mut types = Vec::new();
-    for LocalCapture { ty, .. } in captures(site.patterns, site.body) {
+    for &LocalCapture { ty, .. } in &site.captures {
         if matches!(ty.kind(), TypeKind::Function(..)) {
             if let Some(callback) = callbacks.next() {
                 types.extend(carried(callback, lambdas));
@@ -737,7 +769,63 @@ fn captures(patterns: &[Pattern], body: &Expr) -> Vec<LocalCapture> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnostic::ModuleSite;
+
+    #[test]
+    fn reuses_a_callback_that_captures_another_callback_and_a_value() {
+        let files = crate::scratch::Scratch::new("captures");
+        let entry = files.write(
+            "main.fn",
+            "apply : (Nat, Nat -> Nat) -> Nat
+apply(n, f) -> f(n)
+
+twice : (Nat, Nat -> Nat) -> Nat
+twice(n, f) -> apply(apply(n, f), f)
+
+shift : (Nat, Nat -> Nat) -> Nat
+shift(offset, f) -> twice(2, |n| f(n) + offset)
+
+answer : Nat
+answer = shift(3, |n| n + 1)
+",
+        );
+        let checked = crate::checked_for_test(&entry);
+        let answer = checked
+            .program
+            .functions
+            .iter()
+            .find(|function| checked.cx.symbols.text(function.name).ends_with("$$answer"))
+            .unwrap();
+        let specialized =
+            crate::specialize::monomorphize_from_entry(&checked.program, &checked.cx, answer)
+                .unwrap();
+        let lowered = lower(specialized).unwrap();
+        let calls = lowered
+            .functions
+            .iter()
+            .filter(|function| {
+                checked
+                    .cx
+                    .symbols
+                    .text(function.key.name)
+                    .ends_with("$$apply")
+            })
+            .count();
+        assert_eq!(calls, 1);
+        let mut captures: Vec<_> = lowered
+            .functions
+            .iter()
+            .filter(|function| matches!(function.key.instance, Instance::Lambda(_)))
+            .map(|function| function.captured)
+            .collect();
+        captures.sort_unstable();
+        assert_eq!(captures, [0, 1]);
+        assert!(
+            lowered
+                .functions
+                .iter()
+                .all(|function| !takes_function(&function.key))
+        );
+    }
 
     #[test]
     fn preserves_empty_definitions() {

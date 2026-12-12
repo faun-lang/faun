@@ -12,13 +12,23 @@
 use crate::context::Context;
 use crate::diagnostic::ModuleSite;
 use crate::hir as h;
-use crate::modules::LoadedProgram;
+use crate::modules::{Interface, LoadedProgram};
 use crate::platform::DebugMode;
 use crate::warnings::Warning;
 use crate::{ModuleId, Symbol};
 
+/// Bind the host's implementation before resolving calls in any module.
+pub(crate) fn prelude(loaded: &mut LoadedProgram, mode: DebugMode) -> (Interface, Option<Symbol>) {
+    let mut implicit = loaded.module(loaded.prelude).public.clone();
+    let dbg = written_as(loaded, mode);
+    if let Some(name) = dbg {
+        implicit.values.insert(loaded.symbols.intern("dbg"), name);
+    }
+    (implicit, dbg)
+}
+
 /// The host's definition `dbg` is, as `shown` asks, where the host has one.
-pub(crate) fn written_as(loaded: &LoadedProgram, mode: DebugMode) -> Option<Symbol> {
+fn written_as(loaded: &LoadedProgram, mode: DebugMode) -> Option<Symbol> {
     let name = if mode == DebugMode::Enabled {
         "dbg_shown"
     } else {

@@ -192,7 +192,7 @@ impl Specializer<'_> {
             let key = self
                 .method_key(equals, ty, std::slice::from_ref(&ty), bool_ty)
                 .or_defect_at(site)?;
-            self.request(key.clone());
+            self.work.add(key.clone());
             tests.push(Expr {
                 module,
                 span,
@@ -277,7 +277,7 @@ impl Specializer<'_> {
                 let take = method(self.prelude.list_take, &[nat], ty)?;
                 let drop = method(self.prelude.list_drop, &[nat], ty)?;
                 for key in [&len, &take, &drop] {
-                    self.request(key.clone());
+                    self.work.add(key.clone());
                 }
                 Pattern::Split(Box::new(Split {
                     front: self.tested(site, front, ty, PatternTests { next, tests })?,
