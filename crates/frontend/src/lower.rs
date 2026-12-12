@@ -4,8 +4,8 @@
 use crate::context::Context;
 use crate::{CheckedProgram, Diagnostic, Package, WithWarnings};
 use crate::{
-    barb_lower, callbacks, first_order, host, ignored_results, linearity, pattern_compile,
-    second_class, specialize, typed,
+    barb_lower, callbacks, host, ignored_results, linearity, pattern_compile, second_class,
+    specialize, typed,
 };
 
 pub(crate) struct Prepared {
@@ -15,32 +15,30 @@ pub(crate) struct Prepared {
 
 pub(crate) fn prepare(checked: CheckedProgram) -> Result<Prepared, Diagnostic> {
     let CheckedProgram {
-        program,
+        program: mut typed,
         mut context,
         main,
     } = checked;
-    let first_order = lower_callbacks(program, &mut context, main.as_ref())?;
-    let program = pattern_compile::compile(first_order, &context)
-        .map_err(|error| context.to_diagnostic(error))?;
+    let specialized = specialize_package(&mut typed, &mut context, main.as_ref())?;
+    let diagnostic = |error| context.to_diagnostic(error);
+    second_class::check(&specialized, &typed, &context).map_err(diagnostic)?;
+    let first_order = callbacks::lower(specialized).map_err(diagnostic)?;
+    linearity::check(&first_order, &typed, &context)?;
+    drop(typed);
+    let program = pattern_compile::compile(first_order, &context).map_err(diagnostic)?;
     Ok(Prepared { program, context })
 }
 
-fn lower_callbacks(
-    mut typed: typed::Program,
+fn specialize_package(
+    typed: &mut typed::Program,
     cx: &mut Context,
     main: Option<&host::Main>,
-) -> Result<first_order::Program, Diagnostic> {
-    let entry = main
-        .map(|main| host::start(&mut typed, cx, main))
-        .transpose()?;
-    let specialized = specialize::monomorphize_package(&typed, cx, entry)
+) -> Result<specialize::Program, Diagnostic> {
+    let entry = main.map(|main| host::start(typed, cx, main)).transpose()?;
+    let specialized = specialize::monomorphize_package(typed, cx, entry)
         .map_err(|error| cx.to_diagnostic(error))?;
-    ignored_results::warn(&typed, &specialized, cx);
-    let to_diagnostic = |error| cx.to_diagnostic(error);
-    second_class::check(&specialized, &typed, cx).map_err(to_diagnostic)?;
-    let first_order = callbacks::lower(specialized).map_err(to_diagnostic)?;
-    linearity::check(&first_order, &typed, cx)?;
-    Ok(first_order)
+    ignored_results::warn(typed, &specialized, cx);
+    Ok(specialized)
 }
 
 impl Prepared {
