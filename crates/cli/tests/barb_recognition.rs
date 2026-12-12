@@ -110,7 +110,7 @@ fn reports_same_counts_on_every_target() {
     assert!(!wasm.is_empty());
     assert_eq!(bit_counts(&package, &X86_64Linux), wasm);
     assert_eq!(
-        bit_counts(&package, &faun_mos6502_sim65::Mos6502Sim65),
+        bit_counts(&package, &faun_mos6502::Mos6502Sim65),
         wasm
     );
 }
@@ -381,7 +381,7 @@ fn reference_fingerprints() -> BTreeMap<u128, Recognized> {
         &X86_64Linux,
         &faun_aarch64_macos::Aarch64Macos,
         &faun_wasm32_wasi::Wasm32Wasi,
-        &faun_mos6502_sim65::Mos6502Sim65,
+        &faun_mos6502::Mos6502Sim65,
     ];
     let mut known = BTreeMap::new();
     for target in targets {

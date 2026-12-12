@@ -14,7 +14,7 @@ use std::process::Command;
 use faun_machine::ir::Class::Word;
 use faun_machine::ir::{Binary, Program, Relation};
 use faun_machine::targets::Target;
-use faun_mos6502_sim65::Mos6502Sim65;
+use faun_mos6502::Mos6502Sim65;
 
 /// The same loop as `for (i = 0; i < limit; i++) acc += i;` in C.
 fn summing_loop(limit: u64) -> Program {

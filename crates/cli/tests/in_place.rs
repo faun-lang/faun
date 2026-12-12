@@ -5,7 +5,7 @@
 mod support;
 
 use faun_machine::targets::Target;
-use faun_mos6502_sim65::Mos6502Sim65;
+use faun_mos6502::Mos6502Sim65;
 use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
 use support::{Counted, Package, run_counting_fuel};

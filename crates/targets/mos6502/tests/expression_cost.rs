@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 use faun_machine::targets::Target;
-use faun_mos6502_sim65::Mos6502Sim65;
+use faun_mos6502::Mos6502Sim65;
 
 #[path = "../../../machine/tests/support/expressions.rs"]
 mod expressions;
