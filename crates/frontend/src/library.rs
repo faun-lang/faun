@@ -56,6 +56,37 @@ pub(crate) struct LoadedWithLibrary {
     pub(crate) earlier: Earlier,
 }
 
+pub(crate) enum StandardLibrary<'a> {
+    Sources,
+    Snapshot(&'a [u8]),
+}
+
+impl StandardLibrary<'_> {
+    pub(crate) fn load_package(
+        self,
+        entry: &Path,
+        host: &Path,
+        packages: Packages,
+    ) -> Result<LoadedWithLibrary, Diagnostic> {
+        if let Self::Snapshot(bytes) = self {
+            let library = Library::read(bytes)?;
+            if !library.loader.contains(entry) {
+                return library.load_package(entry, host, packages);
+            }
+        }
+        // A package inside the library needs its own syntax and expectations.
+        let loader = Loader::standard(crate::standard_path())?;
+        if loader.contains(entry) {
+            return Ok(LoadedWithLibrary {
+                loaded: loader.load_package(entry, host, packages)?,
+                earlier: Earlier::default(),
+            });
+        }
+        let library = Library::check(loader)?;
+        library.load_package(entry, host, packages)
+    }
+}
+
 impl Library {
     pub(crate) fn check(mut loader: Loader) -> Result<Self, Diagnostic> {
         let mut earlier = Earlier::default();
@@ -143,15 +174,11 @@ impl Library {
         })
     }
 
-    pub(crate) fn contains(&self, path: &Path) -> bool {
-        self.loader.contains(path)
-    }
-
     pub(crate) fn load_package(
         self,
         entry: &Path,
         host: &Path,
-        packages: &Packages,
+        packages: Packages,
     ) -> Result<LoadedWithLibrary, Diagnostic> {
         Ok(LoadedWithLibrary {
             loaded: self.loader.load_package(entry, host, packages)?,
@@ -174,7 +201,7 @@ mod tests {
             loaded,
             mut earlier,
         } = library
-            .load_package(&entry, &crate::test_host(), &Packages::default())
+            .load_package(&entry, &crate::test_host(), Packages::default())
             .unwrap();
         let crate::ResolvedProgram {
             program,
@@ -229,13 +256,11 @@ mod tests {
         programs(&examples, &mut entries);
         entries.sort();
         let platform = crate::test_platform();
-        let compile = |entry: &Path, snapshot: Option<&[u8]>| match crate::check_package_from(
-            entry,
-            &platform,
-            &Packages::default(),
-            snapshot,
-        )
-        .map(|checked| checked.output)
+        let host = crate::host_path(&platform).unwrap();
+        let compile = |entry: &Path, library: StandardLibrary<'_>| match library
+            .load_package(entry, &host, Packages::default())
+            .and_then(|package| crate::check_loaded(package, &platform))
+            .map(|checked| checked.output)
         {
             Ok(crate::Package::Application(barb)) => Ok(Some(barb)),
             Ok(crate::Package::Library) => Ok(None),
@@ -243,10 +268,10 @@ mod tests {
         };
         let mut built = 0;
         for entry in &entries {
-            let from_text = compile(entry, None);
+            let from_text = compile(entry, StandardLibrary::Sources);
             built += usize::from(matches!(from_text, Ok(Some(_))));
             assert!(
-                compile(entry, Some(&snapshot)) == from_text,
+                compile(entry, StandardLibrary::Snapshot(&snapshot)) == from_text,
                 "{} compiles otherwise from the snapshot",
                 entry.display()
             );

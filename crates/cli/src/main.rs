@@ -10,6 +10,7 @@ mod bundle;
 mod emit;
 mod fetch;
 mod report;
+mod stack;
 
 use std::fs;
 use std::io::{self, IsTerminal, Write};
@@ -56,70 +57,62 @@ const NATIVE: Option<&dyn Target> = if cfg!(all(target_arch = "x86_64", target_o
     None
 };
 
-/// The passes recurse as deep as a program nests, and the main thread's few
-/// megabytes would crash on a program nested thousands deep. The space is
-/// only reserved: what recursion never reaches is never used.
-const STACK: usize = 512 << 20;
-
-static STANDARD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/standard.snapshot"));
+static STANDARD_LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/standard.snapshot"));
 
 fn main() -> ExitCode {
-    faun_frontend::use_standard_snapshot(STANDARD);
-    std::thread::Builder::new()
-        .name("faun".to_owned())
-        .stack_size(STACK)
-        .spawn(|| {
-            let Invocation { command, reports } = args::parse();
-            run_command(command, reports).unwrap_or_else(|diagnostic| {
-                report_diagnostic(diagnostic, reports.color);
-                ExitCode::FAILURE
-            })
-        })
-        .expect("the compiler's thread starts")
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    faun_frontend::use_standard_snapshot(STANDARD_LIBRARY);
+    stack::run(run_cli)
+}
+
+fn run_cli() -> ExitCode {
+    let Invocation { command, reports } = args::parse();
+    let result = run_command(command, reports);
+    result.unwrap_or_else(|diagnostic| {
+        report_diagnostic(diagnostic, reports.color);
+        ExitCode::FAILURE
+    })
 }
 
 fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnostic> {
     match command {
-        Command::Check { target, source } => {
-            check(&source, target, reports).map(|()| ExitCode::SUCCESS)
-        }
+        Command::Check { target, source } => check(&source, target, reports)?,
         Command::Build {
             target,
             source,
             output,
             symbols,
             debug,
-        } => check_package(&source, target, debug, reports)
-            .and_then(|package| build(&source, package, target, &output, symbols))
-            .map(|()| ExitCode::SUCCESS),
+        } => {
+            let package = check_package(&source, target, debug, reports)?;
+            build(&source, package, target, &output, symbols)?;
+        }
         Command::Run {
             target,
             source,
             debug,
             args,
-        } => run(&source, target, debug, &args, reports),
+        } => return run(&source, target, debug, &args, reports),
         Command::Test {
             target,
             source,
             debug,
-        } => test(&source, target, debug, reports).map(|()| ExitCode::SUCCESS),
+        } => test(&source, target, debug, reports)?,
         Command::Emit {
             target,
             stage,
             source,
             only,
-        } => emit::emit(stage, &source, target, only.as_deref()).map(|()| ExitCode::SUCCESS),
-        Command::Report(command) => report::report(command, reports),
+        } => emit::emit(stage, &source, target, only.as_deref())?,
+        Command::Report(command) => return report::report(command, reports),
         Command::Bundle {
             target,
             source,
             output,
-        } => write_bundle(&source, &output, target).map(|()| ExitCode::SUCCESS),
-        Command::Fetch { source } => fetch(&source).map(|()| ExitCode::SUCCESS),
-        Command::Uses { source } => print_uses(&source).map(|()| ExitCode::SUCCESS),
+        } => write_bundle(&source, &output, target)?,
+        Command::Fetch { source } => fetch(&source)?,
+        Command::Uses { source } => print_uses(&source)?,
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn write_bundle(source: &Path, output: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
@@ -194,11 +187,9 @@ fn check_package(
     debug: DebugMode,
     reports: Reports,
 ) -> Result<Package, Diagnostic> {
-    let checked = faun_frontend::check_package_using(
-        source,
-        &faun_driver::platform(target).with_debug(debug),
-        &resolve_packages(source)?,
-    )?;
+    let platform = faun_driver::platform(target).with_debug(debug);
+    let packages = resolve_packages(source)?;
+    let checked = faun_frontend::check_package_using(source, &platform, packages)?;
     report_warnings(checked, reports)
 }
 
@@ -241,7 +232,7 @@ fn run(
     let checked = faun_frontend::lower_to_barb_using(
         source,
         &faun_driver::platform(target).with_debug(debug),
-        &resolve_packages(source)?,
+        resolve_packages(source)?,
     )?;
     let barb = report_warnings(checked, reports)?;
     let image = faun_driver::compile_barb(barb, target, SymbolTable::Omitted)?;
@@ -283,7 +274,7 @@ fn test(
     let checked = faun_frontend::lower_tests_to_barb_using(
         source,
         &faun_driver::platform(target).with_debug(debug),
-        &packages,
+        packages,
         Reporting::Each,
     )?;
     let mut tests = report_warnings(checked, reports)?;

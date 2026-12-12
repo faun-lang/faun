@@ -18,10 +18,10 @@ use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use crate::ast::Item;
+use crate::ast::{Item, Module};
 use crate::diagnostic::{Diagnostic, Location, Unplaced};
 use crate::modules::{HeaderDependency, decoded, header_fields, module_base};
-use crate::{Sources, parse_in};
+use crate::{ParseError, Source};
 
 pub(crate) use errors::PackageError;
 pub use errors::UrlError;
@@ -249,11 +249,35 @@ pub trait Fetch {
 pub struct Packages {
     /// Map each written URL to the chosen version's root module.
     urls: HashMap<String, PathBuf>,
+    roots: HashMap<PathBuf, ParsedRoot>,
     /// The dependency tree displayed by `faun uses`.
     pub tree: Vec<Use>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ParsedRoot {
+    pub(crate) file: Source,
+    pub(crate) syntax: Result<Module, ParseError>,
+}
+
+impl ParsedRoot {
+    fn read(path: &Path) -> Result<Self, Diagnostic> {
+        let text = std::fs::read_to_string(path).map_err(|error| {
+            Diagnostic::new(format!("cannot read `{}`: {error}", path.display()))
+        })?;
+        let syntax = crate::parse(&text);
+        Ok(Self {
+            file: Source::detached(path, text),
+            syntax,
+        })
+    }
+}
+
 impl Packages {
+    pub(crate) fn take_root(&mut self, path: &Path) -> Option<ParsedRoot> {
+        self.roots.remove(path)
+    }
+
     #[must_use]
     pub fn root(&self, written: &str) -> Option<&Path> {
         self.urls.get(written).map(PathBuf::as_path)
@@ -303,9 +327,11 @@ const ROUNDS: usize = 64;
 /// duplicate bundles, or nonconvergence.
 pub fn resolve(entry: &Path, fetch: &mut dyn Fetch) -> Result<Packages, Diagnostic> {
     let mut chosen: BTreeMap<Group, PackageUrl> = BTreeMap::new();
+    let mut roots = HashMap::default();
     for _ in 0..ROUNDS {
         let mut walk = Walk {
             fetch: &mut *fetch,
+            roots: &mut roots,
             chosen: &chosen,
             mentions: BTreeMap::new(),
             urls: HashMap::default(),
@@ -326,7 +352,7 @@ pub fn resolve(entry: &Path, fetch: &mut dyn Fetch) -> Result<Packages, Diagnost
         } = walk;
         let next = choose(mentions)?;
         if next == chosen {
-            return Ok(Packages { urls, tree });
+            return Ok(Packages { urls, roots, tree });
         }
         chosen = next;
     }
@@ -429,6 +455,7 @@ impl VersionSelection {
 }
 
 struct Walk<'a> {
+    roots: &'a mut HashMap<PathBuf, ParsedRoot>,
     fetch: &'a mut dyn Fetch,
     chosen: &'a BTreeMap<Group, PackageUrl>,
     mentions: BTreeMap<Group, Vec<Mention>>,
@@ -438,6 +465,21 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
+    fn dependencies(&mut self, root: &Path) -> Result<Vec<DependencySpec>, Diagnostic> {
+        let path = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+        let parsed = match self.roots.entry(path) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(ParsedRoot::read(root)?)
+            }
+        };
+        // The loader reports the syntax errors of reachable roots.
+        match &parsed.syntax {
+            Ok(module) => dependencies(module, &parsed.file),
+            Err(_) => Ok(Vec::new()),
+        }
+    }
+
     fn package(
         &mut self,
         root: &Path,
@@ -451,7 +493,7 @@ impl Walk<'_> {
             written,
             scope,
             location: at,
-        } in dependencies(root)?
+        } in self.dependencies(root)?
         {
             let selection = VersionSelection::for_dependency(position, scope);
             let SelectedModule { module, chosen } = if PackageUrl::is_url(&written) {
@@ -559,24 +601,14 @@ pub struct DependencySpec {
     pub location: Location,
 }
 
-/// Read dependencies from a root module's header.
-///
-/// A syntax error leaves an empty dependency list for the loader to diagnose.
+/// Read the dependencies declared in a parsed package root.
 ///
 /// # Errors
-/// Reports an unreadable module or invalid header fields.
-///
-/// # Panics
-/// The source collection always contains the module just inserted.
-pub fn dependencies(root: &Path) -> Result<Vec<DependencySpec>, Diagnostic> {
-    let text = std::fs::read_to_string(root)
-        .map_err(|error| Diagnostic::new(format!("cannot read `{}`: {error}", root.display())))?;
-    let mut sources = Sources::default();
-    let source = sources.add(root.to_path_buf(), text.clone());
-    let file = sources.get(source).expect("the source just added");
-    let Ok(module) = parse_in(&text, source) else {
-        return Ok(Vec::new());
-    };
+/// Reports invalid header fields.
+pub(crate) fn dependencies(
+    module: &Module,
+    file: &Source,
+) -> Result<Vec<DependencySpec>, Diagnostic> {
     let Some(header) = module.items.iter().find_map(|item| match item {
         Item::Header(header) => Some(header),
         _ => None,
@@ -588,7 +620,7 @@ pub fn dependencies(root: &Path) -> Result<Vec<DependencySpec>, Diagnostic> {
         .map(|HeaderDependency { dependency, scope }| {
             let written = decoded(&module.tree[dependency.path], file);
             Ok(DependencySpec {
-                name: dependency.name.text(&text).to_owned(),
+                name: dependency.name.text(file.text()).to_owned(),
                 written,
                 scope,
                 location: Location::of(file, dependency.span),

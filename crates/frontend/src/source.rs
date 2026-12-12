@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::ast::Span;
 
@@ -30,11 +31,28 @@ impl SourceId {
 
 #[derive(Clone, Debug)]
 pub struct Source {
+    id: SourceId,
     name: PathBuf,
     text: String,
 }
 
 impl Source {
+    pub(crate) fn detached(name: &Path, text: String) -> Self {
+        Self {
+            id: SourceId::DETACHED,
+            name: name.to_owned(),
+            text,
+        }
+    }
+
+    pub(crate) fn into_text(self) -> String {
+        self.text
+    }
+
+    pub(crate) const fn id(&self) -> SourceId {
+        self.id
+    }
+
     #[must_use]
     pub fn name(&self) -> &Path {
         &self.name
@@ -61,7 +79,9 @@ impl Source {
 /// from the library.
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
-    files: Vec<Source>,
+    // Loading an import extends the collection while diagnostics still
+    // need the importing file.
+    files: Vec<Arc<Source>>,
 }
 
 impl Sources {
@@ -71,19 +91,24 @@ impl Sources {
     /// Panics when the next identity reaches `u32::MAX`, which is reserved for
     /// detached syntax.
     pub fn add(&mut self, name: impl Into<PathBuf>, text: impl Into<String>) -> SourceId {
+        self.insert(name.into(), text.into()).id()
+    }
+
+    pub(crate) fn insert(&mut self, name: PathBuf, text: String) -> Arc<Source> {
         let raw = u32::try_from(self.files.len()).expect("fewer than 2^32 source files");
         assert_ne!(raw, u32::MAX, "the detached source ID stays reserved");
-        let id = SourceId(raw);
-        self.files.push(Source {
-            name: name.into(),
-            text: text.into(),
+        let file = Arc::new(Source {
+            id: SourceId(raw),
+            name,
+            text,
         });
-        id
+        self.files.push(Arc::clone(&file));
+        file
     }
 
     #[must_use]
     pub fn get(&self, id: SourceId) -> Option<&Source> {
-        id.index().and_then(|index| self.files.get(index))
+        self.files.get(id.index()?).map(AsRef::as_ref)
     }
 
     #[must_use]
@@ -120,6 +145,16 @@ impl<'de> Deserialize<'de> for Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shares_the_importing_source_while_loading_imports() {
+        let mut sources = Sources::default();
+        let file = sources.insert("main.fn".into(), "import math".into());
+        sources.add("math.fn", "pi = 3.14");
+        let stored = sources.get(file.id()).unwrap();
+        assert!(std::ptr::eq(stored, file.as_ref()));
+        assert_eq!(stored.text(), "import math");
+    }
 
     #[test]
     fn distinguishes_equal_source_ranges() {
