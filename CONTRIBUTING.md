@@ -73,3 +73,11 @@ To time the generated programs on Linux, run `just bench 3` with an
 available CPU number. To compare compiler revisions across targets, see
 [the evaluator](eval/RATCHET.md). List specialist recipes with
 `just --list eval` and `just --list editor`.
+
+## Release binaries
+
+Publishing a GitHub release triggers the [release workflow](.github/workflows/release.yml).
+It builds a standalone compiler on x86-64 Linux, x86-64 Windows and Apple
+Silicon macOS. Each runner tries both README examples before uploading its
+archive with the executable and license. A branch push never publishes a
+release.
