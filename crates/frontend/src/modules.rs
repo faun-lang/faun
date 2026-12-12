@@ -29,6 +29,7 @@ use super::parse::parse_module;
 use super::spelling::closest;
 use super::{Source, SourceId, Sources, Symbol, Symbols};
 use errors::{LoadError, ModuleFileError, NotExportedCause, OtherName};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ModuleId(u32);
@@ -226,7 +227,7 @@ pub fn load_program(
     prelude: &Path,
     host: &Path,
 ) -> Result<LoadedProgram, Diagnostic> {
-    load_program_using(entry, prelude, host, &Packages::default())
+    load_program_using(entry, prelude, host, Packages::default())
 }
 
 /// Supplies [`load_program`] with resolved URL dependencies.
@@ -237,7 +238,7 @@ pub fn load_program_using(
     entry: &Path,
     prelude: &Path,
     host: &Path,
-    packages: &Packages,
+    packages: Packages,
 ) -> Result<LoadedProgram, Diagnostic> {
     Loader::standard(prelude)?.load_package(entry, host, packages)
 }
@@ -272,6 +273,11 @@ struct StandardModule {
     module: ModuleId,
     prelude: ModuleId,
     path: PathBuf,
+}
+
+struct ParsedModule {
+    file: Arc<Source>,
+    syntax: Module,
 }
 
 struct ImportPath {
@@ -432,9 +438,9 @@ impl Loader {
         mut self,
         entry: &Path,
         host: &Path,
-        packages: &Packages,
+        packages: Packages,
     ) -> Result<LoadedProgram, Diagnostic> {
-        self.fetched = packages.clone();
+        self.fetched = packages;
         let prelude = self.prelude();
         let root = self.package_at(host);
         let host_id = self.load_module(host, Loading::Package(root))?;
@@ -494,6 +500,24 @@ impl Loader {
         }
     }
 
+    fn read_module(
+        &mut self,
+        path: &Path,
+        built_in: Option<&str>,
+    ) -> Result<ParsedModule, Diagnostic> {
+        let name = self.shown(path);
+        if let Some(root) = self.fetched.take_root(path) {
+            let file = self.sources.insert(name, root.file.into_text());
+            let mut syntax = root.syntax.map_err(|error| error.into_diagnostic(&file))?;
+            syntax.source = file.id();
+            return Ok(ParsedModule { file, syntax });
+        }
+        let text = read_source(path, built_in)?;
+        let file = self.sources.insert(name, text);
+        let syntax = parse_module(&file)?;
+        Ok(ParsedModule { file, syntax })
+    }
+
     fn load_module(
         &mut self,
         written: &Path,
@@ -516,9 +540,7 @@ impl Loader {
         if matches!(loading, Loading::Standard(_)) {
             self.standard_root = path.parent().map(Path::to_path_buf);
         }
-        let text = read_source(&path, built_in)?;
-        let file = self.sources.insert(self.shown(&path), text);
-        let syntax = parse_module(&file)?;
+        let ParsedModule { file, syntax } = self.read_module(&path, built_in)?;
         let root = self.root(loading, &syntax, &path, &file)?;
         let imports = import_paths(&syntax, &file);
         let id =
@@ -1649,6 +1671,43 @@ mod tests {
         /// A host exporting `Host`, beside the fixture's own package.
         fn host(&self) -> PathBuf {
             self.write("host/host.fn", "export {Host}\nHost : {argc: Nat}\n")
+        }
+    }
+
+    struct LocalFiles;
+
+    impl crate::packages::Fetch for LocalFiles {
+        fn fetch(&mut self, _: &PackageUrl) -> Result<PathBuf, Diagnostic> {
+            unreachable!("the fixture uses only local files")
+        }
+    }
+
+    #[test]
+    fn reuses_the_entry_and_dependency_read_during_resolution() {
+        let fixture = Fixture::new("resolved-roots");
+        fixture.write("lib/main.fn", "export {answer}\nanswer = 42\n");
+        let entry = fixture.write(
+            "main.fn",
+            "package {uses: {lib: \"lib/main.fn\"}}\nimport lib {answer}\n",
+        );
+        let packages = crate::packages::resolve(&entry, &mut LocalFiles).unwrap();
+        fixture.write("main.fn", "@");
+        fixture.write("lib/main.fn", "@");
+        let loaded =
+            load_program_using(&entry, &fixture.empty_prelude(), &fixture.host(), packages)
+                .unwrap();
+        assert_eq!(loaded.dependencies.len(), 1);
+        for id in [loaded.entry, loaded.dependencies[0].module] {
+            let module = loaded.module(id);
+            assert_eq!(module.syntax.source, module.source);
+            assert!(
+                loaded
+                    .sources
+                    .get(module.source)
+                    .unwrap()
+                    .text()
+                    .contains("answer")
+            );
         }
     }
 

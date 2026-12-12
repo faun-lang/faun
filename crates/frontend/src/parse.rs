@@ -110,7 +110,7 @@ fn parse_error(source: &str, error: faun_syntax::SyntaxError) -> ParseError {
 }
 
 impl ParseError {
-    fn into_diagnostic(self, file: &Source) -> Diagnostic {
+    pub(crate) fn into_diagnostic(self, file: &Source) -> Diagnostic {
         let mut diagnostic = Diagnostic::new(self.message)
             .at(file, Span::new(self.offset, self.end))
             .advised(*self.advice);

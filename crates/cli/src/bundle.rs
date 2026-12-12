@@ -26,8 +26,7 @@ pub(crate) fn bundle(
     target: &dyn Target,
 ) -> Result<PathBuf, Diagnostic> {
     let packages = Fetcher::new()?.resolve(source)?;
-    let modules =
-        faun_frontend::package_modules(source, &faun_driver::platform(target), &packages)?;
+    let modules = faun_frontend::package_modules(source, &faun_driver::platform(target), packages)?;
     for DependencySpec {
         name,
         written,
