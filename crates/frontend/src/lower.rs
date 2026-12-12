@@ -2,9 +2,10 @@
 //! Libraries also need these checks, even though they have no entry to emit.
 
 use crate::context::Context;
+use crate::diagnostic::PassError;
 use crate::{CheckedProgram, Diagnostic, Package, WithWarnings};
 use crate::{
-    barb_lower, callbacks, host, ignored_results, linearity, pattern_compile, second_class,
+    Symbol, barb_lower, callbacks, host, ignored_results, linearity, pattern_compile, second_class,
     specialize, typed,
 };
 
@@ -19,26 +20,33 @@ pub(crate) fn prepare(checked: CheckedProgram) -> Result<Prepared, Diagnostic> {
         mut context,
         main,
     } = checked;
-    let specialized = specialize_package(&mut typed, &mut context, main.as_ref())?;
-    let diagnostic = |error| context.to_diagnostic(error);
-    second_class::check(&specialized, &typed, &context).map_err(diagnostic)?;
-    let first_order = callbacks::lower(specialized).map_err(diagnostic)?;
-    linearity::check(&first_order, &typed, &context)?;
-    drop(typed);
-    let program = pattern_compile::compile(first_order, &context).map_err(diagnostic)?;
+    let entry = main
+        .as_ref()
+        .map(|main| host::start(&mut typed, &mut context, main))
+        .transpose()?;
+    let decisions = compile_patterns(typed, entry, &mut context);
+    let program = context.report(decisions)?;
     Ok(Prepared { program, context })
 }
 
-fn specialize_package(
-    typed: &mut typed::Program,
+fn compile_patterns(
+    typed: typed::Program,
+    entry: Option<Symbol>,
     cx: &mut Context,
-    main: Option<&host::Main>,
-) -> Result<specialize::Program, Diagnostic> {
-    let entry = main.map(|main| host::start(typed, cx, main)).transpose()?;
-    let specialized = specialize::monomorphize_package(typed, cx, entry)
-        .map_err(|error| cx.to_diagnostic(error))?;
-    ignored_results::warn(typed, &specialized, cx);
-    Ok(specialized)
+) -> Result<pattern_compile::Program, PassError> {
+    let specialized = specialize::monomorphize_package(&typed, cx, entry)?;
+    ignored_results::warn(&typed, &specialized, cx);
+    second_class::check(&specialized, &typed, &cx.package, &cx.symbols)?;
+    let first_order = callbacks::lower(specialized)?;
+    linearity::check(
+        &first_order,
+        &typed,
+        &cx.symbols,
+        &cx.prelude,
+        &cx.host().opaque,
+    )?;
+    drop(typed);
+    pattern_compile::compile(first_order, cx)
 }
 
 impl Prepared {
@@ -63,9 +71,8 @@ impl Prepared {
         mut self,
         source_locations: bool,
     ) -> Result<WithWarnings<barb::Program>, Diagnostic> {
-        let output =
-            barb_lower::lower_package_to_barb(self.program, &self.context, source_locations)
-                .map_err(|error| self.context.to_diagnostic(error))?;
+        let barb = barb_lower::lower_package_to_barb(self.program, &self.context, source_locations);
+        let output = self.context.report(barb)?;
         Ok(WithWarnings {
             output,
             warnings: self.context.take_warnings(),

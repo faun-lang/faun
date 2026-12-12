@@ -57,7 +57,7 @@ impl Checker<'_> {
         expression: &h::Expr,
         other: Ty,
     ) -> Result<(), PassError> {
-        let other = self.infer.resolve(other);
+        let other = self.env.infer.resolve(other);
         let parts = match (&expression.kind, other.view()) {
             (h::ExprKind::Tuple(members), View::Tuple(types)) => pair(members, types),
             (h::ExprKind::List(elements, _), View::Named(list, &[element]))
@@ -116,11 +116,11 @@ impl Checker<'_> {
         let constructor = constructors
             .iter()
             .find(|constructor| self.constructor_owner(**constructor) == Some(owner))?;
-        let scheme = self.constructors.get(constructor)?.clone();
-        let View::Function(fields, built) = self.infer.instantiate(&scheme).view() else {
+        let scheme = self.env.constructors.get(constructor)?.clone();
+        let View::Function(fields, built) = self.env.infer.instantiate(&scheme).view() else {
             return None;
         };
-        self.infer.unify(built, ty).ok()?;
+        self.env.infer.unify(built, ty).ok()?;
         Some(fields)
     }
 }

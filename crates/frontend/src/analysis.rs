@@ -20,6 +20,13 @@ pub struct CheckedProgram {
     pub main: Option<Main>,
 }
 
+impl CheckedProgram {
+    /// Collect analysis warnings now. Later lowering returns only new warnings.
+    pub fn take_warnings(&mut self) -> Vec<Diagnostic> {
+        self.context.take_warnings()
+    }
+}
+
 /// Check the entire package through pattern coverage, including unused functions.
 /// Warnings that depend on specialization are only available from [`crate::check_package_using`].
 ///
@@ -30,21 +37,49 @@ pub fn analyze_package(
     platform: &Platform,
     packages: Packages,
 ) -> Result<WithWarnings<CheckedProgram>, Diagnostic> {
-    let loaded = crate::load_package(source, platform, packages)?;
-    let resolved = resolve_package(loaded, platform.debug())?;
-    let mut output = check_package(resolved)?;
-    let warnings = output.context.take_warnings();
+    let resolved = resolve_package(source, platform, packages)?;
+    let mut output = check_resolved(resolved)?;
+    let warnings = output.take_warnings();
     Ok(WithWarnings { output, warnings })
 }
 
-pub(crate) struct ResolvedPackage {
+/// A package ready for type checking, with its standard library already loaded.
+#[derive(Debug)]
+pub struct ResolvedPackage {
     pub(crate) program: hir::Program,
     pub(crate) context: Context,
     pub(crate) main: Option<Main>,
     types: Types,
 }
 
-pub(crate) fn resolve_package(
+impl ResolvedPackage {
+    /// Resolved definitions before type inference.
+    #[must_use]
+    pub const fn program(&self) -> &hir::Program {
+        &self.program
+    }
+
+    /// Source locations and names used by the resolved definitions.
+    #[must_use]
+    pub const fn context(&self) -> &Context {
+        &self.context
+    }
+}
+
+/// Load the package and resolve names. Continue with [`check_resolved`].
+///
+/// # Errors
+/// Reports loading, entry point and resolution errors.
+pub fn resolve_package(
+    source: &Path,
+    platform: &Platform,
+    packages: Packages,
+) -> Result<ResolvedPackage, Diagnostic> {
+    let loaded = crate::load_package(source, platform, packages)?;
+    resolve_loaded(loaded, platform.debug())
+}
+
+pub(crate) fn resolve_loaded(
     package: LoadedWithLibrary,
     debug: DebugMode,
 ) -> Result<ResolvedPackage, Diagnostic> {
@@ -71,7 +106,13 @@ pub(crate) fn resolve_package(
     })
 }
 
-pub(crate) fn check_package(resolved: ResolvedPackage) -> Result<CheckedProgram, Diagnostic> {
+/// Infer types and check pattern coverage without reading files again.
+/// Warnings stay with the program until [`CheckedProgram::take_warnings`]
+/// or [`crate::lower_checked`].
+///
+/// # Errors
+/// Reports type and pattern coverage errors.
+pub fn check_resolved(resolved: ResolvedPackage) -> Result<CheckedProgram, Diagnostic> {
     let ResolvedPackage {
         program,
         mut context,
@@ -97,21 +138,71 @@ pub fn checked(program: hir::Program, cx: &mut Context) -> Result<typed::Program
 pub(crate) fn check_program(
     program: hir::Program,
     cx: &mut Context,
-    mut types: Types,
+    types: Types,
 ) -> Result<Types, Diagnostic> {
     let declarations = declarations::normalize(program);
     let derived = derive::requested(declarations, cx)?;
-    let inferred = check::type_check_after(derived, cx, &mut types.environment, &types.typed.data)?;
-    let from = types.typed.functions.len();
-    types.typed.extend(inferred.program);
-    exhaustive::check(&types.typed, from, &inferred.visible_constructors, cx)?;
-    Ok(types)
+    let Types {
+        environment,
+        mut typed,
+    } = types;
+    let inferred = check::type_check_after(derived, cx, environment, &typed.data)?;
+    let from = typed.functions.len();
+    typed.extend(inferred.program);
+    let coverage = exhaustive::check(&typed, from, &inferred.visible_constructors, cx);
+    cx.report(coverage)?;
+    Ok(Types {
+        environment: inferred.environment,
+        typed,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scratch::Scratch;
+
+    #[test]
+    fn resumes_from_resolved_sources_and_reports_warnings_once() {
+        let files = Scratch::new("stages");
+        let entry = files.write(
+            "main.fn",
+            "identity(x) -> x\nmain!(host) -> host.exit!(0)\n",
+        );
+        let platform = crate::test_platform();
+        let resolved = resolve_package(&entry, &platform, Packages::default()).unwrap();
+        assert!(!resolved.program().modules.is_empty());
+        files.write("main.fn", "this is no longer valid Faun");
+        let mut checked = check_resolved(resolved).unwrap();
+        let warnings = checked.take_warnings();
+        assert!(warnings.iter().any(|w| w.message.contains("identity")));
+        let lowered = crate::lower_checked(checked, &platform).unwrap();
+        assert!(matches!(lowered.output, crate::Package::Application(_)));
+        assert!(lowered.warnings.is_empty());
+    }
+
+    #[test]
+    fn inference_recovers_for_independent_definitions() {
+        let files = Scratch::new("recover");
+        let entry = files.write(
+            "lib.fn",
+            "broken(x) -> x + True
+dependent(x) -> broken(x)
+first : Nat -> Bool
+first(x) -> x
+second : Bool -> Nat
+second(x) -> x
+",
+        );
+        let error =
+            analyze_package(&entry, &crate::test_platform(), Packages::default()).unwrap_err();
+        assert!(error.message.contains("no method `add`"));
+        let [first, second] = &*error.also else {
+            panic!("expected only the two independent errors after the first: {error}");
+        };
+        assert!(first.to_string().contains("expected `Bool`, found `Nat`"));
+        assert!(second.to_string().contains("expected `Nat`, found `Bool`"));
+    }
 
     #[test]
     fn analysis_keeps_unused_generic_definitions_and_their_warnings() {

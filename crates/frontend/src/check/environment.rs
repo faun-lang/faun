@@ -8,8 +8,8 @@ use super::View;
 use super::render::TypeNames;
 use super::unify::{Scheme, Variance, free_variables};
 use super::{
-    Bound, Checker, Environment, FUNCTION_USE_NOTE, Facts, FieldImpl, MethodImpl, MethodSource,
-    Reach, UnsignedMethod, Untyped, failure, first_order, has_hole, passable,
+    Bound, Checker, Environment, FUNCTION_USE_NOTE, FieldImpl, InferenceWork, MethodImpl,
+    MethodSource, Reach, UnsignedMethod, Untyped, failure, first_order, has_hole, passable,
 };
 use crate::ast::Span;
 use crate::blessed::PreludeIds;
@@ -21,15 +21,25 @@ use crate::{ModuleId, Symbol, Symbols};
 
 impl<'a> Checker<'a> {
     /// Fails if any declaration does, since every definition may depend on it.
-    pub(super) fn new(
+    pub(super) fn declare_program(
         environment: Environment,
-        input: super::InferenceProgram<'a>,
+        program: &'a n::Program,
+        earlier: &'a HashMap<Symbol, n::Data>,
         symbols: &'a Symbols,
         prelude: &'a PreludeIds,
         sites: &'a h::Sites,
     ) -> Result<Self, PassErrors> {
-        let program = input.program;
-        let mut checker = Self::after(environment, input, symbols, prelude, sites);
+        let mut checker = Self {
+            program,
+            earlier,
+            symbols,
+            prelude,
+            sites,
+            env: environment,
+            untyped: Untyped::default(),
+            names: TypeNames::new(symbols),
+            work: InferenceWork::default(),
+        };
         let mut errors = PassErrors::default();
         for data in program.data.values() {
             errors.collect(checker.add_data(data.module, data));
@@ -42,101 +52,6 @@ impl<'a> Checker<'a> {
         Ok(checker)
     }
 
-    fn after(
-        environment: Environment,
-        super::InferenceProgram { program, earlier }: super::InferenceProgram<'a>,
-        symbols: &'a Symbols,
-        prelude: &'a PreludeIds,
-        sites: &'a h::Sites,
-    ) -> Self {
-        let Environment {
-            infer,
-            values,
-            open,
-            constructors,
-            methods,
-            fields,
-            bounds,
-            variable_names,
-            partial,
-            defined,
-        } = environment;
-        Self {
-            symbols,
-            prelude,
-            infer,
-            values,
-            open,
-            constructors,
-            methods,
-            fields,
-            data: &program.data,
-            earlier,
-            visible_methods: &program.visible_methods,
-            visible_constructors: &program.visible_constructors,
-            unimported_constructors: &program.unimported_constructors,
-            sites,
-            pending_methods: Vec::new(),
-            resolving_requirement: None,
-            pending_numerals: Vec::new(),
-            pending_tags: Vec::new(),
-            pending_bare: Vec::new(),
-            suspect_tags: Vec::new(),
-            pending_closings: Vec::new(),
-            joins: Vec::new(),
-            pending_join_inputs: Vec::new(),
-            return_joins: Vec::new(),
-            signature: None,
-            causes: HashMap::default(),
-            defined,
-            clause_marks: None,
-            prefixes: HashMap::default(),
-            bounds,
-            variable_names,
-            partial,
-            current: Vec::new(),
-            names: TypeNames::new(symbols),
-            bound_sites: Vec::new(),
-            expression_types: Vec::new(),
-            function_inputs: Vec::new(),
-            component_uses: Vec::new(),
-            untyped: Untyped::default(),
-            clause_types: Vec::new(),
-            widenings: Vec::new(),
-            rest_flows: Vec::new(),
-            checked: Facts::default(),
-        }
-    }
-
-    /// Drop definitions that have no final type, with the pending work and the
-    /// partial results of checking them.
-    pub(super) fn discard(&mut self, program: &'a n::Program, definitions: &HashSet<Symbol>) {
-        let mut environment = self.take_environment();
-        environment.forget(definitions);
-        let input = super::InferenceProgram {
-            program,
-            earlier: self.earlier,
-        };
-        let untyped = std::mem::take(&mut self.untyped);
-        *self = Self::after(environment, input, self.symbols, self.prelude, self.sites);
-        self.untyped = untyped;
-    }
-
-    pub(super) fn take_environment(&mut self) -> Environment {
-        Environment {
-            infer: std::mem::take(&mut self.infer),
-            values: std::mem::take(&mut self.values),
-            open: std::mem::take(&mut self.open),
-            constructors: std::mem::take(&mut self.constructors),
-            methods: std::mem::take(&mut self.methods),
-            fields: std::mem::take(&mut self.fields),
-            bounds: std::mem::take(&mut self.bounds),
-            variable_names: std::mem::take(&mut self.variable_names),
-            partial: std::mem::take(&mut self.partial),
-            defined: std::mem::take(&mut self.defined),
-        }
-    }
-
     fn declare(&mut self, function: &n::Function) -> Result<(), PassError> {
         if let Some(signature) = &function.signature {
             self.add_signature(function.module, signature, function.owner)?;
@@ -146,7 +61,8 @@ impl<'a> Checker<'a> {
             introduced.or_else(|| function.clauses.first().map(|clause| clause.span))
         {
             let module = function.module;
-            self.defined
+            self.env
+                .defined
                 .insert(function.name, super::ModuleSite { module, span });
         }
         Ok(())
@@ -189,7 +105,7 @@ impl<'a> Checker<'a> {
         }
         let mut variables = HashMap::default();
         for parameter in &data.parameters {
-            let fresh = self.infer.fresh();
+            let fresh = self.env.infer.fresh();
             variables.insert(*parameter, fresh);
         }
         let arguments: Vec<_> = data
@@ -209,7 +125,7 @@ impl<'a> Checker<'a> {
             } else {
                 Ty::function(fields, Arrow::Pure, result)
             };
-            self.constructors.insert(
+            self.env.constructors.insert(
                 constructor.name,
                 Scheme {
                     variables: free_variables(ty),
@@ -225,7 +141,7 @@ impl<'a> Checker<'a> {
             if let View::Record(fields, _) = field.view() {
                 for (name, field_ty) in fields {
                     let ty = Ty::function(vec![result], Arrow::Pure, *field_ty);
-                    self.fields.entry(*name).or_default().push(FieldImpl {
+                    self.env.fields.entry(*name).or_default().push(FieldImpl {
                         owner: data.name,
                         scheme: Scheme {
                             variables: free_variables(ty),
@@ -235,7 +151,7 @@ impl<'a> Checker<'a> {
                 }
             }
             let ty = Ty::function(vec![field], Arrow::Pure, result);
-            self.constructors.insert(
+            self.env.constructors.insert(
                 wrapper.constructor,
                 Scheme {
                     variables: free_variables(ty),
@@ -276,7 +192,7 @@ impl<'a> Checker<'a> {
                     .note("the compiler infers the bounds of a signature with `_`")
                     .help("write a type in place of `_`, or remove the `where`"));
             }
-            self.partial.insert(signature.name, signature.clone());
+            self.env.partial.insert(signature.name, signature.clone());
             return Ok(());
         }
         let mut variables = HashMap::default();
@@ -296,8 +212,8 @@ impl<'a> Checker<'a> {
             ty,
         };
         self.set_value(signature.name, scheme.clone());
-        self.bounds.insert(signature.name, bounds);
-        self.variable_names.insert(
+        self.env.bounds.insert(signature.name, bounds);
+        self.env.variable_names.insert(
             signature.name,
             variables
                 .iter()
@@ -308,7 +224,8 @@ impl<'a> Checker<'a> {
                 .collect(),
         );
         if let Some(owner) = owner {
-            self.methods
+            self.env
+                .methods
                 .entry(signature.spelling)
                 .or_default()
                 .push(MethodImpl {
@@ -379,7 +296,7 @@ impl<'a> Checker<'a> {
         }) else {
             return;
         };
-        let implementations = self.methods.entry(spelling).or_default();
+        let implementations = self.env.methods.entry(spelling).or_default();
         implementations.retain(|implementation| implementation.target != name);
         implementations.push(MethodImpl {
             owner: method.owner,
@@ -490,7 +407,7 @@ impl<'a> Checker<'a> {
                     .collect();
                 let tail = match tail {
                     None if variance == Variance::Covariant && !tags.is_empty() => {
-                        Some(self.infer.fresh())
+                        Some(self.env.infer.fresh())
                     }
                     other => other,
                 };
@@ -516,11 +433,11 @@ impl<'a> Checker<'a> {
                     .map(|ty| self.surface_type(ty, variables))
                     .collect(),
             ),
-            h::Type::Variable(name) => {
-                *variables.entry(*name).or_insert_with(|| self.infer.fresh())
-            }
+            h::Type::Variable(name) => *variables
+                .entry(*name)
+                .or_insert_with(|| self.env.infer.fresh()),
             // Infer and generalize the hole after checking the clauses.
-            h::Type::Hole => self.infer.fresh(),
+            h::Type::Hole => self.env.infer.fresh(),
             h::Type::Function(parameters, arrow, result) => Ty::function(
                 parameters
                     .iter()
@@ -544,14 +461,14 @@ impl<'a> Checker<'a> {
                         )
                     })
                     .collect(),
-                open.then(|| self.infer.fresh()),
+                open.then(|| self.env.infer.fresh()),
             ),
             h::Type::Record(fields, open) => Ty::record(
                 fields
                     .iter()
                     .map(|(name, ty)| (*name, self.surface_type(ty, variables)))
                     .collect(),
-                open.then(|| self.infer.fresh()),
+                open.then(|| self.env.infer.fresh()),
             ),
             h::Type::Tuple(members) => Ty::tuple(
                 members
@@ -579,7 +496,7 @@ impl<'a> Checker<'a> {
             _ => false,
         };
         let negates = |ty: Ty| ty == Ty::function(vec![int], Arrow::Pure, int);
-        let defined = |function: Symbol| self.values.get(&function).map(|scheme| scheme.ty);
+        let defined = |function: Symbol| self.env.values.get(&function).map(|scheme| scheme.ty);
         let missing = if !defined(self.prelude.int_from_nat).is_some_and(narrows) {
             "Int.from_nat : Nat -> Result(Int, e)"
         } else if !defined(self.prelude.int_neg).is_some_and(negates) {

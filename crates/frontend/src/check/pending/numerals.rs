@@ -29,13 +29,16 @@ impl Checker<'_> {
         default: &Ty,
     ) -> Vec<usize> {
         let mut marked = Vec::new();
-        for index in start..self.pending_methods.len() {
-            let pending = &self.pending_methods[index];
+        for index in start..self.work.pending_methods.len() {
+            let pending = &self.work.pending_methods[index];
             if !pending.resolved
                 && pending.defaulted.is_none()
-                && matches!(self.infer.resolve(pending.receiver).view(), View::Var(_))
+                && matches!(
+                    self.env.infer.resolve(pending.receiver).view(),
+                    View::Var(_)
+                )
             {
-                self.pending_methods[index].defaulted = Some(Defaulted {
+                self.work.pending_methods[index].defaulted = Some(Defaulted {
                     written,
                     ty: *default,
                 });
@@ -49,22 +52,23 @@ impl Checker<'_> {
     pub(in crate::check) fn unmark(&mut self, marked: &[usize]) {
         for &index in marked {
             if matches!(
-                self.infer
-                    .resolve(self.pending_methods[index].receiver)
+                self.env
+                    .infer
+                    .resolve(self.work.pending_methods[index].receiver)
                     .view(),
                 View::Var(_)
             ) {
-                self.pending_methods[index].defaulted = None;
+                self.work.pending_methods[index].defaulted = None;
             }
         }
     }
 
     /// A pending `of_decimal` makes this receiver default to a float.
     pub(in crate::check) fn requires_decimal(&self, start: usize, receiver: &Ty) -> bool {
-        let receiver = self.infer.resolve(receiver);
-        self.pending_methods[start..].iter().any(|pending| {
+        let receiver = self.env.infer.resolve(receiver);
+        self.work.pending_methods[start..].iter().any(|pending| {
             pending.numeral == Some(NumeralOperation::Decimal)
-                && self.infer.resolve(pending.receiver) == receiver
+                && self.env.infer.resolve(pending.receiver) == receiver
         })
     }
 
@@ -76,7 +80,7 @@ impl Checker<'_> {
             module: numeral.module,
             span: numeral.span,
         };
-        let ty = self.infer.resolve(numeral.ty);
+        let ty = self.env.infer.resolve(numeral.ty);
         let float = match ty.view() {
             View::Named(name, []) => self.prelude.floats.iter().find(|float| float.ty == name),
             _ => None,
@@ -84,7 +88,7 @@ impl Checker<'_> {
         match (numeral.scale, float) {
             (Some(scale), Some(float)) => {
                 if let Some(site) = numeral.site {
-                    self.checked.literals.insert(
+                    self.work.checked.literals.insert(
                         site,
                         blessed::decimal(numeral.magnitude.clone(), scale, numeral.sign, float),
                     );
@@ -144,7 +148,7 @@ impl Checker<'_> {
                 });
                 let error = self.explain_recorded(error, at, Some(ty));
                 let converts = matches!(ty.view(), View::Named(owner, _)
-                    if self.symbols.find("of_nat").and_then(|of_nat| self.methods.get(&of_nat))
+                    if self.symbols.find("of_nat").and_then(|of_nat| self.env.methods.get(&of_nat))
                         .is_some_and(|owned| owned.iter().any(|method| method.owner == owner)));
                 return Err(if converts && !numeral.sign.is_negative() {
                     error.help(format!(
@@ -189,7 +193,7 @@ impl Checker<'_> {
         if let (Some(ty), Some(conversion @ blessed::LiteralExpr::Narrowed { .. })) =
             (owner, conversion)
         {
-            self.checked.narrowed.push(crate::typed::Written {
+            self.work.checked.narrowed.push(crate::typed::Written {
                 module: numeral.module,
                 span: numeral.span,
                 ty,
@@ -197,22 +201,23 @@ impl Checker<'_> {
             });
         }
         if let Some(site) = numeral.site {
-            self.checked.literals.insert(site, value);
+            self.work.checked.literals.insert(site, value);
         }
         Ok(())
     }
 
     /// Leave pending work that later bindings in the definition can resolve.
     pub(in crate::check) fn finish_binding(&mut self, marks: Marks) -> Result<(), PassError> {
-        for index in marks.numerals..self.pending_numerals.len() {
-            let numeral = self.pending_numerals[index].clone();
-            if numeral.resolved || matches!(self.infer.resolve(numeral.ty).view(), View::Var(_)) {
+        for index in marks.numerals..self.work.pending_numerals.len() {
+            let numeral = self.work.pending_numerals[index].clone();
+            if numeral.resolved || matches!(self.env.infer.resolve(numeral.ty).view(), View::Var(_))
+            {
                 continue;
             }
             self.elaborate(&numeral)?;
-            self.pending_numerals[index].resolved = true;
+            self.work.pending_numerals[index].resolved = true;
         }
-        let closings = self.pending_closings.split_off(marks.closings);
+        let closings = self.work.pending_closings.split_off(marks.closings);
         for closing in closings {
             self.close_rows(&closing.ty, closing.rows)
                 .map_err(|message| failure(closing.module, closing.span, message))?;
@@ -228,7 +233,7 @@ impl Checker<'_> {
     ) -> HashSet<u32> {
         let mut generic: HashSet<u32> = types
             .iter()
-            .flat_map(|ty| free_variables(self.infer.resolve(ty)))
+            .flat_map(|ty| free_variables(self.env.infer.resolve(ty)))
             .collect();
         let fixed = self.fixed(names);
         generic.retain(|variable| !fixed.contains(variable));
@@ -239,25 +244,26 @@ impl Checker<'_> {
     /// `double(x) -> x.mul(2)`, that shape makes the numeral share the receiver
     /// type.
     pub(in crate::check) fn link_shapes(&mut self, start: usize, generic: &HashSet<u32>) {
-        for index in start..self.pending_methods.len() {
-            let pending = self.pending_methods[index].clone();
+        for index in start..self.work.pending_methods.len() {
+            let pending = self.work.pending_methods[index].clone();
             if pending.resolved || pending.reach != Reach::Called {
                 continue;
             }
-            let View::Var(receiver) = self.infer.resolve(pending.receiver).view() else {
+            let View::Var(receiver) = self.env.infer.resolve(pending.receiver).view() else {
                 continue;
             };
             if !generic.contains(&receiver) {
                 continue;
             }
-            let Some(implementations) = self.methods.get(&pending.name) else {
+            let Some(implementations) = self.env.methods.get(&pending.name) else {
                 continue;
             };
-            let visible = &self.visible_methods[&pending.module];
+            let visible = &self.program.visible_methods[&pending.module];
             let in_scope = implementations
                 .iter()
                 .filter(|implementation| visible.contains(&implementation.target));
-            self.checked
+            self.work
+                .checked
                 .visible_owners
                 .extend(in_scope.clone().map(|implementation| VisibleOwner {
                     module: pending.module,
@@ -265,7 +271,7 @@ impl Checker<'_> {
                 }));
             let shapes: Vec<_> = in_scope
                 .filter_map(|implementation| {
-                    self.infer.probe(|trial| {
+                    self.env.infer.probe(|trial| {
                         match trial.instantiate(&implementation.scheme).view() {
                             View::Function(parameters, result)
                                 if parameters.len() == pending.arguments.len() + 1 =>
@@ -303,7 +309,7 @@ impl Checker<'_> {
                     shapes.iter().map(|(arguments, _)| &arguments[at]).collect(),
                 ) {
                     let linked = (*position).flatten().unwrap_or_else(|| Ty::var(receiver));
-                    let _ = self.infer.unify(pending.arguments[at], linked);
+                    let _ = self.env.infer.unify(pending.arguments[at], linked);
                 }
             }
             if shared(
@@ -311,7 +317,7 @@ impl Checker<'_> {
                 shapes.iter().map(|(_, result)| result).collect(),
             ) {
                 let linked = first_result.flatten().unwrap_or_else(|| Ty::var(receiver));
-                let _ = self.infer.unify(pending.result, linked);
+                let _ = self.env.infer.unify(pending.result, linked);
             }
         }
     }
@@ -333,11 +339,11 @@ impl Checker<'_> {
         let (arguments, result) = if numeral.scale.is_some() {
             (vec![nat, nat], numeral.ty)
         } else {
-            let error_ty = self.infer.fresh();
+            let error_ty = self.env.infer.fresh();
             let result = Ty::named(self.prelude.result, vec![numeral.ty, error_ty]);
             (vec![nat], result)
         };
-        self.pending_methods.push(PendingMethod {
+        self.work.pending_methods.push(PendingMethod {
             site: None,
             module: numeral.module,
             span: numeral.span,
@@ -357,7 +363,7 @@ impl Checker<'_> {
         });
         if numeral.sign.is_negative() {
             let neg = self.method_symbol(numeral.module, numeral.span, "neg")?;
-            self.pending_methods.push(PendingMethod {
+            self.work.pending_methods.push(PendingMethod {
                 site: None,
                 module: numeral.module,
                 span: numeral.span,
@@ -377,7 +383,7 @@ impl Checker<'_> {
             });
         }
         if let Some(site) = numeral.site {
-            self.checked.deferred_numerals.insert(
+            self.work.checked.deferred_numerals.insert(
                 site,
                 crate::typed::Numeral {
                     magnitude: numeral.magnitude.clone(),
