@@ -18,7 +18,9 @@ pub(crate) struct InlineLimits {
 impl Default for InlineLimits {
     fn default() -> Self {
         Self {
-            max_callee: 256,
+            // Larger helpers can duplicate whole trees of calls. Charge in
+            // arena entries, keeping the single-use loop exception below.
+            max_callee: 64,
             per_function: 4096,
             total: 1_048_576,
             max_depth: 32,
