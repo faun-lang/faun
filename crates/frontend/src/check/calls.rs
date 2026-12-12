@@ -67,6 +67,7 @@ impl Checker<'_> {
             });
         };
         let Some(bound) = self
+            .work
             .current
             .iter()
             .find(|bound| {
@@ -116,7 +117,7 @@ impl Checker<'_> {
             let cause = Callee::of(head).argument(at, arguments.len());
             self.expect_type(module, argument, &given, parameter, cause)?;
         }
-        self.bound_sites.push(BoundSite {
+        self.work.bound_sites.push(BoundSite {
             site,
             binding: BoundMember { owner, member },
         });
@@ -253,7 +254,8 @@ impl Checker<'_> {
     }
 
     pub(super) fn is_numeral(&self, ModuleSite { module, span }: ModuleSite) -> bool {
-        self.pending_numerals
+        self.work
+            .pending_numerals
             .iter()
             .any(|numeral| numeral.module == module && numeral.span == span)
     }
@@ -367,14 +369,14 @@ impl Checker<'_> {
         value: &h::Expr,
         locals: &mut Vec<Option<Scheme>>,
     ) -> Result<Ty, PassError> {
-        let marks = self.clause_marks.unwrap_or_else(|| self.marks());
+        let marks = self.work.clause_marks.unwrap_or_else(|| self.marks());
         let operand_ty = self.expr(module, value, locals)?;
         let (ok, error) = (self.env.infer.fresh(), self.env.infer.fresh());
         let result = Ty::named(self.prelude.result, vec![ok, error]);
         self.expect_type(module, value, &operand_ty, &result, Cause::QuestionMark)?;
         // Settle the operand first so the join sees the producer's own row.
         self.settle(marks)?;
-        let Some(Some(join)) = self.return_joins.last().copied() else {
+        let Some(Some(join)) = self.work.return_joins.last().copied() else {
             return Err(
                 failure(module, span, "this guard cannot return early with `?`")
                     .help("match the `Result` in the clause's body"),
@@ -560,7 +562,7 @@ impl Checker<'_> {
     /// Suggest only what the module can name: a type may keep its constructors
     /// to itself.
     fn similar_constructor(&self, module: ModuleId, owner: Symbol, tag: Symbol) -> Option<&str> {
-        let visible = &self.visible_constructors[&module];
+        let visible = &self.program.visible_constructors[&module];
         let constructors = self
             .declaration(owner)?
             .constructors
@@ -571,7 +573,10 @@ impl Checker<'_> {
     }
 
     pub(super) fn declaration(&self, owner: Symbol) -> Option<&n::Data> {
-        self.data.get(&owner).or_else(|| self.earlier.get(&owner))
+        self.program
+            .data
+            .get(&owner)
+            .or_else(|| self.earlier.get(&owner))
     }
 
     pub(super) fn bool_type(&self) -> Ty {

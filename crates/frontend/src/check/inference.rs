@@ -20,22 +20,20 @@ struct Definitions<'a> {
 }
 
 impl<'a> Checker<'a> {
-    pub(super) fn infer(
-        mut self,
-        program: &'a n::Program,
-    ) -> Result<(super::Environment, Facts), PassErrors> {
-        let definitions = self.definitions(program);
+    pub(super) fn infer(mut self) -> Result<(super::Environment, Facts), PassErrors> {
+        let definitions = self.definitions();
         let mut failures = Failures::new(&definitions.by_name, &definitions.methods, self.symbols);
-        let postponed = self.infer_unsigned(program, &definitions, &mut failures);
-        self.check_requirements(program, &definitions, postponed, &mut failures);
-        self.check_signatures(program, &definitions.unsigned, &mut failures);
+        let postponed = self.infer_unsigned(&definitions, &mut failures);
+        self.check_requirements(&definitions, postponed, &mut failures);
+        self.check_signatures(&definitions.unsigned, &mut failures);
         failures.finish()?;
-        let facts = self.facts(program, &definitions.methods);
+        let facts = self.resolve_types(&definitions.methods);
         Ok((self.env, facts))
     }
 
-    fn definitions(&self, program: &'a n::Program) -> Definitions<'a> {
-        let definitions: HashMap<_, _> = program
+    fn definitions(&self) -> Definitions<'a> {
+        let definitions: HashMap<_, _> = self
+            .program
             .functions
             .iter()
             .filter(|function| !function.clauses.is_empty())
@@ -46,7 +44,7 @@ impl<'a> Checker<'a> {
             .filter(|name| !self.env.values.contains_key(name))
             .copied()
             .collect();
-        let methods = self.unsigned_methods(program, &unsigned);
+        let methods = self.unsigned_methods(self.program, &unsigned);
         Definitions {
             by_name: definitions,
             unsigned,
@@ -56,7 +54,6 @@ impl<'a> Checker<'a> {
 
     fn infer_unsigned(
         &mut self,
-        program: &'a n::Program,
         definitions: &Definitions<'a>,
         failures: &mut Failures<'_>,
     ) -> Vec<Postponed> {
@@ -79,10 +76,10 @@ impl<'a> Checker<'a> {
                 failures.add_broken(&component);
                 continue;
             }
-            let start = self.pending_methods.len();
+            let start = self.work.pending_methods.len();
             let inferred = self.infer_component(&functions, methods);
             let requirements = self.untyped.take_requirements();
-            if inferred.is_ok() && !failures.requires_broken(&self.pending_methods[start..]) {
+            if inferred.is_ok() && !failures.requires_broken(&self.work.pending_methods[start..]) {
                 failures.add_typed(&component);
                 postponed.extend(requirements.into_iter().map(|requirement| Postponed {
                     component: component.clone(),
@@ -91,10 +88,10 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if let Err(error) = inferred {
-                failures.add(error, &functions, &self.pending_methods[start..]);
+                failures.add(error, &functions, &self.work.pending_methods[start..]);
             }
             failures.add_broken(&component);
-            self.discard(program, &component.into_iter().collect());
+            self.discard_component(component);
         }
         self.untyped = Untyped::default();
         postponed
@@ -102,7 +99,6 @@ impl<'a> Checker<'a> {
 
     fn check_requirements(
         &mut self,
-        program: &'a n::Program,
         definitions: &Definitions<'a>,
         postponed: Vec<Postponed>,
         failures: &mut Failures<'_>,
@@ -115,26 +111,21 @@ impl<'a> Checker<'a> {
             if failures.requires_broken(std::slice::from_ref(&requirement)) {
                 continue;
             }
-            let start = self.pending_methods.len();
+            let start = self.work.pending_methods.len();
             if let Err(error) = self.check_postponed(requirement) {
                 let functions: Vec<_> = component
                     .iter()
                     .map(|name| definitions.by_name[name])
                     .collect();
-                failures.add(error, &functions, &self.pending_methods[start..]);
+                failures.add(error, &functions, &self.work.pending_methods[start..]);
                 failures.add_broken(&component);
-                self.discard(program, &component.into_iter().collect());
+                self.discard_component(component);
             }
         }
     }
 
-    fn check_signatures(
-        &mut self,
-        program: &'a n::Program,
-        unsigned: &HashSet<Symbol>,
-        failures: &mut Failures<'_>,
-    ) {
-        for function in &program.functions {
+    fn check_signatures(&mut self, unsigned: &HashSet<Symbol>, failures: &mut Failures<'_>) {
+        for function in &self.program.functions {
             if function.clauses.is_empty() || unsigned.contains(&function.name) {
                 continue;
             }
@@ -142,13 +133,24 @@ impl<'a> Checker<'a> {
             if failures.has_signature(site) || failures.uses_broken(function) {
                 continue;
             }
-            let start = self.pending_methods.len();
+            let start = self.work.pending_methods.len();
             if let Err(error) = self.check_signed(function) {
-                failures.add(error, &[function], &self.pending_methods[start..]);
+                failures.add(error, &[function], &self.work.pending_methods[start..]);
                 failures.add_signature(site);
-                self.discard(program, &HashSet::default());
+                // A signed definition keeps its type even when its body fails.
+                self.reset_work();
             }
         }
+    }
+
+    fn discard_component(&mut self, component: Vec<Symbol>) {
+        self.env.forget(&component.into_iter().collect());
+        self.reset_work();
+    }
+
+    fn reset_work(&mut self) {
+        self.work = super::InferenceWork::default();
+        self.names.variables.clear();
     }
 
     /// Recursive calls share provisional types until all clauses have been checked.
@@ -163,7 +165,7 @@ impl<'a> Checker<'a> {
         let types: Vec<Ty> = monotypes.values().copied().collect();
         let names = component_name_set(&monotypes);
         self.finish_pending(marks, Finish::Unsigned(&types, &names))?;
-        self.causes.clear();
+        self.work.causes.clear();
         self.close_parameters(functions, &monotypes)?;
         self.check_results(functions, &monotypes)?;
         let bounds = self.component_bounds(functions, marks)?;
@@ -211,14 +213,14 @@ impl<'a> Checker<'a> {
             let View::Function(_, result) = self.env.infer.resolve(monotypes[name]).view() else {
                 unreachable!("a definition's type is a function")
             };
-            self.signature = function.signature.as_ref();
+            self.work.signature = function.signature.as_ref();
             let join_kind = self.return_kind();
             let join = self.join(function.module, function.clauses[0].span, join_kind, result);
             for clause in &function.clauses {
                 self.check_clause(function.module, clause, &monotypes[name], Some(join))?;
             }
             self.close_join(join)?;
-            self.signature = None;
+            self.work.signature = None;
         }
         Ok(())
     }
@@ -286,12 +288,13 @@ impl<'a> Checker<'a> {
             bound.owner = self.env.infer.resolve(bound.owner);
             bound.ty = self.env.infer.resolve(bound.ty);
         }
-        let uses = std::mem::take(&mut self.component_uses);
+        let uses = std::mem::take(&mut self.work.component_uses);
         let bounds = divide(functions, &uses, &bounds);
         for &function in functions {
             let name = &function.name;
             for clause in &function.clauses {
                 if let Some(site) = self
+                    .work
                     .clause_types
                     .iter_mut()
                     .rev()
@@ -345,7 +348,7 @@ impl<'a> Checker<'a> {
             } = self.env.infer.skolemize(&scheme);
             // Check the body with the signature's rigid variables and
             // written bounds.
-            self.current = self
+            self.work.current = self
                 .env
                 .bounds
                 .get(name)
@@ -369,24 +372,21 @@ impl<'a> Checker<'a> {
                         .collect()
                 })
                 .unwrap_or_default();
-            self.signature = function.signature.as_ref();
+            self.work.signature = function.signature.as_ref();
             let checked = self.check_clause(module, clause, &ty, None);
-            self.signature = None;
+            self.work.signature = None;
             checked?;
             self.finish_pending(marks, Finish::Signed)?;
-            self.current.clear();
+            self.work.current.clear();
             self.names.variables.clear();
-            self.causes.clear();
+            self.work.causes.clear();
         }
         Ok(())
     }
 
-    fn facts(
-        &mut self,
-        program: &n::Program,
-        methods: &HashMap<Symbol, Vec<UnsignedMethod>>,
-    ) -> Facts {
-        self.checked.values = program
+    fn resolve_types(&mut self, methods: &HashMap<Symbol, Vec<UnsignedMethod>>) -> Facts {
+        self.work.checked.values = self
+            .program
             .functions
             .iter()
             .filter_map(|function| {
@@ -394,17 +394,20 @@ impl<'a> Checker<'a> {
                 Some((function.name, self.public_scheme(function.name, scheme)))
             })
             .collect();
-        self.checked.expressions = self
+        self.work.checked.expressions = self
+            .work
             .expression_types
             .iter()
             .map(|typed| (typed.site, self.env.infer.resolve(typed.ty)))
             .collect();
-        self.checked.widenings = self
+        self.work.checked.widenings = self
+            .work
             .widenings
             .iter()
             .map(|typed| (typed.site, self.env.infer.resolve(typed.ty)))
             .collect();
-        self.checked.clauses = self
+        self.work.checked.clauses = self
+            .work
             .clause_types
             .iter()
             .map(|ClauseType { site, ty, bounds }| {
@@ -426,7 +429,8 @@ impl<'a> Checker<'a> {
                 )
             })
             .collect();
-        self.checked.bound_sites = self
+        self.work.checked.bound_sites = self
+            .work
             .bound_sites
             .iter()
             .map(|BoundSite { site, binding }| {
@@ -439,7 +443,7 @@ impl<'a> Checker<'a> {
                 )
             })
             .collect();
-        self.checked.unsigned_members = methods
+        self.work.checked.unsigned_members = methods
             .iter()
             .flat_map(|(spelling, methods)| {
                 methods
@@ -447,7 +451,7 @@ impl<'a> Checker<'a> {
                     .map(|method| ((method.owner, *spelling), method.name))
             })
             .collect();
-        std::mem::take(&mut self.checked)
+        std::mem::take(&mut self.work.checked)
     }
 
     pub(super) fn public_bound(&self, bound: &Bound) -> InferredBound {

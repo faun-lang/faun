@@ -85,7 +85,7 @@ impl Checker<'_> {
 
     pub(super) fn check_postponed(&mut self, pending: PendingMethod) -> Result<(), PassError> {
         let marks = self.marks();
-        self.pending_methods.push(pending);
+        self.work.pending_methods.push(pending);
         self.finish_pending(marks, Finish::Signed)
     }
 }

@@ -8,8 +8,8 @@ use super::View;
 use super::render::TypeNames;
 use super::unify::{Scheme, Variance, free_variables};
 use super::{
-    Bound, Checker, Environment, FUNCTION_USE_NOTE, Facts, FieldImpl, MethodImpl, MethodSource,
-    Reach, UnsignedMethod, Untyped, failure, first_order, has_hole, passable,
+    Bound, Checker, Environment, FUNCTION_USE_NOTE, FieldImpl, InferenceWork, MethodImpl,
+    MethodSource, Reach, UnsignedMethod, Untyped, failure, first_order, has_hole, passable,
 };
 use crate::ast::Span;
 use crate::blessed::PreludeIds;
@@ -23,13 +23,23 @@ impl<'a> Checker<'a> {
     /// Fails if any declaration does, since every definition may depend on it.
     pub(super) fn declare_program(
         environment: Environment,
-        input: super::InferenceProgram<'a>,
+        program: &'a n::Program,
+        earlier: &'a HashMap<Symbol, n::Data>,
         symbols: &'a Symbols,
         prelude: &'a PreludeIds,
         sites: &'a h::Sites,
     ) -> Result<Self, PassErrors> {
-        let program = input.program;
-        let mut checker = Self::after(environment, input, symbols, prelude, sites);
+        let mut checker = Self {
+            program,
+            earlier,
+            symbols,
+            prelude,
+            sites,
+            env: environment,
+            untyped: Untyped::default(),
+            names: TypeNames::new(symbols),
+            work: InferenceWork::default(),
+        };
         let mut errors = PassErrors::default();
         for data in program.data.values() {
             errors.collect(checker.add_data(data.module, data));
@@ -40,65 +50,6 @@ impl<'a> Checker<'a> {
         errors.finish()?;
         checker.validate_literal_protocols(program)?;
         Ok(checker)
-    }
-
-    fn after(
-        environment: Environment,
-        super::InferenceProgram { program, earlier }: super::InferenceProgram<'a>,
-        symbols: &'a Symbols,
-        prelude: &'a PreludeIds,
-        sites: &'a h::Sites,
-    ) -> Self {
-        Self {
-            env: environment,
-            symbols,
-            prelude,
-            data: &program.data,
-            earlier,
-            visible_methods: &program.visible_methods,
-            visible_constructors: &program.visible_constructors,
-            unimported_constructors: &program.unimported_constructors,
-            sites,
-            pending_methods: Vec::new(),
-            resolving_requirement: None,
-            pending_numerals: Vec::new(),
-            pending_tags: Vec::new(),
-            pending_bare: Vec::new(),
-            suspect_tags: Vec::new(),
-            pending_closings: Vec::new(),
-            joins: Vec::new(),
-            pending_join_inputs: Vec::new(),
-            return_joins: Vec::new(),
-            signature: None,
-            causes: HashMap::default(),
-            clause_marks: None,
-            prefixes: HashMap::default(),
-            current: Vec::new(),
-            names: TypeNames::new(symbols),
-            bound_sites: Vec::new(),
-            expression_types: Vec::new(),
-            function_inputs: Vec::new(),
-            component_uses: Vec::new(),
-            untyped: Untyped::default(),
-            clause_types: Vec::new(),
-            widenings: Vec::new(),
-            rest_flows: Vec::new(),
-            checked: Facts::default(),
-        }
-    }
-
-    /// Drop definitions that have no final type, with the pending work and the
-    /// partial results of checking them.
-    pub(super) fn discard(&mut self, program: &'a n::Program, definitions: &HashSet<Symbol>) {
-        let mut environment = std::mem::take(&mut self.env);
-        environment.forget(definitions);
-        let input = super::InferenceProgram {
-            program,
-            earlier: self.earlier,
-        };
-        let untyped = std::mem::take(&mut self.untyped);
-        *self = Self::after(environment, input, self.symbols, self.prelude, self.sites);
-        self.untyped = untyped;
     }
 
     fn declare(&mut self, function: &n::Function) -> Result<(), PassError> {

@@ -16,10 +16,10 @@ impl Checker<'_> {
         join: Option<usize>,
     ) -> Result<(), PassError> {
         let marks = self.marks();
-        let outer = self.clause_marks.replace(marks);
+        let outer = self.work.clause_marks.replace(marks);
         let checked =
             self.check_clause_within(module, clause, ClauseExpectation { function, join }, marks);
-        self.clause_marks = outer;
+        self.work.clause_marks = outer;
         checked
     }
 
@@ -30,10 +30,10 @@ impl Checker<'_> {
         ClauseExpectation { function, join }: ClauseExpectation<'_>,
         marks: Marks,
     ) -> Result<(), PassError> {
-        self.clause_types.push(ClauseType {
+        self.work.clause_types.push(ClauseType {
             site: clause.site,
             ty: *function,
-            bounds: self.current.clone(),
+            bounds: self.work.current.clone(),
         });
         let View::Function(parameters, result) = self.env.infer.resolve(function).view() else {
             return Err(
@@ -48,28 +48,29 @@ impl Checker<'_> {
         {
             // A derived clause has no written patterns.
             let span = clause.pattern_spans.get(at).copied().unwrap_or(clause.span);
-            let written = self.signature.map(|signature| &signature.source);
+            let written = self.work.signature.map(|signature| &signature.source);
             if let Some(h::SignatureSource::Written { parameters, .. }) = written
                 && let Some(&parameter) = parameters.get(at)
             {
-                self.causes
+                self.work
+                    .causes
                     .insert(ModuleSite { module, span }, Cause::ParameterType(parameter));
             }
             self.pattern(module, pattern, parameter, &mut locals, span)?;
         }
         if let Some(guard) = &clause.guard {
-            self.return_joins.push(None);
+            self.work.return_joins.push(None);
             let actual = self.expr(module, guard, &mut locals);
-            self.return_joins.pop();
+            self.work.return_joins.pop();
             let actual = actual?;
             self.expect_type(module, guard, &actual, &self.bool_type(), Cause::Guard)?;
         }
         let own = join.is_none();
         let join_kind = self.return_kind();
         let join = join.unwrap_or_else(|| self.join(module, clause.span, join_kind, result));
-        self.return_joins.push(Some(join));
+        self.work.return_joins.push(Some(join));
         let checked = self.clause_body(module, clause, &mut locals, ClauseJoin { join, marks });
-        self.return_joins.pop();
+        self.work.return_joins.pop();
         checked?;
         if own {
             self.close_join(join)?;
@@ -104,7 +105,7 @@ impl Checker<'_> {
                     }
                     error
                 })?;
-            self.pending_closings.push(PendingClosing {
+            self.work.pending_closings.push(PendingClosing {
                 module,
                 span: binding.value.span,
                 ty: value,
@@ -183,7 +184,8 @@ impl Checker<'_> {
         locals: &mut [Option<Scheme>],
         span: crate::ast::Span,
     ) -> Result<(), PassError> {
-        self.causes
+        self.work
+            .causes
             .insert(ModuleSite { module, span }, Cause::Containing(tested));
         self.pattern(module, pattern, &tested.ty, locals, span)?;
         let mut bound = Vec::new();
@@ -276,8 +278,8 @@ impl Checker<'_> {
             // structural tag.
             h::Pattern::Dual(dual, fields) => {
                 let field_types: Vec<_> = fields.iter().map(|_| self.env.infer.fresh()).collect();
-                let start = self.pending_tags.len();
-                self.pending_tags.push(PendingTag {
+                let start = self.work.pending_tags.len();
+                self.work.pending_tags.push(PendingTag {
                     module,
                     span,
                     dual: dual.clone(),
@@ -315,7 +317,7 @@ impl Checker<'_> {
                 sign,
                 notation,
             } => {
-                self.pending_numerals.push(PendingNumeral {
+                self.work.pending_numerals.push(PendingNumeral {
                     site: None,
                     module,
                     span,
@@ -330,7 +332,7 @@ impl Checker<'_> {
             }
             h::Pattern::Range(start, end) => {
                 for bound in start.iter().chain(end) {
-                    self.pending_numerals.push(PendingNumeral {
+                    self.work.pending_numerals.push(PendingNumeral {
                         site: None,
                         module,
                         span,
