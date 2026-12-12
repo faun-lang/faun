@@ -22,7 +22,7 @@ impl Checker<'_> {
             if pending.resolved {
                 continue;
             }
-            let owner = self.infer.resolve(pending.receiver);
+            let owner = self.env.infer.resolve(pending.receiver);
             let mut parameters = pending.arguments.clone();
             if pending.reach != Reach::Type {
                 parameters.insert(0, owner);
@@ -37,7 +37,7 @@ impl Checker<'_> {
             match bounds.iter().position(|RequiredBound { bound, .. }| {
                 bound.member == member
                     && bound.reach == pending.reach
-                    && self.infer.resolve(bound.owner) == owner
+                    && self.env.infer.resolve(bound.owner) == owner
             }) {
                 Some(at) => {
                     let RequiredBound { bound, sites } = &mut bounds[at];
@@ -105,7 +105,7 @@ impl Checker<'_> {
                 continue;
             }
             let pending = self.pending_tags[index].clone();
-            match self.infer.resolve(pending.result).view() {
+            match self.env.infer.resolve(pending.result).view() {
                 View::Var(_) => continue,
                 View::Variants(tags, _) => {
                     if pending.position == TagPosition::Pattern
@@ -154,7 +154,7 @@ impl Checker<'_> {
             if pending.resolved {
                 continue;
             }
-            let expected_type = match self.infer.resolve(pending.ty).view() {
+            let expected_type = match self.env.infer.resolve(pending.ty).view() {
                 View::Var(_) if resolution == TagResolution::Wait => continue,
                 View::Function(parameters, _) => {
                     let row = self.tag(pending.label, parameters.to_vec());
@@ -180,7 +180,7 @@ impl Checker<'_> {
         &mut self,
         pending: &PendingTag,
     ) -> Result<(), PassError> {
-        let head = match self.infer.resolve(pending.result).view() {
+        let head = match self.env.infer.resolve(pending.result).view() {
             View::Named(head, _) => Some(head),
             View::Function(_, result) => match result.view() {
                 View::Named(head, _) => Some(head),
@@ -240,18 +240,22 @@ impl Checker<'_> {
                 .help(format!("name the other type: `{other}.{word}`")));
         }
         let scheme = self
+            .env
             .constructors
             .get(&chosen)
             .cloned()
             .ok_or_else(|| defect(UNDECLARED_CONSTRUCTOR).at(pending.at()))?;
-        let ty = self.infer.instantiate(&scheme);
+        let ty = self.env.infer.instantiate(&scheme);
         // Report the type the constructor builds when the expected type
         // differs.
         let builds = |checker: &mut Self, built: &Ty| {
-            let expected_type = checker.infer.resolve(pending.result);
-            checker.infer.unify(pending.result, built).map_err(|_| {
-                let TypePair { expected, found } =
-                    show_pair(expected_type, checker.infer.resolve(built), &checker.names);
+            let expected_type = checker.env.infer.resolve(pending.result);
+            checker.env.infer.unify(pending.result, built).map_err(|_| {
+                let TypePair { expected, found } = show_pair(
+                    expected_type,
+                    checker.env.infer.resolve(built),
+                    &checker.names,
+                );
                 let error = failure(pending.module, pending.span, "mismatched types")
                     .expected_found(expected, found.clone())
                     .note(format!(
@@ -305,7 +309,7 @@ impl Checker<'_> {
     }
 
     pub(in crate::check) fn constructor_owner(&self, constructor: Symbol) -> Option<Symbol> {
-        let scheme = self.constructors.get(&constructor)?;
+        let scheme = self.env.constructors.get(&constructor)?;
         let result = match scheme.ty.view() {
             View::Function(_, result) => result,
             _ => scheme.ty,

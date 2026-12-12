@@ -35,7 +35,7 @@ impl Checker<'_> {
             ty: *function,
             bounds: self.current.clone(),
         });
-        let View::Function(parameters, result) = self.infer.resolve(function).view() else {
+        let View::Function(parameters, result) = self.env.infer.resolve(function).view() else {
             return Err(
                 defect("a definition's type is not a function").at(ModuleSite {
                     module,
@@ -114,7 +114,7 @@ impl Checker<'_> {
                 }],
             });
             self.finish_pending(marks, Finish::Binding)?;
-            if matches!(self.infer.resolve(value).view(), View::Function(..)) {
+            if matches!(self.env.infer.resolve(value).view(), View::Function(..)) {
                 let message = "this binding cannot name a function";
                 return Err(failure(module, binding.value.span, message)
                     .label("this is a function")
@@ -223,9 +223,9 @@ impl Checker<'_> {
             h::Pattern::Bind(local) => {
                 if let Some(bound) = &locals[local.index()] {
                     let bound = bound.ty;
-                    return self.infer.unify(expected, bound).map_err(|_| {
-                        let first = show(self.infer.resolve(bound), &self.names);
-                        let other = show(self.infer.resolve(expected), &self.names);
+                    return self.env.infer.unify(expected, bound).map_err(|_| {
+                        let first = show(self.env.infer.resolve(bound), &self.names);
+                        let other = show(self.env.infer.resolve(expected), &self.names);
                         failure(module, span, "this `|` binds one name to two types").label(
                             format!("one alternative binds a `{first}`, and another a `{other}`"),
                         )
@@ -248,10 +248,10 @@ impl Checker<'_> {
                 self.pattern(module, pattern, expected, locals, span)
             }
             h::Pattern::Constructor(constructor, fields) => {
-                let Some(scheme) = self.constructors.get(constructor).cloned() else {
+                let Some(scheme) = self.env.constructors.get(constructor).cloned() else {
                     return Err(defect(UNDECLARED_CONSTRUCTOR).at(ModuleSite { module, span }));
                 };
-                let ty = self.infer.instantiate(&scheme);
+                let ty = self.env.infer.instantiate(&scheme);
                 let (parameters, result) = match ty.view() {
                     View::Function(parameters, result) => (parameters, result),
                     _ => (&[][..], ty),
@@ -275,7 +275,7 @@ impl Checker<'_> {
             // The scrutinee's type distinguishes a declared constructor from a
             // structural tag.
             h::Pattern::Dual(dual, fields) => {
-                let field_types: Vec<_> = fields.iter().map(|_| self.infer.fresh()).collect();
+                let field_types: Vec<_> = fields.iter().map(|_| self.env.infer.fresh()).collect();
                 let start = self.pending_tags.len();
                 self.pending_tags.push(PendingTag {
                     module,
@@ -298,10 +298,10 @@ impl Checker<'_> {
                 if let Some(reason) = self.impossible_tag(*label, *expected) {
                     return Err(self.mismatch(module, span, expected, expected, &reason));
                 }
-                let field_types: Vec<_> = fields.iter().map(|_| self.infer.fresh()).collect();
+                let field_types: Vec<_> = fields.iter().map(|_| self.env.infer.fresh()).collect();
                 let row = Ty::variants(
                     vec![(*label, field_types.clone())],
-                    Some(self.infer.fresh()),
+                    Some(self.env.infer.fresh()),
                 );
                 self.record_tag(ModuleSite { module, span }, *label, row);
                 self.unify_pattern_at(module, span, expected, &row)?;
@@ -345,7 +345,7 @@ impl Checker<'_> {
                 Ok(())
             }
             h::Pattern::List(elements, rest) => {
-                let element = self.infer.fresh();
+                let element = self.env.infer.fresh();
                 self.unify_pattern_at(module, span, expected, &self.list_type(element))?;
                 for pattern in elements {
                     self.pattern(module, pattern, &element, locals, span)?;
@@ -356,7 +356,7 @@ impl Checker<'_> {
                 Ok(())
             }
             h::Pattern::Ending(front, last) => {
-                let element = self.infer.fresh();
+                let element = self.env.infer.fresh();
                 self.unify_pattern_at(module, span, expected, &self.list_type(element))?;
                 self.pattern(module, front, expected, locals, span)?;
                 for pattern in last {
@@ -368,9 +368,9 @@ impl Checker<'_> {
             h::Pattern::Record(fields, open) => {
                 let field_types: Vec<_> = fields
                     .iter()
-                    .map(|(name, _)| (*name, self.infer.fresh()))
+                    .map(|(name, _)| (*name, self.env.infer.fresh()))
                     .collect();
-                let rest = open.then(|| self.infer.fresh());
+                let rest = open.then(|| self.env.infer.fresh());
                 self.unify_pattern_at(
                     module,
                     span,
@@ -383,7 +383,7 @@ impl Checker<'_> {
                 Ok(())
             }
             h::Pattern::Tuple(members) => {
-                let member_types: Vec<_> = members.iter().map(|_| self.infer.fresh()).collect();
+                let member_types: Vec<_> = members.iter().map(|_| self.env.infer.fresh()).collect();
                 self.unify_pattern_at(module, span, expected, &Ty::tuple(member_types.clone()))?;
                 for (member, ty) in members.iter().zip(&member_types) {
                     self.pattern(module, member, ty, locals, span)?;

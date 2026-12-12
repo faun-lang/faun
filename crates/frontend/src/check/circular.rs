@@ -53,7 +53,7 @@ impl Checker<'_> {
     /// Keep a requirement on a method that has no type yet, and return whether
     /// it can be checked later.
     pub(super) fn postpone(&mut self, pending: &PendingMethod) -> bool {
-        let receiver = self.infer.resolve(pending.receiver);
+        let receiver = self.env.infer.resolve(pending.receiver);
         let View::Named(owner, _) = receiver.view() else {
             return false;
         };
@@ -64,9 +64,9 @@ impl Checker<'_> {
         let arguments: Vec<_> = pending
             .arguments
             .iter()
-            .map(|ty| self.infer.resolve(ty))
+            .map(|ty| self.env.infer.resolve(ty))
             .collect();
-        let result = self.infer.resolve(pending.result);
+        let result = self.env.infer.resolve(pending.result);
         let is_known = arguments
             .iter()
             .chain([&receiver, &result])

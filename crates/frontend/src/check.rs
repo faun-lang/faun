@@ -192,6 +192,7 @@ pub(crate) struct Environment {
     infer: Infer,
     #[serde(serialize_with = "crate::sorted::map")]
     values: HashMap<Symbol, Scheme>,
+    /// Generalization only needs to inspect open schemes for free variables.
     #[serde(serialize_with = "crate::sorted::set")]
     open: HashSet<Symbol>,
     #[serde(serialize_with = "crate::sorted::map")]
@@ -204,8 +205,10 @@ pub(crate) struct Environment {
     bounds: HashMap<Symbol, Vec<Bound>>,
     #[serde(serialize_with = "crate::sorted::maps")]
     variable_names: HashMap<Symbol, HashMap<Symbol, u32>>,
+    /// A partial signature constrains inference while leaving its holes open.
     #[serde(serialize_with = "crate::sorted::map")]
     partial: HashMap<Symbol, h::SignatureDecl>,
+    /// A definition's site is its signature or first clause.
     #[serde(serialize_with = "crate::sorted::map")]
     defined: HashMap<Symbol, ModuleSite>,
 }
@@ -730,13 +733,6 @@ fn passable(ty: &h::Type) -> bool {
 struct Checker<'a> {
     symbols: &'a Symbols,
     prelude: &'a PreludeIds,
-    infer: Infer,
-    values: HashMap<Symbol, Scheme>,
-    /// Generalization only needs to inspect open schemes for free variables.
-    open: HashSet<Symbol>,
-    constructors: HashMap<Symbol, Scheme>,
-    methods: HashMap<Symbol, Vec<MethodImpl>>,
-    fields: HashMap<Symbol, Vec<FieldImpl>>,
     data: &'a HashMap<Symbol, n::Data>,
     earlier: &'a HashMap<Symbol, n::Data>,
     visible_methods: &'a HashMap<ModuleId, HashSet<Symbol>>,
@@ -752,10 +748,6 @@ struct Checker<'a> {
     pending_closings: Vec<PendingClosing>,
     joins: Vec<Join>,
     pending_join_inputs: Vec<Option<PendingJoinInput>>,
-    bounds: HashMap<Symbol, Vec<Bound>>,
-    variable_names: HashMap<Symbol, HashMap<Symbol, u32>>,
-    /// A partial signature constrains inference while leaving its holes open.
-    partial: HashMap<Symbol, h::SignatureDecl>,
     current: Vec<Bound>,
     names: TypeNames<'a>,
     bound_sites: Vec<BoundSite>,
@@ -764,8 +756,6 @@ struct Checker<'a> {
     /// The signature of the definition being checked.
     signature: Option<&'a h::SignatureDecl>,
     causes: HashMap<ModuleSite, Cause>,
-    /// A definition's site is its signature or first clause.
-    defined: HashMap<Symbol, ModuleSite>,
     clause_marks: Option<Marks>,
     prefixes: HashMap<h::SiteId, precedence::Prefix>,
     expression_types: Vec<TypedSite>,
@@ -776,6 +766,7 @@ struct Checker<'a> {
     widenings: Vec<TypedSite>,
     rest_flows: Vec<RestFlow>,
     checked: Facts,
+    env: Environment,
 }
 
 mod calls;
