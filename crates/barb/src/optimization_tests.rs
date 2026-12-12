@@ -1355,3 +1355,47 @@ fn redirects_each_constant_to_its_own_simplified_copy() {
         );
     }
 }
+
+#[test]
+fn specializes_both_constructor_shapes_in_one_round() {
+    let library = super::fixture::Library::new();
+    let (nat, succ) = (library.nat, library.succ);
+    let mut p = library.program;
+    let choice = p.declare_type("Choice");
+    p.define_type(
+        choice,
+        &[constructor("Left", &[nat]), constructor("Right", &[nat])],
+    );
+    let left = p.ctor_at(choice, 0);
+    let right = p.ctor_at(choice, 1);
+    let read = p.declare("read", &[choice], nat);
+    p.define(read, |b, args| {
+        b.match_(args[0], choice, |b, ctor, fields| {
+            if ctor == left {
+                fields[0]
+            } else {
+                b.con(succ, &[fields[0]])
+            }
+        })
+    });
+    let callers = ["first", "second"].map(|name| p.declare(name, &[nat], nat));
+    for (caller, ctor) in callers.into_iter().zip([left, right]) {
+        p.define(caller, |b, args| {
+            let built = b.con(ctor, args);
+            b.call(read, &[built])
+        });
+    }
+    // Each caller is reached twice, so it is eligible for specialization.
+    super::fixture::enter(&mut p, &[callers[0], callers[1], callers[0], callers[1]]);
+    validate(&p).unwrap();
+    super::unbuilt::constructions(&mut p);
+    validate(&p).unwrap();
+    for (caller, expected) in callers.into_iter().zip([3, 4]) {
+        assert_eq!(calls_to(&p, caller, read), 0);
+        let input = super::tests::nat(&p, nat, 3);
+        assert_eq!(
+            run(&p, caller, vec![input], &mut vec![]),
+            super::tests::nat(&p, nat, expected)
+        );
+    }
+}
