@@ -35,14 +35,14 @@ impl Checker<'_> {
         rest: Option<&h::Expr>,
         locals: &mut Vec<Option<Scheme>>,
     ) -> Result<Ty, PassError> {
-        let element = self.infer.fresh();
+        let element = self.env.infer.fresh();
         let mut written = Vec::with_capacity(elements.len());
         let mut unknown = Vec::new();
         let mut decided_by = None;
         for expression in elements {
             let ty = self.expr(module, expression, locals)?;
             let cause = decided_by.map_or(Cause::Within(span), Cause::Equal);
-            if matches!(self.infer.resolve(ty).view(), View::Var(_)) {
+            if matches!(self.env.infer.resolve(ty).view(), View::Var(_)) {
                 unknown.push(expression);
             } else if decided_by.is_none() {
                 decided_by = Some(TypedSpan {
@@ -52,7 +52,7 @@ impl Checker<'_> {
             }
             written.push(WrittenElement {
                 expression,
-                ty: self.infer.resolve(ty),
+                ty: self.env.infer.resolve(ty),
             });
             self.expect_type(module, expression, &ty, &element, cause)?;
         }
@@ -64,7 +64,7 @@ impl Checker<'_> {
         let list = self.list_type(element);
         if let Some(rest) = rest {
             let actual = self.expr(module, rest, locals)?;
-            let is_list = matches!(self.infer.resolve(actual).view(), View::Named(name, _) if name == self.prelude.list);
+            let is_list = matches!(self.env.infer.resolve(actual).view(), View::Named(name, _) if name == self.prelude.list);
             let cause = decided_by
                 .filter(|_| is_list)
                 .map_or(Cause::Copied(Collection::List), Cause::Containing);
@@ -88,10 +88,10 @@ impl Checker<'_> {
         written: &[WrittenElement<'_>],
         copied: TypedSpan,
     ) -> Option<PassError> {
-        let View::Named(_, &[expected]) = self.infer.resolve(copied.ty).view() else {
+        let View::Named(_, &[expected]) = self.env.infer.resolve(copied.ty).view() else {
             return None;
         };
-        let expected = self.infer.resolve(expected);
+        let expected = self.env.infer.resolve(expected);
         let mut odd = None;
         let mut agrees = false;
         for element in written {
@@ -99,7 +99,11 @@ impl Checker<'_> {
                 agrees |= self.can_be(element.expression, expected);
                 continue;
             }
-            match self.infer.probe(|trial| trial.unify(element.ty, expected)) {
+            match self
+                .env
+                .infer
+                .probe(|trial| trial.unify(element.ty, expected))
+            {
                 Ok(()) => agrees = true,
                 Err(reason) => odd = odd.or(Some((element, reason))),
             }
@@ -138,11 +142,11 @@ impl Checker<'_> {
         }: Update<'_>,
         reason: &Mismatch,
     ) -> PassError {
-        let View::Record(had, _) = self.infer.resolve(copied.ty).view() else {
+        let View::Record(had, _) = self.env.infer.resolve(copied.ty).view() else {
             let error = self.mismatch(module, copied.span, &copied.ty, &shape, reason);
             return self.explain(error, module, Cause::Copied(Collection::Record), None);
         };
-        let View::Record(written, _) = self.infer.resolve(shape).view() else {
+        let View::Record(written, _) = self.env.infer.resolve(shape).view() else {
             unreachable!("an update writes a record")
         };
         let replaced = fields
@@ -241,10 +245,10 @@ impl Checker<'_> {
                         span: expression.span,
                     }));
                 };
-                Ok(self.infer.instantiate(scheme))
+                Ok(self.env.infer.instantiate(scheme))
             }
             h::ExprKind::Global(global) => {
-                let Some(scheme) = self.values.get(global).cloned() else {
+                let Some(scheme) = self.env.values.get(global).cloned() else {
                     return Err(defect("a global has no declared type").at(ModuleSite {
                         module,
                         span: expression.span,
@@ -252,7 +256,7 @@ impl Checker<'_> {
                 };
                 // Instantiating a definition brings its bounds into scope.
                 let super::unify::Instantiation { ty, replacements } =
-                    self.infer.instantiated(&scheme);
+                    self.env.infer.instantiated(&scheme);
                 self.oblige(module, expression.span, *global, &replacements)?;
                 Ok(ty)
             }
@@ -281,13 +285,13 @@ impl Checker<'_> {
                 )
             }
             h::ExprKind::Constructor(constructor) => {
-                let Some(scheme) = self.constructors.get(constructor).cloned() else {
+                let Some(scheme) = self.env.constructors.get(constructor).cloned() else {
                     return Err(defect(UNDECLARED_CONSTRUCTOR).at(ModuleSite {
                         module,
                         span: expression.span,
                     }));
                 };
-                Ok(self.infer.instantiate(&scheme))
+                Ok(self.env.infer.instantiate(&scheme))
             }
             h::ExprKind::Try(value) => self.try_(module, expression.span, value, locals),
             // Check an early return at the enclosing result join. Its
@@ -307,7 +311,7 @@ impl Checker<'_> {
                     &branch_ty,
                     JoinConstraint::Subsumed(value.site),
                 )?;
-                Ok(self.infer.fresh())
+                Ok(self.env.infer.fresh())
             }
             h::ExprKind::Is(test) => {
                 let h::Test {
@@ -324,7 +328,7 @@ impl Checker<'_> {
             }
             h::ExprKind::Match(value, arms) => {
                 let tested = self.tested_value(module, value, locals)?;
-                let join_ty = self.infer.fresh();
+                let join_ty = self.env.infer.fresh();
                 let join = self.join(module, expression.span, JoinKind::Arms, join_ty);
                 for arm in arms {
                     self.tested_pattern(module, &arm.pattern, tested, locals, arm.pattern_span)?;
@@ -361,7 +365,7 @@ impl Checker<'_> {
                 let condition_ty = self.expr(module, condition, locals)?;
                 let bool_ = self.bool_type();
                 self.expect_type(module, condition, &condition_ty, &bool_, Cause::IfCondition)?;
-                let join_ty = self.infer.fresh();
+                let join_ty = self.env.infer.fresh();
                 let join = self.join(module, expression.span, JoinKind::Branches, join_ty);
                 for branch in [yes, no] {
                     let branch_ty = self.expr(module, branch, locals)?;
@@ -374,7 +378,7 @@ impl Checker<'_> {
             // in `map_err(Wrap)`.
             h::ExprKind::Tag(label) => {
                 let span = expression.span;
-                let ty = self.infer.fresh();
+                let ty = self.env.infer.fresh();
                 self.record_tag(ModuleSite { module, span }, *label, ty);
                 self.pending_bare.push(PendingBare {
                     module,
@@ -398,7 +402,7 @@ impl Checker<'_> {
                     }
                     _ => unreachable!("guarded"),
                 };
-                let ty = self.infer.fresh();
+                let ty = self.env.infer.fresh();
                 self.pending_numerals.push(PendingNumeral {
                     site: Some(expression.site),
                     module,
@@ -413,7 +417,7 @@ impl Checker<'_> {
                 Ok(ty)
             }
             h::ExprKind::Decimal(digits, scale) => {
-                let ty = self.infer.fresh();
+                let ty = self.env.infer.fresh();
                 self.pending_numerals.push(PendingNumeral {
                     site: Some(expression.site),
                     module,
@@ -505,8 +509,8 @@ impl Checker<'_> {
                     named.push((*name, ty));
                 }
                 named.sort_by_key(|(name, _)| *name);
-                let shape = Ty::record(named, Some(self.infer.fresh()));
-                self.infer.unify(updated, shape).map_err(|reason| {
+                let shape = Ty::record(named, Some(self.env.infer.fresh()));
+                self.env.infer.unify(updated, shape).map_err(|reason| {
                     let at = ModuleSite {
                         module,
                         span: expression.span,
@@ -531,13 +535,13 @@ impl Checker<'_> {
                         .note("a test can fail, and a lambda has no other clause")
                         .help("name the argument and match it: `|value| value is (… then …)`"));
                 }
-                let parameters: Vec<_> = patterns.iter().map(|_| self.infer.fresh()).collect();
+                let parameters: Vec<_> = patterns.iter().map(|_| self.env.infer.fresh()).collect();
                 let mut bound = Vec::new();
                 for (pattern, parameter) in patterns.iter().zip(&parameters) {
                     collect_pattern_locals(pattern, &mut bound);
                     self.pattern(module, pattern, parameter, locals, expression.span)?;
                 }
-                let join_ty = self.infer.fresh();
+                let join_ty = self.env.infer.fresh();
                 let join = self.join(
                     module,
                     body.span,
@@ -650,7 +654,7 @@ impl Checker<'_> {
                     }
                     _ => unreachable!("guarded"),
                 };
-                let ty = self.infer.fresh();
+                let ty = self.env.infer.fresh();
                 self.pending_numerals.push(PendingNumeral {
                     site: Some(expression.site),
                     module,

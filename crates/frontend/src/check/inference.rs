@@ -31,7 +31,7 @@ impl<'a> Checker<'a> {
         self.check_signatures(program, &definitions.unsigned, &mut failures);
         failures.finish()?;
         let facts = self.facts(program, &definitions.methods);
-        Ok((self.take_environment(), facts))
+        Ok((self.env, facts))
     }
 
     fn definitions(&self, program: &'a n::Program) -> Definitions<'a> {
@@ -43,7 +43,7 @@ impl<'a> Checker<'a> {
             .collect();
         let unsigned: HashSet<_> = definitions
             .keys()
-            .filter(|name| !self.values.contains_key(name))
+            .filter(|name| !self.env.values.contains_key(name))
             .copied()
             .collect();
         let methods = self.unsigned_methods(program, &unsigned);
@@ -68,7 +68,7 @@ impl<'a> Checker<'a> {
         let required = if methods.is_empty() {
             RequiredMembers::default()
         } else {
-            RequiredMembers::new(&self.bounds, &self.methods)
+            RequiredMembers::new(&self.env.bounds, &self.env.methods)
         };
 
         let mut postponed = Vec::new();
@@ -138,7 +138,7 @@ impl<'a> Checker<'a> {
             if function.clauses.is_empty() || unsigned.contains(&function.name) {
                 continue;
             }
-            let site = self.defined[&function.name];
+            let site = self.env.defined[&function.name];
             if failures.has_signature(site) || failures.uses_broken(function) {
                 continue;
             }
@@ -183,12 +183,12 @@ impl<'a> Checker<'a> {
             let clauses = &function.clauses;
             let arity = clauses.first().map_or(0, |clause| clause.patterns.len());
             parameter_counts::check(function, self.symbols)?;
-            let ty = if let Some(signature) = self.partial.get(name).cloned() {
+            let ty = if let Some(signature) = self.env.partial.get(name).cloned() {
                 self.signed_type(&signature, &mut HashMap::default())
             } else {
-                let parameters = (0..arity).map(|_| self.infer.fresh()).collect();
+                let parameters = (0..arity).map(|_| self.env.infer.fresh()).collect();
                 let arrow = Arrow::of_name(self.symbols.text(*name));
-                Ty::function(parameters, arrow, self.infer.fresh())
+                Ty::function(parameters, arrow, self.env.infer.fresh())
             };
             let scheme = Scheme {
                 variables: Vec::new(),
@@ -208,7 +208,7 @@ impl<'a> Checker<'a> {
     ) -> Result<(), PassError> {
         for &function in functions {
             let name = &function.name;
-            let View::Function(_, result) = self.infer.resolve(monotypes[name]).view() else {
+            let View::Function(_, result) = self.env.infer.resolve(monotypes[name]).view() else {
                 unreachable!("a definition's type is a function")
             };
             self.signature = function.signature.as_ref();
@@ -230,7 +230,8 @@ impl<'a> Checker<'a> {
     ) -> Result<(), PassError> {
         for &function in functions {
             let name = &function.name;
-            let View::Function(parameters, _) = self.infer.resolve(monotypes[name]).view() else {
+            let View::Function(parameters, _) = self.env.infer.resolve(monotypes[name]).view()
+            else {
                 continue;
             };
             let clauses = &function.clauses;
@@ -259,7 +260,7 @@ impl<'a> Checker<'a> {
     ) -> Result<(), PassError> {
         for &function in functions {
             let name = &function.name;
-            if let View::Function(_, result) = self.infer.resolve(monotypes[name]).view()
+            if let View::Function(_, result) = self.env.infer.resolve(monotypes[name]).view()
                 && matches!(result.view(), View::Function(..))
             {
                 let (module, clause) = (function.module, &function.clauses[0]);
@@ -282,8 +283,8 @@ impl<'a> Checker<'a> {
         // variables.
         let mut bounds = self.inferred_bounds(marks)?;
         for RequiredBound { bound, .. } in &mut bounds {
-            bound.owner = self.infer.resolve(bound.owner);
-            bound.ty = self.infer.resolve(bound.ty);
+            bound.owner = self.env.infer.resolve(bound.owner);
+            bound.ty = self.env.infer.resolve(bound.ty);
         }
         let uses = std::mem::take(&mut self.component_uses);
         let bounds = divide(functions, &uses, &bounds);
@@ -313,19 +314,19 @@ impl<'a> Checker<'a> {
     ) {
         for function in functions {
             let name = function.name;
-            let ty = self.infer.resolve(monotypes[&name]);
+            let ty = self.env.infer.resolve(monotypes[&name]);
             let mut scheme = self.generalize(&ty, fixed);
             let bounds = bounds.remove(&name).unwrap_or_default();
             // Quantify variables that occur only in bounds too.
             let mentioned = bounds
                 .iter()
-                .flat_map(|bound| free_variables(self.infer.resolve(bound.ty)));
+                .flat_map(|bound| free_variables(self.env.infer.resolve(bound.ty)));
             for variable in mentioned {
                 if !fixed.contains(&variable) && !scheme.variables.contains(&variable) {
                     scheme.variables.push(variable);
                 }
             }
-            self.bounds.insert(name, bounds);
+            self.env.bounds.insert(name, bounds);
             self.register_unsigned(methods, name, scheme.clone());
             self.set_value(name, scheme);
         }
@@ -333,7 +334,7 @@ impl<'a> Checker<'a> {
 
     fn check_signed(&mut self, function: &'a n::Function) -> Result<(), PassError> {
         let name = &function.name;
-        let scheme = self.values[name].clone();
+        let scheme = self.env.values[name].clone();
         let module = function.module;
         parameter_counts::check(function, self.symbols)?;
         for clause in &function.clauses {
@@ -341,10 +342,11 @@ impl<'a> Checker<'a> {
             let super::unify::Instantiation {
                 ty,
                 replacements: rigid,
-            } = self.infer.skolemize(&scheme);
+            } = self.env.infer.skolemize(&scheme);
             // Check the body with the signature's rigid variables and
             // written bounds.
             self.current = self
+                .env
                 .bounds
                 .get(name)
                 .map(|bounds| {
@@ -355,6 +357,7 @@ impl<'a> Checker<'a> {
                 })
                 .unwrap_or_default();
             self.names.variables = self
+                .env
                 .variable_names
                 .get(name)
                 .map(|names| {
@@ -387,25 +390,25 @@ impl<'a> Checker<'a> {
             .functions
             .iter()
             .filter_map(|function| {
-                let scheme = self.values.get(&function.name)?;
+                let scheme = self.env.values.get(&function.name)?;
                 Some((function.name, self.public_scheme(function.name, scheme)))
             })
             .collect();
         self.checked.expressions = self
             .expression_types
             .iter()
-            .map(|typed| (typed.site, self.infer.resolve(typed.ty)))
+            .map(|typed| (typed.site, self.env.infer.resolve(typed.ty)))
             .collect();
         self.checked.widenings = self
             .widenings
             .iter()
-            .map(|typed| (typed.site, self.infer.resolve(typed.ty)))
+            .map(|typed| (typed.site, self.env.infer.resolve(typed.ty)))
             .collect();
         self.checked.clauses = self
             .clause_types
             .iter()
             .map(|ClauseType { site, ty, bounds }| {
-                let View::Function(parameters, result) = self.infer.resolve(ty).view() else {
+                let View::Function(parameters, result) = self.env.infer.resolve(ty).view() else {
                     unreachable!("a checked clause has a function type")
                 };
                 (
@@ -430,7 +433,7 @@ impl<'a> Checker<'a> {
                 (
                     *site,
                     BoundMember {
-                        owner: self.infer.resolve(binding.owner),
+                        owner: self.env.infer.resolve(binding.owner),
                         member: binding.member,
                     },
                 )
@@ -449,9 +452,9 @@ impl<'a> Checker<'a> {
 
     pub(super) fn public_bound(&self, bound: &Bound) -> InferredBound {
         InferredBound {
-            owner: self.infer.resolve(bound.owner),
+            owner: self.env.infer.resolve(bound.owner),
             member: bound.member,
-            ty: self.infer.resolve(bound.ty),
+            ty: self.env.infer.resolve(bound.ty),
             reach: bound.reach,
             numeral: bound.numeral,
         }
@@ -460,6 +463,7 @@ impl<'a> Checker<'a> {
     pub(super) fn public_scheme(&self, name: Symbol, scheme: &Scheme) -> InferredScheme {
         InferredScheme {
             bounds: self
+                .env
                 .bounds
                 .get(&name)
                 .map(|bounds| {
@@ -478,7 +482,7 @@ impl<'a> Checker<'a> {
                     rigid: false,
                 })
                 .collect(),
-            ty: self.infer.resolve(scheme.ty),
+            ty: self.env.infer.resolve(scheme.ty),
         }
     }
 }

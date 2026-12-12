@@ -62,7 +62,7 @@ impl Checker<'_> {
     /// constructor can.
     fn unimported_recursive(&self, types: [Ty; 2]) -> Option<PassError> {
         self.suspect_tags.iter().find_map(|suspect| {
-            let row = self.infer.resolve(suspect.ty);
+            let row = self.env.infer.resolve(suspect.ty);
             if !types.iter().any(|ty| contains(*ty, row)) {
                 return None;
             }
@@ -80,7 +80,7 @@ impl Checker<'_> {
     fn is_recursive(&self, owner: Symbol) -> bool {
         let declared = self.declaration(owner).into_iter();
         declared.flat_map(|data| &data.constructors).any(|found| {
-            let scheme = self.constructors.get(&found.name);
+            let scheme = self.env.constructors.get(&found.name);
             scheme.is_some_and(|scheme| match scheme.ty.view() {
                 View::Function(fields, built) => fields.iter().any(|field| contains(*field, built)),
                 _ => false,
@@ -110,7 +110,7 @@ impl Checker<'_> {
         owner: Symbol,
         row: Ty,
     ) -> Option<PassError> {
-        let row = self.infer.resolve(row);
+        let row = self.env.infer.resolve(row);
         let View::Variants(tags, _) = row.view() else {
             return None;
         };
@@ -128,7 +128,7 @@ impl Checker<'_> {
                 })
         };
         if let Some((suspect, unimported)) =
-            suspects().find(|(suspect, _)| is_same(self.infer.resolve(suspect.ty), row))
+            suspects().find(|(suspect, _)| is_same(self.env.infer.resolve(suspect.ty), row))
         {
             return Some(self.not_imported(suspect.at, unimported));
         }
