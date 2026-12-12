@@ -182,13 +182,8 @@ pub fn type_check(
     program: n::Program,
     cx: &mut Context,
 ) -> Result<crate::typed::Program, Diagnostic> {
-    type_check_after(
-        program,
-        cx,
-        &mut Environment::default(),
-        &HashMap::default(),
-    )
-    .map(|inferred| inferred.program)
+    type_check_after(program, cx, Environment::default(), &HashMap::default())
+        .map(|inferred| inferred.program)
 }
 
 /// Later inference variables continue numbering after this environment's.
@@ -261,6 +256,7 @@ impl Environment {
 }
 
 pub(crate) struct Inferred {
+    pub(crate) environment: Environment,
     pub(crate) program: crate::typed::Program,
     pub(crate) visible_constructors: HashMap<ModuleId, HashSet<Symbol>>,
 }
@@ -268,41 +264,39 @@ pub(crate) struct Inferred {
 pub(crate) fn type_check_after(
     mut program: n::Program,
     cx: &mut Context,
-    environment: &mut Environment,
+    environment: Environment,
     earlier: &HashMap<Symbol, n::Data>,
 ) -> Result<Inferred, Diagnostic> {
-    let facts = infer(&program, cx, environment, earlier)
-        .map_err(|errors| errors.into_diagnostic(|module| cx.source(module)))?;
+    cx.report(declared::check(&program, &cx.target, &cx.symbols))?;
+    let dbg_shown = cx.host.as_ref().and_then(|host| host.dbg_shown);
+    cx.report(effects::check(&program, &cx.symbols, dbg_shown))?;
+
+    let input = InferenceProgram {
+        program: &program,
+        earlier,
+    };
+    let checker = cx.report(Checker::declare_program(
+        environment,
+        input,
+        &cx.symbols,
+        &cx.prelude,
+        &cx.sites,
+    ))?;
+    let inferred = checker.infer(&program).map_err(|errors| {
+        errors.map(|error| {
+            let text = cx.source(error.at.module).text();
+            precedence::add_hint(error, &program, text)
+        })
+    });
+    let (environment, facts) = cx.report(inferred)?;
     cx.warnings.keep_imports(&facts.visible_owners);
     let visible_constructors = std::mem::take(&mut program.visible_constructors);
     let program = elaborate::finish(program, facts, &cx.prelude, &mut cx.sites);
     Ok(Inferred {
+        environment,
         program,
         visible_constructors,
     })
-}
-
-fn infer(
-    program: &n::Program,
-    cx: &Context,
-    environment: &mut Environment,
-    earlier: &HashMap<Symbol, n::Data>,
-) -> Result<Facts, PassErrors> {
-    declared::check(program, &cx.target, &cx.symbols)?;
-    let dbg_shown = cx.host.as_ref().and_then(|host| host.dbg_shown);
-    effects::check(program, &cx.symbols, dbg_shown)?;
-    let mut checker = Checker::new(
-        std::mem::take(environment),
-        InferenceProgram { program, earlier },
-        &cx.symbols,
-        &cx.prelude,
-        &cx.sites,
-    )?;
-    let facts = checker
-        .check(program)
-        .map_err(|errors| errors.map(|error| precedence::add_hint(error, program, cx)))?;
-    *environment = checker.take_environment();
-    Ok(facts)
 }
 
 #[derive(Clone, Copy, Debug)]

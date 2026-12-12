@@ -21,7 +21,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
 
 use crate::context::Context;
-use crate::diagnostic::{Diagnostic, ModuleSite as Place, PassError};
+use crate::diagnostic::{ModuleSite as Place, PassError};
 use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
 use crate::specialize::{Connective, FunctionKey, Pattern, Type, TypeKind};
@@ -44,7 +44,7 @@ pub(crate) fn check(
     program: &d::Program,
     declared: &crate::typed::Program,
     cx: &Context,
-) -> Result<(), Diagnostic> {
+) -> Result<(), PassError> {
     let facts = Facts::of(program, declared, cx);
     if facts.resources.is_empty() {
         return Ok(());
@@ -57,7 +57,7 @@ pub(crate) fn check(
         let mut found = Vec::new();
         facts.walk(at, &settled, Some(&mut found));
         if let Some(first) = found.into_iter().next() {
-            return Err(cx.to_diagnostic(first));
+            return Err(first);
         }
     }
     Ok(())
@@ -145,7 +145,8 @@ impl Contract {
 
 struct Facts<'a> {
     program: &'a d::Program,
-    cx: &'a Context,
+    symbols: &'a Symbols,
+    opaque: &'a HashSet<Symbol>,
     resources: HashSet<Symbol>,
     functions: HashMap<&'a FunctionKey, usize>,
     /// The consumed parameter of each target routine.
@@ -170,7 +171,8 @@ impl<'a> Facts<'a> {
             .collect();
         Self {
             program,
-            cx,
+            symbols: &cx.symbols,
+            opaque: &cx.host().opaque,
             resources: resources(declared, &cx.symbols),
             functions: program
                 .functions
@@ -449,7 +451,7 @@ impl<'a> Facts<'a> {
     }
 
     fn fields(&self, constructor: Symbol, ty: Type) -> Option<Vec<Type>> {
-        let fields = ty.fields_of(constructor, &self.program.data, &self.cx.symbols);
+        let fields = ty.fields_of(constructor, &self.program.data, self.symbols);
         fields.ok().flatten()
     }
 
@@ -458,7 +460,7 @@ impl<'a> Facts<'a> {
     }
 
     fn spelled(&self, name: Symbol) -> &str {
-        self.cx.symbols.spelling(name)
+        self.symbols.spelling(name)
     }
 
     fn called(&self, resource: Option<Symbol>) -> String {
@@ -479,7 +481,7 @@ impl<'a> Facts<'a> {
             }
             match ty.kind() {
                 TypeKind::Named(name, _)
-                    if self.resources.contains(name) || self.cx.host().opaque.contains(name) =>
+                    if self.resources.contains(name) || self.opaque.contains(name) =>
                 {
                     return Some(*name);
                 }

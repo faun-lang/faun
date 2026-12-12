@@ -5,9 +5,10 @@
 
 use crate::ast::Span;
 use crate::blessed::PreludeIds;
-use crate::diagnostic::{Diagnostic, Location, PassError};
+use crate::diagnostic::{Diagnostic, Location};
 use crate::hir as h;
 use crate::host::HostIds;
+use crate::pass_errors::PassErrors;
 use crate::warnings::Warnings;
 use crate::{ModuleId, Source, SourceId, Sources, Symbols};
 
@@ -51,8 +52,12 @@ impl Context {
             .into_diagnostics(&self.package, |module| self.source(module))
     }
 
-    pub(crate) fn to_diagnostic(&self, error: PassError) -> Diagnostic {
-        error.into_diagnostic(|module| self.source(module))
+    /// Attach source text only when a pass fails.
+    pub(crate) fn report<T>(
+        &self,
+        result: Result<T, impl Into<PassErrors>>,
+    ) -> Result<T, Diagnostic> {
+        result.map_err(|errors| errors.into().into_diagnostic(|module| self.source(module)))
     }
 
     /// Resolves a source span in a loaded module.

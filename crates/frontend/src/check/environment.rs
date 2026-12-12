@@ -21,7 +21,7 @@ use crate::{ModuleId, Symbol, Symbols};
 
 impl<'a> Checker<'a> {
     /// Fails if any declaration does, since every definition may depend on it.
-    pub(super) fn new(
+    pub(super) fn declare_program(
         environment: Environment,
         input: super::InferenceProgram<'a>,
         symbols: &'a Symbols,
