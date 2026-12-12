@@ -18,7 +18,7 @@ faun-core = { workspace = true, features = ["test-support"] }
 faun-driver.workspace = true
 faun-frontend.workspace = true
 faun-x86-64-linux.workspace = true
-num-bigint = "0.4.8"
+num-bigint.workspace = true
 
 # The build checks the standard library once, as the command's does.
 [build-dependencies]
