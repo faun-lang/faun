@@ -26,7 +26,7 @@ use super::ast::{
 use super::diagnostic::Diagnostic;
 use super::packages::{DependencyScope, PackageError, PackageUrl, Packages};
 use super::spelling::closest;
-use super::{ParseError, Source, SourceId, Sources, Symbol, Symbols, parse_in};
+use super::{Source, SourceId, Sources, Symbol, Symbols, parse_in};
 use errors::{LoadError, ModuleFileError, NotExportedCause, OtherName};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -515,33 +515,15 @@ impl Loader {
         if matches!(loading, Loading::Standard(_)) {
             self.standard_root = path.parent().map(Path::to_path_buf);
         }
-        let text = match built_in {
-            Some(text) => text.to_owned(),
-            // Reading a device or a pipe may block indefinitely.
-            None if !path.is_file() => {
-                return Err(unreadable(&path, &"not a file"));
-            }
-            None => fs::read_to_string(&path).map_err(|error| unreadable(&path, &error))?,
-        };
-        let name = self.shown(&path);
-        let source = self.sources.add(name, text.clone());
-        let syntax = parse_in(&text, source).map_err(|error| {
-            let text = self.sources.get(source).expect("the source just added");
-            let to_diagnostic = |error: &ParseError| {
-                Diagnostic::new(error.message.clone())
-                    .at(text, Span::new(error.offset, error.end))
-                    .advised((*error.advice).clone())
-            };
-            let mut diagnostic = to_diagnostic(&error);
-            diagnostic.also = error.also.iter().map(to_diagnostic).collect();
-            diagnostic
-        })?;
+        let text = read_source(&path, built_in)?;
+        let source = self.sources.add(self.shown(&path), text);
         let file = self
             .sources
             .get(source)
             .expect("the source just added")
             .clone();
-        let root = self.root(loading, &syntax, &path, source)?;
+        let syntax = parse_in(file.text(), source).map_err(|error| error.into_diagnostic(&file))?;
+        let root = self.root(loading, &syntax, &path, &file)?;
         let id =
             ModuleId(u32::try_from(self.pending.len()).expect("fewer than 2^32 loaded modules"));
         let namespace_text = self.namespace(&path, id);
@@ -573,7 +555,7 @@ impl Loader {
                     span: import.span,
                     parts: syntax.tree[import.path]
                         .iter()
-                        .map(|part| part.text(&text).to_owned())
+                        .map(|part| part.text(file.text()).to_owned())
                         .collect(),
                     part_spans: syntax.tree[import.path].iter().map(|part| part.0).collect(),
                 }),
@@ -683,13 +665,12 @@ impl Loader {
         loading: Loading<'_>,
         syntax: &Module,
         path: &Path,
-        source: SourceId,
+        text: &Source,
     ) -> Result<Root, Diagnostic> {
         let header = syntax.items.iter().find_map(|item| match item {
             Item::Header(header) => Some(header),
             _ => None,
         });
-        let text = self.sources.get(source).expect("the source just added");
         match (loading, header) {
             (Loading::Within(root), None) => Ok(root.clone()),
             (Loading::Package(root) | Loading::Standard(root), None) => Ok(root),
@@ -960,6 +941,17 @@ pub(crate) fn decoded(parts: &[Span], file: &Source) -> String {
                 .expect("literals were validated while parsing")
         })
         .collect()
+}
+
+fn read_source(path: &Path, built_in: Option<&str>) -> Result<String, Diagnostic> {
+    if let Some(text) = built_in {
+        return Ok(text.to_owned());
+    }
+    // Reading a device or a pipe may block indefinitely.
+    if !path.is_file() {
+        return Err(unreadable(path, &"not a file"));
+    }
+    fs::read_to_string(path).map_err(|error| unreadable(path, &error))
 }
 
 fn unreadable(path: &Path, reason: &dyn std::fmt::Display) -> Diagnostic {
