@@ -451,6 +451,27 @@ fn run_forest(body: &str, input: &[u8]) -> support::Called {
     support::run_counting_calls(&forest_program(body).entry(), input)
 }
 
+/// Text and Nested have the same shape. Only Text owns a counted buffer.
+#[test]
+fn forest_releases_counted_buffers_inside_nodes() {
+    use support::emitted::{Emitted, Stage};
+
+    let source = FOREST
+        .replace("Number(Nat)", "Text(List(U8))")
+        .replace("Number(byte.to_nat())", "Text([byte, byte])")
+        .replace("weight(Number(n)) -> n", "weight(Text(text)) -> text.len()");
+    let source = format!("{source}\nmain!(host) -> ({FOREST_MAIN})");
+    let emitted = Emitted::of(Stage::Target, &source);
+    let drop = emitted.function("destination.drop");
+    assert_eq!(drop.calls("nat.release"), 1, "{drop:?}");
+
+    let package = support::Package::new("texts", &source);
+    let called = support::run_counting_calls(&package.entry(), b"(abcdefghij)");
+    assert_eq!(called.status, 0);
+    assert_eq!(called.written.trim(), "21");
+    assert_eq!(called.calls_to("destination.reset"), 1);
+}
+
 #[test]
 fn forest_resets_after_its_last_read() {
     let called = run_forest(FOREST_MAIN, b"(a(b))c");
