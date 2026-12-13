@@ -18,6 +18,7 @@ pub use report::Report;
 pub(super) use report::describe_values;
 pub(super) use switches::TAG_IN_ADDRESS;
 
+use barb::peeled;
 use std::collections::BTreeSet;
 
 use super::cell;
@@ -475,5 +476,3 @@ fn summed(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> {
     }
     Some(sum)
 }
-
-pub(super) use barb::peeled;
