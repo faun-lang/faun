@@ -8,8 +8,9 @@
 //! `assert_gap`.
 
 use crate::support::assert_gap;
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::step_cost::{STEPS, StepCost};
+use faun_machine::ir::Offset;
 
 /// A tree of 15 nodes, and `rounds`, which maps it with `bump` once a step.
 const TREE: &str = "
@@ -338,7 +339,7 @@ fn unshared_sorted_map_is_updated_in_place() {
 }
 
 /// A count is the second word of a buffer, `Words(1)`.
-const COUNT: &str = "Words(1)";
+const COUNT: Pattern = Pattern::At(Offset::Words(1));
 
 /// `walk` is called twice, so it stays a function.
 fn emitted_loop(step: &str) -> Emitted {
@@ -367,7 +368,11 @@ fn loop_replacing_elements_reads_the_count_once() {
     );
     let walk = emitted.function("walk");
     assert!(walk.count(COUNT) > 0, "{walk:?}");
-    assert_eq!(walk.count_in_loops("call seq.own"), 0, "{walk:?}");
+    assert_eq!(
+        walk.count_in_loops(Pattern::CallPrefix("seq.own")),
+        0,
+        "{walk:?}"
+    );
     assert_eq!(walk.count_in_loops(COUNT), 0, "{walk:?}");
 }
 
@@ -419,7 +424,7 @@ fn gap_function_replacing_elements_reads_no_count() {
         ",
     );
     let stamp = emitted.function("stamp");
-    assert_gap(stamp.count(COUNT) == 0, stamp);
+    assert_gap(stamp.count(COUNT) == 0, &stamp);
 }
 
 /// Every caller starts `walk` with the empty list, which has no room, so

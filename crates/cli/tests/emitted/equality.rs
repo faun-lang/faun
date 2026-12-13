@@ -1,4 +1,4 @@
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{Package, faun};
 
 const BYTES: &str = "
@@ -22,18 +22,22 @@ fn equality_uses_one_block_comparison() {
     for source in [BYTES, STRINGS] {
         let emitted = Emitted::of(Stage::Claims, source);
         let main = emitted.function("main!");
-        assert_eq!(main.count("call seq.equal_bytes."), 1, "{main:?}");
-        assert_eq!(main.count(" = buffer_difference "), 0, "{main:?}");
-        assert_eq!(emitted.count(" = equal "), 1);
+        assert_eq!(
+            main.count(Pattern::CallPrefix("seq.equal_bytes.")),
+            1,
+            "{main:?}"
+        );
+        assert_eq!(main.count(Pattern::BufferDifference), 0, "{main:?}");
+        assert_eq!(emitted.count(Pattern::BlockEqual), 1);
     }
 }
 
 #[test]
 fn equality_keeps_the_6502_comparator() {
     let emitted = Emitted::of_target(Stage::Claims, "mos6502-sim65", STRINGS);
-    assert_eq!(emitted.count("call seq.equal_bytes."), 0);
-    assert_eq!(emitted.count(" = equal "), 0);
-    assert!(emitted.count(" = buffer_difference ") > 0);
+    assert_eq!(emitted.count(Pattern::CallPrefix("seq.equal_bytes.")), 0);
+    assert_eq!(emitted.count(Pattern::BlockEqual), 0);
+    assert!(emitted.count(Pattern::BufferDifference) > 0);
 }
 
 #[test]
@@ -71,8 +75,8 @@ fn ordering_still_finds_the_first_difference() {
     "#;
     let emitted = Emitted::of(Stage::Claims, source);
     let main = emitted.function("main!");
-    assert_eq!(main.count(" = buffer_difference "), 1, "{main:?}");
-    assert_eq!(main.count(" = equal "), 0, "{main:?}");
+    assert_eq!(main.count(Pattern::BufferDifference), 1, "{main:?}");
+    assert_eq!(main.count(Pattern::BlockEqual), 0, "{main:?}");
     let package = Package::new("byte-order", source);
     let ran = faun(&["run"], &package.entry(), &["b", "aa"], b"");
     assert_eq!(ran.status, Some(2), "{}", ran.stderr);
@@ -94,7 +98,7 @@ fn ordering_and_inequality_share_the_scan() {
       )
     "#;
     let emitted = Emitted::of(Stage::Target, source);
-    assert_eq!(emitted.count("call block.difference("), 2);
+    assert_eq!(emitted.calls("block.difference"), 2);
     let package = Package::new("shared-order", source);
     for (args, exit) in [
         (["abcdefghX", "abcdefghY", "abcdefghX"], 1),

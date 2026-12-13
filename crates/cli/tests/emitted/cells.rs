@@ -2,9 +2,10 @@
 //! the code that gives it up, read from `faun emit target` for x86-64.
 
 use crate::support;
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::faun;
 use crate::support::step_cost::StepCost;
+use faun_machine::ir::{Binary, Offset, Width};
 
 /// `simplify` returns a subtree it was given, so the tree is counted, not
 /// built in a region, and its cells are given up one by one.
@@ -39,9 +40,9 @@ const SHARED_TREE: &str = "
 fn cell_fields_follow_one_header_word() {
     let emitted = Emitted::of(Stage::Target, SHARED_TREE);
     let build = emitted.function("build");
-    assert!(build.count("call cell.take(") > 0, "{build:?}");
-    assert!(build.count(", 24)") > 0, "{build:?}");
-    assert_eq!(build.count(", 32)"), 0, "{build:?}");
+    assert!(build.calls("cell.take") > 0, "{build:?}");
+    assert!(build.count(Pattern::LastArgument(24)) > 0, "{build:?}");
+    assert_eq!(build.count(Pattern::LastArgument(32)), 0, "{build:?}");
 }
 
 /// A cell's tag is the low bits of its address: a match reads no memory
@@ -51,10 +52,25 @@ fn cell_fields_follow_one_header_word() {
 fn cell_tag_is_read_from_its_address() {
     let emitted = Emitted::of(Stage::Target, SHARED_TREE);
     let evaluate = emitted.function("evaluate");
-    assert_eq!(evaluate.count("load.Bits16"), 0, "{evaluate:?}");
-    assert_eq!(evaluate.count("load.Bits32"), 0, "{evaluate:?}");
-    assert_eq!(evaluate.count(" And "), 0, "{evaluate:?}");
-    assert!(evaluate.count(", Bytes(15)") > 0, "{evaluate:?}");
+    assert_eq!(
+        evaluate.count(Pattern::Load(Width::Bits16)),
+        0,
+        "{evaluate:?}"
+    );
+    assert_eq!(
+        evaluate.count(Pattern::Load(Width::Bits32)),
+        0,
+        "{evaluate:?}"
+    );
+    assert_eq!(
+        evaluate.count(Pattern::Binary(Binary::And)),
+        0,
+        "{evaluate:?}"
+    );
+    assert!(
+        evaluate.count(Pattern::At(Offset::Bytes(15))) > 0,
+        "{evaluate:?}"
+    );
 }
 
 /// `Circle` is the only case built with fields as the program runs, but
@@ -91,8 +107,8 @@ fn cell_laid_out_in_the_image_keeps_its_tag_in_its_address() {
 fn cell_release_walks_no_descriptor() {
     let emitted = Emitted::of(Stage::Target, SHARED_TREE);
     let release = emitted.function("cell.release");
-    assert_eq!(release.count("loop "), 0, "{release:?}");
-    assert_eq!(release.count("call cell.release("), 2, "{release:?}");
+    assert_eq!(release.count(Pattern::Loop), 0, "{release:?}");
+    assert_eq!(release.calls("cell.release"), 2, "{release:?}");
 }
 
 /// Each step builds a tree, shares it, reads it and gives it up whole.
@@ -170,6 +186,6 @@ fn buffer_release_walks_no_descriptor() {
         ",
     );
     let give = emitted.function("seq.give.0");
-    assert_eq!(give.count("loop "), 1, "{give:?}");
-    assert_eq!(give.count("Mul "), 1, "{give:?}");
+    assert_eq!(give.count(Pattern::Loop), 1, "{give:?}");
+    assert_eq!(give.count(Pattern::Binary(Binary::Mul)), 1, "{give:?}");
 }

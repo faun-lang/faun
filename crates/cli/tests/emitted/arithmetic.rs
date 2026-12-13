@@ -5,7 +5,8 @@
 //! operations it must or must not contain.
 
 use crate::support;
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage};
+use faun_machine::ir::{Binary, Relation};
 
 /// `cells` splits each position of a list by a `width` nothing bounds.
 fn split_by_width(split: &str) -> Emitted {
@@ -38,9 +39,9 @@ fn split_by_width_passed(passed: &str, split: &str) -> Emitted {
 fn bounded_number_is_divided_by_a_natural_as_a_machine_number() {
     let emitted = split_by_width("(sum + at % width * 3 + at / width) % 251");
     let cells = emitted.function("cells");
-    assert_eq!(cells.count("call nat.div"), 0, "{cells:?}");
-    assert_eq!(cells.count("call nat.mod"), 0, "{cells:?}");
-    assert_eq!(cells.count(" = Div "), 1, "{cells:?}");
+    assert_eq!(cells.count(Pattern::CallPrefix("nat.div")), 0, "{cells:?}");
+    assert_eq!(cells.count(Pattern::CallPrefix("nat.mod")), 0, "{cells:?}");
+    assert_eq!(cells.count(Pattern::Binary(Binary::Div)), 1, "{cells:?}");
 }
 
 /// Nothing bounds `width * width * width`, the number divided.
@@ -48,7 +49,7 @@ fn bounded_number_is_divided_by_a_natural_as_a_machine_number() {
 fn natural_is_divided_by_a_natural_as_naturals() {
     let emitted = split_by_width("(sum + width * width * width / (width + at)) % 251");
     let cells = emitted.function("cells");
-    assert_eq!(cells.count("call nat.div"), 1, "{cells:?}");
+    assert_eq!(cells.count(Pattern::CallPrefix("nat.div")), 1, "{cells:?}");
 }
 
 /// `width` goes round the loop as it came, so it is read as a machine
@@ -57,8 +58,16 @@ fn natural_is_divided_by_a_natural_as_naturals() {
 fn natural_a_loop_never_changes_is_converted_before_it() {
     let emitted = split_by_width("(sum + at % width * 3 + at / width) % 251");
     let cells = emitted.function("cells");
-    assert_eq!(cells.count_in_loops("nat.to_word"), 0, "{cells:?}");
-    assert_eq!(cells.count("nat.to_word"), 1, "{cells:?}");
+    assert_eq!(
+        cells.count_in_loops(Pattern::CallPrefix("nat.to_word")),
+        0,
+        "{cells:?}"
+    );
+    assert_eq!(
+        cells.count(Pattern::CallPrefix("nat.to_word")),
+        1,
+        "{cells:?}"
+    );
 }
 
 /// A width that is another natural each time round is converted each time.
@@ -66,7 +75,10 @@ fn natural_a_loop_never_changes_is_converted_before_it() {
 fn natural_a_loop_changes_is_converted_in_it() {
     let emitted = split_by_width_passed("width + 1", "(sum + at % width * 3 + at / width) % 251");
     let cells = emitted.function("cells");
-    assert!(cells.count_in_loops("nat.to_word") > 0, "{cells:?}");
+    assert!(
+        cells.count_in_loops(Pattern::CallPrefix("nat.to_word")) > 0,
+        "{cells:?}"
+    );
 }
 
 /// `walk` compares `limit`, which nothing bounds, with `compared`.
@@ -96,7 +108,11 @@ fn compared_with_limit(compared: &str) -> Emitted {
 fn natural_is_compared_with_a_small_number_without_a_call() {
     let emitted = compared_with_limit("1000");
     let walk = emitted.function("walk");
-    assert_eq!(walk.count("call nat.compare"), 0, "{walk:?}");
+    assert_eq!(
+        walk.count(Pattern::CallPrefix("nat.compare")),
+        0,
+        "{walk:?}"
+    );
 }
 
 /// Two naturals nothing bounds may both be objects, whose digits a routine
@@ -105,7 +121,11 @@ fn natural_is_compared_with_a_small_number_without_a_call() {
 fn natural_is_compared_with_a_natural_by_a_call() {
     let emitted = compared_with_limit("other");
     let walk = emitted.function("walk");
-    assert_eq!(walk.count("call nat.compare"), 1, "{walk:?}");
+    assert_eq!(
+        walk.count(Pattern::CallPrefix("nat.compare")),
+        1,
+        "{walk:?}"
+    );
 }
 
 /// `total` adds each natural of a list, which nothing bounds, to its sum.
@@ -142,7 +162,7 @@ const BYTE_SUM: &str = "
 #[test]
 fn bounded_terms_over_a_list_are_added_as_machine_numbers() {
     let emitted = Emitted::of(Stage::Target, BYTE_SUM);
-    assert_eq!(emitted.count("call nat.add("), 0);
+    assert_eq!(emitted.calls("nat.add"), 0);
     let package = support::Package::new("bounded-list-sum", BYTE_SUM);
     let input = [0, 1, 127, 255];
     let reference = support::run_file(&package.entry(), &input);
@@ -162,7 +182,10 @@ fn list_sum_with_an_unbounded_initial_value_keeps_exact_addition() {
     );
     let emitted = Emitted::of(Stage::Target, &source);
     let main = emitted.function("main!");
-    assert!(main.count_in_loops("call nat.add(") > 0, "{main:?}");
+    assert!(
+        main.count_in_loops(Pattern::Call("nat.add")) > 0,
+        "{main:?}"
+    );
     let package = support::Package::new("unbounded-list-sum", &source);
     let input = b"18446744073709551616";
     let reference = support::run_file(&package.entry(), input);
@@ -180,7 +203,10 @@ fn a_term_that_grows_with_the_total_keeps_exact_addition() {
     let source = BYTE_SUM.replace("sum + term.xor(7)", "sum + (sum + term.xor(7))");
     let emitted = Emitted::of(Stage::Target, &source);
     let main = emitted.function("main!");
-    assert!(main.count_in_loops("call nat.add(") > 0, "{main:?}");
+    assert!(
+        main.count_in_loops(Pattern::Call("nat.add")) > 0,
+        "{main:?}"
+    );
     let package = support::Package::new("growing-list-sum", &source);
     let input = [0; 80];
     let reference = support::run_file(&package.entry(), &input);
@@ -198,14 +224,18 @@ fn a_term_that_grows_with_the_total_keeps_exact_addition() {
 fn natural_sum_releases_what_it_consumed_only_where_it_called() {
     let emitted = summed();
     let total = emitted.function("total");
-    assert_eq!(total.count_in_loops("call nat.release"), 2, "{total:?}");
     assert_eq!(
-        total.count_within("call nat.release", "call nat.add("),
+        total.count_in_loops(Pattern::CallPrefix("nat.release")),
         2,
         "{total:?}"
     );
     assert_eq!(
-        total.count_within("call nat.retain", "call nat.add("),
+        total.count_within(Pattern::CallPrefix("nat.release"), Pattern::Call("nat.add")),
+        2,
+        "{total:?}"
+    );
+    assert_eq!(
+        total.count_within(Pattern::CallPrefix("nat.retain"), Pattern::Call("nat.add")),
         0,
         "{total:?}"
     );
@@ -219,7 +249,7 @@ fn natural_sum_overflowing_takes_back_what_was_added() {
     let emitted = summed();
     let total = emitted.function("total");
     assert_eq!(
-        total.count_within("call nat.add(", " = Sub "),
+        total.count_within(Pattern::Call("nat.add"), Pattern::Binary(Binary::Sub)),
         1,
         "{total:?}"
     );
@@ -256,8 +286,12 @@ fn natural_split_into_words_leaves_no_division_unread() {
         ",
     );
     let main = emitted.function("main!");
-    assert_eq!(main.count("call nat.div_word"), 1, "{main:?}");
-    assert_eq!(main.count(", 256)"), 1, "{main:?}");
+    assert_eq!(
+        main.count(Pattern::CallPrefix("nat.div_word")),
+        1,
+        "{main:?}"
+    );
+    assert_eq!(main.count(Pattern::LastArgument(256)), 1, "{main:?}");
 }
 
 fn machine_divisors(target: &str, ty: &str) -> Emitted {
@@ -287,10 +321,18 @@ fn machine_division_uses_a_reciprocal_for_constants() {
         for ty in ["U8", "U16", "U32", "U64"] {
             let emitted = machine_divisors(target, ty);
             let main = emitted.function("main!");
-            assert_eq!(main.count_in_loops(" = Div "), 1, "{target} {ty}: {main:?}");
-            assert_eq!(main.count_in_loops(" = Mod "), 0, "{target} {ty}: {main:?}");
+            assert_eq!(
+                main.count_in_loops(Pattern::Binary(Binary::Div)),
+                1,
+                "{target} {ty}: {main:?}"
+            );
+            assert_eq!(
+                main.count_in_loops(Pattern::Binary(Binary::Mod)),
+                0,
+                "{target} {ty}: {main:?}"
+            );
             assert!(
-                main.count_in_loops(" = Mul ") > 0,
+                main.count_in_loops(Pattern::Binary(Binary::Mul)) > 0,
                 "{target} {ty}: {main:?}"
             );
         }
@@ -302,8 +344,16 @@ fn wasm_keeps_machine_division_at_every_width() {
     for ty in ["U8", "U16", "U32", "U64"] {
         let emitted = machine_divisors("wasm32-wasi", ty);
         let main = emitted.function("main!");
-        assert_eq!(main.count_in_loops(" = Div "), 2, "{ty}: {main:?}");
-        assert_eq!(main.count_in_loops(" = Mod "), 1, "{ty}: {main:?}");
+        assert_eq!(
+            main.count_in_loops(Pattern::Binary(Binary::Div)),
+            2,
+            "{ty}: {main:?}"
+        );
+        assert_eq!(
+            main.count_in_loops(Pattern::Binary(Binary::Mod)),
+            1,
+            "{ty}: {main:?}"
+        );
     }
 }
 
@@ -311,8 +361,16 @@ fn wasm_keeps_machine_division_at_every_width() {
 fn machine_division_stays_on_a_target_that_multiplies_in_software() {
     let emitted = machine_divisors("mos6502-sim65", "U16");
     let main = emitted.function("main!");
-    assert_eq!(main.count_in_loops(" = Div "), 2, "{main:?}");
-    assert_eq!(main.count_in_loops(" = Mod "), 1, "{main:?}");
+    assert_eq!(
+        main.count_in_loops(Pattern::Binary(Binary::Div)),
+        2,
+        "{main:?}"
+    );
+    assert_eq!(
+        main.count_in_loops(Pattern::Binary(Binary::Mod)),
+        1,
+        "{main:?}"
+    );
 }
 
 #[test]
@@ -328,8 +386,8 @@ fn thumb_keeps_machine_division() {
         ",
     );
     let main = emitted.function("main!");
-    assert_eq!(main.count(" = Div "), 1, "{main:?}");
-    assert_eq!(main.count(" = Mod "), 1, "{main:?}");
+    assert_eq!(main.count(Pattern::Binary(Binary::Div)), 1, "{main:?}");
+    assert_eq!(main.count(Pattern::Binary(Binary::Mod)), 1, "{main:?}");
 }
 
 #[test]
@@ -348,10 +406,18 @@ fn bounded_natural_division_follows_target_policy() {
         );
         let main = emitted.function("main!");
         // wasm32 also divides once to unpack the U64 argument.
-        assert_eq!(main.count(" = Div "), divisions * 2, "{target}: {main:?}");
-        assert_eq!(main.count(" = Mod "), divisions, "{target}: {main:?}");
         assert_eq!(
-            main.count(" = MulHigh "),
+            main.count(Pattern::Binary(Binary::Div)),
+            divisions * 2,
+            "{target}: {main:?}"
+        );
+        assert_eq!(
+            main.count(Pattern::Binary(Binary::Mod)),
+            divisions,
+            "{target}: {main:?}"
+        );
+        assert_eq!(
+            main.count(Pattern::Binary(Binary::MulHigh)),
             1 - divisions,
             "{target}: {main:?}"
         );
@@ -383,9 +449,17 @@ fn counted_down(target: &str) -> Emitted {
 fn walk_counts_once_where_one_count_says_when_to_stop() {
     let emitted = counted_down("x86_64-linux");
     let total = emitted.function("range_from.forward+List.fold.counted.asked");
-    assert_eq!(total.count_in_loops("4294967295 = Sub "), 0, "{total:?}");
+    assert_eq!(
+        total.count_in_loops(Pattern::Bounded(Binary::Sub, u64::from(u32::MAX))),
+        0,
+        "{total:?}"
+    );
     let kept = emitted.function("kept.counted.asked");
-    assert_eq!(kept.count_in_loops("4294967295 = Sub "), 1, "{kept:?}");
+    assert_eq!(
+        kept.count_in_loops(Pattern::Bounded(Binary::Sub, u64::from(u32::MAX))),
+        1,
+        "{kept:?}"
+    );
 }
 
 /// A 16-bit machine counts down to zero for less than it compares two
@@ -394,7 +468,11 @@ fn walk_counts_once_where_one_count_says_when_to_stop() {
 fn walk_on_a_sixteen_bit_machine_counts_down() {
     let emitted = counted_down("mos6502-sim65");
     let total = emitted.function("range_from.forward+List.fold.counted.asked");
-    assert_eq!(total.count_in_loops("0..255 = Sub "), 1, "{total:?}");
+    assert_eq!(
+        total.count_in_loops(Pattern::Bounded(Binary::Sub, 255)),
+        1,
+        "{total:?}"
+    );
 }
 
 /// `walk` adds the `term` of each step's elements to its sum, the elements
@@ -426,8 +504,12 @@ fn bounded_products_are_summed_as_words_before_the_natural() {
         "a.to_nat() + b.to_nat() * 256 + c.to_nat() * 65536 + d.to_nat() * 16777216",
     );
     let main = emitted.function("main!");
-    assert_eq!(main.count("call nat.mul"), 0, "{main:?}");
-    assert_eq!(main.count_in_loops("call nat.add"), 2, "{main:?}");
+    assert_eq!(main.count(Pattern::CallPrefix("nat.mul")), 0, "{main:?}");
+    assert_eq!(
+        main.count_in_loops(Pattern::CallPrefix("nat.add")),
+        2,
+        "{main:?}"
+    );
 }
 
 /// The product of two 64-bit numbers can be wider than a word.
@@ -435,7 +517,11 @@ fn bounded_products_are_summed_as_words_before_the_natural() {
 fn product_wider_than_a_word_is_a_natural_product() {
     let emitted = summed_terms("U64", "a.to_nat() * b.to_nat() + c.to_nat() + d.to_nat()");
     let main = emitted.function("main!");
-    assert_eq!(main.count_in_loops("call nat.mul"), 1, "{main:?}");
+    assert_eq!(
+        main.count_in_loops(Pattern::CallPrefix("nat.mul")),
+        1,
+        "{main:?}"
+    );
 }
 
 /// `dot` reads `xs` and `ys` at each number of `List.range(count)`.
@@ -463,10 +549,10 @@ fn dotted(count: &str) -> Emitted {
 fn read_at_a_number_below_the_length_it_counts_to_is_not_checked() {
     let counted = dotted("xs.len()")
         .function("main!")
-        .count_in_loops("= Less ");
+        .count_in_loops(Pattern::Compare(Relation::Less));
     let beyond = dotted("xs.len() + 1")
         .function("main!")
-        .count_in_loops("= Less ");
+        .count_in_loops(Pattern::Compare(Relation::Less));
     assert_eq!(counted + 1, beyond);
 }
 
@@ -510,22 +596,22 @@ fn rectangular_grid(size: &str, row: &str) -> Emitted {
 #[test]
 fn an_interior_neighbour_is_below_the_rectangular_extent() {
     let grid = rectangular_grid("width * height", "y + 1 < height");
-    assert_eq!(grid.count("Yield(246)"), 0);
-    assert_eq!(grid.count("Yield(247)"), 0);
+    assert_eq!(grid.count(Pattern::Yield(246)), 0);
+    assert_eq!(grid.count(Pattern::Yield(247)), 0);
 }
 
 #[test]
 fn a_neighbour_outside_the_guard_keeps_its_check() {
     let grid = rectangular_grid("width * height", "y < height");
-    assert_eq!(grid.count("Yield(246)"), 1);
-    assert_eq!(grid.count("Yield(247)"), 0);
+    assert_eq!(grid.count(Pattern::Yield(246)), 1);
+    assert_eq!(grid.count(Pattern::Yield(247)), 0);
 }
 
 #[test]
 fn an_independent_buffer_length_keeps_the_checks() {
     let grid = rectangular_grid("count", "y + 1 < height");
-    assert_eq!(grid.count("Yield(246)"), 1);
-    assert_eq!(grid.count("Yield(247)"), 1);
+    assert_eq!(grid.count(Pattern::Yield(246)), 1);
+    assert_eq!(grid.count(Pattern::Yield(247)), 1);
 }
 
 #[test]
@@ -550,8 +636,8 @@ fn the_quotient_of_a_position_below_a_product_is_below_the_height() {
             ),
         )
     };
-    assert_eq!(compared("width * height").count("Yield(246)"), 0);
-    assert_eq!(compared("length").count("Yield(246)"), 1);
+    assert_eq!(compared("width * height").count(Pattern::Yield(246)), 0);
+    assert_eq!(compared("length").count(Pattern::Yield(246)), 1);
 }
 
 fn rectangular_times(guard: &str, backedge: &str) -> Emitted {
@@ -592,15 +678,15 @@ main!(host) -> (
 #[test]
 fn both_rectangular_extents_are_preserved_through_times() {
     let grid = rectangular_times("y + 1 < height", "b");
-    assert_eq!(grid.count("Yield(246)"), 0);
-    assert_eq!(grid.count("Yield(247)"), 0);
+    assert_eq!(grid.count(Pattern::Yield(246)), 0);
+    assert_eq!(grid.count(Pattern::Yield(247)), 0);
 }
 
 #[test]
 fn a_missing_edge_guard_leaves_the_neighbour_check_inside_times() {
     let grid = rectangular_times("y < height", "b");
-    assert_eq!(grid.count("Yield(246)"), 1);
-    assert_eq!(grid.count("Yield(247)"), 0);
+    assert_eq!(grid.count(Pattern::Yield(246)), 1);
+    assert_eq!(grid.count(Pattern::Yield(247)), 0);
 }
 
 #[test]
@@ -609,6 +695,6 @@ fn a_replaced_buffer_cannot_use_the_initial_extent() {
         "y + 1 < height",
         "if count > 50 then List.repeat(0, count) else b",
     );
-    assert_eq!(grid.count("Yield(246)"), 1);
-    assert_eq!(grid.count("Yield(247)"), 1);
+    assert_eq!(grid.count(Pattern::Yield(246)), 1);
+    assert_eq!(grid.count(Pattern::Yield(247)), 1);
 }

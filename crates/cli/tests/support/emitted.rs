@@ -1,37 +1,80 @@
-//! What `faun emit` prints for a program, read one function at a time, so a
-//! test can count the instructions of one kind in a function, and how
-//! many of them are inside a loop.
-//!
-//! Enter through [`Emitted::of`]. A count is of lines containing a
-//! pattern, such as `"claim "` or `"call nat.allocate"`.
+//! Inspect compiler results directly. Render a function only when an assertion fails.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 
-use super::{Package, Ran, faun};
+use super::Package;
+use faun_machine::ir::{
+    Binary, Class, Detail, Exit, Offset, Op, Program, RegionId, Relation, Rendering, ValueId,
+    Width, block::BlockKind,
+};
+
+#[path = "../../src/targets.rs"]
+mod targets;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Stage {
-    /// Machine IR with every claim and release placed.
     Claims,
-    /// The x86-64 target's program, counts and buffers written as loads,
-    /// stores and calls.
     Target,
 }
 
-pub(crate) struct Emitted {
-    functions: Vec<Function>,
+pub(crate) struct Emitted(Program);
+
+/// One operation or terminator to look for in a function.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Pattern {
+    Call(&'static str),
+    CallPrefix(&'static str),
+    LastArgument(u64),
+    CallWith(&'static str, u64),
+    Binary(Binary),
+    Bounded(Binary, u64),
+    Compare(Relation),
+    Uses(u64),
+    Yield(u64),
+    Load(Width),
+    Memory,
+    At(Offset),
+    StoreAt(i32, u64),
+    Frame(u32, u32),
+    Loop,
+    Select,
+    Claim,
+    Release,
+    Cell,
+    BufferAppend,
+    BufferPush,
+    BufferRepeat,
+    BufferDifference,
+    BufferConcat,
+    BufferExtend,
+    BlockEqual,
 }
 
-pub(crate) struct Function {
-    signature: String,
-    lines: Vec<Line>,
+impl Pattern {
+    const fn matches_kind(self, op: Op) -> bool {
+        matches!(
+            (op, self),
+            (Op::Load { .. } | Op::Store { .. }, Self::Memory)
+                | (Op::Loop { .. }, Self::Loop)
+                | (Op::Claim { .. }, Self::Claim)
+                | (Op::Release { .. }, Self::Release)
+                | (Op::Select { .. }, Self::Select)
+                | (Op::Cell { .. }, Self::Cell)
+                | (Op::BufferPush { .. }, Self::BufferPush)
+                | (Op::BufferAppend { .. }, Self::BufferAppend)
+                | (Op::BufferRepeat { .. }, Self::BufferRepeat)
+                | (Op::BufferDifference { .. }, Self::BufferDifference)
+                | (Op::BufferConcat { .. }, Self::BufferConcat)
+                | (Op::BufferExtend { .. }, Self::BufferExtend)
+        )
+    }
 }
 
-struct Line {
-    text: String,
-    in_loop: bool,
-    /// The regions it lies in, outermost first.
-    within: Vec<String>,
+pub(crate) const fn bounded(high: u64) -> Class {
+    Class::Bounded(barb::Bounds {
+        low: 0,
+        high: Some(high),
+    })
 }
 
 impl Emitted {
@@ -39,234 +82,236 @@ impl Emitted {
         Self::of_target(stage, "x86_64-linux", source)
     }
 
-    /// [`Emitted::of`], for the target named as `faun emit --target` takes it.
-    pub(crate) fn of_target(stage: Stage, target: &str, source: &str) -> Self {
+    pub(crate) fn of_target(stage: Stage, name: &str, source: &str) -> Self {
+        let target = targets::named(name).unwrap();
+        faun_standard::load();
         let package = Package::new("emitted", source);
-        let stage = match stage {
-            Stage::Claims => "claims",
-            Stage::Target => "target",
-        };
-        let target = format!("--target={target}");
-        let Ran {
-            status,
-            stdout: text,
-            stderr,
-        } = faun(&["emit", &target, stage], &package.entry(), &[], b"");
-        assert_eq!(status, Some(0), "{stderr}");
-        let regions = regions_of(&text);
-        let functions = text
-            .lines()
-            .filter_map(|line| {
-                let (signature, entry) = line.strip_prefix("fn ")?.rsplit_once(" = ")?;
-                let mut lines = Vec::new();
-                let mut within = Vec::new();
-                let mut seen = BTreeSet::new();
-                let walk = Walk {
-                    regions: &regions,
-                    seen: &mut seen,
-                    within: &mut within,
-                    lines: &mut lines,
-                };
-                walk.collect(entry, false);
-                Some(Function {
-                    signature: signature.to_owned(),
-                    lines,
-                })
-            })
-            .collect();
-        Self { functions }
+        let platform = faun_driver::platform(target);
+        let barb = faun_frontend::lower_to_barb(&package.entry(), &platform).unwrap();
+        let optimized = faun_driver::optimize(barb, target);
+        let machine = faun_driver::lower_to_machine_ir(&optimized, target).unwrap();
+        Self(match stage {
+            Stage::Claims => target.with_claims(&machine),
+            Stage::Target => target.prepare(&machine).unwrap(),
+        })
     }
 
-    /// Whether a function named `name` is emitted.
     pub(crate) fn has(&self, name: &str) -> bool {
-        self.functions
+        self.0
+            .functions_named(name)
             .iter()
-            .any(|function| function.name() == name)
+            .any(|&id| self.0.function(id).body().is_some())
     }
 
-    /// Lines containing `pattern`, in every function.
-    pub(crate) fn count(&self, pattern: &str) -> usize {
-        self.functions
+    pub(crate) fn function(&self, name: &str) -> Function<'_> {
+        let candidates = self.0.functions_named(name);
+        let [id] = candidates[..] else {
+            panic!("expected one function named {name}, got {candidates:?}")
+        };
+        Function::new(&self.0, self.0.function(id))
+    }
+
+    pub(crate) fn calls(&self, name: &'static str) -> usize {
+        self.count(Pattern::Call(name))
+    }
+
+    pub(crate) fn count(&self, pattern: Pattern) -> usize {
+        self.0
+            .functions()
             .iter()
-            .map(|function| function.count(pattern))
+            .filter(|f| f.body().is_some())
+            .map(|f| Function::new(&self.0, f).count(pattern))
             .sum()
     }
-
-    /// The one function named `name`.
-    ///
-    /// # Panics
-    ///
-    /// Panics, listing the functions emitted, where none or several are:
-    /// the program is then compiled another way than its test expects.
-    pub(crate) fn function(&self, name: &str) -> &Function {
-        let named: Vec<&Function> = self
-            .functions
-            .iter()
-            .filter(|function| function.name() == name)
-            .collect();
-        let [function] = named[..] else {
-            let emitted: Vec<&str> = self.functions.iter().map(Function::name).collect();
-            panic!("{} functions named {name} among {emitted:?}", named.len());
-        };
-        function
-    }
 }
 
-impl Function {
-    fn name(&self) -> &str {
-        let named = self
-            .signature
-            .split_once('(')
-            .map_or(&*self.signature, |(named, _)| named);
-        named.rsplit(' ').next().unwrap_or(named)
-    }
-
-    /// The parameters and results, as `name(v0: cell) -> (word)`.
-    pub(crate) fn signature(&self) -> &str {
-        self.signature
-            .split_once(' ')
-            .map_or(&*self.signature, |(_, rest)| rest)
-            .trim_start_matches("start ")
-    }
-
-    pub(crate) fn count(&self, pattern: &str) -> usize {
-        self.lines
-            .iter()
-            .filter(|line| line.text.contains(pattern))
-            .count()
-    }
-
-    pub(crate) fn count_in_loops(&self, pattern: &str) -> usize {
-        self.lines
-            .iter()
-            .filter(|line| line.in_loop && line.text.contains(pattern))
-            .count()
-    }
-
-    /// Lines containing `pattern` that lie in a region holding, itself, a
-    /// line containing `beside`, or inside such a region.
-    pub(crate) fn count_within(&self, pattern: &str, beside: &str) -> usize {
-        let holding: BTreeSet<&str> = self
-            .lines
-            .iter()
-            .filter(|line| line.text.contains(beside))
-            .filter_map(|line| line.within.last().map(String::as_str))
-            .collect();
-        self.lines
-            .iter()
-            .filter(|line| line.text.contains(pattern))
-            .filter(|line| line.within.iter().any(|region| holding.contains(&**region)))
-            .count()
-    }
-
-    /// Whether a line containing `first` comes before one containing
-    /// `second`.
-    pub(crate) fn has_before(&self, first: &str, second: &str) -> bool {
-        let at = |pattern: &str| {
-            self.lines
-                .iter()
-                .position(|line| line.text.contains(pattern))
-        };
-        matches!((at(first), at(second)), (Some(first), Some(second)) if first < second)
-    }
-
-    fn text(&self) -> String {
-        let lines: Vec<&str> = self.lines.iter().map(|line| &*line.text).collect();
-        format!("{}\n{}", self.signature, lines.join("\n"))
-    }
+pub(crate) struct Function<'a> {
+    program: &'a Program,
+    definition: &'a faun_machine::ir::Function,
+    constants: HashMap<ValueId, u64>,
+    regions: Vec<RegionId>,
+    sites: Vec<Site<'a>>,
 }
 
-/// Each region's instructions, by its name, `r12`. A region held by an
-/// instruction is printed beneath it, indented, and the instructions after
-/// it at the outer indentation are the outer region's again.
-fn regions_of(text: &str) -> BTreeMap<&str, Vec<&str>> {
-    let mut regions: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    // The regions a line lies in, each with how far its header is indented.
-    let mut open: Vec<(&str, usize)> = Vec::new();
-    for line in text.lines() {
-        let content = line.trim_start();
-        let indent = line.len() - content.len();
-        let header = content
-            .strip_suffix("):")
-            .and_then(|header| header.split_once('('))
-            .map(|(name, _)| name)
-            .filter(|name| is_region(name));
-        if let Some(region) = header {
-            open.retain(|&(_, outer)| outer < indent);
-            open.push((region, indent));
-            regions.entry(region).or_default();
-        } else if indent == 0 {
-            open.clear();
-        } else {
-            open.retain(|&(_, outer)| outer < indent);
-            if let Some(&(region, _)) = open.last() {
-                regions.entry(region).or_default().push(content);
+struct Site<'a> {
+    region: RegionId,
+    in_loop: bool,
+    op: &'a Op,
+    results: &'a [ValueId],
+}
+
+impl<'a> Function<'a> {
+    fn new(program: &'a Program, function: &'a faun_machine::ir::Function) -> Self {
+        let mut f = Self {
+            program,
+            definition: function,
+            constants: HashMap::new(),
+            regions: Vec::new(),
+            sites: Vec::new(),
+        };
+        f.collect(function.body().expect("defined function"), false);
+        f
+    }
+
+    fn collect(&mut self, region: RegionId, in_loop: bool) {
+        self.regions.push(region);
+        for (op, results) in self.program.walk(region) {
+            match *op {
+                Op::Constant { value } => {
+                    self.constants.insert(results[0], value);
+                }
+                Op::Convert { value } => {
+                    if let Some(&constant) = self.constants.get(&value) {
+                        self.constants.insert(results[0], constant);
+                    }
+                }
+                _ => {}
             }
-        }
-    }
-    regions
-}
-
-fn is_region(word: &str) -> bool {
-    word.strip_prefix('r')
-        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-}
-
-/// What [`Walk::collect`] reads and writes as it walks a function's regions.
-struct Walk<'a, 'b> {
-    regions: &'a BTreeMap<&'b str, Vec<&'b str>>,
-    seen: &'a mut BTreeSet<String>,
-    /// The regions the walk is in, outermost first.
-    within: &'a mut Vec<String>,
-    lines: &'a mut Vec<Line>,
-}
-
-impl Walk<'_, '_> {
-    /// The instructions of `region` and of every region it names, in the
-    /// order they are named: a loop's body, and all inside it, marked as in
-    /// a loop.
-    fn collect(self, region: &str, in_loop: bool) {
-        let Walk {
-            regions,
-            seen,
-            within,
-            lines,
-        } = self;
-        let Some(instructions) = regions.get(region) else {
-            return;
-        };
-        if !seen.insert(region.to_owned()) {
-            return;
-        }
-        within.push(region.to_owned());
-        for instruction in instructions {
-            lines.push(Line {
-                text: (*instruction).to_owned(),
+            self.sites.push(Site {
+                region,
                 in_loop,
-                within: within.clone(),
+                op,
+                results,
             });
-        }
-        for instruction in instructions {
-            let loops = instruction.contains("loop r");
-            let named = instruction
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .filter(|word| is_region(word));
-            for inner in named {
-                let walk = Walk {
-                    regions,
-                    seen: &mut *seen,
-                    within: &mut *within,
-                    lines: &mut *lines,
-                };
-                walk.collect(inner, in_loop || loops);
+            match *op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    self.collect(then_region, in_loop);
+                    self.collect(else_region, in_loop);
+                }
+                Op::Loop { body, .. } => self.collect(body, true),
+                _ => {}
             }
         }
-        within.pop();
+    }
+
+    pub(crate) fn params(&self) -> &[Class] {
+        self.program.signature(self.definition.params)
+    }
+
+    pub(crate) fn returns(&self) -> &[Class] {
+        self.program.signature(self.definition.returns.classes())
+    }
+
+    pub(crate) fn has_natural(&self) -> bool {
+        self.params().contains(&Class::Natural) || self.returns().contains(&Class::Natural)
+    }
+
+    fn matches(&self, site: &Site<'_>, pattern: Pattern) -> bool {
+        let p = self.program;
+        let number = |id: ValueId| self.constants.get(&id).copied();
+        let call = |id| p.name(p.function(id).name);
+        match (*site.op, pattern) {
+            (Op::Call { function, .. }, Pattern::Call(name)) => call(function) == name,
+            (Op::Call { function, .. }, Pattern::CallPrefix(prefix)) => {
+                call(function).starts_with(prefix)
+            }
+            (Op::Call { args, .. }, Pattern::LastArgument(value)) => {
+                p.values(args).last().copied().and_then(number) == Some(value)
+            }
+            (Op::Call { args, function }, Pattern::CallWith(name, value)) => {
+                call(function) == name
+                    && matches!(p.values(args), [id] if number(*id) == Some(value))
+            }
+            (Op::Binary { op, .. }, Pattern::Binary(wanted)) => op == wanted,
+            (Op::Binary { op, .. }, Pattern::Bounded(wanted, high)) => {
+                op == wanted && p.class(site.results[0]) == bounded(high)
+            }
+            (Op::Compare { relation, .. }, Pattern::Compare(wanted)) => relation == wanted,
+            (_, Pattern::Uses(value)) => p.operands(site.op).any(|id| number(id) == Some(value)),
+            (Op::Load { width, .. }, Pattern::Load(wanted)) => width == wanted,
+            (Op::Load { offset, .. } | Op::Store { offset, .. }, Pattern::At(wanted)) => {
+                offset == wanted
+            }
+            (
+                Op::Store {
+                    offset: Offset::Bytes(at),
+                    value,
+                    ..
+                },
+                Pattern::StoreAt(wanted, n),
+            ) => (at, number(value)) == (wanted, Some(n)),
+            (Op::Frame { bytes, align }, Pattern::Frame(n, a)) => bytes == n && align.bytes() == a,
+            (Op::Block { block, .. }, Pattern::BlockEqual) => block.kind == BlockKind::Equal,
+            (op, kind) => kind.matches_kind(op),
+        }
+    }
+
+    pub(crate) fn calls(&self, name: &'static str) -> usize {
+        self.count(Pattern::Call(name))
+    }
+
+    pub(crate) fn count(&self, pattern: Pattern) -> usize {
+        if let Pattern::Yield(value) = pattern {
+            return self
+                .regions
+                .iter()
+                .filter_map(|&id| self.program.region(id).terminator)
+                .filter(|exit| {
+                    exit.exit == Exit::Yield
+                        && matches!(
+                            self.program.values(exit.values),
+                            [id] if self.constants.get(id) == Some(&value)
+                        )
+                })
+                .count();
+        }
+        self.sites
+            .iter()
+            .filter(|site| self.matches(site, pattern))
+            .count()
+    }
+
+    pub(crate) fn count_in_loops(&self, pattern: Pattern) -> usize {
+        self.sites
+            .iter()
+            .filter(|site| site.in_loop && self.matches(site, pattern))
+            .count()
+    }
+
+    pub(crate) fn count_within(&self, pattern: Pattern, beside: Pattern) -> usize {
+        let mut within: BTreeSet<_> = self
+            .sites
+            .iter()
+            .filter(|s| self.matches(s, beside))
+            .map(|s| s.region)
+            .collect();
+        let mut count = 0;
+        for s in &self.sites {
+            if !within.contains(&s.region) {
+                continue;
+            }
+            count += usize::from(self.matches(s, pattern));
+            match *s.op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => within.extend([then_region, else_region]),
+                Op::Loop { body, .. } => within.extend([body]),
+                _ => {}
+            }
+        }
+        count
+    }
+
+    pub(crate) fn has_before(&self, first: Pattern, second: Pattern) -> bool {
+        let at = |pattern| self.sites.iter().position(|s| self.matches(s, pattern));
+        matches!((at(first), at(second)), (Some(a), Some(b)) if a < b)
     }
 }
 
-impl std::fmt::Debug for Function {
+impl std::fmt::Debug for Function<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.text())
+        let ids = self
+            .program
+            .functions_named(self.program.name(self.definition.name));
+        f.write_str(&self.program.render_with(Rendering {
+            functions: Some(&ids),
+            detail: Detail::Compact,
+        }))
     }
 }

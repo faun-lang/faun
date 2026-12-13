@@ -1,8 +1,9 @@
 use std::cmp::Ordering;
 use std::fmt::Write as _;
 
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{Package, faun, run_file};
+use faun_machine::ir::Binary;
 
 const BELOW_ZERO: &str = "
     main!(host) -> (
@@ -17,8 +18,16 @@ fn float_order_below_positive_zero_tests_one_interval() {
     for target in ["x86_64-linux", "aarch64-macos", "wasm32-wasi"] {
         let emitted = Emitted::of_target(Stage::Target, target, BELOW_ZERO);
         let main = emitted.function("main!");
-        assert_eq!(main.count("2139095041"), 1, "{target}: {main:?}");
-        assert_eq!(main.count("2143289344"), 0, "{target}: {main:?}");
+        assert_eq!(
+            main.count(Pattern::Uses(2_139_095_041)),
+            1,
+            "{target}: {main:?}"
+        );
+        assert_eq!(
+            main.count(Pattern::Uses(2_143_289_344)),
+            0,
+            "{target}: {main:?}"
+        );
     }
 }
 
@@ -27,7 +36,7 @@ fn unordered_float_comparison_does_not_use_the_total_order_interval() {
     let source = BELOW_ZERO.replace("x.cmp(0.0) == Lt", "x.partial_cmp(0.0) == Ok(Lt)");
     let emitted = Emitted::of(Stage::Target, &source);
     let main = emitted.function("main!");
-    assert_eq!(main.count("2139095041"), 0, "{main:?}");
+    assert_eq!(main.count(Pattern::Uses(2_139_095_041)), 0, "{main:?}");
     let package = Package::new("partial-float-order", &source);
     let ran = faun(&["run"], &package.entry(), &["2147483648"], b"");
     assert_eq!(ran.status, Some(17), "{}", ran.stderr);
@@ -44,8 +53,15 @@ fn variable_float_less_compares_nonnegative_patterns_without_constructing_ranks(
     for target in ["x86_64-linux", "aarch64-macos", "wasm32-wasi"] {
         let emitted = Emitted::of_target(Stage::Target, target, &source);
         let main = emitted.function("main!");
-        assert!(main.count("0..4294967295 = Or ") > 0, "{target}: {main:?}");
-        assert_eq!(main.count("2143289344"), 0, "{target}: {main:?}");
+        assert!(
+            main.count(Pattern::Bounded(Binary::Or, u64::from(u32::MAX))) > 0,
+            "{target}: {main:?}"
+        );
+        assert_eq!(
+            main.count(Pattern::Uses(2_143_289_344)),
+            0,
+            "{target}: {main:?}"
+        );
     }
 }
 
