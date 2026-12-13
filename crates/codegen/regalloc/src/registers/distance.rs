@@ -35,6 +35,22 @@ struct Read {
     at: u32,
 }
 
+/// Look up nondecreasing values in a sorted slice. Keep the first match,
+/// since a value may have several reads and we want the earliest one.
+fn sorted_lookup<T>(items: &[T], key: impl Fn(&T) -> VReg) -> impl FnMut(VReg) -> Option<usize> {
+    let mut index = 0;
+    move |value| {
+        while let Some(item) = items.get(index) {
+            match key(item).cmp(&value) {
+                std::cmp::Ordering::Less => index += 1,
+                std::cmp::Ordering::Equal => return Some(index),
+                std::cmp::Ordering::Greater => break,
+            }
+        }
+        None
+    }
+}
+
 impl Distances {
     pub(super) fn is_in_loop(&self, block: BlockId) -> bool {
         self.loop_depth(block) > 0
@@ -133,20 +149,31 @@ impl Distances {
     ) -> bool {
         let at = from.index();
         let end = liveness.live(liveness.blocks[at].terminator);
-        let entry = liveness.blocks[target.index()].entry;
+        let layout = &liveness.blocks[target.index()];
+        let block = &self.blocks[target.index()];
+        let reads = &self.reads[block.reads.clone()];
+        // Entry values arrive in order, so each of these lists needs one scan.
+        let mut source = sorted_lookup(end.0, |&v| v);
+        let mut first_read = sorted_lookup(reads, |read| read.value);
+        let mut outgoing = sorted_lookup(liveness.live(layout.terminator).0, |&v| v);
         let params = &code.block_params[code.blocks[target].params.range()];
         let mut changed = false;
-        for value in liveness.live(entry).iter() {
+        for value in liveness.live(layout.entry).iter() {
             if params.contains(&value) {
                 continue;
             }
-            let Some(position) = end.position(value) else {
+            let Some(position) = source(value) else {
                 continue;
             };
-            let far = self
-                .next(liveness, target, entry, value)
-                .saturating_add(exit_cost)
-                .saturating_add(1);
+            let next = if let Some(index) = first_read(value) {
+                reads[index].at - layout.entry.0
+            } else if let Some(slot) = outgoing(value) {
+                self.out[block.out + slot].saturating_add(layout.terminator.0 - layout.entry.0)
+            } else {
+                NEVER
+            };
+            debug_assert_eq!(next, self.next(liveness, target, layout.entry, value));
+            let far = next.saturating_add(exit_cost).saturating_add(1);
             let current = &mut self.out[self.blocks[at].out + position];
             if far < *current {
                 *current = far;
