@@ -1220,7 +1220,7 @@ impl Checker<'_> {
             return Err("invalid dynamic byte concatenation parts".into());
         }
         if !matches!(
-            self.program.convertible.get(&first[2]),
+            self.program.convertible[first[2]],
             Some(Convertible::Constant(1..))
         ) {
             return Err("a concatenation starts with a known nonempty slice".into());
@@ -1244,7 +1244,7 @@ impl Checker<'_> {
         if dynamic
             || self.program.word().bits() != 64
             || !matches!(
-                self.program.convertible.get(&part[1]),
+                self.program.convertible[part[1]],
                 Some(Convertible::Constant(0))
             )
         {

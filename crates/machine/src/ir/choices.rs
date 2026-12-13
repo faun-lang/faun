@@ -26,28 +26,22 @@ const CHEAP: usize = 2;
 /// and leave alike written as a choice of the values they leave with.
 #[must_use]
 pub fn choose(program: &Program) -> Program {
-    let reads = program.use_counts();
-    let mut compared = HashSet::default();
-    let mut moved = HashMap::default();
-    let mut defined = HashMap::default();
-    for (op, results) in program.ops.iter().zip(&program.results) {
-        let Some(&result) = program.values(*results).first() else {
-            continue;
-        };
-        defined.insert(result, *op);
-        if let Op::Compare { .. } = op {
-            compared.insert(result);
-            if reads[result.index()] == 1 {
-                moved.insert(result, *op);
-            }
-        }
-    }
+    let defined = program.definitions();
     let chosen = chosen(program, &defined);
-    moved.retain(|condition, _| chosen.contains(condition));
+    let reads = program.use_counts();
+    let moved = chosen
+        .iter()
+        .filter_map(|&condition| {
+            let op @ Op::Compare { .. } = *defined[condition.index()]? else {
+                return None;
+            };
+            (reads[condition.index()] == 1).then_some((condition, op))
+        })
+        .collect();
     rewrite::rebuild(
         program,
         &mut Choices {
-            compared,
+            defined,
             moved,
             chosen,
         },
@@ -56,7 +50,7 @@ pub fn choose(program: &Program) -> Program {
 
 /// The conditions of the `If`s to choose: in a loop, testing what was
 /// loaded, and yielding nothing a later branch tests.
-fn chosen(program: &Program, defined: &HashMap<ValueId, Op>) -> HashSet<ValueId> {
+fn chosen(program: &Program, defined: &[Option<&Op>]) -> HashSet<ValueId> {
     let tested = tested(program, defined);
     looped(program)
         .iter()
@@ -108,14 +102,14 @@ fn looped(program: &Program) -> Vec<RegionId> {
 /// Values an `If` tests, directly or compared with another. A branch whose
 /// arms yield what a later branch tests is one the selector threads into
 /// that branch, which a choice would undo.
-fn tested(program: &Program, defined: &HashMap<ValueId, Op>) -> HashSet<ValueId> {
+fn tested(program: &Program, defined: &[Option<&Op>]) -> HashSet<ValueId> {
     let mut tested = HashSet::default();
     for op in &program.ops {
         let Op::If { condition, .. } = *op else {
             continue;
         };
         tested.insert(condition);
-        if let Some(&Op::Compare { left, right, .. }) = defined.get(&condition) {
+        if let Some(&Op::Compare { left, right, .. }) = defined[condition.index()] {
             tested.extend([left, right]);
         }
     }
@@ -154,12 +148,12 @@ fn tested(program: &Program, defined: &HashMap<ValueId, Op>) -> HashSet<ValueId>
 /// processor cannot predict as it can a count or an index: choosing pays
 /// only where a branch would often be mispredicted, as on the flags a sieve
 /// counts.
-fn is_unpredictable(defined: &HashMap<ValueId, Op>, value: ValueId, depth: u32) -> bool {
+fn is_unpredictable(defined: &[Option<&Op>], value: ValueId, depth: u32) -> bool {
     if depth > 3 {
         return false;
     }
     let read = |value| is_unpredictable(defined, value, depth + 1);
-    match defined.get(&value) {
+    match defined[value.index()] {
         Some(Op::Load { .. }) => true,
         Some(&(Op::Compare { left, right, .. } | Op::Binary { left, right, .. })) => {
             read(left) || read(right)
@@ -172,14 +166,14 @@ fn is_unpredictable(defined: &HashMap<ValueId, Op>, value: ValueId, depth: u32) 
 /// Which values are comparisons, and the comparisons that only an `If` to
 /// be chosen tests: each is written just before its select instead, so the
 /// select reads the flags it sets.
-struct Choices {
-    compared: HashSet<ValueId>,
+struct Choices<'a> {
+    defined: Vec<Option<&'a Op>>,
     moved: HashMap<ValueId, Op>,
     /// The conditions of the `If`s to choose.
     chosen: HashSet<ValueId>,
 }
 
-impl Pass for Choices {
+impl Pass for Choices<'_> {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         if let Op::Compare { .. } = op
             && self.moved.contains_key(&results[0])
@@ -222,7 +216,7 @@ impl Pass for Choices {
     }
 }
 
-impl Choices {
+impl Choices<'_> {
     /// A choice of each pair of values the arms leave with.
     fn choices(
         &self,
@@ -253,7 +247,7 @@ impl Choices {
         let value = rebuild.value(condition);
         if b.class(value).fits(bit, rebuild.source().word()) {
             (value, false)
-        } else if self.compared.contains(&condition) {
+        } else if matches!(self.defined[condition.index()], Some(Op::Compare { .. })) {
             (b.convert(bit, value), false)
         } else {
             let zero = b.constant(b.class(value), 0);
@@ -287,7 +281,7 @@ fn speculate(
     b: &mut Builder,
     (op, results): (Op, &[ValueId]),
     widened: &HashMap<ValueId, Class>,
-    pass: &mut Choices,
+    pass: &mut Choices<'_>,
 ) {
     if let Op::Binary { op, left, right } = op
         && let Some(&class) = widened.get(&results[0])

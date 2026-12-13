@@ -98,7 +98,7 @@ struct Paired {
 
 impl Paired {
     fn of(source: &Program) -> Self {
-        let definitions = definitions(source);
+        let definitions = source.definitions();
         let uses = source.use_counts();
         let mut paired = Self {
             loops: HashMap::default(),
@@ -136,20 +136,23 @@ impl Paired {
     }
 
     /// Constants that nothing but the steps and tests that go reads.
-    fn unread_constants(&self, definitions: &[Option<Op>], uses: &[usize]) -> Vec<bool> {
+    fn unread_constants(&self, definitions: &[Option<&Op>], uses: &[usize]) -> Vec<bool> {
         let mut reads = vec![0; uses.len()];
         let steps = (0..self.steps.len())
             .filter(|&at| self.steps[at])
             .map(ValueId::at);
         for gone in self.tests.keys().copied().chain(steps) {
-            let operands = match definitions[gone.index()] {
+            let operands = match definitions[gone.index()].copied() {
                 Some(Op::Compare { left, right, .. } | Op::Binary { left, right, .. }) => {
                     [left, right]
                 }
                 _ => continue,
             };
             for operand in operands {
-                if matches!(definitions[operand.index()], Some(Op::Constant { .. })) {
+                if matches!(
+                    definitions[operand.index()].copied(),
+                    Some(Op::Constant { .. })
+                ) {
                     reads[operand.index()] += 1;
                 }
             }
@@ -162,21 +165,10 @@ impl Paired {
     }
 }
 
-/// Every value's defining instruction, where an instruction defines it.
-fn definitions(source: &Program) -> Vec<Option<Op>> {
-    let mut found = vec![None; source.values_count()];
-    for (op, &results) in source.ops.iter().zip(&source.results) {
-        for &result in source.values(results) {
-            found[result.index()] = Some(*op);
-        }
-    }
-    found
-}
-
 /// One loop being read for pairs.
 struct Reading<'a> {
     source: &'a Program,
-    definitions: &'a [Option<Op>],
+    definitions: &'a [Option<&'a Op>],
     uses: &'a [usize],
     body: RegionId,
     initial: &'a [ValueId],
@@ -275,7 +267,8 @@ impl Reading<'_> {
         let mut step = None;
         for round in &self.rounds {
             let next = round[at];
-            let Some(Op::Binary { op, left, right }) = self.definitions[next.index()] else {
+            let Some(Op::Binary { op, left, right }) = self.definitions[next.index()].copied()
+            else {
                 return None;
             };
             let by = match (left == param, right == param) {
@@ -387,7 +380,7 @@ impl Reading<'_> {
             {
                 return PositionStart::Difference;
             }
-            let Some(Op::Convert { value }) = self.definitions[limit.index()] else {
+            let Some(Op::Convert { value }) = self.definitions[limit.index()].copied() else {
                 return PositionStart::Difference;
             };
             limit = value;
@@ -433,7 +426,7 @@ impl Reading<'_> {
             if end == value {
                 return true;
             }
-            match self.definitions[end.index()] {
+            match self.definitions[end.index()].copied() {
                 Some(Op::Convert { value: from }) => end = from,
                 _ => return false,
             }
@@ -478,7 +471,7 @@ impl Reading<'_> {
     }
 
     fn constant(&self, value: ValueId) -> Option<u64> {
-        match self.definitions[value.index()] {
+        match self.definitions[value.index()].copied() {
             Some(Op::Constant { value }) => Some(value),
             _ => None,
         }
