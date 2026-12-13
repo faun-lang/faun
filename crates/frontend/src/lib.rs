@@ -58,6 +58,8 @@ mod spelling;
 mod standard;
 pub mod symbol;
 mod test_uses;
+mod timing;
+pub use timing::{Timings, lower_to_barb_timed};
 pub mod typed;
 mod unimported;
 mod unused_definitions;
@@ -150,7 +152,11 @@ pub fn lower_to_barb_using(
     platform: &Platform,
     packages: Packages,
 ) -> Result<WithWarnings<barb::Program>, Diagnostic> {
-    let WithWarnings { output, warnings } = check_package_using(source, platform, packages)?;
+    application(check_package_using(source, platform, packages)?)
+}
+
+fn application(checked: WithWarnings<Package>) -> Result<WithWarnings<barb::Program>, Diagnostic> {
+    let WithWarnings { output, warnings } = checked;
     match output {
         Package::Application(barb) => Ok(WithWarnings {
             output: *barb,
@@ -317,7 +323,7 @@ fn load_package(
     packages: Packages,
 ) -> Result<LoadedWithLibrary, Diagnostic> {
     let host = host_path(platform)?;
-    library::load_package(source, &host, packages)
+    library::load_package(source, &host, packages, &mut parse::parse_module)
 }
 
 #[derive(Debug)]

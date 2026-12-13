@@ -11,10 +11,9 @@ use super::{
     ModuleId, Root, Source, declarations, exports, expose_import, import_cycle, import_paths,
     module_name_clash, module_path, name_clash, read_source, similar, unreadable,
 };
-use crate::parse::parse_module;
 
-#[derive(Default)]
-struct ModuleGraph {
+struct ModuleGraph<'a> {
+    parse: &'a mut super::Parser<'a>,
     // Assign IDs on first visit, but link dependencies before their importers.
     modules: Vec<DiscoveredModule>,
     dependencies: Vec<ModuleImports>,
@@ -66,8 +65,14 @@ impl Loader {
         &mut self,
         path: &Path,
         loading: Loading<'_>,
+        parse: &mut super::Parser<'_>,
     ) -> Result<ModuleId, Diagnostic> {
-        let mut graph = ModuleGraph::default();
+        let mut graph = ModuleGraph {
+            parse,
+            modules: Vec::new(),
+            dependencies: Vec::new(),
+            visiting: Vec::new(),
+        };
         let entry = self.discover(path, loading, &mut graph)?;
         let imports = self.collect_declarations(graph)?;
         self.link_imports(imports)?;
@@ -78,7 +83,7 @@ impl Loader {
         &mut self,
         written: &Path,
         loading: Loading<'_>,
-        graph: &mut ModuleGraph,
+        graph: &mut ModuleGraph<'_>,
     ) -> Result<ModuleId, Diagnostic> {
         let built_in = crate::standard::built_in(written);
         let path = match built_in {
@@ -96,7 +101,7 @@ impl Loader {
         if matches!(loading, Loading::Standard(_)) {
             self.standard_root = path.parent().map(Path::to_path_buf);
         }
-        let ParsedModule { file, syntax } = self.read_module(&path, built_in)?;
+        let ParsedModule { file, syntax } = self.read_module(&path, built_in, graph.parse)?;
         let root = self.root(loading, &syntax, &path, &file)?;
         let imports = import_paths(&syntax, &file);
         let index = self.pending.len() + graph.modules.len();
@@ -124,7 +129,7 @@ impl Loader {
         &mut self,
         importer: &Importer<'_>,
         imports: Vec<ImportPath>,
-        graph: &mut ModuleGraph,
+        graph: &mut ModuleGraph<'_>,
     ) -> Result<Vec<ImportEdge>, Diagnostic> {
         let mut edges = Vec::with_capacity(imports.len());
         for import in imports {
@@ -140,7 +145,7 @@ impl Loader {
         &mut self,
         importer: &Importer<'_>,
         import: &ImportPath,
-        graph: &mut ModuleGraph,
+        graph: &mut ModuleGraph<'_>,
     ) -> Result<ImportTarget, Diagnostic> {
         let root = importer.root;
         let parts = &import.parts;
@@ -170,7 +175,7 @@ impl Loader {
 
     fn collect_declarations(
         &mut self,
-        graph: ModuleGraph,
+        graph: ModuleGraph<'_>,
     ) -> Result<Vec<ModuleImports>, Diagnostic> {
         for DiscoveredModule {
             id,
@@ -302,7 +307,7 @@ impl Loader {
         &mut self,
         root: &Root,
         name: &str,
-        graph: &mut ModuleGraph,
+        graph: &mut ModuleGraph<'_>,
     ) -> Result<Option<ModuleId>, Diagnostic> {
         if name == "std"
             && let Some(standard) = &self.standard
@@ -328,6 +333,7 @@ impl Loader {
         &mut self,
         path: &Path,
         built_in: Option<&str>,
+        parse: &mut super::Parser<'_>,
     ) -> Result<ParsedModule, Diagnostic> {
         let name = self.shown(path);
         if let Some(root) = self.fetched.take_root(path) {
@@ -338,7 +344,7 @@ impl Loader {
         }
         let text = read_source(path, built_in)?;
         let file = self.sources.insert(name, text);
-        let syntax = parse_module(&file)?;
+        let syntax = parse(&file)?;
         Ok(ParsedModule { file, syntax })
     }
 }
