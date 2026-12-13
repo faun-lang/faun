@@ -4,7 +4,8 @@ use faun_frontend::diagnostic::Diagnostic;
 use faun_machine::ir::Report;
 
 use crate::args::{ReportCommand, Reports};
-use crate::{report_warnings, resolve_packages};
+use crate::diagnostics::report_warnings;
+use crate::resolve_packages;
 
 pub(crate) fn report(command: ReportCommand, reports: Reports) -> Result<ExitCode, Diagnostic> {
     let ReportCommand {
