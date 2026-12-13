@@ -1218,7 +1218,7 @@ pub(in crate::ir) struct KeptHeap {
     /// The count of a free block on a size list, where there are lists.
     listed: Option<u64>,
     /// Where the program keeps cells in runs, the slots of their sizes.
-    runs: Option<KeptRuns>,
+    pub(in crate::ir) runs: Option<KeptRuns>,
 }
 
 /// The slots of the sizes of cells kept in runs: where they lie, how many
