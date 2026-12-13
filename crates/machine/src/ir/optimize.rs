@@ -24,86 +24,73 @@ use super::{Program, Watch, common, prune, simplify};
 /// same thing afterwards. Data, globals, names and function IDs do.
 #[must_use]
 pub fn optimize(program: &Program) -> Program {
-    scheduled(program, None)
+    optimize_lowering(program, None, None, &mut |_, _| {})
 }
 
 /// [`optimize`], for a program just lowered for a target whose word is
 /// `word_bits` wide, which no layout says yet.
 #[must_use]
 pub fn optimize_lowered(program: &Program, word_bits: u16) -> Program {
-    scheduled(program, Some(word_bits))
-}
-
-/// The name `watch` is given for the stage only a lowered program has.
-pub(crate) const STEADY_WORDS: &str = "steady-words";
-
-/// Merging runs of branches on one condition, for a target, after sharing
-/// and before pruning: pruning then drops the tests merged away.
-#[derive(Clone, Copy)]
-pub(crate) struct Merging {
-    pub name: &'static str,
-    pub transfers: usize,
-    pub word_bits: u16,
+    optimize_lowering(program, Some(word_bits), None, &mut |_, _| {})
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Optimization {
     Unspecified,
-    Lowered {
-        word_bits: u16,
-        sequence_limit: Option<u64>,
-    },
-    Legalized {
-        constant_division_bits: u16,
-    },
+    Lowered { word_bits: u16 },
+    Legalized { constant_division_bits: u16 },
 }
 
-/// [`optimize`], passing each stage's name and result to `watch`: the four
-/// stages as `names` has them, [`STEADY_WORDS`] where it runs, and the
-/// merging where one is asked for.
-#[must_use]
-pub(crate) fn optimize_watched(
+pub(crate) fn optimize_lowering(
     program: &Program,
-    optimization: Optimization,
-    merging: Option<Merging>,
-    names: [&'static str; 4],
+    word: Option<u16>,
+    sequence_limit: Option<u64>,
     watch: Watch<'_>,
 ) -> Program {
-    let (word, sequence_limit) = match optimization {
-        Optimization::Lowered {
-            word_bits,
-            sequence_limit,
-        } => (Some(word_bits), sequence_limit),
-        _ => (None, None),
-    };
+    let optimization = word.map_or(Optimization::Unspecified, |word_bits| {
+        Optimization::Lowered { word_bits }
+    });
     let fronted = super::fronts::fronts(program, word, sequence_limit);
-    watch(names[0], &fronted);
+    watch("fronts", &fronted);
     let simplified = simplify::simplify(&fronted, optimization);
-    watch(names[1], &simplified);
-    let simplified = match optimization {
-        Optimization::Lowered { word_bits, .. } => {
-            let steadied = super::steady_words::steady_words(&simplified, word_bits);
-            watch(STEADY_WORDS, &steadied);
-            steadied
-        }
-        _ => simplified,
+    watch("simplify", &simplified);
+    let simplified = if let Some(word_bits) = word {
+        let steadied = super::steady_words::steady_words(&simplified, word_bits);
+        watch("steady-words", &steadied);
+        steadied
+    } else {
+        simplified
     };
     let shared = common::common(&simplified);
-    watch(names[2], &shared);
-    let shared = match merging {
-        Some(Merging {
-            name,
-            transfers,
-            word_bits,
-        }) => {
-            let merged = super::merge_ifs(&shared, transfers, word_bits);
-            watch(name, &merged);
-            merged
-        }
-        None => shared,
-    };
+    watch("common", &shared);
     let pruned = prune(&shared);
-    watch(names[3], &pruned);
+    watch("prune", &pruned);
+    report_unused(&pruned);
+    pruned
+}
+
+pub(crate) fn optimize_runtime(
+    program: &Program,
+    constant_division_bits: u16,
+    word_bits: u16,
+    transfers: usize,
+    watch: Watch<'_>,
+) -> Program {
+    let optimization = Optimization::Legalized {
+        constant_division_bits,
+    };
+    let fronted = super::fronts::fronts(program, None, None);
+    watch("final-fronts", &fronted);
+    let simplified = simplify::simplify(&fronted, optimization);
+    watch("final-simplify", &simplified);
+    let shared = common::common(&simplified);
+    watch("final-common", &shared);
+    // Legalization can test the same natural's tag to compute a sum and
+    // again to release its operands. Merge before pruning the dead tests.
+    let merged = super::merge_ifs(&shared, transfers, word_bits);
+    watch("final-merge-ifs", &merged);
+    let pruned = prune(&merged);
+    watch("final-prune", &pruned);
     report_unused(&pruned);
     pruned
 }
@@ -121,14 +108,4 @@ fn report_unused(pruned: &Program) {
     if unused != 0 {
         eprintln!("compiler check: pruning left {unused} values that nothing reads");
     }
-}
-
-fn scheduled(program: &Program, lowered_for: Option<u16>) -> Program {
-    let optimization = lowered_for.map_or(Optimization::Unspecified, |word_bits| {
-        Optimization::Lowered {
-            word_bits,
-            sequence_limit: None,
-        }
-    });
-    optimize_watched(program, optimization, None, [""; 4], &mut |_, _| {})
 }

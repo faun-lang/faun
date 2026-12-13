@@ -139,7 +139,7 @@ pub use model::{
     Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, Type,
     TypeId, ValueId, Width, WordWidth,
 };
-pub(crate) use optimize::{Merging, Optimization, STEADY_WORDS, optimize_watched};
+pub(crate) use optimize::{Optimization, optimize_lowering, optimize_runtime};
 pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
 pub use program::Program;
@@ -148,7 +148,8 @@ pub use remainders::remainders;
 pub use residue::Residue;
 pub use rotate::rotate;
 pub use selects::expand_selects;
-pub(crate) use shifts::{RegisterShifts, expand_shifts};
+pub use shifts::RegisterShifts;
+pub(crate) use shifts::expand_shifts;
 pub use split::split;
 pub use steady::steady;
 pub use validate::validate;

@@ -1,0 +1,191 @@
+//! Fit machine IR to a target, then legalize and optimize it for emission.
+
+use super::{CodeSpace, Target, accepts_layout};
+use crate::ir::natural::{ReferenceCounts, WordAccess};
+use crate::ir::{Layout, Program, RegisterShifts, Watch};
+
+/// The passes [`Target::prepare`] runs, in order.
+pub const PREPARATION_PASSES: [&str; 20] = [
+    "shifts",
+    "split",
+    "fit",
+    "merge-ifs",
+    "fit-prune",
+    "comparisons",
+    "legalize",
+    "high-products",
+    "digit-shifts",
+    "blocks",
+    "final-fronts",
+    "final-simplify",
+    "final-common",
+    "final-merge-ifs",
+    "final-prune",
+    "choices",
+    "remainders",
+    "steady",
+    "counters",
+    "rotate",
+];
+
+pub(super) fn prepare_watching<T: Target + ?Sized>(
+    target: &T,
+    program: &Program,
+    watch: Watch<'_>,
+    report: Option<&mut crate::ir::Report>,
+) -> Result<Program, String> {
+    let fitted = fit(target, program, watch)?;
+    let legalized = legalize(target, &fitted, report)?;
+    watch("legalize", &legalized);
+    let expanded = expand(target, legalized, watch);
+    let optimized = optimize(target, &expanded, watch);
+    let prepared = finalize(target, optimized, watch);
+    crate::ir::validate(&prepared).map_err(|error| format!("after rotating loops: {error}"))?;
+    target.accepts(&prepared)?;
+    Ok(prepared)
+}
+
+/// `program` with what `target` cannot hold in a word or pass at a boundary
+/// rewritten, ready to legalize.
+fn fit<T: Target + ?Sized>(
+    target: &T,
+    program: &Program,
+    watch: Watch<'_>,
+) -> Result<Program, String> {
+    crate::ir::validate_between_passes(program)?;
+    let layout = Layout {
+        word_bits: target.word(),
+    };
+    accepts_layout(target.name(), layout, program)?;
+    let (word, widest) = (target.word(), target.widest());
+    let program = crate::ir::expand_shifts(program, word, widest, target.instructions().shifts);
+    watch("shifts", &program);
+    let program = crate::ir::split(&program, word, widest);
+    watch("split", &program);
+    crate::ir::validate_between_passes(&program)
+        .map_err(|error| format!("after splitting: {error}"))?;
+    let program = crate::ir::fit(&program, target.budget());
+    watch("fit", &program);
+    let program = crate::ir::merge_ifs(&program, target.budget().transfers(), target.word());
+    watch("merge-ifs", &program);
+    // Splitting and fitting leave work on naturals that nothing reads, which
+    // legalizing would write as calls that stay.
+    let program = crate::ir::prune(&program);
+    watch("fit-prune", &program);
+    let program = crate::ir::lower_word_comparisons(&program, target.word()).unwrap_or(program);
+    watch("comparisons", &program);
+    Ok(program)
+}
+
+fn legalize(
+    target: &(impl Target + ?Sized),
+    program: &Program,
+    report: Option<&mut crate::ir::Report>,
+) -> Result<Program, String> {
+    let mut legalized = crate::ir::legalize_reporting(program, runtime_config(target), report)?;
+    // Known word constants need the target width even without layout-dependent runtime objects.
+    legalized.bind_layout(Layout {
+        word_bits: target.word(),
+    })?;
+    Ok(legalized)
+}
+
+/// `prepared` with what `target` has no instruction for written out: a
+/// product's high word, a shift of a natural's digits and block operations.
+fn expand<T: Target + ?Sized>(target: &T, prepared: Program, watch: Watch<'_>) -> Program {
+    // Targets without a double-width multiply use half-word products.
+    let instructions = target.instructions();
+    let prepared = if instructions.wide_product {
+        prepared
+    } else {
+        crate::ir::expand_high_products(&prepared, target.word())
+    };
+    watch("high-products", &prepared);
+    // Targets without register shifts move natural digits one bit at a time.
+    let prepared = if instructions.shifts == RegisterShifts::Supported {
+        prepared
+    } else {
+        let word = target.word();
+        crate::ir::expand_shifts(&prepared, word, word, RegisterShifts::Unavailable)
+    };
+    watch("digit-shifts", &prepared);
+    let prepared =
+        crate::ir::block::expand_blocks(&prepared, instructions.blocks, block_words(target));
+    watch("blocks", &prepared);
+    // Targets with no instruction that chooses write a select as a branch.
+    if instructions.select {
+        prepared
+    } else {
+        crate::ir::expand_selects(&prepared)
+    }
+}
+
+fn optimize(target: &(impl Target + ?Sized), program: &Program, watch: Watch<'_>) -> Program {
+    crate::ir::optimize_runtime(
+        program,
+        target.tuning().constant_division_bits,
+        target.word(),
+        target.budget().transfers(),
+        watch,
+    )
+}
+
+fn finalize(target: &(impl Target + ?Sized), prepared: Program, watch: Watch<'_>) -> Program {
+    let tuning = target.tuning();
+    let prepared = if tuning.prefer_select && target.instructions().select {
+        crate::ir::choose(&prepared)
+    } else {
+        prepared
+    };
+    watch("choices", &prepared);
+    // Sharing a variable quotient in the digit runtime raises wasm32 fuel.
+    let prepared = if tuning.reuse_quotient {
+        crate::ir::remainders(&prepared, target.word())
+    } else {
+        prepared
+    };
+    watch("remainders", &prepared);
+    let prepared = crate::ir::steady(&prepared);
+    watch("steady", &prepared);
+    // A 16-bit machine decrements a count and tests it for zero in fewer
+    // cycles than it compares two words: the NES `touch` kernel ran 11%
+    // more cycles with one counter.
+    let prepared = if target.word() >= 32 {
+        crate::ir::counters(&prepared)
+    } else {
+        prepared
+    };
+    watch("counters", &prepared);
+    let prepared = crate::ir::rotate(&prepared);
+    watch("rotate", &prepared);
+    prepared
+}
+
+fn runtime_config(target: &(impl Target + ?Sized)) -> crate::ir::natural::Config {
+    let instructions = target.instructions();
+    let ample = target.code_space() == CodeSpace::Ample;
+    crate::ir::natural::Config {
+        word_bits: target.word(),
+        heap: target.heap(),
+        inline_small: ample,
+        // The call for reference counts is smaller than the inline common case.
+        reference_counts: if ample {
+            ReferenceCounts::Inline
+        } else {
+            ReferenceCounts::Calls
+        },
+        join_routines: ample && target.budget().carries(6, 2),
+        digit_runs: instructions.digit_runs,
+        size_classes: ample,
+        word_access: target.word_access(),
+        blocks: instructions.blocks,
+    }
+}
+
+fn block_words(target: &(impl Target + ?Sized)) -> crate::ir::block::Words {
+    let word_bits = target.word();
+    match target.word_access() {
+        WordAccess::Anywhere => crate::ir::block::Words::Anywhere { word_bits },
+        WordAccess::Aligned => crate::ir::block::Words::Aligned { word_bits },
+    }
+}
