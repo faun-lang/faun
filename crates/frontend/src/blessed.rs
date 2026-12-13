@@ -10,7 +10,7 @@ use std::fmt;
 
 use num_bigint::BigUint;
 
-use super::diagnostic::{Advised, Diagnostic};
+use super::diagnostic::{Advised, Diagnostic, PassError};
 use super::modules::{LoadedProgram, Modules, TypeBinding};
 use super::{Symbol, Symbols};
 
@@ -357,6 +357,11 @@ impl LiteralElaborationError {
             }
             Self::NegativeNat | Self::Negative(_) => None,
         }
+    }
+
+    /// Checking and specialization should report the same advice for a literal.
+    pub(crate) fn at(&self, module: crate::ModuleId, span: crate::ast::Span) -> PassError {
+        self.advise(PassError::at(module, span, self.to_string()))
     }
 
     #[must_use]
