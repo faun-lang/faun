@@ -59,7 +59,7 @@ impl Counted {
 
 /// The audit: every count after every pass, added up over the ratchet's
 /// programs and over the probes. Run it with
-/// `cargo nextest run -p faun --test residue --run-ignored all --no-capture`.
+/// `cargo nextest run -p faun --test compiler --run-ignored only --no-capture residue::`.
 #[test]
 #[ignore = "prints a table to read, and compiles a hundred programs"]
 fn prints_counts_for_suite_and_probes() {
@@ -106,9 +106,11 @@ fn programs_in(folders: &[&str]) -> Vec<PathBuf> {
 fn counts_after_every_pass() {
     let counted = Counted::of(TOTAL);
     let passes: Vec<&str> = counted.0.iter().map(|(pass, _)| *pass).collect();
-    assert_eq!(passes.first(), Some(&"lower"));
-    assert_eq!(passes.last(), Some(&"rotate"));
-    assert_eq!(passes.len(), 27);
+    let expected = faun_machine::MACHINE_PASSES
+        .into_iter()
+        .chain(faun_machine::targets::PREPARATION_PASSES)
+        .collect::<Vec<_>>();
+    assert_eq!(passes, expected);
     assert!(counted.after("lower", "instructions") > 0);
 }
 

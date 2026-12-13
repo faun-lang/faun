@@ -44,7 +44,7 @@ pub const MACHINE_PASSES: [&str; 7] = [
     "lower",
     "fronts",
     "simplify",
-    ir::STEADY_WORDS,
+    "steady-words",
     "common",
     "prune",
     "accumulate",
@@ -84,21 +84,15 @@ fn lower_watching(
 ) -> Result<ir::Program, String> {
     let lowered = ir::lower_reporting(program, routines, report)?;
     ir::validate_between_passes(&lowered)?;
-    let [lower, fronts, simplify, _, common, prune, accumulate] = MACHINE_PASSES;
-    watch(lower, &lowered);
-    let names = [fronts, simplify, common, prune];
-    let optimized = ir::optimize_watched(
+    watch("lower", &lowered);
+    let optimized = ir::optimize_lowering(
         &lowered,
-        ir::Optimization::Lowered {
-            word_bits: routines.word(),
-            sequence_limit: routines.length().high,
-        },
-        None,
-        names,
+        Some(routines.word()),
+        routines.length().high,
         watch,
     );
     let accumulated = ir::accumulate(&optimized);
-    watch(accumulate, &accumulated);
+    watch("accumulate", &accumulated);
     Ok(accumulated)
 }
 

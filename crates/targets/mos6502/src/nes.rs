@@ -11,12 +11,10 @@
 //! interrupt at the picture's end copies the sprites and the palette.
 
 use std::collections::HashMap;
-use std::io;
-use std::path::{Path, PathBuf};
 
 use faun_machine::ir::natural::Heap;
 use faun_machine::ir::{Budget, Program};
-use faun_machine::targets::{CodeSpace, Target, write_image};
+use faun_machine::targets::{CodeSpace, ImageFile, Target};
 
 use super::machine::Machine;
 use super::{Code, T0, T1, WORD_BITS, budget, check_limits, lower};
@@ -130,8 +128,8 @@ impl Target for Mos6502Nes {
         image(&code, program)
     }
 
-    fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
-        write_image(output, ".nes", image, false)
+    fn image_file(&self) -> ImageFile {
+        ImageFile::Data(".nes")
     }
 }
 

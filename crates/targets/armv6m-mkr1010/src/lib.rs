@@ -13,9 +13,7 @@ mod tests;
 
 use faun_machine::ir::Program;
 use faun_machine::ir::natural::{Heap, WordAccess};
-use faun_machine::targets::{Target, write_image};
-use std::io;
-use std::path::{Path, PathBuf};
+use faun_machine::targets::{ImageFile, Instructions, Target};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Armv6mMkr1010;
@@ -45,8 +43,11 @@ impl Target for Armv6mMkr1010 {
         WordAccess::Aligned
     }
 
-    fn shifts_by_register(&self) -> bool {
-        true
+    fn instructions(&self) -> Instructions {
+        Instructions {
+            shifts: faun_machine::ir::RegisterShifts::Supported,
+            ..Instructions::default()
+        }
     }
 
     fn limits(&self, program: &Program) -> Result<(), String> {
@@ -57,7 +58,7 @@ impl Target for Armv6mMkr1010 {
         image::image(program).expect("an accepted program fits the board")
     }
 
-    fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
-        write_image(output, ".bin", image, false)
+    fn image_file(&self) -> ImageFile {
+        ImageFile::Data(".bin")
     }
 }
