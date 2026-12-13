@@ -1,7 +1,8 @@
 use std::fmt::{self, Display, Formatter};
 
 use super::{
-    Cause, Function, Location, ObjectLayout, Passing, Rejection, Report, Transfer, ValueLayout,
+    Cause, FunctionReport, Location, ObjectLayout, Passing, Rejection, Report, Transfer,
+    ValueLayout,
 };
 
 impl Display for Report {
@@ -198,7 +199,7 @@ impl Display for super::ObjectShape {
     }
 }
 
-impl Display for Function {
+impl Display for FunctionReport {
     fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
         writeln!(out, "{}", self.name)?;
         for parameter in &self.params {
@@ -220,7 +221,13 @@ impl Display for Function {
         }?;
         self.storage.fmt(out)?;
         self.summary.fmt(out)?;
-        for (action, count) in &self.sites {
+        let mut sites: Vec<_> = self
+            .sites
+            .iter()
+            .map(|(site, count)| (site.description(), count))
+            .collect();
+        sites.sort_unstable();
+        for (action, count) in sites {
             let unit = if *count == 1 { "site" } else { "sites" };
             writeln!(out, "  Storage: {action} ({count} {unit})")?;
         }
