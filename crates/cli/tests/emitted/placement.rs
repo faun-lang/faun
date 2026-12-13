@@ -8,7 +8,7 @@
 //! so it is not inlined, and each test checks that it was called. A test
 //! named `gap_` checks a behaviour the compiler lacks, through `assert_gap`.
 
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage, bounded};
 use crate::support::step_cost::{STEPS, StepCost};
 
 /// An entry is stored as 9 bytes. `parse` returns one built from two more
@@ -426,11 +426,20 @@ fn tagged_value_is_returned_as_its_tag_and_fields() {
         ),
     );
     let find = emitted.function("find");
+    assert_eq!(find.params(), &[bounded(u64::from(u32::MAX)), bounded(3)]);
     assert_eq!(
-        find.signature(),
-        "find(v0: 0..4294967295, v1: 0..3) -> (0..2, 0..4294967295, 0..4294967295)"
+        find.returns(),
+        &[
+            bounded(2),
+            bounded(u64::from(u32::MAX)),
+            bounded(u64::from(u32::MAX))
+        ]
     );
-    for memory in ["load.", "store.", "call nat.", "call cell."] {
+    for memory in [
+        Pattern::Memory,
+        Pattern::CallPrefix("nat."),
+        Pattern::CallPrefix("cell."),
+    ] {
         assert_eq!(find.count(memory), 0, "{find:?}");
     }
 }

@@ -1,7 +1,8 @@
 use std::process::Command;
 
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage, bounded};
 use crate::support::{Package, faun};
+use faun_machine::ir::Class;
 
 const TREE: &str = "
 Tree : [Empty, Leaf(Str), Fork(Tree, Tree)]
@@ -157,7 +158,7 @@ fn passes_a_view_to_a_borrowed_byte_reader() {
     let report = layout(&source);
     assert_eq!(report.contains("1 borrowed calls, 0 owned copies"), ENABLED);
     assert_eq!(
-        Emitted::of(Stage::Target, &source).count("call bounded.own("),
+        Emitted::of(Stage::Target, &source).count(Pattern::Call("bounded.own")),
         0
     );
     assert_runs(&source, "96\n409\n");
@@ -171,7 +172,7 @@ fn compares_bounded_fields_without_owning_them() {
         ENABLED
     );
     assert_eq!(
-        Emitted::of(Stage::Target, source).count("call bounded.own("),
+        Emitted::of(Stage::Target, source).count(Pattern::Call("bounded.own")),
         0
     );
 }
@@ -184,7 +185,7 @@ fn borrows_indexed_text_until_the_reader_finishes() {
         include_str!("../../../../eval/probes/tagindex/main.fn"),
     ] {
         assert_eq!(
-            Emitted::of(Stage::Target, source).count("call bounded.own("),
+            Emitted::of(Stage::Target, source).count(Pattern::Call("bounded.own")),
             0
         );
     }
@@ -202,9 +203,9 @@ fn passes_a_view_to_the_shared_byte_writer() {
         .replace("edge(tree).to_str()", "edge(tree)");
     let target = Emitted::of(Stage::Target, &source);
     if ENABLED {
-        assert_eq!(target.count("call seq.concat_bytes("), 1);
+        assert_eq!(target.count(Pattern::Call("seq.concat_bytes")), 1);
     }
-    assert_eq!(target.count("call bounded.own("), 0);
+    assert_eq!(target.count(Pattern::Call("bounded.own")), 0);
     assert_runs(&source, "96\n[CD2345:CD2345:CD2345:CD2345:CD2345]\n");
 }
 
@@ -212,11 +213,15 @@ fn passes_a_view_to_the_shared_byte_writer() {
 fn keeps_the_abi_of_flat_values_without_a_storage_slot() {
     let source = include_str!("../../../../eval/probes/parsed/main.fn");
     let target = Emitted::of(Stage::Target, source);
-    assert!(
-        target
-            .function("factor")
-            .signature()
-            .ends_with(" -> (0..1, word, word, address, address)")
+    assert_eq!(
+        target.function("factor").returns(),
+        &[
+            bounded(1),
+            Class::Word,
+            Class::Word,
+            Class::Address,
+            Class::Address
+        ]
     );
     let report = layout(source);
     assert!(!report.contains("bounded, 10 bytes, length at most 9"));

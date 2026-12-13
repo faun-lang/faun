@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, Ran, faun};
 
 /// Every pair of the words on standard input, in order and compared for
@@ -82,7 +82,12 @@ fn compares_strings_by_one_block_comparison() {
         main!(host) -> host.run_stdin!(app)
         "#,
     );
-    assert_eq!(emitted.function("bytes_cmp").count("buffer_difference"), 1);
+    assert_eq!(
+        emitted
+            .function("bytes_cmp")
+            .count(Pattern::BufferDifference),
+        1
+    );
 }
 
 /// Counting the equal first elements is not passing over them: each one
@@ -102,5 +107,8 @@ fn counts_common_prefix_element_by_element() {
         main!(host) -> host.run_stdin!(app)
         "#,
     );
-    assert_eq!(emitted.function("common").count("buffer_difference"), 0);
+    assert_eq!(
+        emitted.function("common").count(Pattern::BufferDifference),
+        0
+    );
 }
