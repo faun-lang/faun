@@ -74,6 +74,8 @@ mod data_layout;
 mod digits;
 #[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;
+mod finish;
+pub(crate) use finish::FinalPasses;
 mod fit;
 mod frame;
 mod fronts;
@@ -143,7 +145,7 @@ pub use model::{
     Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, Type,
     TypeId, ValueId, Width, WordWidth,
 };
-pub(crate) use optimize::{Optimization, optimize_lowering, optimize_runtime};
+pub(crate) use optimize::{Optimization, optimize_lowering, optimize_runtime, prune_runtime};
 pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
 pub use program::Program;

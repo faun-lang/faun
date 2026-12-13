@@ -45,13 +45,14 @@ const HEADER: usize = 8;
 /// Rewrite every loop of that shape in `source`.
 #[must_use]
 pub fn rotate(source: &Program) -> Program {
-    rewrite::rebuild(
-        source,
-        &mut Rotate {
-            known: known(source),
-            ..Rotate::default()
-        },
-    )
+    rewrite::rebuild(source, &mut plan(source, source.bodies()))
+}
+
+pub(super) fn plan(source: &Program, roots: impl Iterator<Item = RegionId>) -> impl Pass {
+    Rotate {
+        known: known(source, roots),
+        ..Rotate::default()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -81,9 +82,9 @@ impl ValueBounds {
 /// holds all it can be, by that. A count started at zero is passed to
 /// its loop at the class the count iterates at, which says only how far
 /// it gets.
-fn known(source: &Program) -> Vec<Option<ValueBounds>> {
+fn known(source: &Program, roots: impl Iterator<Item = RegionId>) -> Vec<Option<ValueBounds>> {
     let mut known = vec![None; source.values_count()];
-    for body in source.functions().iter().filter_map(super::Function::body) {
+    for body in roots {
         for (op, results) in source.walk_within(body) {
             let &[result] = results else {
                 continue;

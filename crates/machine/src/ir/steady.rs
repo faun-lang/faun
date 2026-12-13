@@ -32,17 +32,21 @@ pub fn steady(source: &Program) -> Program {
 }
 
 pub(crate) fn steady_if_needed(source: &Program) -> Option<Program> {
-    let found = Found::of(source);
+    plan(source, source.bodies()).map(|mut pass| rewrite::rebuild(source, &mut pass))
+}
+
+pub(super) fn plan(
+    source: &Program,
+    roots: impl Iterator<Item = RegionId>,
+) -> Option<impl Pass + '_> {
+    let found = Found::of(source, roots);
     if found.dropped.is_empty() {
         return None;
     }
-    Some(rewrite::rebuild(
-        source,
-        &mut Steady {
-            dropped: found.dropped,
-            loops: Vec::new(),
-        },
-    ))
+    Some(Steady {
+        dropped: found.dropped,
+        loops: Vec::new(),
+    })
 }
 
 struct LoopEntry {
@@ -57,15 +61,12 @@ struct Found {
 }
 
 impl Found {
-    fn of(source: &Program) -> Self {
+    fn of(source: &Program, roots: impl Iterator<Item = RegionId>) -> Self {
         let mut found = Self {
             dropped: HashMap::default(),
             same: vec![None; source.values_count()],
         };
-        let loops: Vec<LoopEntry> = source
-            .functions()
-            .iter()
-            .filter_map(super::Function::body)
+        let loops: Vec<LoopEntry> = roots
             .flat_map(|body| source.walk_within(body))
             .filter_map(|(op, _)| match *op {
                 Op::Loop { initial, body } => Some(LoopEntry {

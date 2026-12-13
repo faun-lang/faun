@@ -30,8 +30,15 @@ pub fn choose(program: &Program) -> Program {
 }
 
 pub(crate) fn choose_if_needed(program: &Program) -> Option<Program> {
+    plan(program, program.bodies()).map(|mut pass| rewrite::rebuild(program, &mut pass))
+}
+
+pub(super) fn plan(
+    program: &Program,
+    roots: impl Iterator<Item = RegionId>,
+) -> Option<impl Pass + '_> {
     let defined = program.definitions();
-    let chosen = chosen(program, &defined);
+    let chosen = chosen(program, &defined, roots);
     if chosen.is_empty() {
         return None;
     }
@@ -45,21 +52,22 @@ pub(crate) fn choose_if_needed(program: &Program) -> Option<Program> {
             (reads[condition.index()] == 1).then_some((condition, op))
         })
         .collect();
-    Some(rewrite::rebuild(
-        program,
-        &mut Choices {
-            defined,
-            moved,
-            chosen,
-        },
-    ))
+    Some(Choices {
+        defined,
+        moved,
+        chosen,
+    })
 }
 
 /// The conditions of the `If`s to choose: in a loop, testing what was
 /// loaded, and yielding nothing a later branch tests.
-fn chosen(program: &Program, defined: &[Option<&Op>]) -> HashSet<ValueId> {
+fn chosen(
+    program: &Program,
+    defined: &[Option<&Op>],
+    roots: impl Iterator<Item = RegionId>,
+) -> HashSet<ValueId> {
     let tested = tested(program, defined);
-    looped(program)
+    looped(program, roots)
         .iter()
         .flat_map(|&region| program.walk(region))
         .filter_map(|(op, results)| match *op {
@@ -79,14 +87,9 @@ fn chosen(program: &Program, defined: &[Option<&Op>]) -> HashSet<ValueId> {
 
 /// The regions that run once each time round a loop: a branch outside one
 /// runs too seldom for a misprediction to cost what both arms do.
-fn looped(program: &Program) -> Vec<RegionId> {
+fn looped(program: &Program, roots: impl Iterator<Item = RegionId>) -> Vec<RegionId> {
     let mut looped = Vec::new();
-    let mut pending: Vec<(RegionId, bool)> = program
-        .functions()
-        .iter()
-        .filter_map(super::Function::body)
-        .map(|body| (body, false))
-        .collect();
+    let mut pending: Vec<(RegionId, bool)> = roots.map(|body| (body, false)).collect();
     while let Some((region, in_loop)) = pending.pop() {
         if in_loop {
             looped.push(region);

@@ -26,17 +26,18 @@ pub fn remainders(source: &Program, word_bits: u16) -> Program {
 }
 
 pub(crate) fn remainders_if_needed(source: &Program, word_bits: u16) -> Option<Program> {
+    plan(source, word_bits).map(|mut pass| rewrite::rebuild(source, &mut pass))
+}
+
+pub(super) fn plan(source: &Program, word_bits: u16) -> Option<impl Pass + '_> {
     let pairs = pairs(source, word_bits);
     if pairs.is_empty() {
         return None;
     }
-    Some(rewrite::rebuild(
-        source,
-        &mut Remainders {
-            pairs,
-            quotients: HashMap::default(),
-        },
-    ))
+    Some(Remainders {
+        pairs,
+        quotients: HashMap::default(),
+    })
 }
 
 /// The quotient of the same numbers in the same region, by remainder.

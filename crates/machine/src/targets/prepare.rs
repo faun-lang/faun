@@ -31,15 +31,19 @@ pub const PREPARATION_PASSES: [&str; 20] = [
 pub(super) fn prepare_watching<T: Target + ?Sized>(
     target: &T,
     program: &Program,
-    watch: Watch<'_>,
+    watch: Option<Watch<'_>>,
     report: Option<&mut crate::ir::Report>,
 ) -> Result<Program, String> {
+    let local = watch.is_none();
+    let watch: Watch<'_> = match watch {
+        Some(watch) => watch,
+        None => &mut |_, _| {},
+    };
     let fitted = fit(target, program, watch)?;
     let legalized = legalize(target, &fitted, report)?;
     watch("legalize", &legalized);
     let expanded = expand(target, legalized, watch);
-    let optimized = optimize(target, &expanded, watch);
-    let prepared = finalize(target, optimized, watch);
+    let prepared = optimize(target, &expanded, watch, local);
     crate::ir::validate(&prepared).map_err(|error| format!("after rotating loops: {error}"))?;
     target.accepts(&prepared)?;
     Ok(prepared)
@@ -124,14 +128,29 @@ fn expand<T: Target + ?Sized>(target: &T, prepared: Program, watch: Watch<'_>) -
     }
 }
 
-fn optimize(target: &(impl Target + ?Sized), program: &Program, watch: Watch<'_>) -> Program {
-    crate::ir::optimize_runtime(
+fn optimize(
+    target: &(impl Target + ?Sized),
+    program: &Program,
+    watch: Watch<'_>,
+    local: bool,
+) -> Program {
+    let merged = crate::ir::optimize_runtime(
         program,
         target.tuning().constant_division_bits,
         target.word(),
         target.budget().transfers(),
         watch,
-    )
+    );
+    let passes = crate::ir::FinalPasses {
+        choices: target.tuning().prefer_select && target.instructions().select,
+        remainders: target.tuning().reuse_quotient,
+        word: target.word(),
+    };
+    if local && let Some(output) = passes.run(&merged) {
+        return output;
+    }
+    let pruned = crate::ir::prune_runtime(&merged, watch);
+    finalize(target, pruned, watch)
 }
 
 fn finalize(target: &(impl Target + ?Sized), prepared: Program, watch: Watch<'_>) -> Program {
