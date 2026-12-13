@@ -311,6 +311,12 @@ impl BodyPrinter<'_> {
                 return;
             }
         }
+        self.annotate(id);
+        self.out.push('\n');
+    }
+
+    fn annotate(&mut self, id: ExprId) {
+        let program = self.program;
         if let Some(facts) = self.notes {
             if let Some(range) = facts::interval(facts.expression_bounds(id)) {
                 let what = match program.expr(id) {
@@ -327,7 +333,6 @@ impl BodyPrinter<'_> {
                 self.out.push_str("  # exact subtraction");
             }
         }
-        self.out.push('\n');
     }
 
     fn call(&mut self, name: Symbol, args: Range) {

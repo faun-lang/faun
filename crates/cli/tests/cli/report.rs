@@ -132,3 +132,19 @@ fn shows_host_calls_on_request() {
     assert!(detailed.lines().any(|line| line == "argument_count"));
     assert!(detailed.contains("word (copied by the host)"));
 }
+
+#[test]
+fn distinguishes_proven_in_place_updates_from_runtime_checks() {
+    let unique = report("x86_64-linux", "unique");
+    let shared = report("x86_64-linux", "shared");
+    let proved = "replace in place (unique buffer proved)";
+    let checked = "replace in place if unique, copy if shared";
+    assert!(
+        unique.contains(proved) && !unique.contains(checked),
+        "{unique}"
+    );
+    assert!(
+        shared.contains(checked) && !shared.contains(proved),
+        "{shared}"
+    );
+}
