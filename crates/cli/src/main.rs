@@ -3,6 +3,7 @@
 mod args;
 mod bundle;
 mod diagnostics;
+mod diff;
 mod emit;
 mod fetch;
 mod report;
@@ -64,6 +65,12 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             source,
             debug,
         } => test(&source, target, debug, reports)?,
+        Command::Diff {
+            target,
+            source,
+            pass,
+            only,
+        } => diff::diff(&source, target, &pass, only.as_deref())?,
         Command::ListPasses => emit::list_passes(),
         Command::Emit {
             after,
