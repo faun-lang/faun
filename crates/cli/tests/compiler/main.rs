@@ -1,0 +1,30 @@
+#[path = "../support/mod.rs"]
+mod support;
+
+mod accumulated;
+mod barb_recognition;
+mod byte_strings;
+mod checked_lengths;
+mod common_prefixes;
+mod constants;
+mod counted_room;
+mod element_layout;
+mod filled_repeats;
+mod grown_lists;
+mod hoisted;
+mod in_place;
+mod language;
+mod modular_powers;
+mod narrowed_branches;
+mod natural_words;
+mod patterns;
+mod residue;
+mod resource_paths;
+mod resources;
+mod settled_bounds;
+mod slot_types;
+mod tags;
+mod unbuilt;
+mod unending_loops;
+mod walked_floats;
+mod wide_spines;
