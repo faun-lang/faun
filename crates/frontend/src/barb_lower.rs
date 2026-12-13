@@ -720,7 +720,7 @@ chosen = pick(12)
         // makes of it is the driver's test.
         assert!(rendered.contains("start main!() -> [] ="), "{rendered}");
         assert!(
-            rendered.contains("\nexit!(v0: U8) -> [] = <elsewhere>"),
+            rendered.contains("\nexit!(v0: U8) -> [] = <external>"),
             "{rendered}"
         );
         assert!(!rendered.contains('$'));
