@@ -1,74 +1,116 @@
-//! Fuse a private list of slices with its filter or join before placing claims.
-mod join;
-pub(super) use join::joined;
-
+//! Feed slices into a single forward consumer before placing claims.
+//! The consumer supplies the step, including its branches and its own
+//! accumulator. The splitter supplies the two places to run that step.
+mod write;
 use super::definitions::Definitions;
-use super::rewrite::{self, Pass, Rebuild};
 use super::{
-    Binary, BufferSlice, Builder, Class, Exit, Op, Program, RegionId, Relation, ShapeId, ValueId,
+    Binary, Class, Exit, FunctionId, Op, Program, Range, RegionId, Relation, ShapeId, ValueId,
 };
-use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
+use rustc_hash::FxHashMap as Map;
 
-#[derive(Default)]
-struct Fusion {
-    filters: Set<RegionId>,
-    lengths: Map<ValueId, ValueId>,
-    replaced: Set<ValueId>,
+#[derive(Clone, Copy)]
+struct Walk {
+    function: Option<FunctionId>,
+    body: RegionId,
+    initial: Range,
 }
 
-pub(super) fn nonempty(p: &Program) -> Option<Program> {
-    let mut plan = Fusion::default();
-    let mut index = None;
-    for (region, _) in p.regions.iter_enumerated() {
-        let mut loops = p.walk(region).filter_map(|(op, r)| match *op {
-            Op::Loop { body, initial } => Some((body, p.values(initial), r)),
+impl Walk {
+    fn of(p: &Program, op: Op) -> Option<Self> {
+        match op {
+            Op::Loop { body, initial } => Some(Self {
+                function: None,
+                body,
+                initial,
+            }),
+            Op::Call { function, args } => {
+                let entry = p.function(function).body()?;
+                let mut ops = p.walk(entry);
+                let (&Op::Loop { body, initial }, []) = ops.next()? else {
+                    return None;
+                };
+                (ops.next().is_none()
+                    && p.region(entry).terminator.is_none()
+                    && p.values(initial) == p.values(p.region(entry).params))
+                .then_some(Self {
+                    function: Some(function),
+                    body,
+                    initial: args,
+                })
+            }
             _ => None,
-        });
-        let Some(mut previous) = loops.next() else {
-            continue;
-        };
-        for next in loops {
-            let (producer, seed, values) = previous;
-            previous = next;
-            let (filter, input, output) = next;
-            if !connected(p, values, input, output) {
-                continue;
-            }
-            let scan = index.get_or_insert_with(|| Scan::new(p));
-            if !scan.empty(&input[3..]) || !values.iter().all(|v| scan.uses[v.index()] == 1) {
-                continue;
-            }
-            let Some(shape) = scan.filter(filter) else {
-                continue;
-            };
-            let Some(producer) = scan.producer(producer, seed, shape, Exit::Break) else {
-                continue;
-            };
-            for (append, len) in producer.writes {
-                plan.lengths.insert(append, len);
-                plan.replaced.insert(len);
-            }
-            plan.filters.insert(filter);
         }
     }
-    (!plan.filters.is_empty()).then(|| rewrite::rebuild(p, &mut plan))
+
+    const fn exit(self) -> Exit {
+        if self.function.is_some() {
+            Exit::Return
+        } else {
+            Exit::Break
+        }
+    }
 }
 
-fn connected(p: &Program, values: &[ValueId], input: &[ValueId], output: &[ValueId]) -> bool {
-    input.len() == 6
-        && values.len() == 3
-        && input[..3] == *values
-        && output.len() == 3
-        && p.class(values[0]).is_buffer()
-        && values
-            .iter()
-            .zip(output)
-            .all(|(&a, &b)| p.class(a) == p.class(b))
+struct Pair {
+    /// Where two zero words are omitted from the helper arguments.
+    omitted: Option<usize>,
+    split: Walk,
+    fold: Walk,
+    producer: Producer,
+    consumer: Consumer,
+}
+
+struct Consumer {
+    read: RegionId,
+    result: usize,
+    shape: ShapeId,
+    advance: [ValueId; 2],
+}
+
+pub(super) fn slices(p: &Program) -> Option<Program> {
+    let mut scan = None;
+    let mut pairs = Map::default();
+    for region in p.regions.ids() {
+        let mut previous = None;
+        for (op, results) in p.walk(region) {
+            if matches!(
+                op,
+                Op::Constant { .. } | Op::Known(_) | Op::BufferEmpty { .. } | Op::Convert { .. }
+            ) {
+                continue;
+            }
+            let Some(walk) = Walk::of(p, *op) else {
+                previous = None;
+                continue;
+            };
+            let input = p.values(walk.initial);
+            if let Some((split, values)) = previous
+                && input.len() > 3
+                && input.get(..3) == Some(values)
+                && !results.is_empty()
+                && let Some(pair) = scan.get_or_insert_with(|| Scan::new(p)).pair(split, walk)
+            {
+                pairs.insert(results[0], pair);
+                previous = None;
+                continue;
+            }
+            previous =
+                (results.len() == 3 && p.class(results[0]).is_buffer()).then_some((walk, results));
+        }
+    }
+    (!pairs.is_empty()).then(|| write::apply(p, pairs))
 }
 
 struct Producer {
     at: usize,
-    writes: [(ValueId, ValueId); 2],
+    writes: [Write; 2],
+}
+
+#[derive(Clone, Copy)]
+struct Write {
+    buffer: ValueId,
+    length: ValueId,
+    piece: [ValueId; 3],
 }
 
 struct Scan<'a> {
@@ -125,30 +167,20 @@ impl<'a> Scan<'a> {
             && matches!(self.defs.op(right), Some(Op::Constant { value: 1 }))
     }
 
-    fn test(&self, id: RegionId, expected: ValueId) -> Option<(RegionId, RegionId)> {
-        let p = self.p;
+    fn branch(&self, id: RegionId, exit: Exit) -> Option<(ValueId, RegionId, RegionId)> {
         let (
             &Op::If {
                 condition,
                 then_region,
                 else_region,
-                ..
             },
             results,
-        ) = p.walk(id).next_back()?
+        ) = self.p.walk(id).next_back()?
         else {
             return None;
         };
-        let Op::Compare {
-            relation: Relation::Equal,
-            left,
-            right,
-        } = self.defs.op(condition)?
-        else {
-            return None;
-        };
-        (left == expected && self.zero(right) && p.outgoing(id) == results)
-            .then_some((then_region, else_region))
+        self.exits(id, exit, results)
+            .then_some((condition, then_region, else_region))
     }
 
     fn exits(&self, id: RegionId, exit: Exit, values: &[ValueId]) -> bool {
@@ -158,205 +190,213 @@ impl<'a> Scan<'a> {
             .is_some_and(|t| t.exit == exit && self.p.values(t.values) == values)
     }
 
-    fn filter(&self, id: RegionId) -> Option<ShapeId> {
+    fn pair(&self, split: Walk, fold: Walk) -> Option<Pair> {
         let p = self.p;
-        let &[buf, i, n, out, start, len] = p.values(p.region(id).params) else {
-            return None;
-        };
-        let (done, read) = self.test(id, n)?;
-        if steps(p, id).len() != 2
-            || p.region(id).terminator?.exit != Exit::Break
-            || !steps(p, done).is_empty()
-            || !self.exits(done, Exit::Yield, &[out, start, len])
+        let input = p.values(fold.initial);
+        if split.function.is_some() != fold.function.is_some()
+            || input[..3].iter().any(|v| self.uses[v.index()] != 1)
         {
             return None;
         }
-        self.read(read, [buf, i, n], [out, start, len])
-    }
-
-    fn read(
-        &self,
-        read: RegionId,
-        [buf, at, count]: [ValueId; 3],
-        [out, start, len]: [ValueId; 3],
-    ) -> Option<ShapeId> {
-        let p = self.p;
-        let ops = steps(p, read);
-        let [
-            (_, [field]),
-            (_, [pos]),
-            (_, [size]),
-            (_, [next]),
-            (_, [left]),
-            (Op::Compare { .. }, _),
-            (Op::If { .. }, []),
-        ] = ops.as_slice()
-        else {
-            return None;
-        };
-        let (skip, keep) = self.test(read, *size)?;
-        if p.region(read).terminator.is_some()
-            || !steps(p, skip).is_empty()
-            || !self.step(*next, Binary::Add, at)
-            || !self.step(*left, Binary::Sub, count)
-            || !self.exits(skip, Exit::Continue, &[buf, *next, *left, out, start, len])
+        // The helper takes the splitter state minus its list and the fold
+        // state minus the input list. Omit two zero words if it would exceed
+        // the 6502 limit of sixteen parameters.
+        let split_args = p.values(split.initial).len();
+        let arity = (split_args + input.len()).saturating_sub(6);
+        let omit = fold.function.is_some() && arity > 16;
+        if omit
+            && (arity > 18
+                || !input.get(4..6)?.iter().all(|&v| self.zero(v))
+                || !p.values(p.region(fold.body).params)[4..6]
+                    .iter()
+                    .all(|&v| p.class(v) == Class::Word))
         {
             return None;
         }
-        let fields = [*field, *pos, *size];
-        let shape = self.keep(keep, [buf, *next, *left], [out, start, len], fields)?;
-        self.reads_element(fields, buf, at, shape).then_some(shape)
-    }
-
-    fn reads_element(
-        &self,
-        fields: [ValueId; 3],
-        input: ValueId,
-        at: ValueId,
-        expected: ShapeId,
-    ) -> bool {
-        (0..).zip(fields).all(|(index, value)| {
-            let Some(Op::BufferField {
-                buffer,
-                start,
-                index: field,
-                shape,
-            }) = self.defs.op(value)
-            else {
-                return false;
-            };
-            (buffer, start, field, shape) == (input, at, index, expected)
+        for function in [split.function, fold.function].into_iter().flatten() {
+            let entry = p.function(function).body()?;
+            if p.values(p.region(entry).params)
+                .iter()
+                .any(|v| self.uses[v.index()] != 1)
+            {
+                return None;
+            }
+        }
+        let consumer = self.consumer(fold)?;
+        let producer = self.producer(split, consumer.shape)?;
+        Some(Pair {
+            omitted: omit.then(|| split_args - 2),
+            split,
+            fold,
+            producer,
+            consumer,
         })
     }
 
-    fn keep(
-        &self,
-        keep: RegionId,
-        [buf, next, left]: [ValueId; 3],
-        [out, start, len]: [ValueId; 3],
-        fields: [ValueId; 3],
-    ) -> Option<ShapeId> {
+    fn consumer(&self, walk: Walk) -> Option<Consumer> {
         let p = self.p;
-        let writes = steps(p, keep);
-        let [
-            (Op::BufferAppend { operands, shape }, [new, at]),
-            (_, [more]),
-        ] = writes.as_slice()
+        let id = walk.body;
+        let params = p.values(p.region(id).params);
+        let (condition, done, read) = self.branch(id, walk.exit())?;
+        let Op::Compare {
+            relation: Relation::Equal,
+            left,
+            right,
+        } = self.defs.op(condition)?
         else {
             return None;
         };
-        let args = p.values(*operands);
-        if args[..3] != [out, start, len]
-            || args[3..] != fields
-            || !self.step(*more, Binary::Add, len)
-            || !self.exits(keep, Exit::Continue, &[buf, next, left, *new, *at, *more])
+        let result = p.outgoing(done).len();
+        if steps(p, id).len() != 2
+            || left != params[2]
+            || !self.zero(right)
+            || self.uses[condition.index()] != 1
+            || !steps(p, done).is_empty()
+            || result == 0
+            || !self.exits(done, Exit::Yield, params.get(3..3 + result)?)
         {
             return None;
         }
-        Some(*shape)
+        self.reader(read, result, params)
     }
 
-    fn producer(
-        &self,
-        id: RegionId,
-        seed: &[ValueId],
-        shape: ShapeId,
-        exit: Exit,
-    ) -> Option<Producer> {
+    fn reader(&self, read: RegionId, result: usize, params: &[ValueId]) -> Option<Consumer> {
         let p = self.p;
-        let params = p.values(p.region(id).params);
-        let [finish, write, skip] = self.branches(id, exit)?;
+        let ops = steps(p, read);
+        let (Op::BufferField { shape, .. }, _) = ops.first()? else {
+            return None;
+        };
+        let fields = ops
+            .iter()
+            .take_while(|(op, _)| {
+                matches!(op,
+                    Op::BufferField{buffer,start,index:0..=2,shape:field}
+                        if [*buffer,*start]==params[..2] && field==shape
+                )
+            })
+            .count();
+        let [(_, [next]), (_, [left]), ..] = &ops[fields..] else {
+            return None;
+        };
+        let (next, left) = (*next, *left);
+        let edges = self.edges(read, Some(params[0]))?;
+        if edges
+            .iter()
+            .any(|&id| p.outgoing(id).get(..3) != Some(&[params[0], next, left]))
+        {
+            return None;
+        }
+        let edges = edges.len();
+        // No other observation of the list, the cursor or the remaining count.
+        if !self.step(next, Binary::Add, params[1])
+            || !self.step(left, Binary::Sub, params[2])
+            || [params[0], params[1], params[2], next, left].map(|v| self.uses[v.index()])
+                != [fields + edges, fields + 1, 2, edges, edges]
+        {
+            return None;
+        }
+        Some(Consumer {
+            read,
+            result,
+            shape: *shape,
+            advance: [next, left],
+        })
+    }
+
+    // The only exits below the loop test must be back edges. A consumer
+    // may read the current slice, but cannot inspect another list element.
+    fn edges(&self, id: RegionId, input: Option<ValueId>) -> Option<Vec<RegionId>> {
+        let p = self.p;
+        let mut pending = vec![id];
+        let mut edges = Vec::new();
+        while let Some(region) = pending.pop() {
+            for op in p.ops(region) {
+                match *op {
+                    Op::If {
+                        then_region,
+                        else_region,
+                        ..
+                    } => pending.extend([then_region, else_region]),
+                    Op::BufferField { buffer, .. }
+                        if input.is_none_or(|v| region == id && v == buffer) => {}
+                    Op::Loop { body, .. } if input.is_none() && self.passthrough(body) => (),
+                    Op::Known(_)
+                    | Op::Constant { .. }
+                    | Op::Binary { .. }
+                    | Op::Compare { .. }
+                    | Op::Convert { .. }
+                    | Op::BufferExtend { .. }
+                    | Op::BufferAppend { .. } => (),
+                    _ => return None,
+                }
+            }
+            if region != id || input.is_some() {
+                match p.region(region).terminator.map(|t| t.exit) {
+                    Some(Exit::Continue) => edges.push(region),
+                    Some(Exit::Yield) if region != id => (),
+                    None => (),
+                    _ => return None,
+                }
+            }
+        }
+        (!edges.is_empty()).then_some(edges)
+    }
+
+    fn passthrough(&self, body: RegionId) -> bool {
+        self.p
+            .ops(body)
+            .iter()
+            .all(|op| matches!(op, Op::Constant { .. } | Op::Convert { .. }))
+            && self
+                .p
+                .region(body)
+                .terminator
+                .is_some_and(|t| t.exit == Exit::Break)
+    }
+
+    fn producer(&self, walk: Walk, shape: ShapeId) -> Option<Producer> {
+        let p = self.p;
+        let id = walk.body;
+        let seed = p.values(walk.initial);
+        let (_, finish, read) = self.branch(id, walk.exit())?;
+        if p.region(finish).terminator?.exit != Exit::Yield || p.region(read).terminator.is_some() {
+            return None;
+        }
         let end = p.outgoing(finish);
         let Op::BufferAppend { operands, .. } = self.defs.op(*end.first()?)? else {
             return None;
         };
         let source = p.values(operands).get(..3)?;
+        let params = p.values(p.region(id).params);
         let at = params.windows(3).position(|s| s == source)?;
         let range = at..at + 3;
-        if !self.empty(seed.get(range.clone())?)
-            || p.outgoing(skip).get(range.clone())? != source
-            || [write, skip].iter().any(|&r| {
-                !p.region(r)
-                    .terminator
-                    .is_some_and(|t| t.exit == Exit::Continue)
-            })
-        {
+        if !self.empty(seed.get(range.clone())?) {
             return None;
         }
-        // Each append and the unchanged back edge take the triple.
-        // The two increments each read the length once more.
-        for (&v, n) in source.iter().zip([3, 3, 5]) {
-            if self.uses[v.index()] != n {
+        let mut append = None;
+        let edges = self.edges(id, None)?;
+        for &edge in &edges {
+            let values = p.outgoing(edge).get(range.clone())?;
+            if values != source
+                && append
+                    .replace(self.write(edge, values, shape, source)?)
+                    .is_some()
+            {
                 return None;
             }
         }
-        if !self.only_edges(id, [id, write, skip]) {
-            return None;
+        // Each edge passes the list or appends to it. The final write
+        // takes it once more. Only the two increments may read its length.
+        for (&v, extra) in source.iter().zip([0, 0, 2]) {
+            if self.uses[v.index()] != edges.len() + 1 + extra {
+                return None;
+            }
         }
-        let first = self.write(write, p.outgoing(write).get(range)?, shape, source)?;
         let last = self.write(finish, end, shape, source)?;
         Some(Producer {
             at,
-            writes: [first, last],
+            writes: [append?, last],
         })
-    }
-
-    fn branches(&self, id: RegionId, exit: Exit) -> Option<[RegionId; 3]> {
-        let p = self.p;
-        let (
-            &Op::If {
-                then_region: finish,
-                else_region: read,
-                ..
-            },
-            results,
-        ) = p.walk(id).next_back()?
-        else {
-            return None;
-        };
-        if !self.exits(id, exit, results)
-            || p.region(finish).terminator?.exit != Exit::Yield
-            || p.region(read).terminator.is_some()
-        {
-            return None;
-        }
-        let (
-            &Op::If {
-                then_region: write,
-                else_region: skip,
-                ..
-            },
-            [],
-        ) = p.walk(read).next_back()?
-        else {
-            return None;
-        };
-        Some([finish, write, skip])
-    }
-
-    fn only_edges(&self, id: RegionId, allowed: [RegionId; 3]) -> bool {
-        let p = self.p;
-        let mut work = vec![id];
-        while let Some(region) = work.pop() {
-            if !allowed.contains(&region)
-                && p.region(region)
-                    .terminator
-                    .is_some_and(|t| t.exit != Exit::Yield)
-            {
-                return false;
-            }
-            for op in p.ops(region) {
-                if let Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } = *op
-                {
-                    work.extend([then_region, else_region]);
-                }
-            }
-        }
-        true
     }
 
     fn write(
@@ -365,7 +405,7 @@ impl<'a> Scan<'a> {
         values: &[ValueId],
         shape: ShapeId,
         source: &[ValueId],
-    ) -> Option<(ValueId, ValueId)> {
+    ) -> Option<Write> {
         let p = self.p;
         let &[next, start, more] = values else {
             return None;
@@ -393,41 +433,10 @@ impl<'a> Scan<'a> {
             && p.class(source[2]) == Class::Word
             && self.step(more, Binary::Add, source[2])
             && values.iter().all(|v| self.uses[v.index()] == 1))
-        .then_some((next, more))
-    }
-}
-
-impl Pass for Fusion {
-    fn op(&mut self, r: &Rebuild, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        match op {
-            Op::Loop { body, initial } if self.filters.contains(&body) => {
-                r.stand(results, &r.args(initial)[..3]);
-            }
-            Op::BufferAppend { operands, shape } if self.lengths.contains_key(&results[0]) => {
-                let args = r.args(operands);
-                let mut classes = r.classes(results);
-                classes.push(Class::Word);
-                let values = b.if_(
-                    args[5],
-                    &classes,
-                    |b| {
-                        let [next, at] = b.buffer_append(
-                            BufferSlice::new(args[0], args[1], args[2]),
-                            shape,
-                            &args[3..],
-                        );
-                        let one = b.constant(Class::Word, 1);
-                        let n = b.binary(Binary::Add, args[2], one);
-                        b.yield_(&[next, at, n]);
-                    },
-                    |b| b.yield_(&args[..3]),
-                );
-                r.stand(results, &values[..2]);
-                r.stands_for(self.lengths[&results[0]], values[2]);
-            }
-            Op::Binary { .. } if self.replaced.contains(&results[0]) => (),
-            _ => return false,
-        }
-        true
+        .then(|| Write {
+            buffer: next,
+            length: more,
+            piece: [args[3], args[4], args[5]],
+        })
     }
 }

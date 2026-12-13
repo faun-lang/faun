@@ -22,11 +22,7 @@ pub(crate) fn insert(
     report: Option<&mut super::Report>,
     watch: super::Watch<'_>,
 ) -> Program {
-    let joined = super::fusion::joined(source);
-    let source = joined.as_ref().unwrap_or(source);
-    let fused = (word_bits == 64)
-        .then(|| super::fusion::nonempty(source))
-        .flatten();
+    let fused = super::fusion::slices(source);
     let source = fused.as_ref().unwrap_or(source);
     let mut placed = place(source, word_bits, heap);
     if word_bits == 64
