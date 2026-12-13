@@ -13,34 +13,117 @@ use faun_machine::targets::Target;
 use crate::args::Stage;
 use crate::resolve_packages;
 
-/// Print `stage` of the program at `source`: all of it, or the definition
-/// called `only`.
+impl Stage {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Barb => "barb",
+            Self::Machine => "machine",
+            Self::Claims => "claims",
+            Self::Target => "target",
+        }
+    }
+
+    pub(crate) fn passes(self) -> Vec<&'static str> {
+        match self {
+            Self::Barb => barb::pass_names().chain(["for-target"]).collect(),
+            Self::Machine => faun_machine::MACHINE_PASSES.to_vec(),
+            Self::Claims => vec!["place", "elide"],
+            Self::Target => faun_machine::targets::PREPARATION_PASSES.to_vec(),
+        }
+    }
+}
+
+pub(crate) const STAGES: [Stage; 4] = [Stage::Barb, Stage::Machine, Stage::Claims, Stage::Target];
+
+pub(crate) fn list_passes() {
+    for stage in STAGES {
+        println!("{}: {}", stage.name(), stage.passes().join(" "));
+    }
+}
+
+/// A borrowed result. Only the requested snapshots need rendering.
+pub(crate) enum View<'a> {
+    Barb(&'a barb::Program),
+    Optimized(&'a barb::Optimized),
+    Machine(&'a Program),
+}
+
+impl View<'_> {
+    pub(crate) fn render(&self, only: Option<&str>) -> Result<String, Diagnostic> {
+        let text = match self {
+            Self::Barb(program) => program.render(),
+            Self::Optimized(program) => program.render(),
+            Self::Machine(program) => return rendered(program, only),
+        };
+        match only {
+            Some(name) => barb_definition(&text, name),
+            None => Ok(text),
+        }
+    }
+}
+
+pub(crate) fn visit(
+    stage: Stage,
+    source: &Path,
+    target: &dyn Target,
+    mut observe: impl FnMut(&'static str, View<'_>),
+) -> Result<(), Diagnostic> {
+    let platform = faun_driver::platform(target);
+    let packages = resolve_packages(source)?;
+    let checked = faun_frontend::lower_to_barb_using(source, &platform, packages)?;
+    if stage == Stage::Barb {
+        observe("input", View::Barb(&checked.output));
+        let optimized =
+            faun_driver::optimize_watched(checked.output, target, &mut |name, program| {
+                observe(name, View::Barb(program))
+            });
+        observe("for-target", View::Optimized(&optimized));
+        return Ok(());
+    }
+    let optimized = faun_driver::optimize(checked.output, target);
+    if stage == Stage::Machine {
+        observe("input", View::Optimized(&optimized));
+        faun_driver::lower_to_machine_ir_watched(&optimized, target, &mut |name, program| {
+            observe(name, View::Machine(program))
+        })?;
+        return Ok(());
+    }
+    let machine = faun_driver::lower_to_machine_ir(&optimized, target)?;
+    observe("input", View::Machine(&machine));
+    let mut watch = |name, program: &Program| observe(name, View::Machine(program));
+    if stage == Stage::Claims {
+        target.with_claims_watched(&machine, &mut watch);
+    } else {
+        target
+            .prepare_watched(&machine, &mut watch)
+            .map_err(Diagnostic::new)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn emit(
     stage: Stage,
     source: &Path,
     target: &dyn Target,
     only: Option<&str>,
+    after: Option<&str>,
 ) -> Result<(), Diagnostic> {
-    let platform = faun_driver::platform(target);
-    let packages = resolve_packages(source)?;
-    let checked = faun_frontend::lower_to_barb_using(source, &platform, packages)?;
-    let barb = faun_driver::optimize(checked.output, target);
-    let machine = || faun_driver::lower_to_machine_ir(&barb, target);
-    let text = match stage {
-        Stage::Barb => {
-            let text = barb.render();
-            match only {
-                Some(name) => barb_definition(&text, name)?,
-                None => text,
-            }
+    let passes = stage.passes();
+    let pass = after.unwrap_or_else(|| passes.last().expect("each stage has passes"));
+    if !passes.contains(&pass) {
+        return Err(
+            Diagnostic::new(format!("no pass named `{pass}` in {}", stage.name()))
+                .help(format!("choose from {}", passes.join(", "))),
+        );
+    }
+    let mut output = None;
+    visit(stage, source, target, |name, view| {
+        if name == pass {
+            output = Some(view.render(only));
         }
-        Stage::Machine => rendered(&machine()?, only)?,
-        Stage::Claims => rendered(&target.with_claims(&machine()?), only)?,
-        Stage::Target => {
-            let prepared = target.prepare(&machine()?).map_err(Diagnostic::new)?;
-            rendered(&prepared, only)?
-        }
-    };
+    })?;
+    let text =
+        output.ok_or_else(|| Diagnostic::compiler_bug(format!("missing pass `{pass}`")))??;
     print!("{text}");
     Ok(())
 }

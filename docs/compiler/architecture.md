@@ -43,8 +43,22 @@ driver that runs the line depends on no target, and the command chooses
 the target. Barb is a crate of its own so that its interface is only what
 is `pub`, and a change below Barb rebuilds neither it nor the frontend.
 
-`faun emit barb FILE`, `faun emit machine FILE` and `faun emit target FILE`
-print each stage, and `--only NAME` prints one definition of it.
+## Inspecting a program
+
+`faun emit --list-passes` lists the passes in execution order for each
+stage. Use `--after` to see a pass's output and `--only` to follow one
+definition. Without `--after`, the command prints the end of the stage.
+
+```sh
+faun emit barb examples/hello.fn --after inline
+faun emit machine examples/hello.fn --after simplify
+faun emit claims examples/hello.fn --after place
+faun emit target examples/hello.fn --only 'main!'
+```
+
+The claims view shows ownership operations on machine IR before fitting
+function boundaries. Target preparation fits those boundaries first and
+places claims during legalization.
 
 ## Rationale
 
