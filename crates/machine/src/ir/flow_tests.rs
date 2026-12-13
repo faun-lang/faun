@@ -408,3 +408,42 @@ fn excludes_nested_region_operands() {
     let live = ownership::Liveness::of(&p, body, &ownership::Addresses::of(&p));
     assert!(!live.last_times(one, 3, 1), "the loop reads one twice");
 }
+
+#[test]
+fn nested_walk_resumes_after_empty_regions_and_keeps_results_paired() {
+    let (mut p, main) = Program::new("main");
+    let mut first_id = None;
+    let mut then_id = None;
+    let mut else_id = None;
+    let mut last_id = None;
+    p.define(main, |b, _| {
+        let first = b.constant(Class::Word, 1);
+        first_id = Some(first);
+        b.if_(
+            first,
+            &[],
+            |b| {
+                then_id = Some(b.constant(Class::Word, 2));
+                b.yield_(&[]);
+            },
+            |b| {
+                b.loop_(&[], &[], |b, _| b.break_(&[]));
+                else_id = Some(b.constant(Class::Word, 3));
+                b.yield_(&[]);
+            },
+        );
+        let last = b.constant(Class::Word, 4);
+        last_id = Some(last);
+        b.ret(&[last]);
+    });
+    let body = p.function(main).body().unwrap();
+    let constants = p.every(body).filter_map(|op| match *op {
+        Op::Constant { value } => Some(value),
+        _ => None,
+    });
+    assert!(constants.eq([1, 3, 2, 4]));
+    let results = p
+        .walk_within(body)
+        .flat_map(|(_, results)| results.iter().copied());
+    assert!(results.map(Some).eq([first_id, else_id, then_id, last_id]));
+}
