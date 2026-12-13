@@ -96,12 +96,11 @@ faun report "$file" --target mos6502-sim65
 1. **What can the value be?** `emit barb --facts` annotates optimized
    types, functions and expressions. Use `--only tree` to isolate the
    builder or `report --only Tree` to inspect the type and its layout.
-   Bounds are inclusive, so
-   `0..255` fits a byte and `1..` has no known upper limit. A tag bounds
-   the constructor index. For `Tree`, tag 0 is `Leaf` and 1 is `Node`.
+   Bounds are inclusive. `0..255` fits a byte and `1..` has no known
+   upper limit. A tag bounds the constructor index.
+   For `Tree`, tag 0 is `Leaf` and 1 is `Node`.
    Both children can hold either tag. This says nothing about tree depth.
-   Missing bounds give no useful restriction. `emit barb --facts` puts
-   the same evidence next to the code. Earlier snapshots have different
+   Missing bounds give no useful restriction. Earlier snapshots have different
    expressions, so only final Barb accepts annotations.
 2. **What fits?** Machine lowering uses the demanded types, field bounds,
    recursion and target limits. The report shows why a recursive `Tree`
@@ -179,8 +178,15 @@ does neither.
   contract once. Reporting reads result paths directly from optimized
   Barb without changing the contracts.
 - `machine/src/ir/legalize.rs` reads the fitted contracts after claims
-  placement. The report uses the region, cell reuse and buffer uniqueness
-  plans and byte-borrow analysis from this pass. See [memory](memory.md) for the runtime checks.
+  placement. Legalization records storage choices as it emits operations.
+  The report follows the resulting calls to summarize effects. See
+  [memory](memory.md) for the runtime checks.
+
+To test an optimization, use `support::storage_report` as in
+[`compiler/storage.rs`](../../crates/cli/tests/compiler/storage.rs).
+Look up the surviving function with `report.function(name)`. Use
+`site_count` for direct operations, `has_effect` for behavior across calls
+and `borrows_parameter` for a zero-based machine parameter.
 
 ## Rationale
 
