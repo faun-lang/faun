@@ -6,13 +6,17 @@
 
 pub mod bytes;
 pub mod code;
+mod prepare;
+
+pub use prepare::PREPARATION_PASSES;
+use prepare::prepare_watching;
 
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::ir::natural::{Heap, ReferenceCounts, WordAccess};
-use crate::ir::{Budget, Class, Layout, Op, Program, RegisterShifts, Returns, ValueId, Watch};
+use crate::ir::natural::{Heap, WordAccess};
+use crate::ir::{Budget, Class, Layout, Op, Program, Returns, ValueId, Watch};
 
 /// How much room a target has for a program's code. Where it is scarce the
 /// shared runtime calls a routine for what it otherwise does inline, and
@@ -284,195 +288,6 @@ pub trait Target: fmt::Debug {
             accepts_op(self, program, op, results)?;
         }
         self.limits(program)
-    }
-}
-
-fn runtime_config(target: &(impl Target + ?Sized)) -> crate::ir::natural::Config {
-    let ample = target.code_space() == CodeSpace::Ample;
-    crate::ir::natural::Config {
-        word_bits: target.word(),
-        heap: target.heap(),
-        inline_small: ample,
-        // The call for reference counts is smaller than the inline common case.
-        reference_counts: if ample {
-            ReferenceCounts::Inline
-        } else {
-            ReferenceCounts::Calls
-        },
-        join_routines: ample && target.budget().carries(6, 2),
-        digit_runs: target.runs_digits(),
-        size_classes: ample,
-        word_access: target.word_access(),
-        blocks: target.blocks(),
-    }
-}
-
-/// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 20] = [
-    "shifts",
-    "split",
-    "fit",
-    "merge-ifs",
-    "fit-prune",
-    "comparisons",
-    "legalize",
-    "high-products",
-    "digit-shifts",
-    "blocks",
-    "final-fronts",
-    "final-simplify",
-    "final-common",
-    "final-merge-ifs",
-    "final-prune",
-    "choices",
-    "remainders",
-    "steady",
-    "counters",
-    "rotate",
-];
-
-fn prepare_watching<T: Target + ?Sized>(
-    target: &T,
-    program: &Program,
-    watch: Watch<'_>,
-    report: Option<&mut crate::ir::Report>,
-) -> Result<Program, String> {
-    let [_, _, _, _, _, _, legal, ..] = PREPARATION_PASSES;
-    let [.., choices, remainders, steady, counters, rotate] = PREPARATION_PASSES;
-    let program = &fitted(target, program, watch)?;
-    let mut prepared = crate::ir::legalize_reporting(program, runtime_config(target), report)?;
-    // Known word constants need the target width even without layout-dependent
-    // runtime objects.
-    let word_bits = target.word();
-    prepared.bind_layout(Layout { word_bits })?;
-    watch(legal, &prepared);
-    let prepared = expanded(target, prepared, watch);
-    let prepared = optimized(target, &prepared, watch);
-    let prepared = if target.chooses_over_branches() {
-        crate::ir::choose(&prepared)
-    } else {
-        prepared
-    };
-    watch(choices, &prepared);
-    // Sharing a variable quotient in the digit runtime raises wasm32 fuel.
-    let prepared = if target.multiplies_faster_than_it_divides() {
-        crate::ir::remainders(&prepared, target.word())
-    } else {
-        prepared
-    };
-    watch(remainders, &prepared);
-    let prepared = crate::ir::steady(&prepared);
-    watch(steady, &prepared);
-    // A 16-bit machine decrements a count and tests it for zero in fewer
-    // cycles than it compares two words: the NES `touch` kernel ran 11%
-    // more cycles with one counter.
-    let prepared = if target.word() >= 32 {
-        crate::ir::counters(&prepared)
-    } else {
-        prepared
-    };
-    watch(counters, &prepared);
-    let prepared = crate::ir::rotate(&prepared);
-    watch(rotate, &prepared);
-    crate::ir::validate(&prepared).map_err(|error| format!("after rotating loops: {error}"))?;
-    target.accepts(&prepared)?;
-    Ok(prepared)
-}
-
-/// The machine tier's schedule run again over a legalized `program`.
-fn optimized<T: Target + ?Sized>(target: &T, program: &Program, watch: Watch<'_>) -> Program {
-    let [.., fronts, simplify, common, merge, prune, _, _, _, _, _] = PREPARATION_PASSES;
-    // Legalizing tests a natural's tag for each operation on it, so a sum and
-    // the release of what it consumed test one tag twice.
-    let merging = crate::ir::Merging {
-        name: merge,
-        transfers: target.budget().transfers(),
-        word_bits: target.word(),
-    };
-    let names = [fronts, simplify, common, prune];
-    let optimization = crate::ir::Optimization::Legalized {
-        constant_division_bits: target
-            .cheap_high_product_bits()
-            .min(target.reciprocal_division_bits()),
-    };
-    crate::ir::optimize_watched(program, optimization, Some(merging), names, watch)
-}
-
-/// `program` with what `target` cannot hold in a word or pass at a boundary
-/// rewritten, ready to legalize.
-fn fitted<T: Target + ?Sized>(
-    target: &T,
-    program: &Program,
-    watch: Watch<'_>,
-) -> Result<Program, String> {
-    let [shifts, split, fit, merge, pruned, comparisons, ..] = PREPARATION_PASSES;
-    crate::ir::validate_between_passes(program)?;
-    let layout = Layout {
-        word_bits: target.word(),
-    };
-    accepts_layout(target.name(), layout, program)?;
-    let (word, widest) = (target.word(), target.widest());
-    let program = crate::ir::expand_shifts(program, word, widest, register_shifts(target));
-    watch(shifts, &program);
-    let program = crate::ir::split(&program, word, widest);
-    watch(split, &program);
-    crate::ir::validate_between_passes(&program)
-        .map_err(|error| format!("after splitting: {error}"))?;
-    let program = crate::ir::fit(&program, target.budget());
-    watch(fit, &program);
-    let program = crate::ir::merge_ifs(&program, target.budget().transfers(), target.word());
-    watch(merge, &program);
-    // Splitting and fitting leave work on naturals that nothing reads, which
-    // legalizing would write as calls that stay.
-    let program = crate::ir::prune(&program);
-    watch(pruned, &program);
-    let program = crate::ir::lower_word_comparisons(&program, target.word()).unwrap_or(program);
-    watch(comparisons, &program);
-    Ok(program)
-}
-
-/// `prepared` with what `target` has no instruction for written out: a
-/// product's high word, a shift of a natural's digits and block operations.
-fn expanded<T: Target + ?Sized>(target: &T, prepared: Program, watch: Watch<'_>) -> Program {
-    let [_, _, _, _, _, _, _, products, digits, blocks, ..] = PREPARATION_PASSES;
-    // Targets without a double-width multiply use half-word products.
-    let prepared = if target.multiplies_wide() {
-        prepared
-    } else {
-        crate::ir::expand_high_products(&prepared, target.word())
-    };
-    watch(products, &prepared);
-    // Targets without register shifts move natural digits one bit at a time.
-    let prepared = if target.shifts_by_register() {
-        prepared
-    } else {
-        let word = target.word();
-        crate::ir::expand_shifts(&prepared, word, word, RegisterShifts::Unavailable)
-    };
-    watch(digits, &prepared);
-    let prepared = crate::ir::block::expand_blocks(&prepared, target.blocks(), block_words(target));
-    watch(blocks, &prepared);
-    // Targets with no instruction that chooses write a select as a branch.
-    if target.chooses() {
-        prepared
-    } else {
-        crate::ir::expand_selects(&prepared)
-    }
-}
-
-fn block_words(target: &(impl Target + ?Sized)) -> crate::ir::block::Words {
-    let word_bits = target.word();
-    match target.word_access() {
-        WordAccess::Anywhere => crate::ir::block::Words::Anywhere { word_bits },
-        WordAccess::Aligned => crate::ir::block::Words::Aligned { word_bits },
-    }
-}
-
-fn register_shifts(target: &(impl Target + ?Sized)) -> RegisterShifts {
-    if target.shifts_by_register() {
-        RegisterShifts::Supported
-    } else {
-        RegisterShifts::Unavailable
     }
 }
 
