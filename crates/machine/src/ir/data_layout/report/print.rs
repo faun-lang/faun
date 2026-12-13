@@ -219,6 +219,7 @@ impl Display for Function {
             }
         }?;
         self.storage.fmt(out)?;
+        self.summary.fmt(out)?;
         for (action, count) in &self.sites {
             let unit = if *count == 1 { "site" } else { "sites" };
             writeln!(out, "  Storage: {action} ({count} {unit})")?;
