@@ -45,7 +45,7 @@ pub(super) struct Guarded {
 
 /// What the branches above each comparison and each difference stopping at
 /// zero answered of it.
-pub(super) fn implied(program: &Program, wrote: &Wrote) -> Guarded {
+pub(super) fn implied(program: &Program, wrote: &Wrote<'_>) -> Guarded {
     let mut walk = Walk {
         program,
         wrote,
@@ -69,7 +69,7 @@ pub(super) fn implied(program: &Program, wrote: &Wrote) -> Guarded {
 
 struct Walk<'a> {
     program: &'a Program,
-    wrote: &'a Wrote,
+    wrote: &'a Wrote<'a>,
     branch_returns: Vec<Option<u64>>,
     never_stops: Vec<bool>,
     /// The number each value is, where it is written as one.
@@ -224,14 +224,11 @@ impl Walk<'_> {
     /// `right` is.
     fn answer(&self, relation: Relation, left: ValueId, right: ValueId) -> Option<u64> {
         if relation == Relation::Less
-            && let Some((
-                Op::Binary {
-                    op: Binary::Monus,
-                    left: minuend,
-                    ..
-                },
-                ..,
-            )) = self.wrote.0[right.index()]
+            && let Some(Op::Binary {
+                op: Binary::Monus,
+                left: minuend,
+                ..
+            }) = self.wrote.op(right)
             && self.same[minuend.index()] == left
         {
             return Some(0);

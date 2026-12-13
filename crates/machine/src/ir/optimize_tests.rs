@@ -112,6 +112,30 @@ fn preserves_tag_arm_order_when_fusing() {
 }
 
 #[test]
+fn fuses_a_test_of_the_second_branch_result() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let three = opaque(b, 3);
+        let five = b.constant(Class::Word, 5);
+        let test = b.compare(Relation::Less, three, five);
+        let zero = b.constant(BIT, 0);
+        let one = b.constant(BIT, 1);
+        let tags = b.if_(
+            test,
+            &[BIT, BIT],
+            |b| b.yield_(&[zero, one]),
+            |b| b.yield_(&[one, zero]),
+        );
+        let asks = b.compare(Relation::Equal, tags[1], zero);
+        let answer = arms(b, asks);
+        b.ret(&[answer]);
+    });
+    let held = settled(&p);
+    assert_eq!(count(&held, is_if), 1);
+    assert_eq!(returns(&held), BigUint::from(20u8));
+}
+
+#[test]
 fn skips_fusing_noncomparison_tag() {
     let held = settled(&tagged([1, 1]));
     assert_eq!(count(&held, is_if), 2, "neither branch is the other");

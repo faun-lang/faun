@@ -63,8 +63,8 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
     rewrite::rebuild(source, &mut pass)
 }
 
-struct Simplify {
-    wrote: Wrote,
+struct Simplify<'a> {
+    wrote: Wrote<'a>,
     pushes: HashMap<ValueId, Pushed>,
     singletons: Singletons,
     steps: Vec<Option<Step>>,
@@ -93,7 +93,7 @@ struct Step {
     width: Option<u16>,
 }
 
-impl rewrite::Pass for Simplify {
+impl rewrite::Pass for Simplify<'_> {
     fn exit(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -202,15 +202,11 @@ impl rewrite::Pass for Simplify {
                 self.append_singleton(rebuild, b, operands, shape, results)
             }
             Op::CellField { cell, index, shape } => {
-                let Some((
-                    Op::Cell {
-                        fields,
-                        shape: created,
-                        ..
-                    },
-                    _,
-                    _,
-                )) = self.wrote.0[cell.index()]
+                let Some(Op::Cell {
+                    fields,
+                    shape: created,
+                    ..
+                }) = self.wrote.op(cell)
                 else {
                     return false;
                 };
@@ -232,7 +228,7 @@ impl rewrite::Pass for Simplify {
                 true
             }
             Op::CellTag { cell } => {
-                let Some((Op::Cell { tag, .. }, _, _)) = self.wrote.0[cell.index()] else {
+                let Some(Op::Cell { tag, .. }) = self.wrote.op(cell) else {
                     return false;
                 };
                 let bounded = b.constant(Class::Word, u64::from(tag));
@@ -440,7 +436,7 @@ fn shifting(
     true
 }
 
-impl Simplify {
+impl Simplify<'_> {
     /// The value a select chooses where its condition is known or its two
     /// values are one.
     fn chosen(
@@ -600,10 +596,9 @@ enum BranchValue {
     Before(ValueId),
 }
 
-#[derive(Clone)]
-struct Branch<T> {
+struct Branch {
     regions: [RegionId; 2],
-    results: T,
+    results: Range,
 }
 
 enum ArmOrder {
@@ -616,50 +611,72 @@ struct BranchTest {
     order: ArmOrder,
 }
 
-/// What wrote each value, and which of its results the value is, which is
-/// what lets one instruction be read together with the ones it reads.
-struct Wrote(
-    Vec<Option<(Op, Class, usize)>>,
-    Vec<Vec<Branch<Vec<ValueId>>>>,
-);
+/// Instruction positions are stable for the lifetime of the input. Store
+/// them one-based so a parameter with no defining instruction takes the
+/// same four bytes as any other value.
+struct Wrote<'a> {
+    source: &'a Program,
+    definitions: Vec<Option<std::num::NonZeroU32>>,
+    branches: HashMap<ValueId, Vec<Branch>>,
+}
 
-impl Wrote {
-    fn of(source: &Program) -> Self {
-        let mut bounded = vec![None; source.values_count()];
-        let mut branches = vec![Vec::new(); source.values_count()];
-        for function in source.functions() {
-            let Some(body) = function.body() else {
-                continue;
-            };
-            for (op, results) in every(source, body) {
-                if let Op::If {
-                    condition,
-                    then_region,
-                    else_region,
-                } = op
-                    && !results.is_empty()
-                {
-                    branches[condition.index()].push(Branch {
-                        regions: [then_region, else_region],
-                        results: results.clone(),
-                    });
-                }
-                for (at, value) in results.into_iter().enumerate() {
-                    bounded[value.index()] = Some((op, source.class(value), at));
+impl<'a> Wrote<'a> {
+    fn of(source: &'a Program) -> Self {
+        let mut wrote = Self {
+            source,
+            definitions: vec![None; source.values_count()],
+            branches: HashMap::default(),
+        };
+        // Visit live regions in the original order. Earlier branches
+        // testing the same condition can provide an arm's result.
+        let mut stack = Vec::new();
+        for body in source.bodies() {
+            stack.push(body);
+            while let Some(region) = stack.pop() {
+                for i in source.region(region).ops.range() {
+                    wrote.record(i, &mut stack);
                 }
             }
         }
-        Self(bounded, branches)
+        wrote
     }
 
-    fn branches_for(&self, condition: ValueId) -> Vec<Branch<&[ValueId]>> {
-        self.1[condition.index()]
-            .iter()
-            .map(|branch| Branch {
-                regions: branch.regions,
-                results: branch.results.as_slice(),
-            })
-            .collect()
+    fn record(&mut self, i: usize, stack: &mut Vec<RegionId>) {
+        let results = self.source.results[i];
+        match self.source.ops[i] {
+            Op::If {
+                condition,
+                then_region,
+                else_region,
+            } => {
+                let regions = [then_region, else_region];
+                stack.extend(regions);
+                if !results.is_empty() {
+                    self.branches
+                        .entry(condition)
+                        .or_default()
+                        .push(Branch { regions, results });
+                }
+            }
+            Op::Loop { body, .. } => stack.push(body),
+            _ => {}
+        }
+        let id = std::num::NonZeroU32::new(u32::try_from(i + 1).expect("instruction within 4G"));
+        for value in self.source.values(results) {
+            self.definitions[value.index()] = id;
+        }
+    }
+
+    fn index(&self, value: ValueId) -> Option<usize> {
+        usize::try_from(self.definitions[value.index()]?.get() - 1).ok()
+    }
+
+    fn op(&self, value: ValueId) -> Option<Op> {
+        Some(self.source.ops[self.index(value)?])
+    }
+
+    fn typed(&self, value: ValueId) -> Option<(Op, Class)> {
+        Some((self.op(value)?, self.source.class(value)))
     }
 
     /// An arm can reuse an earlier branch's results under the same condition.
@@ -670,7 +687,11 @@ impl Wrote {
     ) -> [Vec<(ValueId, BranchValue)>; 2] {
         let source = rebuild.source();
         let mut sides: [Vec<(ValueId, BranchValue)>; 2] = [Vec::new(), Vec::new()];
-        for Branch { regions, results } in self.branches_for(condition) {
+        let Some(branches) = self.branches.get(&condition) else {
+            return sides;
+        };
+        for &Branch { regions, results } in branches {
+            let results = source.values(results);
             if results.iter().all(|&was| rebuild.standing(was).is_none()) {
                 continue;
             }
@@ -697,7 +718,7 @@ impl Wrote {
     }
 
     fn number(&self, value: ValueId) -> Option<u64> {
-        let (op, class, _) = self.0[value.index()]?;
+        let (op, class) = self.typed(value)?;
         match op {
             Op::Constant { value } if matches!(class, Class::Word | Class::Bounded(_)) => {
                 Some(value)
@@ -713,23 +734,23 @@ impl Wrote {
             relation: Relation::Equal,
             left,
             right,
-        } = self.0[condition.index()]?.0
+        } = self.op(condition)?
         else {
             return None;
         };
         let expected = self.number(right)?;
-        let (
-            Op::If {
-                condition: test,
-                then_region,
-                else_region,
-            },
-            _,
-            at,
-        ) = self.0[left.index()]?
+        let index = self.index(left)?;
+        let Op::If {
+            condition: test,
+            then_region,
+            else_region,
+        } = source.ops[index]
         else {
             return None;
         };
+        // The builder mints all results of an instruction consecutively.
+        let first = source.values(source.results[index])[0];
+        let at = left.index() - first.index();
         let taken = self.branch_returns(source, then_region, at, expected)?;
         let otherwise = self.branch_returns(source, else_region, at, expected)?;
         match (taken, otherwise) {
@@ -769,36 +790,14 @@ impl Wrote {
 }
 
 fn within(source: &Program, regions: [RegionId; 2]) -> Vec<ValueId> {
-    regions
-        .iter()
-        .flat_map(|&region| {
-            let params = source.values(source.region(region).params).to_vec();
-            every(source, region)
-                .into_iter()
-                .flat_map(|(_, results)| results)
-                .chain(params)
-        })
-        .collect()
-}
-
-fn every(source: &Program, region: RegionId) -> Vec<(Op, Vec<ValueId>)> {
-    let mut bounded = Vec::new();
-    let mut stack = vec![region];
-    while let Some(region) = stack.pop() {
-        for (op, results) in source.walk(region) {
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => stack.extend([then_region, else_region]),
-                Op::Loop { body, .. } => stack.push(body),
-                _ => {}
-            }
-            bounded.push((*op, results.to_vec()));
+    let mut inside = Vec::new();
+    for region in regions {
+        inside.extend_from_slice(source.values(source.region(region).params));
+        for (_, results) in source.walk_within(region) {
+            inside.extend_from_slice(results);
         }
     }
-    bounded
+    inside
 }
 
 fn high_word(x: u64, y: u64, bits: u16) -> Option<u64> {
