@@ -1,0 +1,23 @@
+# Faun
+
+Read [the style guide](docs/development/STYLE.md) before changing code
+or writing about it. Follow the guide where older code differs.
+
+## Compiler changes
+
+List the facts needed to prove a change safe and those needed to decide
+whether it pays. Make each decision at the earliest tier with those facts.
+
+- **Frontend** owns source diagnostics, types and desugaring.
+- **Barb** owns value semantics, effects, recursion, logical readers and fusion.
+- **Machine IR** owns layouts, buffer aliases, capacity, claims and storage reuse.
+- **Targets** supply machine limits and own calling conventions and instructions.
+
+Check existing analyses and passes first. If a later pass exposes another
+case, reuse the rule. Carry proofs across tiers while they remain valid.
+Keep target limits explicit.
+
+Test the rewrite and a case it must decline. Inspect the next tier with
+`faun emit` and measure effects on relevant workloads and targets.
+Update [the architecture guide](docs/compiler/architecture.md#where-a-pass-belongs)
+when responsibilities change.
