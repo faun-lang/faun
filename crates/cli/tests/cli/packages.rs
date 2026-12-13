@@ -237,14 +237,8 @@ fn bool_operators_short_circuit() {
         let end = rest.find("\n\n").unwrap_or(rest.len());
         rest[..end].lines().skip(1).collect::<Vec<_>>().join("\n")
     };
-    assert_eq!(
-        body("method"),
-        "  v1 = 0\n  v2 = spin(v1)\n  Bool.or(v0, v2)"
-    );
-    assert_eq!(
-        body("named"),
-        "  v1 = 0\n  v2 = spin(v1)\n  Bool.and(v0, v2)"
-    );
+    assert_eq!(body("method"), "  v2 = spin(0)\n  Bool.or(v0, v2)");
+    assert_eq!(body("named"), "  v2 = spin(0)\n  Bool.and(v0, v2)");
     let operator = body("operator");
     assert!(operator.starts_with("  match v0\n"), "{operator}");
     assert!(!operator.contains("Bool.or"), "{operator}");
