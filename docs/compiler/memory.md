@@ -53,7 +53,7 @@ counted as any other value is.
 
 ## The layout plan
 
-`crates/core/src/ir/data_layout.rs` owns the layout choices. Lowering
+`crates/machine/src/ir/data_layout.rs` owns the layout choices. Lowering
 chooses the value form when it demands a type. After target fitting and
 claims placement, the plan uses surviving shapes to choose element
 packing, cell headers, runs and region placement. Shape IDs are kept in
@@ -64,7 +64,7 @@ header and step. Lowering asks the form to assemble a list value or
 describe a range of its elements. Buffer operations take those ranges.
 Element access and the growth and release routine keys use the form. A cell form describes its allocation, with a separate
 header layout for the tag. The switches in
-`crates/core/src/ir/data_layout/switches.rs` select the existing optional
+`crates/machine/src/ir/data_layout/switches.rs` select the existing optional
 decisions at compile time.
 
 Run `faun report --target x86_64-linux FILE` to see value layouts,

@@ -5,7 +5,7 @@
 //! when every position is known.
 
 use barb::float::Format;
-use faun_core::ir::{DataId, FunctionId};
+use faun_machine::ir::{DataId, FunctionId};
 
 use crate::machine::{
     AddImmediate, AddOp, Address, Allocated, Alu, BitfieldKind, BitmaskImmediate, FloatOp,

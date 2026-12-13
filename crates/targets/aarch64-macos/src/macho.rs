@@ -4,9 +4,9 @@
 //! signature in `__LINKEDIT` is a minimal ad-hoc SHA-256 code directory,
 //! not a library dependency or a developer identity.
 
-use faun_core::ir::{Origin, Program};
-use faun_core::targets::SymbolTable;
-use faun_core::targets::bytes::{Bytes, len32};
+use faun_machine::ir::{Origin, Program};
+use faun_machine::targets::SymbolTable;
+use faun_machine::targets::bytes::{Bytes, len32};
 use sha2::{Digest, Sha256};
 
 use crate::encode::{Code, Reloc, address_pair};
@@ -412,8 +412,8 @@ fn signature(signed: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use faun_core::programs;
-    use faun_core::targets::Target;
+    use faun_machine::programs;
+    use faun_machine::targets::Target;
 
     use crate::Aarch64Macos;
 

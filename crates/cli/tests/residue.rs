@@ -5,8 +5,8 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use faun_core::ir::Residue;
-use faun_core::targets::Target;
+use faun_machine::ir::Residue;
+use faun_machine::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
 use support::Package;
 
@@ -35,11 +35,11 @@ impl Counted {
             faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux)).unwrap();
         let barb = faun_driver::optimize(barb, &X86_64Linux);
         let mut rows = Vec::new();
-        let mut row = |pass: &'static str, program: &faun_core::ir::Program| {
+        let mut row = |pass: &'static str, program: &faun_machine::ir::Program| {
             rows.push((pass, Residue::of(program)));
         };
         let machine =
-            faun_core::lower_to_machine_ir_watched(&barb, &X86_64Linux.routines(), &mut row)
+            faun_machine::lower_to_machine_ir_watched(&barb, &X86_64Linux.routines(), &mut row)
                 .unwrap();
         X86_64Linux.prepare_watched(&machine, &mut row).unwrap();
         Self(rows)

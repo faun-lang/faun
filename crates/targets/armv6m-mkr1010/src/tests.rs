@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use faun_core::ir::evaluate::{Config, RejectHost, evaluate};
-use faun_core::ir::{
+use faun_machine::ir::evaluate::{Config, RejectHost, evaluate};
+use faun_machine::ir::{
     Binary, Builder, Class, FunctionId, Offset, Program, Relation, Returns, ValueId, Width,
 };
-use faun_core::programs::{self, abi, arithmetic, control};
-use faun_core::targets::Target;
+use faun_machine::programs::{self, abi, arithmetic, control};
+use faun_machine::targets::Target;
 
 use crate::Armv6mMkr1010;
 
@@ -40,7 +40,7 @@ fn run(programs: &[Program]) -> Vec<String> {
         .iter()
         .enumerate()
         .map(|(at, program)| {
-            faun_core::ir::validate(program).expect("a well-formed program");
+            faun_machine::ir::validate(program).expect("a well-formed program");
             Armv6mMkr1010.accepts(program).expect("an accepted program");
             let path = scratch.0.join(at.to_string());
             Armv6mMkr1010

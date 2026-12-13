@@ -4,10 +4,10 @@
 //! references stay symbolic until [`crate::encode`] lays the words out.
 
 use barb::float::Format;
-use faun_core::ir::{DataId, FunctionId};
-use faun_core::targets::code::Code;
+use faun_machine::ir::{DataId, FunctionId};
+use faun_machine::targets::code::Code;
 
-pub(crate) use faun_core::targets::code::Label;
+pub(crate) use faun_machine::targets::code::Label;
 
 /// A general or vector register, the stack pointer or the zero register.
 ///

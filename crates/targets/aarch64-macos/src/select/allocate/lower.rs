@@ -16,7 +16,7 @@ use crate::machine::{
 use crate::machine::{IndexScale, SelectOp, ZeroTest};
 use crate::select::{Arm64, BlockId, Extra, Immediate, Opcode, Selected, Terminator, VReg};
 use barb::float::Format;
-use faun_core::ir::{Direction, Offset, Width};
+use faun_machine::ir::{Direction, Offset, Width};
 use faun_regalloc::FunctionId;
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::parallel_copy::{CopySource, Move as CopyMove, MovePlan, Place};
@@ -230,7 +230,7 @@ impl<'a> Lowering<'a> {
             if let Some(function) = starts[layout.block.index()] {
                 let label = self.block_labels[layout.block.index()];
                 self.asm
-                    .starts(faun_core::ir::FunctionId::at(function.index()), label);
+                    .starts(faun_machine::ir::FunctionId::at(function.index()), label);
                 if self.opened[layout.block.index()] {
                     self.open_frame(function);
                 }

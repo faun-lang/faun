@@ -1,10 +1,10 @@
 use super::{TARGET, shared};
-use faun_core::ir::{Binary, Class, FunctionId, Program, ShapeId};
-use faun_core::programs::{self, CELLS};
-use faun_core::targets::Target;
-use faun_core::{ir, targets};
+use faun_machine::ir::{Binary, Class, FunctionId, Program, ShapeId};
+use faun_machine::programs::{self, CELLS};
+use faun_machine::targets::Target;
+use faun_machine::{ir, targets};
 
-#[path = "../../../../core/tests/support/runtime_lifetimes.rs"]
+#[path = "../../../../machine/tests/support/runtime_lifetimes.rs"]
 mod fixture;
 
 const W: Class = Class::Word;

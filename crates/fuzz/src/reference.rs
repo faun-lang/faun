@@ -9,9 +9,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use faun_core::ir::evaluate::{self, Error, Host, HostResult, Memory};
-use faun_core::ir::natural::live_objects;
-use faun_core::targets::Target;
+use faun_machine::ir::evaluate::{self, Error, Host, HostResult, Memory};
+use faun_machine::ir::natural::live_objects;
+use faun_machine::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
 use num_bigint::BigUint;
 
@@ -56,7 +56,7 @@ impl Target for Word32 {
         X86_64Linux.provides(routine)
     }
 
-    fn emit(&self, _: &faun_core::ir::Program) -> Vec<u8> {
+    fn emit(&self, _: &faun_machine::ir::Program) -> Vec<u8> {
         unreachable!("the interpreter runs a 32-bit program; nothing emits one")
     }
 }
@@ -255,18 +255,18 @@ fn prepared(
     barb: barb::Program,
     schedule: Schedule,
     target: &dyn Target,
-) -> Result<faun_core::ir::Program, String> {
+) -> Result<faun_machine::ir::Program, String> {
     let routines = target.routines();
-    let facts = faun_core::ir::barb_target(&barb, &routines);
+    let facts = faun_machine::ir::barb_target(&barb, &routines);
     let optimized = match schedule {
-        Schedule::Run | Schedule::RunAt32 => faun_core::optimize(barb, &routines),
+        Schedule::Run | Schedule::RunAt32 => faun_machine::optimize(barb, &routines),
         Schedule::Skipped => barb::test_support::unoptimized(barb, &facts),
     };
     // A fact a call breaks is wrong for some run, which may not be this one.
     if let Some(call) = barb::test_support::unheld_call(&optimized, &facts) {
         panic!("a call breaks Barb's facts: {call}");
     }
-    faun_core::lower_to_machine_ir(&optimized, &routines)
+    faun_machine::lower_to_machine_ir(&optimized, &routines)
         .and_then(|machine| target.prepare(&machine))
 }
 
@@ -283,8 +283,8 @@ fn exited(evaluation: &evaluate::Evaluation, output: Vec<u8>) -> Observation {
 
 /// Puts the program's name and its size in its globals, as its arguments.
 /// Returns where their addresses are, each a word of `word_bits`.
-fn place_arguments(program: &mut faun_core::ir::Program, size: u64, word_bits: u16) -> u64 {
-    let address = |program: &mut faun_core::ir::Program, bytes: &[u8]| {
+fn place_arguments(program: &mut faun_machine::ir::Program, size: u64, word_bits: u16) -> u64 {
+    let address = |program: &mut faun_machine::ir::Program, bytes: &[u8]| {
         let data = program.global(bytes);
         let base = evaluate::globals_base(program).expect("a small program");
         base + u64::from(program.datum(data).start)

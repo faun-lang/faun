@@ -2,7 +2,7 @@
 //! be empty is left out entirely.
 
 use super::{Code, END, F64, FUNC_TYPE, I32, I32_CONST, I64};
-use faun_core::targets::bytes::{Bytes, len32};
+use faun_machine::targets::bytes::{Bytes, len32};
 
 /// A module must list its sections in this order.
 const TYPE: u8 = 1;
@@ -177,12 +177,12 @@ fn pages(code: &Code) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use faun_core::targets::Target;
+    use faun_machine::targets::Target;
 
     use super::*;
 
     fn hello() -> Vec<u8> {
-        crate::Wasm32Wasi.emit(&faun_core::programs::hello_world())
+        crate::Wasm32Wasi.emit(&faun_machine::programs::hello_world())
     }
 
     #[test]
@@ -210,7 +210,7 @@ mod tests {
     fn hello_world_fits_in_one_page() {
         assert_eq!(
             pages(&super::super::lower::lower(
-                &faun_core::programs::hello_world()
+                &faun_machine::programs::hello_world()
             )),
             1
         );

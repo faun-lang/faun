@@ -4,8 +4,8 @@
 //! A step then costs what it writes, not the whole list.
 mod support;
 
-use faun_core::targets::Target;
-use faun_mos6502_sim65::Mos6502Sim65;
+use faun_machine::targets::Target;
+use faun_mos6502::Mos6502Sim65;
 use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
 use support::{Counted, Package, run_counting_fuel};
@@ -328,7 +328,7 @@ fn assert_written_over(package: &Package) {
         let platform = faun_driver::platform(target);
         let barb = faun_frontend::lower_to_barb(&package.entry(), &platform).unwrap();
         let routines = target.routines();
-        faun_core::lower_to_machine_ir(&faun_core::optimize(barb, &routines), &routines)
+        faun_machine::lower_to_machine_ir(&faun_machine::optimize(barb, &routines), &routines)
             .unwrap()
             .render()
     };

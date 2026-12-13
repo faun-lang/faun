@@ -12,14 +12,14 @@
 use super::{Body, CALL, Code, DROP, END, F64, I32, I32_CONST, I64, Segment};
 use crate::WORD_BITS;
 use barb::float::{Float, Format, Operation};
-use faun_core::ir::block::{Block, BlockKind};
-use faun_core::ir::word_rotates::{self as rotates, Rotate};
-use faun_core::ir::{
+use faun_machine::ir::block::{Block, BlockKind};
+use faun_machine::ir::word_rotates::{self as rotates, Rotate};
+use faun_machine::ir::{
     Binary, Class, DataId, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program,
     Range, RegionId, Relation, Returns, Terminator, ValueId, Width,
 };
-use faun_core::platform::WideFloat;
-use faun_core::targets::bytes::{Bytes, len32};
+use faun_machine::platform::WideFloat;
+use faun_machine::targets::bytes::{Bytes, len32};
 
 /// The first directory the runner passes, which is where the program runs.
 const PREOPENED: i32 = 3;
@@ -252,7 +252,7 @@ enum Source {
     reason = "memory scratch and import indices must be planned before bodies"
 )]
 pub(crate) fn lower(program: &Program) -> Code {
-    let is_bounded = faun_core::ir::conversions_taking_nothing(program);
+    let is_bounded = faun_machine::ir::conversions_taking_nothing(program);
     let bits_read = low_bits_read(program, &is_bounded);
     let plan = Plan::new(program, &bits_read);
 
@@ -2171,16 +2171,16 @@ fn written_runs(bytes: &[u8], offset: u32) -> Vec<Segment> {
 mod tests {
     use super::*;
 
-    fn entry(build: impl FnOnce(&mut faun_core::ir::Builder)) -> Program {
+    fn entry(build: impl FnOnce(&mut faun_machine::ir::Builder)) -> Program {
         let (mut program, main) = Program::new("main");
         program.define(main, |b, _| build(b));
-        faun_core::ir::validate(&program).unwrap();
+        faun_machine::ir::validate(&program).unwrap();
         program
     }
 
     #[test]
     fn hello_world_needs_no_exit_call() {
-        let code = lower(&faun_core::programs::hello_world());
+        let code = lower(&faun_machine::programs::hello_world());
         assert_eq!(code.imports, ["fd_write"], "no proc_exit");
         assert_eq!(code.bodies[0].locals, 0, "constants need no locals");
 
@@ -2198,7 +2198,7 @@ mod tests {
 
     #[test]
     fn iovec_points_at_message() {
-        let code = lower(&faun_core::programs::hello_world());
+        let code = lower(&faun_machine::programs::hello_world());
         assert_eq!(code.data[0].offset, IOVECS);
         // The base, 16, is the first byte past the vector. The length is 14.
         assert_eq!(code.data[0].bytes, [16, 0, 0, 0, 14]);
@@ -2207,7 +2207,7 @@ mod tests {
 
     #[test]
     fn leaves_zeros_after_the_globals_to_memory() {
-        let program = faun_core::programs::branches_on_a_flag_it_read();
+        let program = faun_machine::programs::branches_on_a_flag_it_read();
         let code = lower(&program);
         let [globals] = code.data.as_slice() else {
             panic!("one segment, for the flag");
@@ -2244,7 +2244,7 @@ mod tests {
     #[test]
     fn zero_exit_ends_entry_without_call() {
         let (mut program, main) = Program::new("main");
-        let exit = faun_core::platform::Routines::builtin().declare(&mut program, "exit!");
+        let exit = faun_machine::platform::Routines::builtin().declare(&mut program, "exit!");
         program.define(main, |b, _| {
             let status = b.constant(Class::Word, 0);
             b.call(exit, &[status]);
@@ -2260,7 +2260,7 @@ mod tests {
     #[test]
     fn zero_exit_outside_entry_calls_proc_exit() {
         let (mut program, main) = Program::new("main");
-        let exit = faun_core::platform::Routines::builtin().declare(&mut program, "exit!");
+        let exit = faun_machine::platform::Routines::builtin().declare(&mut program, "exit!");
         let leave = program.declare_never("leave", &[]);
         program.define(leave, |b, _| {
             let status = b.constant(Class::Word, 0);
@@ -2269,7 +2269,7 @@ mod tests {
         program.define(main, |b, _| {
             b.call(leave, &[]);
         });
-        faun_core::ir::validate(&program).unwrap();
+        faun_machine::ir::validate(&program).unwrap();
 
         let code = lower(&program);
         assert_eq!(code.imports, ["proc_exit"]);

@@ -1,7 +1,7 @@
 //! What Linux does for a program: how it starts, its system calls and how it
 //! ends.
 
-use faun_core::ir::{DataId, Program};
+use faun_machine::ir::{DataId, Program};
 use faun_x86_64::{
     Alu, Condition, Emitter, MemoryWidth, Operation, ProgramUses, Reg, RegisterWidth,
     ShiftDirection, System,

@@ -11,7 +11,7 @@ mod allocate;
 use crate::machine::Reg;
 use crate::{ARG_COUNT, WORD_BITS};
 use barb::index::{Pool, Range};
-use faun_core::ir::{DataId, Offset, Program, ValueId, Width};
+use faun_machine::ir::{DataId, Offset, Program, ValueId, Width};
 
 use faun_regalloc::registers;
 pub(crate) use faun_regalloc::registers::{BlockId, InstId, Role, Timing, VReg};
@@ -371,10 +371,11 @@ type Inst = selection::Inst<Extra>;
 
 /// A function returns results in these registers and any further results
 /// on the stack.
-pub(super) const CALL_ABI: faun_core::targets::CallAbi = faun_core::targets::CallAbi::Registers {
-    arguments: ARG_COUNT,
-    results: RESULT_REGISTERS.len(),
-};
+pub(super) const CALL_ABI: faun_machine::targets::CallAbi =
+    faun_machine::targets::CallAbi::Registers {
+        arguments: ARG_COUNT,
+        results: RESULT_REGISTERS.len(),
+    };
 
 const RESULT_REGISTERS: [Reg; 8] = [
     Reg::x(0),
@@ -602,8 +603,8 @@ fn syscall_number(name: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod division_tests {
-    use faun_core::ir::{Binary, Class, Offset, Program, Width};
-    use faun_core::targets::Target;
+    use faun_machine::ir::{Binary, Class, Offset, Program, Width};
+    use faun_machine::targets::Target;
 
     use super::select_and_allocate;
     use crate::{Aarch64Macos, machine::Inst};
@@ -640,8 +641,8 @@ mod division_tests {
 #[cfg(test)]
 mod select_tests {
     use crate::machine::{Address, Inst, SelectOp};
-    use faun_core::ir::{Binary, Class, Offset, Program, Width};
-    use faun_core::programs::selects;
+    use faun_machine::ir::{Binary, Class, Offset, Program, Width};
+    use faun_machine::programs::selects;
 
     #[test]
     fn chooses_with_csel() {
@@ -702,7 +703,7 @@ mod select_tests {
 #[cfg(test)]
 mod frame_tests {
     use crate::machine::{Inst, Reg};
-    use faun_core::programs::frames;
+    use faun_machine::programs::frames;
 
     /// A call that lends its caller's slot stays a call; one that passes on
     /// a slot it borrowed may still be a jump. The slot's address is an

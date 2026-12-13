@@ -2,15 +2,13 @@
 members = [
   "crates/barb",
   "crates/cli",
-  "crates/core",
+  "crates/codegen/*",
   "crates/driver",
   "crates/frontend",
   "crates/fuzz",
-  "crates/regalloc",
+  "crates/machine",
   "crates/syntax",
   "crates/targets/*",
-  "crates/thumb",
-  "crates/x86-64",
 ]
 default-members = ["crates/cli"]
 resolver = "3"
@@ -30,15 +28,15 @@ serde = { version = "1.0.230", features = ["derive"] }
 faun-aarch64-macos = { path = "crates/targets/aarch64-macos", version = "0.1.0" }
 faun-armv6m-mkr1010 = { path = "crates/targets/armv6m-mkr1010", version = "0.1.0" }
 faun-barb = { path = "crates/barb", version = "0.1.0" }
-faun-core = { path = "crates/core", version = "0.1.0" }
 faun-driver = { path = "crates/driver", version = "0.1.0" }
 faun-frontend = { path = "crates/frontend", version = "0.1.0" }
-faun-mos6502-sim65 = { path = "crates/targets/mos6502-sim65", version = "0.1.0" }
-faun-regalloc = { path = "crates/regalloc", version = "0.1.0" }
+faun-machine = { path = "crates/machine", version = "0.1.0" }
+faun-mos6502 = { path = "crates/targets/mos6502", version = "0.1.0" }
+faun-regalloc = { path = "crates/codegen/regalloc", version = "0.1.0" }
 faun-syntax = { path = "crates/syntax", version = "0.1.0" }
-faun-thumb = { path = "crates/thumb", version = "0.1.0" }
+faun-thumb = { path = "crates/codegen/thumb", version = "0.1.0" }
 faun-wasm32-wasi = { path = "crates/targets/wasm32-wasi", version = "0.1.0" }
-faun-x86-64 = { path = "crates/x86-64", version = "0.1.0" }
+faun-x86-64 = { path = "crates/codegen/x86-64", version = "0.1.0" }
 faun-x86-64-linux = { path = "crates/targets/x86-64-linux", version = "0.1.0" }
 faun-x86-64-windows = { path = "crates/targets/x86-64-windows", version = "0.1.0" }
 

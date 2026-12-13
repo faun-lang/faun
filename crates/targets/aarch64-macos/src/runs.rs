@@ -9,7 +9,7 @@
 //! `cbnz`, which leave the carry unchanged.
 
 use crate::machine::{Builder, Inst, ProductOp, Reg, RegisterWidth, ZeroTest};
-use faun_core::ir::natural::Run;
+use faun_machine::ir::natural::Run;
 
 pub(crate) fn emit(asm: &mut Builder, run: Run) {
     match run {
