@@ -14,8 +14,8 @@ use barb::{
 use num_traits::ToPrimitive as _;
 
 use super::peeled;
-use crate::ir::lower::reachable;
 pub(super) use assess::{BufferFacts, ShownFamily, assess};
+use barb::flow::reachable;
 use graph::{Evidence, Graph, Node, Place, Site};
 pub(super) use summary::{Family, SiteLabel};
 

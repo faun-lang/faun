@@ -11,6 +11,7 @@
 
 mod affine;
 mod arithmetic;
+mod ascii;
 mod backward;
 mod bounds;
 mod budget;
@@ -21,6 +22,7 @@ mod const_eval;
 mod constant;
 mod copy;
 mod counting;
+mod decimal;
 mod descent;
 mod destinations;
 mod evaluate;
@@ -32,6 +34,7 @@ pub mod fixture;
 pub mod float;
 mod float_compare;
 mod floats;
+pub mod flow;
 mod forward;
 mod fronts;
 mod fuse;
