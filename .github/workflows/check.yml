@@ -15,11 +15,6 @@ concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: true
 
-# Keep source locations for backtraces without full debug information.
-env:
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  CARGO_PROFILE_TEST_DEBUG: line-tables-only
-
 # Check and test compile separately, clippy's build being no use to the
 # tests', so they run side by side, each with its own cache.
 jobs:
