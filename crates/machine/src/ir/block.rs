@@ -41,8 +41,16 @@ pub fn is_short(bytes: u64, word_bits: u16) -> bool {
 /// out as loops, a word at a time where `words` allows.
 #[must_use]
 pub fn expand_blocks(program: &Program, native: Native, words: Words) -> Program {
+    expand_blocks_if_needed(program, native, words).unwrap_or_else(|| program.clone())
+}
+
+pub(crate) fn expand_blocks_if_needed(
+    program: &Program,
+    native: Native,
+    words: Words,
+) -> Option<Program> {
     if !program.ops.iter().any(|op| matches!(op, Op::Block { .. })) {
-        return program.clone();
+        return None;
     }
     let shared_comparison = matches!(words, Words::Anywhere { word_bits: 32 | 64 })
         && [BlockKind::Equal, BlockKind::Difference]
@@ -53,7 +61,7 @@ pub fn expand_blocks(program: &Program, native: Native, words: Words) -> Program
                     .iter()
                     .any(|op| matches!(op, Op::Block { block, .. } if block.kind == kind))
             });
-    rewrite::rebuild(
+    Some(rewrite::rebuild(
         program,
         &mut Expansion {
             native,
@@ -63,7 +71,7 @@ pub fn expand_blocks(program: &Program, native: Native, words: Words) -> Program
                 difference: None,
             }),
         },
-    )
+    ))
 }
 
 struct Expansion {

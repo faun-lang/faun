@@ -30,16 +30,20 @@ use super::{Terminator, ValueId};
 /// `source` with each function of that shape written as a loop.
 #[must_use]
 pub fn accumulate(source: &Program) -> Program {
+    accumulate_if_needed(source).unwrap_or_else(|| source.clone())
+}
+
+pub(crate) fn accumulate_if_needed(source: &Program) -> Option<Program> {
     let uses = source.use_counts();
-    let numbers = numbers(source);
     let plans: Vec<_> = source
         .functions
         .iter_enumerated()
         .map(|(id, function)| Plan::of(source, &uses, id, function))
         .collect();
     if plans.iter().all(Option::is_none) {
-        return source.clone();
+        return None;
     }
+    let numbers = numbers(source);
     let mut output = rewrite::skeleton(source, rewrite::Declarations::of(source));
     rewrite::reserve_body_storage(source, &mut output);
     let rebuild = Rebuild::new(source);
@@ -52,7 +56,7 @@ pub fn accumulate(source: &Program) -> Program {
             None => rebuild.region(b, body, params, &mut Copied),
         });
     }
-    output
+    Some(output)
 }
 
 struct Copied;

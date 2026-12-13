@@ -55,7 +55,7 @@ pub(crate) fn optimize_lowering(
     let simplified = simplify::simplify(&fronted, optimization);
     watch("simplify", &simplified);
     let simplified = if let Some(word_bits) = word {
-        let steadied = super::steady_words::steady_words(&simplified, word_bits);
+        let steadied = super::steady_words::steady_words(simplified, word_bits);
         watch("steady-words", &steadied);
         steadied
     } else {

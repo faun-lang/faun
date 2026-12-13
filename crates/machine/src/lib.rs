@@ -91,7 +91,7 @@ fn lower_watching(
         routines.length().high,
         watch,
     );
-    let accumulated = ir::accumulate(&optimized);
+    let accumulated = ir::accumulate_if_needed(&optimized).unwrap_or(optimized);
     watch("accumulate", &accumulated);
     Ok(accumulated)
 }

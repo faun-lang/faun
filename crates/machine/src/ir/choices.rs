@@ -26,8 +26,15 @@ const CHEAP: usize = 2;
 /// and leave alike written as a choice of the values they leave with.
 #[must_use]
 pub fn choose(program: &Program) -> Program {
+    choose_if_needed(program).unwrap_or_else(|| program.clone())
+}
+
+pub(crate) fn choose_if_needed(program: &Program) -> Option<Program> {
     let defined = program.definitions();
     let chosen = chosen(program, &defined);
+    if chosen.is_empty() {
+        return None;
+    }
     let reads = program.use_counts();
     let moved = chosen
         .iter()
@@ -38,14 +45,14 @@ pub fn choose(program: &Program) -> Program {
             (reads[condition.index()] == 1).then_some((condition, op))
         })
         .collect();
-    rewrite::rebuild(
+    Some(rewrite::rebuild(
         program,
         &mut Choices {
             defined,
             moved,
             chosen,
         },
-    )
+    ))
 }
 
 /// The conditions of the `If`s to choose: in a loop, testing what was

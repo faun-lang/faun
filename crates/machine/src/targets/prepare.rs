@@ -60,11 +60,11 @@ fn fit<T: Target + ?Sized>(
     let (word, widest) = (target.word(), target.widest());
     let program = crate::ir::expand_shifts(program, word, widest, target.instructions().shifts);
     watch("shifts", &program);
-    let program = crate::ir::split(&program, word, widest);
+    let program = crate::ir::split_owned(program, word, widest);
     watch("split", &program);
     crate::ir::validate_between_passes(&program)
         .map_err(|error| format!("after splitting: {error}"))?;
-    let program = crate::ir::fit(&program, target.budget());
+    let program = crate::ir::fit_if_needed(&program, target.budget()).unwrap_or(program);
     watch("fit", &program);
     let program = crate::ir::merge_ifs(&program, target.budget().transfers(), target.word());
     watch("merge-ifs", &program);
@@ -109,8 +109,12 @@ fn expand<T: Target + ?Sized>(target: &T, prepared: Program, watch: Watch<'_>) -
         crate::ir::expand_shifts(&prepared, word, word, RegisterShifts::Unavailable)
     };
     watch("digit-shifts", &prepared);
-    let prepared =
-        crate::ir::block::expand_blocks(&prepared, instructions.blocks, block_words(target));
+    let prepared = crate::ir::block::expand_blocks_if_needed(
+        &prepared,
+        instructions.blocks,
+        block_words(target),
+    )
+    .unwrap_or(prepared);
     watch("blocks", &prepared);
     // Targets with no instruction that chooses write a select as a branch.
     if instructions.select {
@@ -133,25 +137,25 @@ fn optimize(target: &(impl Target + ?Sized), program: &Program, watch: Watch<'_>
 fn finalize(target: &(impl Target + ?Sized), prepared: Program, watch: Watch<'_>) -> Program {
     let tuning = target.tuning();
     let prepared = if tuning.prefer_select && target.instructions().select {
-        crate::ir::choose(&prepared)
+        crate::ir::choose_if_needed(&prepared).unwrap_or(prepared)
     } else {
         prepared
     };
     watch("choices", &prepared);
     // Sharing a variable quotient in the digit runtime raises wasm32 fuel.
     let prepared = if tuning.reuse_quotient {
-        crate::ir::remainders(&prepared, target.word())
+        crate::ir::remainders_if_needed(&prepared, target.word()).unwrap_or(prepared)
     } else {
         prepared
     };
     watch("remainders", &prepared);
-    let prepared = crate::ir::steady(&prepared);
+    let prepared = crate::ir::steady_if_needed(&prepared).unwrap_or(prepared);
     watch("steady", &prepared);
     // A 16-bit machine decrements a count and tests it for zero in fewer
     // cycles than it compares two words: the NES `touch` kernel ran 11%
     // more cycles with one counter.
     let prepared = if target.word() >= 32 {
-        crate::ir::counters(&prepared)
+        crate::ir::counters_owned(prepared)
     } else {
         prepared
     };
