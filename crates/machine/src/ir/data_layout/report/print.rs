@@ -17,15 +17,7 @@ impl Display for Report {
         }
         self.write_expanded_pieces(out)?;
         self.write_destination_calls(out)?;
-        writeln!(out, "\nSpecialized functions")?;
-        for variant in &self.variants {
-            writeln!(
-                out,
-                "{} -> {} ({})",
-                variant.original, variant.name, variant.reason
-            )?;
-            writeln!(out, "  {}", variant.signature.join(", "))?;
-        }
+        self.write_variants(out)?;
         if !self.families.shown.is_empty() {
             writeln!(out, "\nStored list families")?;
             for (at, family) in self.families.shown.iter().enumerate() {
@@ -50,6 +42,22 @@ impl Display for Report {
 }
 
 impl Report {
+    fn write_variants(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        if self.variants.is_empty() {
+            return Ok(());
+        }
+        writeln!(out, "\nSpecialized functions")?;
+        for variant in &self.variants {
+            writeln!(
+                out,
+                "{} -> {} ({})",
+                variant.original, variant.name, variant.reason
+            )?;
+            writeln!(out, "  {}", variant.signature.join(", "))?;
+        }
+        Ok(())
+    }
+
     fn write_expanded_pieces(&self, out: &mut Formatter<'_>) -> fmt::Result {
         let names: std::collections::BTreeSet<_> = self
             .functions
@@ -104,24 +112,21 @@ fn write_value(
         write!(out, ", {bytes} bytes")?;
     }
     let shapes = object.map_or(&[][..], |object| &object.shapes);
-    if let Some(shape) = shapes.first() {
-        write!(out, ". {shape}")?;
-    } else if value.tag == "first leaf" {
+    if value.tag == "first leaf" {
         write!(out, ". Tag comes first")?;
     }
     writeln!(out)?;
-    if let Some(shape) = shapes.first() {
-        writeln!(out, "  Why: {}, and {}.", value.reason, shape.reason)?;
-    } else {
-        writeln!(out, "  Why: {}", value.reason)?;
+    for bound in &value.bounds {
+        writeln!(out, "  Barb: {bound}")?;
     }
+    writeln!(out, "  Why: {}", value.reason)?;
     if let Some(rejected) = &value.rejected {
         rejected.fmt(out)?;
     }
     if details && !value.leaves.is_empty() {
         writeln!(out, "  Value fields: {}", value.leaves.join(", "))?;
     }
-    write_shapes(out, shapes, details, FirstShape::AlreadyShown)
+    write_shapes(out, shapes, details)
 }
 
 fn write_object(out: &mut Formatter<'_>, object: &ObjectLayout, details: bool) -> fmt::Result {
@@ -137,26 +142,17 @@ fn write_object(out: &mut Formatter<'_>, object: &ObjectLayout, details: bool) -
             object.members.join(", ")
         )?;
     }
-    write_shapes(out, &object.shapes, details, FirstShape::Show)
-}
-
-#[derive(Clone, Copy)]
-enum FirstShape {
-    Show,
-    AlreadyShown,
+    write_shapes(out, &object.shapes, details)
 }
 
 fn write_shapes(
     out: &mut Formatter<'_>,
     shapes: &[super::ObjectShape],
     details: bool,
-    first: FirstShape,
 ) -> fmt::Result {
-    for (at, shape) in shapes.iter().enumerate() {
-        if at > 0 || matches!(first, FirstShape::Show) {
-            writeln!(out, "  {shape}")?;
-            writeln!(out, "    Why: {}", shape.reason)?;
-        }
+    for shape in shapes {
+        writeln!(out, "  {shape}")?;
+        writeln!(out, "    Why: {}", shape.reason)?;
         if details && !shape.fields.is_empty() {
             writeln!(out, "    Fields: {}", shape.fields.join(", "))?;
         }
@@ -206,12 +202,20 @@ impl Display for Function {
                 Ok(())
             }
         }?;
-        self.storage.fmt(out)
+        self.storage.fmt(out)?;
+        for (action, count) in &self.sites {
+            let unit = if *count == 1 { "site" } else { "sites" };
+            writeln!(out, "  Storage: {action} ({count} {unit})")?;
+        }
+        Ok(())
     }
 }
 
 impl Display for super::ResultStorage {
     fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        if !self.facts.is_empty() {
+            writeln!(out, "  Barb: {}", self.facts.join(", "))?;
+        }
         for piece in &self.pieces {
             Display::fmt(piece, out)?;
         }
@@ -265,11 +269,11 @@ impl Display for Transfer {
             Some(Passing::Owned) => "owned",
             None => "copied",
         };
-        write!(out, "{} ({ownership} {place})", self.class)?;
-        if self.frame {
-            write!(out, ", points into the stack")?;
-        }
-        Ok(())
+        write!(
+            out,
+            "{} ({ownership} {place}), {}",
+            self.class, self.representation
+        )
     }
 }
 

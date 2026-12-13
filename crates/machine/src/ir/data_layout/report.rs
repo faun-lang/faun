@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 mod destinations;
 mod families;
+mod memory;
 mod print;
 
 use super::{Aggregate, Cause, CellForm, CellPlan, ListForm, Packing, Storage};
@@ -31,6 +32,7 @@ pub struct Report {
 
 #[derive(Debug)]
 struct ValueLayout {
+    bounds: Vec<String>,
     source: barb::TypeId,
     object: Option<TypeId>,
     name: String,
@@ -72,6 +74,7 @@ struct Rejection {
 
 #[derive(Debug)]
 struct Function {
+    sites: BTreeMap<&'static str, usize>,
     runtime: bool,
     name: String,
     params: Vec<Parameter>,
@@ -81,6 +84,7 @@ struct Function {
 
 #[derive(Clone, Debug, Default)]
 struct ResultStorage {
+    facts: Vec<String>,
     pieces: Vec<Piece>,
     destinations: Vec<Destination>,
 }
@@ -108,7 +112,7 @@ struct Transfer {
     class: String,
     passing: Option<Passing>,
     location: Location,
-    frame: bool,
+    representation: &'static str,
 }
 
 #[derive(Debug)]
@@ -179,16 +183,18 @@ impl Report {
 
     pub(in crate::ir) fn note_function(
         &mut self,
-        source: &barb::Program,
+        optimized: &barb::Optimized,
+        id: barb::FnId,
         name: &str,
-        pieces: &[barb::ReturnedPiece],
-        destinations: &[barb::DestinationResult],
     ) {
-        let pieces = pieces
+        let source = optimized.program();
+        let pieces = optimized
+            .returned_pieces(id)
             .iter()
             .map(|piece| describe_piece(source, piece))
             .collect();
-        let destinations = destinations
+        let destinations = optimized
+            .destination_results(id)
             .iter()
             .map(|result| Destination {
                 fields: describe_path(source, &result.fields),
@@ -198,6 +204,7 @@ impl Report {
         self.source_functions.insert(
             name.to_owned(),
             ResultStorage {
+                facts: optimized.function_summary(id),
                 pieces,
                 destinations,
             },
@@ -359,6 +366,7 @@ fn describe_contract(
     };
     Function {
         runtime: false,
+        sites: BTreeMap::new(),
         name: program.name(function.name).to_owned(),
         params,
         results,
@@ -397,6 +405,7 @@ fn describe_value(
     let bytes = size
         .or_else(|| range.map(|_| leaves.iter().map(|&class| bytes_of(class, word_bits)).sum()));
     Some(ValueLayout {
+        bounds: demand.facts.field_summary(demand.program, ty),
         source: ty,
         object: object_type(storage, leaves),
         name: source_name(demand.program, ty).to_owned(),
@@ -535,7 +544,13 @@ fn transfer(
             None
         },
         location,
-        frame: class.is_frame(),
+        representation: match class {
+            Class::Frame(_) => "by reference, points into the stack",
+            Class::Cell(_) | Class::Buffer(_) => "by reference",
+            Class::Natural => "small value or reference",
+            Class::Address => "address",
+            Class::Word | Class::Bounded(_) => "by value",
+        },
     }
 }
 
