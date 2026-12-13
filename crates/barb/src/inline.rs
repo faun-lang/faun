@@ -27,6 +27,19 @@ impl Default for InlineLimits {
     }
 }
 
+impl InlineLimits {
+    /// Large programs can spend the global budget early, leaving later
+    /// callers without room even for small helpers. Limit each expansion
+    /// when the average allowance falls below two full-size helpers.
+    pub(super) fn for_program(program: &Program) -> Self {
+        let mut limits = Self::default();
+        if program.functions().len() > limits.total / (2 * limits.max_callee) {
+            limits.max_callee = 64;
+        }
+        limits
+    }
+}
+
 /// Only expanding rewrites need call-graph analysis, copy costs and budgets.
 pub(super) struct Inlining {
     /// The definitions a call of is never expanded, which keeps every

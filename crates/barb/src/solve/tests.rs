@@ -1,7 +1,7 @@
 use super::super::CtorId;
 use super::super::numeric::{Function, Site, Statement};
 use super::super::octagon::{Differences, Intervals, Octagon, Zone};
-use super::{Effort, NotSettled, Solution, WIDEN, climbed, solve, solve_within};
+use super::{NotSettled, Solution, WIDEN, solve, solve_fields, solve_within};
 use crate::Bounds;
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
@@ -258,7 +258,10 @@ fn passes_itself_what_closed_form_holds() {
 #[test]
 fn climbs_to_sound_coarser_bounds() {
     let program = climbing();
-    let (climbed, solved) = (climbed::<Intervals>(&program), solve::<Intervals>(&program));
+    let plan = super::Plan::<Intervals>::new(&program);
+    let stored = super::climb_fields(&program, &plan, program.terms);
+    let climbed = super::trusted(&program, &plan, stored);
+    let solved = solve::<Intervals>(&program);
     assert!(proves_at_least(&solved, &climbed));
     let i = |solution: &Solution| {
         solution.parameter_bounds[1]
@@ -823,7 +826,7 @@ fn settles_slot_built_with_nothing_twice() {
 fn widens_everything_past_its_walks() {
     let patient = solve::<Octagon>(&climbing());
     assert!(patient.walks.iter().sum::<usize>() > 4);
-    let hasty = solve_within::<Octagon>(&climbing(), 4, Effort::Tightest).expect("settles widened");
+    let hasty = solve_within::<Octagon>(&climbing(), 4).expect("settles widened");
     assert!(proves_at_least(&patient, &hasty));
     let n = hasty.parameter_bounds[0]
         .clone()
@@ -834,7 +837,7 @@ fn widens_everything_past_its_walks() {
 #[test]
 fn stops_when_out_of_walks() {
     assert_eq!(
-        solve_within::<Octagon>(&climbing(), 0, Effort::Tightest).map(|solution| solution.walks),
+        solve_within::<Octagon>(&climbing(), 0).map(|solution| solution.walks),
         Err(NotSettled)
     );
 }
@@ -1205,6 +1208,51 @@ fn remainder_check(divisor: Bounds) -> Numeric {
     }
 }
 
+/// The comparison reads a copy of a copy. Both parameters must still
+/// share a pack, and an order passed in either direction must reach it.
+#[test]
+fn carries_parameter_order_through_copies() {
+    use crate::octagon::{Constraint, Domain, INFINITE, Sign, node};
+
+    type Orders = Differences<true, true>;
+    let mut program = remainder_check(Bounds::ANY);
+    let mut terms = Terms(0);
+    program.functions[0].evaluation = Evaluation::Body(Block {
+        statements: statements(
+            vec![terms.term(Kind::Copy(0)), terms.term(Kind::Copy(2))],
+            2,
+        ),
+        tail: terms.call(LESS, vec![3, 1], Some(less())),
+    });
+    program.terms = terms.0;
+    let plan = super::Plan::<Orders>::new(&program);
+    let layout = &plan.layouts[0];
+    assert!(layout.relates_parameters);
+    let primitive = super::Propagation::entry(&program, &plan, LESS);
+    assert!(primitive.relations.is_empty());
+    for (x, y) in [(0, 1), (1, 0)] {
+        let mut entry = super::Entry::new::<Orders>(2, layout);
+        let mut orders = Orders::top(2);
+        orders.assume(Constraint::difference(x, y, -1));
+        let inputs = super::CallInputs {
+            values: vec![Bounds::ANY; 2],
+            records: vec![None; 2],
+            relations: Some(orders),
+            unknown: vec![false; 2],
+            from_itself: false,
+        };
+        entry.merge_inputs(&inputs, None, None);
+        let Some(super::InitialState::Reachable(state)) = super::started::<Orders>(layout, &entry)
+        else {
+            panic!("either order is possible");
+        };
+        let positive = |param| node(layout.place(param).unwrap().slot, Sign::Positive);
+        let pack = &state.packs[layout.place(x).unwrap().pack];
+        assert_eq!(pack.get(positive(x), positive(y)), -1);
+        assert_eq!(pack.get(positive(y), positive(x)), INFINITE);
+    }
+}
+
 #[test]
 fn the_remainder_is_below_a_positive_divisor() {
     let positive = remainder_check(Bounds { low: 1, high: None });
@@ -1336,6 +1384,20 @@ fn external_record(known: Option<Bounds>) -> Numeric {
         terms: terms.0,
         slots: 1,
         ..Numeric::default()
+    }
+}
+
+#[test]
+fn field_layout_agrees_with_recording_every_term() {
+    for program in [
+        rebuilding_nothing(),
+        external_record(Some(Bounds::at(42))),
+        external_record(None),
+    ] {
+        let plan = super::Plan::<Intervals<true, true>>::new(&program);
+        let stored = super::climb_fields(&program, &plan, program.terms);
+        let full = super::trusted(&program, &plan, stored);
+        assert_eq!(solve_fields::<Intervals<true, true>>(&program), full.slots);
     }
 }
 

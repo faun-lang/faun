@@ -172,6 +172,10 @@ impl<R> MovePlan<R> {
         &self.moves
     }
 
+    pub(crate) fn into_moves(self) -> Vec<Move<R>> {
+        self.moves
+    }
+
     #[must_use]
     pub const fn cost(&self) -> TransitionCost {
         self.cost
@@ -253,6 +257,9 @@ fn plan_small<R: Register>(
         });
     }
 
+    if pending.is_empty() {
+        return Ok(MovePlan::empty());
+    }
     let mut moves = Vec::with_capacity(pending.len().saturating_add(1));
     while !pending.is_empty() {
         if let Some(ready) = pending.iter().position(|copy| {

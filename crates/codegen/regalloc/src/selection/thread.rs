@@ -39,6 +39,12 @@ enum Carried {
     },
 }
 
+struct Facts {
+    numbers: HashMap<VReg, u64>,
+    outside: Vec<bool>,
+    entries: Vec<bool>,
+}
+
 struct Edge {
     target: BlockId,
     args: Range,
@@ -52,20 +58,27 @@ struct Landing {
 impl<X: Copy + Eq, R: Register> Draft<X, R> {
     #[expect(clippy::too_many_lines, reason = "one rewrite per kind of edge")]
     pub fn thread(&mut self) {
-        let numbers = self.numbers();
-        let outside = self.read_outside();
+        let mut entries = vec![false; self.blocks.len()];
+        for function in &self.functions {
+            entries[function.entry.index()] = true;
+        }
+        let facts = Facts {
+            numbers: self.numbers(),
+            outside: self.read_outside(),
+            entries,
+        };
         let mut changed = false;
         for at in 0..self.blocks.len() {
             let block = BlockId::at(at);
             let Some(terminator) = self.blocks[block].terminator else {
                 continue;
             };
-            let known = constant_branch(&terminator, &numbers);
+            let known = constant_branch(&terminator, &facts.numbers);
             let moved = match known.unwrap_or(terminator) {
                 Terminator::Jump { target, args } => self
-                    .follow_edge(block, target, args, &numbers, &outside)
+                    .follow_edge(block, target, args, &facts)
                     .map(|Edge { target, args }| Terminator::Jump { target, args })
-                    .or_else(|| self.inline_branch(target, args, &outside)),
+                    .or_else(|| self.inline_branch(target, args, &facts.outside)),
                 Terminator::Branch {
                     condition,
                     allowed,
@@ -74,10 +87,8 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
                     else_target,
                     else_args,
                 } => {
-                    let then_side =
-                        self.follow_edge(block, then_target, then_args, &numbers, &outside);
-                    let else_side =
-                        self.follow_edge(block, else_target, else_args, &numbers, &outside);
+                    let then_side = self.follow_edge(block, then_target, then_args, &facts);
+                    let else_side = self.follow_edge(block, else_target, else_args, &facts);
                     (then_side.is_some() || else_side.is_some()).then(|| {
                         let Edge {
                             target: then_target,
@@ -239,14 +250,13 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         from: BlockId,
         target: BlockId,
         args: Range,
-        numbers: &HashMap<VReg, u64>,
-        outside: &[bool],
+        facts: &Facts,
     ) -> Option<Edge> {
-        let entries: Vec<_> = self
-            .functions
-            .iter()
-            .map(|function| function.entry)
-            .collect();
+        let Facts {
+            numbers,
+            outside,
+            entries,
+        } = facts;
         let mut carried: Vec<Carried> = self.operands[args.range()]
             .iter()
             .map(|&value| match numbers.get(&value) {
@@ -261,7 +271,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         let mut at = target;
         let mut landing = None;
         for _ in 0..STEPS {
-            if at == from || entries.contains(&at) {
+            if at == from || entries[at.index()] {
                 break;
             }
             let block = &self.blocks[at];

@@ -25,9 +25,9 @@ pub(crate) fn constructions(program: &mut Program) {
         recognized_functions,
         copies: HashMap::default(),
         origins: HashMap::default(),
+        redirects: Vec::new(),
         program,
     };
-    let count = unbuilt.program.functions().len();
     for (at, &reached) in reached.iter().enumerate().take(count) {
         let id = FnId::at(at);
         if reached && !once[at] && !unbuilt.is_recognised(id) {
@@ -35,16 +35,23 @@ pub(crate) fn constructions(program: &mut Program) {
         }
     }
     // A kept copy can expose another constructor to specialize.
-    let mut read = count;
+    let mut first = count;
     // A copy of a copy past this is left as it was made, so that copies
     // cannot multiply without end. Programs here make a few in a hundred.
     let last = count.saturating_mul(2).saturating_add(256);
-    while read < unbuilt.program.functions().len().min(last) {
-        let id = FnId::at(read);
-        read += 1;
-        if unbuilt.origins.contains_key(&id) {
-            unbuilt.rewrite(id);
+    loop {
+        let end = unbuilt.program.functions().len();
+        unbuilt.finish(first, end);
+        if first >= end.min(last) {
+            break;
         }
+        for at in first..end.min(last) {
+            let id = FnId::at(at);
+            if unbuilt.origins.contains_key(&id) {
+                unbuilt.rewrite(id);
+            }
+        }
+        first = end;
     }
 }
 
@@ -97,6 +104,7 @@ struct Unbuilt<'a> {
     /// A cached `None` means an attempted copy decided no match.
     copies: HashMap<(FnId, Key), Option<FnId>>,
     origins: HashMap<FnId, (FnId, Key)>,
+    redirects: Vec<(ExprId, FnId, Vec<Atom>)>,
 }
 
 impl Unbuilt<'_> {
@@ -140,8 +148,31 @@ impl Unbuilt<'_> {
                     None => args.push(site.args[at]),
                 }
             }
-            let args = self.program.terms.store_atoms(args.into_iter());
-            self.program.write(site.expr, Expr::Call(copy, args));
+            self.redirects.push((site.expr, copy, args));
+        }
+    }
+
+    /// Simplify a generation together so purity and recognition are computed
+    /// once. Publish calls only after deciding which copies removed a test.
+    fn finish(&mut self, first: usize, end: usize) {
+        let copies: Vec<_> = (first..end).map(FnId::at).collect();
+        super::normalize::resimplify(self.program, &copies);
+        for copy in copies {
+            let (original, _) = self.origins[&copy];
+            let branches = |id| {
+                let body = self.program.function(id).body().expect("copied a body");
+                super::specialize::branches(self.program, body)
+            };
+            if branches(copy) >= branches(original) {
+                let key = self.origins.remove(&copy).expect("a copy has an origin");
+                self.copies.insert(key, None);
+            }
+        }
+        for (expr, copy, args) in self.redirects.drain(..) {
+            if self.origins.contains_key(&copy) {
+                let args = self.program.terms.store_atoms(args.into_iter());
+                self.program.write(expr, Expr::Call(copy, args));
+            }
         }
     }
 
@@ -278,7 +309,6 @@ impl Unbuilt<'_> {
     fn copied(&mut self, id: FnId, key: &Key) -> Option<FnId> {
         let body = self.program.function(id).body()?;
         let result = self.program.function(id).result;
-        let before = super::specialize::branches(self.program, body);
         let originals = self.program.params(id).to_vec();
         let mut params: Vec<TypeId> = Vec::new();
         for (at, &ty) in originals.iter().enumerate() {
@@ -308,13 +338,7 @@ impl Unbuilt<'_> {
         let result = copy::into(self.program, body, locals, &mut scope, None);
         let written = copy::close(self.program, scope, result);
         self.program.replace_body(copy, written);
-        super::normalize::resimplify(self.program, &[copy]);
-        let simplified = self
-            .program
-            .function(copy)
-            .body()
-            .expect("a copy has a body");
-        (super::specialize::branches(self.program, simplified) < before).then_some(copy)
+        Some(copy)
     }
 }
 

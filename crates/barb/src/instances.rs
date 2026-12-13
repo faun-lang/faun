@@ -15,6 +15,10 @@ use super::{Assumed, Bounds, Program, TypeShape, type_shape};
 /// Skip specialization beyond this many additional definitions.
 const COPIES: usize = 4096;
 
+/// The trial layout solves ranges over the whole program before the final
+/// solve. Bound that extra work even when it makes very few copies.
+const TRIAL_EXPRESSIONS: usize = 65_536;
+
 /// Treat types with more leaves as opaque.
 const LEAVES: usize = 32;
 
@@ -293,6 +297,9 @@ impl Flow {
 }
 
 pub(super) fn split(program: &Program, assumed: &Assumed) -> Option<Program> {
+    if program.exprs_count() > TRIAL_EXPRESSIONS {
+        return None;
+    }
     // Track numeric fields only when list analysis already pays for computing
     // widths. If this exceeds the copy budget, specialize lists alone.
     let lists = found(program, Families::Sequences)?;

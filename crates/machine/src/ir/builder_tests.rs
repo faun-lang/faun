@@ -149,3 +149,46 @@ fn converts_constant_its_class_does_not_hold() {
         assert!(matches!(op, Op::Convert { .. }), "{number} to {to:?}");
     }
 }
+
+#[test]
+fn known_numbers_stay_local_to_the_open_region() {
+    let (mut program, main) = Program::new_with_params("main", &[]);
+    program.define(main, |b, _| {
+        let outer = b.constant(Class::Word, 1);
+        let arm = |b: &mut super::Builder| {
+            assert_eq!(b.known_number(outer), None);
+            let local = b.constant(Class::Word, 2);
+            assert_eq!(b.known_number(local), Some(2));
+            b.yield_(&[local]);
+        };
+        let result = b.if_(outer, &[Class::Word], arm, arm);
+        assert_eq!(b.known_number(outer), Some(1));
+        b.ret(&result);
+    });
+    validate(&program).unwrap();
+}
+
+#[test]
+fn definitions_distinguish_parameters_and_results_of_one_instruction() {
+    let (mut program, main) = Program::new_with_params("main", &[("condition", Class::fixed(1))]);
+    program.define(main, |b, params| {
+        let zero = b.constant(Class::Word, 0);
+        let one = b.constant(Class::Word, 1);
+        let pair = b.if_(
+            params[0],
+            &[Class::Word; 2],
+            |b| b.yield_(&[zero, one]),
+            |b| b.yield_(&[one, zero]),
+        );
+        b.ret(&[pair[1]]);
+    });
+    validate(&program).unwrap();
+    let body = program.function(main).body().unwrap();
+    let definitions = program.definitions();
+    let parameter = program.values(program.region(body).params)[0];
+    assert_eq!(definitions.op(parameter), None);
+    let (branch, results) = program.walk(body).next_back().unwrap();
+    assert_eq!(definitions.result(results[0]), Some((*branch, 0)));
+    assert_eq!(definitions.result(results[1]), Some((*branch, 1)));
+    assert_eq!(size_of::<Option<super::definitions::InstructionId>>(), 4);
+}

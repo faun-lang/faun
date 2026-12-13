@@ -62,7 +62,7 @@ pub(super) struct Singletons {
 }
 
 impl Singletons {
-    pub(super) fn of(source: &Program, wrote: &Wrote, uses: &[usize]) -> Self {
+    pub(super) fn of(source: &Program, wrote: &Wrote<'_>, uses: &[usize]) -> Self {
         let mut singletons = Self::default();
         if source.word().bits() >= 32
             && source
@@ -77,7 +77,7 @@ impl Singletons {
         singletons
     }
 
-    fn region(&mut self, source: &Program, wrote: &Wrote, uses: &[usize], region: RegionId) {
+    fn region(&mut self, source: &Program, wrote: &Wrote<'_>, uses: &[usize], region: RegionId) {
         let mut candidate = None;
         for (&op, results) in source.walk(region) {
             match op {
@@ -125,7 +125,7 @@ impl Singletons {
     fn disjoint(
         &mut self,
         source: &Program,
-        wrote: &Wrote,
+        wrote: &Wrote<'_>,
         arms: [RegionId; 2],
         buffer: ValueId,
         push: Pushed,
@@ -183,13 +183,10 @@ const fn scalar(op: Op) -> bool {
     )
 }
 
-fn empty_seed(source: &Program, wrote: &Wrote, push: Pushed) -> bool {
+fn empty_seed(source: &Program, wrote: &Wrote<'_>, push: Pushed) -> bool {
     let operands = source.values(push.operands);
     wrote.number(operands[2]) == Some(0)
-        && matches!(
-            wrote.0[operands[0].index()],
-            Some((Op::BufferEmpty { .. }, _, _))
-        )
+        && matches!(wrote.op(operands[0]), Some(Op::BufferEmpty { .. }))
 }
 
 enum ArmUse {
@@ -199,7 +196,7 @@ enum ArmUse {
 
 fn piece_in_arm(
     source: &Program,
-    wrote: &Wrote,
+    wrote: &Wrote<'_>,
     arm: RegionId,
     piece: [ValueId; 2],
     shape: ShapeId,
@@ -235,7 +232,7 @@ fn piece_in_arm(
     }
 }
 
-impl Simplify {
+impl Simplify<'_> {
     pub(super) fn append_singleton(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -254,10 +251,7 @@ impl Simplify {
         };
         if self.number(args[5]) != Some(1)
             || self.number(seed_len) != Some(0)
-            || !matches!(
-                self.wrote.0[seed.index()],
-                Some((Op::BufferEmpty { .. }, _, _))
-            )
+            || !matches!(self.wrote.op(seed), Some(Op::BufferEmpty { .. }))
         {
             return false;
         }

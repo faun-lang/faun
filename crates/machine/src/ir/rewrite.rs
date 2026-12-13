@@ -104,26 +104,70 @@ pub(super) fn rebuild_declared<P: Pass>(
     pass: &mut P,
 ) -> Program {
     let mut output = skeleton(source, declared);
+    reserve_body_storage(source, &mut output);
     let rebuild = Rebuild {
         source,
         values: vec![Cell::new(None); source.values_count()],
     };
     for (id, function) in source.functions.iter_enumerated() {
-        let Some(body) = function.body() else {
-            continue;
-        };
-        output.define(id, |b, params| {
-            let params = pass.enter(&rebuild, b, id, params);
-            rebuild.region(b, body, &params, pass);
-        });
+        if let Some(body) = function.body() {
+            rebuild.function(&mut output, id, body, pass);
+        }
     }
     output
+}
+
+// Even one extra instruction near the end of a rewrite can otherwise
+// force a copy of the entire arena. Allow for small expansions.
+const fn rewrite_capacity(len: usize) -> usize {
+    len + len / 16
+}
+
+pub(super) fn reserve_body_storage(source: &Program, output: &mut Program) {
+    // Most rewrites keep about as many instructions as they read.
+    output.ops.reserve_exact(rewrite_capacity(source.ops.len()));
+    output
+        .results
+        .reserve_exact(rewrite_capacity(source.results.len()));
+    output
+        .operands
+        .reserve_exact(rewrite_capacity(source.operands.len()));
 }
 
 /// The same program with its bodies emptied: every pool a rebuild keeps,
 /// and none of the arenas it writes again.
 pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
-    let mut output = Program {
+    let mut output = empty(
+        source,
+        declared,
+        rewrite_capacity(source.values_count()),
+        rewrite_capacity(source.regions.len()),
+    );
+    for id in output.functions.ids() {
+        if output.functions[id].body().is_some() {
+            declare(&mut output, id);
+        }
+    }
+    output
+}
+
+pub(super) fn declare(output: &mut Program, id: FunctionId) {
+    let params = output.mint_from(output.functions[id].params);
+    let body = output.regions.push(super::Region {
+        params,
+        ops: Range::EMPTY,
+        terminator: None,
+    });
+    output.functions[id].definition = Definition::Declared(body);
+}
+
+pub(super) fn empty(
+    source: &Program,
+    declared: Declarations,
+    values: usize,
+    regions: usize,
+) -> Program {
+    Program {
         layout: source.layout,
         word: source.word,
         runtime_cells: source.runtime_cells,
@@ -133,13 +177,13 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         globals: source.globals.clone(),
         spans: source.spans.clone(),
         functions: declared.functions,
-        classes: Pool::default(),
+        classes: Pool::with_capacity(values),
         signature: declared.signature,
         parameters: declared.parameters,
         ops: Vec::new(),
         results: Vec::new(),
         operands: Vec::new(),
-        regions: Pool::default(),
+        regions: Pool::with_capacity(regions),
         names: source.names.clone(),
         symbols: source.symbols.clone(),
         shapes: source.shapes.clone(),
@@ -147,24 +191,25 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         stored_lists: source.stored_lists.clone(),
         known: source.known.clone(),
         types: declared.types,
-        convertible: rustc_hash::FxHashMap::default(),
+        convertible: Pool::with_capacity(values),
         fitted: rustc_hash::FxHashSet::default(),
-    };
-    for id in output.functions.ids() {
-        if output.functions[id].body().is_some() {
-            let params = output.mint_from(output.functions[id].params);
-            let body = output.regions.push(super::Region {
-                params,
-                ops: Range::EMPTY,
-                terminator: None,
-            });
-            output.functions[id].definition = Definition::Declared(body);
-        }
     }
-    output
 }
 
 impl<'a> Rebuild<'a> {
+    pub(super) fn function(
+        &self,
+        output: &mut Program,
+        id: FunctionId,
+        body: RegionId,
+        pass: &mut impl Pass,
+    ) {
+        output.define(id, |b, params| {
+            let params = pass.enter(self, b, id, params);
+            self.region(b, body, &params, pass);
+        });
+    }
+
     /// The program being read.
     #[must_use]
     /// A rebuild of `source` with nothing yet standing for anything, for a
@@ -300,9 +345,13 @@ impl<'a> Rebuild<'a> {
                     self.region(b, body, params, pass);
                 })
             }
-            bounded => self.plain(b, bounded, results),
+            bounded => return self.plain(b, bounded, results),
         };
-        for (&was, now) in results.iter().zip(fresh) {
+        self.stand(results, &fresh);
+    }
+
+    pub(super) fn stand(&self, results: &[ValueId], fresh: &[ValueId]) {
+        for (&was, &now) in results.iter().zip(fresh) {
             self.stands_for(was, now);
         }
     }
@@ -317,86 +366,98 @@ impl<'a> Rebuild<'a> {
         clippy::too_many_lines,
         reason = "one arm per instruction; the length is the patterns"
     )]
-    pub(super) fn plain(&self, b: &mut Builder, op: Op, results: &[ValueId]) -> Vec<ValueId> {
-        match op {
-            Op::Constant { value } => vec![b.constant(self.source.class(results[0]), value)],
-            Op::NaturalConstant(data) => vec![b.natural_constant_at(data)],
-            Op::AddressOf(data) => vec![b.address_of(data)],
-            Op::Frame { bytes, align } => vec![b.frame(bytes, align)],
+    pub(super) fn plain(&self, b: &mut Builder, op: Op, results: &[ValueId]) {
+        let single = match op {
+            Op::Constant { value } => b.constant(self.source.class(results[0]), value),
+            Op::NaturalConstant(data) => b.natural_constant_at(data),
+            Op::AddressOf(data) => b.address_of(data),
+            Op::Frame { bytes, align } => b.frame(bytes, align),
             Op::Select {
                 condition,
                 then,
                 otherwise,
-            } => vec![b.select_at(
+            } => b.select_at(
                 self.source.class(results[0]),
                 self.value(condition),
                 self.value(then),
                 self.value(otherwise),
-            )],
+            ),
             Op::Cell { tag, fields, shape } => {
                 let ty = self.object_type(results[0]);
-                vec![b.cell(ty, tag, shape, &self.args(fields))]
+                b.cell(ty, tag, shape, &self.args(fields))
             }
-            Op::CellTag { cell } => vec![b.cell_tag(self.value(cell))],
-            Op::BufferEmpty { shape } => vec![b.buffer_empty(self.object_type(results[0]), shape)],
-            Op::Known(id) => vec![b.push_known(id, self.source.class(results[0]))],
+            Op::CellTag { cell } => b.cell_tag(self.value(cell)),
+            Op::BufferEmpty { shape } => b.buffer_empty(self.object_type(results[0]), shape),
+            Op::Known(id) => b.push_known(id, self.source.class(results[0])),
             Op::BufferPush { operands, shape } => {
                 let operands = self.args(operands);
                 let (sequence, fields) = operands.split_at(3);
-                b.buffer_push(
-                    BufferSlice::new(sequence[0], sequence[1], sequence[2]),
-                    shape,
-                    fields,
-                )
-                .to_vec()
+                return self.stand(
+                    results,
+                    &b.buffer_push(
+                        BufferSlice::new(sequence[0], sequence[1], sequence[2]),
+                        shape,
+                        fields,
+                    ),
+                );
             }
             Op::BufferAppend { operands, shape } => {
                 let operands = self.args(operands);
                 let (sequence, fields) = operands.split_at(3);
-                b.buffer_append(
-                    BufferSlice::new(sequence[0], sequence[1], sequence[2]),
-                    shape,
-                    fields,
-                )
-                .to_vec()
+                return self.stand(
+                    results,
+                    &b.buffer_append(
+                        BufferSlice::new(sequence[0], sequence[1], sequence[2]),
+                        shape,
+                        fields,
+                    ),
+                );
             }
             Op::BufferMove { operands, shape } => {
                 let operands = self.args(operands);
-                b.buffer_move(
-                    BufferSlice::new(operands[0], operands[1], operands[2]),
-                    BufferMove::new(operands[3], operands[4], operands[5]),
-                    shape,
-                )
-                .to_vec()
+                return self.stand(
+                    results,
+                    &b.buffer_move(
+                        BufferSlice::new(operands[0], operands[1], operands[2]),
+                        BufferMove::new(operands[3], operands[4], operands[5]),
+                        shape,
+                    ),
+                );
             }
             Op::BufferReplace { operands, shape } => {
                 let operands = self.args(operands);
                 let (sequence, fields) = operands.split_at(4);
-                b.buffer_replace(
-                    BufferSlice::new(sequence[0], sequence[1], sequence[2]),
-                    sequence[3],
-                    shape,
-                    fields,
-                )
-                .to_vec()
+                return self.stand(
+                    results,
+                    &b.buffer_replace(
+                        BufferSlice::new(sequence[0], sequence[1], sequence[2]),
+                        sequence[3],
+                        shape,
+                        fields,
+                    ),
+                );
             }
             Op::BufferPrepend { operands, shape } => {
                 let operands = self.args(operands);
-                b.buffer_prepend(
-                    BufferSlice::new(operands[0], operands[1], operands[2]),
-                    BufferSlice::new(operands[3], operands[4], operands[5]),
-                    shape,
-                )
-                .to_vec()
+                return self.stand(
+                    results,
+                    &b.buffer_prepend(
+                        BufferSlice::new(operands[0], operands[1], operands[2]),
+                        BufferSlice::new(operands[3], operands[4], operands[5]),
+                        shape,
+                    ),
+                );
             }
             Op::BufferExtend { operands, shape } => {
                 let operands = self.args(operands);
-                b.buffer_extend(
-                    BufferSlice::new(operands[0], operands[1], operands[2]),
-                    BufferSlice::new(operands[3], operands[4], operands[5]),
-                    shape,
-                )
-                .to_vec()
+                return self.stand(
+                    results,
+                    &b.buffer_extend(
+                        BufferSlice::new(operands[0], operands[1], operands[2]),
+                        BufferSlice::new(operands[3], operands[4], operands[5]),
+                        shape,
+                    ),
+                );
             }
             Op::BufferConcat {
                 operands,
@@ -405,16 +466,18 @@ impl<'a> Rebuild<'a> {
             } => {
                 let operands = self.args(operands);
                 let parts: Vec<_> = operands.chunks_exact(3).map(BufferSlice::read).collect();
-                vec![b.buffer_concat(&parts, shape, format)]
+                b.buffer_concat(&parts, shape, format)
             }
             Op::BufferReserve { operands, shape } => {
                 let operands = self.args(operands);
-                b.buffer_reserve(
-                    BufferSlice::new(operands[0], operands[1], operands[2]),
-                    operands[3],
-                    shape,
-                )
-                .to_vec()
+                return self.stand(
+                    results,
+                    &b.buffer_reserve(
+                        BufferSlice::new(operands[0], operands[1], operands[2]),
+                        operands[3],
+                        shape,
+                    ),
+                );
             }
             Op::BufferDifference { operands, shape } => {
                 let o = self.args(operands);
@@ -422,75 +485,75 @@ impl<'a> Rebuild<'a> {
                     BufferSlice::new(o[0], o[1], o[2]),
                     BufferSlice::new(o[3], o[4], o[5]),
                 ];
-                vec![b.buffer_difference(runs, shape)]
+                b.buffer_difference(runs, shape)
             }
             Op::BufferRepeat { operands, shape } => {
                 let ty = self.object_type(results[0]);
                 let o = self.args(operands);
-                vec![b.buffer_repeat(ty, o[0], &o[1..], shape)]
+                b.buffer_repeat(ty, o[0], &o[1..], shape)
             }
             Op::BufferRoom { count, shape } => {
                 let ty = self.object_type(results[0]);
-                vec![b.buffer_room(ty, self.value(count), shape)]
+                b.buffer_room(ty, self.value(count), shape)
             }
             Op::BufferAt {
                 buffer,
                 start,
                 shape,
-            } => vec![b.buffer_at(
+            } => b.buffer_at(
                 BufferPosition::new(self.value(buffer), self.value(start)),
                 shape,
-            )],
+            ),
             Op::Keep { value } => {
                 b.keep(self.value(value));
-                Vec::new()
+                return;
             }
             Op::Claim { value } => {
                 b.claim(self.value(value));
-                Vec::new()
+                return;
             }
             Op::Release { value } => {
                 b.release(self.value(value));
-                Vec::new()
+                return;
             }
             Op::BufferField {
                 buffer,
                 start,
                 index,
                 shape,
-            } => vec![b.buffer_field(
+            } => b.buffer_field(
                 self.source.class(results[0]),
                 shape,
                 BufferPosition::new(self.value(buffer), self.value(start)),
                 index,
-            )],
-            Op::CellField { cell, index, shape } => vec![b.cell_field(
+            ),
+            Op::CellField { cell, index, shape } => b.cell_field(
                 self.source.class(results[0]),
                 shape,
                 self.value(cell),
                 index,
-            )],
-            Op::Binary { op, left, right } => vec![b.binary_at(
+            ),
+            Op::Binary { op, left, right } => b.binary_at(
                 self.source.class(results[0]),
                 op,
                 self.value(left),
                 self.value(right),
-            )],
+            ),
             Op::Compare {
                 relation,
                 left,
                 right,
-            } => vec![b.compare(relation, self.value(left), self.value(right))],
+            } => b.compare(relation, self.value(left), self.value(right)),
             Op::Load {
                 width,
                 address,
                 offset,
-            } => vec![b.load_as(
+            } => b.load_as(
                 width,
                 self.value(address),
                 offset,
                 self.source.class(results[0]),
-            )],
+            ),
             Op::Store {
                 width,
                 address,
@@ -498,35 +561,41 @@ impl<'a> Rebuild<'a> {
                 value,
             } => {
                 b.store(width, self.value(address), offset, self.value(value));
-                Vec::new()
+                return;
             }
-            Op::Float { float, operands } => vec![b.float(float, &self.args(operands))],
-            Op::Count { count, value } => vec![b.count(count, self.value(value))],
+            Op::Float { float, operands } => b.float(float, &self.args(operands)),
+            Op::Count { count, value } => b.count(count, self.value(value)),
             Op::Block { block, operands } => {
-                b.block(block, &self.args(operands)).into_iter().collect()
+                let Some(value) = b.block(block, &self.args(operands)) else {
+                    return;
+                };
+                value
             }
             Op::Convert { value } => {
                 let class = self.source.class(results[0]);
                 let value = self.value(value);
-                vec![if self.source.fitted.contains(&results[0]) {
+                if self.source.fitted.contains(&results[0]) {
                     b.fit_word(class, value)
                 } else {
                     b.convert(class, value)
-                }]
+                }
             }
             Op::Shift {
                 direction,
                 value,
                 by,
-            } => vec![b.shift(
+            } => b.shift(
                 self.source.class(results[0]),
                 direction,
                 self.value(value),
                 by,
-            )],
-            Op::Call { function, args } => b.call(function, &self.args(args)),
+            ),
+            Op::Call { function, args } => {
+                return self.stand(results, &b.call(function, &self.args(args)));
+            }
             Op::If { .. } | Op::Loop { .. } => unreachable!("a region is walked, not written"),
-        }
+        };
+        self.stands_for(results[0], single);
     }
 
     /// An `if` whose arms are two of the old program's regions, in the order

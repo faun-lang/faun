@@ -10,13 +10,13 @@ use crate::numeric::{
     Evaluation, Field, FieldBinding, FloatBounds, Kind, MatchImplications, Numeric, SlotBounds,
     Statement, Term, Test, Var,
 };
-use crate::octagon::{Bound, Constraint, Domain, INFINITE, Sign, node};
+use crate::octagon::{Bound, Constraint, Domain, INFINITE, SIGNS, Sign, node};
 use crate::packs::{Layout, PackPosition};
 
 use super::state::{Joined, Record, Shape, State};
 use super::{
     COUNTED, CachedStart, CallInputs, Entry, Found, InitialState, Kept, Known, Phase, Plan,
-    Propagation, SIGNS, SPECIALIZATION_BUDGET, TermBounds, WalkResult, started,
+    Propagation, SPECIALIZATION_BUDGET, WalkResult, started,
 };
 use super::{PendingCall, RecordedBounds};
 
@@ -33,7 +33,6 @@ pub(super) fn walk<D: Domain>(
     plan: &Plan<D>,
     stored: &Propagation<D>,
     at: usize,
-    TermBounds { terms, matched }: TermBounds<'_>,
     arguments: Option<&mut [Vec<Bounds>]>,
 ) -> Option<WalkResult<D>> {
     let layout = &plan.layouts[at];
@@ -92,8 +91,7 @@ pub(super) fn walk<D: Domain>(
         exact: vec![None; count],
         state,
         phase: stored.phase,
-        terms,
-        matched,
+        record_terms: !stored.terms.is_empty(),
         arguments,
     };
     Some(walk.finish(body))
@@ -210,8 +208,7 @@ struct FunctionWalk<'a, D> {
     coordinates: grid::Coordinates,
     result_implications: Option<Rc<Implications>>,
     exact: Vec<Option<u128>>,
-    terms: &'a mut [Bounds],
-    matched: &'a mut [Bounds],
+    record_terms: bool,
     arguments: Option<&'a mut [Vec<Bounds>]>,
 }
 
@@ -665,11 +662,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn record(&mut self, expr: usize, stored: Bounds) {
-        self.found.written.push(RecordedBounds::Term {
-            expr,
-            bounds: stored,
-        });
-        self.terms[expr] = self.terms[expr].or(stored);
+        if self.record_terms {
+            self.found.written.push(RecordedBounds::Term {
+                expr,
+                bounds: stored,
+            });
+        }
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of term")]
@@ -763,11 +761,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 arms,
                 implications,
             } => {
-                self.found.written.push(RecordedBounds::Scrutinee {
-                    expr: term.expr,
-                    bounds: self.state.values[*on],
-                });
-                self.matched[term.expr] = self.matched[term.expr].or(self.state.values[*on]);
+                if self.record_terms {
+                    self.found.written.push(RecordedBounds::Scrutinee {
+                        expr: term.expr,
+                        bounds: self.state.values[*on],
+                    });
+                }
                 self.branch(*on, arms, *implications)
             }
         }
@@ -949,14 +948,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
         &self,
         called: usize,
         atoms: &[usize],
-        mut values: Vec<Bounds>,
+        values: Vec<Bounds>,
     ) -> CallInputs<D> {
-        let unknown: Vec<bool> = values.iter().map(|stored| stored.is_nothing()).collect();
-        let relates = D::RELATES && self.layouts[called].relates_parameters(atoms.len());
-        let relations = relates.then(|| self.related(atoms, &values));
+        let mut inputs = self.unmodified_inputs(called, atoms, values);
         // Specialized inputs may be outside the general entry's bounds, so
         // propagate them unchanged.
         if called == self.id && self.context.is_none() {
+            inputs.from_itself = true;
+            let values = &mut inputs.values;
             for (at, &atom) in atoms.iter().enumerate() {
                 if atom == at {
                     values[at] = Bounds::NOTHING;
@@ -973,14 +972,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 }
             }
         }
-        let records = atoms.iter().map(|&atom| self.record_of(atom)).collect();
-        CallInputs {
-            values,
-            records,
-            relations,
-            unknown,
-            from_itself: called == self.id && self.context.is_none(),
-        }
+        inputs
     }
 
     /// A decreasing count bounds recursion during specialization, so it does
@@ -1049,7 +1041,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         stored: &[Bounds],
     ) -> Option<(Bounds, Option<Rc<Record>>)> {
         let inputs = self.unmodified_inputs(callee, args, stored.to_vec());
-        let mut entry = Entry::new(args.len());
+        let mut entry = Entry::new::<D>(args.len(), &self.layouts[callee]);
         entry.merge_inputs(&inputs, None, None);
         if D::DIRECT_FACTS {
             entry.merge_induction(
@@ -1111,8 +1103,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             result_implications: None,
             exact: vec![None; count],
             phase: self.phase,
-            terms: &mut *self.terms,
-            matched: &mut *self.matched,
+            record_terms: self.record_terms,
             arguments: self.arguments.as_deref_mut(),
             state,
         };
@@ -1155,9 +1146,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
         atoms: &[usize],
         values: Vec<Bounds>,
     ) -> CallInputs<D> {
-        let unknown: Vec<bool> = values.iter().map(|stored| stored.is_nothing()).collect();
-        let relates = D::RELATES && self.layouts[called].relates_parameters(atoms.len());
-        let relations = relates.then(|| self.related(atoms, &values));
+        let (relations, unknown) = if self.layouts[called].relates_parameters {
+            let unknown = values.iter().map(|stored| stored.is_nothing()).collect();
+            (Some(self.related(atoms, &values)), unknown)
+        } else {
+            (None, Vec::new())
+        };
         let records = atoms.iter().map(|&atom| self.record_of(atom)).collect();
         CallInputs {
             values,
@@ -1446,11 +1440,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let level = outer.values.len();
         let mut surviving: Option<State<D>> = None;
         let mut implications: Implications = Vec::new();
-        for arm in arms {
+        for (index, arm) in arms.iter().enumerate() {
             // Restore the enclosing constraints before each arm because sibling
             // arms can refine them differently.
-            self.state.clone_from(&outer);
-            self.truncate(level);
+            if index != 0 {
+                self.state.clone_from(&outer);
+                self.truncate(level);
+            }
             if !self.enter(on, arm) {
                 continue;
             }

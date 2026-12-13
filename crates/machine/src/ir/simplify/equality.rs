@@ -7,7 +7,7 @@
 
 use super::{Exit, Op, Program, RegionId, Relation, Simplify, ValueId};
 
-impl Simplify {
+impl Simplify<'_> {
     /// The second of `arms`, where a branch on `condition` can always take it:
     /// `condition` is whether one number is below another, and that arm only
     /// asks whether the two are equal and, where they are not, yields what the
@@ -18,21 +18,18 @@ impl Simplify {
         condition: ValueId,
         [below, not_below]: [RegionId; 2],
     ) -> Option<RegionId> {
-        let (
-            Op::Compare {
-                relation: Relation::Less,
-                left,
-                right,
-            },
-            ..,
-        ) = self.wrote.0[condition.index()]?
+        let Op::Compare {
+            relation: Relation::Less,
+            left,
+            right,
+        } = self.wrote.op(condition)?
         else {
             return None;
         };
         let asked = |value: ValueId| {
             matches!(
-                self.wrote.0[value.index()],
-                Some((Op::Compare { relation: Relation::Equal, left: x, right: y }, ..))
+                self.wrote.op(value),
+                Some(Op::Compare { relation: Relation::Equal, left: x, right: y })
                     if (x, y) == (left, right) || (y, x) == (left, right)
             )
         };
