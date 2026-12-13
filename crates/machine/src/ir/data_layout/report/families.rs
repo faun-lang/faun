@@ -109,7 +109,7 @@ impl Accesses {
         }
     }
 
-    fn report(&self, function: &str) -> Option<String> {
+    fn report(&self, function: &str) -> Option<(String, String)> {
         let Self {
             addresses,
             lengths,
@@ -117,9 +117,12 @@ impl Accesses {
             borrowed,
         } = self;
         (addresses + lengths + owned + borrowed != 0).then(|| {
-            format!(
-                "{function}: {addresses} view addresses, {lengths} lengths, \
+            (
+                function.to_owned(),
+                format!(
+                    "{addresses} view addresses, {lengths} lengths, \
              {borrowed} borrowed calls, {owned} owned copies",
+                ),
             )
         })
     }
