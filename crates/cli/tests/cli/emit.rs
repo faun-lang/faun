@@ -194,10 +194,11 @@ fn inspect_tree_facts_with_or_without_the_definition() {
         assert_eq!(result.status, Some(0), "{}", result.stderr);
         result.stdout
     };
-    let facts = query(&["facts", "--only", "tree"]);
+    let facts = query(&["report", "--facts", "--only", "tree"]);
+    assert_eq!(query(&["facts", "--only", "tree"]), facts);
     assert!(facts.contains("fn tree\n  pure\n  tree builder"), "{facts}");
     assert!(!facts.contains("fn size"), "{facts}");
-    let ty = query(&["facts", "--only", "Tree"]);
+    let ty = query(&["report", "--facts", "--only", "Tree"]);
     assert!(ty.contains("Node field 1 (Tree): tag 0..1"), "{ty}");
     assert!(!ty.contains("fn tree"), "{ty}");
     let annotated = query(&["emit", "barb", "--only", "tree", "--facts"]);
@@ -225,7 +226,7 @@ fn avoids_applying_facts_to_another_program() {
                 .contains("--facts requires final optimized Barb")
         );
     }
-    let result = inspect(&["facts", "--only", "cubes"]);
+    let result = inspect(&["report", "--facts", "--only", "cubes"]);
     assert_ne!(result.status, Some(0));
     assert!(
         result.stderr.contains("no type or function named `cubes`"),

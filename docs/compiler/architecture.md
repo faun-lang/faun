@@ -86,13 +86,14 @@ affects which functions survive optimization.
 
 ```sh
 file=crates/cli/tests/report/tree.fn
-faun facts "$file" --target x86_64-linux --only Tree
+faun report "$file" --facts --target x86_64-linux --only Tree
 faun emit barb "$file" --target x86_64-linux --facts --only tree
+faun report "$file" --target x86_64-linux --only tree
 faun report "$file" --target x86_64-linux
 faun report "$file" --target mos6502-sim65
 ```
 
-1. **What can the value be?** `facts` lists the final Barb types and
+1. **What can the value be?** `report --facts` lists the final Barb types and
    functions, including definitions that machine lowering may inline.
    `--only` matches a type or function name. Bounds are inclusive, so
    `0..255` fits a byte and `1..` has no known upper limit. A tag bounds
@@ -118,6 +119,12 @@ faun report "$file" --target mos6502-sim65
    region allocation alone does not imply an extra parameter. Read
    `may build` as eligibility and `built` as a selected call site.
 
+Use `report --only NAME` to read one type layout or function contract.
+A function report includes destination calls involving that function.
+The full report also includes the program-wide list families and storage
+choices. Add `--runtime` to inspect a host routine by name. The `--facts`
+view stops after Barb, so it cannot include runtime details.
+
 Storage counts refer to direct machine operations before expansion into
 runtime helpers. A loop can execute one site many times. A unique buffer
 can be updated in place, though establishing uniqueness on loop entry can
@@ -134,14 +141,22 @@ naturals can allocate. Purity describes observable effects in Faun.
   results after a rewrite could attach them to the wrong definitions.
 - `barb/src/optimize.rs` keeps those facts with the final program and
   computes returned pieces and destinations together on first use.
-  The printers read these tables. The facts command stops before
-  machine lowering.
-- `machine/src/ir/lower.rs` discovers demand. The stored-list chooser
-  shares its field and call flow analysis with the report. Normal builds
-  skip this traversal when bounded text is disabled or unavailable.
+  Both `emit barb --facts` and `report --facts` read these tables.
+- `barb/src/flow.rs` identifies reachable match arms and recursive
+  calls in tail position. Barb also recognizes decimal builders and
+  proves when a builder preserves ASCII. Machine lowering decides
+  whether a target can use these results.
+- `barb/src/list_flow.rs` traces list origins, lengths and joins through
+  calls and stored fields. Machine lowering requests this evidence when
+  choosing bounded text layouts or explaining choices in a report.
+  Machine layout assessment combines it with physical strides and buffer
+  uses. Normal builds skip this traversal when bounded text is unavailable.
+- `machine/src/ir/lower.rs` discovers demand and builds each machine
+  contract once. Reporting reads result paths directly from optimized
+  Barb without changing the contracts.
 - `machine/src/ir/legalize.rs` reads the fitted contracts after claims
   placement. The report uses the region, cell reuse and buffer uniqueness
-  plans from this pass. See [memory](memory.md) for the runtime checks.
+  plans and byte-borrow analysis from this pass. See [memory](memory.md) for the runtime checks.
 
 ## Rationale
 
