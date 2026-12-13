@@ -19,6 +19,7 @@ use num_bigint::BigUint;
 use barb::Bounds;
 use barb::float::{Float, Format, Operation};
 
+use super::definitions::Definitions;
 use super::{
     Binary, Builder, Class, Direction, Exit, Offset, Op, Optimization, Program, Range, RegionId,
     Relation, ShapeId, ValueId, model::wrap, rewrite,
@@ -611,68 +612,53 @@ struct BranchTest {
     order: ArmOrder,
 }
 
-/// Instruction positions are stable for the lifetime of the input. Store
-/// them one-based so a parameter with no defining instruction takes the
-/// same four bytes as any other value.
+/// Index definitions and branches in the same walk over live regions.
 struct Wrote<'a> {
     source: &'a Program,
-    definitions: Vec<Option<std::num::NonZeroU32>>,
+    definitions: Definitions<'a>,
     branches: HashMap<ValueId, Vec<Branch>>,
 }
 
 impl<'a> Wrote<'a> {
     fn of(source: &'a Program) -> Self {
-        let mut wrote = Self {
-            source,
-            definitions: vec![None; source.values_count()],
-            branches: HashMap::default(),
-        };
-        // Visit live regions in the original order. Earlier branches
-        // testing the same condition can provide an arm's result.
+        let mut definitions = Definitions::empty(source);
+        let mut branches: HashMap<ValueId, Vec<Branch>> = HashMap::default();
         let mut stack = Vec::new();
         for body in source.bodies() {
             stack.push(body);
             while let Some(region) = stack.pop() {
-                for i in source.region(region).ops.range() {
-                    wrote.record(i, &mut stack);
+                for id in source.instructions(region) {
+                    let (op, results) = definitions.record(id);
+                    match op {
+                        Op::If {
+                            condition,
+                            then_region,
+                            else_region,
+                        } => {
+                            let regions = [then_region, else_region];
+                            stack.extend(regions);
+                            if !results.is_empty() {
+                                branches
+                                    .entry(condition)
+                                    .or_default()
+                                    .push(Branch { regions, results });
+                            }
+                        }
+                        Op::Loop { body, .. } => stack.push(body),
+                        _ => {}
+                    }
                 }
             }
         }
-        wrote
-    }
-
-    fn record(&mut self, i: usize, stack: &mut Vec<RegionId>) {
-        let results = self.source.results[i];
-        match self.source.ops[i] {
-            Op::If {
-                condition,
-                then_region,
-                else_region,
-            } => {
-                let regions = [then_region, else_region];
-                stack.extend(regions);
-                if !results.is_empty() {
-                    self.branches
-                        .entry(condition)
-                        .or_default()
-                        .push(Branch { regions, results });
-                }
-            }
-            Op::Loop { body, .. } => stack.push(body),
-            _ => {}
+        Self {
+            source,
+            definitions,
+            branches,
         }
-        let id = std::num::NonZeroU32::new(u32::try_from(i + 1).expect("instruction within 4G"));
-        for value in self.source.values(results) {
-            self.definitions[value.index()] = id;
-        }
-    }
-
-    fn index(&self, value: ValueId) -> Option<usize> {
-        usize::try_from(self.definitions[value.index()]?.get() - 1).ok()
     }
 
     fn op(&self, value: ValueId) -> Option<Op> {
-        Some(self.source.ops[self.index(value)?])
+        self.definitions.op(value)
     }
 
     fn typed(&self, value: ValueId) -> Option<(Op, Class)> {
@@ -739,18 +725,17 @@ impl<'a> Wrote<'a> {
             return None;
         };
         let expected = self.number(right)?;
-        let index = self.index(left)?;
-        let Op::If {
-            condition: test,
-            then_region,
-            else_region,
-        } = source.ops[index]
+        let (
+            Op::If {
+                condition: test,
+                then_region,
+                else_region,
+            },
+            at,
+        ) = self.definitions.result(left)?
         else {
             return None;
         };
-        // The builder mints all results of an instruction consecutively.
-        let first = source.values(source.results[index])[0];
-        let at = left.index() - first.index();
         let taken = self.branch_returns(source, then_region, at, expected)?;
         let otherwise = self.branch_returns(source, else_region, at, expected)?;
         match (taken, otherwise) {

@@ -610,18 +610,6 @@ impl Program {
         self.classes[value]
     }
 
-    /// Parameters have no defining instruction. All results of an
-    /// instruction point to the same operation.
-    pub(super) fn definitions(&self) -> Vec<Option<&Op>> {
-        let mut found = vec![None; self.values_count()];
-        for (op, &results) in self.ops.iter().zip(&self.results) {
-            for &result in self.values(results) {
-                found[result.index()] = Some(op);
-            }
-        }
-        found
-    }
-
     #[must_use]
     pub const fn values_count(&self) -> usize {
         self.classes.len()

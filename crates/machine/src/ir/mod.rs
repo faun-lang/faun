@@ -71,6 +71,7 @@ mod common;
 mod contract;
 mod counters;
 mod data_layout;
+mod definitions;
 mod digits;
 #[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;

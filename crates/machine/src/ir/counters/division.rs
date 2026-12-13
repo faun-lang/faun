@@ -243,7 +243,7 @@ fn part(read: &Reading<'_>, value: ValueId, counter: ValueId) -> Option<Part> {
     if !source.class(value).fits(Class::Word, source.word()) {
         return None;
     }
-    let Op::Binary { op, left, right } = read.definitions[value.index()].copied()? else {
+    let Op::Binary { op, left, right } = read.definitions.op(value)? else {
         return None;
     };
     if left != counter {
@@ -266,7 +266,7 @@ fn remainder_of(read: &Reading<'_>, product: ValueId, counter: ValueId) -> Optio
         op: Binary::Mul,
         left: quotient,
         right: divisor,
-    } = read.definitions[product.index()].copied()?
+    } = read.definitions.op(product)?
     else {
         return None;
     };
@@ -274,7 +274,7 @@ fn remainder_of(read: &Reading<'_>, product: ValueId, counter: ValueId) -> Optio
         op: Binary::Div,
         left,
         right,
-    } = read.definitions[quotient.index()].copied()?
+    } = read.definitions.op(quotient)?
     else {
         return None;
     };
@@ -325,7 +325,7 @@ impl ReadInvariant<'_, '_> {
         let depth = depth.checked_sub(1)?;
         let class = self.reading.source.class(value);
         let read = |v| self.value(v, depth);
-        match self.reading.definitions[value.index()].copied()? {
+        match self.reading.definitions.op(value)? {
             Op::Constant { value } => Some(Invariant::Constant(class, value)),
             Op::Convert { value } if full(class) => {
                 Some(Invariant::Convert(class, Box::new(read(value)?)))
