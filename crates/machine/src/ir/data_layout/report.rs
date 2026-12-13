@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 mod destinations;
+mod effects;
 mod families;
 mod memory;
+pub(in crate::ir) use memory::StorageSite;
 mod print;
 
 use super::{Aggregate, Cause, CellForm, CellPlan, ListForm, Packing, Storage};
@@ -74,6 +76,7 @@ struct Rejection {
 
 #[derive(Debug)]
 struct Function {
+    summary: effects::Summary,
     sites: BTreeMap<&'static str, usize>,
     runtime: bool,
     name: String,
@@ -403,6 +406,7 @@ fn describe_contract(
     };
     Function {
         runtime: false,
+        summary: effects::Summary::default(),
         sites: BTreeMap::new(),
         name: program.name(function.name).to_owned(),
         params,

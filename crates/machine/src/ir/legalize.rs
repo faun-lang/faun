@@ -83,6 +83,9 @@ pub(crate) fn legalize_reporting(
     let has_naturals = has_class(source, |class| class == Class::Natural);
     let has_cells = has_class(source, Class::is_object);
     if !has_naturals && !has_cells {
+        if let Some(report) = report {
+            report.summarize(source, None);
+        }
         return Ok(source.clone());
     }
 
@@ -138,18 +141,13 @@ fn legalize_objects(
         forest,
     };
     let pass = prepare_pass(source, &mut output, library, prepared)?;
+    pass.define_bodies(&mut output);
     if let Some(report) = report {
         report.stored_accesses(source, &pass.byte_borrows);
-        report.memory(
-            source,
-            &output,
-            &pass.plan,
-            &pass.unique,
-            &pass.reuse,
-            pass.forest.as_ref().map(|forest| &forest.plan),
-        );
+        report.hidden_parameters(&output);
+        pass.record_sites(report);
+        report.summarize(&output, Some(&pass.library));
     }
-    pass.define_bodies(&mut output);
     validate_between_passes(&output)
         .map_err(|error| format!("after natural legalization: {error}"))?;
     Ok(output)

@@ -18,6 +18,7 @@ use std::{
 use rustc_hash::FxHashMap as HashMap;
 
 mod map;
+mod storage;
 
 /// Where a value was read from: a cell, the shape it was read as, and the
 /// leaf.

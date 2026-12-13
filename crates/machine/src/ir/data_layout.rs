@@ -15,6 +15,7 @@ pub(super) use stored::StoredLists;
 mod switches;
 
 pub use report::Report;
+pub(super) use report::StorageSite;
 pub(super) use report::describe_values;
 pub(super) use switches::TAG_IN_ADDRESS;
 

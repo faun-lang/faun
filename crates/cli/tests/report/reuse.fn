@@ -1,0 +1,15 @@
+Tree : [Leaf, Node(Tree, U32, Tree)]
+
+build : (Nat, U32) -> Tree
+build(0, _) -> Leaf
+build(depth, key) -> Node(build(depth - 1, key * 2), key, build(depth - 1, key * 2 + 1))
+
+total : Tree -> U32
+total(Leaf) -> 0
+total(Node(left, key, right)) -> total(left) + key + total(right)
+
+bump : Tree -> Tree
+bump(Leaf) -> Leaf
+bump(Node(left, key, right)) -> Node(bump(left), key + 1, bump(right))
+
+main!(host) -> host.exit!(U8.wrap(total(bump(build(host.argument_count, 1))).to_nat()))
