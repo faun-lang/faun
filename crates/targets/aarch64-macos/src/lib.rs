@@ -15,11 +15,7 @@ mod select;
 mod tests;
 
 use faun_machine::ir::{DataId, Program};
-use faun_machine::targets::{Instructions, SymbolTable, Target, Tuning, write_image};
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning};
 
 pub(crate) const WORD_BITS: u16 = 64;
 
@@ -88,8 +84,8 @@ impl Target for Aarch64Macos {
         macho::image(&code, program, symbols)
     }
 
-    fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
-        write_image(output, "", image, true)
+    fn image_file(&self) -> ImageFile {
+        ImageFile::Executable("")
     }
 }
 

@@ -8,12 +8,9 @@ mod system;
 mod tests;
 mod vdso;
 
-use std::io;
-use std::path::{Path, PathBuf};
-
 use faun_machine::ir::Program;
 use faun_machine::ir::natural::Heap;
-use faun_machine::targets::{Instructions, SymbolTable, Target, Tuning, write_image};
+use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning};
 use faun_x86_64::{FramePointers, Options};
 use system::{Linux, SignalStack};
 
@@ -83,8 +80,8 @@ impl Target for X86_64Linux {
         elf::image(&code, program, symbols)
     }
 
-    fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
-        write_image(output, "", image, true)
+    fn image_file(&self) -> ImageFile {
+        ImageFile::Executable("")
     }
 }
 
