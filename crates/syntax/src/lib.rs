@@ -62,7 +62,15 @@ pub const ERRORS_SHOWN: usize = grammar::ERRORS_SHOWN;
 ///
 /// Returns the errors [`parse_lenient`] finds, if it finds any.
 pub fn parse(source: &str) -> Result<Module, Vec<SyntaxError>> {
-    let (module, errors) = parse_lenient(source);
+    parse_watched(source, || {})
+}
+
+/// Parse as in [`parse`], calling `lexed` once the tokens are ready.
+///
+/// # Errors
+/// Returns the same syntax errors as [`parse`].
+pub fn parse_watched(source: &str, lexed: impl FnOnce()) -> Result<Module, Vec<SyntaxError>> {
+    let (module, errors) = recovered(parse_file_watched(source, lexed));
     if errors.is_empty() {
         Ok(module)
     } else {
@@ -75,7 +83,11 @@ pub fn parse(source: &str) -> Result<Module, Vec<SyntaxError>> {
 /// It reports up to [`ERRORS_SHOWN`] failed lines, else the first later error.
 #[must_use]
 pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
-    match parse_file(source) {
+    recovered(parse_file(source))
+}
+
+fn recovered(file: Result<ParsedFile<'_>, lex::SourceTooLarge>) -> (Module, Vec<SyntaxError>) {
+    match file {
         Ok(file) => (file.module, file.errors),
         Err(error) => (
             Module::default(),
@@ -114,7 +126,15 @@ impl<'a> ParsedFile<'a> {
 /// # Errors
 /// Returns an error only if the source is too large for byte spans.
 pub fn parse_file(source: &str) -> Result<ParsedFile<'_>, lex::SourceTooLarge> {
+    parse_file_watched(source, || {})
+}
+
+fn parse_file_watched(
+    source: &str,
+    lexed: impl FnOnce(),
+) -> Result<ParsedFile<'_>, lex::SourceTooLarge> {
     let tokens = lex::lex(source)?;
+    lexed();
     let syntax = grammar::parse(&tokens, source);
     Ok(validate(syntax, tokens, source))
 }

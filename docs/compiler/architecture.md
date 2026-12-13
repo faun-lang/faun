@@ -72,9 +72,12 @@ faun time examples/hello.fn
 
 `time` measures wall time from package resolution through image emission.
 It skips writing and running the image. Each pass includes work since the
-previous observation, including setup. The frontend row covers loading
-source through lowering to Barb. CLI startup and standard library
-initialization happen before timing starts.
+previous observation, including setup. The six indented rows break down the frontend subtotal. Tokenization and
+parsing accumulate across the host and package modules as the compiler
+discovers them. Loading includes reading the standard library snapshot,
+reading sources, collecting declarations and linking imports. Resolution,
+checking and lowering follow. CLI startup happens before timing starts.
+URL package discovery is included in the packages row.
 
 ## Rationale
 
