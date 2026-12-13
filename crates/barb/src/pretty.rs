@@ -313,7 +313,15 @@ impl BodyPrinter<'_> {
         }
         if let Some(facts) = self.notes {
             if let Some(range) = facts::interval(facts.expression_bounds(id)) {
-                let _ = write!(self.out, "  # {range}");
+                let what = match program.expr(id) {
+                    Expr::Call(function, _) => {
+                        facts::measure(program, program.function(function).result)
+                    }
+                    Expr::Con(ctor, _) => facts::measure(program, program.ctor(ctor).owner),
+                    Expr::Static(value) => facts::measure(program, program.constant(value).owner()),
+                    _ => "",
+                };
+                let _ = write!(self.out, "  # {what}{range}");
             }
             if facts.is_exact_difference(id) {
                 self.out.push_str("  # exact subtraction");

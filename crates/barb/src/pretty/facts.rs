@@ -33,6 +33,14 @@ const fn shape(ty: TypeShape) -> &'static str {
     }
 }
 
+pub(super) fn measure(program: &Program, ty: TypeId) -> &'static str {
+    match type_shape(program, ty) {
+        TypeShape::Sum | TypeShape::Enumeration | TypeShape::Product { .. } => "tag ",
+        TypeShape::Sequence { .. } => "length ",
+        _ => "",
+    }
+}
+
 impl Facts {
     /// Field bounds used by machine layout analysis, in declaration order.
     #[must_use]
@@ -49,8 +57,9 @@ impl Facts {
                     || format!("{name} field {}", at + 1),
                     |label| format!("{name}.{label}"),
                 );
+                let what = measure(program, field);
                 let ty = program.name(program.type_(field).name);
-                lines.push(format!("{path} ({ty}): {range}"));
+                lines.push(format!("{path} ({ty}): {what}{range}"));
             }
         }
         lines
@@ -83,7 +92,9 @@ impl Optimized {
         }
         for id in program.function_ids() {
             let name = program.name(program.function(id).name);
-            if only.is_some_and(|wanted| name != wanted) {
+            if only
+                .is_some_and(|wanted| name != wanted && name.strip_prefix("start ") != Some(wanted))
+            {
                 continue;
             }
             let _ = writeln!(out, "fn {name}");
@@ -113,13 +124,20 @@ impl Optimized {
             TreeRole::Reader => lines.push("tree reader".to_owned()),
             TreeRole::Other => {}
         }
-        for (name, &bounds) in program.parameter_names(id).zip(facts.parameter_bounds(id)) {
+        for ((name, &ty), &bounds) in program
+            .parameter_names(id)
+            .zip(program.params(id))
+            .zip(facts.parameter_bounds(id))
+        {
             if let Some(range) = interval(bounds) {
-                lines.push(format!("parameter {name}: {range}"));
+                lines.push(format!("parameter {name}: {}{range}", measure(program, ty)));
             }
         }
         if let Some(range) = interval(facts.result_bounds(id)) {
-            lines.push(format!("result: {range}"));
+            lines.push(format!(
+                "result: {}{range}",
+                measure(program, program.function(id).result)
+            ));
         }
         lines
     }
