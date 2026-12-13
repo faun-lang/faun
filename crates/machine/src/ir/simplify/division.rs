@@ -167,7 +167,7 @@ fn number(b: &mut Builder, number: u64) -> ValueId {
     b.constant(Class::Bounded(Bounds::at(number)), number)
 }
 
-impl Simplify {
+impl Simplify<'_> {
     pub(super) fn divided(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -259,7 +259,7 @@ fn divided_constant(
     }
 }
 
-impl Simplify {
+impl Simplify<'_> {
     /// The power of two above every number of `class`, where a natural
     /// below it is an immediate on this target. Elsewhere testing against
     /// it costs more than dividing naturals: on wasm32 the `cell-split`

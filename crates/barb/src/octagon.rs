@@ -13,6 +13,14 @@ pub(super) type Bound = i128;
 
 pub(super) const INFINITE: Bound = i128::MAX / 8;
 
+/// The four ways two values' nodes pair.
+pub(super) const SIGNS: [(Sign, Sign); 4] = [
+    (Sign::Positive, Sign::Positive),
+    (Sign::Positive, Sign::Negative),
+    (Sign::Negative, Sign::Positive),
+    (Sign::Negative, Sign::Negative),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sign {
     Positive,
@@ -541,6 +549,9 @@ impl Octagon {
 pub(super) trait Domain: Clone + std::fmt::Debug + PartialEq {
     /// The solver skips building a domain when it tracks intervals alone.
     const RELATES: bool = true;
+    /// Which relations to carry between distinct parameters, visiting
+    /// both orders of each pair.
+    const PARAMETER_SIGNS: &'static [(Sign, Sign)] = &SIGNS;
     const DIRECT_FACTS: bool = false;
     const DIRECT_QUEUE: bool = false;
     fn top(variables: usize) -> Self;

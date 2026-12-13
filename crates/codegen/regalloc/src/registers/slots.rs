@@ -14,8 +14,8 @@ use std::cmp::Reverse;
 
 use super::spills::Words;
 use super::{
-    Allocator, BlockPoints, CopyMove, CopySource, FrameSlot, LiveSpan, Location, Place, Point,
-    Register, SpillSlot, Store, VReg, edges, place, span,
+    Allocator, BlockPoints, CopyMove, CopySource, FrameSlot, Location, Place, Point, Register,
+    SpillSlot, Store, VReg, edges, place,
 };
 
 impl<R: Register> Allocator<'_, R> {
@@ -114,6 +114,10 @@ impl<R: Register> Allocator<'_, R> {
     fn shared(&self, function: &[BlockPoints]) -> Vec<u32> {
         let owner = self.code.blocks[function[0].block].owner;
         let count = usize::try_from(self.next_spill[owner.index()]).expect("u32 fits usize");
+        // Slot zero is reserved, so sharing needs at least three slots.
+        if count <= 2 {
+            return (0..self.next_spill[owner.index()]).collect();
+        }
         let conflicts = self.conflicts(function, count);
         let related = self.related(function, count);
         let mut renamed = vec![0; count];
@@ -192,6 +196,9 @@ impl<R: Register> Allocator<'_, R> {
     fn renumber(&mut self, numbers: &Renumbering) {
         for layout in &self.liveness.blocks {
             let owner = self.code.blocks[layout.block].owner.index();
+            if numbers.0[owner].len() <= 2 {
+                continue;
+            }
             let params = &self.code.block_params[self.code.blocks[layout.block].params.range()];
             let results = (layout.instructions.iter())
                 .filter_map(|points| self.code.instructions[points.instruction].result);
@@ -200,15 +207,18 @@ impl<R: Register> Allocator<'_, R> {
                     *slot = SpillSlot(numbers.slot(owner, slot.0));
                 }
             }
-            for at in layout.entry.index()..=layout.terminator.index() {
-                let LiveSpan { start, end } = self.liveness.at[at];
-                for location in &mut self.states.locations[span(start, end)] {
-                    *location = numbers.location(owner, *location);
-                }
+            let start = self.states.starts[layout.entry.index()].expect("allocated entry");
+            let last = self.states.starts[layout.terminator.index()].expect("allocated terminator");
+            let end = index(last) + self.liveness.live(layout.terminator).len();
+            for location in &mut self.states.locations[index(start)..end] {
+                *location = numbers.location(owner, *location);
             }
             for points in &layout.instructions {
                 let at = points.instruction.index();
-                for location in self.operand_locations[at].iter_mut().flatten() {
+                // Operands and results are assigned registers. Their incoming
+                // sources may still be on the stack.
+                let range = self.code.instructions[points.instruction].operands;
+                for location in &mut self.placed.sources[range.range()] {
                     *location = numbers.location(owner, *location);
                 }
                 for movement in self.operand_moves[at].iter_mut().flatten() {

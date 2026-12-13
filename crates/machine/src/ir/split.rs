@@ -52,14 +52,27 @@ const LONGEST_DIVIDED_BY_BITS: u16 = 16;
 /// If `source` was lowered for another word.
 #[must_use]
 pub fn split(source: &Program, word_bits: u16, widest_bits: u16) -> Program {
-    let mut split = words_of(source, word_bits, widest_bits);
+    bind(
+        words_of(source, word_bits, widest_bits).unwrap_or_else(|| source.clone()),
+        word_bits,
+    )
+}
+
+pub(crate) fn split_owned(source: Program, word_bits: u16, widest_bits: u16) -> Program {
+    bind(
+        words_of(&source, word_bits, widest_bits).unwrap_or(source),
+        word_bits,
+    )
+}
+
+fn bind(mut split: Program, word_bits: u16) -> Program {
     split
         .bind_word(super::WordWidth::new(word_bits))
         .unwrap_or_else(|error| panic!("split for another target: {error}"));
     split
 }
 
-fn words_of(source: &Program, word_bits: u16, widest_bits: u16) -> Program {
+fn words_of(source: &Program, word_bits: u16, widest_bits: u16) -> Option<Program> {
     let widths = Widths {
         word_bits,
         widest_bits,
@@ -73,7 +86,7 @@ fn words_of(source: &Program, word_bits: u16, widest_bits: u16) -> Program {
             .any(|shape| source.shaped(shape).iter().any(wide))
     };
     if !source.classes.iter().any(wide) && !source.signature.iter().any(wide) && !wide_shape() {
-        return source.clone();
+        return None;
     }
     let declared = declarations(source, widths);
     let mut pass = Split {
@@ -86,7 +99,7 @@ fn words_of(source: &Program, word_bits: u16, widest_bits: u16) -> Program {
         loops: Vec::new(),
         returns: Vec::new(),
     };
-    rewrite::rebuild_declared(source, declared, &mut pass)
+    Some(rewrite::rebuild_declared(source, declared, &mut pass))
 }
 
 /// How many words a target of `word_bits`, holding numbers of up to

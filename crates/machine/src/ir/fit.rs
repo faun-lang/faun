@@ -70,8 +70,12 @@ impl Budget {
 /// run is named for the first parameter it holds.
 #[must_use]
 pub fn fit(source: &Program, budget: Budget) -> Program {
+    fit_if_needed(source, budget).unwrap_or_else(|| source.clone())
+}
+
+pub(crate) fn fit_if_needed(source: &Program, budget: Budget) -> Option<Program> {
     if within(source, budget) {
-        return source.clone();
+        return None;
     }
     let declared = declarations(source, budget);
     let mut pass = Fit {
@@ -79,7 +83,7 @@ pub fn fit(source: &Program, budget: Budget) -> Program {
         entry: source.entry(),
         returns: budget.results,
     };
-    rewrite::rebuild_declared(source, declared, &mut pass)
+    Some(rewrite::rebuild_declared(source, declared, &mut pass))
 }
 
 /// Whether every boundary already fits.

@@ -20,7 +20,7 @@ pub(super) struct Difference {
     pub(super) right: ValueId,
 }
 
-impl Wrote {
+impl Wrote<'_> {
     fn yielded(p: &Program, region: RegionId) -> Option<ValueId> {
         let end = p.region(region).terminator?;
         let &[value] = p.values(end.values) else {
@@ -34,7 +34,7 @@ impl Wrote {
             condition,
             then_region,
             else_region,
-        } = self.0[value.index()]?.0
+        } = self.op(value)?
         else {
             return None;
         };
@@ -50,7 +50,7 @@ impl Wrote {
             relation,
             left,
             right,
-        } = self.0[value.index()]?.0
+        } = self.op(value)?
         else {
             return None;
         };
@@ -89,7 +89,7 @@ impl Wrote {
         {
             return None;
         }
-        let Op::Convert { value: original } = self.0[bounds.left.index()]?.0 else {
+        let Op::Convert { value: original } = self.op(bounds.left)? else {
             return None;
         };
         (original == raw && p.class(bounds.left).width() == Some(bits - 1)).then_some(raw)
@@ -108,7 +108,7 @@ impl Wrote {
             _ => return None,
         };
         let raw = self.observed(p, seen, format.bits(), infinity)?;
-        let Op::Float { float, operands } = self.0[raw.index()]?.0 else {
+        let Op::Float { float, operands } = self.op(raw)? else {
             return None;
         };
         if float.format != format || float.operation != Operation::Sub {

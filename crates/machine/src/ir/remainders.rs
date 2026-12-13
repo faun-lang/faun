@@ -22,17 +22,22 @@ use super::{Binary, Builder, Class, Op, Program, ValueId};
 /// `word_bits` wide.
 #[must_use]
 pub fn remainders(source: &Program, word_bits: u16) -> Program {
+    remainders_if_needed(source, word_bits).unwrap_or_else(|| source.clone())
+}
+
+pub(crate) fn remainders_if_needed(source: &Program, word_bits: u16) -> Option<Program> {
+    plan(source, word_bits).map(|mut pass| rewrite::rebuild(source, &mut pass))
+}
+
+pub(super) fn plan(source: &Program, word_bits: u16) -> Option<impl Pass + '_> {
     let pairs = pairs(source, word_bits);
     if pairs.is_empty() {
-        return source.clone();
+        return None;
     }
-    rewrite::rebuild(
-        source,
-        &mut Remainders {
-            pairs,
-            quotients: HashMap::default(),
-        },
-    )
+    Some(Remainders {
+        pairs,
+        quotients: HashMap::default(),
+    })
 }
 
 /// The quotient of the same numbers in the same region, by remainder.

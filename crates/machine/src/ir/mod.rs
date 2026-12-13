@@ -71,9 +71,12 @@ mod common;
 mod contract;
 mod counters;
 mod data_layout;
+mod definitions;
 mod digits;
 #[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;
+mod finish;
+pub(crate) use finish::FinalPasses;
 mod fit;
 mod frame;
 mod fronts;
@@ -113,14 +116,18 @@ mod word_comparisons;
 pub mod word_rotates;
 
 pub use accumulate::accumulate;
+pub(crate) use accumulate::accumulate_if_needed;
 pub use bounds::conversions_taking_nothing;
 pub use builder::Builder;
 pub use choices::choose;
+pub(crate) use choices::choose_if_needed;
 pub(crate) use claims::insert as insert_claims;
 pub use claims::{elide as elide_claims, place as place_claims};
 pub use contract::{Contract, Effects, Frequency, Passing};
 pub use counters::counters;
+pub(crate) use counters::counters_owned;
 pub use data_layout::{ListForm, Report};
+pub(crate) use fit::fit_if_needed;
 pub use fit::{Budget, fit};
 pub use frame::{Alignment, FRAME_LIMIT, FrameLayout, Slot};
 pub use high_products::expand_high_products;
@@ -139,19 +146,22 @@ pub use model::{
     Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, Type,
     TypeId, ValueId, Width, WordWidth,
 };
-pub(crate) use optimize::{Optimization, optimize_lowering, optimize_runtime};
+pub(crate) use optimize::{Optimization, optimize_lowering, optimize_runtime, prune_runtime};
 pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
 pub use program::Program;
 pub(crate) use prune::prune;
 pub use remainders::remainders;
+pub(crate) use remainders::remainders_if_needed;
 pub use residue::Residue;
 pub use rotate::rotate;
 pub use selects::expand_selects;
 pub use shifts::RegisterShifts;
 pub(crate) use shifts::expand_shifts;
 pub use split::split;
+pub(crate) use split::split_owned;
 pub use steady::steady;
+pub(crate) use steady::steady_if_needed;
 pub use validate::validate;
 pub(crate) use validate::validate_between_passes;
 pub(crate) use word_comparisons::lower as lower_word_comparisons;

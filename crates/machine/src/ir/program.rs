@@ -45,7 +45,7 @@ pub struct Program {
     pub(super) types: Types,
     /// What wrote each constant and conversion, so that a builder
     /// converting one again writes the constant or converts the original.
-    pub(super) convertible: rustc_hash::FxHashMap<ValueId, Convertible>,
+    pub(super) convertible: Pool<ValueId, Option<Convertible>>,
     /// Converts that reclassify a word using the source range proof.
     pub(super) fitted: rustc_hash::FxHashSet<ValueId>,
     /// Where the allocator keeps its blocks, for a test to read after a run.
@@ -564,6 +564,10 @@ impl Program {
         self.functions.as_slice()
     }
 
+    pub(super) fn bodies(&self) -> impl Iterator<Item = RegionId> {
+        self.functions.iter().filter_map(Function::body)
+    }
+
     /// A default program must declare a function before using this ID.
     #[must_use]
     pub const fn entry(&self) -> FunctionId {
@@ -918,9 +922,14 @@ impl Program {
         }
     }
 
+    fn mint_value(&mut self, class: Class) -> ValueId {
+        self.convertible.push(None);
+        self.classes.push(class)
+    }
+
     pub(super) fn mint_one(&mut self, class: Class) -> MintedValue {
         let start = self.operands.len();
-        let value = self.classes.push(class);
+        let value = self.mint_value(class);
         self.operands.push(value);
         MintedValue {
             value,
@@ -932,7 +941,7 @@ impl Program {
         let start = self.operands.len();
         for at in signature.range() {
             let class = self.signature[at];
-            let value = self.classes.push(class);
+            let value = self.mint_value(class);
             self.operands.push(value);
         }
         Range::of(start, signature.len())
@@ -941,7 +950,7 @@ impl Program {
     pub(super) fn mint(&mut self, classes: &[Class]) -> Range {
         let start = self.operands.len();
         for &class in classes {
-            let value = self.classes.push(class);
+            let value = self.mint_value(class);
             self.operands.push(value);
         }
         Range::of(start, classes.len())

@@ -252,16 +252,17 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports invalid IR or an unsupported representation.
     fn prepare(&self, program: &Program) -> Result<Program, String> {
-        prepare_watching(self, program, &mut |_, _| {}, None)
+        prepare_watching(self, program, None, None)
     }
 
     /// [`Self::prepare`], passing each of [`PREPARATION_PASSES`] and the
-    /// program it produced to `watch`.
+    /// program it produced to `watch`. This materializes whole-program
+    /// snapshots where normal preparation uses function-local buffers.
     ///
     /// # Errors
     /// Reports invalid IR or a representation this target cannot safely emit.
     fn prepare_watched(&self, program: &Program, watch: Watch<'_>) -> Result<Program, String> {
-        prepare_watching(self, program, watch, None)
+        prepare_watching(self, program, Some(watch), None)
     }
 
     /// Fit and legalize while recording physical layouts and call contracts.
@@ -274,7 +275,7 @@ pub trait Target: fmt::Debug {
         report: &mut crate::ir::Report,
     ) -> Result<(), String> {
         report.call_abi(self.call_abi());
-        prepare_watching(self, program, &mut |_, _| {}, Some(report))?;
+        prepare_watching(self, program, None, Some(report))?;
         Ok(())
     }
 

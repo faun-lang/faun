@@ -19,38 +19,52 @@ use rustc_hash::FxHashMap as HashMap;
 
 use barb::Bounds;
 
+use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
 use super::steady::{continues, kept, started, within};
 use super::{
     Binary, Builder, Class, Exit, Op, Program, Range, RegionId, Relation, Terminator, ValueId,
 };
 
-mod address;
-mod division;
+pub(super) mod address;
+pub(super) mod division;
 
 /// `source` with each loop's count of rounds left read from the count of
 /// rounds done, where nothing else reads it.
 #[must_use]
 pub fn counters(source: &Program) -> Program {
-    let paired = paired_counters(source);
+    let paired = paired_counters(source).unwrap_or_else(|| source.clone());
+    carry(paired)
+}
+
+pub(crate) fn counters_owned(source: Program) -> Program {
+    let paired = paired_counters(&source).unwrap_or(source);
+    carry(paired)
+}
+
+fn carry(paired: Program) -> Program {
     let divided = division::carry(&paired).unwrap_or(paired);
     address::carry(&divided).unwrap_or(divided)
 }
 
-fn paired_counters(source: &Program) -> Program {
-    let paired = Paired::of(source);
+fn paired_counters(source: &Program) -> Option<Program> {
+    plan(source, source.bodies()).map(|mut pass| rewrite::rebuild(source, &mut pass))
+}
+
+pub(super) fn plan(
+    source: &Program,
+    roots: impl Iterator<Item = RegionId>,
+) -> Option<impl Pass + '_> {
+    let paired = Paired::of(source, roots);
     if paired.loops.is_empty() {
-        return source.clone();
+        return None;
     }
-    rewrite::rebuild(
-        source,
-        &mut Counters {
-            paired,
-            loops: Vec::new(),
-            ending: HashMap::default(),
-            positions: HashMap::default(),
-        },
-    )
+    Some(Counters {
+        paired,
+        loops: Vec::new(),
+        ending: HashMap::default(),
+        positions: HashMap::default(),
+    })
 }
 
 /// A count of rounds left, and the parameter counting rounds done that
@@ -97,8 +111,8 @@ struct Paired {
 }
 
 impl Paired {
-    fn of(source: &Program) -> Self {
-        let definitions = definitions(source);
+    fn of(source: &Program, roots: impl Iterator<Item = RegionId>) -> Self {
+        let definitions = source.definitions();
         let uses = source.use_counts();
         let mut paired = Self {
             loops: HashMap::default(),
@@ -108,15 +122,13 @@ impl Paired {
             unread: vec![false; source.values_count()],
             below: vec![false; source.values_count()],
         };
-        let bodies = source
-            .functions()
-            .iter()
-            .filter_map(super::Function::body)
-            .flat_map(|body| source.walk_within(body))
-            .filter_map(|(op, _)| match *op {
-                Op::Loop { initial, body } => Some((initial, body)),
-                _ => None,
-            });
+        let bodies =
+            roots
+                .flat_map(|body| source.walk_within(body))
+                .filter_map(|(op, _)| match *op {
+                    Op::Loop { initial, body } => Some((initial, body)),
+                    _ => None,
+                });
         for (initial, body) in bodies {
             let reading = Reading {
                 source,
@@ -136,20 +148,20 @@ impl Paired {
     }
 
     /// Constants that nothing but the steps and tests that go reads.
-    fn unread_constants(&self, definitions: &[Option<Op>], uses: &[usize]) -> Vec<bool> {
+    fn unread_constants(&self, definitions: &Definitions<'_>, uses: &[usize]) -> Vec<bool> {
         let mut reads = vec![0; uses.len()];
         let steps = (0..self.steps.len())
             .filter(|&at| self.steps[at])
             .map(ValueId::at);
         for gone in self.tests.keys().copied().chain(steps) {
-            let operands = match definitions[gone.index()] {
+            let operands = match definitions.op(gone) {
                 Some(Op::Compare { left, right, .. } | Op::Binary { left, right, .. }) => {
                     [left, right]
                 }
                 _ => continue,
             };
             for operand in operands {
-                if matches!(definitions[operand.index()], Some(Op::Constant { .. })) {
+                if matches!(definitions.op(operand), Some(Op::Constant { .. })) {
                     reads[operand.index()] += 1;
                 }
             }
@@ -162,21 +174,10 @@ impl Paired {
     }
 }
 
-/// Every value's defining instruction, where an instruction defines it.
-fn definitions(source: &Program) -> Vec<Option<Op>> {
-    let mut found = vec![None; source.values_count()];
-    for (op, &results) in source.ops.iter().zip(&source.results) {
-        for &result in source.values(results) {
-            found[result.index()] = Some(*op);
-        }
-    }
-    found
-}
-
 /// One loop being read for pairs.
 struct Reading<'a> {
     source: &'a Program,
-    definitions: &'a [Option<Op>],
+    definitions: &'a Definitions<'a>,
     uses: &'a [usize],
     body: RegionId,
     initial: &'a [ValueId],
@@ -275,7 +276,7 @@ impl Reading<'_> {
         let mut step = None;
         for round in &self.rounds {
             let next = round[at];
-            let Some(Op::Binary { op, left, right }) = self.definitions[next.index()] else {
+            let Some(Op::Binary { op, left, right }) = self.definitions.op(next) else {
                 return None;
             };
             let by = match (left == param, right == param) {
@@ -387,7 +388,7 @@ impl Reading<'_> {
             {
                 return PositionStart::Difference;
             }
-            let Some(Op::Convert { value }) = self.definitions[limit.index()] else {
+            let Some(Op::Convert { value }) = self.definitions.op(limit) else {
                 return PositionStart::Difference;
             };
             limit = value;
@@ -433,7 +434,7 @@ impl Reading<'_> {
             if end == value {
                 return true;
             }
-            match self.definitions[end.index()] {
+            match self.definitions.op(end) {
                 Some(Op::Convert { value: from }) => end = from,
                 _ => return false,
             }
@@ -478,7 +479,7 @@ impl Reading<'_> {
     }
 
     fn constant(&self, value: ValueId) -> Option<u64> {
-        match self.definitions[value.index()] {
+        match self.definitions.op(value) {
             Some(Op::Constant { value }) => Some(value),
             _ => None,
         }

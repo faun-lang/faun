@@ -2,7 +2,7 @@
 
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
-use super::{Reading, definitions};
+use super::Reading;
 use crate::ir::rewrite::{self, Pass, Rebuild};
 use crate::ir::steady::{continues, started};
 use crate::ir::{
@@ -11,13 +11,17 @@ use crate::ir::{
 };
 
 pub(super) fn carry(source: &Program) -> Option<Program> {
+    plan(source).map(|mut pass| rewrite::rebuild(source, &mut pass))
+}
+
+pub(in crate::ir) fn plan(source: &Program) -> Option<impl Pass> {
     let mut candidates = source
         .ops
         .iter()
         .filter_map(|op| candidate(source, *op))
         .peekable();
     candidates.peek()?;
-    let definitions = definitions(source);
+    let definitions = source.definitions();
     let uses = source.use_counts();
     let mut cursors = Map::default();
     for (initial, body) in candidates {
@@ -33,14 +37,9 @@ pub(super) fn carry(source: &Program) -> Option<Program> {
             cursors.insert(body, cursor);
         }
     }
-    (!cursors.is_empty()).then(|| {
-        rewrite::rebuild(
-            source,
-            &mut Carry {
-                cursors,
-                open: Vec::new(),
-            },
-        )
+    (!cursors.is_empty()).then_some(Carry {
+        cursors,
+        open: Vec::new(),
     })
 }
 
@@ -376,7 +375,7 @@ impl<'a> LoopRead<'a> {
         out: &mut Affine,
         depth: u8,
     ) -> bool {
-        let Some(op) = self.reading.definitions[value.index()] else {
+        let Some(op) = self.reading.definitions.op(value) else {
             return false;
         };
         let mut add = |value, times| self.affine(value, index, times, out, depth);
@@ -464,7 +463,7 @@ impl<'a> LoopRead<'a> {
         if *count != self.reading.uses[value.index()] || !self.local.contains(&value) {
             return;
         }
-        let operands: &[ValueId] = match self.reading.definitions[value.index()] {
+        let operands: &[ValueId] = match self.reading.definitions.op(value) {
             Some(Op::Binary {
                 ref left,
                 ref right,

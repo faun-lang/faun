@@ -41,7 +41,7 @@ struct Dividend {
     class: Class,
 }
 
-impl Simplify {
+impl Simplify<'_> {
     pub(super) fn exact_difference(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -173,10 +173,8 @@ impl Simplify {
     fn moved_up(&self, source: &Program, mut value: ValueId) -> Option<LeftShift> {
         let word = |class: Class| matches!(class, Class::Word | Class::Address);
         loop {
-            match self.wrote.0[value.index()]? {
-                (Op::Convert { value: from }, class, _)
-                    if word(class) && word(source.class(from)) =>
-                {
+            match self.wrote.typed(value)? {
+                (Op::Convert { value: from }, class) if word(class) && word(source.class(from)) => {
                     value = from;
                 }
                 (
@@ -186,7 +184,6 @@ impl Simplify {
                         by,
                     },
                     Class::Word,
-                    _,
                 ) => {
                     return Some(LeftShift {
                         input: from,
@@ -389,8 +386,7 @@ impl Simplify {
         let Some(k) = self.number(added) else {
             return false;
         };
-        let Some((Op::Binary { op, left, right }, bounded, _)) = self.wrote.0[difference.index()]
-        else {
+        let Some((Op::Binary { op, left, right }, bounded)) = self.wrote.typed(difference) else {
             return false;
         };
         let (left, right) = match op {
@@ -428,15 +424,11 @@ impl Simplify {
         if self.number(right) != Some(0) {
             return false;
         }
-        let Some((
-            Op::Binary {
-                op: Binary::Monus,
-                left: value,
-                right: bound,
-            },
-            _,
-            _,
-        )) = self.wrote.0[left.index()]
+        let Some(Op::Binary {
+            op: Binary::Monus,
+            left: value,
+            right: bound,
+        }) = self.wrote.op(left)
         else {
             return false;
         };
@@ -471,27 +463,19 @@ impl Simplify {
     /// `condition`, nothing else reads it or the difference, and both are
     /// words.
     pub(super) fn left_nothing(&self, source: &Program, condition: ValueId) -> Option<BoundTest> {
-        let (
-            Op::Compare {
-                relation: Relation::Equal,
-                left: difference,
-                right,
-            },
-            _,
-            _,
-        ) = self.wrote.0[condition.index()]?
+        let Op::Compare {
+            relation: Relation::Equal,
+            left: difference,
+            right,
+        } = self.wrote.op(condition)?
         else {
             return None;
         };
-        let (
-            Op::Binary {
-                op: Binary::Monus,
-                left: value,
-                right: bound,
-            },
-            _,
-            _,
-        ) = self.wrote.0[difference.index()]?
+        let Op::Binary {
+            op: Binary::Monus,
+            left: value,
+            right: bound,
+        } = self.wrote.op(difference)?
         else {
             return None;
         };
@@ -541,7 +525,7 @@ impl Simplify {
             .number(value)
             .or_else(|| self.folded[value.index()])
             .or_else(|| {
-                let (Op::Convert { value: from }, class, _) = self.wrote.0[value.index()]? else {
+                let (Op::Convert { value: from }, class) = self.wrote.typed(value)? else {
                     return None;
                 };
                 let number = self
@@ -576,8 +560,7 @@ impl Simplify {
                 right: bound,
             },
             Class::Natural,
-            _,
-        )) = self.wrote.0[left.index()]
+        )) = self.wrote.typed(left)
         else {
             return false;
         };
@@ -594,9 +577,9 @@ impl Simplify {
     }
 
     fn natural_number(&self, value: ValueId) -> Option<u64> {
-        match self.wrote.0[value.index()]? {
-            (Op::Constant { value }, Class::Natural, _) => Some(value),
-            (Op::Convert { value: from }, Class::Natural, _) => self.number(from),
+        match self.wrote.typed(value)? {
+            (Op::Constant { value }, Class::Natural) => Some(value),
+            (Op::Convert { value: from }, Class::Natural) => self.number(from),
             _ => None,
         }
     }
@@ -614,7 +597,7 @@ impl Simplify {
             return None;
         };
         self.word_bits?;
-        let (Op::Convert { value: sum }, Class::Address, _) = self.wrote.0[address.index()]? else {
+        let (Op::Convert { value: sum }, Class::Address) = self.wrote.typed(address)? else {
             return None;
         };
         if self.uses[address.index()] != 1 || self.uses[sum.index()] != 1 {
@@ -684,7 +667,7 @@ impl Simplify {
     }
 
     fn word_sum(&self, value: ValueId) -> Option<Sum> {
-        match self.wrote.0[value.index()]? {
+        match self.wrote.typed(value)? {
             (
                 Op::Binary {
                     op: Binary::Add,
@@ -692,7 +675,6 @@ impl Simplify {
                     right,
                 },
                 Class::Word,
-                _,
             ) => Some(Sum { left, right }),
             _ => None,
         }
@@ -794,14 +776,11 @@ impl Simplify {
         power: ValueId,
         result: ValueId,
     ) -> bool {
-        let Some((
-            Op::Binary {
-                op: Binary::ShiftUp,
-                left,
-                right,
-            },
-            ..,
-        )) = self.wrote.0[power.index()]
+        let Some(Op::Binary {
+            op: Binary::ShiftUp,
+            left,
+            right,
+        }) = self.wrote.op(power)
         else {
             return false;
         };
@@ -919,8 +898,7 @@ impl Simplify {
                 right,
             },
             Class::Natural,
-            _,
-        ) = self.wrote.0[sum.index()]?
+        ) = self.wrote.typed(sum)?
         else {
             return None;
         };
@@ -948,7 +926,7 @@ impl Simplify {
     }
 
     pub(super) fn widened_word(&self, source: &Program, value: ValueId) -> Option<ValueId> {
-        let (Op::Convert { value: from }, Class::Natural, _) = self.wrote.0[value.index()]? else {
+        let (Op::Convert { value: from }, Class::Natural) = self.wrote.typed(value)? else {
             return None;
         };
         matches!(source.class(from), Class::Bounded(_))
@@ -963,11 +941,10 @@ impl Simplify {
     }
 
     pub(super) fn one(&self, value: ValueId) -> bool {
-        match self.wrote.0[value.index()] {
+        match self.wrote.typed(value) {
             Some((
                 Op::Convert { value: from },
                 Class::Natural | Class::Word | Class::Bounded(_),
-                _,
             )) => self.number(from) == Some(1),
             _ => self.number(value) == Some(1),
         }
@@ -987,7 +964,7 @@ impl Simplify {
             matches!(from, Class::Bounded(_) | Class::Word)
                 && (to == Class::Natural || from.fits(to, self.word))
         };
-        while let Some((Op::Convert { value: from }, to, _)) = self.wrote.0[value.index()] {
+        while let Some((Op::Convert { value: from }, to)) = self.wrote.typed(value) {
             if !widened(source.class(from), to) {
                 break;
             }
@@ -1015,14 +992,11 @@ impl Simplify {
         power: ValueId,
         result: ValueId,
     ) -> bool {
-        let Some((
-            Op::Binary {
-                op: Binary::ShiftUp,
-                left,
-                right,
-            },
-            ..,
-        )) = self.wrote.0[power.index()]
+        let Some(Op::Binary {
+            op: Binary::ShiftUp,
+            left,
+            right,
+        }) = self.wrote.op(power)
         else {
             return false;
         };
@@ -1098,8 +1072,7 @@ impl Simplify {
     }
 
     fn computed(&self, source: &Program, value: ValueId) -> bool {
-        let Some((Op::Binary { op, left, right }, Class::Natural, _)) = self.wrote.0[value.index()]
-        else {
+        let Some((Op::Binary { op, left, right }, Class::Natural)) = self.wrote.typed(value) else {
             return false;
         };
         op == Binary::Mod && self.kept(source, right).is_some()
@@ -1143,7 +1116,7 @@ impl Simplify {
         let Some(depth) = depth.checked_sub(1) else {
             return stands(b);
         };
-        let Some((op, ..)) = self.wrote.0[value.index()] else {
+        let Some(op) = self.wrote.op(value) else {
             return stands(b);
         };
         match op {
@@ -1201,14 +1174,11 @@ impl Simplify {
         if self.known(source, left).is_some_and(|known| known >= most) {
             return true;
         }
-        let Some((
-            Op::Binary {
-                op: Binary::Add,
-                left: one,
-                right: other,
-            },
-            ..,
-        )) = self.wrote.0[left.index()]
+        let Some(Op::Binary {
+            op: Binary::Add,
+            left: one,
+            right: other,
+        }) = self.wrote.op(left)
         else {
             return false;
         };
@@ -1219,22 +1189,20 @@ impl Simplify {
     }
 
     fn most(&self, source: &Program, value: ValueId) -> Option<BigUint> {
-        let bounded = match self.wrote.0[value.index()] {
-            Some((Op::Convert { value: from }, Class::Natural, _)) => source.class(from),
+        let bounded = match self.wrote.typed(value) {
+            Some((Op::Convert { value: from }, Class::Natural)) => source.class(from),
             _ => source.class(value),
         };
         bounded.facts()?.high.map(BigUint::from)
     }
 
     pub(super) fn known(&self, source: &Program, value: ValueId) -> Option<BigUint> {
-        match self.wrote.0[value.index()]? {
+        match self.wrote.typed(value)? {
             (Op::NaturalConstant(data), ..) => {
                 Some(BigUint::from_bytes_le(source.datum_bytes(data)))
             }
             (Op::Constant { value }, ..) => Some(BigUint::from(value)),
-            (Op::Convert { value: from }, Class::Natural, _) => {
-                self.number(from).map(BigUint::from)
-            }
+            (Op::Convert { value: from }, Class::Natural) => self.number(from).map(BigUint::from),
             _ => self.number(value).map(BigUint::from),
         }
     }

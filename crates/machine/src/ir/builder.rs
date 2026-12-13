@@ -13,8 +13,11 @@ use super::program::{Convertible, Program};
 pub struct Builder<'a> {
     program: &'a mut Program,
     params: Range,
-    ops: Vec<Op>,
-    results: Vec<Range>,
+    // Open regions share a stack. Each owns the suffix from its base until
+    // it closes and leaves that space for the next sibling.
+    base: usize,
+    ops: &'a mut Vec<Op>,
+    results: &'a mut Vec<Range>,
     terminator: Option<Terminator>,
 }
 
@@ -28,8 +31,9 @@ impl Builder<'_> {
         let mut builder = Builder {
             program,
             params: entry,
-            ops: Vec::new(),
-            results: Vec::new(),
+            base: 0,
+            ops: &mut Vec::new(),
+            results: &mut Vec::new(),
             terminator: None,
         };
         build(&mut builder, &params)?;
@@ -99,16 +103,14 @@ impl Builder<'_> {
     pub fn constant(&mut self, class: Class, value: u64) -> ValueId {
         let value = wrap(class, value);
         let result = self.push_one(Op::Constant { value }, class);
-        self.program
-            .convertible
-            .insert(result, Convertible::Constant(value));
+        self.program.convertible[result] = Some(Convertible::Constant(value));
         result
     }
 
     /// The number `value` is, where this builder made it as a constant.
     pub(super) fn constant_value(&self, value: ValueId) -> Option<u64> {
-        match self.program.convertible.get(&value) {
-            Some(&Convertible::Constant(number)) => Some(number),
+        match self.program.convertible[value] {
+            Some(Convertible::Constant(number)) => Some(number),
             _ => None,
         }
     }
@@ -227,11 +229,10 @@ impl Builder<'_> {
     /// Looks only at constants in the current region.
     #[must_use]
     pub fn known_number(&self, value: ValueId) -> Option<u64> {
-        let at = self
-            .results
+        let at = self.results[self.base..]
             .iter()
             .rposition(|&results| self.program.values(results).contains(&value))?;
-        match self.ops[at] {
+        match self.ops[self.base + at] {
             Op::Constant { value } => Some(value),
             _ => None,
         }
@@ -694,11 +695,11 @@ impl Builder<'_> {
             if self.program.class(from) == class {
                 return from;
             }
-            match self.program.convertible.get(&from) {
-                Some(&Convertible::Constant(number)) if holds(class, number) => {
+            match self.program.convertible[from] {
+                Some(Convertible::Constant(number)) if holds(class, number) => {
                     return self.constant(class, number);
                 }
-                Some(&Convertible::Converted(original))
+                Some(Convertible::Converted(original))
                     if self.program.class(original).converts_through(
                         self.program.class(from),
                         class,
@@ -711,9 +712,7 @@ impl Builder<'_> {
             }
         }
         let result = self.push_one(Op::Convert { value: from }, class);
-        self.program
-            .convertible
-            .insert(result, Convertible::Converted(from));
+        self.program.convertible[result] = Some(Convertible::Converted(from));
         result
     }
 
@@ -899,8 +898,9 @@ impl Builder<'_> {
         let mut builder = Builder {
             program: self.program,
             params: entry,
-            ops: Vec::new(),
-            results: Vec::new(),
+            base: self.ops.len(),
+            ops: self.ops,
+            results: self.results,
             terminator: None,
         };
         build(&mut builder, &params);
@@ -938,9 +938,13 @@ impl Builder<'_> {
 
     fn finish(self) -> Region {
         let start = self.program.ops.len();
-        let len = self.ops.len();
-        self.program.ops.extend_from_slice(&self.ops);
-        self.program.results.extend_from_slice(&self.results);
+        let len = self.ops.len() - self.base;
+        self.program.ops.extend_from_slice(&self.ops[self.base..]);
+        self.program
+            .results
+            .extend_from_slice(&self.results[self.base..]);
+        self.ops.truncate(self.base);
+        self.results.truncate(self.base);
 
         Region {
             params: self.params,

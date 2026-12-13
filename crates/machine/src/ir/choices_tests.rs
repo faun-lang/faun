@@ -91,7 +91,9 @@ fn chooses_between_cheap_arms_at_classes_that_hold_them() {
 
 #[test]
 fn keeps_a_branch_outside_any_loop() {
-    assert_eq!(selects(&choose(&bumped(255, Place::Alone))), 0);
+    let program = bumped(255, Place::Alone);
+    assert!(choose_if_needed(&program).is_none());
+    assert_eq!(selects(&choose(&program)), 0);
 }
 
 /// Counting the odd bytes of a table leaves each iteration by one of two

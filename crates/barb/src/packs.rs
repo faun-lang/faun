@@ -22,20 +22,13 @@ pub(super) struct PackPosition {
 pub(super) struct Layout {
     places: Vec<Option<PackPosition>>,
     pub sizes: Vec<usize>,
+    /// At least two parameters share a pack.
+    pub relates_parameters: bool,
 }
 
 impl Layout {
     pub(super) fn place(&self, site: Site) -> Option<PackPosition> {
         self.places.get(site).copied().flatten()
-    }
-
-    pub(super) fn relates_parameters(&self, params: usize) -> bool {
-        let mut seen = vec![false; self.sizes.len()];
-        self.places
-            .iter()
-            .take(params)
-            .flatten()
-            .any(|&PackPosition { pack, .. }| std::mem::replace(&mut seen[pack], true))
     }
 }
 
@@ -300,17 +293,10 @@ impl Relating<'_> {
                 relevant[site] = true;
             }
         }
-        loop {
-            let mut changed = false;
-            for &Dependency { derived, source } in &self.edges {
-                if relevant[derived] && !relevant[source] {
-                    relevant[source] = true;
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
+        // An operand is defined before its use. Walking the dependencies
+        // backwards reaches every source in a single pass.
+        for &Dependency { derived, source } in self.edges.iter().rev() {
+            relevant[source] |= relevant[derived];
         }
         let mut packing = Packing::new(define);
         for group in &self.groups {
@@ -418,6 +404,7 @@ fn placed(
     for site in 0..params {
         take(site, &mut live);
     }
+    let relates_parameters = live.iter().any(|&n| n > 1);
     let mut marks: Vec<Vec<usize>> = Vec::new();
     for &event in events {
         match event {
@@ -426,5 +413,9 @@ fn placed(
             Event::Release => live = marks.pop().expect("a mark for each release"),
         }
     }
-    Layout { places, sizes }
+    Layout {
+        places,
+        sizes,
+        relates_parameters,
+    }
 }

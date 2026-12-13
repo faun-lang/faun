@@ -80,6 +80,7 @@ fn place_planned(
         owned,
     };
     let mut output = skeleton(source, Declarations::of(source));
+    super::rewrite::reserve_body_storage(source, &mut output);
     for (id, function) in source.functions.iter_enumerated() {
         let Some(body) = function.body() else {
             continue;
@@ -463,7 +464,7 @@ impl Placing<'_> {
             }
             _ => {
                 self.takes(b, op, results, scopes, site);
-                let fresh = self.rebuild.plain(b, op, results);
+                self.rebuild.plain(b, op, results);
                 // A managed field read can outlive its source object.
                 // A borrowed read needs a claim only when a use takes ownership.
                 if matches!(op, Op::BufferField { .. } | Op::CellField { .. })
@@ -471,12 +472,12 @@ impl Placing<'_> {
                     && !self.is_borrowed(results[0])
                     && !self.region_cell(results[0])
                 {
-                    b.claim(fresh[0]);
+                    b.claim(self.rebuild.value(results[0]));
                 }
-                fresh
+                return;
             }
         };
-        self.stand(results, &fresh);
+        self.rebuild.stand(results, &fresh);
     }
 
     fn takes(
@@ -604,12 +605,6 @@ impl Placing<'_> {
             let mut scopes = outer.to_vec();
             self.region(b, body, &mut scopes, ScopeKind::Loop, now, carried.clone());
         })
-    }
-
-    fn stand(&self, results: &[ValueId], fresh: &[ValueId]) {
-        for (&was, &now) in results.iter().zip(fresh) {
-            self.rebuild.stands_for(was, now);
-        }
     }
 }
 
