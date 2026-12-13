@@ -93,6 +93,11 @@ impl<I: Id, T> FromIterator<T> for Pool<I, T> {
 }
 
 impl<I: Id, T> Pool<I, T> {
+    /// Discard all entries and IDs, retaining storage for the next pool.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {

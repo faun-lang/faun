@@ -564,6 +564,10 @@ impl Program {
         self.functions.as_slice()
     }
 
+    pub(super) fn bodies(&self) -> impl Iterator<Item = RegionId> {
+        self.functions.iter().filter_map(Function::body)
+    }
+
     /// A default program must declare a function before using this ID.
     #[must_use]
     pub const fn entry(&self) -> FunctionId {

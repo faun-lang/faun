@@ -110,13 +110,9 @@ pub(super) fn rebuild_declared<P: Pass>(
         values: vec![Cell::new(None); source.values_count()],
     };
     for (id, function) in source.functions.iter_enumerated() {
-        let Some(body) = function.body() else {
-            continue;
-        };
-        output.define(id, |b, params| {
-            let params = pass.enter(&rebuild, b, id, params);
-            rebuild.region(b, body, &params, pass);
-        });
+        if let Some(body) = function.body() {
+            rebuild.function(&mut output, id, body, pass);
+        }
     }
     output
 }
@@ -141,7 +137,37 @@ pub(super) fn reserve_body_storage(source: &Program, output: &mut Program) {
 /// The same program with its bodies emptied: every pool a rebuild keeps,
 /// and none of the arenas it writes again.
 pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
-    let mut output = Program {
+    let mut output = empty(
+        source,
+        declared,
+        rewrite_capacity(source.values_count()),
+        rewrite_capacity(source.regions.len()),
+    );
+    for id in output.functions.ids() {
+        if output.functions[id].body().is_some() {
+            declare(&mut output, id);
+        }
+    }
+    output
+}
+
+pub(super) fn declare(output: &mut Program, id: FunctionId) {
+    let params = output.mint_from(output.functions[id].params);
+    let body = output.regions.push(super::Region {
+        params,
+        ops: Range::EMPTY,
+        terminator: None,
+    });
+    output.functions[id].definition = Definition::Declared(body);
+}
+
+pub(super) fn empty(
+    source: &Program,
+    declared: Declarations,
+    values: usize,
+    regions: usize,
+) -> Program {
+    Program {
         layout: source.layout,
         word: source.word,
         runtime_cells: source.runtime_cells,
@@ -151,13 +177,13 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         globals: source.globals.clone(),
         spans: source.spans.clone(),
         functions: declared.functions,
-        classes: Pool::with_capacity(rewrite_capacity(source.values_count())),
+        classes: Pool::with_capacity(values),
         signature: declared.signature,
         parameters: declared.parameters,
         ops: Vec::new(),
         results: Vec::new(),
         operands: Vec::new(),
-        regions: Pool::with_capacity(rewrite_capacity(source.regions.len())),
+        regions: Pool::with_capacity(regions),
         names: source.names.clone(),
         symbols: source.symbols.clone(),
         shapes: source.shapes.clone(),
@@ -165,24 +191,25 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         stored_lists: source.stored_lists.clone(),
         known: source.known.clone(),
         types: declared.types,
-        convertible: Pool::with_capacity(rewrite_capacity(source.values_count())),
+        convertible: Pool::with_capacity(values),
         fitted: rustc_hash::FxHashSet::default(),
-    };
-    for id in output.functions.ids() {
-        if output.functions[id].body().is_some() {
-            let params = output.mint_from(output.functions[id].params);
-            let body = output.regions.push(super::Region {
-                params,
-                ops: Range::EMPTY,
-                terminator: None,
-            });
-            output.functions[id].definition = Definition::Declared(body);
-        }
     }
-    output
 }
 
 impl<'a> Rebuild<'a> {
+    pub(super) fn function(
+        &self,
+        output: &mut Program,
+        id: FunctionId,
+        body: RegionId,
+        pass: &mut impl Pass,
+    ) {
+        output.define(id, |b, params| {
+            let params = pass.enter(self, b, id, params);
+            self.region(b, body, &params, pass);
+        });
+    }
+
     /// The program being read.
     #[must_use]
     /// A rebuild of `source` with nothing yet standing for anything, for a

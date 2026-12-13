@@ -10,6 +10,11 @@ use crate::ir::{
 };
 
 pub(super) fn carry(source: &Program) -> Option<Program> {
+    let carried = rewrite::rebuild(source, &mut plan(source)?);
+    Some(crate::ir::prune::prune(&carried))
+}
+
+pub(in crate::ir) fn plan(source: &Program) -> Option<impl Pass> {
     if !source.ops.iter().any(divides) {
         return None;
     }
@@ -36,14 +41,10 @@ pub(super) fn carry(source: &Program) -> Option<Program> {
     if plans.is_empty() {
         return None;
     }
-    let carried = rewrite::rebuild(
-        source,
-        &mut Carry {
-            plans,
-            active: None,
-        },
-    );
-    Some(crate::ir::prune::prune(&carried))
+    Some(Carry {
+        plans,
+        active: None,
+    })
 }
 
 struct Plan {

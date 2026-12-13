@@ -25,8 +25,8 @@ use super::{
     Binary, Builder, Class, Exit, Op, Program, Range, RegionId, Relation, Terminator, ValueId,
 };
 
-mod address;
-mod division;
+pub(super) mod address;
+pub(super) mod division;
 
 /// `source` with each loop's count of rounds left read from the count of
 /// rounds done, where nothing else reads it.
@@ -47,19 +47,23 @@ fn carry(paired: Program) -> Program {
 }
 
 fn paired_counters(source: &Program) -> Option<Program> {
-    let paired = Paired::of(source);
+    plan(source, source.bodies()).map(|mut pass| rewrite::rebuild(source, &mut pass))
+}
+
+pub(super) fn plan(
+    source: &Program,
+    roots: impl Iterator<Item = RegionId>,
+) -> Option<impl Pass + '_> {
+    let paired = Paired::of(source, roots);
     if paired.loops.is_empty() {
         return None;
     }
-    Some(rewrite::rebuild(
-        source,
-        &mut Counters {
-            paired,
-            loops: Vec::new(),
-            ending: HashMap::default(),
-            positions: HashMap::default(),
-        },
-    ))
+    Some(Counters {
+        paired,
+        loops: Vec::new(),
+        ending: HashMap::default(),
+        positions: HashMap::default(),
+    })
 }
 
 /// A count of rounds left, and the parameter counting rounds done that
@@ -106,7 +110,7 @@ struct Paired {
 }
 
 impl Paired {
-    fn of(source: &Program) -> Self {
+    fn of(source: &Program, roots: impl Iterator<Item = RegionId>) -> Self {
         let definitions = source.definitions();
         let uses = source.use_counts();
         let mut paired = Self {
@@ -117,15 +121,13 @@ impl Paired {
             unread: vec![false; source.values_count()],
             below: vec![false; source.values_count()],
         };
-        let bodies = source
-            .functions()
-            .iter()
-            .filter_map(super::Function::body)
-            .flat_map(|body| source.walk_within(body))
-            .filter_map(|(op, _)| match *op {
-                Op::Loop { initial, body } => Some((initial, body)),
-                _ => None,
-            });
+        let bodies =
+            roots
+                .flat_map(|body| source.walk_within(body))
+                .filter_map(|(op, _)| match *op {
+                    Op::Loop { initial, body } => Some((initial, body)),
+                    _ => None,
+                });
         for (initial, body) in bodies {
             let reading = Reading {
                 source,

@@ -11,6 +11,10 @@ use crate::ir::{
 };
 
 pub(super) fn carry(source: &Program) -> Option<Program> {
+    plan(source).map(|mut pass| rewrite::rebuild(source, &mut pass))
+}
+
+pub(in crate::ir) fn plan(source: &Program) -> Option<impl Pass> {
     let mut candidates = source
         .ops
         .iter()
@@ -33,14 +37,9 @@ pub(super) fn carry(source: &Program) -> Option<Program> {
             cursors.insert(body, cursor);
         }
     }
-    (!cursors.is_empty()).then(|| {
-        rewrite::rebuild(
-            source,
-            &mut Carry {
-                cursors,
-                open: Vec::new(),
-            },
-        )
+    (!cursors.is_empty()).then_some(Carry {
+        cursors,
+        open: Vec::new(),
     })
 }
 
