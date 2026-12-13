@@ -1,9 +1,7 @@
 //! Report a tag that was meant as a constructor the module has not imported.
 
 use super::unify::CONTAINS_ITSELF;
-use super::{
-    Advised, Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View, failure,
-};
+use super::{Advised, Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View};
 use crate::unimported::UnimportedConstructor;
 
 /// A tag with the spelling of a constructor that its module could import.
@@ -43,7 +41,7 @@ impl Checker<'_> {
         unimported: &UnimportedConstructor,
     ) -> PassError {
         let message = self.not_imported_message(unimported);
-        unimported.advise(failure(at.module, at.span, message))
+        unimported.advise(PassError::at(at.module, at.span, message))
     }
 
     pub(super) fn unimported_in_mismatch(

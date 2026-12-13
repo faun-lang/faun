@@ -5,7 +5,7 @@ use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
     FUNCTION_USE_NOTE, Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, Marks,
     PassError, RequiredBound, RequiredMembers, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod,
-    Untyped, View, component_name_set, components, failure, free_variables, n, parameter_counts,
+    Untyped, View, component_name_set, components, free_variables, n, parameter_counts,
 };
 use crate::ast::Arrow;
 use crate::pass_errors::PassErrors;
@@ -249,7 +249,7 @@ impl<'a> Checker<'a> {
                     .collect();
                 let (module, clause) = (function.module, &clauses[0]);
                 self.close_rows(parameter, rows)
-                    .map_err(|message| failure(module, clause.span, message))?;
+                    .map_err(|message| PassError::at(module, clause.span, message))?;
             }
         }
         Ok(())
@@ -269,7 +269,7 @@ impl<'a> Checker<'a> {
                 let name = self.symbols.spelling(*name);
                 let message = format!("`{name}` cannot return a function");
                 return Err(
-                    failure(module, clause.body.result.span, message).note(FUNCTION_USE_NOTE)
+                    PassError::at(module, clause.body.result.span, message).note(FUNCTION_USE_NOTE)
                 );
             }
         }

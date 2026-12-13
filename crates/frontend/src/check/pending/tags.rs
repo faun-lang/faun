@@ -1,7 +1,7 @@
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, HashSet, Marks, ModuleSite, Pass, PassError,
     PendingTag, Reach, Reading, Symbol, TagPosition, TagResolution, Ty, TypePair, View, defect,
-    failure, show_pair,
+    show_pair,
 };
 use crate::ast::Arrow;
 
@@ -199,7 +199,7 @@ impl Checker<'_> {
                 self.symbols.spelling(head),
                 self.symbols.text(pending.dual.spelling)
             );
-            return Err(unimported.advise(failure(pending.module, pending.span, message)));
+            return Err(unimported.advise(PassError::at(pending.module, pending.span, message)));
         }
         let chosen = match pending.dual.candidates.as_slice() {
             [only] => *only,
@@ -211,7 +211,7 @@ impl Checker<'_> {
                     .iter()
                     .find(|candidate| self.constructor_owner(**candidate) == Some(head))
                     .ok_or_else(|| {
-                        failure(
+                        PassError::at(
                             pending.module,
                             pending.span,
                             format!(
@@ -234,7 +234,7 @@ impl Checker<'_> {
                 .map_or("", |owner| self.symbols.spelling(owner));
             let word = self.symbols.text(pending.dual.spelling);
             let message = format!("`{word}` is `{owner}.{word}` here, not `{other}.{word}`");
-            return Err(failure(pending.module, pending.span, message)
+            return Err(PassError::at(pending.module, pending.span, message)
                 .note(format!(
                     "inside the block of `{owner}`, its own constructors need no type name"
                 ))
@@ -257,7 +257,7 @@ impl Checker<'_> {
                     checker.env.infer.resolve(built),
                     &checker.names,
                 );
-                let error = failure(pending.module, pending.span, "mismatched types")
+                let error = PassError::at(pending.module, pending.span, "mismatched types")
                     .expected_found(expected, found.clone())
                     .note(format!(
                         "`{}` builds `{found}`",
@@ -334,7 +334,7 @@ impl Checker<'_> {
             .map(|owner| format!("`{}.{word}`", self.symbols.spelling(owner)))
             .collect();
         let message = format!("constructor `{word}` is ambiguous here");
-        failure(pending.module, pending.span, message)
+        PassError::at(pending.module, pending.span, message)
             .note("more than one type has it")
             .help(format!("name the type: {}", readings.join(" or ")))
     }
