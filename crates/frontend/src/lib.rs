@@ -317,7 +317,7 @@ fn load_package(
     packages: Packages,
 ) -> Result<LoadedWithLibrary, Diagnostic> {
     let host = host_path(platform)?;
-    library::load_package(source, &host, packages)
+    library::load_package(source, &host, packages, &mut parse::parse_module)
 }
 
 #[derive(Debug)]
