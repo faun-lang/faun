@@ -7,6 +7,7 @@ members = [
   "crates/frontend",
   "crates/fuzz",
   "crates/machine",
+  "crates/standard",
   "crates/syntax",
   "crates/targets/*",
 ]
@@ -33,6 +34,7 @@ faun-frontend = { path = "crates/frontend", version = "0.1.0" }
 faun-machine = { path = "crates/machine", version = "0.1.0" }
 faun-mos6502 = { path = "crates/targets/mos6502", version = "0.1.0" }
 faun-regalloc = { path = "crates/codegen/regalloc", version = "0.1.0" }
+faun-standard = { path = "crates/standard", version = "0.1.0" }
 faun-syntax = { path = "crates/syntax", version = "0.1.0" }
 faun-thumb = { path = "crates/codegen/thumb", version = "0.1.0" }
 faun-wasm32-wasi = { path = "crates/targets/wasm32-wasi", version = "0.1.0" }
@@ -100,6 +102,9 @@ redundant_pub_crate = "allow"
 # is about ten times slower; dependencies such as num-bigint never change,
 # so they build once at full speed.
 [profile.dev]
+# Keep file and line information for backtraces in development and tests.
+# Set CARGO_PROFILE_DEV_DEBUG=2 for local variables in a debugger.
+debug = "line-tables-only"
 opt-level = 1
 
 [profile.dev.package."*"]
