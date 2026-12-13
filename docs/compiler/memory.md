@@ -67,6 +67,9 @@ header layout for the tag. The switches in
 `crates/machine/src/ir/data_layout/switches.rs` select the existing optional
 decisions at compile time.
 
+See [allocation census](census.md) for the lifetimes and sizes of the
+physical blocks a compiled program acquires.
+
 Run `faun report --target x86_64-linux FILE` to see value layouts,
 surviving object shapes, call contracts and Barb variants. Add `--runtime`
 for host routines, compiler helpers and individual machine fields.

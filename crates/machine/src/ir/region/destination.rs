@@ -118,6 +118,7 @@ fn define_reset(
             let bias = b.constant(W, BIAS);
             let block = b.binary(Binary::Sub, state[0], bias);
             let block = b.convert(A, block);
+            b.census_free(block);
             b.store(Width::Word, block, COUNT, zero);
             library.resume_at(b, block);
             b.continue_(&[next]);

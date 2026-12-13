@@ -173,6 +173,7 @@ pub(super) fn empty(
         runtime_cells: source.runtime_cells,
         runtime_naturals: source.runtime_naturals,
         kept_heap: source.kept_heap,
+        census: source.census,
         data: source.data.clone(),
         globals: source.globals.clone(),
         spans: source.spans.clone(),

@@ -65,6 +65,7 @@ pub mod block;
 mod bounds;
 mod builder;
 mod cell;
+pub mod census;
 mod choices;
 mod claims;
 mod common;
