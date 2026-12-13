@@ -9,7 +9,7 @@ use super::{Op, Program, Report};
 use crate::ir::natural::{CellBlocks, Library};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum Effect {
+pub enum Effect {
     Heap,
     Host,
     Unique,
@@ -33,6 +33,10 @@ pub(super) struct Summary {
 }
 
 impl Summary {
+    pub(super) fn contains(&self, effect: Effect) -> bool {
+        self.effects.contains_key(&effect)
+    }
+
     pub(super) fn note(&mut self, effect: Effect) {
         self.effects.insert(effect, None);
     }

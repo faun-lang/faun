@@ -4,8 +4,9 @@ use super::effects::Effect;
 use super::{CallPlaces, Parameter, Program, Report, transfer};
 use crate::ir::FunctionId;
 
-#[derive(Clone, Copy)]
-pub(in crate::ir) enum StorageSite {
+/// Direct operation chosen by machine legalization.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum StorageSite {
     Destination,
     ReuseCell,
     Region,
@@ -28,7 +29,7 @@ pub(in crate::ir) enum StorageSite {
 }
 
 impl StorageSite {
-    const fn description(self) -> &'static str {
+    pub(super) const fn description(self) -> &'static str {
         match self {
             Self::Destination => "build cell in supplied destination",
             Self::ReuseCell => "reuse released cell when possible, otherwise allocate",
@@ -81,7 +82,7 @@ impl StorageSite {
 impl Report {
     pub(in crate::ir) fn site(&mut self, id: FunctionId, site: StorageSite) {
         let contract = &mut self.functions[id.index()];
-        *contract.sites.entry(site.description()).or_default() += 1;
+        *contract.sites.entry(site).or_default() += 1;
         for &effect in site.effects() {
             contract.summary.note(effect);
         }

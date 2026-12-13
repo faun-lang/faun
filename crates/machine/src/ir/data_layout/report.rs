@@ -5,7 +5,8 @@ mod destinations;
 mod effects;
 mod families;
 mod memory;
-pub(in crate::ir) use memory::StorageSite;
+pub use effects::Effect as MemoryEffect;
+pub use memory::StorageSite;
 mod print;
 
 use super::{Aggregate, Cause, CellForm, CellPlan, ListForm, Packing, Storage};
@@ -28,7 +29,7 @@ pub struct Report {
     stored_accesses: Vec<(String, String)>,
     values: Vec<ValueLayout>,
     objects: Vec<ObjectLayout>,
-    functions: Vec<Function>,
+    functions: Vec<FunctionReport>,
     variants: Vec<Variant>,
 }
 
@@ -75,9 +76,9 @@ struct Rejection {
 }
 
 #[derive(Debug)]
-struct Function {
+pub struct FunctionReport {
     summary: effects::Summary,
-    sites: BTreeMap<&'static str, usize>,
+    sites: BTreeMap<StorageSite, usize>,
     runtime: bool,
     name: String,
     params: Vec<Parameter>,
@@ -178,7 +179,38 @@ const fn register_or_stack(at: usize, registers: usize) -> Location {
     }
 }
 
+impl FunctionReport {
+    /// Includes effects inherited through ordinary and tail calls.
+    #[must_use]
+    pub fn has_effect(&self, effect: MemoryEffect) -> bool {
+        self.summary.contains(effect)
+    }
+
+    /// Number of direct sites selected during legalization, before helper expansion.
+    #[must_use]
+    pub fn site_count(&self, site: StorageSite) -> usize {
+        self.sites.get(&site).copied().unwrap_or_default()
+    }
+
+    /// Machine parameters are numbered from zero after splitting and erasure.
+    #[must_use]
+    pub fn borrows_parameter(&self, index: usize) -> bool {
+        self.params
+            .get(index)
+            .is_some_and(|param| param.transfer.passing == Some(Passing::Borrowed))
+    }
+}
+
 impl Report {
+    /// Look up a surviving machine function by its report name.
+    #[must_use]
+    pub fn function(&self, name: &str) -> Option<&FunctionReport> {
+        let name = name.strip_prefix("start ").unwrap_or(name);
+        self.functions
+            .iter()
+            .find(|function| function.name == name && (self.show_runtime || !function.runtime))
+    }
+
     /// Select a single named layout or function, including its destination calls.
     /// Returns `None` when the requested definition is absent from this report.
     #[must_use]
@@ -380,7 +412,7 @@ fn describe_contract(
     program: &Program,
     function: &crate::ir::Function,
     places: CallPlaces,
-) -> Function {
+) -> FunctionReport {
     let params = program
         .signature(function.params)
         .iter()
@@ -404,7 +436,7 @@ fn describe_contract(
                 .collect(),
         ),
     };
-    Function {
+    FunctionReport {
         runtime: false,
         summary: effects::Summary::default(),
         sites: BTreeMap::new(),
