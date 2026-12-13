@@ -96,7 +96,7 @@ impl Predicate {
     }
 }
 
-impl Wrote {
+impl Wrote<'_> {
     pub(super) fn float_order(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -148,7 +148,7 @@ impl Wrote {
             relation: Relation::Less,
             left,
             right,
-        } = self.0[test.index()]?.0
+        } = self.op(test)?
         else {
             return None;
         };
@@ -157,7 +157,7 @@ impl Wrote {
             yes: equal,
             no: greater,
         } = self.scalar_choice(source, no)?;
-        let equal_test = self.0[test.index()]?.0;
+        let equal_test = self.op(test)?;
         if equal_test
             != (Op::Compare {
                 relation: Relation::Equal,
@@ -188,7 +188,7 @@ impl Wrote {
             condition,
             then_region,
             else_region,
-        } = self.0[value.index()]?.0
+        } = self.op(value)?
         else {
             return None;
         };
@@ -225,7 +225,7 @@ impl Wrote {
             op: Binary::Monus | Binary::Sub,
             left,
             right: seen,
-        } = self.0[negative.index()]?.0
+        } = self.op(negative)?
         else {
             return None;
         };
@@ -233,7 +233,7 @@ impl Wrote {
             op: Binary::Add | Binary::Or | Binary::Xor,
             left: a,
             right: c,
-        } = self.0[positive.index()]?.0
+        } = self.op(positive)?
         else {
             return None;
         };
@@ -290,14 +290,14 @@ impl Wrote {
         depth: u8,
     ) -> Option<ValueId> {
         let depth = depth.checked_sub(1)?;
-        let Op::Compare { left, right, .. } = self.0[value.index()]?.0 else {
+        let Op::Compare { left, right, .. } = self.op(value)? else {
             let Choice { test, .. } = self.scalar_choice(source, value)?;
             return self.tested_magnitude(source, test, raw, patterns, depth);
         };
         for (magnitude, limit) in [(left, right), (right, left)] {
             if self.number(limit) == Some(patterns.infinity)
                 && source.class(magnitude).width() == Some(patterns.format.bits() - 1)
-                && matches!(self.0[magnitude.index()]?.0, Op::Convert { value } if value == raw)
+                && matches!(self.op(magnitude)?, Op::Convert { value } if value == raw)
                 && source
                     .class(raw)
                     .width()
@@ -352,7 +352,7 @@ impl Wrote {
             relation,
             left,
             right,
-        } = self.0[at.index()]?.0
+        } = self.op(at)?
         else {
             return None;
         };
