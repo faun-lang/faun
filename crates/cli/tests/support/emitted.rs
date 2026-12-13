@@ -1,13 +1,15 @@
 //! Inspect compiler results directly. Render a function only when an assertion fails.
 
+use std::collections::{BTreeSet, HashMap};
+
 use super::Package;
 use faun_machine::ir::{
     Binary, Class, Detail, Exit, Offset, Op, Program, RegionId, Relation, Rendering, ValueId,
     Width, block::BlockKind,
 };
+
 #[path = "../../src/targets.rs"]
 mod targets;
-use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Stage {
@@ -32,7 +34,7 @@ pub(crate) enum Pattern {
     Load(Width),
     Memory,
     At(Offset),
-    StoreByte(i32, u64),
+    StoreAt(i32, u64),
     Frame(u32, u32),
     Loop,
     Select,
@@ -89,6 +91,10 @@ impl Emitted {
         Function::new(&self.0, self.0.function(id))
     }
 
+    pub(crate) fn calls(&self, name: &'static str) -> usize {
+        self.count(Pattern::Call(name))
+    }
+
     pub(crate) fn count(&self, pattern: Pattern) -> usize {
         self.0
             .functions()
@@ -102,7 +108,7 @@ impl Emitted {
 pub(crate) struct Function<'a> {
     program: &'a Program,
     function: &'a faun_machine::ir::Function,
-    constants: std::collections::HashMap<ValueId, u64>,
+    constants: HashMap<ValueId, u64>,
     regions: Vec<RegionId>,
     sites: Vec<Site<'a>>,
 }
@@ -119,7 +125,7 @@ impl<'a> Function<'a> {
         let mut f = Self {
             program,
             function,
-            constants: std::collections::HashMap::new(),
+            constants: HashMap::new(),
             regions: Vec::new(),
             sites: Vec::new(),
         };
@@ -165,9 +171,11 @@ impl<'a> Function<'a> {
     pub(crate) fn params(&self) -> &[Class] {
         self.program.signature(self.function.params)
     }
+
     pub(crate) fn returns(&self) -> &[Class] {
         self.program.signature(self.function.returns.classes())
     }
+
     pub(crate) fn has_natural(&self) -> bool {
         self.params().contains(&Class::Natural) || self.returns().contains(&Class::Natural)
     }
@@ -185,7 +193,8 @@ impl<'a> Function<'a> {
                 p.values(args).last().copied().and_then(number) == Some(value)
             }
             (Op::Call { args, function }, Pattern::CallWith(name, value)) => {
-                call(function) == name && matches!(p.values(args),[id] if number(*id)==Some(value))
+                call(function) == name
+                    && matches!(p.values(args), [id] if number(*id) == Some(value))
             }
             (Op::Binary { op, .. }, Pattern::Binary(wanted)) => op == wanted,
             (Op::Binary { op, .. }, Pattern::Bounded(wanted, high)) => {
@@ -203,7 +212,7 @@ impl<'a> Function<'a> {
                     value,
                     ..
                 },
-                Pattern::StoreByte(wanted, n),
+                Pattern::StoreAt(wanted, n),
             ) => at == wanted && number(value) == Some(n),
             (Op::Frame { bytes, align }, Pattern::Frame(n, a)) => bytes == n && align.bytes() == a,
             (Op::Block { block, .. }, Pattern::BlockEqual) => block.kind == BlockKind::Equal,
@@ -223,10 +232,24 @@ impl<'a> Function<'a> {
         }
     }
 
+    pub(crate) fn calls(&self, name: &'static str) -> usize {
+        self.count(Pattern::Call(name))
+    }
+
     pub(crate) fn count(&self, pattern: Pattern) -> usize {
         if let Pattern::Yield(value) = pattern {
-            return self.regions.iter().filter_map(|&id|self.program.region(id).terminator)
-            .filter(|t|t.exit==Exit::Yield && matches!(self.program.values(t.values), [id] if self.constants.get(id)==Some(&value))).count();
+            return self
+                .regions
+                .iter()
+                .filter_map(|&id| self.program.region(id).terminator)
+                .filter(|exit| {
+                    exit.exit == Exit::Yield
+                        && matches!(
+                            self.program.values(exit.values),
+                            [id] if self.constants.get(id) == Some(&value)
+                        )
+                })
+                .count();
         }
         self.sites
             .iter()
@@ -269,7 +292,7 @@ impl<'a> Function<'a> {
 
     pub(crate) fn has_before(&self, first: Pattern, second: Pattern) -> bool {
         let at = |pattern| self.sites.iter().position(|s| self.matches(s, pattern));
-        matches!((at(first),at(second)), (Some(a),Some(b)) if a<b)
+        matches!((at(first), at(second)), (Some(a), Some(b)) if a < b)
     }
 }
 

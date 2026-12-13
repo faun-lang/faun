@@ -60,7 +60,7 @@ fn guarded_replacement_does_not_recheck_the_store_index() {
     let emitted = Emitted::of(Stage::Target, STRIKE);
     let function = emitted.function("main!");
     assert_eq!(
-        function.count_within(Pattern::Compare(Relation::Less), Pattern::StoreByte(24, 1)),
+        function.count_within(Pattern::Compare(Relation::Less), Pattern::StoreAt(24, 1)),
         1,
         "{function:?}"
     );

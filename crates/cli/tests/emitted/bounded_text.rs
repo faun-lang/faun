@@ -1,6 +1,6 @@
 use std::process::Command;
 
-use crate::support::emitted::{Emitted, Pattern, Stage, bounded};
+use crate::support::emitted::{Emitted, Stage, bounded};
 use crate::support::{Package, faun};
 use faun_machine::ir::Class;
 
@@ -157,10 +157,7 @@ fn passes_a_view_to_a_borrowed_byte_reader() {
     );
     let report = layout(&source);
     assert_eq!(report.contains("1 borrowed calls, 0 owned copies"), ENABLED);
-    assert_eq!(
-        Emitted::of(Stage::Target, &source).count(Pattern::Call("bounded.own")),
-        0
-    );
+    assert_eq!(Emitted::of(Stage::Target, &source).calls("bounded.own"), 0);
     assert_runs(&source, "96\n409\n");
 }
 
@@ -171,10 +168,7 @@ fn compares_bounded_fields_without_owning_them() {
         layout(source).contains("2 borrowed calls, 0 owned copies"),
         ENABLED
     );
-    assert_eq!(
-        Emitted::of(Stage::Target, source).count(Pattern::Call("bounded.own")),
-        0
-    );
+    assert_eq!(Emitted::of(Stage::Target, source).calls("bounded.own"), 0);
 }
 
 #[test]
@@ -184,10 +178,7 @@ fn borrows_indexed_text_until_the_reader_finishes() {
         include_str!("../../../../eval/probes/recindex/main.fn"),
         include_str!("../../../../eval/probes/tagindex/main.fn"),
     ] {
-        assert_eq!(
-            Emitted::of(Stage::Target, source).count(Pattern::Call("bounded.own")),
-            0
-        );
+        assert_eq!(Emitted::of(Stage::Target, source).calls("bounded.own"), 0);
     }
 }
 
@@ -203,9 +194,9 @@ fn passes_a_view_to_the_shared_byte_writer() {
         .replace("edge(tree).to_str()", "edge(tree)");
     let target = Emitted::of(Stage::Target, &source);
     if ENABLED {
-        assert_eq!(target.count(Pattern::Call("seq.concat_bytes")), 1);
+        assert_eq!(target.calls("seq.concat_bytes"), 1);
     }
-    assert_eq!(target.count(Pattern::Call("bounded.own")), 0);
+    assert_eq!(target.calls("bounded.own"), 0);
     assert_runs(&source, "96\n[CD2345:CD2345:CD2345:CD2345:CD2345]\n");
 }
 
