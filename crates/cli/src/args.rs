@@ -19,6 +19,14 @@ pub(crate) struct ReportCommand {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct DiffCommand {
+    pub target: &'static dyn Target,
+    pub source: PathBuf,
+    pub pass: String,
+    pub only: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum Command {
     Check {
         target: &'static dyn Target,
@@ -43,12 +51,7 @@ pub(crate) enum Command {
         source: PathBuf,
         debug: DebugMode,
     },
-    Diff {
-        target: &'static dyn Target,
-        source: PathBuf,
-        pass: String,
-        only: Option<String>,
-    },
+    Diff(DiffCommand),
     Time {
         target: &'static dyn Target,
         source: PathBuf,
@@ -407,12 +410,15 @@ fn diff() -> impl Parser<Invocation> {
         .help("The pass to compare, qualified by stage when ambiguous (machine:simplify)")
         .argument::<String>("PASS");
     let only = definition();
-    with_color(construct!(Command::Diff {
-        target,
-        pass,
-        only,
-        source
-    }))
+    with_color(
+        construct!(DiffCommand {
+            target,
+            pass,
+            only,
+            source
+        })
+        .map(Command::Diff),
+    )
     .to_options()
     .descr("Show what one compiler pass changed")
     .command("diff")

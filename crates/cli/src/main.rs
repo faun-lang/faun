@@ -66,12 +66,7 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             source,
             debug,
         } => test(&source, target, debug, reports)?,
-        Command::Diff {
-            target,
-            source,
-            pass,
-            only,
-        } => diff::diff(&source, target, &pass, only.as_deref())?,
+        Command::Diff(command) => diff::diff(&command)?,
         Command::Time { source, target } => timing::time(&source, target, reports)?,
         Command::ListPasses => emit::list_passes(),
         Command::Emit {
