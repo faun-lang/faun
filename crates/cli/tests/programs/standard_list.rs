@@ -3,7 +3,6 @@
 //! library and the tiers above a target, whatever any one backend can yet
 //! store: lists of lists, and counts with no bound.
 
-use crate::support;
 use crate::support::{Exited, Package};
 use faun_machine::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
@@ -253,13 +252,14 @@ fn take_is_view() {
            ].map(|n| n.to_str()).join(\",\")
          )",
     );
+    let program = package.compile();
     for (input, said) in [
         ("12345678", "1234,8,26,579,78"),
         ("", "0,0,0,0,0"),
         ("123456", "1234,6,24,579,0"),
     ] {
         assert_eq!(
-            support::run_file(&package.entry(), input.as_bytes()),
+            program.run(input.as_bytes()),
             Exited {
                 status: 0,
                 written: format!("{said}\n")
@@ -289,9 +289,10 @@ fn join_builds_no_list() {
          sevens : Nat -> Str
          sevens(count) -> List.range(count).map(|i| \"${i * 7}\").join(\", \")",
     );
+    let program = package.compile();
     for (input, said) in [("", ""), ("a", "0"), ("abcd", "0, 7, 14, 21")] {
         assert_eq!(
-            support::run_file(&package.entry(), input.as_bytes()),
+            program.run(input.as_bytes()),
             Exited {
                 status: 0,
                 written: format!("{said}\n")
@@ -327,6 +328,7 @@ fn head_and_fold_build_no_list() {
          spelled([]) -> \"-\"
          spelled([first, *rest]) -> rest.fold(\"${first}\", |text, x| \"${text}+${x}\")",
     );
+    let program = package.compile();
     for (input, said) in [
         ("", "99 99 -"),
         ("a", "0 3 0"),
@@ -334,7 +336,7 @@ fn head_and_fold_build_no_list() {
         ("abcdefgh", "10 0 0+1+4+9+16+25+36+49"),
     ] {
         assert_eq!(
-            support::run_file(&package.entry(), input.as_bytes()),
+            program.run(input.as_bytes()),
             Exited {
                 status: 0,
                 written: format!("{said}\n")

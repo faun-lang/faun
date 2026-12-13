@@ -23,7 +23,7 @@ use num_bigint::BigUint;
 pub(crate) mod emitted;
 pub(crate) mod step_cost;
 
-pub(crate) const SEALED: &str = "export {Failure, accept, Sized}
+const SEALED: &str = "export {Failure, accept, Sized}
 
 Failure : [NotFound, SomethingElse]
 
@@ -39,7 +39,7 @@ accept(SomethingElse) -> 2
 pub(crate) struct Package(PathBuf);
 
 impl Package {
-    pub(crate) fn new(name: &str, source: &str) -> Self {
+    pub(crate) fn empty(name: &str) -> Self {
         // Numbered because `cargo test` runs tests in parallel in one process.
         // Two may write a package of one name, and the first done would
         // remove the other's.
@@ -51,6 +51,27 @@ impl Package {
             CREATED.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&directory).unwrap();
+        Self(directory)
+    }
+
+    pub(crate) fn root(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    pub(crate) fn write(&self, path: &str, text: &str) -> PathBuf {
+        let path = self.root().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    pub(crate) fn verbatim(name: &str, source: &str) -> Self {
+        let package = Self::empty(name);
+        fs::write(package.entry(), source).unwrap();
+        package
+    }
+
+    pub(crate) fn new(name: &str, source: &str) -> Self {
         // The first line starts after the quote, so only the rest are
         // indented.
         let indent = source
@@ -78,13 +99,19 @@ impl Package {
         } else {
             ""
         };
-        fs::write(directory.join("main.fn"), format!("{import}\n\n{body}\n")).unwrap();
-        fs::write(directory.join("sealed.fn"), SEALED).unwrap();
-        Self(directory)
+        let package = Self::verbatim(name, &format!("{import}\n\n{body}\n"));
+        if body.contains("import sealed") {
+            package.write("sealed.fn", SEALED);
+        }
+        package
     }
 
     pub(crate) fn entry(&self) -> PathBuf {
         self.0.join("main.fn")
+    }
+
+    pub(crate) fn compile(&self) -> Executable {
+        Executable::load(&self.entry())
     }
 
     pub(crate) fn run(&self) -> u32 {
@@ -210,19 +237,7 @@ pub(crate) struct Exited {
 
 /// The program at `entry` is run with its name alone.
 pub(crate) fn run_file(entry: &std::path::Path, input: &[u8]) -> Exited {
-    run_with_failing_writes(entry, input, None)
-}
-
-/// Every write to standard output fails with `errno`, returned as a kernel
-/// returns it: that far short of the top of a word.
-pub(crate) fn run_with_failing_writes(
-    entry: &std::path::Path,
-    input: &[u8],
-    errno: Option<u64>,
-) -> Exited {
-    let barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
-        .unwrap_or_else(|error| panic!("{}", error.message));
-    run_barb(barb, input, errno)
+    Executable::load(entry).run(input)
 }
 
 /// The fuel is a count of the work the program did, the same from run to
@@ -234,19 +249,7 @@ pub(crate) struct Counted {
 }
 
 pub(crate) fn run_counting_fuel(entry: &std::path::Path, input: &[u8]) -> Counted {
-    let mut barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
-        .unwrap_or_else(|error| panic!("{}", error.message));
-    let mut streams = Streams {
-        input: input.iter().copied().collect(),
-        ..Streams::default()
-    };
-    let Spent { status, fuel, .. } = try_run_spending(&mut barb, &mut streams, 100_000_000)
-        .unwrap_or_else(|error| panic!("{error:?}"));
-    Counted {
-        status,
-        written: String::from_utf8(streams.output).expect("text written"),
-        fuel,
-    }
+    Executable::load(entry).count_fuel(input)
 }
 
 /// Checks a behaviour the compiler does not have yet, named by a test whose
@@ -285,27 +288,7 @@ impl Called {
 }
 
 pub(crate) fn run_counting_calls(entry: &std::path::Path, input: &[u8]) -> Called {
-    let mut barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
-        .unwrap_or_else(|error| panic!("{}", error.message));
-    let mut streams = Streams {
-        input: input.iter().copied().collect(),
-        ..Streams::default()
-    };
-    let Spent {
-        status,
-        calls,
-        stored_bytes,
-        copies,
-        ..
-    } = try_run_spending(&mut barb, &mut streams, 100_000_000)
-        .unwrap_or_else(|error| panic!("{error:?}"));
-    Called {
-        status,
-        written: String::from_utf8(streams.output).expect("text written"),
-        stored_bytes,
-        copies,
-        calls,
-    }
+    Executable::load(entry).count_calls(input)
 }
 
 pub(crate) type Directory = BTreeMap<String, Vec<u8>>;
@@ -317,13 +300,12 @@ pub(crate) struct ExitedAmongFiles {
 }
 
 pub(crate) fn run_with_files(entry: &std::path::Path, files: Directory) -> ExitedAmongFiles {
-    let mut barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
-        .unwrap_or_else(|error| panic!("{}", error.message));
+    let program = Executable::load(entry);
     let mut streams = Streams {
         files,
         ..Streams::default()
     };
-    let status = run_on(&mut barb, &mut streams, 100_000_000);
+    let status = program.run_on(&mut streams);
     ExitedAmongFiles {
         status,
         written: String::from_utf8(streams.output).expect("text written"),
@@ -342,9 +324,9 @@ pub(crate) struct Tracked {
     pub(crate) usage: FileUsage,
 }
 
-pub(crate) fn run_tracking_files(barb: &mut barb::Program) -> Tracked {
+pub(crate) fn run_tracking_files(barb: barb::Program) -> Tracked {
     let mut streams = Streams::default();
-    let status = run_on(barb, &mut streams, 100_000_000);
+    let status = Executable::prepare(barb).run_on(&mut streams);
     let usage = FileUsage {
         left_open: streams.open.iter().flatten().count(),
         misused: streams.misused,
@@ -468,12 +450,12 @@ fn evaluate_expectations(
         barb::test_support::walk_floats(&mut tests.barb);
     }
     let count = tests.expectations.len();
-    let mut barb = std::mem::take(&mut tests.barb);
+    let program = Executable::prepare(std::mem::take(&mut tests.barb));
     let mut streams = Streams::default();
-    let outcome = try_run_on(&mut barb, &mut streams, fuel);
+    let outcome = program.evaluate(&mut streams, fuel);
     let result = tests.parse_output(&streams.output)?;
     match outcome {
-        Ok(status) => assert_eq!(status, 0),
+        Ok(spent) => assert_eq!(spent.status, 0),
         Err(Error::FuelExhausted) => {
             return Err(describe_fuel_exhaustion(
                 &tests.expectations,
@@ -542,38 +524,6 @@ fn describe_fuel_exhaustion(
     said
 }
 
-fn run_barb(barb: barb::Program, input: &[u8], errno: Option<u64>) -> Exited {
-    run_barb_with_fuel(barb, input, errno, 100_000_000)
-}
-
-fn run_barb_with_fuel(
-    mut barb: barb::Program,
-    input: &[u8],
-    errno: Option<u64>,
-    fuel: u64,
-) -> Exited {
-    let mut streams = Streams {
-        input: input.iter().copied().collect(),
-        errno,
-        ..Streams::default()
-    };
-    let status = run_on(&mut barb, &mut streams, fuel);
-    Exited {
-        status,
-        written: String::from_utf8(streams.output).expect("text written"),
-    }
-}
-
-fn run_on(barb: &mut barb::Program, streams: &mut Streams, fuel: u64) -> u32 {
-    try_run_spending(barb, streams, fuel)
-        .unwrap_or_else(|error| panic!("{error:?}"))
-        .status
-}
-
-fn try_run_on(barb: &mut barb::Program, streams: &mut Streams, fuel: u64) -> Result<u32, Error> {
-    try_run_spending(barb, streams, fuel).map(|spent| spent.status)
-}
-
 /// Puts a program's name in its globals, as its one argument. Returns where
 /// the addresses of the arguments are.
 fn place_arguments(program: &mut faun_machine::ir::Program) -> u64 {
@@ -595,42 +545,111 @@ struct Spent {
     copies: u64,
 }
 
-fn try_run_spending(
-    barb: &mut barb::Program,
-    streams: &mut Streams,
-    fuel: u64,
-) -> Result<Spent, Error> {
-    let optimized = faun_driver::optimize(std::mem::take(barb), &X86_64Linux);
-    let machine = faun_machine::lower_to_machine_ir(&optimized, &X86_64Linux.routines())
-        .unwrap_or_else(|error| panic!("{error}"));
-    let mut prepared = X86_64Linux
-        .prepare(&machine)
-        .unwrap_or_else(|error| panic!("{error}"));
-    streams.arguments = place_arguments(&mut prepared);
-    let evaluation = evaluate::evaluate(
-        &prepared,
-        prepared.entry(),
-        &[],
-        evaluate::Config {
-            fuel,
-            ..evaluate::Config::default()
-        },
-        streams,
-    )?;
-    let halted = evaluation.halted().expect("a program that exits");
-    let mut calls = BTreeMap::new();
-    for (function, &count) in prepared.functions().iter().zip(&evaluation.counts.calls) {
-        *calls
-            .entry(prepared.name(function.name).to_owned())
-            .or_default() += count;
+/// Compile once per fixture. Each evaluation starts with fresh memory,
+/// streams and counters, even when two inputs use the same code.
+pub(crate) struct Executable {
+    program: faun_machine::ir::Program,
+    arguments: u64,
+}
+
+impl Executable {
+    pub(crate) fn load(entry: &std::path::Path) -> Self {
+        faun_standard::load();
+        let barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        Self::prepare(barb)
     }
-    Ok(Spent {
-        status: u32::try_from(&halted[0]).expect("a status"),
-        fuel: fuel - evaluation.fuel_remaining,
-        calls,
-        stored_bytes: evaluation.counts.stored_bytes,
-        copies: evaluation.counts.copies,
-    })
+
+    fn prepare(barb: barb::Program) -> Self {
+        let optimized = faun_driver::optimize(barb, &X86_64Linux);
+        let machine = faun_machine::lower_to_machine_ir(&optimized, &X86_64Linux.routines())
+            .unwrap_or_else(|error| panic!("{error}"));
+        let mut prepared = X86_64Linux
+            .prepare(&machine)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let arguments = place_arguments(&mut prepared);
+        Self {
+            program: prepared,
+            arguments,
+        }
+    }
+
+    fn run_on(&self, streams: &mut Streams) -> u32 {
+        self.evaluate(streams, 100_000_000).unwrap().status
+    }
+
+    fn measure(&self, input: &[u8], errno: Option<u64>) -> (Exited, Spent) {
+        let mut streams = Streams {
+            input: input.iter().copied().collect(),
+            errno,
+            ..Streams::default()
+        };
+        let spent = self
+            .evaluate(&mut streams, 100_000_000)
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        let exited = Exited {
+            status: spent.status,
+            written: String::from_utf8(streams.output).expect("text written"),
+        };
+        (exited, spent)
+    }
+
+    pub(crate) fn run(&self, input: &[u8]) -> Exited {
+        self.measure(input, None).0
+    }
+
+    pub(crate) fn failing_writes(&self, input: &[u8], errno: u64) -> Exited {
+        self.measure(input, Some(errno)).0
+    }
+
+    pub(crate) fn count_fuel(&self, input: &[u8]) -> Counted {
+        let (Exited { status, written }, spent) = self.measure(input, None);
+        Counted {
+            status,
+            written,
+            fuel: spent.fuel,
+        }
+    }
+
+    pub(crate) fn count_calls(&self, input: &[u8]) -> Called {
+        let (Exited { status, written }, spent) = self.measure(input, None);
+        Called {
+            status,
+            written,
+            stored_bytes: spent.stored_bytes,
+            copies: spent.copies,
+            calls: spent.calls,
+        }
+    }
+
+    fn evaluate(&self, streams: &mut Streams, fuel: u64) -> Result<Spent, Error> {
+        streams.arguments = self.arguments;
+        let prepared = &self.program;
+        let evaluation = evaluate::evaluate(
+            prepared,
+            prepared.entry(),
+            &[],
+            evaluate::Config {
+                fuel,
+                ..evaluate::Config::default()
+            },
+            streams,
+        )?;
+        let halted = evaluation.halted().expect("a program that exits");
+        let mut calls = BTreeMap::new();
+        for (function, &count) in prepared.functions().iter().zip(&evaluation.counts.calls) {
+            *calls
+                .entry(prepared.name(function.name).to_owned())
+                .or_default() += count;
+        }
+        Ok(Spent {
+            status: u32::try_from(&halted[0]).expect("a status"),
+            fuel: fuel - evaluation.fuel_remaining,
+            calls,
+            stored_bytes: evaluation.counts.stored_bytes,
+            copies: evaluation.counts.copies,
+        })
+    }
 }
 
 impl Drop for Package {

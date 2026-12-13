@@ -9,36 +9,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::thread;
 
-struct Scratch(PathBuf);
+use crate::support::Package;
 
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let directory =
-            std::env::temp_dir().join(format!("faun-urls-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&directory);
-        fs::create_dir_all(&directory).unwrap();
-        Self(directory)
-    }
-
-    fn write(&self, path: &str, text: &str) -> PathBuf {
-        let path = self.0.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, text).unwrap();
-        path
-    }
-
+impl Package {
     fn faun(&self, arguments: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(arguments)
-            .env("FAUN_CACHE", self.0.join("cache"))
+            .env("FAUN_CACHE", self.root().join("cache"))
             .output()
             .unwrap()
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -95,11 +74,11 @@ const LIBRARY: &str = "package {}\n\nimport area {square}\n\nexport {double_squa
 
 const AREA: &str = "export {square}\n\nsquare : Nat -> Nat\nsquare(n) -> n * n\n";
 
-fn bundle_library(scratch: &Scratch) -> String {
+fn bundle_library(scratch: &Package) -> String {
     scratch.write("LICENSE", "Permission is hereby granted.\n");
     let root = scratch.write("library/shapes.fn", LIBRARY);
     scratch.write("library/area.fn", AREA);
-    let into = scratch.0.join("served/shapes/1.0.0");
+    let into = scratch.root().join("served/shapes/1.0.0");
     let output = scratch.faun(&[
         "bundle",
         root.to_str().unwrap(),
@@ -119,7 +98,7 @@ fn bundle_library(scratch: &Scratch) -> String {
     names.remove(0)
 }
 
-fn write_app(scratch: &Scratch, url: &str) -> PathBuf {
+fn write_app(scratch: &Package, url: &str) -> PathBuf {
     scratch.write(
         "app/main.fn",
         &format!(
@@ -131,11 +110,11 @@ fn write_app(scratch: &Scratch, url: &str) -> PathBuf {
 
 #[test]
 fn fetches_served_bundle() {
-    let scratch = Scratch::new("served");
+    let scratch = Package::empty("served");
     let bundle = bundle_library(&scratch);
     let again = bundle_library(&scratch);
     assert_eq!(bundle, again, "bundling twice writes the same bytes");
-    let address = serve(&scratch.0.join("served"));
+    let address = serve(&scratch.root().join("served"));
     let url = format!("{address}/files/shapes/1.0.0/{bundle}");
     let entry = write_app(&scratch, &url);
     let entry = entry.to_str().unwrap();
@@ -146,7 +125,7 @@ fn fetches_served_bundle() {
         String::from_utf8_lossy(&checked.stderr)
     );
     let cached = scratch
-        .0
+        .root()
         .join("cache/packages")
         .join(bundle.trim_end_matches(".tar.zst"));
     let root = fs::read_to_string(cached.join("main.fn")).unwrap();
@@ -160,7 +139,7 @@ fn fetches_served_bundle() {
     let used = String::from_utf8_lossy(&used.stdout);
     assert!(used.contains(&format!("shapes: {url}")), "{used}");
     // Once cached, the package needs no server.
-    fs::remove_dir_all(scratch.0.join("served")).unwrap();
+    fs::remove_dir_all(scratch.root().join("served")).unwrap();
     let offline = scratch.faun(&["check", entry]);
     assert!(
         offline.status.success(),
@@ -171,9 +150,9 @@ fn fetches_served_bundle() {
 
 #[test]
 fn follows_redirect_rejects_wrong() {
-    let scratch = Scratch::new("redirect");
+    let scratch = Package::empty("redirect");
     let bundle = bundle_library(&scratch);
-    let address = serve(&scratch.0.join("served"));
+    let address = serve(&scratch.root().join("served"));
     let moved = write_app(&scratch, &format!("{address}/moved/shapes/1.0.0/{bundle}"));
     let checked = scratch.faun(&["check", moved.to_str().unwrap()]);
     assert!(
@@ -182,9 +161,9 @@ fn follows_redirect_rejects_wrong() {
         String::from_utf8_lossy(&checked.stderr)
     );
 
-    let other = Scratch::new("redirect-other");
+    let other = Package::empty("redirect-other");
     let wrong = format!("{}.tar.zst", "1".repeat(32));
-    let served = scratch.0.join("served/shapes/1.0.0");
+    let served = scratch.root().join("served/shapes/1.0.0");
     fs::copy(served.join(&bundle), served.join(&wrong)).unwrap();
     let entry = write_app(&other, &format!("{address}/files/shapes/1.0.0/{wrong}"));
     let rejected = other.faun(&["check", entry.to_str().unwrap()]);
@@ -198,7 +177,7 @@ fn follows_redirect_rejects_wrong() {
 
 #[test]
 fn bundle_has_no_path_dependency() {
-    let scratch = Scratch::new("paths");
+    let scratch = Package::empty("paths");
     scratch.write("library/area.fn", AREA);
     let root = scratch.write(
         "library/shapes.fn",
