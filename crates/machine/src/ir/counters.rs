@@ -32,17 +32,26 @@ mod division;
 /// rounds done, where nothing else reads it.
 #[must_use]
 pub fn counters(source: &Program) -> Program {
-    let paired = paired_counters(source);
+    let paired = paired_counters(source).unwrap_or_else(|| source.clone());
+    carry(paired)
+}
+
+pub(crate) fn counters_owned(source: Program) -> Program {
+    let paired = paired_counters(&source).unwrap_or(source);
+    carry(paired)
+}
+
+fn carry(paired: Program) -> Program {
     let divided = division::carry(&paired).unwrap_or(paired);
     address::carry(&divided).unwrap_or(divided)
 }
 
-fn paired_counters(source: &Program) -> Program {
+fn paired_counters(source: &Program) -> Option<Program> {
     let paired = Paired::of(source);
     if paired.loops.is_empty() {
-        return source.clone();
+        return None;
     }
-    rewrite::rebuild(
+    Some(rewrite::rebuild(
         source,
         &mut Counters {
             paired,
@@ -50,7 +59,7 @@ fn paired_counters(source: &Program) -> Program {
             ending: HashMap::default(),
             positions: HashMap::default(),
         },
-    )
+    ))
 }
 
 /// A count of rounds left, and the parameter counting rounds done that

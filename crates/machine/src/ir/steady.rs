@@ -28,17 +28,21 @@ use super::{Builder, Exit, Op, Program, Range, RegionId, Terminator, ValueId};
 /// `source` with each loop's unchanging state read from before the loop.
 #[must_use]
 pub fn steady(source: &Program) -> Program {
+    steady_if_needed(source).unwrap_or_else(|| source.clone())
+}
+
+pub(crate) fn steady_if_needed(source: &Program) -> Option<Program> {
     let found = Found::of(source);
     if found.dropped.is_empty() {
-        return source.clone();
+        return None;
     }
-    rewrite::rebuild(
+    Some(rewrite::rebuild(
         source,
         &mut Steady {
             dropped: found.dropped,
             loops: Vec::new(),
         },
-    )
+    ))
 }
 
 struct LoopEntry {
