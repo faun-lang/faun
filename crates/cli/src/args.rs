@@ -15,15 +15,8 @@ use crate::targets;
 pub(crate) struct ReportCommand {
     pub target: &'static dyn Target,
     pub source: PathBuf,
-    pub view: ReportView,
+    pub runtime: bool,
     pub only: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReportView {
-    Layouts,
-    Facts,
-    Runtime,
 }
 
 #[derive(Clone, Debug)]
@@ -129,11 +122,7 @@ pub(crate) enum Stage {
 
 /// Parses this process's arguments, exiting on help, the version or an error.
 pub(crate) fn parse() -> Invocation {
-    let mut given: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // Keep old scripts working without a second command or parser.
-    if given.first().is_some_and(|arg| arg == "facts") {
-        given.splice(..1, [OsString::from("report"), OsString::from("--facts")]);
-    }
+    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
     match parse_arguments(&given) {
         ParseOutcome::Command(invocation) => invocation,
         ParseOutcome::Out(text) => {
@@ -457,11 +446,7 @@ fn report() -> impl Parser<Invocation> {
     let target = target();
     let runtime = long("runtime")
         .help("Include compiler and host routines and machine field offsets")
-        .req_flag(ReportView::Runtime);
-    let facts = long("facts")
-        .help("Show inferred facts and stop after optimized Barb")
-        .req_flag(ReportView::Facts);
-    let view = construct!([facts, runtime]).fallback(ReportView::Layouts);
+        .switch();
     let only = long("only")
         .help("Select a type or function by name")
         .argument::<String>("NAME")
@@ -470,14 +455,14 @@ fn report() -> impl Parser<Invocation> {
     with_color(
         construct!(ReportCommand {
             target,
-            view,
+            runtime,
             only,
             source
         })
         .map(Command::Report),
     )
     .to_options()
-    .descr("Report inferred facts, data layouts and function contracts")
+    .descr("Show data layouts, function contracts and memory decisions")
     .command("report")
 }
 

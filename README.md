@@ -25,6 +25,15 @@ faun run examples/hello.fn
 The compiler includes the [standard library](std/README.md). See
 [targets](#targets) for supported hosts.
 
+To see how the compiler represents values, passes arguments and reuses
+storage, run `report`. To see the facts behind those decisions alongside
+the optimized [Barb code](docs/compiler/architecture.md), use `emit barb`.
+
+```sh
+faun report examples/squares.fn
+faun emit barb examples/squares.fn --facts
+```
+
 ## What stands out
 
 - **Inferred types and structural records.** Signatures are optional. A

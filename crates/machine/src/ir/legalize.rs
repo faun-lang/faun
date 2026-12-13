@@ -140,12 +140,11 @@ fn legalize_objects(
         planned,
         forest,
     };
-    let pass = prepare_pass(source, &mut output, library, prepared)?;
-    pass.define_bodies(&mut output);
+    let mut pass = prepare_pass(source, &mut output, library, prepared)?;
+    pass.define_bodies(&mut output, report.as_deref_mut());
     if let Some(report) = report {
         report.stored_accesses(source, &pass.byte_borrows);
         report.hidden_parameters(&output);
-        pass.record_sites(report);
         report.summarize(&output, Some(&pass.library));
     }
     validate_between_passes(&output)
@@ -253,20 +252,20 @@ fn prepare_pass<'a>(
         shapes.cells(&families, forest.as_ref()),
     );
     let forest = ForestStorage::for_plan(output, &library, forest, cells.as_ref());
-    let constants = constants(source, output, config)?;
-    let chunks = (!plan.constructors.is_empty())
-        .then(|| Chunks::append(output, &library, &plan, config.word_bits));
     Ok(Pass {
+        sites: None,
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
         reuse: reuse(source, &library, &shapes, &plan, destination),
         forest,
         blocks: RefCell::default(),
         tags: RefCell::default(),
+        constants: constants(source, output, config)?,
+        chunks: (!plan.constructors.is_empty())
+            .then(|| Chunks::append(output, &library, &plan, config.word_bits)),
         read_room: input_storage(source, output, config, &shapes),
         checked_words: super::bounds::CheckedWords::of(source, config.word_bits),
         byte_borrows: super::data_layout::ByteBorrows::of(source),
         plan,
-        chunks,
         cell_form: Cell::new(CellForm::Counted),
         root_heads: RefCell::default(),
         merging: RefCell::default(),
@@ -280,7 +279,6 @@ fn prepare_pass<'a>(
         families,
         word_bytes: u64::from(config.word_bits / 8),
         sequences,
-        constants,
         divisors,
         values: vec![Cell::new(None); source.values_count()],
     })
