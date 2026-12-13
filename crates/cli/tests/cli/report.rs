@@ -107,9 +107,9 @@ fn reports_buffer_sources_for_each_returned_field() {
         .split_once("\nFunctions\n")
         .unwrap()
         .1
-        .split_once("\nSpecialized functions\n")
-        .unwrap()
-        .0;
+        .split("\nSpecialized functions\n")
+        .next()
+        .unwrap();
     let mut name = "";
     let mut pieces = String::new();
     for line in functions.lines().filter(|line| !line.is_empty()) {

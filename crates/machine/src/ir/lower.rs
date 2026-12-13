@@ -151,16 +151,11 @@ fn record_returned_pieces(
                 contract.returned_pieces = pieces.into();
                 contract.destination_results = destinations.into();
                 let function = &machine.functions[machine_id];
-                report.note_function(
-                    program,
-                    machine.name(function.name),
-                    &function.contract.returned_pieces,
-                    &function.contract.destination_results,
-                );
+                report.note_function(optimized, id, machine.name(function.name));
             }
             Callee::Inline { .. } if !pieces.is_empty() || !destinations.is_empty() => {
                 let name = program.name(program.function(id).name);
-                report.note_function(program, name, pieces, destinations);
+                report.note_function(optimized, id, name);
             }
             _ => {}
         }

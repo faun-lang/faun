@@ -503,6 +503,14 @@ fn report_marks_the_allocated_forest_and_its_layout() {
     );
     let report = String::from_utf8(output.stdout).unwrap();
     assert!(
+        report.contains("parameter destination: frame address"),
+        "{report}"
+    );
+    assert!(
+        report.contains("build cell in supplied destination"),
+        "{report}"
+    );
+    assert!(
         report.contains("built in a region owned here, reset at"),
         "{report}"
     );
