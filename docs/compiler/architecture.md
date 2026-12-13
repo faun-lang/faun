@@ -125,12 +125,35 @@ The full report also includes the program-wide list families and storage
 choices. Add `--runtime` to inspect a host routine by name. The `--facts`
 view stops after Barb, so it cannot include runtime details.
 
-Storage counts refer to direct machine operations before expansion into
-runtime helpers. A loop can execute one site many times. A unique buffer
-can be updated in place, though establishing uniqueness on loop entry can
-require a copy and growing a buffer can allocate. An absent storage line
-does not prove allocation freedom. Callees, host operations and large
-naturals can allocate. Purity describes observable effects in Faun.
+#### Does this function allocate or update in place?
+
+```sh
+file=crates/cli/tests/report/reuse.fn
+faun report "$file" --target x86_64-linux --only 'main!'
+faun report "$file" --target x86_64-linux --only bump
+faun report "$file" --target x86_64-linux --only total
+```
+
+Read the summary as possible behavior across all branches and calls,
+including recursive calls. When an effect comes only from callees, `via`
+names one immediate callee to inspect. Here `main!` can allocate via
+`build` and reuse cells via `bump`. Inside `bump`, an unshared cell can be
+reused. A shared cell needs a fresh allocation. The `U32` reader `total`
+does neither.
+
+- **Faun heap allocation** follows calls to the allocator after legalization,
+  including generated helpers. For example, `size` in `tree.fn` uses
+  arbitrary-precision addition and can allocate even though it is pure.
+  Stack frames are separate. Host routines have unknown effects, reported
+  separately even when Faun heap allocation is `none`.
+- **Mutation** describes buffer updates and cell reuse. A reference parameter
+  alone says nothing about uniqueness. Initializing fresh storage and
+  updating reference counts are outside this summary.
+- **Buffer copies** distinguishes copying a shared buffer on loop entry
+  from checking each update. An in-place update can still follow a copy
+  or require more capacity.
+- **Storage** counts direct sites before expansion into runtime helpers.
+  A loop can execute one site many times.
 
 #### Where the evidence lives
 
