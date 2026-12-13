@@ -64,9 +64,29 @@ pub fn compile_barb(
     target: &dyn Target,
     symbols: SymbolTable,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let machine = lower_to_machine_ir(&optimize(barb, target), target)?;
+    let optimized = optimize(barb, target);
+    let machine = lower_to_machine_ir(&optimized, target)?;
     target
         .compile_machine_ir_with(&machine, symbols)
+        .map_err(Diagnostic::new)
+}
+
+/// Record the choices made during optimization, lowering and target preparation.
+///
+/// # Errors
+/// Reports what the machine tier or the target cannot represent.
+pub fn report(
+    barb: barb::Program,
+    target: &dyn Target,
+    report: &mut ir::Report,
+) -> Result<(), Diagnostic> {
+    let optimized = optimize(barb, target);
+    report.variants(optimized.program());
+    let machine =
+        faun_machine::lower_to_machine_ir_reported(&optimized, &target.routines(), report)
+            .map_err(Diagnostic::compiler_bug)?;
+    target
+        .prepare_reported(&machine, report)
         .map_err(Diagnostic::new)
 }
 

@@ -116,6 +116,7 @@ pub use accumulate::accumulate;
 pub use bounds::conversions_taking_nothing;
 pub use builder::Builder;
 pub use choices::choose;
+pub(crate) use claims::insert as insert_claims;
 pub use claims::{elide as elide_claims, place as place_claims};
 pub use contract::{Contract, Effects, Frequency, Passing};
 pub use counters::counters;
