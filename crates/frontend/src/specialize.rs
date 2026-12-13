@@ -1053,7 +1053,3 @@ impl Embedding {
         }
     }
 }
-
-fn located(module: ModuleId, span: Span, message: &str) -> PassError {
-    PassError::at(module, span, message)
-}

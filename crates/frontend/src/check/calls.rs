@@ -1,9 +1,8 @@
 use super::{
     Advised, BoundMember, BoundSite, Callee, Cause, Checker, ExpressionSite, HashSet, Mismatch,
     ModuleId, ModuleSite, PassError, Reach, Scheme, SuppliedArguments, Symbol, Ty, TypePair,
-    UNIT_BLOCK_NOTE, View, WrittenCall, callback_counts, counted, extra_arguments, failure,
-    free_scheme, free_variables, given, h, miscounted_callback, missing_arguments, n, show,
-    show_pair,
+    UNIT_BLOCK_NOTE, View, WrittenCall, callback_counts, counted, extra_arguments, free_scheme,
+    free_variables, given, h, miscounted_callback, missing_arguments, n, show, show_pair,
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
@@ -58,7 +57,7 @@ impl Checker<'_> {
         };
         let Some(owner) = self.names.variables.get(&variable).copied() else {
             let message = format!("unknown name `{}`", self.symbols.text(variable));
-            let error = failure(module, variable_span, message);
+            let error = PassError::at(module, variable_span, message);
             return Err(match similar {
                 Some(similar) => error.did_you_mean(Some(similar)),
                 None => error.note(
@@ -78,7 +77,7 @@ impl Checker<'_> {
             let name = self.symbols.text(variable);
             let member = self.symbols.text(member);
             let message = format!("type variable `{name}` has no member `{member}`");
-            return Err(failure(module, span, message).help(format!(
+            return Err(PassError::at(module, span, message).help(format!(
                 "add a bound to the signature's `where`: `{name}.{member} : …`"
             )));
         };
@@ -90,18 +89,20 @@ impl Checker<'_> {
             Some([]) if parameters.is_empty() => {
                 let spelled = spelled(self);
                 let message = format!("`{spelled}` is a value, not a function");
-                return Err(failure(module, span, message)
+                return Err(PassError::at(module, span, message)
                     .help(format!("remove the parentheses: `{spelled}`")));
             }
             None => {
                 let spelled = spelled(self);
                 let message = format!("`{spelled}` is a function, not a value");
-                return Err(failure(module, span, message).help(format!("call it: `{spelled}(…)`")));
+                return Err(
+                    PassError::at(module, span, message).help(format!("call it: `{spelled}(…)`"))
+                );
             }
             Some(arguments) => arguments,
         };
         if parameters.len() != arguments.len() {
-            return Err(failure(
+            return Err(PassError::at(
                 module,
                 head.span,
                 format!(
@@ -180,7 +181,7 @@ impl Checker<'_> {
             _ => {
                 let shown = show(resolved, &self.names);
                 let message = format!("this value is a `{shown}`, not a function");
-                Err(failure(module, head.span, message))
+                Err(PassError::at(module, head.span, message))
             }
         }
     }
@@ -207,7 +208,7 @@ impl Checker<'_> {
         let Some(first) = before.first() else {
             return self.explain(error, module, callee.argument(at, spans.len()), None);
         };
-        let error = failure(module, spans[first.at], "mismatched types").label(&first.label);
+        let error = PassError::at(module, spans[first.at], "mismatched types").label(&first.label);
         let error = wrong[1..].iter().fold(error, |error, other| {
             error.also(module, spans[other.at], &other.label)
         });
@@ -312,7 +313,7 @@ impl Checker<'_> {
             counted(parameter_count, noun),
             given(argument_count)
         );
-        let error = failure(module, head.span, message);
+        let error = PassError::at(module, head.span, message);
         if argument_count > parameter_count {
             let extra: Vec<_> = arguments[parameter_count..]
                 .iter()
@@ -378,7 +379,7 @@ impl Checker<'_> {
         self.settle(marks)?;
         let Some(Some(join)) = self.work.return_joins.last().copied() else {
             return Err(
-                failure(module, span, "this guard cannot return early with `?`")
+                PassError::at(module, span, "this guard cannot return early with `?`")
                     .help("match the `Result` in the clause's body"),
             );
         };
@@ -392,7 +393,7 @@ impl Checker<'_> {
             .infer
             .unify(join_ty, early_return_ty)
             .map_err(|_| {
-                failure(
+                PassError::at(
                     module,
                     span,
                     format!(
@@ -423,7 +424,7 @@ impl Checker<'_> {
     ) -> Result<Symbol, PassError> {
         self.symbols
             .find(name)
-            .ok_or_else(|| failure(module, span, format!("unknown method `{name}`")))
+            .ok_or_else(|| PassError::at(module, span, format!("unknown method `{name}`")))
     }
 
     pub(super) fn unify_at(
@@ -461,7 +462,7 @@ impl Checker<'_> {
     ) -> PassError {
         // A missing tag or field explains the mismatch directly.
         if let Mismatch::NotAmong { tags, row } = reason {
-            let error = failure(module, span, reason.describe(&self.names));
+            let error = PassError::at(module, span, reason.describe(&self.names));
             if let [tag] = tags[..]
                 && let Some(similar) = self.similar_entry(tag, *row)
             {
@@ -491,7 +492,7 @@ impl Checker<'_> {
                     self.symbols.spelling(owner),
                     self.symbols.text(tag)
                 );
-                return failure(module, span, message)
+                return PassError::at(module, span, message)
                     .did_you_mean(self.similar_constructor(module, owner, tag));
             }
             None => {}
@@ -504,7 +505,7 @@ impl Checker<'_> {
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
         let TypePair { expected, found } =
             show_pair(self.env.infer.resolve(expected), actual, &self.names);
-        let error = failure(module, span, "mismatched types").expected_found(expected, found);
+        let error = PassError::at(module, span, "mismatched types").expected_found(expected, found);
         if let Some(error) = self.unimported_in_mismatch(&error, module, types, reason) {
             return error;
         }

@@ -540,7 +540,7 @@ fn miscounted_callback(
         .copied()
         .collect::<Vec<_>>()
         .join(", ");
-    let error = failure(
+    let error = PassError::at(
         module,
         span,
         format!(
@@ -962,14 +962,6 @@ fn miscounted_fields(
             vec!["_"; expected].join(", ")
         )),
     }
-}
-
-pub(crate) fn failure(
-    module: ModuleId,
-    span: super::ast::Span,
-    message: impl Into<String>,
-) -> PassError {
-    PassError::at(module, span, message)
 }
 
 #[cfg(test)]
