@@ -167,3 +167,28 @@ fn known_numbers_stay_local_to_the_open_region() {
     });
     validate(&program).unwrap();
 }
+
+#[test]
+fn definitions_distinguish_parameters_and_results_of_one_instruction() {
+    let (mut program, main) = Program::new_with_params("main", &[("condition", Class::fixed(1))]);
+    program.define(main, |b, params| {
+        let zero = b.constant(Class::Word, 0);
+        let one = b.constant(Class::Word, 1);
+        let pair = b.if_(
+            params[0],
+            &[Class::Word; 2],
+            |b| b.yield_(&[zero, one]),
+            |b| b.yield_(&[one, zero]),
+        );
+        b.ret(&[pair[1]]);
+    });
+    validate(&program).unwrap();
+    let body = program.function(main).body().unwrap();
+    let definitions = program.definitions();
+    let parameter = program.values(program.region(body).params)[0];
+    assert_eq!(definitions.op(parameter), None);
+    let (branch, results) = program.walk(body).next_back().unwrap();
+    assert_eq!(definitions.result(results[0]), Some((*branch, 0)));
+    assert_eq!(definitions.result(results[1]), Some((*branch, 1)));
+    assert_eq!(size_of::<Option<super::definitions::InstructionId>>(), 4);
+}

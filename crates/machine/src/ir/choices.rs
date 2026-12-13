@@ -13,6 +13,7 @@
 use barb::Bounds;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{
     Binary, Builder, Class, Direction, Exit, Op, Program, RegionId, Relation, ValueId, WordWidth,
@@ -46,7 +47,7 @@ pub(super) fn plan(
     let moved = chosen
         .iter()
         .filter_map(|&condition| {
-            let op @ Op::Compare { .. } = *defined[condition.index()]? else {
+            let op @ Op::Compare { .. } = defined.op(condition)? else {
                 return None;
             };
             (reads[condition.index()] == 1).then_some((condition, op))
@@ -63,7 +64,7 @@ pub(super) fn plan(
 /// loaded, and yielding nothing a later branch tests.
 fn chosen(
     program: &Program,
-    defined: &[Option<&Op>],
+    defined: &Definitions<'_>,
     roots: impl Iterator<Item = RegionId>,
 ) -> HashSet<ValueId> {
     let tested = tested(program, defined);
@@ -112,14 +113,14 @@ fn looped(program: &Program, roots: impl Iterator<Item = RegionId>) -> Vec<Regio
 /// Values an `If` tests, directly or compared with another. A branch whose
 /// arms yield what a later branch tests is one the selector threads into
 /// that branch, which a choice would undo.
-fn tested(program: &Program, defined: &[Option<&Op>]) -> HashSet<ValueId> {
+fn tested(program: &Program, defined: &Definitions<'_>) -> HashSet<ValueId> {
     let mut tested = HashSet::default();
     for op in &program.ops {
         let Op::If { condition, .. } = *op else {
             continue;
         };
         tested.insert(condition);
-        if let Some(&Op::Compare { left, right, .. }) = defined[condition.index()] {
+        if let Some(Op::Compare { left, right, .. }) = defined.op(condition) {
             tested.extend([left, right]);
         }
     }
@@ -158,17 +159,17 @@ fn tested(program: &Program, defined: &[Option<&Op>]) -> HashSet<ValueId> {
 /// processor cannot predict as it can a count or an index: choosing pays
 /// only where a branch would often be mispredicted, as on the flags a sieve
 /// counts.
-fn is_unpredictable(defined: &[Option<&Op>], value: ValueId, depth: u32) -> bool {
+fn is_unpredictable(defined: &Definitions<'_>, value: ValueId, depth: u32) -> bool {
     if depth > 3 {
         return false;
     }
     let read = |value| is_unpredictable(defined, value, depth + 1);
-    match defined[value.index()] {
+    match defined.op(value) {
         Some(Op::Load { .. }) => true,
-        Some(&(Op::Compare { left, right, .. } | Op::Binary { left, right, .. })) => {
+        Some(Op::Compare { left, right, .. } | Op::Binary { left, right, .. }) => {
             read(left) || read(right)
         }
-        Some(&(Op::Convert { value } | Op::Shift { value, .. })) => read(value),
+        Some(Op::Convert { value } | Op::Shift { value, .. }) => read(value),
         _ => false,
     }
 }
@@ -177,7 +178,7 @@ fn is_unpredictable(defined: &[Option<&Op>], value: ValueId, depth: u32) -> bool
 /// be chosen tests: each is written just before its select instead, so the
 /// select reads the flags it sets.
 struct Choices<'a> {
-    defined: Vec<Option<&'a Op>>,
+    defined: Definitions<'a>,
     moved: HashMap<ValueId, Op>,
     /// The conditions of the `If`s to choose.
     chosen: HashSet<ValueId>,
@@ -257,7 +258,7 @@ impl Choices<'_> {
         let value = rebuild.value(condition);
         if b.class(value).fits(bit, rebuild.source().word()) {
             (value, false)
-        } else if matches!(self.defined[condition.index()], Some(Op::Compare { .. })) {
+        } else if matches!(self.defined.op(condition), Some(Op::Compare { .. })) {
             (b.convert(bit, value), false)
         } else {
             let zero = b.constant(b.class(value), 0);

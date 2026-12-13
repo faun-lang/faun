@@ -375,7 +375,7 @@ impl<'a> LoopRead<'a> {
         out: &mut Affine,
         depth: u8,
     ) -> bool {
-        let Some(op) = self.reading.definitions[value.index()].copied() else {
+        let Some(op) = self.reading.definitions.op(value) else {
             return false;
         };
         let mut add = |value, times| self.affine(value, index, times, out, depth);
@@ -463,7 +463,7 @@ impl<'a> LoopRead<'a> {
         if *count != self.reading.uses[value.index()] || !self.local.contains(&value) {
             return;
         }
-        let operands: &[ValueId] = match self.reading.definitions[value.index()].copied() {
+        let operands: &[ValueId] = match self.reading.definitions.op(value) {
             Some(Op::Binary {
                 ref left,
                 ref right,
