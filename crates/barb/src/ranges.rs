@@ -7,7 +7,7 @@ use super::ExternalValueBounds;
 use super::model::{CtorId, FnId, TypeId};
 use super::octagon::{Differences, Intervals, Octagon};
 use super::program::Program;
-use super::solve::{Solution, climbed, solve};
+use super::solve::{Solution, solve, solve_fields};
 use super::{Shape, shape};
 use crate::Bounds;
 
@@ -63,10 +63,10 @@ pub(super) fn fields(
 ) -> Vec<Bounds> {
     let numeric = numeric(program, recognised, assumed);
     let solved = match RELATIONAL_DOMAIN {
-        RelationalDomain::Octagons => climbed::<Intervals>(&numeric),
-        RelationalDomain::Pentagons => climbed::<Intervals<true, true>>(&numeric),
+        RelationalDomain::Octagons => solve_fields::<Intervals>(&numeric),
+        RelationalDomain::Pentagons => solve_fields::<Intervals<true, true>>(&numeric),
     };
-    field_bounds(program, solved.slots)
+    field_bounds(program, solved)
 }
 
 fn numeric(
