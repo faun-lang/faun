@@ -2,7 +2,7 @@ use super::members::Undischarged;
 use super::{
     Advised, CONCRETE, Context, Definition, Function, FunctionKey, HashMap, InferredBound,
     Instance, LocateDefect, ModuleSite, Narrowings, PassError, Program, Rc, Specializer, StepError,
-    Symbol, Ty, Type, concrete_scheme, defect, embeds_signature, located, match_parameters, t,
+    Symbol, Ty, Type, concrete_scheme, defect, embeds_signature, match_parameters, t,
 };
 use crate::ast::Span;
 use crate::check::Reach;
@@ -83,7 +83,7 @@ impl Worklist {
         if grows {
             let name = symbols.spelling(key.name);
             let message = format!("this recursive call uses `{name}` at a larger type");
-            return Err(located(at.module, at.span, &message)
+            return Err(PassError::at(at.module, at.span, message)
                 .note("the compiler builds a definition for each type, without end")
                 .help(format!("pass `{name}` arguments of the same types")));
         }
@@ -303,17 +303,13 @@ impl<'a> Specializer<'a> {
         if is_signed(bound.ty) {
             let member = self.symbols.text(bound.member);
             let message = format!("`{name}` bounds `{member}` with a type that no call determines");
-            return located(function.module, clause.span, &message)
+            return PassError::at(function.module, clause.span, message)
                 .help("name each of the bound's types in a parameter or the result");
         }
         let span = self.use_of(clause, bound).unwrap_or(clause.span);
-        located(
-            function.module,
-            span,
-            &format!("`{name}` needs a signature"),
-        )
-        .label("the compiler cannot infer a type here")
-        .help(format!("write one above the definition: `{name} : … -> …`"))
+        PassError::at(function.module, span, format!("`{name}` needs a signature"))
+            .label("the compiler cannot infer a type here")
+            .help(format!("write one above the definition: `{name} : … -> …`"))
     }
 
     fn use_of(&self, clause: &t::Clause, bound: &InferredBound) -> Option<Span> {

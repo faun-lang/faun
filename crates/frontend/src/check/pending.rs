@@ -16,7 +16,7 @@ use super::unify::{Scheme, free_variables, replaced, ty_embeds};
 use super::{
     Bound, CallMismatch, Checker, ComponentUse, FUNCTION_USE_NOTE, Finish, Marks, MethodImpl,
     MethodSource, NumeralOperation, PendingMethod, PendingNumeral, PendingTag, Places, Reach,
-    Reading, TagPosition, apply_signature, extra_arguments, failure, missing_arguments,
+    Reading, TagPosition, apply_signature, extra_arguments, missing_arguments,
 };
 use super::{
     BoundMember, BoundSite, Defaulted, ExpressionSite, MethodCall, MethodName, ModuleSite,
@@ -335,7 +335,7 @@ impl Checker<'_> {
                 }
                 if ty_embeds(earlier, required_ty) {
                     let name = self.symbols.spelling(member);
-                    return Err(failure(
+                    return Err(PassError::at(
                         module,
                         span,
                         format!("this call needs `{name}` at larger and larger types"),
@@ -432,7 +432,7 @@ impl Checker<'_> {
         let closings = self.work.pending_closings.split_off(marks.closings);
         for closing in closings {
             self.close_rows(&closing.ty, closing.rows)
-                .map_err(|message| failure(closing.module, closing.span, message))?;
+                .map_err(|message| PassError::at(closing.module, closing.span, message))?;
         }
         self.settle_rest_flows()
     }

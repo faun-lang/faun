@@ -8,14 +8,14 @@ use super::{
     is_open, spanning, unwrapped,
 };
 use crate::ast::Span;
-use crate::check::{Ty, View, failure};
+use crate::check::{Ty, View};
 use crate::diagnostic::{Advised, PassError};
 use crate::literal::Notation;
 use crate::typed as t;
 use crate::{ModuleId, Symbol, Symbols};
 
 pub(super) fn unreachable_head(module: ModuleId, what: &str, found: &Unreachable) -> PassError {
-    let error = failure(module, found.span, format!("this {what} cannot run"))
+    let error = PassError::at(module, found.span, format!("this {what} cannot run"))
         .label(format!("earlier {what}s match all of these values"));
     let error = match found.covered_by {
         Some(span) => error.also(module, span, "this matches them"),
@@ -30,7 +30,7 @@ pub(super) fn destructured(module: ModuleId, binding: &t::Binding) -> Result<(),
         return Ok(());
     };
     let message = format!("this binding cannot destructure a {part}");
-    Err(failure(module, binding.pattern_span, message)
+    Err(PassError::at(module, binding.pattern_span, message)
         .note("a binding destructures only records, tuples and a type's one constructor")
         .help(Alone::Binding(binding).help()))
 }
@@ -66,7 +66,7 @@ impl Coverage<'_> {
             _ => "every case".to_owned(),
         };
         let noun = written.noun();
-        let error = failure(
+        let error = PassError::at(
             module,
             written.span(text),
             format!("this {noun} does not handle {headline}"),
@@ -111,7 +111,7 @@ impl Coverage<'_> {
                 .unwrap_or(first.span);
             (name, cases.label("clause"), true)
         };
-        let mut error = failure(function.module, span, message).label(label);
+        let mut error = PassError::at(function.module, span, message).label(label);
         if (!named || matches!(cases, Missing::Several(..)))
             && let Some(note) = cases.note()
         {
@@ -148,7 +148,7 @@ impl Coverage<'_> {
     ) -> PassError {
         let message = format!("this `is` does not handle {}", self.every(value.ty));
         let cases = self.cases(module, missing, ends, 1);
-        let mut error = failure(module, value.span, message).label(cases.label("arm"));
+        let mut error = PassError::at(module, value.span, message).label(cases.label("arm"));
         if matches!(cases, Missing::Several(..))
             && let Some(note) = cases.note()
         {

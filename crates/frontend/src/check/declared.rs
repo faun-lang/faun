@@ -3,7 +3,6 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::failure;
 use crate::declarations as n;
 use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
@@ -40,7 +39,7 @@ fn externals(
         .map_or_else(crate::ast::Span::default, |signature| signature.span);
     let name = symbols.spelling(function.name);
     Err(
-        failure(function.module, span, format!("`{name}` needs a clause"))
+        PassError::at(function.module, span, format!("`{name}` needs a clause"))
             .note("only the host can declare a definition without one")
             .help(format!(
                 "write a clause: `{}`",
@@ -97,7 +96,7 @@ fn check_regular_recursion(
                     .iter()
                     .map(|parameter| symbols.text(*parameter))
                     .collect();
-                return Err(failure(
+                return Err(PassError::at(
                     declared.module,
                     declared.span,
                     format!("type `{name}` contains itself at a larger type"),
@@ -150,7 +149,7 @@ fn check_inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result
         return Ok(());
     };
     let name = symbols.spelling(declared.name);
-    Err(failure(
+    Err(PassError::at(
         declared.module,
         declared.span,
         format!("type `{name}` has no values"),

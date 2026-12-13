@@ -2,8 +2,8 @@ use super::{
     Advised, Cause, Checker, ClauseExpectation, ClauseJoin, ClauseType, Coverage, CoverageRow,
     FUNCTION_USE_NOTE, Finish, JoinConstraint, Marks, ModuleId, ModuleSite, PassError,
     PendingClosing, PendingNumeral, PendingTag, Scheme, TagPosition, Ty, TypedSpan,
-    UNDECLARED_CONSTRUCTOR, UNIT_BLOCK_NOTE, View, collect_pattern_locals, failure, h,
-    miscounted_fields, show,
+    UNDECLARED_CONSTRUCTOR, UNIT_BLOCK_NOTE, View, collect_pattern_locals, h, miscounted_fields,
+    show,
 };
 use crate::diagnostic::defect;
 
@@ -117,7 +117,7 @@ impl Checker<'_> {
             self.finish_pending(marks, Finish::Binding)?;
             if matches!(self.env.infer.resolve(value).view(), View::Function(..)) {
                 let message = "this binding cannot name a function";
-                return Err(failure(module, binding.value.span, message)
+                return Err(PassError::at(module, binding.value.span, message)
                     .label("this is a function")
                     .note(FUNCTION_USE_NOTE)
                     .help("write the function itself where the name is used"));
@@ -228,7 +228,7 @@ impl Checker<'_> {
                     return self.env.infer.unify(expected, bound).map_err(|_| {
                         let first = show(self.env.infer.resolve(bound), &self.names);
                         let other = show(self.env.infer.resolve(expected), &self.names);
-                        failure(module, span, "this `|` binds one name to two types").label(
+                        PassError::at(module, span, "this `|` binds one name to two types").label(
                             format!("one alternative binds a `{first}`, and another a `{other}`"),
                         )
                     });

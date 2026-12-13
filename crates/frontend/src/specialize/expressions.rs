@@ -2,7 +2,7 @@ use super::{
     Arm, Binding, Body, Callable, Clause, Connective, Expr, ExprKind, FunctionKey, GuardedPattern,
     HashMap, Instance, IntegerLiteral, LocateDefect, ModuleId, ModuleSite, Notation, NumeralType,
     PassError, Pattern, PatternTests, RowBody, Specializer, Split, StepError, Symbol, Type,
-    TypeKind, TypeVariable, convert_pattern, defect, h, located, t,
+    TypeKind, TypeVariable, convert_pattern, defect, h, t,
 };
 
 struct ConstructorPattern<'a> {
@@ -155,11 +155,8 @@ impl Specializer<'_> {
                     .map(|word| {
                         let kind = NumeralType::Word(word);
                         if *notation == Notation::Character {
-                            crate::blessed::character(magnitude, kind, self.prelude).map_err(
-                                |failure| {
-                                    failure.advise(located(module, span, &failure.to_string()))
-                                },
-                            )?;
+                            crate::blessed::character(magnitude, kind, self.prelude)
+                                .map_err(|failure| failure.at(module, span))?;
                         }
                         crate::blessed::numeral(
                             IntegerLiteral {
@@ -171,7 +168,7 @@ impl Specializer<'_> {
                             self.prelude,
                         )
                         .map(|literal| (literal, word.equals))
-                        .map_err(|failure| located(module, span, &failure.to_string()))
+                        .map_err(|failure| failure.at(module, span))
                     })
                     .transpose()?,
                 _ => None,

@@ -2,8 +2,8 @@ use super::{
     Advised, BoundMember, BoundSite, CallMismatch, Checker, ConstructorRecord, Defaulted, HashSet,
     MethodImpl, MethodSource, ModuleSite, NumeralOperation, Pass, PassError, PendingMethod, Reach,
     Requirement, Scheme, SuppliedArguments, Symbol, Ty, TypePair, View, apply_signature,
-    argument_at, counted, defect, extra_arguments, failure, free_variables, given,
-    missing_arguments, n, show, show_pair,
+    argument_at, counted, defect, extra_arguments, free_variables, given, missing_arguments, n,
+    show, show_pair,
 };
 use crate::ast::Arrow;
 use crate::check::calls::PassedArguments;
@@ -163,7 +163,7 @@ impl Checker<'_> {
                         let error = match receiver.view() {
                             View::Var(_) => {
                                 let message = format!("unknown field or method `{name}`");
-                                failure(pending.module, pending.span, message)
+                                PassError::at(pending.module, pending.span, message)
                             }
                             View::Rigid(_) => self.unbounded(&pending),
                             _ if let Some(error) = self.unordered(&pending, &receiver) => error,
@@ -235,7 +235,7 @@ impl Checker<'_> {
                 format!("`{definition}` needs a numeral type, not a `{shown}`")
             },
         );
-        let error = failure(pending.module, pending.span, message).note(NUMERAL_NOTE);
+        let error = PassError::at(pending.module, pending.span, message).note(NUMERAL_NOTE);
         let at = ModuleSite {
             module: pending.module,
             span: pending.span,
@@ -273,13 +273,13 @@ impl Checker<'_> {
                     span: pending.span,
                 });
                 let default = show(default, &self.names);
-                failure(at_module, at_span, message).also(
+                PassError::at(at_module, at_span, message).also(
                     *module,
                     *span,
                     format!("this numeral defaults to `{default}`"),
                 )
             }
-            None => failure(pending.module, pending.span, message),
+            None => PassError::at(pending.module, pending.span, message),
         };
         if let Some(prefix) = pending.site.and_then(|site| self.work.prefixes.get(&site)) {
             return prefix.explain(error);
@@ -472,7 +472,7 @@ impl Checker<'_> {
             let name = self.symbols.spelling(data.name);
             let message = format!("the compiler cannot derive `cmp` for `{name}`");
             return Some(
-                failure(pending.module, pending.span, message)
+                PassError::at(pending.module, pending.span, message)
                     .note(format!(
                         "`{name}` contains `{record}`, and a record has no order"
                     ))
@@ -480,7 +480,7 @@ impl Checker<'_> {
             );
         }
         let message = format!("`{record}` has no {} `cmp`", member_noun(pending));
-        let error = failure(pending.module, pending.span, message);
+        let error = PassError::at(pending.module, pending.span, message);
         let error = self.explain_use(error, pending);
         let error = error.note("a record has no order");
         let sorts = |Requirement { definition, .. }: Requirement| {
@@ -575,7 +575,7 @@ impl Checker<'_> {
             let owner = self.symbols.text(origin.name);
             format!("`{owner}` on a `{receiver}` needs the `{member}` of an unknown type, `_`")
         };
-        failure(pending.module, pending.span, message)
+        PassError::at(pending.module, pending.span, message)
             .note(note)
             .help("give the value a type in a signature")
     }
@@ -634,11 +634,11 @@ impl Checker<'_> {
                 || format!("this type variable cannot be {what}"),
                 |variable| format!("type variable `{variable}` cannot be {what}"),
             );
-            return failure(pending.module, pending.span, message)
+            return PassError::at(pending.module, pending.span, message)
                 .label(format!("{needs} `{named}.{member}`"))
                 .help(add_bound(&bound));
         }
-        let error = failure(pending.module, pending.span, message);
+        let error = PassError::at(pending.module, pending.span, message);
         let written = variable.and_then(|variable| self.written_bound(pending, variable));
         let help = written.map_or_else(
             || format!("add a bound for `{member}` to the signature's `where`"),
@@ -812,7 +812,7 @@ impl Checker<'_> {
             if pass != Pass::Final && matches!(tail.view(), View::Var(_)) {
                 return Ok(None);
             }
-            return Err(failure(
+            return Err(PassError::at(
                 pending.module,
                 pending.span,
                 format!(
@@ -833,7 +833,7 @@ impl Checker<'_> {
                 }
                 View::Var(_) => {}
                 _ => {
-                    return Err(failure(
+                    return Err(PassError::at(
                         pending.module,
                         pending.span,
                         format!(
@@ -1081,7 +1081,7 @@ impl Checker<'_> {
             module: pending.module,
             span: pending.span,
         };
-        let error = failure(at.module, at.span, message);
+        let error = PassError::at(at.module, at.span, message);
         let Some(Requirement { definition, .. }) = pending.required_by else {
             return if names_member(pending) {
                 error.help(help)
@@ -1139,7 +1139,7 @@ impl Checker<'_> {
             self.env.infer.resolve(returned),
             &self.names,
         );
-        failure(
+        PassError::at(
             at.module,
             at.span,
             format!(
@@ -1168,7 +1168,7 @@ impl Checker<'_> {
             .as_ref()
             .and_then(|places| Some((places, places.member?)));
         let Some((places, member)) = written else {
-            let error = failure(module, pending.span, message);
+            let error = PassError::at(module, pending.span, message);
             if missing.is_empty() {
                 return error.help(if extra.len() == 1 {
                     "remove the extra argument"
@@ -1182,7 +1182,7 @@ impl Checker<'_> {
             };
             return missing_arguments(error, module, None, supplied, missing);
         };
-        let error = failure(module, member, message);
+        let error = PassError::at(module, member, message);
         if missing.is_empty() {
             let extra: Vec<_> = places.arguments[parameter_count..]
                 .iter()

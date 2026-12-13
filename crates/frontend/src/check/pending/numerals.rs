@@ -1,7 +1,7 @@
 use super::{
     Advised, Checker, Defaulted, HashSet, IntegerLiteral, Marks, ModuleSite, Notation,
     NumeralOperation, NumeralType, PassError, PendingMethod, PendingNumeral, Reach, Symbol, Ty,
-    View, blessed, failure, free_variables, is_never, show,
+    View, blessed, free_variables, is_never, show,
 };
 use crate::check::{DECIMAL_NOTE, NEVER_RETURNS_HELP, NUMERAL_NOTE};
 use crate::warnings::VisibleOwner;
@@ -9,11 +9,11 @@ use crate::warnings::VisibleOwner;
 fn without_point(numeral: &PendingNumeral, float: &str) -> PassError {
     if numeral.notation == Notation::Character {
         let message = format!("this character cannot be an `{float}`");
-        return failure(numeral.module, numeral.span, message);
+        return PassError::at(numeral.module, numeral.span, message);
     }
     let sign = if numeral.sign.is_negative() { "-" } else { "" };
     let message = format!("this numeral needs a decimal point to be an `{float}`");
-    failure(numeral.module, numeral.span, message).help(format!(
+    PassError::at(numeral.module, numeral.span, message).help(format!(
         "write a decimal point: `{sign}{}.0`",
         numeral.magnitude
     ))
@@ -96,7 +96,7 @@ impl Checker<'_> {
                 return Ok(());
             }
             (Some(_), None) => {
-                let error = failure(
+                let error = PassError::at(
                     numeral.module,
                     numeral.span,
                     format!("this numeral cannot be a `{}`", show(ty, &self.names)),
@@ -133,7 +133,7 @@ impl Checker<'_> {
             _ => {
                 let shown = show(ty, &self.names);
                 let message = format!("this numeral cannot be a `{shown}`");
-                let error = failure(numeral.module, numeral.span, message)
+                let error = PassError::at(numeral.module, numeral.span, message)
                     .label(format!("expected `{shown}`, found a numeral"));
                 let unimported = [self.prelude.nat, self.prelude.int]
                     .into_iter()
@@ -162,9 +162,8 @@ impl Checker<'_> {
                 });
             }
         };
-        let elaboration_error = |error: blessed::LiteralElaborationError| {
-            error.advise(failure(numeral.module, numeral.span, error.to_string()))
-        };
+        let elaboration_error =
+            |error: blessed::LiteralElaborationError| error.at(numeral.module, numeral.span);
         if numeral.notation == Notation::Character {
             blessed::character(&numeral.magnitude, kind, self.prelude)
                 .map_err(elaboration_error)?;
@@ -220,7 +219,7 @@ impl Checker<'_> {
         let closings = self.work.pending_closings.split_off(marks.closings);
         for closing in closings {
             self.close_rows(&closing.ty, closing.rows)
-                .map_err(|message| failure(closing.module, closing.span, message))?;
+                .map_err(|message| PassError::at(closing.module, closing.span, message))?;
         }
         Ok(())
     }

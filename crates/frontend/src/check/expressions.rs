@@ -7,7 +7,7 @@ use super::{
     JoinConstraint, JoinKind, MethodCall, MethodName, Mismatch, ModuleId, ModuleSite, Notation,
     PassError, PendingBare, PendingClosing, PendingNumeral, Reach, Scheme, Sign, Symbol, Ty,
     TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View, binary_member, blessed,
-    collect_pattern_locals, failure, h, names_a_function, test_in, unary_member,
+    collect_pattern_locals, h, names_a_function, test_in, unary_member,
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
@@ -299,10 +299,12 @@ impl Checker<'_> {
             h::ExprKind::Return(value) => {
                 let branch_ty = self.expr(module, value, locals)?;
                 let Some(Some(join)) = self.work.return_joins.last().copied() else {
-                    return Err(
-                        failure(module, expression.span, "this guard cannot return early")
-                            .help("return in the clause's body"),
-                    );
+                    return Err(PassError::at(
+                        module,
+                        expression.span,
+                        "this guard cannot return early",
+                    )
+                    .help("return in the clause's body"));
                 };
                 self.add_join_input(
                     join,
@@ -532,7 +534,7 @@ impl Checker<'_> {
                 // A lambda has no alternate clause to handle a failed test.
                 if let Some(test) = patterns.iter().find_map(test_in) {
                     let message = format!("this lambda's parameter cannot test a {test}");
-                    return Err(failure(module, expression.span, message)
+                    return Err(PassError::at(module, expression.span, message)
                         .note("a test can fail, and a lambda has no other clause")
                         .help("name the argument and match it: `|value| value is (… then …)`"));
                 }
