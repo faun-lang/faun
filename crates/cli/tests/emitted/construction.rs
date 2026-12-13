@@ -886,7 +886,11 @@ const JOIN_SLICES: &str = r#"
 fn joining_private_slices_preserves_empty_fields_and_utf8() {
     for target in ["mos6502-sim65", "wasm32-wasi", "x86_64-linux"] {
         let code = Emitted::of_target(Stage::Claims, target, JOIN_SLICES);
-        assert_eq!(code.calls("seq.fold_slices"), 4, "{target}");
+        assert_eq!(
+            code.calls("split_into.counted_runs+join_into"),
+            4,
+            "{target}"
+        );
     }
     let package = support::Package::new("joined", JOIN_SLICES);
     for input in ["", "aa", "ab🙂ba", "élève", "baabaa", "ab"] {
@@ -909,7 +913,7 @@ fn joining_slices_keeps_a_list_with_another_reader() {
         1,
     );
     let code = Emitted::of(Stage::Claims, &source);
-    assert_eq!(code.calls("seq.fold_slices"), 3);
+    assert_eq!(code.calls("split_into.counted_runs+join_into"), 3);
     let package = support::Package::new("shared", &source);
     let result = support::run_file(&package.entry(), b"aab");
     assert_eq!(result.status, 0);
@@ -932,6 +936,7 @@ fn slices_feed_the_consumers_own_step() {
         (r#"filter(|s| s.len() > 1).join("-")"#, "bc"),
         (r#"fold("", |acc, s| acc.concat(s))"#, "bcd"),
         ("map(|s| s.len()).sum().to_str()", "3"),
+        ("map(|s| s.len()).to_str()", "[0, 2, 0, 1, 0]"),
     ] {
         let program = source.replace("CONSUME", step);
         let code = Emitted::of(Stage::Claims, &program);
@@ -940,5 +945,44 @@ fn slices_feed_the_consumers_own_step() {
         let result = support::run_file(&package.entry(), b"abcaada");
         assert_eq!(result.status, 0);
         assert_eq!(result.written, format!("{expected}\n"), "{step}");
+    }
+}
+
+#[test]
+fn barb_fuses_a_private_split_before_machine_lowering() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_ascii(read.ok_or([])).ok_or("")
+      separator = Str.from_ascii(host.args.get(1).ok_or([])).ok_or("")
+      parts = x.split(separator)
+      host.println!(parts.join("-"))
+      host.exit!(0)
+    )
+    "#;
+    let shared = source.replace(
+        "host.exit!(0)",
+        "host.println!(parts.len().to_str())\n      host.exit!(0)",
+    );
+    for (text, private) in [(source, true), (&shared, false)] {
+        let package = support::Package::new("split", text);
+        let result = support::faun(
+            &["emit", "barb", "--after=slices"],
+            &package.entry(),
+            &[],
+            b"",
+        );
+        assert_eq!(result.status, Some(0));
+        assert_eq!(
+            result.stdout.contains("split_into.counted_runs+join_into("),
+            private
+        );
+        assert_eq!(result.stdout.contains("split_into.counted_runs("), !private);
+    }
+    let package = support::Package::new("dynamic", source);
+    for (separator, expected) in [("", "ababcab\n"), ("ab", "--c-\n")] {
+        let result = support::faun(&["run"], &package.entry(), &[separator], b"ababcab");
+        assert_eq!(result.status, Some(0));
+        assert_eq!(result.stdout, expected);
     }
 }

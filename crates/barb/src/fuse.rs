@@ -16,8 +16,18 @@ use super::{
 
 /// Fusion requires the producer's result to have exactly one reader.
 pub(crate) fn fuse(program: &mut Program) {
+    apply(program, None);
+}
+
+/// Revisit only the producers exposed by slice recognition.
+pub(crate) fn runs(program: &mut Program, runs: &[FnId]) {
+    apply(program, Some(runs));
+}
+
+fn apply(program: &mut Program, runs: Option<&[FnId]>) {
     let recognised = program.recognised().clone();
     let mut fusion = Fusion {
+        runs,
         pure: super::calls::pure(program, &recognised),
         recognised,
         producers: HashMap::default(),
@@ -33,10 +43,9 @@ pub(crate) fn fuse(program: &mut Program) {
     let count = fusion.program.functions().len();
     for at in 0..count {
         let id = FnId::at(at);
-        if fusion.recognised.is_recognised(id) {
-            continue;
-        }
-        if let Some(rewritten) = fusion.rewrite_function(id) {
+        if !fusion.recognised.is_recognised(id)
+            && let Some(rewritten) = fusion.rewrite_function(id)
+        {
             bodies.push(FunctionBody::new(id, rewritten));
         }
     }
@@ -77,6 +86,7 @@ struct Producer {
 #[derive(Clone, Copy)]
 struct Consumer {
     list: usize,
+    step: ConsumerStep,
 }
 
 #[derive(Clone, Copy)]
@@ -112,6 +122,20 @@ struct OriginalCall {
     args: Vec<Atom>,
 }
 
+impl OriginalCall {
+    fn mapped(callee: FnId, args: &[Atom], locals: &[Atom]) -> Self {
+        Self {
+            callee,
+            args: args.iter().map(|a| locals[a.0.index()]).collect(),
+        }
+    }
+
+    fn emit(self, program: &mut Program, scope: &mut Scope) -> Atom {
+        let args = program.terms.store_atoms(self.args.into_iter());
+        copy::push(program, scope, Expr::Call(self.callee, args))
+    }
+}
+
 struct Pair {
     id: FnId,
     list: usize,
@@ -129,14 +153,15 @@ struct Pair {
 struct Continuation {
     consumer: FnId,
     argument: usize,
+    empty: Body,
     fused: FnId,
 }
 
 #[derive(Clone, Copy)]
 struct ConsumerStep {
-    rest: Atom,
-    step: Arm,
-    empty: Arm,
+    recursive: usize,
+    item: Body,
+    empty: Body,
 }
 
 #[derive(Clone)]
@@ -146,7 +171,17 @@ struct Deferred {
     args: Vec<Atom>,
 }
 
+impl Deferred {
+    fn mapped(self) -> OriginalCall {
+        OriginalCall {
+            callee: self.callee,
+            args: self.args,
+        }
+    }
+}
+
 struct Fusion<'a> {
+    runs: Option<&'a [FnId]>,
     program: &'a mut Program,
     recognised: Recognised,
     pure: Vec<bool>,
@@ -179,6 +214,11 @@ impl Fusion<'_> {
     }
 
     fn calls_a_producer(&mut self, body: Body) -> bool {
+        if let Some(runs) = self.runs {
+            return walk::within(self.program, body).any(
+                |expr| matches!(self.program.expr(expr), Expr::Call(id,_) if runs.contains(&id)),
+            );
+        }
         #[expect(
             clippy::needless_collect,
             reason = "asking whether a callee is a producer caches the answer, which the walk's borrow forbids"
@@ -223,7 +263,7 @@ impl Fusion<'_> {
             walked(self.program, params[list])?;
         let arity = params.len();
         let [nil_arm, push_arm] = walk::split_arms(self.program, arms, empty, push)?;
-        let (acc, ended) = match self.program.expr(nil_arm.body.tail) {
+        let (mut acc, ended) = match self.program.expr(nil_arm.body.tail) {
             Expr::Atom(Atom(acc)) => (acc.index(), None),
             Expr::Call(reverse, args) => {
                 let &[Atom(acc), Atom(onto)] = self.program.atoms(args) else {
@@ -233,6 +273,25 @@ impl Fusion<'_> {
             }
             _ => return None,
         };
+        // A reversed walk can push its last element just before reversing.
+        // The pushed list must flow only to the reversal.
+        if acc >= arity && self.runs.is_some_and(|runs| runs.contains(&id)) {
+            let (reverse, _) = ended?;
+            if !super::sequence::reverses(self.program, reverse)
+                || self.reads_after(nil_arm.body, arity, acc) != 1
+            {
+                return None;
+            }
+            let built = super::sequence::sequence(self.program, self.program.function(id).result)?;
+            let binding = walk::bound(self.program, nil_arm.body, arity, acc)?;
+            let Expr::Con(ctor, fields) = self.program.expr(binding) else {
+                return None;
+            };
+            if ctor != built.push {
+                return None;
+            }
+            acc = self.program.atoms(fields)[built.recursive].0.index();
+        }
         if acc >= arity || acc == list {
             return None;
         }
@@ -383,13 +442,47 @@ impl Fusion<'_> {
             return None;
         }
         let body = self.program.function(id).body()?;
+        let arity = self.program.params(id).len();
         let walk::TopMatch {
             subject: list,
             arms,
-        } = walk::top_match(self.program, body)?;
-        let params = self.program.params(id);
-        self.consumes(arms, params[list], params.len(), list, Some(id))
-            .then_some(Consumer { list })
+        } = self.consumer_match(body, arity)?;
+        let ty = self.program.params(id)[list];
+        let step = self.consumes(arms, ty, arity, list, Some(id))?;
+        Some(Consumer { list, step })
+    }
+
+    // Specialization can leave unused literals before the match. Drop
+    // only those bindings when copying the reader, keeping later cleanup
+    // (including the scheduling of other computations) in its usual place.
+    fn consumer_match(&mut self, body: Body, arity: usize) -> Option<walk::TopMatch> {
+        if body.bindings.is_empty() || self.runs.is_none() {
+            return walk::top_match(self.program, body);
+        }
+        let Expr::Match(on, _) = self.program.expr(body.tail) else {
+            return None;
+        };
+        let bindings = self.program.bindings(body.bindings);
+        if on.0.index() >= arity
+            || bindings
+                .iter()
+                .any(|&id| !matches!(self.program.expr(id), Expr::Static(_)))
+        {
+            return None;
+        }
+        let limit = arity + bindings.len();
+        if walk::within(self.program, body)
+            .flat_map(|id| walk::operands(self.program, id))
+            .any(|a| (arity..limit).contains(&a.0.index()))
+        {
+            return None;
+        }
+        let mut locals: Vec<_> = (0..arity).map(|i| Atom(Local::at(i))).collect();
+        locals.resize(limit, UNREAD);
+        let mut scope = Scope::at(arity);
+        let result = copy::expr(self.program, body.tail, &locals, &mut scope, None);
+        let body = copy::close(self.program, scope, result);
+        walk::top_match(self.program, body)
     }
 
     fn consumes(
@@ -399,20 +492,15 @@ impl Fusion<'_> {
         at: usize,
         list: usize,
         own: Option<FnId>,
-    ) -> bool {
-        let Some(crate::sequence::SequenceConstructors {
+    ) -> Option<ConsumerStep> {
+        let crate::sequence::SequenceConstructors {
             empty,
             push,
             recursive,
-        }) = super::sequence::sequence(self.program, ty)
-        else {
-            return false;
-        };
-        let Some([nil_arm, push_arm]) = walk::split_arms(self.program, arms, empty, push) else {
-            return false;
-        };
+        } = super::sequence::sequence(self.program, ty)?;
+        let [nil_arm, push_arm] = walk::split_arms(self.program, arms, empty, push)?;
         if self.reads(nil_arm.body, list) + self.reads(push_arm.body, list) != 0 {
-            return false;
+            return None;
         }
         let rest = at + recursive;
         let consumer_calls = self.consumer_calls(
@@ -420,8 +508,13 @@ impl Fusion<'_> {
             rest,
             own.map(|id| ConsumerInput { id, list }),
         );
-        consumer_calls.len() == self.reads(push_arm.body, rest)
-            && self.most_reads(push_arm.body, rest) <= 1
+        (consumer_calls.len() == self.reads(push_arm.body, rest)
+            && self.most_reads(push_arm.body, rest) <= 1)
+            .then_some(ConsumerStep {
+                recursive,
+                item: push_arm.body,
+                empty: nil_arm.body,
+            })
     }
 
     fn consumer_calls(&mut self, body: Body, rest: usize, own: Option<ConsumerInput>) -> Vec<FnId> {
@@ -438,7 +531,7 @@ impl Fusion<'_> {
             let taken = match own {
                 Some(ConsumerInput { id, list }) if id == callee => Some(list),
                 _ if self.producer(callee).is_some() => None,
-                _ => self.consumer(callee).map(|Consumer { list }| list),
+                _ => self.consumer(callee).map(|Consumer { list, .. }| list),
             };
             let once = args.iter().filter(|atom| atom.0.index() == rest).count() == 1;
             if once && taken.is_some_and(|list| args[list].0.index() == rest) {
@@ -505,30 +598,18 @@ impl Fusion<'_> {
 
     fn fuse_pair(&mut self, producer: FnId, consumer: FnId, pair: &mut Pair) {
         let p_body = self.program.function(producer).body().expect("a producer");
-        let c_body = self.program.function(consumer).body().expect("a consumer");
+        let step = self.consumers[&consumer].expect("a consumer").step;
         let walk::TopMatch { arms: p_arms, .. } =
             walk::top_match(self.program, p_body).expect("a producer's match");
-        let walk::TopMatch { arms: c_arms, .. } =
-            walk::top_match(self.program, c_body).expect("a consumer's match");
         let crate::sequence::SequenceConstructors { empty, push, .. } =
             walked(self.program, self.program.params(producer)[pair.list])
                 .expect("a list or a number");
-        let taken = self.program.params(consumer)[pair.taken];
-        let sequence = super::sequence::sequence(self.program, taken).expect("a list");
         let [_, p_step] = walk::split_arms(self.program, p_arms, empty, push).expect("two arms");
-        let [c_nil, c_step] = walk::split_arms(self.program, c_arms, sequence.empty, sequence.push)
-            .expect("two arms");
-        self.add_continuations(producer, pair, c_step.body, sequence.recursive);
-        let step = ConsumerStep {
-            rest: REST,
-            step: c_step,
-            empty: c_nil,
-        };
+        self.add_continuations(producer, pair, step.item, step.recursive);
         let mut arms = Vec::new();
         for arm in self.program.arms(p_arms).to_vec() {
             let body = if arm.ctor == empty {
-                let locals = pair.c_locals.clone();
-                copy::body(self.program, c_nil.body, locals, pair.arity, None)
+                self.finish(pair, arm.body, step)
             } else {
                 self.step(pair, p_step, step)
             };
@@ -546,6 +627,28 @@ impl Fusion<'_> {
         self.program.replace_body(pair.id, body);
     }
 
+    fn finish(&mut self, pair: &Pair, body: Body, consumer: ConsumerStep) -> Body {
+        if let Expr::Call(_, args) = self.program.expr(body.tail)
+            && self.program.atoms(args)[0].0.index() != pair.acc
+        {
+            return self.pushing(
+                pair,
+                body,
+                pair.p_locals.clone(),
+                Scope::at(pair.arity),
+                consumer,
+                true,
+            );
+        }
+        copy::body(
+            self.program,
+            consumer.empty,
+            pair.c_locals.clone(),
+            pair.arity,
+            None,
+        )
+    }
+
     fn add_continuations(&mut self, producer: FnId, pair: &mut Pair, body: Body, recursive: usize) {
         let rest = self.program.params(pair.consumer).len() + recursive;
         for onward in self.consumer_calls(
@@ -556,11 +659,12 @@ impl Fusion<'_> {
                 list: pair.taken,
             }),
         ) {
-            let Consumer { list } = self.consumers[&onward].expect("a consumer");
+            let Consumer { list, step } = self.consumers[&onward].expect("a consumer");
             let fused = self.fused(producer, onward);
             pair.onward.push(Continuation {
                 consumer: onward,
                 argument: list,
+                empty: step.empty,
                 fused,
             });
         }
@@ -568,7 +672,7 @@ impl Fusion<'_> {
 
     fn declared(&mut self, producer: FnId, consumer: FnId) -> Pair {
         let Producer { list, acc } = self.producers[&producer].expect("a producer");
-        let Consumer { list: taken } = self.consumers[&consumer].expect("a consumer");
+        let Consumer { list: taken, step } = self.consumers[&consumer].expect("a consumer");
         let mut params: Vec<_> = but(self.program.params(producer), acc).collect();
         let before = params.len();
         params.extend(but(self.program.params(consumer), taken));
@@ -601,6 +705,7 @@ impl Fusion<'_> {
             onward: vec![Continuation {
                 consumer,
                 argument: taken,
+                empty: step.empty,
                 fused: id,
             }],
         }
@@ -631,7 +736,7 @@ impl Fusion<'_> {
         if let Expr::Call(_, again) = tail {
             let again = self.program.atoms(again);
             if again[pair.acc].0.index() != pair.acc {
-                return self.pushing(pair, body, locals, scope, consumer);
+                return self.pushing(pair, body, locals, scope, consumer, false);
             }
         }
         for binding in self.program.bindings(body.bindings).to_vec() {
@@ -665,7 +770,7 @@ impl Fusion<'_> {
             }
             Expr::Atom(_) => {
                 let locals = pair.c_locals.clone();
-                copy::into(self.program, consumer.empty.body, locals, &mut scope, None)
+                copy::into(self.program, consumer.empty, locals, &mut scope, None)
             }
             _ => unreachable!(
                 "a producer step must end in matches leading to a recursive call or a result"
@@ -698,17 +803,17 @@ impl Fusion<'_> {
         body: Body,
         mut locals: Vec<Atom>,
         mut scope: Scope,
-        ConsumerStep { rest, step, .. }: ConsumerStep,
+        ConsumerStep {
+            recursive, item, ..
+        }: ConsumerStep,
+        last: bool,
     ) -> Body {
-        let crate::sequence::SequenceConstructors { recursive, .. } =
-            super::sequence::sequence(self.program, self.program.params(pair.consumer)[pair.taken])
-                .expect("a list");
         let Expr::Call(_, again) = self.program.expr(body.tail) else {
             unreachable!("a producer's step calls itself")
         };
         let again = self.program.atoms(again).to_vec();
-        let pushed = again[pair.acc].0.index() - locals.len();
         let bindings = self.program.bindings(body.bindings).to_vec();
+        let pushed = again[if last { 0 } else { pair.acc }].0.index() - locals.len();
         for (at, &binding) in bindings.iter().enumerate() {
             let value = if at == pushed {
                 UNREAD
@@ -723,24 +828,29 @@ impl Fusion<'_> {
             _ => unreachable!("a producer pushes or appends"),
         };
         let element = locals[element.0.index()];
-        let recursive_args: Vec<_> = but(&again, pair.acc)
-            .map(|atom| locals[atom.0.index()])
-            .collect();
+        let recursive_args = (!last).then(|| {
+            but(&again, pair.acc)
+                .map(|atom| locals[atom.0.index()])
+                .collect::<Vec<_>>()
+        });
         let mut consumed = pair.c_locals.clone();
-        consumed.extend((0..2).map(|at| if at == recursive { rest } else { element }));
+        consumed.extend((0..2).map(|at| if at == recursive { REST } else { element }));
         let onward = &pair.onward;
-        let mut redirect = |program: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| {
+        let mut redirect = |program: &mut Program, scope: &mut Scope, _: ExprId, expr: Expr| {
             let Expr::Call(callee, args) = expr else {
                 return expr;
             };
             let atoms = program.atoms(args).to_vec();
             let Some(continuation) = onward
                 .iter()
-                .find(|entry| entry.consumer == callee && atoms[entry.argument] == rest)
+                .find(|entry| entry.consumer == callee && atoms[entry.argument] == REST)
             else {
                 return expr;
             };
-            let mut going = recursive_args.clone();
+            let Some(mut going) = recursive_args.clone() else {
+                // The last emission leaves no input for the next consumer.
+                return Expr::Atom(copy::into(program, continuation.empty, atoms, scope, None));
+            };
             going.extend(but(&atoms, continuation.argument));
             Expr::Call(
                 continuation.fused,
@@ -749,7 +859,7 @@ impl Fusion<'_> {
         };
         let result = copy::into(
             self.program,
-            step.body,
+            item,
             consumed,
             &mut scope,
             Some(&mut redirect),
@@ -879,6 +989,7 @@ impl Fusion<'_> {
         let bindings = self.program.bindings(body.bindings).to_vec();
         let mut deferred: HashMap<usize, Deferred> = HashMap::default();
         let count = bindings.len();
+        let mut pending = None;
         for (at, &binding) in bindings
             .iter()
             .chain(std::iter::once(&body.tail))
@@ -886,6 +997,25 @@ impl Fusion<'_> {
         {
             let level = base + at;
             let expr = self.program.expr(binding);
+            if let Some((source, reader, taken)) = pending
+                && reader == at
+            {
+                let Expr::Call(callee, args) = expr else {
+                    unreachable!("a reader")
+                };
+                let call = OriginalCall::mapped(callee, self.program.atoms(args), &locals.atoms);
+                let result = self.through(
+                    bindings[source],
+                    &locals.atoms[..base + source],
+                    scope,
+                    &call,
+                    taken,
+                );
+                locals.atoms.push(result);
+                locals.types.push(self.program.function(callee).result);
+                pending = None;
+                continue;
+            }
             let called = match expr {
                 Expr::Call(callee, args) => Some(OriginalCall {
                     callee,
@@ -915,14 +1045,23 @@ impl Fusion<'_> {
                     deferred.insert(level, call);
                     UNREAD
                 } else {
-                    let args = self.program.terms.store_atoms(call.args.into_iter());
-                    copy::push(self.program, scope, Expr::Call(call.callee, args))
+                    call.mapped().emit(self.program, scope)
                 };
                 TypedAtom {
                     atom: value,
                     ty: self.program.function(callee).result,
                 }
             } else if let Expr::Match(on, arms) = expr {
+                if at < count
+                    && let Some((reader, taken)) = self.reader(body, base, at, arms)
+                {
+                    pending = Some((at, reader, taken));
+                    locals.atoms.push(UNREAD);
+                    locals
+                        .types
+                        .push(typed(self.program, binding, &locals.types));
+                    continue;
+                }
                 let mut rebuilt = Vec::new();
                 let mut result_type = None;
                 for arm in self.program.arms(arms).to_vec() {
@@ -964,6 +1103,99 @@ impl Fusion<'_> {
             atom: locals.atoms.pop().expect("a body must produce a result"),
             ty: locals.types.pop().expect("a body must produce a result"),
         }
+    }
+
+    // A producer may be the result of an arm. Delay the match until its
+    // only reader, crossing only constants and constructors.
+    fn reader(
+        &mut self,
+        body: Body,
+        base: usize,
+        at: usize,
+        arms: super::Range,
+    ) -> Option<(usize, usize)> {
+        self.runs?;
+        let bindings = self.program.bindings(body.bindings);
+        let (next, &id) = bindings
+            .iter()
+            .chain([&body.tail])
+            .enumerate()
+            .skip(at + 1)
+            .find(|(_, id)| matches!(self.program.expr(**id), Expr::Call(..) | Expr::Match(..)))?;
+        let Expr::Call(callee, args) = self.program.expr(id) else {
+            return None;
+        };
+        let Consumer { list, .. } = self.consumer(callee)?;
+        let level = base + at;
+        (self.program.atoms(args)[list].0.index() == level
+            && self.reads_after(body, base, level) == 1
+            && self.producing_arm(arms, level))
+        .then_some((next, list))
+    }
+
+    fn producing_arm(&mut self, arms: super::Range, level: usize) -> bool {
+        self.program.arms(arms).to_vec().into_iter().any(|arm| {
+            let base = level + self.program.fields(arm.ctor).len();
+            match self.program.expr(arm.body.tail) {
+                Expr::Match(_, inner) => {
+                    self.producing_arm(inner, base + self.program.bindings(arm.body.bindings).len())
+                }
+                Expr::Call(id, args) => self
+                    .seeded(id, arm.body, base, |p, i| p.atoms(args)[i])
+                    .is_some(),
+                _ => false,
+            }
+        })
+    }
+
+    /// Copy the match at the reader's level, renaming fields as we enter
+    /// each arm. Fuse only a tail producer starting from an empty list.
+    fn through(
+        &mut self,
+        id: ExprId,
+        locals: &[Atom],
+        scope: &mut Scope,
+        reader: &OriginalCall,
+        taken: usize,
+    ) -> Atom {
+        let Expr::Match(on, arms) = self.program.expr(id) else {
+            unreachable!("a match")
+        };
+        let mut rebuilt = Vec::new();
+        for arm in self.program.arms(arms).to_vec() {
+            let fields = self.program.fields(arm.ctor).len();
+            let mut inner = locals.to_vec();
+            inner.extend((0..fields).map(|i| Atom(Local::at(scope.level + i))));
+            let base = inner.len();
+            let mut nest = Scope::at(scope.level + fields);
+            for binding in self.program.bindings(arm.body.bindings).to_vec() {
+                inner.push(copy::expr(self.program, binding, &inner, &mut nest, None));
+            }
+            let tail = arm.body.tail;
+            let result = match self.program.expr(tail) {
+                Expr::Match(..) => self.through(tail, &inner, &mut nest, reader, taken),
+                Expr::Call(id, args)
+                    if let Some(producer) =
+                        self.seeded(id, arm.body, base, |p, i| p.atoms(args)[i]) =>
+                {
+                    let call = OriginalCall::mapped(id, self.program.atoms(args), &inner);
+                    self.combine(&call, producer, reader, taken, &mut nest)
+                        .emit(self.program, &mut nest)
+                }
+                _ => {
+                    let mut args = reader.args.clone();
+                    args[taken] = copy::expr(self.program, tail, &inner, &mut nest, None);
+                    let args = self.program.terms.store_atoms(args.into_iter());
+                    copy::push(self.program, &mut nest, Expr::Call(reader.callee, args))
+                }
+            };
+            rebuilt.push(Arm {
+                ctor: arm.ctor,
+                body: copy::close(self.program, nest, result),
+            });
+        }
+        let arms = self.program.terms.store_arms(&rebuilt);
+        copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
     }
 
     /// Extract the match as a function so it can participate in fusion like any
@@ -1033,7 +1265,7 @@ impl Fusion<'_> {
                 args: vec![prior.args[0], args[1]],
             };
         }
-        let Some(Consumer { list: taken }) = self.consumer(callee) else {
+        let Some(Consumer { list: taken, .. }) = self.consumer(callee) else {
             return plain;
         };
         let Some(prior) = deferred.remove(&written[taken].0.index()) else {
@@ -1041,37 +1273,67 @@ impl Fusion<'_> {
         };
         let producer = self.producer(prior.callee).expect("deferred producers are");
         let acc = producer.acc;
-        let fused = self.fused(prior.callee, callee);
+
         let written_args = but(&prior.written, acc)
             .chain(but(written, taken))
             .collect();
-        let mut mapped: Vec<Atom> = but(&prior.args, acc).chain(but(args, taken)).collect();
-        self.checked_length(prior.callee, producer, &mut mapped, scope);
-        self.producers.remove(&fused);
-        self.consumers.remove(&fused);
+        let combined = self.combine(&prior.mapped(), producer, &plain.mapped(), taken, scope);
         Deferred {
-            callee: fused,
+            callee: combined.callee,
             written: written_args,
-            args: mapped,
+            args: combined.args,
         }
     }
 
+    fn combine(
+        &mut self,
+        source: &OriginalCall,
+        producer: Producer,
+        reader: &OriginalCall,
+        taken: usize,
+        scope: &mut Scope,
+    ) -> OriginalCall {
+        let fused = self.fused(source.callee, reader.callee);
+        let mut args: Vec<Atom> = but(&source.args, producer.acc)
+            .chain(but(&reader.args, taken))
+            .collect();
+        self.checked_length(source.callee, producer, &mut args, scope);
+        self.producers.remove(&fused);
+        self.consumers.remove(&fused);
+        OriginalCall {
+            callee: fused,
+            args,
+        }
+    }
+
+    fn seeded(
+        &mut self,
+        id: FnId,
+        body: Body,
+        base: usize,
+        argument: impl FnOnce(&Program, usize) -> Atom,
+    ) -> Option<Producer> {
+        if self.runs.is_some_and(|runs| !runs.contains(&id)) {
+            return None;
+        }
+        let producer = self.producer(id)?;
+        let seed = argument(self.program, producer.acc);
+        let onto = walk::bound(self.program, body, base, seed.0.index())?;
+        let sequence =
+            super::sequence::sequence(self.program, self.program.params(id)[producer.acc])?;
+        self.empty_constant(onto, sequence.empty)
+            .then_some(producer)
+    }
+
     fn defers(&mut self, call: &Deferred, body: Body, base: usize, level: usize) -> bool {
-        if self.reversal(call.callee) {
+        if self.runs.is_none() && self.reversal(call.callee) {
             return self.reversed_twice(call, body, base, level);
         }
-        let Some(Producer { acc, .. }) = self.producer(call.callee) else {
-            return false;
-        };
-        let Some(onto) = walk::bound(self.program, body, base, call.written[acc].0.index()) else {
-            return false;
-        };
-        let Some(crate::sequence::SequenceConstructors { empty, .. }) =
-            super::sequence::sequence(self.program, self.program.params(call.callee)[acc])
-        else {
-            return false;
-        };
-        if !self.empty_constant(onto, empty) || self.reads_after(body, base, level) != 1 {
+        if self
+            .seeded(call.callee, body, base, |_, i| call.written[i])
+            .is_none()
+            || self.reads_after(body, base, level) != 1
+        {
             return false;
         }
         let built = self.program.function(call.callee).result;
@@ -1083,10 +1345,13 @@ impl Fusion<'_> {
                 Expr::Call(callee, args) => {
                     let args = self.program.atoms(args).to_vec();
                     self.consumer(callee)
-                        .is_some_and(|Consumer { list }| args[list].0.index() == level)
+                        .is_some_and(|Consumer { list, .. }| args[list].0.index() == level)
                 }
                 Expr::Match(on, arms) => {
-                    on.0.index() == level && self.consumes(arms, built, level + 1 + at, level, None)
+                    on.0.index() == level
+                        && self
+                            .consumes(arms, built, level + 1 + at, level, None)
+                            .is_some()
                 }
                 _ => false,
             })

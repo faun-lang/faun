@@ -22,8 +22,6 @@ pub(crate) fn insert(
     report: Option<&mut super::Report>,
     watch: super::Watch<'_>,
 ) -> Program {
-    let fused = super::fusion::slices(source);
-    let source = fused.as_ref().unwrap_or(source);
     let mut placed = place(source, word_bits, heap);
     if word_bits == 64
         && let Some(shared) = super::region::share_prefixes(source, &placed)

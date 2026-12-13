@@ -77,7 +77,6 @@ mod digits;
 #[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;
 mod finish;
-mod fusion;
 pub(crate) use finish::FinalPasses;
 mod fit;
 mod frame;
