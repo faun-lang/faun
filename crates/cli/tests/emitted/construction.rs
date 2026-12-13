@@ -219,6 +219,7 @@ fn destination_decimals_write_zero_and_cross_the_word_boundary() {
         "read = host.stdin.read_to_end!()\n      n = Int.from_utf8(read.ok_or([])).ok_or(0)",
     );
     let package = support::Package::new("destination-decimals", &source);
+    let program = package.compile();
     for text in [
         "0",
         "9",
@@ -227,7 +228,7 @@ fn destination_decimals_write_zero_and_cross_the_word_boundary() {
         "9223372036854775807",
         "-9223372036854775808",
     ] {
-        let ran = support::run_file(&package.entry(), text.as_bytes());
+        let ran = program.run(text.as_bytes());
         assert_eq!(ran.status, 0);
         assert_eq!(ran.written, format!("[{text} units]"));
     }

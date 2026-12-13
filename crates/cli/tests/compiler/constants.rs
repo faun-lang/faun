@@ -66,12 +66,13 @@ fn builds_walked_table_once() {
         .map(|n| u8::try_from(n * 37 % 251).unwrap())
         .collect();
     let mut spent = Vec::new();
+    let program = package.compile();
     for len in [64, 128] {
         let Counted {
             status,
             written,
             fuel,
-        } = run_counting_fuel(&package.entry(), &bytes[..len]);
+        } = program.count_fuel(&bytes[..len]);
         assert_eq!(status, 0);
         assert_eq!(written.trim(), crc32(&bytes[..len]).to_string());
         spent.push(fuel);
@@ -214,12 +215,13 @@ fn computes_walked_closed_call_once() {
         .map(|n| u8::try_from(n * 37 % 251).unwrap())
         .collect();
     let mut spent = Vec::new();
+    let program = package.compile();
     for len in [64, 128] {
         let Counted {
             status,
             written,
             fuel,
-        } = run_counting_fuel(&package.entry(), &bytes[..len]);
+        } = program.count_fuel(&bytes[..len]);
         assert_eq!(status, 0);
         assert_eq!(written.trim(), closed_sum(&bytes[..len]).to_string());
         spent.push(fuel);
@@ -302,12 +304,13 @@ fn computes_closed_argument_once() {
         .map(|n| u8::try_from(n * 37 % 251).unwrap())
         .collect();
     let mut spent = Vec::new();
+    let program = package.compile();
     for len in [64, 128] {
         let Counted {
             status,
             written,
             fuel,
-        } = run_counting_fuel(&package.entry(), &bytes[..len]);
+        } = program.count_fuel(&bytes[..len]);
         assert_eq!(status, 0);
         assert_eq!(written.trim(), closed_sum(&bytes[..len]).to_string());
         spent.push(fuel);
