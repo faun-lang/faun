@@ -16,7 +16,7 @@ use crate::packs::{Layout, PackPosition};
 use super::state::{Joined, Record, Shape, State};
 use super::{
     COUNTED, CachedStart, CallInputs, Entry, Found, InitialState, Kept, Known, Phase, Plan,
-    Propagation, SIGNS, SPECIALIZATION_BUDGET, TermBounds, WalkResult, started,
+    Propagation, SIGNS, SPECIALIZATION_BUDGET, WalkResult, started,
 };
 use super::{PendingCall, RecordedBounds};
 
@@ -33,7 +33,6 @@ pub(super) fn walk<D: Domain>(
     plan: &Plan<D>,
     stored: &Propagation<D>,
     at: usize,
-    TermBounds { terms, matched }: TermBounds<'_>,
     arguments: Option<&mut [Vec<Bounds>]>,
 ) -> Option<WalkResult<D>> {
     let layout = &plan.layouts[at];
@@ -92,8 +91,7 @@ pub(super) fn walk<D: Domain>(
         exact: vec![None; count],
         state,
         phase: stored.phase,
-        terms,
-        matched,
+        record_terms: !stored.terms.is_empty(),
         arguments,
     };
     Some(walk.finish(body))
@@ -210,8 +208,7 @@ struct FunctionWalk<'a, D> {
     coordinates: grid::Coordinates,
     result_implications: Option<Rc<Implications>>,
     exact: Vec<Option<u128>>,
-    terms: &'a mut [Bounds],
-    matched: &'a mut [Bounds],
+    record_terms: bool,
     arguments: Option<&'a mut [Vec<Bounds>]>,
 }
 
@@ -665,11 +662,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn record(&mut self, expr: usize, stored: Bounds) {
-        self.found.written.push(RecordedBounds::Term {
-            expr,
-            bounds: stored,
-        });
-        self.terms[expr] = self.terms[expr].or(stored);
+        if self.record_terms {
+            self.found.written.push(RecordedBounds::Term {
+                expr,
+                bounds: stored,
+            });
+        }
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of term")]
@@ -763,11 +761,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 arms,
                 implications,
             } => {
-                self.found.written.push(RecordedBounds::Scrutinee {
-                    expr: term.expr,
-                    bounds: self.state.values[*on],
-                });
-                self.matched[term.expr] = self.matched[term.expr].or(self.state.values[*on]);
+                if self.record_terms {
+                    self.found.written.push(RecordedBounds::Scrutinee {
+                        expr: term.expr,
+                        bounds: self.state.values[*on],
+                    });
+                }
                 self.branch(*on, arms, *implications)
             }
         }
@@ -1111,8 +1110,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             result_implications: None,
             exact: vec![None; count],
             phase: self.phase,
-            terms: &mut *self.terms,
-            matched: &mut *self.matched,
+            record_terms: self.record_terms,
             arguments: self.arguments.as_deref_mut(),
             state,
         };
@@ -1446,11 +1444,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let level = outer.values.len();
         let mut surviving: Option<State<D>> = None;
         let mut implications: Implications = Vec::new();
-        for arm in arms {
+        for (index, arm) in arms.iter().enumerate() {
             // Restore the enclosing constraints before each arm because sibling
             // arms can refine them differently.
-            self.state.clone_from(&outer);
-            self.truncate(level);
+            if index != 0 {
+                self.state.clone_from(&outer);
+                self.truncate(level);
+            }
             if !self.enter(on, arm) {
                 continue;
             }

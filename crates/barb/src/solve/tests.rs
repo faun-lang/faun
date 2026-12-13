@@ -1,7 +1,7 @@
 use super::super::CtorId;
 use super::super::numeric::{Function, Site, Statement};
 use super::super::octagon::{Differences, Intervals, Octagon, Zone};
-use super::{Effort, NotSettled, Solution, WIDEN, climbed, solve, solve_within};
+use super::{NotSettled, Solution, WIDEN, solve, solve_fields, solve_within};
 use crate::Bounds;
 use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{
@@ -258,7 +258,10 @@ fn passes_itself_what_closed_form_holds() {
 #[test]
 fn climbs_to_sound_coarser_bounds() {
     let program = climbing();
-    let (climbed, solved) = (climbed::<Intervals>(&program), solve::<Intervals>(&program));
+    let plan = super::Plan::<Intervals>::new(&program);
+    let stored = super::climb_fields(&program, &plan, program.terms);
+    let climbed = super::trusted(&program, &plan, stored);
+    let solved = solve::<Intervals>(&program);
     assert!(proves_at_least(&solved, &climbed));
     let i = |solution: &Solution| {
         solution.parameter_bounds[1]
@@ -823,7 +826,7 @@ fn settles_slot_built_with_nothing_twice() {
 fn widens_everything_past_its_walks() {
     let patient = solve::<Octagon>(&climbing());
     assert!(patient.walks.iter().sum::<usize>() > 4);
-    let hasty = solve_within::<Octagon>(&climbing(), 4, Effort::Tightest).expect("settles widened");
+    let hasty = solve_within::<Octagon>(&climbing(), 4).expect("settles widened");
     assert!(proves_at_least(&patient, &hasty));
     let n = hasty.parameter_bounds[0]
         .clone()
@@ -834,7 +837,7 @@ fn widens_everything_past_its_walks() {
 #[test]
 fn stops_when_out_of_walks() {
     assert_eq!(
-        solve_within::<Octagon>(&climbing(), 0, Effort::Tightest).map(|solution| solution.walks),
+        solve_within::<Octagon>(&climbing(), 0).map(|solution| solution.walks),
         Err(NotSettled)
     );
 }
@@ -1336,6 +1339,20 @@ fn external_record(known: Option<Bounds>) -> Numeric {
         terms: terms.0,
         slots: 1,
         ..Numeric::default()
+    }
+}
+
+#[test]
+fn field_layout_agrees_with_recording_every_term() {
+    for program in [
+        rebuilding_nothing(),
+        external_record(Some(Bounds::at(42))),
+        external_record(None),
+    ] {
+        let plan = super::Plan::<Intervals<true, true>>::new(&program);
+        let stored = super::climb_fields(&program, &plan, program.terms);
+        let full = super::trusted(&program, &plan, stored);
+        assert_eq!(solve_fields::<Intervals<true, true>>(&program), full.slots);
     }
 }
 
