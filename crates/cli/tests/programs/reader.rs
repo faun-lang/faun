@@ -33,6 +33,7 @@ fn expected(text: &str) -> String {
 #[test]
 fn lines_match_str_lines() {
     let package = Package::new("reader-lines", LINES);
+    let program = package.compile();
     for text in [
         "",
         "a",
@@ -44,7 +45,7 @@ fn lines_match_str_lines() {
         "\r\n",
         "a\rb\n",
     ] {
-        let Exited { status, written } = run_file(&package.entry(), text.as_bytes());
+        let Exited { status, written } = program.run(text.as_bytes());
         assert_eq!((status, written), (0, expected(text)), "{text:?}");
     }
 }

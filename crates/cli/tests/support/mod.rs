@@ -214,19 +214,7 @@ pub(crate) struct Exited {
 
 /// The program at `entry` is run with its name alone.
 pub(crate) fn run_file(entry: &std::path::Path, input: &[u8]) -> Exited {
-    run_with_failing_writes(entry, input, None)
-}
-
-/// Every write to standard output fails with `errno`, returned as a kernel
-/// returns it: that far short of the top of a word.
-pub(crate) fn run_with_failing_writes(
-    entry: &std::path::Path,
-    input: &[u8],
-    errno: Option<u64>,
-) -> Exited {
-    let barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
-        .unwrap_or_else(|error| panic!("{}", error.message));
-    run_barb(barb, input, errno)
+    Executable::load(entry).run(input)
 }
 
 /// The fuel is a count of the work the program did, the same from run to
@@ -514,28 +502,6 @@ fn describe_fuel_exhaustion(
     said
 }
 
-fn run_barb(barb: barb::Program, input: &[u8], errno: Option<u64>) -> Exited {
-    run_barb_with_fuel(barb, input, errno, 100_000_000)
-}
-
-fn run_barb_with_fuel(
-    mut barb: barb::Program,
-    input: &[u8],
-    errno: Option<u64>,
-    fuel: u64,
-) -> Exited {
-    let mut streams = Streams {
-        input: input.iter().copied().collect(),
-        errno,
-        ..Streams::default()
-    };
-    let status = run_on(&mut barb, &mut streams, fuel);
-    Exited {
-        status,
-        written: String::from_utf8(streams.output).expect("text written"),
-    }
-}
-
 fn run_on(barb: &mut barb::Program, streams: &mut Streams, fuel: u64) -> u32 {
     try_run_spending(barb, streams, fuel)
         .unwrap_or_else(|error| panic!("{error:?}"))
@@ -583,7 +549,7 @@ pub(crate) struct Executable {
 }
 
 impl Executable {
-    fn load(entry: &std::path::Path) -> Self {
+    pub(crate) fn load(entry: &std::path::Path) -> Self {
         faun_standard::load();
         let barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
             .unwrap_or_else(|error| panic!("{}", error.message));
@@ -604,41 +570,47 @@ impl Executable {
         }
     }
 
-    pub(crate) fn count_fuel(&self, input: &[u8]) -> Counted {
+    fn measure(&self, input: &[u8], errno: Option<u64>) -> (Exited, Spent) {
         let mut streams = Streams {
             input: input.iter().copied().collect(),
+            errno,
             ..Streams::default()
         };
-        let Spent { status, fuel, .. } = self
+        let spent = self
             .evaluate(&mut streams, 100_000_000)
             .unwrap_or_else(|error| panic!("{error:?}"));
+        let exited = Exited {
+            status: spent.status,
+            written: String::from_utf8(streams.output).expect("text written"),
+        };
+        (exited, spent)
+    }
+
+    pub(crate) fn run(&self, input: &[u8]) -> Exited {
+        self.measure(input, None).0
+    }
+
+    pub(crate) fn failing_writes(&self, input: &[u8], errno: u64) -> Exited {
+        self.measure(input, Some(errno)).0
+    }
+
+    pub(crate) fn count_fuel(&self, input: &[u8]) -> Counted {
+        let (Exited { status, written }, spent) = self.measure(input, None);
         Counted {
             status,
-            written: String::from_utf8(streams.output).expect("text written"),
-            fuel,
+            written,
+            fuel: spent.fuel,
         }
     }
 
     pub(crate) fn count_calls(&self, input: &[u8]) -> Called {
-        let mut streams = Streams {
-            input: input.iter().copied().collect(),
-            ..Streams::default()
-        };
-        let Spent {
-            status,
-            calls,
-            stored_bytes,
-            copies,
-            ..
-        } = self
-            .evaluate(&mut streams, 100_000_000)
-            .unwrap_or_else(|error| panic!("{error:?}"));
+        let (Exited { status, written }, spent) = self.measure(input, None);
         Called {
             status,
-            written: String::from_utf8(streams.output).expect("text written"),
-            stored_bytes,
-            copies,
-            calls,
+            written,
+            stored_bytes: spent.stored_bytes,
+            copies: spent.copies,
+            calls: spent.calls,
         }
     }
 
