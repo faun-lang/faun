@@ -79,6 +79,70 @@ reading sources, collecting declarations and linking imports. Resolution,
 checking and lowering follow. CLI startup happens before timing starts.
 URL package discovery is included in the packages row.
 
+### Following a layout decision
+
+Use the same target for each command. The target supplies bounds and
+affects which functions survive optimization.
+
+```sh
+file=crates/cli/tests/report/tree.fn
+faun facts "$file" --target x86_64-linux --only Tree
+faun emit barb "$file" --target x86_64-linux --facts --only tree
+faun report "$file" --target x86_64-linux
+faun report "$file" --target mos6502-sim65
+```
+
+1. **What can the value be?** `facts` lists the final Barb types and
+   functions, including definitions that machine lowering may inline.
+   `--only` matches a type or function name. Bounds are inclusive, so
+   `0..255` fits a byte and `1..` has no known upper limit. A tag bounds
+   the constructor index. For `Tree`, tag 0 is `Leaf` and 1 is `Node`.
+   Both children can hold either tag. This says nothing about tree depth.
+   Missing bounds give no useful restriction. `emit barb --facts` puts
+   the same evidence next to the code. Earlier snapshots have different
+   expressions, so only final Barb accepts annotations.
+2. **What fits?** Machine lowering uses the demanded types, field bounds,
+   recursion and target limits. The report shows why a recursive `Tree`
+   needs a cell. On x86-64 its reference occupies eight bytes. A two-link
+   region node occupies sixteen. On the 6502 the fixed heap rules out
+   that region. Add `--runtime` to inspect individual loads and offsets.
+3. **What crosses a call?** Read each machine parameter separately. A
+   slice can pass a buffer reference plus scalar start and length values.
+   References can be owned or borrowed. A copied address does not copy
+   the object. Parameter numbers in Barb result paths start at one and
+   refer to the original Barb signature, before splitting or erasure.
+4. **Where is it built?** Barb can prove that a result borrows a slice or
+   is eligible for a caller-owned region. Machine legalization decides
+   whether to use that destination. Where a forest builder takes a hidden
+   `destination` parameter, the report includes its frame address. A
+   region allocation alone does not imply an extra parameter. Read
+   `may build` as eligibility and `built` as a selected call site.
+
+Storage counts refer to direct machine operations before expansion into
+runtime helpers. A loop can execute one site many times. A unique buffer
+can be updated in place, though establishing uniqueness on loop entry can
+require a copy and growing a buffer can allocate. An absent storage line
+does not prove allocation freedom. Callees, host operations and large
+naturals can allocate. Purity describes observable effects in Faun.
+
+#### Where the evidence lives
+
+- `barb/src/program.rs` finishes target-specific rewrites before
+  `facts::analyze` gathers ranges, recognized operations, purity, tree
+  roles and other analyses. Earlier transforms such as fusion and cleanup
+  query purity on their own versions of the call graph. Reusing those
+  results after a rewrite could attach them to the wrong definitions.
+- `barb/src/optimize.rs` keeps those facts with the final program and
+  computes returned pieces and destinations together on first use.
+  The printers read these tables. The facts command stops before
+  machine lowering.
+- `machine/src/ir/lower.rs` discovers demand. The stored-list chooser
+  shares its field and call flow analysis with the report. Normal builds
+  skip this traversal when bounded text is disabled or unavailable.
+- `machine/src/ir/legalize.rs` reads the fitted contracts after claims
+  placement. The report uses the region, cell reuse and buffer uniqueness
+  plans from this pass. See [memory](memory.md) for the runtime checks.
+
 ## Rationale
 
 ### Why a first-order ANF core?
