@@ -1,36 +1,37 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Display, Formatter};
 
-use barb::{Bounds, Program, TypeId, TypeShape};
+use crate::{Bounds, Program, TypeId, TypeShape};
 
 use super::graph::{Evidence, Graph, Node, Place, Site};
 
 #[derive(Debug)]
-pub(in crate::ir::data_layout) struct Family {
-    pub(super) places: Vec<String>,
-    pub(super) types: BTreeSet<TypeId>,
-    pub(super) stored_types: BTreeSet<TypeId>,
-    pub(in crate::ir::data_layout) bounds: Result<Length, SiteLabel>,
-    pub(in crate::ir::data_layout) fixed: Result<u64, SiteLabel>,
-    pub(super) constants: Result<usize, SiteLabel>,
-    pub(super) same_source: Result<(), SiteLabel>,
-    pub(super) peeled: Option<SiteLabel>,
-    pub(super) indexed: Option<SiteLabel>,
-    pub(super) grown: Option<SiteLabel>,
-    pub(super) joined: Option<SiteLabel>,
-    pub(super) element_places: bool,
-    pub(super) one_element_place: bool,
-    pub(super) opaque: Option<SiteLabel>,
-    pub(super) first_store: Option<SiteLabel>,
+pub struct Family {
+    pub places: Vec<String>,
+    pub types: BTreeSet<TypeId>,
+    pub stored_types: BTreeSet<TypeId>,
+    pub bounds: Result<Length, SiteLabel>,
+    pub fixed: Result<u64, SiteLabel>,
+    pub constants: Result<usize, SiteLabel>,
+    pub same_source: Result<(), SiteLabel>,
+    pub peeled: Option<SiteLabel>,
+    pub indexed: Option<SiteLabel>,
+    pub grown: Option<SiteLabel>,
+    pub joined: Option<SiteLabel>,
+    pub element_places: bool,
+    pub one_element_place: bool,
+    pub opaque: Option<SiteLabel>,
+    pub first_store: Option<SiteLabel>,
 }
 
 #[derive(Debug)]
-pub(in crate::ir::data_layout) struct Length {
+pub struct Length {
     pub max: u64,
     pub at: SiteLabel,
 }
 
 #[derive(Clone, Debug)]
-pub(in crate::ir::data_layout) struct SiteLabel {
+pub struct SiteLabel {
     pub function: String,
     pub location: Option<String>,
     pub expression: bool,
@@ -52,47 +53,6 @@ impl SiteLabel {
             expression: expression.is_some(),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(in crate::ir::data_layout) enum Form {
-    Unique,
-    Slices,
-    Bounded,
-    Fixed,
-    Interned,
-}
-
-impl Form {
-    pub(in crate::ir::data_layout) const ALL: [Self; 5] = [
-        Self::Unique,
-        Self::Slices,
-        Self::Bounded,
-        Self::Fixed,
-        Self::Interned,
-    ];
-
-    pub(in crate::ir::data_layout) const fn name(self) -> &'static str {
-        match self {
-            Self::Unique => "Unique",
-            Self::Slices => "Slices of one source",
-            Self::Bounded => "Bounded",
-            Self::Fixed => "Fixed",
-            Self::Interned => "Interned",
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(in crate::ir::data_layout) struct Outcome {
-    pub form: Form,
-    pub rejected: Option<Rejection>,
-}
-
-#[derive(Debug)]
-pub(in crate::ir::data_layout) struct Rejection {
-    pub reason: &'static str,
-    pub site: Option<SiteLabel>,
 }
 
 #[derive(Default)]
@@ -362,7 +322,7 @@ impl Origins {
 
 fn is_element(program: &Program, place: Place) -> bool {
     matches!(
-        barb::type_shape(program, program.ctor(place.ctor).owner),
+        crate::type_shape(program, program.ctor(place.ctor).owner),
         TypeShape::Sequence { .. }
     )
 }
@@ -377,5 +337,18 @@ fn place_name(program: &Program, place: Place) -> String {
     } else {
         let constructor = program.name(ctor.name);
         format!("{name}.{constructor} field {}", place.at + 1)
+    }
+}
+
+impl Display for SiteLabel {
+    fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        if let Some(location) = &self.location {
+            if self.expression {
+                return write!(out, "{location}, source expression in {}", self.function);
+            }
+            write!(out, "{location}, definition of {}", self.function)
+        } else {
+            write!(out, "{}", self.function)
+        }
     }
 }

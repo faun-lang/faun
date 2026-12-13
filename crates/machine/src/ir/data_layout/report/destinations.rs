@@ -102,6 +102,12 @@ impl Report {
 }
 
 impl Call {
+    pub(super) fn involves(&self, name: &str) -> bool {
+        [&self.caller, &self.callee]
+            .into_iter()
+            .any(|function| function == name || function.strip_prefix("start ") == Some(name))
+    }
+
     fn write_reset(&self, out: &mut Formatter<'_>) -> fmt::Result {
         if let Placement::Local {
             place,

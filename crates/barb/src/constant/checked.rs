@@ -86,7 +86,7 @@ pub(super) fn byte_spine(types: TypeInfo<'_>, owner: TypeId) -> Result<(), Const
     };
     // A wrapper of a natural encodes as the natural, as reading one back
     // says: a spine of `U8` is a spine of bytes.
-    let element = super::view::peeled(types, element);
+    let element = crate::types::peeled(types, element);
     if elements.next().is_some() || element.is_none_or(|element| natural(types, element).is_err()) {
         return Err(ConstructionError::NotByteSpine(owner));
     }

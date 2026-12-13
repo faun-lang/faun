@@ -11,6 +11,7 @@
 
 mod affine;
 mod arithmetic;
+mod ascii;
 mod backward;
 mod bounds;
 mod budget;
@@ -21,6 +22,7 @@ mod const_eval;
 mod constant;
 mod copy;
 mod counting;
+mod decimal;
 mod descent;
 mod destinations;
 mod evaluate;
@@ -32,6 +34,7 @@ pub mod fixture;
 pub mod float;
 mod float_compare;
 mod floats;
+pub mod flow;
 mod forward;
 mod fronts;
 mod fuse;
@@ -43,6 +46,7 @@ mod inplace;
 mod instances;
 mod lift;
 mod list_elements;
+pub mod list_flow;
 mod model;
 mod normalize;
 mod numeric;
@@ -126,7 +130,7 @@ pub use optimize::{Optimized, optimize, optimize_watched, pass_names};
 pub use pieces::{ResultField, ReturnedPiece};
 pub(crate) use program::shape;
 pub use program::{
-    ConstructorDeclaration, NamedParameter, Program, constructor, parameter, type_shape,
+    ConstructorDeclaration, NamedParameter, Program, constructor, parameter, peeled, type_shape,
 };
 pub use program::{SingleField, single_field, single_field_constant};
 pub use types::TypeShape;

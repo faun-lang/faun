@@ -23,7 +23,7 @@ pub struct Report {
     destination_calls: Vec<destinations::Call>,
     families: families::ReportFamilies,
     pub(in crate::ir) stored_lists: Vec<String>,
-    stored_accesses: Vec<String>,
+    stored_accesses: Vec<(String, String)>,
     values: Vec<ValueLayout>,
     objects: Vec<ObjectLayout>,
     functions: Vec<Function>,
@@ -176,6 +176,43 @@ const fn register_or_stack(at: usize, registers: usize) -> Location {
 }
 
 impl Report {
+    /// Select a single named layout or function, including its destination calls.
+    /// Returns `None` when the requested definition is absent from this report.
+    #[must_use]
+    pub fn only(mut self, name: &str) -> Option<Self> {
+        let name = name.strip_prefix("start ").unwrap_or(name);
+        self.values.retain(|value| value.name == name);
+        self.objects.retain(|object| {
+            object.name == name
+                || self
+                    .values
+                    .iter()
+                    .any(|value| value.object == Some(object.id))
+        });
+        self.functions
+            .retain(|function| function.name == name && (self.show_runtime || !function.runtime));
+        self.source_functions.retain(|key, storage| {
+            key == name && (!storage.pieces.is_empty() || !storage.destinations.is_empty())
+        });
+        self.variants
+            .retain(|variant| variant.name == name || variant.original == name);
+        self.destination_calls.retain(|call| call.involves(name));
+        if self.values.is_empty()
+            && self.objects.is_empty()
+            && self.functions.is_empty()
+            && self.source_functions.is_empty()
+            && self.variants.is_empty()
+            && self.destination_calls.is_empty()
+        {
+            return None;
+        }
+        self.families.shown.clear();
+        self.stored_lists.clear();
+        self.stored_accesses
+            .retain(|(function, _)| function == name);
+        Some(self)
+    }
+
     /// Include provider calls, compiler helpers, and machine field offsets.
     pub const fn include_runtime(&mut self) {
         self.show_runtime = true;

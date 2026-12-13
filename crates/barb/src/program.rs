@@ -898,3 +898,9 @@ impl Program {
         self.functions[id].define(body);
     }
 }
+
+/// Follow single-field wrappers to their underlying type, stopping on cycles.
+#[must_use]
+pub fn peeled(program: &Program, id: TypeId) -> Option<TypeId> {
+    crate::types::peeled(program.type_info(), id)
+}

@@ -101,28 +101,6 @@ pub(crate) fn visit(
     Ok(())
 }
 
-pub(crate) fn facts(
-    source: &Path,
-    target: &dyn Target,
-    only: Option<&str>,
-) -> Result<(), Diagnostic> {
-    let platform = faun_driver::platform(target);
-    let checked = faun_frontend::lower_to_barb_using(source, &platform, resolve_packages(source)?)?;
-    let optimized = faun_driver::optimize(checked.output, target);
-    let text = optimized.render_facts(only);
-    if let Some(name) = only
-        && text.is_empty()
-    {
-        return Err(
-            Diagnostic::new(format!("no type or function named `{name}`"))
-                .help("run faun facts without --only to list all names"),
-        );
-    }
-    println!("Target {}", target.name());
-    print!("{text}");
-    Ok(())
-}
-
 pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
     let stage = command.stage;
     let after = command.after.as_deref();

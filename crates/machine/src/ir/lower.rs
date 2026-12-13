@@ -10,16 +10,13 @@ use bit_counts::{CountMethod, CountPlan, bits_counted};
 mod demand;
 pub(super) use demand::Demand;
 use demand::field_carried;
-pub(super) use demand::reachable;
 mod loops;
-use loops::calls_of;
+use barb::flow::{calls_of, reachable, tail_calls, tails, unbounded_callers};
 use loops::float_here;
 use loops::is_intrinsic;
-use loops::tail_calls;
-use loops::tails;
-use loops::unbounded_callers;
 use loops::written_where_called;
 mod externals;
+use barb::peeled;
 pub use externals::barb_target;
 use externals::byte_element;
 use externals::byte_shaped;
@@ -27,7 +24,6 @@ pub(super) use externals::byte_stored;
 use externals::contract;
 use externals::declared_bounds;
 use externals::leaf_names;
-use externals::peeled;
 use externals::pieces_shaped;
 use externals::provided;
 mod ascii;
@@ -35,7 +31,6 @@ mod byte_equality;
 mod calls;
 mod constants;
 mod construct;
-mod decimal;
 mod flow;
 mod host_calls;
 mod matches;
@@ -103,14 +98,12 @@ pub(crate) fn lower_reporting(
         machine: main,
     };
     let callees = declare(&demand, routines, &mut machine, entry_ids)?;
-    transfer_facts(&mut machine, program, &callees, facts);
+    attach_contracts(optimized, &callees, &mut machine, stored.has_bounded());
     if let Some(report) = report {
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
-        record_returned_pieces(optimized, &callees, &mut machine, report);
+        describe_functions(optimized, &callees, &machine, report);
         report.note_destination_calls(program, optimized.destination_calls());
         report.stored_lists = stored.describe(program);
-    } else if stored.has_bounded() {
-        record_borrowed_results(optimized, &callees, &mut machine);
     }
 
     let lowering = lowering(demand, routines, callees, &mut machine, &stored);
@@ -123,42 +116,53 @@ pub(crate) fn lower_reporting(
     Ok(constant_calls::replace_constant_calls(&machine))
 }
 
-fn record_borrowed_results(optimized: &barb::Optimized, callees: &[Callee], machine: &mut Program) {
-    for (source, callee) in optimized.program().function_ids().zip(callees) {
-        if let Callee::Function(id) = *callee {
-            machine.functions[id].contract.returned_pieces =
-                optimized.returned_pieces(source).into();
+fn attach_contracts(
+    optimized: &barb::Optimized,
+    callees: &[Callee],
+    machine: &mut Program,
+    bounded_text: bool,
+) {
+    let program = optimized.program();
+    let facts = optimized.facts();
+    for (source, callee) in program.function_ids().zip(callees) {
+        let Callee::Function(id) = *callee else {
+            continue;
+        };
+        let function = &mut machine.functions[id];
+        function.tree_role = Some(facts.tree_role(source));
+        function.contract.prepends_decimal = facts.prepends_decimal(program, source);
+        // Only bounded text uses this proof. Keep result analysis lazy on other targets.
+        function.contract.returns_piece =
+            bounded_text && !optimized.returned_pieces(source).is_empty();
+        if facts.pure(source) && matches!(function.returns, super::Returns::Values(_)) {
+            machine.mark_inert(id);
         }
     }
 }
 
-fn record_returned_pieces(
+fn describe_functions(
     optimized: &barb::Optimized,
     callees: &[Callee],
-    machine: &mut Program,
+    machine: &Program,
     report: &mut super::Report,
 ) {
     let program = optimized.program();
     for (id, callee) in program.function_ids().zip(callees) {
-        if program.function(id).body().is_none() {
+        let function = program.function(id);
+        if function.body().is_none() {
             continue;
         }
-        let pieces = optimized.returned_pieces(id);
-        let destinations = optimized.destination_results(id);
-        match *callee {
-            Callee::Function(machine_id) => {
-                let contract = &mut machine.functions[machine_id].contract;
-                contract.returned_pieces = pieces.into();
-                contract.destination_results = destinations.into();
-                let function = &machine.functions[machine_id];
-                report.note_function(optimized, id, machine.name(function.name));
+        let name = match *callee {
+            Callee::Function(machine_id) => machine.name(machine.functions[machine_id].name),
+            Callee::Inline { .. }
+                if !optimized.returned_pieces(id).is_empty()
+                    || !optimized.destination_results(id).is_empty() =>
+            {
+                program.name(function.name)
             }
-            Callee::Inline { .. } if !pieces.is_empty() || !destinations.is_empty() => {
-                let name = program.name(program.function(id).name);
-                report.note_function(optimized, id, name);
-            }
-            _ => {}
-        }
+            _ => continue,
+        };
+        report.note_function(optimized, id, name);
     }
 }
 
@@ -233,25 +237,6 @@ pub(crate) fn lower_built(program: &barb::Program, routines: &Routines) -> Resul
 #[cfg(test)]
 pub(crate) fn built(program: &barb::Program, routines: &Routines) -> barb::Optimized {
     barb::test_support::unoptimized(program.clone(), &barb_target(program, routines))
-}
-
-fn transfer_facts(
-    machine: &mut Program,
-    program: &barb::Program,
-    callees: &[Callee],
-    facts: &barb::Facts,
-) {
-    for (at, callee) in program.function_ids().zip(callees) {
-        if let Callee::Function(id) = callee {
-            machine.functions[*id].tree_role = Some(facts.tree_role(at));
-            machine.functions[*id].contract.prepends_decimal =
-                decimal::prepends_decimal(program, facts, at);
-            if facts.pure(at) && matches!(machine.functions[*id].returns, super::Returns::Values(_))
-            {
-                machine.mark_inert(*id);
-            }
-        }
-    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -469,7 +454,10 @@ fn declare(
                 }
                 let host_args = demand.host_arguments(id, &required)?;
                 provided(&required, &host_args, &returns, machine.word()).map_err(|error| {
-                    let culprits = unbounded_callers(program, facts, id);
+                    let culprits: Vec<_> = unbounded_callers(program, facts, id)
+                        .into_iter()
+                        .map(|caller| format!("`{}`", program.name(program.function(caller).name)))
+                        .collect();
                     if culprits.is_empty() {
                         error
                     } else {

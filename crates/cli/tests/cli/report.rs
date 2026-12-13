@@ -148,3 +148,91 @@ fn distinguishes_proven_in_place_updates_from_runtime_checks() {
         "{shared}"
     );
 }
+
+#[test]
+fn selects_one_layout_or_contract_and_its_call_sites() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
+    let query = |flags: &[&str]| report_file("x86_64-linux", &source, flags);
+    assert_eq!(
+        query(&["--only", "main!"]),
+        query(&["--only", "start main!"])
+    );
+    let layout = query(&["--only", "Tree"]);
+    assert!(layout.contains("Tree: cell, 8 bytes"), "{layout}");
+    assert!(
+        layout.contains("region constructor 1 holds 16 bytes"),
+        "{layout}"
+    );
+    assert!(
+        !layout.contains("Functions") && !layout.contains("U8: scalar"),
+        "{layout}"
+    );
+    let function = query(&["--only", "tree"]);
+    assert!(function.contains("Functions\ntree\n"), "{function}");
+    assert!(
+        function.contains("Storage: allocate node in region"),
+        "{function}"
+    );
+    assert!(function.contains("calling tree at"), "{function}");
+    assert!(
+        !function.contains("Types") && !function.contains("tree reader"),
+        "{function}"
+    );
+    let host = query(&["--runtime", "--only", "argument_count"]);
+    assert!(
+        host.contains("argument_count\n") && host.contains("by the host"),
+        "{host}"
+    );
+    let facts = query(&["--facts", "--only", "tree"]);
+    assert!(facts.contains("tree builder"), "{facts}");
+    assert!(
+        !facts.contains("Storage:") && !facts.contains("registers"),
+        "{facts}"
+    );
+}
+
+#[test]
+fn rejects_conflicting_views_and_missing_definitions() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
+    for flags in [["--facts", "--runtime"], ["--only", "missing"]] {
+        let result = Command::new(env!("CARGO_BIN_EXE_faun"))
+            .arg("report")
+            .args(flags)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{result:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(flags[1]),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn reporting_preserves_machine_contracts_and_operations() {
+    use faun_machine::targets::Target;
+    use faun_x86_64_linux::X86_64Linux;
+    let routines = X86_64Linux.routines();
+    for name in ["returned-pieces", "tree", "family"] {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/report/{name}.fn"));
+        let program =
+            faun_frontend::lower_to_barb(&source, &faun_driver::platform(&X86_64Linux)).unwrap();
+        let optimized = faun_driver::optimize(program, &X86_64Linux);
+        let ordinary = faun_machine::lower_to_machine_ir(&optimized, &routines).unwrap();
+        let reported = faun_machine::lower_to_machine_ir_reported(
+            &optimized,
+            &routines,
+            &mut faun_machine::ir::Report::default(),
+        )
+        .unwrap();
+        assert_eq!(ordinary.render(), reported.render(), "{name}");
+        assert_eq!(ordinary.functions().len(), reported.functions().len());
+        for (left, right) in ordinary.functions().iter().zip(reported.functions()) {
+            assert_eq!(left.contract, right.contract, "{name}");
+        }
+    }
+}

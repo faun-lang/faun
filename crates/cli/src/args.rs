@@ -15,7 +15,15 @@ use crate::targets;
 pub(crate) struct ReportCommand {
     pub target: &'static dyn Target,
     pub source: PathBuf,
-    pub runtime: bool,
+    pub view: ReportView,
+    pub only: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReportView {
+    Layouts,
+    Facts,
+    Runtime,
 }
 
 #[derive(Clone, Debug)]
@@ -68,11 +76,6 @@ pub(crate) enum Command {
     },
     ListPasses,
     Emit(EmitCommand),
-    Facts {
-        target: &'static dyn Target,
-        source: PathBuf,
-        only: Option<String>,
-    },
     Report(ReportCommand),
     Bundle {
         target: &'static dyn Target,
@@ -126,7 +129,11 @@ pub(crate) enum Stage {
 
 /// Parses this process's arguments, exiting on help, the version or an error.
 pub(crate) fn parse() -> Invocation {
-    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut given: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Keep old scripts working without a second command or parser.
+    if given.first().is_some_and(|arg| arg == "facts") {
+        given.splice(..1, [OsString::from("report"), OsString::from("--facts")]);
+    }
     match parse_arguments(&given) {
         ParseOutcome::Command(invocation) => invocation,
         ParseOutcome::Out(text) => {
@@ -185,7 +192,6 @@ fn parser() -> OptionParser<Invocation> {
         run().boxed(),
         test().boxed(),
         emit().boxed(),
-        facts().boxed(),
         diff().boxed(),
         time().boxed(),
         report().boxed(),
@@ -280,10 +286,9 @@ fn describe_missing_argument(
 
 fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
-        (
-            "check" | "build" | "run" | "test" | "emit" | "facts" | "diff" | "time" | "report",
-            "PATH",
-        ) => Some("a source file"),
+        ("check" | "build" | "run" | "test" | "emit" | "diff" | "time" | "report", "PATH") => {
+            Some("a source file")
+        }
         ("bundle" | "fetch" | "uses", "PATH") => Some("a package's root module"),
         ("emit", "STAGE") => Some("a stage to print: barb, machine, claims or target"),
         _ => None,
@@ -411,23 +416,6 @@ fn emit() -> impl Parser<Invocation> {
         .command("emit")
 }
 
-fn facts() -> impl Parser<Invocation> {
-    let target = target();
-    let source = positional::<PathBuf>("PATH").help("The source file to compile");
-    let only = long("only")
-        .help("Select a type or function by name")
-        .argument::<String>("NAME")
-        .optional();
-    with_color(construct!(Command::Facts {
-        target,
-        only,
-        source
-    }))
-    .to_options()
-    .descr("Inspect the facts inferred for optimized Barb")
-    .command("facts")
-}
-
 fn definition() -> impl Parser<Option<String>> {
     long("only")
         .help("Print one definition, by name, in place of the whole program")
@@ -469,18 +457,27 @@ fn report() -> impl Parser<Invocation> {
     let target = target();
     let runtime = long("runtime")
         .help("Include compiler and host routines and machine field offsets")
-        .switch();
+        .req_flag(ReportView::Runtime);
+    let facts = long("facts")
+        .help("Show inferred facts and stop after optimized Barb")
+        .req_flag(ReportView::Facts);
+    let view = construct!([facts, runtime]).fallback(ReportView::Layouts);
+    let only = long("only")
+        .help("Select a type or function by name")
+        .argument::<String>("NAME")
+        .optional();
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
     with_color(
         construct!(ReportCommand {
             target,
-            runtime,
+            view,
+            only,
             source
         })
         .map(Command::Report),
     )
     .to_options()
-    .descr("Report data layouts and function contracts")
+    .descr("Report inferred facts, data layouts and function contracts")
     .command("report")
 }
 
