@@ -95,8 +95,12 @@ pub enum ImageFile {
     Executable(&'static str),
 }
 
+/// The machine and image format a backend supports.
+///
 /// Implement [`Self::name`], [`Self::word`], [`Self::provides`] and [`Self::emit`]
-/// for a new backend. Describe available operations in [`Self::instructions`]
+/// for a new backend.
+///
+/// Describe available operations in [`Self::instructions`]
 /// and profitable rewrites in [`Self::tuning`]. Override layout, calling
 /// convention and image defaults where the platform requires it.
 pub trait Target: fmt::Debug {
