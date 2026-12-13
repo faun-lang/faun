@@ -21,9 +21,9 @@ fn advent_2015_day_one_examples() {
         ("()())", "Ok({part1: -1, part2: 5})\n"),
         ("))(((((", "Ok({part1: 3, part2: 1})\n"),
     ];
+    let program = support::Executable::load(&example("aoc/201501.fn"));
     for (input, expected) in cases {
-        let Exited { status, written } =
-            support::run_file(&example("aoc/201501.fn"), input.as_bytes());
+        let Exited { status, written } = program.run(input.as_bytes());
         assert_eq!((status, written.as_str()), (0, *expected), "{input}");
     }
 }
@@ -90,9 +90,10 @@ fn streams_return_count_or_error() {
          status(Err(NoSpace)) -> 102
          status(Err(_)) -> 103",
     );
+    let program = package.compile();
     let long = "ab".repeat(700);
     assert_eq!(
-        support::run_file(&package.entry(), long.as_bytes()),
+        program.run(long.as_bytes()),
         Exited {
             status: 1400 % 100,
             written: long.clone()
@@ -100,7 +101,7 @@ fn streams_return_count_or_error() {
     );
     // These bytes are not UTF-8, so the program cannot read them as text.
     assert_eq!(
-        support::run_file(&package.entry(), &[0x66, 0xC0, 0x80]),
+        program.run(&[0x66, 0xC0, 0x80]),
         Exited {
             status: 10,
             written: "unreadable".to_owned()
@@ -108,10 +109,7 @@ fn streams_return_count_or_error() {
     );
     // 32 and 28 are Linux's EPIPE and ENOSPC, as the host module reads them.
     for (errno, status) in [(32, 101), (28, 102), (5, 103)] {
-        assert_eq!(
-            support::run_with_failing_writes(&package.entry(), b"x", Some(errno)).status,
-            status
-        );
+        assert_eq!(program.failing_writes(b"x", errno).status, status);
     }
 }
 
@@ -186,15 +184,16 @@ fn runners_print_result() {
          main! : Host => []
          main!(host) -> host.run_stdin!(check)",
     );
+    let program = checking.compile();
     assert_eq!(
-        support::run_file(&checking.entry(), b"ab"),
+        program.run(b"ab"),
         Exited {
             status: 0,
             written: "Ok(2)\n".to_owned()
         }
     );
     assert_eq!(
-        support::run_file(&checking.entry(), b"abcd"),
+        program.run(b"abcd"),
         Exited {
             status: 0,
             written: "Err(\"too long\")\n".to_owned()
