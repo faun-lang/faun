@@ -194,17 +194,11 @@ impl Arm {
 }
 
 fn zero(source: &Program, value: ValueId) -> bool {
-    matches!(
-        source.convertible.get(&value),
-        Some(Convertible::Constant(0))
-    )
+    matches!(source.convertible[value], Some(Convertible::Constant(0)))
 }
 
 fn one(source: &Program, value: ValueId) -> bool {
-    matches!(
-        source.convertible.get(&value),
-        Some(Convertible::Constant(1))
-    )
+    matches!(source.convertible[value], Some(Convertible::Constant(1)))
 }
 
 fn is_minus(source: &Program, id: super::super::KnownId) -> bool {

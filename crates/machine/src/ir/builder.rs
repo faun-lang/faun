@@ -103,16 +103,14 @@ impl Builder<'_> {
     pub fn constant(&mut self, class: Class, value: u64) -> ValueId {
         let value = wrap(class, value);
         let result = self.push_one(Op::Constant { value }, class);
-        self.program
-            .convertible
-            .insert(result, Convertible::Constant(value));
+        self.program.convertible[result] = Some(Convertible::Constant(value));
         result
     }
 
     /// The number `value` is, where this builder made it as a constant.
     pub(super) fn constant_value(&self, value: ValueId) -> Option<u64> {
-        match self.program.convertible.get(&value) {
-            Some(&Convertible::Constant(number)) => Some(number),
+        match self.program.convertible[value] {
+            Some(Convertible::Constant(number)) => Some(number),
             _ => None,
         }
     }
@@ -697,11 +695,11 @@ impl Builder<'_> {
             if self.program.class(from) == class {
                 return from;
             }
-            match self.program.convertible.get(&from) {
-                Some(&Convertible::Constant(number)) if holds(class, number) => {
+            match self.program.convertible[from] {
+                Some(Convertible::Constant(number)) if holds(class, number) => {
                     return self.constant(class, number);
                 }
-                Some(&Convertible::Converted(original))
+                Some(Convertible::Converted(original))
                     if self.program.class(original).converts_through(
                         self.program.class(from),
                         class,
@@ -714,9 +712,7 @@ impl Builder<'_> {
             }
         }
         let result = self.push_one(Op::Convert { value: from }, class);
-        self.program
-            .convertible
-            .insert(result, Convertible::Converted(from));
+        self.program.convertible[result] = Some(Convertible::Converted(from));
         result
     }
 

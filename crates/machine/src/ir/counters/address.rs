@@ -2,7 +2,7 @@
 
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
-use super::{Reading, definitions};
+use super::Reading;
 use crate::ir::rewrite::{self, Pass, Rebuild};
 use crate::ir::steady::{continues, started};
 use crate::ir::{
@@ -17,7 +17,7 @@ pub(super) fn carry(source: &Program) -> Option<Program> {
         .filter_map(|op| candidate(source, *op))
         .peekable();
     candidates.peek()?;
-    let definitions = definitions(source);
+    let definitions = source.definitions();
     let uses = source.use_counts();
     let mut cursors = Map::default();
     for (initial, body) in candidates {
@@ -376,7 +376,7 @@ impl<'a> LoopRead<'a> {
         out: &mut Affine,
         depth: u8,
     ) -> bool {
-        let Some(op) = self.reading.definitions[value.index()] else {
+        let Some(op) = self.reading.definitions[value.index()].copied() else {
             return false;
         };
         let mut add = |value, times| self.affine(value, index, times, out, depth);
@@ -464,7 +464,7 @@ impl<'a> LoopRead<'a> {
         if *count != self.reading.uses[value.index()] || !self.local.contains(&value) {
             return;
         }
-        let operands: &[ValueId] = match self.reading.definitions[value.index()] {
+        let operands: &[ValueId] = match self.reading.definitions[value.index()].copied() {
             Some(Op::Binary {
                 ref left,
                 ref right,

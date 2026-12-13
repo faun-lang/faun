@@ -2,7 +2,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::{Reading, definitions};
+use super::Reading;
 use crate::ir::rewrite::{self, Pass, Rebuild};
 use crate::ir::steady::{continues, started};
 use crate::ir::{
@@ -13,7 +13,7 @@ pub(super) fn carry(source: &Program) -> Option<Program> {
     if !source.ops.iter().any(divides) {
         return None;
     }
-    let definitions = definitions(source);
+    let definitions = source.definitions();
     let uses = source.use_counts();
     let plans: HashMap<_, _> = source
         .ops
@@ -242,7 +242,7 @@ fn part(read: &Reading<'_>, value: ValueId, counter: ValueId) -> Option<Part> {
     if !source.class(value).fits(Class::Word, source.word()) {
         return None;
     }
-    let Op::Binary { op, left, right } = read.definitions[value.index()]? else {
+    let Op::Binary { op, left, right } = read.definitions[value.index()].copied()? else {
         return None;
     };
     if left != counter {
@@ -265,7 +265,7 @@ fn remainder_of(read: &Reading<'_>, product: ValueId, counter: ValueId) -> Optio
         op: Binary::Mul,
         left: quotient,
         right: divisor,
-    } = read.definitions[product.index()]?
+    } = read.definitions[product.index()].copied()?
     else {
         return None;
     };
@@ -273,7 +273,7 @@ fn remainder_of(read: &Reading<'_>, product: ValueId, counter: ValueId) -> Optio
         op: Binary::Div,
         left,
         right,
-    } = read.definitions[quotient.index()]?
+    } = read.definitions[quotient.index()].copied()?
     else {
         return None;
     };
@@ -324,7 +324,7 @@ impl ReadInvariant<'_, '_> {
         let depth = depth.checked_sub(1)?;
         let class = self.reading.source.class(value);
         let read = |v| self.value(v, depth);
-        match self.reading.definitions[value.index()]? {
+        match self.reading.definitions[value.index()].copied()? {
             Op::Constant { value } => Some(Invariant::Constant(class, value)),
             Op::Convert { value } if full(class) => {
                 Some(Invariant::Convert(class, Box::new(read(value)?)))
