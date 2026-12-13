@@ -2,6 +2,8 @@
 //! the allocation gives them. The allocated program runs the moves, stores
 //! and edges in the order a target's lowering emits them.
 
+use rustc_hash::FxHashMap as HashMap;
+
 use super::*;
 use crate::parallel_copy::{Move, plan, temporary};
 

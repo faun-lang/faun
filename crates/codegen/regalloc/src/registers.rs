@@ -21,8 +21,6 @@ mod written;
 
 use std::collections::VecDeque;
 
-use rustc_hash::FxHashMap as HashMap;
-
 pub use destroyed::{CallSite, Calls};
 use distance::Distances;
 
@@ -2957,16 +2955,9 @@ fn function_spill_slots<R: Register>(
     operand_moves: &[Vec<CopyMove<R>>],
     edge_moves: &[EdgeMoves<R>],
 ) -> Result<Vec<u32>, String> {
-    let mut frame: Vec<FrameUse> = vec![FrameUse::default(); function_count(code)];
-    let owner_at = |point| owner_at(code, liveness, point);
+    let mut frame = vec![None; function_count(code)];
     note_points(code, liveness, states, &mut frame);
-    for PointCopies { at: point, copies } in &copies_at_points(transitions) {
-        let owner =
-            owner_at(*point).ok_or_else(|| "transition has no owning function".to_owned())?;
-        let plan = parallel_copy::plan(copies, Some(code.temporary(copies)))
-            .expect("allocation transition copies were already planned");
-        note_moves(&mut frame, owner, plan.moves());
-    }
+    note_transitions(code, liveness, transitions, &mut frame)?;
     for layout in &liveness.blocks {
         let owner = code.blocks[layout.block].owner;
         for points in &layout.instructions {
@@ -2982,21 +2973,13 @@ fn function_spill_slots<R: Register>(
     }
     frame
         .into_iter()
-        .map(|FrameUse { used, last }| {
-            if !used {
-                return Ok(0);
-            }
-            last.unwrap_or(0)
-                .checked_add(1)
-                .ok_or_else(|| "spill frame exceeds 4G slots".to_owned())
+        .map(|last| {
+            last.map_or(Ok(0), |slot| {
+                slot.checked_add(1)
+                    .ok_or_else(|| "spill frame exceeds 4G slots".to_owned())
+            })
         })
         .collect()
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct FrameUse {
-    used: bool,
-    last: Option<u32>,
 }
 
 /// A value is written to its slot even if nothing reads that slot back. The
@@ -3037,36 +3020,39 @@ fn owner_at<R>(code: &Code<R>, liveness: &Liveness, point: Point) -> Option<Func
     Some(code.blocks[block].owner)
 }
 
-/// The groups are in the order their points first appear.
-fn copies_at_points<R: Register>(transitions: &[Transition<R>]) -> Vec<PointCopies<R>> {
-    let mut at_point: Vec<PointCopies<R>> = Vec::new();
-    let mut found: HashMap<usize, usize> = HashMap::default();
-    for transition in transitions {
-        let copy = ParallelCopy::between(place(transition.from), place(transition.to));
-        if let Some(&group) = found.get(&transition.at.index()) {
-            at_point[group].copies.push(copy);
-        } else {
-            found.insert(transition.at.index(), at_point.len());
-            at_point.push(PointCopies {
-                at: transition.at,
-                copies: vec![copy],
-            });
+/// Every transition uses its endpoints. The only extra slot a plan can
+/// need is slot zero to break a cycle. Any spill already covers that slot,
+/// and register-only cycles can use the target's scratch register.
+fn note_transitions<R: Register>(
+    code: &Code<R>,
+    liveness: &Liveness,
+    transitions: &[Transition<R>],
+    frame: &mut [Option<u32>],
+) -> Result<(), String> {
+    for group in transitions.chunk_by(|a, b| a.at == b.at) {
+        let owner = owner_at(code, liveness, group[0].at)
+            .ok_or_else(|| "transition has no owning function".to_owned())?;
+        for transition in group {
+            frame_note(frame, owner, place(transition.from));
+            frame_note(frame, owner, place(transition.to));
+        }
+        if code.copy_scratch.is_none() && frame[owner.index()].is_none() && group.len() > 1 {
+            let copies: Vec<_> = group
+                .iter()
+                .map(|t| ParallelCopy::between(place(t.from), place(t.to)))
+                .collect();
+            let plan = parallel_copy::plan(&copies, Some(code.temporary(&copies)))?;
+            note_moves(frame, owner, plan.moves());
         }
     }
-    at_point
-}
-
-#[derive(Debug)]
-struct PointCopies<R> {
-    at: Point,
-    copies: Vec<ParallelCopy<R>>,
+    Ok(())
 }
 
 fn note_points<R: Register>(
     code: &Code<R>,
     liveness: &Liveness,
     states: &States<R>,
-    frame: &mut [FrameUse],
+    frame: &mut [Option<u32>],
 ) {
     // Every spill after entry starts with a transition or a store.
     for layout in &liveness.blocks {
@@ -3080,7 +3066,7 @@ fn note_points<R: Register>(
     }
 }
 
-fn note_moves<R: Register>(frame: &mut [FrameUse], owner: FunctionId, moves: &[CopyMove<R>]) {
+fn note_moves<R: Register>(frame: &mut [Option<u32>], owner: FunctionId, moves: &[CopyMove<R>]) {
     for movement in moves {
         let CopySource::Place(source) = movement.source();
         frame_note(frame, owner, source);
@@ -3088,15 +3074,10 @@ fn note_moves<R: Register>(frame: &mut [FrameUse], owner: FunctionId, moves: &[C
     }
 }
 
-fn frame_note<R: Copy>(frame: &mut [FrameUse], owner: FunctionId, place: Place<R>) {
-    let entry = &mut frame[owner.index()];
+fn frame_note<R: Copy>(frame: &mut [Option<u32>], owner: FunctionId, place: Place<R>) {
     if let Place::Frame(slot) = place {
-        entry.used = true;
-        entry.last = Some(
-            entry
-                .last
-                .map_or_else(|| slot.number(), |last| last.max(slot.number())),
-        );
+        let last = &mut frame[owner.index()];
+        *last = (*last).max(Some(slot.number()));
     }
 }
 
@@ -3517,6 +3498,25 @@ mod tests {
         constraint: Constraint::Any,
         allowed: RegSet(u64::MAX),
     };
+
+    #[test]
+    fn only_simultaneous_moves_form_a_cycle() {
+        let code = defines_then_reads(2, &[0, 1]);
+        let live = Liveness::build(&code).unwrap();
+        let movement = |at, value, from, to| Transition {
+            at: Point(at),
+            value: VReg::at(value),
+            from: Location::Register(from),
+            to: Location::Register(to),
+        };
+        let first = movement(4, 0, Two::A, Two::B);
+        let reverse = |at| movement(at, 1, Two::B, Two::A);
+        let mut frame = [None];
+        note_transitions(&code, &live, &[first, reverse(5)], &mut frame).unwrap();
+        assert_eq!(frame, [None]);
+        note_transitions(&code, &live, &[first, reverse(4)], &mut frame).unwrap();
+        assert_eq!(frame, [Some(0)]);
+    }
 
     #[test]
     fn moves_at_one_point_use_only_the_first_source_and_final_destination() {
