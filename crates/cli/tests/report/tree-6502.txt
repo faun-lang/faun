@@ -2,28 +2,34 @@ Target mos6502-sim65
 Types
 Nat: scalar
   Why: scalar width follows the value's bounds
-Tree: cell, 2 bytes. image constructor 0 holds 0 bytes, header 4 bytes: block size, count. Tag: in the address (low bits used: 1)
-  Why: aggregate uses an indirect representation, and program tags and variants fit the aligned address.
+Tree: cell, 2 bytes
+  Barb: Node field 1 (Tree): tag 0..1
+  Barb: Node field 2 (Tree): tag 0..1
+  Why: aggregate uses an indirect representation
   Skipped by-value sum: a field refers back to the type
+  image constructor 0 holds 0 bytes, header 4 bytes: block size, count. Tag: in the address (low bits used: 1)
+    Why: program tags and variants fit the aligned address
   heap constructor 1 holds 4 bytes, header 4 bytes: block size, count. Tag: in the address (low bits used: 1)
     Why: program tags and variants fit the aligned address
     Skipped region: target heap has fixed space
     Skipped cell run: target words are narrower than 32 bits
 U8: scalar
+  Barb: U8 field 1 (Nat): 0..255
   Why: scalar width follows the value's bounds
 
 Functions
 main!
-  result 1: word (copied at program entry)
+  result 1: word (copied at program entry), by value
 tree
-  parameter v0: word (copied in zero-page memory)
-  result 1: Tree (owned in zero-page memory)
+  parameter v0: word (copied in zero-page memory), by value
+  result 1: Tree (owned in zero-page memory), by reference
+  Barb: pure, tree builder, parameter v0: 0..65535, result: tag 0..1
   result can be built in the caller's region
+  Storage: allocate counted cell (1 site)
 size
-  parameter v0: Tree (borrowed in zero-page memory)
-  result 1: natural (owned in zero-page memory)
+  parameter v0: Tree (borrowed in zero-page memory), by reference
+  result 1: natural (owned in zero-page memory), small value or reference
+  Barb: pure, tree reader, parameter v0: tag 0..1, result: 1..
 
 Destination calls
 start main! calling tree at line 11 of tree.fn: result may build in a region owned here, reset after line 11 of tree.fn
-
-Specialized functions

@@ -82,7 +82,7 @@ pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program
 pub(crate) fn lower_reporting(
     optimized: &barb::Optimized,
     routines: &Routines,
-    report: Option<&mut super::Report>,
+    mut report: Option<&mut super::Report>,
 ) -> Result<Program, String> {
     let program = optimized.program();
     let facts = optimized.facts();
@@ -94,6 +94,7 @@ pub(crate) fn lower_reporting(
         &demand.carries,
         routines.word(),
         routines.length().high,
+        report.as_deref_mut(),
     );
     let demand = demand.with_bounded_fields(&stored)?;
     let (mut machine, main) = entry_program(program, &demand, routines)?;
@@ -105,7 +106,6 @@ pub(crate) fn lower_reporting(
     transfer_facts(&mut machine, program, &callees, facts);
     if let Some(report) = report {
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
-        report.trace_families(program, facts, routines.length().high);
         record_returned_pieces(optimized, &callees, &mut machine, report);
         report.note_destination_calls(program, optimized.destination_calls());
         report.stored_lists = stored.describe(program);
@@ -151,16 +151,11 @@ fn record_returned_pieces(
                 contract.returned_pieces = pieces.into();
                 contract.destination_results = destinations.into();
                 let function = &machine.functions[machine_id];
-                report.note_function(
-                    program,
-                    machine.name(function.name),
-                    &function.contract.returned_pieces,
-                    &function.contract.destination_results,
-                );
+                report.note_function(optimized, id, machine.name(function.name));
             }
             Callee::Inline { .. } if !pieces.is_empty() || !destinations.is_empty() => {
                 let name = program.name(program.function(id).name);
-                report.note_function(program, name, pieces, destinations);
+                report.note_function(optimized, id, name);
             }
             _ => {}
         }

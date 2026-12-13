@@ -107,9 +107,9 @@ fn reports_buffer_sources_for_each_returned_field() {
         .split_once("\nFunctions\n")
         .unwrap()
         .1
-        .split_once("\nSpecialized functions\n")
-        .unwrap()
-        .0;
+        .split("\nSpecialized functions\n")
+        .next()
+        .unwrap();
     let mut name = "";
     let mut pieces = String::new();
     for line in functions.lines().filter(|line| !line.is_empty()) {
@@ -131,4 +131,20 @@ fn shows_host_calls_on_request() {
     assert!(!brief.lines().any(|line| line == "argument_count"));
     assert!(detailed.lines().any(|line| line == "argument_count"));
     assert!(detailed.contains("word (copied by the host)"));
+}
+
+#[test]
+fn distinguishes_proven_in_place_updates_from_runtime_checks() {
+    let unique = report("x86_64-linux", "unique");
+    let shared = report("x86_64-linux", "shared");
+    let proved = "replace in place (unique buffer proved)";
+    let checked = "replace in place if unique, copy if shared";
+    assert!(
+        unique.contains(proved) && !unique.contains(checked),
+        "{unique}"
+    );
+    assert!(
+        shared.contains(checked) && !shared.contains(proved),
+        "{shared}"
+    );
 }

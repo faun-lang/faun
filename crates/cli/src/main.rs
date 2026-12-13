@@ -69,13 +69,12 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
         Command::Diff(command) => diff::diff(&command)?,
         Command::Time { source, target } => timing::time(&source, target, reports)?,
         Command::ListPasses => emit::list_passes(),
-        Command::Emit {
-            after,
+        Command::Emit(command) => emit::emit(&command)?,
+        Command::Facts {
             target,
-            stage,
             source,
             only,
-        } => emit::emit(stage, &source, target, only.as_deref(), after.as_deref())?,
+        } => emit::facts(&source, target, only.as_deref())?,
         Command::Report(command) => return report::report(command, reports),
         Command::Bundle {
             target,
