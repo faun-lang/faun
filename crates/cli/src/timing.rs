@@ -21,7 +21,7 @@ pub(crate) fn time(source: &Path, target: &dyn Target, reports: Reports) -> Resu
         faun_driver::optimize_watched(program, target, &mut |name, _| record("barb:", name));
     record("barb:", "for-target");
     let machine = faun_driver::lower_to_machine_ir_watched(&optimized, target, &mut |name, _| {
-        record("machine:", name)
+        record("machine:", name);
     })?;
     let prepared = target
         .prepare_watched(&machine, &mut |name, _| record("target:", name))

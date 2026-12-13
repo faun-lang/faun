@@ -1,13 +1,11 @@
 //! Compare adjacent results in a single compilation.
 
-use std::path::Path;
 use std::time::Duration;
 
 use faun_frontend::diagnostic::Diagnostic;
-use faun_machine::targets::Target;
 use similar::TextDiff;
 
-use crate::args::Stage;
+use crate::args::{DiffCommand, Stage};
 use crate::emit::{self, STAGES};
 
 fn resolve(pass: &str) -> Result<(Stage, &'static str, &'static str), Diagnostic> {
@@ -44,16 +42,13 @@ fn resolve(pass: &str) -> Result<(Stage, &'static str, &'static str), Diagnostic
     }
 }
 
-pub(crate) fn diff(
-    source: &Path,
-    target: &dyn Target,
-    pass: &str,
-    only: Option<&str>,
-) -> Result<(), Diagnostic> {
+pub(crate) fn diff(command: &DiffCommand) -> Result<(), Diagnostic> {
+    let pass = &command.pass;
+    let only = command.only.as_deref();
     let (stage, previous, selected) = resolve(pass)?;
     let mut before = None;
     let mut after = None;
-    emit::visit(stage, source, target, |name, view| {
+    emit::visit(stage, &command.source, command.target, |name, view| {
         if name == previous {
             before = Some(view.render(only));
         } else if name == selected {
