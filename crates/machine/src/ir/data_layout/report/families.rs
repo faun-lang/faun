@@ -32,13 +32,12 @@ impl Report {
             .collect();
     }
 
-    pub(in crate::ir) fn trace_families(
+    pub(in crate::ir::data_layout) fn trace_families(
         &mut self,
         program: &barb::Program,
-        facts: &barb::Facts,
-        length_limit: Option<u64>,
+        flow: Vec<Family>,
     ) {
-        self.families.flow = families::analyze(program, facts, length_limit);
+        self.families.flow = flow;
         self.families.definitions = program
             .function_ids()
             .filter_map(|id| {

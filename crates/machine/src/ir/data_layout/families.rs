@@ -19,10 +19,6 @@ pub(super) use assess::{BufferFacts, ShownFamily, assess};
 use graph::{Evidence, Graph, Node, Place, Site};
 pub(super) use summary::{Family, SiteLabel};
 
-pub(super) fn analyze(program: &Program, facts: &Facts, length_limit: Option<u64>) -> Vec<Family> {
-    evidence(program, facts, length_limit).families
-}
-
 pub(super) struct Stores {
     pub(super) families: Vec<Family>,
     pub(super) constants: BTreeMap<(CtorId, usize), SiteLabel>,
