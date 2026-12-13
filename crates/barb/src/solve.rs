@@ -12,7 +12,7 @@ use super::numeric::{
     Block, Call, CallRecognition, Evaluation, Field, FieldBinding, Function, Kind, Numeric,
     ParameterTest, SlotBounds, Term, Test,
 };
-use super::octagon::{Bound, Constraint, Domain, INFINITE, Sign, node};
+use super::octagon::{Bound, Constraint, Domain, INFINITE, node};
 use super::packs::{Layout, LayoutContext, PackPosition, Recursion};
 use crate::Bounds;
 
@@ -1052,8 +1052,8 @@ impl Thresholds {
 struct Entry {
     values: Vec<Option<Bounds>>,
     records: Vec<Shape>,
-    /// The matrix has two nodes per parameter if there are at least two.
-    side: usize,
+    /// The signs the domain needs for each ordered pair of parameters.
+    /// Empty when no two parameters share a pack.
     relations: Vec<Bound>,
     induction: Vec<Option<steps::PairBounds>>,
     sum: Option<Box<SumState>>,
@@ -1108,7 +1108,7 @@ impl Entry {
         let Some(sum) = self.sum.as_mut().filter(|_| !inputs.from_itself) else {
             return false;
         };
-        if inputs.unknown.iter().any(|&unknown| unknown) {
+        if inputs.values.iter().any(|value| value.is_nothing()) {
             return false;
         }
         let initial = super::ranges::sums::Initial::new(
@@ -1132,13 +1132,16 @@ impl Entry {
         })
     }
 
-    fn new(params: usize) -> Self {
-        let side = if params > 1 { 2 * params } else { 0 };
+    fn new<D: Domain>(params: usize, layout: &Layout) -> Self {
+        let size = if layout.relates_parameters {
+            params * params * D::PARAMETER_SIGNS.len()
+        } else {
+            0
+        };
         Self {
             values: vec![None; params],
             records: vec![Shape::Unseen; params],
-            side,
-            relations: vec![UNSAID; side * side],
+            relations: vec![UNSAID; size],
             induction: Vec::new(),
             sum: None,
         }
@@ -1180,8 +1183,8 @@ impl Entry {
     }
 
     /// What a definition is passed before any call, where it is the entry.
-    fn start(function: &Function, stepping: Option<&Loop>) -> Self {
-        let mut stored = Self::new(function.counts.len());
+    fn start<D: Domain>(function: &Function, stepping: Option<&Loop>, layout: &Layout) -> Self {
+        let mut stored = Self::new::<D>(function.counts.len(), layout);
         if let Some(inputs) = &function.entry_inputs {
             let passed = Passed::new(stepping, false, inputs);
             stored.merge_induction::<crate::octagon::Intervals>(inputs, None, stepping, None);
@@ -1192,8 +1195,10 @@ impl Entry {
         stored
     }
 
-    fn relation(&self, from: usize, to: usize) -> Bound {
-        self.relations[from * self.side + to]
+    const fn pair<D: Domain>(&self, x: usize, y: usize) -> std::ops::Range<usize> {
+        let width = D::PARAMETER_SIGNS.len();
+        let start = (x * self.values.len() + y) * width;
+        start..start + width
     }
 
     fn merge_inputs<D: Domain>(
@@ -1271,28 +1276,26 @@ impl Entry {
         let Some(relations) = &inputs.relations else {
             return false;
         };
-        if self.side == 0 {
-            return false;
-        }
         let mut grew = false;
-        for from in 0..self.side {
-            for to in 0..self.side {
-                let (x, y) = (from / 2, to / 2);
-                if x == y
-                    || inputs.unknown[x]
-                    || inputs.unknown[y]
-                    || passed.skips(x) && passed.skips(y)
-                {
+        for x in 0..self.values.len() {
+            if inputs.unknown[x] {
+                continue;
+            }
+            for y in 0..self.values.len() {
+                if x == y || inputs.unknown[y] || passed.skips(x) && passed.skips(y) {
                     continue;
                 }
-                let found = passed.relation(from, to, relations.get(from, to));
-                let stored = &mut self.relations[from * self.side + to];
-                if *stored == UNSAID {
-                    grew |= found != UNSAID;
-                    *stored = found;
-                } else if found > *stored {
-                    *stored = widen.map_or(found, |thresholds| thresholds.relation(found));
-                    grew = true;
+                let pair = self.pair::<D>(x, y);
+                for (&(a, b), stored) in D::PARAMETER_SIGNS.iter().zip(&mut self.relations[pair]) {
+                    let (from, to) = (node(x, a), node(y, b));
+                    let found = passed.relation(from, to, relations.get(from, to));
+                    if *stored == UNSAID {
+                        grew |= found != UNSAID;
+                        *stored = found;
+                    } else if found > *stored {
+                        *stored = widen.map_or(found, |thresholds| thresholds.relation(found));
+                        grew = true;
+                    }
                 }
             }
         }
@@ -1306,7 +1309,8 @@ struct CallInputs<D> {
     /// A record is tracked only when all its possible constructions are known.
     records: Vec<Option<Rc<Record>>>,
     relations: Option<D>,
-    /// Unknown arguments contribute no relations.
+    /// For calls carrying relations, which arguments held nothing before
+    /// a recursive call discarded unchanged bounds.
     unknown: Vec<bool>,
     /// A call a definition walked from its entry makes to itself.
     from_itself: bool,
@@ -1504,7 +1508,11 @@ const fn count(grown: &mut Grown, sweep: usize, round: Option<Round>) {
 
 impl<D: Domain> Propagation<D> {
     fn entry(numeric: &Numeric, plan: &Plan<D>, at: usize) -> Entry {
-        let mut entry = Entry::start(&numeric.functions[at], plan.loops[at].as_ref());
+        let mut entry = Entry::start::<D>(
+            &numeric.functions[at],
+            plan.loops[at].as_ref(),
+            &plan.layouts[at],
+        );
         if D::DIRECT_FACTS
             && let Some(Some(sum)) = numeric.reductions.get(at)
             && plan.counted_results[at].is_none()
@@ -1830,15 +1838,15 @@ fn started<D: Domain>(layout: &Layout, entry: &Entry) -> Option<InitialState<D>>
             if let Some(high) = values[level].high {
                 domain.assume(Constraint::most(at, Bound::from(high)));
             }
-            if entry.side == 0 {
+            if entry.relations.is_empty() {
                 continue;
             }
             for (other, &with) in members[pack].iter().enumerate() {
                 if with >= params || with == level || values[with].is_nothing() {
                     continue;
                 }
-                for (from, to) in SIGNS {
-                    let bound = entry.relation(node(level, from), node(with, to));
+                let pair = entry.pair::<D>(level, with);
+                for (&(from, to), &bound) in D::PARAMETER_SIGNS.iter().zip(&entry.relations[pair]) {
                     if bound != UNSAID && bound < INFINITE {
                         domain.assume(Constraint {
                             from: node(at, from),
@@ -1869,14 +1877,6 @@ fn started<D: Domain>(layout: &Layout, entry: &Entry) -> Option<InitialState<D>>
         InitialState::Infeasible
     })
 }
-
-/// The four ways two values' nodes pair.
-const SIGNS: [(Sign, Sign); 4] = [
-    (Sign::Positive, Sign::Positive),
-    (Sign::Positive, Sign::Negative),
-    (Sign::Negative, Sign::Positive),
-    (Sign::Negative, Sign::Negative),
-];
 
 /// Widen `stored` by `found`, answering whether that changed it. Where
 /// `widen` says, a bound that grows is widened in the direction it grew.

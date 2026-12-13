@@ -129,6 +129,8 @@ impl<const ORDER_ONLY: bool, const QUEUE: bool> Differences<ORDER_ONLY, QUEUE> {
 }
 
 impl<const ORDER_ONLY: bool, const QUEUE: bool> Domain for Differences<ORDER_ONLY, QUEUE> {
+    // The reverse pair already records -x + y. Sums are not represented.
+    const PARAMETER_SIGNS: &'static [(Sign, Sign)] = &[(Sign::Positive, Sign::Positive)];
     const DIRECT_FACTS: bool = true;
     const DIRECT_QUEUE: bool = QUEUE;
 
