@@ -8,7 +8,7 @@
 //! copying elements that hold claims is a copy and then a walk taking
 //! claims, as `seq.copy` is.
 
-use super::rewrite::{self, Pass, Rebuild};
+use super::program::Convertible;
 use super::{Binary, Builder, Class, FunctionId, Offset, Op, Program, Relation, ValueId, Width};
 
 /// What a target does with block operations itself.
@@ -41,43 +41,46 @@ pub fn is_short(bytes: u64, word_bits: u16) -> bool {
 /// out as loops, a word at a time where `words` allows.
 #[must_use]
 pub fn expand_blocks(program: &Program, native: Native, words: Words) -> Program {
-    expand_blocks_if_needed(program, native, words).unwrap_or_else(|| program.clone())
+    let mut expanded = program.clone();
+    expand_owned(&mut expanded, native, words);
+    expanded
 }
 
-pub(crate) fn expand_blocks_if_needed(
-    program: &Program,
-    native: Native,
-    words: Words,
-) -> Option<Program> {
-    if !program.ops.iter().any(|op| matches!(op, Op::Block { .. })) {
-        return None;
-    }
-    let shared_comparison = matches!(words, Words::Anywhere { word_bits: 32 | 64 })
-        && [BlockKind::Equal, BlockKind::Difference]
-            .iter()
-            .all(|&kind| {
-                program
-                    .ops
-                    .iter()
-                    .any(|op| matches!(op, Op::Block { block, .. } if block.kind == kind))
-            });
-    Some(rewrite::rebuild(
-        program,
-        &mut Expansion {
-            native,
-            words,
-            shared_comparison: shared_comparison.then_some(SharedComparison {
-                words,
-                difference: None,
-            }),
-        },
-    ))
-}
-
-struct Expansion {
-    native: Native,
-    words: Words,
-    shared_comparison: Option<SharedComparison>,
+pub(crate) fn expand_owned(program: &mut Program, native: Native, words: Words) {
+    let mut shared = SharedComparison::needed(program, words);
+    let select = |p: &Program, op| {
+        let Op::Block { block, operands } = op else {
+            return None;
+        };
+        let &[first, second, third] = p.values(operands) else {
+            panic!("three block operands")
+        };
+        let args = [first, second, third];
+        let short = if matches!(native, Native::Moves(_)) && block.writes() {
+            let Some(Convertible::Constant(bytes)) = p.convertible[block_count(block, args)] else {
+                return None;
+            };
+            if bytes > 2 * words.bytes() {
+                return None;
+            }
+            Some(bytes)
+        } else {
+            None
+        };
+        Some((block, args, short))
+    };
+    Builder::expand(program, select, |b, (block, args, bytes)| {
+        if let Some(bytes) = bytes {
+            short(b, block, args, words, bytes);
+            None
+        } else if let Some(shared) = &mut shared
+            && matches!(block.kind, BlockKind::Equal | BlockKind::Difference)
+        {
+            Some(shared.compare(b, &args, block.kind))
+        } else {
+            write_out(b, block, &args, words)
+        }
+    });
 }
 
 struct SharedComparison {
@@ -86,6 +89,22 @@ struct SharedComparison {
 }
 
 impl SharedComparison {
+    fn needed(program: &Program, words: Words) -> Option<Self> {
+        let shared_comparison = matches!(words, Words::Anywhere { word_bits: 32 | 64 })
+            && [BlockKind::Equal, BlockKind::Difference]
+                .iter()
+                .all(|&kind| {
+                    program
+                        .ops
+                        .iter()
+                        .any(|op| matches!(op, Op::Block { block, .. } if block.kind == kind))
+                });
+        shared_comparison.then_some(Self {
+            words,
+            difference: None,
+        })
+    }
+
     fn compare(&mut self, b: &mut Builder, operands: &[ValueId], kind: BlockKind) -> ValueId {
         let difference = *self.difference.get_or_insert_with(|| {
             let words = self.words;
@@ -105,29 +124,6 @@ impl SharedComparison {
         } else {
             at
         }
-    }
-}
-
-impl Pass for Expansion {
-    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        let Op::Block { block, operands } = op else {
-            return false;
-        };
-        let operands = rebuild.args(operands);
-        if matches!(self.native, Native::Moves(_)) && block.writes() {
-            return short(b, block, &operands, self.words);
-        }
-        let result = if let Some(shared) = &mut self.shared_comparison
-            && matches!(block.kind, BlockKind::Equal | BlockKind::Difference)
-        {
-            Some(shared.compare(b, &operands, block.kind))
-        } else {
-            write_out(b, block, &operands, self.words)
-        };
-        if let Some(index) = result {
-            rebuild.stands_for(results[0], index);
-        }
-        true
     }
 }
 
@@ -273,17 +269,16 @@ pub fn write_out(
 /// A copy or a fill of a known count of at most two words, written as the
 /// loads and then the stores of at most two pieces, which may overlap:
 /// fewer instructions than a target's loop or string instruction starts
-/// with. Whether it was.
-fn short(b: &mut Builder<'_>, block: Block, operands: &[ValueId], words: Words) -> bool {
-    let &[first, second, third] = operands else {
-        return false;
-    };
-    let count = b.constant_value(block_count(block, [first, second, third]));
-    let Some(bytes) = count.filter(|&bytes| bytes <= 2 * words.bytes()) else {
-        return false;
-    };
+/// with.
+fn short(
+    b: &mut Builder<'_>,
+    block: Block,
+    [first, second, third]: [ValueId; 3],
+    words: Words,
+    bytes: u64,
+) {
     let Some((width, piece)) = piece(bytes, words.bytes()) else {
-        return true;
+        return;
     };
     let starts = [0, bytes - piece];
     let pieces = if piece == bytes {
@@ -305,12 +300,13 @@ fn short(b: &mut Builder<'_>, block: Block, operands: &[ValueId], words: Words) 
             let repeated = b.binary(Binary::Mul, byte, ones);
             (first, vec![repeated; pieces.len()])
         }
-        BlockKind::Difference | BlockKind::Equal | BlockKind::Find(_) => return false,
+        BlockKind::Difference | BlockKind::Equal | BlockKind::Find(_) => {
+            unreachable!("only copies and fills are short")
+        }
     };
     for (&at, value) in pieces.iter().zip(values) {
         b.store(width, to, Offset::Bytes(offset_of(at)), value);
     }
-    true
 }
 
 const fn block_count(block: Block, operands: [ValueId; 3]) -> ValueId {

@@ -76,3 +76,35 @@ fn rejects_a_disjoint_copy_whose_runs_overlap() {
     let config = Config::default();
     assert!(evaluate::evaluate(&program, main, &[], config, &mut RejectHost).is_err());
 }
+
+#[test]
+fn expanding_a_search_keeps_the_result_and_later_values() {
+    use super::Class;
+    use super::block::{Block, BlockKind, Match};
+
+    let (mut program, main) = Program::new("main");
+    let bytes = program.global(&[1, 2, 3]);
+    program.define(main, |b, _| {
+        let start = b.address_of(bytes);
+        let count = b.constant(Class::Word, 3);
+        let byte = b.constant(Class::fixed(8), 2);
+        let found = b
+            .block(
+                Block::new(BlockKind::Find(Match::Equal)),
+                &[start, count, byte],
+            )
+            .unwrap();
+        let more = b.constant(Class::Word, 5);
+        let sum = b.binary(super::Binary::Add, found, more);
+        b.ret(&[sum]);
+    });
+    let root = program.function(main).body().unwrap();
+    let expanded = expand_blocks(&program, Native::Nothing, Words::Anywhere { word_bits: 64 });
+    super::validate(&expanded).unwrap();
+    assert_eq!(expanded.function(main).body(), Some(root));
+    assert_eq!(
+        program.walk(root).next_back(),
+        expanded.walk(root).next_back()
+    );
+    assert_eq!(returned(&expanded, 64), BigUint::from(6_u8));
+}
