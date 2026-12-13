@@ -8,16 +8,16 @@
 mod bit_counts;
 use bit_counts::{CountMethod, CountPlan, bits_counted};
 mod demand;
+use barb::flow::reachable;
 pub(super) use demand::Demand;
 use demand::field_carried;
-pub(super) use demand::reachable;
 mod loops;
-use loops::calls_of;
+use barb::flow::calls_of;
+use barb::flow::tail_calls;
+use barb::flow::tails;
+use barb::flow::unbounded_callers;
 use loops::float_here;
 use loops::is_intrinsic;
-use loops::tail_calls;
-use loops::tails;
-use loops::unbounded_callers;
 use loops::written_where_called;
 mod externals;
 pub use externals::barb_target;
@@ -35,7 +35,7 @@ mod byte_equality;
 mod calls;
 mod constants;
 mod construct;
-mod decimal;
+
 mod flow;
 mod host_calls;
 mod matches;
@@ -135,7 +135,7 @@ fn attach_contracts(
         };
         let function = &mut machine.functions[id];
         function.tree_role = Some(facts.tree_role(source));
-        function.contract.prepends_decimal = decimal::prepends_decimal(program, facts, source);
+        function.contract.prepends_decimal = facts.prepends_decimal(program, source);
         // Only bounded text uses this proof. Keep result analysis lazy on other targets.
         function.contract.returns_piece =
             bounded_text && !optimized.returned_pieces(source).is_empty();
@@ -459,7 +459,10 @@ fn declare(
                 }
                 let host_args = demand.host_arguments(id, &required)?;
                 provided(&required, &host_args, &returns, machine.word()).map_err(|error| {
-                    let culprits = unbounded_callers(program, facts, id);
+                    let culprits: Vec<_> = unbounded_callers(program, facts, id)
+                        .into_iter()
+                        .map(|caller| format!("`{}`", program.name(program.function(caller).name)))
+                        .collect();
                     if culprits.is_empty() {
                         error
                     } else {
