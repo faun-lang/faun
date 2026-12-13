@@ -1,7 +1,6 @@
 //! Check that the clauses of a definition have as many parameters as its
 //! signature, or as its first clause.
 
-use super::failure;
 use crate::ast::Span;
 use crate::declarations as n;
 use crate::diagnostic::{Advised, PassError, counted};
@@ -35,7 +34,7 @@ fn miscounted(
         counted(expected, "parameter"),
         clause.patterns.len()
     );
-    let error = failure(module, parameters_span(clause, symbols), message);
+    let error = PassError::at(module, parameters_span(clause, symbols), message);
     let Some(signature) = &function.signature else {
         let first = parameters_span(&function.clauses[0], symbols);
         return error.also(module, first, has_parameters("this clause", expected));

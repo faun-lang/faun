@@ -9,7 +9,7 @@ use super::render::TypeNames;
 use super::unify::{Scheme, Variance, free_variables};
 use super::{
     Bound, Checker, Environment, FUNCTION_USE_NOTE, FieldImpl, InferenceWork, MethodImpl,
-    MethodSource, Reach, UnsignedMethod, Untyped, failure, first_order, has_hole, passable,
+    MethodSource, Reach, UnsignedMethod, Untyped, first_order, has_hole, passable,
 };
 use crate::ast::Span;
 use crate::blessed::PreludeIds;
@@ -84,7 +84,7 @@ impl<'a> Checker<'a> {
                     "constructor `{}` cannot contain a function",
                     self.symbols.spelling(constructor)
                 );
-                return Err(failure(module, data.span, message).note(FUNCTION_USE_NOTE));
+                return Err(PassError::at(module, data.span, message).note(FUNCTION_USE_NOTE));
             }
         }
         // A declared type must fix its fields and tags. Wrapped records are
@@ -165,7 +165,7 @@ impl<'a> Checker<'a> {
     fn open_declaration(&self, data: &n::Data) -> PassError {
         let name = self.symbols.spelling(data.name);
         let message = format!("type `{name}` cannot contain `*`");
-        failure(data.module, data.span, message)
+        PassError::at(data.module, data.span, message)
             .note("a declared type lists all of its fields and tags")
             .help("write the `*` in the signatures that take more")
     }
@@ -188,7 +188,7 @@ impl<'a> Checker<'a> {
         {
             if !signature.constraints.is_empty() {
                 let message = "this signature cannot have both `_` and `where`";
-                return Err(failure(module, signature.span, message)
+                return Err(PassError::at(module, signature.span, message)
                     .note("the compiler infers the bounds of a signature with `_`")
                     .help("write a type in place of `_`, or remove the `where`"));
             }
@@ -367,7 +367,7 @@ impl<'a> Checker<'a> {
             .find_map(|(constraint, bound)| bound.is_none().then_some(constraint))
         {
             let variable = self.symbols.text(*variable);
-            return Err(failure(
+            return Err(PassError::at(
                 module,
                 signature.span,
                 format!("`where` bounds `{variable}`, but no parameter or result names it"),
@@ -536,7 +536,7 @@ fn misplaced_function(
         (None, true) => format!("`{name}` cannot return a function"),
         (None, false) => format!("`{name}` cannot return a value that contains a function"),
     };
-    let error = failure(module, span, message).note(FUNCTION_USE_NOTE);
+    let error = PassError::at(module, span, message).note(FUNCTION_USE_NOTE);
     Some(if misplaced.is_none() && is_function {
         error.help(format!(
             "add its parameters to those of `{name}`, and return its result"
