@@ -95,6 +95,7 @@ struct Site {
     callee: FnId,
     args: Vec<Atom>,
     shapes: Vec<Option<Shape>>,
+    built: Vec<bool>,
     leaves: Vec<Vec<Atom>>,
 }
 
@@ -158,12 +159,27 @@ impl Unbuilt<'_> {
         let copies: Vec<_> = (first..end).map(FnId::at).collect();
         super::normalize::resimplify(self.program, &copies);
         for copy in copies {
-            let (original, _) = self.origins[&copy];
+            let (original, ref key) = self.origins[&copy];
             let branches = |id| {
                 let body = self.program.function(id).body().expect("copied a body");
                 super::specialize::branches(self.program, body)
             };
-            if branches(copy) >= branches(original) {
+            // Charge the retained body. A known constructor can remove
+            // most of the original, including entire recursive paths.
+            let body = self.program.function(copy).body().expect("copied a body");
+            // Fieldless arguments decide branches in this same copy.
+            let nodes: usize = key
+                .iter()
+                .flatten()
+                .filter(|shape| !shape.fields.is_empty())
+                .map(Shape::nodes)
+                .sum();
+            if branches(copy) >= branches(original)
+                || nodes
+                    .max(1)
+                    .saturating_mul(super::inline::cost(self.program, body))
+                    > LARGEST
+            {
                 let key = self.origins.remove(&copy).expect("a copy has an origin");
                 self.copies.insert(key, None);
             }
@@ -274,10 +290,12 @@ impl Unbuilt<'_> {
             .enumerate()
             .map(|(param, shape)| shape.clone().filter(|_| self.destructures(body, param)))
             .collect();
-        // Each nested constructor can require another specialized copy.
-        let nodes: usize = key.iter().flatten().map(Shape::nodes).sum();
+        let built = key
+            .iter()
+            .zip(&site.built)
+            .any(|(shape, &built)| built && shape.is_some());
         let cost = super::inline::cost(self.program, body);
-        (nodes > 0 && nodes.saturating_mul(cost) <= LARGEST).then_some(key)
+        (built && cost <= LARGEST).then_some(key)
     }
 
     fn destructures(&self, body: Body, param: usize) -> bool {
@@ -348,29 +366,28 @@ fn site(
     callee: FnId,
     args: Vec<Atom>,
 ) -> Option<Site> {
+    let mut built = Vec::new();
     let (mut shapes, mut leaves) = (Vec::new(), Vec::new());
     for &atom in &args {
         let mut nodes = NODES;
         let mut fields = Vec::new();
-        // A known value may appear inside a construction but is not specialized
-        // on its own.
-        let shape = match &known[atom.0.index()] {
-            Some(construction) if construction.source == ConstructionSource::Built => {
-                taken(known, atom, &mut nodes, &mut fields)
-            }
-            _ => {
-                fields.push(atom);
-                None
-            }
-        };
-        shapes.push(shape);
+        // A known flag can decide which path reads a constructed
+        // argument. Include it in that copy, never as the sole reason
+        // to create one.
+        built.push(
+            known[atom.0.index()]
+                .as_ref()
+                .is_some_and(|c| c.source == ConstructionSource::Built),
+        );
+        shapes.push(taken(known, atom, &mut nodes, &mut fields));
         leaves.push(fields);
     }
-    shapes.iter().any(Option::is_some).then_some(Site {
+    built.iter().any(|&value| value).then_some(Site {
         expr,
         callee,
         args,
         shapes,
+        built,
         leaves,
     })
 }

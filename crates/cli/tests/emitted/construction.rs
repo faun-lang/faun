@@ -1089,3 +1089,22 @@ fn a_split_piece_can_still_pass_through_a_join_unchanged() {
     assert_eq!(run.status, 0);
     assert_eq!(run.written, "[xyz]\n");
 }
+
+#[test]
+fn formatting_pairs_does_not_build_a_list_for_each_piece() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_ascii(read.ok_or([])).ok_or("")
+      host.println!(x.split("a").map(|s| [s.len(), s.len()]).to_str())
+      host.exit!(0)
+    )
+    "#;
+    let code = Emitted::of(Stage::Claims, source);
+    // Only the two byte pushes in the decimal formatter can remain.
+    assert!(code.count(Pattern::BufferPush) <= 2);
+    let package = support::Package::new("pairs", source);
+    let run = support::run_file(&package.entry(), b"abca");
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "[[0, 0], [2, 2], [0, 0]]\n");
+}
