@@ -185,3 +185,51 @@ fn time_reports_one_compilation_in_order() {
     }
     assert!(lines.next().is_none());
 }
+
+#[test]
+fn inspect_tree_facts_with_or_without_the_definition() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
+    let query = |args: &[&str]| {
+        let result = faun(args, &path, &[], b"");
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        result.stdout
+    };
+    let facts = query(&["facts", "--only", "tree"]);
+    assert!(facts.contains("fn tree\n  pure\n  tree builder"), "{facts}");
+    assert!(!facts.contains("fn size"), "{facts}");
+    let ty = query(&["facts", "--only", "Tree"]);
+    assert!(ty.contains("Node field 1 (Tree): tag 0..1"), "{ty}");
+    assert!(!ty.contains("fn tree"), "{ty}");
+    let annotated = query(&["emit", "barb", "--only", "tree", "--facts"]);
+    for fact in facts.lines().skip(2) {
+        assert!(
+            annotated.contains(&format!("# {}", fact.trim())),
+            "{annotated}"
+        );
+    }
+    assert!(annotated.contains("Leaf  # tag 0"), "{annotated}");
+    assert!(annotated.contains("Nat.div(v0, 2)"), "{annotated}");
+}
+
+#[test]
+fn avoids_applying_facts_to_another_program() {
+    for args in [
+        &["machine", "--facts"][..],
+        &["barb", "--after", "inline", "--facts"],
+    ] {
+        let result = emitted(args);
+        assert_ne!(result.status, Some(0));
+        assert!(
+            result
+                .stderr
+                .contains("--facts requires final optimized Barb")
+        );
+    }
+    let result = inspect(&["facts", "--only", "cubes"]);
+    assert_ne!(result.status, Some(0));
+    assert!(
+        result.stderr.contains("no type or function named `cubes`"),
+        "{}",
+        result.stderr
+    );
+}

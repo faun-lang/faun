@@ -110,11 +110,14 @@ fn legalize_objects(
     mut output: Program,
     config: Config,
     needs: Needs,
-    Legalization { divisors, report }: Legalization<'_>,
+    Legalization {
+        divisors,
+        mut report,
+    }: Legalization<'_>,
 ) -> Result<Program, String> {
     let cells = CellPlan::of(source, config, report.is_some());
     let forest = forest(source, &cells, config.word_bits);
-    if let Some(report) = report {
+    if let Some(report) = report.as_deref_mut() {
         report.objects(source, &cells, config);
         if let Some(forest) = &forest {
             report.allocated_destination(source, forest);
@@ -136,6 +139,16 @@ fn legalize_objects(
         forest,
     };
     let pass = prepare_pass(source, &mut output, library, prepared)?;
+    if let Some(report) = report {
+        report.memory(
+            source,
+            &output,
+            &pass.plan,
+            &pass.unique,
+            &pass.reuse,
+            pass.forest.as_ref().map(|forest| &forest.plan),
+        );
+    }
     pass.define_bodies(&mut output);
     validate_between_passes(&output)
         .map_err(|error| format!("after natural legalization: {error}"))?;

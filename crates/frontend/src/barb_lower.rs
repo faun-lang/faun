@@ -720,7 +720,7 @@ chosen = pick(12)
         // makes of it is the driver's test.
         assert!(rendered.contains("start main!() -> [] ="), "{rendered}");
         assert!(
-            rendered.contains("\nexit!(v0: U8) -> [] = <elsewhere>"),
+            rendered.contains("\nexit!(v0: U8) -> [] = <external>"),
             "{rendered}"
         );
         assert!(!rendered.contains('$'));
@@ -764,15 +764,33 @@ chosen = pick(12)
             "$$wrapped",
             "$$wrapped_each",
             "$$guarded_entry",
-            "$$record_entry",
         ] {
             let entry = named(&checked, suffix);
             let program = program(&checked, entry).unwrap();
             barb::test_support::validate(&program).unwrap();
-            if suffix == "$$record_entry" {
-                let rendered = program.render();
-                assert!(rendered.find("= 22").unwrap() < rendered.find("= 20").unwrap());
-            }
         }
+    }
+
+    #[test]
+    fn evaluates_record_fields_in_source_order() {
+        let checked = checked_example("lowering.fn");
+        let program = program(&checked, named(&checked, "$$record_entry")).unwrap();
+        barb::test_support::validate(&program).unwrap();
+        let body = program.function(program.entry()).body().unwrap();
+        // The printer inlines literals in field order. Evaluation follows the bindings.
+        let numbers: Vec<_> = program
+            .bindings(body.bindings)
+            .iter()
+            .filter_map(|&id| {
+                let barb::Expr::Static(value) = program.expr(id) else {
+                    return None;
+                };
+                let barb::ConstantView::Natural(number) = program.constant(value).view() else {
+                    return None;
+                };
+                Some(number.try_u64().unwrap())
+            })
+            .collect();
+        assert_eq!(numbers, [22, 20]);
     }
 }

@@ -17,7 +17,7 @@ pub(super) struct Signature {
 /// Demand discovery and emission must follow the same reachable paths.
 pub(in crate::ir) struct Demand<'a> {
     pub(in crate::ir) program: &'a barb::Program,
-    pub(super) facts: &'a barb::Facts,
+    pub(in crate::ir) facts: &'a barb::Facts,
     pub(super) routines: &'a Routines,
     pub(super) reached: Vec<bool>,
     waiting: Vec<barb::FnId>,
