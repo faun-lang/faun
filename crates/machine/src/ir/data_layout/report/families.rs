@@ -25,11 +25,15 @@ impl Report {
         self.stored_accesses = program
             .functions()
             .iter()
-            .filter_map(|function| {
+            .zip(&mut self.functions)
+            .filter_map(|(function, contract)| {
                 let body = function.body()?;
                 let mut counts = Accesses::default();
                 for (op, results) in program.walk_within(body) {
                     counts.note(program, *op, results, borrows);
+                }
+                if counts.owned > 0 {
+                    contract.summary.note(super::effects::Effect::CopyText);
                 }
                 counts.report(program.name(function.name))
             })

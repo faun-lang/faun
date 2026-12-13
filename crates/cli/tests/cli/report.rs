@@ -137,6 +137,16 @@ fn shows_host_calls_on_request() {
 fn distinguishes_proven_in_place_updates_from_runtime_checks() {
     let unique = report("x86_64-linux", "unique");
     let shared = report("x86_64-linux", "shared");
+    assert!(
+        unique.contains("Mutation: in place on unique buffer"),
+        "{unique}"
+    );
+    assert!(
+        unique.contains("Buffer copies: if shared on loop entry"),
+        "{unique}"
+    );
+    assert!(shared.contains("Mutation: in place if unique"), "{shared}");
+    assert!(shared.contains("Buffer copies: if shared,"), "{shared}");
     let proved = "replace in place (unique buffer proved)";
     let checked = "replace in place if unique, copy if shared";
     assert!(
@@ -147,6 +157,37 @@ fn distinguishes_proven_in_place_updates_from_runtime_checks() {
         shared.contains(checked) && !shared.contains(proved),
         "{shared}"
     );
+}
+
+#[test]
+fn distinguishes_local_storage_from_callee_and_host_effects() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/reuse.fn");
+    let only = |name| report_file("x86_64-linux", &source, &["--only", name]);
+    let main = only("main!");
+    assert!(
+        main.contains("Faun heap allocation: possible via build"),
+        "{main}"
+    );
+    assert!(
+        main.contains("Mutation: reuse cell if unshared via bump"),
+        "{main}"
+    );
+    assert!(
+        main.contains("Host effects: unknown via argument_count"),
+        "{main}"
+    );
+    assert!(!main.contains("Storage:"), "{main}");
+
+    let bump = only("bump");
+    assert!(bump.contains("Faun heap allocation: possible\n"), "{bump}");
+    assert!(
+        bump.contains("Mutation: reuse cell if unshared\n"),
+        "{bump}"
+    );
+    let total = only("total");
+    assert!(total.contains("Faun heap allocation: none"), "{total}");
+    assert!(total.contains("Mutation: none"), "{total}");
+    assert!(!total.contains("Host effects:"), "{total}");
 }
 
 #[test]
