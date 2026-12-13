@@ -9,7 +9,7 @@ pub mod code;
 mod prepare;
 
 pub use prepare::PREPARATION_PASSES;
-use prepare::prepare_watching;
+pub(crate) use prepare::prepare_watching;
 
 use std::fmt;
 use std::io;
@@ -252,7 +252,7 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports invalid IR or an unsupported representation.
     fn prepare(&self, program: &Program) -> Result<Program, String> {
-        prepare_watching(self, program, None, None)
+        prepare_watching(self, program, None, None, None)
     }
 
     /// [`Self::prepare`], passing each of [`PREPARATION_PASSES`] and the
@@ -262,7 +262,7 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports invalid IR or a representation this target cannot safely emit.
     fn prepare_watched(&self, program: &Program, watch: Watch<'_>) -> Result<Program, String> {
-        prepare_watching(self, program, Some(watch), None)
+        prepare_watching(self, program, Some(watch), None, None)
     }
 
     /// Fit and legalize while recording physical layouts and call contracts.
@@ -275,7 +275,7 @@ pub trait Target: fmt::Debug {
         report: &mut crate::ir::Report,
     ) -> Result<(), String> {
         report.call_abi(self.call_abi());
-        prepare_watching(self, program, None, Some(report))?;
+        prepare_watching(self, program, None, Some(report), None)?;
         Ok(())
     }
 

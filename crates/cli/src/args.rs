@@ -49,6 +49,7 @@ pub(crate) enum Command {
         symbols: SymbolTable,
         debug: DebugMode,
     },
+    Census(CensusCommand),
     Run {
         target: &'static dyn Target,
         source: PathBuf,
@@ -183,6 +184,7 @@ fn parser() -> OptionParser<Invocation> {
         check().boxed(),
         build().boxed(),
         run().boxed(),
+        census().boxed(),
         test().boxed(),
         emit().boxed(),
         facts().boxed(),
@@ -578,3 +580,31 @@ fn target() -> impl Parser<&'static dyn Target> {
 }
 
 const NO_NATIVE: &str = "this machine is not a target, so `--target` is needed";
+
+#[derive(Clone, Debug)]
+pub(crate) struct CensusCommand {
+    pub source: PathBuf,
+    pub output: Option<PathBuf>,
+    pub args: Vec<OsString>,
+}
+
+fn census() -> impl Parser<Invocation> {
+    let source = positional::<PathBuf>("PATH").help("The source file to compile and run");
+    let output = short('o')
+        .long("output")
+        .help("Write the JSON report here (default stderr)")
+        .argument::<PathBuf>("FILE")
+        .optional();
+    let args = positional::<OsString>("ARGS").many();
+    with_reports(
+        construct!(CensusCommand {
+            output,
+            source,
+            args
+        })
+        .map(Command::Census),
+    )
+    .to_options()
+    .descr("Count physical heap allocations and lifetimes on x86-64 Linux")
+    .command("census")
+}

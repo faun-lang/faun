@@ -50,6 +50,7 @@ pub struct Program {
     pub(super) fitted: rustc_hash::FxHashSet<ValueId>,
     /// Where the allocator keeps its blocks, for a test to read after a run.
     pub(super) kept_heap: Option<super::natural::KeptHeap>,
+    pub(super) census: Option<FunctionId>,
 }
 
 /// What each cell and buffer type holds. Rebuilt programs share the table

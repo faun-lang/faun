@@ -2,6 +2,19 @@
 
 mod args;
 mod bundle;
+#[cfg(target_os = "linux")]
+mod census;
+#[cfg(not(target_os = "linux"))]
+mod census {
+    pub(crate) fn run(
+        _: &crate::args::CensusCommand,
+        _: crate::Reports,
+    ) -> Result<(), faun_frontend::Diagnostic> {
+        Err(faun_frontend::Diagnostic::new(
+            "census requires x86_64-linux",
+        ))
+    }
+}
 mod diagnostics;
 mod diff;
 mod emit;
@@ -55,6 +68,7 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             symbols,
             debug,
         } => build(&source, target, debug, &output, symbols, reports)?,
+        Command::Census(options) => census::run(&options, reports)?,
         Command::Run {
             target,
             source,
