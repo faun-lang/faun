@@ -19,8 +19,11 @@ pub(super) enum Effect {
     ReuseCell,
     CopyShared,
     CopyEntry,
+    CopyReserve,
     CopyGrowth,
     CopySlices,
+    CopyText,
+    CopyElements,
 }
 
 #[derive(Debug, Default)]
@@ -52,7 +55,7 @@ impl Display for Summary {
                 (Unique, "in place on unique buffer"),
                 (Checked, "in place if unique"),
                 (Grow, "reuse buffer if unique with room"),
-                (Reserved, "in place in reserved space"),
+                (Reserved, "writes to reserved capacity"),
                 (ReuseCell, "reuse cell if unshared"),
             ],
         )?;
@@ -62,8 +65,11 @@ impl Display for Summary {
             &[
                 (CopyShared, "if shared"),
                 (CopyEntry, "if shared on loop entry"),
+                (Effect::CopyReserve, "if reservation needs new storage"),
                 (CopyGrowth, "possible on growth"),
                 (CopySlices, "into fresh storage"),
+                (Effect::CopyText, "from stored text"),
+                (Effect::CopyElements, "may copy joined elements"),
             ],
         )?;
         if let Some(Some(name)) = self.effects.get(&Host) {
@@ -181,5 +187,89 @@ impl Calls {
                 self.pending.push_back((caller, effect));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Calls, Effect, Report};
+    use crate::ir::{Class, Program, Returns};
+
+    #[test]
+    fn follows_mutual_recursion_and_nested_tail_calls() {
+        let (mut program, entry) = Program::new("entry");
+        let left = program.declare("left", &[], &[Class::Word]);
+        let right = program.declare("right", &[], &[Class::Word]);
+        let leaf = program.declare("leaf", &[], &[Class::Word]);
+        program.define(entry, |b, _| b.tail_call(left, &[]));
+        program.define(left, |b, _| {
+            let result = b.call(right, &[]);
+            b.ret(&result);
+        });
+        program.define(right, |b, _| {
+            let flag = b.constant(Class::Word, 1);
+            b.if_(
+                flag,
+                &[],
+                |b| b.tail_call(left, &[]),
+                |b| b.tail_call(leaf, &[]),
+            );
+            b.tail_call(left, &[]);
+        });
+        program.define(leaf, |b, _| {
+            let value = b.constant(Class::Word, 0);
+            b.ret(&[value]);
+        });
+        let mut graph = Calls::of(&program, program.functions().len());
+        graph.seed(leaf.index(), Effect::Checked);
+        graph.propagate();
+        assert_eq!(
+            graph.effects[entry.index()][&Effect::Checked],
+            Some(left.index())
+        );
+        assert_eq!(
+            graph.effects[right.index()][&Effect::Checked],
+            Some(leaf.index())
+        );
+        assert!(!graph.effects[left.index()].contains_key(&Effect::Heap));
+        assert_eq!(graph.effects[leaf.index()][&Effect::Checked], None);
+    }
+
+    #[test]
+    fn helper_allocation_is_local_and_unrelated_calls_stay_clean() {
+        let (mut program, entry) = Program::new("entry");
+        let reader = program.declare("reader", &[], &[]);
+        let helper = program.declare("helper", &[], &[]);
+        let allocator = program.declare("allocator", &[], &[]);
+        program.define(entry, |b, _| {
+            b.call(reader, &[]);
+            b.call(helper, &[]);
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+        program.define(reader, |b, _| b.ret(&[]));
+        program.define(helper, |b, _| b.tail_call(allocator, &[]));
+        program.define(allocator, |b, _| b.ret(&[]));
+        let mut graph = Calls::of(&program, helper.index());
+        graph.seed(allocator.index(), Effect::Heap);
+        graph.propagate();
+        assert_eq!(graph.effects[entry.index()][&Effect::Heap], None);
+        assert!(graph.effects[reader.index()].is_empty());
+    }
+
+    #[test]
+    fn scalar_only_programs_keep_external_effects_unknown() {
+        let (mut program, entry) = Program::new("entry");
+        let host = program.external("host", &[], Returns::Values(&[Class::Word]));
+        program.define(entry, |b, _| b.tail_call(host, &[]));
+        let mut report = Report::default();
+        report.contracts(&program);
+        report.summarize(&program, None);
+        let output = report.to_string();
+        assert!(output.contains("Faun heap allocation: none"), "{output}");
+        assert!(
+            output.contains("Host effects: unknown via host"),
+            "{output}"
+        );
     }
 }

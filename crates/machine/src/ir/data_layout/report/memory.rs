@@ -14,6 +14,8 @@ pub(in crate::ir) enum StorageSite {
     Replace,
     Map,
     AppendUnique,
+    Join,
+    Regional,
     Extend,
     Move,
     Concat,
@@ -26,43 +28,52 @@ pub(in crate::ir) enum StorageSite {
 }
 
 impl StorageSite {
-    const fn describe(self) -> (&'static str, &'static [Effect]) {
+    const fn description(self) -> &'static str {
+        match self {
+            Self::Destination => "build cell in supplied destination",
+            Self::ReuseCell => "reuse released cell when possible, otherwise allocate",
+            Self::Region => "allocate node in region",
+            Self::Counted => "allocate counted cell",
+            Self::ReplaceUnique => "replace in place (unique buffer proved)",
+            Self::Replace => "replace in place if unique, copy if shared",
+            Self::Map => "map in place if unique, rebuild if shared",
+            Self::Join => "join sequences, may reuse storage or allocate",
+            Self::Regional => "append in destination region",
+            Self::AppendUnique => "append to unique buffer, may grow",
+            Self::Extend => "extend buffer, may reuse storage or allocate",
+            Self::Move => "move elements, may copy shared buffer",
+            Self::Concat => "allocate concatenated buffer",
+            Self::Repeat => "build repeated buffer, may allocate",
+            Self::Reserve => "reserve buffer capacity, may allocate",
+            Self::Room => "prepare buffer for external writer",
+            Self::LoopCopy => "establish unique buffer on loop entry",
+            Self::ReservedWrite => "write into reserved buffer",
+            Self::Frame => "reserve stack space",
+        }
+    }
+
+    const fn effects(self) -> &'static [Effect] {
         use Effect::{
             Checked, CopyEntry, CopyGrowth, CopyShared, CopySlices, Grow, Reserved, Unique,
         };
         match self {
-            Self::Destination => ("build cell in supplied destination", &[]),
-            Self::ReuseCell => (
-                "reuse released cell when possible, otherwise allocate",
-                &[Effect::ReuseCell],
-            ),
-            Self::Region => ("allocate node in region", &[]),
-            Self::Counted => ("allocate counted cell", &[]),
-            Self::ReplaceUnique => ("replace in place (unique buffer proved)", &[Unique]),
-            Self::Replace => (
-                "replace in place if unique, copy if shared",
-                &[Checked, CopyShared],
-            ),
-            Self::Map => ("map in place if unique, rebuild if shared", &[Checked]),
-            Self::AppendUnique => ("append to unique buffer, may grow", &[Unique, CopyGrowth]),
-            Self::Extend => (
-                "extend buffer, may reuse storage or allocate",
-                &[Grow, CopyShared, CopyGrowth],
-            ),
-            Self::Move => (
-                "move elements, may copy shared buffer",
-                &[Checked, CopyShared],
-            ),
-            Self::Concat => ("allocate concatenated buffer", &[CopySlices]),
-            Self::Repeat => ("build repeated buffer, may allocate", &[]),
-            Self::Reserve => (
-                "reserve buffer capacity, may allocate",
-                &[CopyShared, CopyGrowth],
-            ),
-            Self::Room => ("prepare buffer for external writer", &[]),
-            Self::LoopCopy => ("establish unique buffer on loop entry", &[CopyEntry]),
-            Self::ReservedWrite => ("write into reserved buffer", &[Reserved]),
-            Self::Frame => ("reserve stack space", &[]),
+            Self::ReuseCell => &[Effect::ReuseCell],
+            Self::ReplaceUnique => &[Unique],
+            Self::Replace | Self::Move => &[Checked, CopyShared],
+            Self::Map => &[Checked, CopyGrowth],
+            Self::Join => &[Grow, CopyShared, CopyGrowth, Effect::CopyElements],
+            Self::Regional | Self::AppendUnique => &[Unique, CopyGrowth],
+            Self::Extend => &[Grow, CopyShared, CopyGrowth],
+            Self::Concat => &[CopySlices],
+            Self::Reserve => &[Effect::CopyReserve],
+            Self::LoopCopy => &[CopyEntry],
+            Self::ReservedWrite => &[Reserved],
+            Self::Destination
+            | Self::Region
+            | Self::Counted
+            | Self::Repeat
+            | Self::Room
+            | Self::Frame => &[],
         }
     }
 }
@@ -70,9 +81,8 @@ impl StorageSite {
 impl Report {
     pub(in crate::ir) fn site(&mut self, id: FunctionId, site: StorageSite) {
         let contract = &mut self.functions[id.index()];
-        let (description, effects) = site.describe();
-        *contract.sites.entry(description).or_default() += 1;
-        for &effect in effects {
+        *contract.sites.entry(site.description()).or_default() += 1;
+        for &effect in site.effects() {
             contract.summary.note(effect);
         }
     }
