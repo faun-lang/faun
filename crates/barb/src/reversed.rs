@@ -14,41 +14,37 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::copy::{self, Scope};
 use super::facts::Recognised;
-use super::scoped::{self, Origin, Started, is_empty};
+use super::scoped::{self, Callers, Origin, is_empty};
 use super::sequence::SequenceConstructors;
-use super::{Atom, Expr, ExprId, FnId, Local, Program, SequenceOperation};
+use super::{Atom, Expr, ExprId, FnId, Program, SequenceOperation};
 
 /// Rewrite every walk that pushes onto an accumulator it only ever returns
 /// reversed to append to it, where every caller starts it empty.
 pub(crate) fn unreversed(program: &mut Program) {
     let recognised = program.recognised().clone();
+    let callers = Callers::of(program);
     let walks: Vec<Walk> = program
         .function_ids()
-        .filter(|&id| !recognised.is_recognised(id))
-        .filter_map(|id| Walk::of(program, &recognised, id))
+        .filter(|&id| !recognised.is_recognised(id) && callers.calls_itself(id))
+        .filter_map(|id| Walk::of(program, &recognised, &callers, id))
         .collect();
     for walk in walks {
         let Some(append) = append(program, &recognised, &walk) else {
             continue;
         };
         let body = program.function(walk.id).body().expect("a walk has a body");
-        let arity = program.params(walk.id).len();
-        let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
-        let mut edit = |program: &mut Program, _: &mut Scope, id: ExprId, copied: Expr| match (
-            walk.changes.get(&id),
-            copied,
-        ) {
-            (Some(Change::Append { element }), Expr::Con(_, fields)) => {
-                let fields = program.atoms(fields);
-                let args = [fields[1 - element], fields[*element]];
-                Expr::Call(append, program.terms.store_atoms(args.into_iter()))
-            }
-            (Some(Change::Built), Expr::Call(_, args)) => Expr::Atom(program.atoms(args)[0]),
-            (_, copied) => copied,
-        };
-        let written = copy::body(program, body, locals, arity, Some(&mut edit));
+        let written = program.terms.rewrite(body, &mut |terms, id| {
+            Some(match (walk.changes.get(&id)?, terms.expr(id)) {
+                (Change::Append { element }, Expr::Con(_, fields)) => {
+                    let fields = terms.atoms(fields);
+                    let args = [fields[1 - element], fields[*element]];
+                    Expr::Call(append, terms.store_atoms(args.into_iter()))
+                }
+                (Change::Built, Expr::Call(_, args)) => Expr::Atom(terms.atoms(args)[0]),
+                _ => unreachable!("changes were selected from this body"),
+            })
+        });
         program.replace_body(walk.id, written);
     }
 }
@@ -93,11 +89,8 @@ struct Walk {
 }
 
 impl Walk {
-    fn of(program: &Program, recognised: &Recognised, id: FnId) -> Option<Self> {
+    fn of(program: &Program, recognised: &Recognised, callers: &Callers, id: FnId) -> Option<Self> {
         let body = program.function(id).body()?;
-        if !super::walk::calls(program, body, id) {
-            return None;
-        }
         let params = program.params(id);
         (0..params.len()).find_map(|accumulator| {
             let shape = super::sequence::sequence(program, params[accumulator])?;
@@ -117,14 +110,10 @@ impl Walk {
                 &mut |expr, origins| reader.read(expr, origins),
             );
             let has = |wanted: fn(&Change) -> bool| reader.changes.values().any(wanted);
-            let started = Started {
-                function: id,
-                parameter: accumulator,
-            };
             (reader.holds
                 && has(|change| matches!(change, Change::Append { .. }))
                 && has(|change| matches!(change, Change::Built))
-                && started.always_empty(program, recognised))
+                && callers.always_empty(program, recognised, id, accumulator))
             .then_some(Self {
                 id,
                 accumulator,
