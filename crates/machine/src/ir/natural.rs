@@ -353,6 +353,8 @@ impl SmallPaths {
 /// naturals.
 #[derive(Clone, Debug)]
 pub(super) struct Library {
+    /// Arithmetic can reach the allocator even without a direct Allocate request.
+    pub(super) heap_entry: Option<FunctionId>,
     pub retain: FunctionId,
     pub release: FunctionId,
     pub fail: FunctionId,
@@ -917,6 +919,7 @@ pub(super) fn append(
         mapped,
     ) = claims(program, config, classes, sizes);
     let mut library = Library {
+        heap_entry: None,
         retain,
         release,
         fail,
@@ -962,6 +965,7 @@ pub(super) fn append(
             };
         library.rover = allocator.rover;
         let alloc = allocator.allocate;
+        library.heap_entry = Some(alloc);
         if needs.contains(Helper::Allocate) {
             library.insert(Helper::Allocate, alloc);
         }
