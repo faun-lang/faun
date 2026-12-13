@@ -131,6 +131,25 @@ third more compile time for inflate's table of zeros. A walk that pushes
 the same value every step builds the same list from either end, so fusion
 reads it as it is.
 
+### Why revisit fusion when recognizing slices?
+
+The first `fuse` sees a splitter building each field backwards. The
+`slices` pass turns that work into a start and a count. It then skips
+unused leading literals in readers and gives only the new walks to fusion,
+before `unreverse` changes their shape. A sweep renumbers definitions,
+so the list of new walks is used up before the sweep.
+
+A splitter may skip an input, emit a field or finish by pushing a final
+field before the reversal. The last push runs the consumer step once and
+then gives its continuation empty input. That preserves the empty field
+after a trailing separator. A match around the producer can pass its one
+reader to each arm across inert bindings. Arms without a suitable producer
+still call the reader normally. A second use keeps the list.
+
+Inspect `faun emit barb --after=slices` to see the fused definition.
+[Machine IR](architecture.md#where-a-pass-belongs) handles the resulting
+buffer claims and fits the call to the target's argument budget.
+
 ### Why evaluate an element where it is read?
 
 A list read by position, `xs.get(i)` with `i` counted up to `xs.len()`,
