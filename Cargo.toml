@@ -102,6 +102,9 @@ redundant_pub_crate = "allow"
 # is about ten times slower; dependencies such as num-bigint never change,
 # so they build once at full speed.
 [profile.dev]
+# Keep file and line information for backtraces in development and tests.
+# Set CARGO_PROFILE_DEV_DEBUG=2 for local variables in a debugger.
+debug = "line-tables-only"
 opt-level = 1
 
 [profile.dev.package."*"]
