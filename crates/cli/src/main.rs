@@ -29,10 +29,8 @@ use runner::Runner;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-static STANDARD_LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/standard.snapshot"));
-
 fn main() -> ExitCode {
-    faun_frontend::use_standard_snapshot(STANDARD_LIBRARY);
+    faun_standard::load();
     stack::run(run_cli)
 }
 

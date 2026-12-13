@@ -1,5 +1,4 @@
-//! Checks the built-in standard library once and writes the snapshot the
-//! reference runs read, as the command's build does.
+//! Build the checked standard library from the sources embedded in faun-frontend.
 
 use std::path::PathBuf;
 use std::{env, fs};
@@ -7,6 +6,8 @@ use std::{env, fs};
 const STACK: usize = 512 << 20;
 
 fn main() {
+    // Cargo already tracks the frontend build dependency and its embedded sources.
+    println!("cargo::rerun-if-changed=build.rs");
     let snapshot = std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(faun_frontend::standard_snapshot)
