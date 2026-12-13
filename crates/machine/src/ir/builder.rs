@@ -40,6 +40,71 @@ impl Builder<'_> {
         Ok(builder.finish())
     }
 
+    /// Expand selected instructions without renaming the rest of the program.
+    /// Keep all regions, parameters, terminators and operand runs. Only the
+    /// two parallel instruction arrays need repacking when a run grows.
+    /// A replacement either has no result or ends by defining its one result.
+    pub(super) fn expand<T>(
+        program: &mut Program,
+        select: impl Fn(&Program, Op) -> Option<T>,
+        mut write: impl FnMut(&mut Builder, T) -> Option<ValueId>,
+    ) {
+        let candidate = |op: &Op| select(program, *op).is_some();
+        if !program.ops.iter().any(candidate) {
+            return;
+        }
+        let ops = std::mem::take(&mut program.ops);
+        let results = std::mem::take(&mut program.results);
+        program.ops.reserve_exact(ops.len() + ops.len() / 16);
+        program
+            .results
+            .reserve_exact(results.len() + results.len() / 16);
+        // New nested regions and helper functions already contain expanded code.
+        for at in 0..program.regions.len() {
+            let id = RegionId::at(at);
+            let range = program.region(id).ops.range();
+            let old = &ops[range.clone()];
+            let runs = &results[range];
+            let range = if old.iter().any(|&op| select(program, op).is_some()) {
+                let region =
+                    Self::build::<std::convert::Infallible>(program, Range::EMPTY, |b, _| {
+                        for (&op, &run) in old.iter().zip(runs) {
+                            if let Some(item) = select(b.program, op) {
+                                let value = write(b, item);
+                                b.keep_result(run, value);
+                            } else {
+                                b.ops.push(op);
+                                b.results.push(run);
+                            }
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                region.ops
+            } else {
+                let start = program.ops.len();
+                program.ops.extend_from_slice(old);
+                program.results.extend_from_slice(runs);
+                Range::of(start, old.len())
+            };
+            program.regions[id].ops = range;
+        }
+    }
+
+    fn keep_result(&mut self, original: Range, replacement: Option<ValueId>) {
+        let Some(value) = replacement else {
+            assert!(original.is_empty());
+            return;
+        };
+        let last = self.results.last_mut().expect("replacement instruction");
+        assert_eq!(self.program.values(*last), &[value]);
+        let &[old] = self.program.values(original) else {
+            panic!("expected one result")
+        };
+        assert_eq!(self.program.class(old), self.program.class(value));
+        *last = original;
+    }
+
     /// Lowering can query classes before building the branches that use them.
     #[must_use]
     pub fn class(&self, value: ValueId) -> Class {
