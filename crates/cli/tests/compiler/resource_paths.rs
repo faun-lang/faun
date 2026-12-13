@@ -649,8 +649,8 @@ fn judge(at: usize, source: &str, broken: Option<Broken>) -> Option<String> {
         (Ok(Ok(_)), Some(broken)) => {
             Some(format!("{source}accepted, where it is broken: {broken:?}"))
         }
-        (Ok(Ok(mut program)), None) => {
-            let Tracked { status, usage } = run_tracking_files(&mut program);
+        (Ok(Ok(program)), None) => {
+            let Tracked { status, usage } = run_tracking_files(program);
             (status != 0 || usage.left_open != 0 || usage.misused != 0).then(|| {
                 format!(
                     "{source}ran to {status}, leaving {} open and misusing {}",

@@ -3,37 +3,14 @@
 //! `main!` makes it an application, whose Barb starts there; without one it
 //! is a library, which the frontend checks and which never reaches Barb.
 
-use std::fs;
-use std::path::PathBuf;
+use crate::support::Package;
 
 use faun_machine::targets::{SymbolTable, Target};
 use faun_x86_64_linux::X86_64Linux;
 
-struct Package(PathBuf);
-
-impl Package {
-    fn new(name: &str, source: &str) -> Self {
-        let directory =
-            std::env::temp_dir().join(format!("faun-package-{name}-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        fs::write(directory.join("main.fn"), source).unwrap();
-        Self(directory)
-    }
-
-    fn entry(&self) -> PathBuf {
-        self.0.join("main.fn")
-    }
-}
-
-impl Drop for Package {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn library_checks_frontend_only() {
-    let package = Package::new("library", "double : Nat -> Nat\ndouble(n) -> n + n\n");
+    let package = Package::verbatim("library", "double : Nat -> Nat\ndouble(n) -> n + n\n");
     assert!(matches!(
         faun_frontend::check_package(&package.entry(), &faun_driver::platform(&X86_64Linux))
             .unwrap(),
@@ -43,7 +20,7 @@ fn library_checks_frontend_only() {
         faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
             .unwrap_err();
     assert!(error.message.contains("no `main!` to build"));
-    let wrong = Package::new(
+    let wrong = Package::verbatim(
         "wrong-library",
         "double : Nat -> Nat\ndouble(n) -> n + True\n",
     );
@@ -54,7 +31,7 @@ fn library_checks_frontend_only() {
 
 #[test]
 fn builds_only_reachable() {
-    let package = Package::new(
+    let package = Package::verbatim(
         "unused",
         "import std.host {Host}\n\nunused : Nat -> Nat\nunused(n) -> n * 3\n\n\
          main! : Host => []\nmain!(host) -> host.exit!(7)\n",
@@ -73,7 +50,7 @@ fn builds_only_reachable() {
 /// below the guard's bound, not a natural of any size.
 #[test]
 fn bool_guard_bounds_match() {
-    let package = Package::new(
+    let package = Package::verbatim(
         "guarded",
         "import std.host {Host}\n\n\
          Small : Nat.(\n\
@@ -104,7 +81,7 @@ fn bool_guard_bounds_match() {
 
 #[test]
 fn folds_shared_loop_argument() {
-    let package = Package::new(
+    let package = Package::verbatim(
         "invariant",
         "import std.host {Host}\nimport std {Succ}\n\n\
          seek : (List(U8), Nat) -> Nat\n\
@@ -131,7 +108,7 @@ fn specializes_loop_per_string() {
                 count : (List(U8), Nat) -> Nat\n\
                 count(_, 0) -> 0\n\
                 count(name, Succ(fuel)) -> name.len() + count(name, fuel)\n\n";
-    let package = Package::new(
+    let package = Package::verbatim(
         "specialized",
         &format!(
             "import std.host {{Host}}\nimport std {{Succ}}\n\n{seek}\
@@ -159,7 +136,7 @@ fn specializes_loop_per_string() {
 
 #[test]
 fn inlines_higher_order_definition() {
-    let package = Package::new(
+    let package = Package::verbatim(
         "higher-order",
         "twice : (Nat -> Nat, Nat) -> Nat\ntwice(f, n) -> f(f(n))\n\nmain!(host) -> host.exit!(0)\n",
     );
@@ -170,7 +147,7 @@ fn inlines_higher_order_definition() {
 
 #[test]
 fn accepts_exhaustive_clauses() {
-    let covered = Package::new(
+    let covered = Package::verbatim(
         "covered",
         "import std {NegSucc, Pos, Succ}\n\nsign : Int -> Nat\nsign(0) -> 0\nsign(Pos(Succ(_))) -> 1\nsign(NegSucc(_)) -> 2\n",
     );
@@ -179,7 +156,7 @@ fn accepts_exhaustive_clauses() {
 
 #[test]
 fn checks_uncalled_generic() {
-    let total = Package::new(
+    let total = Package::verbatim(
         "length",
         "length : List(a) -> Nat\nlength([]) -> 0\nlength([_, *rest]) -> 1 + length(rest)\n\nmain!(host) -> host.exit!(0)\n",
     );
@@ -189,19 +166,15 @@ fn checks_uncalled_generic() {
 }
 
 fn create_with_dependency(name: &str, entry: &str) -> Package {
-    let package = Package::new(name, entry);
-    let vendor = package.0.join("vendor/shapes");
-    fs::create_dir_all(&vendor).unwrap();
-    fs::write(
-        vendor.join("shapes.fn"),
+    let package = Package::verbatim(name, entry);
+    package.write(
+        "vendor/shapes/shapes.fn",
         "package {}\n\nimport area {square}\n\nexport {double_square}\n\ndouble_square : Nat -> Nat\ndouble_square(n) -> square(n) * 2\n\nexpect double_square(3) == 18\n",
-    )
-    .unwrap();
-    fs::write(
-        vendor.join("area.fn"),
+    );
+    package.write(
+        "vendor/shapes/area.fn",
         "export {square}\n\nsquare : Nat -> Nat\nsquare(n) -> n * n\n",
-    )
-    .unwrap();
+    );
     package
 }
 
@@ -242,7 +215,7 @@ fn test_dependency_reachable() {
 /// its own; `a.or(b)` and `Bool.and(a, b)` evaluate both sides first.
 #[test]
 fn bool_operators_short_circuit() {
-    let package = Package::new(
+    let package = Package::verbatim(
         "connectives",
         "spin : Nat -> Bool\nspin(n) -> spin(n)\n\n\
          method : Bool -> Bool\nmethod(a) -> a.or(spin(0))\n\n\
