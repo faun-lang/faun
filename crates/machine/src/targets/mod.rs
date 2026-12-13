@@ -236,7 +236,12 @@ pub trait Target: fmt::Debug {
     /// the same passes after fitting function boundaries to the target budget.
     #[must_use]
     fn with_claims(&self, program: &Program) -> Program {
-        crate::ir::insert_claims(program, self.word(), self.heap(), None)
+        self.with_claims_watched(program, &mut |_, _| {})
+    }
+
+    /// Inspect the placed claims and then the result of elision.
+    fn with_claims_watched(&self, program: &Program, watch: Watch<'_>) -> Program {
+        crate::ir::insert_claims(program, self.word(), self.heap(), None, watch)
     }
 
     /// Fit boundaries to [`Self::budget`] before legalizing target

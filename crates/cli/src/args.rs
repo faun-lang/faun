@@ -43,12 +43,14 @@ pub(crate) enum Command {
         source: PathBuf,
         debug: DebugMode,
     },
+    ListPasses,
     Emit {
         target: &'static dyn Target,
         stage: Stage,
         source: PathBuf,
         /// The one definition to print, in place of the whole program.
         only: Option<String>,
+        after: Option<String>,
     },
     Report(ReportCommand),
     Bundle {
@@ -231,14 +233,22 @@ fn describe_missing_argument(
     command: &str,
     message: &str,
 ) -> Option<String> {
-    let metavar = message
-        .strip_prefix("expected `")?
-        .strip_suffix("`, pass `--help` for usage information")?;
+    let expected = message.strip_prefix("expected `")?;
+    // The alternative form of emit takes no positional arguments. bpaf
+    // includes that flag in both missing-argument messages.
+    let metavar = if command == "emit" {
+        expected.split_once("` or `--list-passes`")?.0
+    } else {
+        expected.strip_suffix("`, pass `--help` for usage information")?
+    };
     let needed = describe_positional(command, metavar)?;
-    let usage = help(parser, &[command, "--help"])
+    let help = help(parser, &[command, "--help"]);
+    let usage = help
         .lines()
-        .find(|line| line.starts_with("Usage:"))?
-        .to_owned();
+        .skip_while(|line| !line.starts_with("Usage:"))
+        .take_while(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
     Some(format!(
         "error: faun {command} needs {needed}\n\n{usage}\n\nFor more, try `faun {command} --help`"
     ))
@@ -352,15 +362,24 @@ fn emit() -> impl Parser<Invocation> {
         .help("Print one definition, by name, in place of the whole program")
         .argument::<String>("NAME")
         .optional();
-    with_color(construct!(Command::Emit {
+    let after = long("after")
+        .help("Show the result of a named pass in this stage")
+        .argument::<String>("PASS")
+        .optional();
+    let list = long("list-passes")
+        .help("List passes without compiling a file")
+        .req_flag(Command::ListPasses);
+    let print = construct!(Command::Emit {
+        after,
         target,
         only,
         stage,
         source,
-    }))
-    .to_options()
-    .descr("Print an intermediate stage of a program")
-    .command("emit")
+    });
+    with_color(construct!([print, list]))
+        .to_options()
+        .descr("Print an intermediate stage of a program")
+        .command("emit")
 }
 
 fn report() -> impl Parser<Invocation> {

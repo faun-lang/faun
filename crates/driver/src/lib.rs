@@ -29,6 +29,20 @@ pub fn optimize(barb: barb::Program, target: &dyn Target) -> barb::Optimized {
     faun_machine::optimize(barb, &target.routines())
 }
 
+/// Optimize Barb while inspecting each target-independent transformation.
+///
+/// # Panics
+/// Panics for invalid Barb, as [`optimize`] does.
+#[must_use]
+pub fn optimize_watched(
+    program: barb::Program,
+    target: &dyn Target,
+    watch: &mut dyn FnMut(&'static str, &barb::Program),
+) -> barb::Optimized {
+    let platform = ir::barb_target(&program, &target.routines());
+    barb::optimize_watched(program, &platform, watch)
+}
+
 /// Lowers optimized Barb to the machine IR that `target` compiles.
 ///
 /// # Errors
