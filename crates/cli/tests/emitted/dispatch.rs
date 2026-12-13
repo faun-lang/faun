@@ -5,8 +5,9 @@
 //! A case is one test: a small program whose `score` matches the head of a
 //! list, and the comparisons `score` must contain.
 
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, faun};
+use faun_machine::ir::Relation;
 
 /// `score` over a list of `ways`, a type declared as `ways`, with `arms`
 /// matching each element.
@@ -61,8 +62,16 @@ fn eight_arms_are_searched_in_three_tests() {
         ",
     );
     let score = emitted.function("score");
-    assert_eq!(score.count("= Less "), 7, "{score:?}");
-    assert_eq!(score.count("= Equal "), 1, "{score:?}");
+    assert_eq!(
+        score.count(Pattern::Compare(Relation::Less)),
+        7,
+        "{score:?}"
+    );
+    assert_eq!(
+        score.count(Pattern::Compare(Relation::Equal)),
+        1,
+        "{score:?}"
+    );
 }
 
 #[test]
@@ -77,8 +86,16 @@ fn four_arms_are_tested_in_turn() {
         ",
     );
     let score = emitted.function("score");
-    assert_eq!(score.count("= Less "), 0, "{score:?}");
-    assert_eq!(score.count("= Equal "), 4, "{score:?}");
+    assert_eq!(
+        score.count(Pattern::Compare(Relation::Less)),
+        0,
+        "{score:?}"
+    );
+    assert_eq!(
+        score.count(Pattern::Compare(Relation::Equal)),
+        4,
+        "{score:?}"
+    );
 }
 
 /// Five constructors share the last arm.
@@ -94,8 +111,16 @@ fn arm_of_several_tags_is_tested_last() {
         ",
     );
     let score = emitted.function("score");
-    assert_eq!(score.count("= Less "), 0, "{score:?}");
-    assert_eq!(score.count("= Equal "), 4, "{score:?}");
+    assert_eq!(
+        score.count(Pattern::Compare(Relation::Less)),
+        0,
+        "{score:?}"
+    );
+    assert_eq!(
+        score.count(Pattern::Compare(Relation::Equal)),
+        4,
+        "{score:?}"
+    );
 }
 
 #[test]
@@ -122,8 +147,16 @@ fn disjoint_ranges_share_sorted_bounds() {
         ",
     );
     let score = emitted.function("score");
-    assert_eq!(score.count("= Less "), 7, "{score:?}");
-    assert_eq!(score.count("= Equal "), 1, "{score:?}");
+    assert_eq!(
+        score.count(Pattern::Compare(Relation::Less)),
+        7,
+        "{score:?}"
+    );
+    assert_eq!(
+        score.count(Pattern::Compare(Relation::Equal)),
+        1,
+        "{score:?}"
+    );
 }
 
 #[test]

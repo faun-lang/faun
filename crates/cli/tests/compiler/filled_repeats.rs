@@ -1,7 +1,7 @@
 //! A value repeated onto an empty list, as `List.repeat` does, is one fresh
 //! buffer and one fill, for an element of one byte.
 
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, Ran, faun};
 
 /// `count` flags and bytes, some struck out, read back.
@@ -47,7 +47,7 @@ fn repeats_alike_on_every_target() {
 #[test]
 fn fills_a_repeated_byte() {
     let emitted = Emitted::of(Stage::Claims, REPEATED);
-    assert!(emitted.count("buffer_repeat") > 0);
+    assert!(emitted.count(Pattern::BufferRepeat) > 0);
 }
 
 /// A natural takes a word, which a byte fill does not write.
@@ -63,5 +63,5 @@ fn pushes_a_repeated_natural() {
         )
         "#,
     );
-    assert_eq!(emitted.count("buffer_repeat"), 0);
+    assert_eq!(emitted.count(Pattern::BufferRepeat), 0);
 }

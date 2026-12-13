@@ -9,8 +9,9 @@
 
 use crate::support;
 use crate::support::assert_gap;
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage, bounded};
 use crate::support::step_cost::{STEPS, StepCost};
+use faun_machine::ir::Class;
 
 const INTERPOLATION: &str = r#"
     main!(host) -> (
@@ -46,9 +47,9 @@ const SINGLETON: &str = "
 fn a_byte_joined_to_the_end_is_appended_without_a_temporary() {
     let emitted = Emitted::of(Stage::Claims, SINGLETON);
     let main = emitted.function("main!");
-    assert_eq!(main.count("= buffer_append "), 3);
-    assert_eq!(main.count("= buffer_push "), 0);
-    assert_eq!(main.count("= buffer_extend "), 0);
+    assert_eq!(main.count(Pattern::BufferAppend), 3);
+    assert_eq!(main.count(Pattern::BufferPush), 0);
+    assert_eq!(main.count(Pattern::BufferExtend), 0);
 }
 
 #[test]
@@ -58,7 +59,7 @@ fn a_byte_piece_with_another_reader_stays_materialized() {
         "piece = [byte]\n      host.stdout.write_all!(piece)",
     );
     let emitted = Emitted::of(Stage::Claims, &source);
-    assert!(emitted.function("main!").count("= buffer_extend ") > 0);
+    assert!(emitted.function("main!").count(Pattern::BufferExtend) > 0);
 }
 
 #[test]
@@ -68,7 +69,7 @@ fn a_byte_piece_built_before_an_effect_stays_materialized() {
         "piece = [byte]\n      host.print!(\"begin\")",
     );
     let emitted = Emitted::of(Stage::Claims, &source);
-    assert!(emitted.function("main!").count("= buffer_extend ") > 0);
+    assert!(emitted.function("main!").count(Pattern::BufferExtend) > 0);
 }
 
 const MAPPED_BYTE: &str = "
@@ -86,8 +87,8 @@ const MAPPED_BYTE: &str = "
 fn a_mapped_byte_piece_is_appended_after_the_first_iteration() {
     let emitted = Emitted::of(Stage::Claims, MAPPED_BYTE);
     let main = emitted.function("main!");
-    assert_eq!(main.count("= buffer_append "), 3);
-    assert_eq!(main.count("= buffer_extend "), 1);
+    assert_eq!(main.count(Pattern::BufferAppend), 3);
+    assert_eq!(main.count(Pattern::BufferExtend), 1);
 }
 
 #[test]
@@ -97,16 +98,16 @@ fn a_mapped_piece_of_unproven_length_stays_materialized() {
         "if byte == 0 then [] else [U8.wrap(byte.to_nat() + 1), byte]",
     );
     let emitted = Emitted::of(Stage::Claims, &source);
-    assert_eq!(emitted.function("main!").count("= buffer_extend "), 2);
+    assert_eq!(emitted.function("main!").count(Pattern::BufferExtend), 2);
 }
 
 #[test]
 fn bounded_decimals_are_written_in_the_join() {
     let emitted = Emitted::of(Stage::Target, DECIMAL);
     let main = emitted.function("main!");
-    assert_eq!(main.count("call seq.decimal_length("), 1);
-    assert_eq!(main.count("call nat_decimal_onto("), 0);
-    assert_eq!(main.count("call seq.concat_bytes("), 1);
+    assert_eq!(main.calls("seq.decimal_length"), 1);
+    assert_eq!(main.calls("nat_decimal_onto"), 0);
+    assert_eq!(main.calls("seq.concat_bytes"), 1);
 }
 
 #[test]
@@ -114,9 +115,9 @@ fn writes_a_decimal_with_a_folded_length_in_the_join() {
     let source = DECIMAL.replace("input % 1000", "input % 10");
     let emitted = Emitted::of(Stage::Target, &source);
     let main = emitted.function("main!");
-    assert_eq!(main.count("call seq.decimal_length("), 0);
-    assert_eq!(main.count("call nat_decimal_onto("), 0);
-    assert_eq!(main.count("call seq.concat_bytes("), 1);
+    assert_eq!(main.calls("seq.decimal_length"), 0);
+    assert_eq!(main.calls("nat_decimal_onto"), 0);
+    assert_eq!(main.calls("seq.concat_bytes"), 1);
 }
 
 #[test]
@@ -126,15 +127,15 @@ fn a_prefix_shorter_than_the_decimal_keeps_its_formatter() {
         "piece = Str.from_utf8(n.to_str().to_utf8().take(1)).ok_or(\"\")",
     );
     let emitted = Emitted::of(Stage::Target, &source);
-    assert!(emitted.function("main!").count("call nat_decimal_onto(") > 0);
+    assert!(emitted.function("main!").calls("nat_decimal_onto") > 0);
 }
 
 #[test]
 fn decimal_joins_on_the_6502_keep_their_existing_formatter() {
     let emitted = Emitted::of_target(Stage::Claims, "mos6502-sim65", DECIMAL);
     let main = emitted.function("main!");
-    assert!(main.count("call nat_decimal_onto(") > 0);
-    assert!(main.count("call List.all(") > 0);
+    assert!(main.calls("nat_decimal_onto") > 0);
+    assert!(main.calls("List.all") > 0);
 }
 
 #[test]
@@ -148,10 +149,10 @@ fn unbounded_decimal_selects_its_writer_at_runtime() {
     "#;
     let emitted = Emitted::of(Stage::Target, source);
     let main = emitted.function("main!");
-    assert_eq!(main.count("call seq.decimal_length("), 1);
-    assert_eq!(main.count("call nat_decimal_onto("), 1);
-    assert_eq!(main.count("call seq.concat_bytes("), 1);
-    assert_eq!(main.count("call nat.from_word(9223372036854775808)"), 0);
+    assert_eq!(main.calls("seq.decimal_length"), 1);
+    assert_eq!(main.calls("nat_decimal_onto"), 1);
+    assert_eq!(main.calls("seq.concat_bytes"), 1);
+    assert_eq!(main.count(Pattern::CallWith("nat.from_word", 1 << 63)), 0);
 }
 
 #[test]
@@ -179,8 +180,8 @@ fn repeating_an_unbounded_decimal_keeps_its_formatter() {
     "#;
     let emitted = Emitted::of(Stage::Target, source);
     let main = emitted.function("main!");
-    assert!(main.count("call nat_decimal_onto(") > 0);
-    assert_eq!(main.count("call seq.decimal_length("), 0);
+    assert!(main.calls("nat_decimal_onto") > 0);
+    assert_eq!(main.calls("seq.decimal_length"), 0);
 }
 
 const SIGNED_DECIMAL: &str = r#"
@@ -196,9 +197,9 @@ const SIGNED_DECIMAL: &str = r#"
 fn a_signed_decimal_is_written_in_the_join() {
     let emitted = Emitted::of(Stage::Target, SIGNED_DECIMAL);
     let main = emitted.function("main!");
-    assert_eq!(main.count("call seq.decimal_length("), 1);
-    assert_eq!(main.count("call nat_decimal_onto("), 1);
-    assert_eq!(main.count("call seq.concat_bytes("), 1);
+    assert_eq!(main.calls("seq.decimal_length"), 1);
+    assert_eq!(main.calls("nat_decimal_onto"), 1);
+    assert_eq!(main.calls("seq.concat_bytes"), 1);
 }
 
 #[test]
@@ -208,10 +209,7 @@ fn a_signed_decimal_with_a_second_reader_is_materialized() {
         "piece = n.to_str()\n      host.print!(piece)",
     );
     let emitted = Emitted::of(Stage::Target, &source);
-    assert_eq!(
-        emitted.function("main!").count("call seq.decimal_length("),
-        0
-    );
+    assert_eq!(emitted.function("main!").calls("seq.decimal_length"), 0);
 }
 
 #[test]
@@ -242,7 +240,7 @@ fn decimal_pieces_with_another_reader_stay_materialized() {
         "piece = n.to_str()\n      host.print!(piece)",
     );
     let emitted = Emitted::of(Stage::Target, &source);
-    assert!(emitted.function("main!").count("call nat_decimal_onto(") > 0);
+    assert!(emitted.function("main!").calls("nat_decimal_onto") > 0);
 }
 
 #[test]
@@ -252,7 +250,7 @@ fn decimal_pieces_built_before_an_effect_stay_materialized() {
         "piece = n.to_str()\n      host.print!(\"begin\")",
     );
     let emitted = Emitted::of(Stage::Target, &source);
-    assert!(emitted.function("main!").count("call nat_decimal_onto(") > 0);
+    assert!(emitted.function("main!").calls("nat_decimal_onto") > 0);
 }
 
 #[test]
@@ -269,34 +267,34 @@ fn a_digit_buffer_with_unproved_bytes_keeps_the_ascii_test() {
         )
         "#,
     );
-    assert!(emitted.function("main!").count("call List.all(") > 0);
+    assert!(emitted.function("main!").calls("List.all") > 0);
 }
 
 #[test]
 fn interpolation_reserves_one_buffer() {
     let emitted = Emitted::of(Stage::Claims, INTERPOLATION);
-    assert_eq!(emitted.count("= buffer_concat "), 1);
-    assert_eq!(emitted.count("= buffer_extend "), 0);
+    assert_eq!(emitted.count(Pattern::BufferConcat), 1);
+    assert_eq!(emitted.count(Pattern::BufferExtend), 0);
     let target = Emitted::of(Stage::Target, INTERPOLATION);
-    assert_eq!(target.function("main!").count("call seq.concat_bytes("), 1);
-    assert_eq!(target.function("main!").count("call seq.move("), 0);
-    assert_eq!(target.function("main!").count("frame 80 align 8"), 1);
+    assert_eq!(target.function("main!").calls("seq.concat_bytes"), 1);
+    assert_eq!(target.function("main!").calls("seq.move"), 0);
+    assert_eq!(target.function("main!").count(Pattern::Frame(80, 8)), 1);
 }
 
 #[test]
 fn only_unbounded_byte_sums_check_for_wrap() {
     let x86 = Emitted::of(Stage::Target, INTERPOLATION);
-    assert_eq!(x86.function("seq.concat_bytes").count("call nat.fail("), 0);
+    assert_eq!(x86.function("seq.concat_bytes").calls("nat.fail"), 0);
     let long = INTERPOLATION.replace("[${a} and ${b}]", "[${a} and ${b} then ${a} then ${b}]");
     let wasm = Emitted::of_target(Stage::Target, "wasm32-wasi", &long);
-    assert!(wasm.function("seq.concat_bytes").count("call nat.fail(") > 0);
+    assert!(wasm.function("seq.concat_bytes").calls("nat.fail") > 0);
 }
 
 #[test]
 fn short_interpolation_keeps_its_joins_on_wasm32() {
     let wasm = Emitted::of_target(Stage::Target, "wasm32-wasi", INTERPOLATION);
     assert!(!wasm.has("seq.concat_bytes"));
-    assert!(wasm.function("main!").count("call seq.join.0(") > 0);
+    assert!(wasm.function("main!").calls("seq.join.0") > 0);
 }
 
 #[test]
@@ -313,8 +311,8 @@ fn short_chain_keeps_a_join_routine_already_needed_elsewhere() {
         )
         "#,
     );
-    assert_eq!(emitted.count("= buffer_concat "), 0);
-    assert_eq!(emitted.count("= buffer_extend "), 5);
+    assert_eq!(emitted.count(Pattern::BufferConcat), 0);
+    assert_eq!(emitted.count(Pattern::BufferExtend), 5);
 }
 
 #[test]
@@ -332,8 +330,8 @@ fn prefix_with_another_reader_is_kept() {
         )
         "#,
     );
-    assert_eq!(emitted.count("= buffer_concat "), 0);
-    assert_eq!(emitted.count("= buffer_extend "), 3);
+    assert_eq!(emitted.count(Pattern::BufferConcat), 0);
+    assert_eq!(emitted.count(Pattern::BufferExtend), 3);
 }
 
 #[test]
@@ -350,8 +348,8 @@ fn concatenation_stays_before_an_effect() {
         )
         "#,
     );
-    assert_eq!(emitted.count("= buffer_concat "), 0);
-    assert_eq!(emitted.count("= buffer_extend "), 3);
+    assert_eq!(emitted.count(Pattern::BufferConcat), 0);
+    assert_eq!(emitted.count(Pattern::BufferExtend), 3);
 }
 
 /// x86-64 returns six results in registers, so a record of three numbers
@@ -388,11 +386,13 @@ fn record_is_returned_as_its_fields() {
         ",
     );
     let span = emitted.function("span");
+    assert_eq!(span.params(), &[Class::Address]);
+    assert_eq!(span.returns(), &[bounded(u64::from(u32::MAX)); 3]);
     assert_eq!(
-        span.signature(),
-        "span(v0: address) -> (0..4294967295, 0..4294967295, 0..4294967295)"
+        span.count(Pattern::CallPrefix("nat.allocate")),
+        0,
+        "{span:?}"
     );
-    assert_eq!(span.count("call nat.allocate"), 0, "{span:?}");
 }
 
 /// An entry is two numbers of four bytes and one of one.
