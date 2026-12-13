@@ -2,7 +2,7 @@ use super::test_support::returned;
 use super::{Binary, Class, Offset, Op, Program, Width, common::common, validate};
 
 fn checked(source: &Program) -> Program {
-    let result = common(source);
+    let result = common(source.clone());
     let outcomes: Vec<_> = [source, &result]
         .into_iter()
         .map(|p| {
@@ -232,4 +232,58 @@ fn shares_comparisons_with_equal_natural_constants() {
     });
     let optimized = checked(&p);
     assert_eq!(count(&optimized, |op| matches!(op, Op::Compare { .. })), 1);
+}
+
+#[test]
+fn redirects_calls_and_returns_without_renumbering_survivors() {
+    let (mut p, main) = Program::new("main");
+    let identity = p.declare("identity", &[Class::Word], &[Class::Word]);
+    p.define(identity, |b, args| b.ret(&[args[0]]));
+    p.define(main, |b, _| {
+        let x = b.constant(Class::Word, 4);
+        let first = b.binary(Binary::Mul, x, x);
+        let repeated = b.binary(Binary::Mul, x, x);
+        let result = b.call_one(identity, &[repeated]);
+        let _ = b.binary(Binary::Add, first, result);
+        b.ret(&[repeated]);
+    });
+    let root = p.function(main).body().unwrap();
+    let optimized = checked(&p);
+    let (_, product) = p.walk(root).nth(1).unwrap();
+    let (Op::Call { args, .. }, result) = optimized.walk(root).nth(2).unwrap() else {
+        panic!("expected the call immediately after the product");
+    };
+    assert_eq!(result, p.walk(root).nth(3).unwrap().1);
+    assert_eq!(optimized.values(*args), product);
+    assert_eq!(
+        optimized.values(optimized.region(root).terminator.unwrap().values),
+        product
+    );
+}
+
+#[test]
+fn clearing_a_full_table_in_one_arm_keeps_its_values_local() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let x = b.constant(Class::Word, 1);
+        let test = b.binary(Binary::Mul, x, x);
+        let result = b.if_(
+            test,
+            &[Class::Word],
+            |b| {
+                let mut product = test;
+                for _ in 1..super::common::MAX_EXPRESSIONS {
+                    product = b.binary(Binary::Mul, product, x);
+                }
+                let local = b.binary(Binary::Mul, x, test);
+                b.yield_(&[local]);
+            },
+            |b| {
+                let other = b.binary(Binary::Mul, x, test);
+                b.yield_(&[other]);
+            },
+        );
+        b.ret(&result);
+    });
+    validate(&common(p)).unwrap();
 }
