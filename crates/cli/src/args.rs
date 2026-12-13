@@ -9,7 +9,7 @@ use bpaf::{
 use faun_frontend::platform::DebugMode;
 use faun_machine::targets::{SymbolTable, Target};
 
-use crate::{NATIVE, TARGETS};
+use crate::targets;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ReportCommand {
@@ -470,20 +470,9 @@ fn target() -> impl Parser<&'static dyn Target> {
     long("target")
         .help("Machine to compile for")
         .argument::<String>("TARGET")
-        .parse(|name| {
-            TARGETS
-                .into_iter()
-                .find(|target| target.name() == name)
-                .ok_or_else(expected_targets)
-        })
-        .fallback_with(|| NATIVE.ok_or(NO_NATIVE))
+        .parse(|name| targets::named(&name))
+        .fallback_with(|| targets::NATIVE.ok_or(NO_NATIVE))
         .debug_fallback()
 }
 
 const NO_NATIVE: &str = "this machine is not a target, so `--target` is needed";
-
-fn expected_targets() -> String {
-    let names = TARGETS.map(Target::name);
-    let (last, others) = names.split_last().expect("the compiler has a target");
-    format!("expected {} or {last}", others.join(", "))
-}
