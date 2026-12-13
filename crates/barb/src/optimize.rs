@@ -170,7 +170,9 @@ const CLEANUP: &[Pass] = &[
 // Count callers only after sweeping unreachable definitions. Replacing a
 // walk can make more definitions unreachable.
 fn slices(program: &mut Program) {
-    if super::slice::slices(program) == super::slice::Slices::Written {
+    let runs = super::slice::slices(program);
+    if !runs.is_empty() {
+        super::fuse::runs(program, &runs);
         super::sweep::sweep(program);
     }
 }
