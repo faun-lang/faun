@@ -1,34 +1,46 @@
 Target x86_64-linux
 Types
-List<Str>: three words (buffer, start, length), 24 bytes. heap element holds 24 bytes, header 48 bytes: block size, count, capacity and flag, first live slot, end of live slots, variant
-  Why: slices share a buffer, and fields have independent byte positions.
+List<Str>: three words (buffer, start, length), 24 bytes
+  Barb: Cons field 1 (Str): 1..2
+  Why: slices share a buffer
+  heap element holds 24 bytes, header 48 bytes: block size, count, capacity and flag, first live slot, end of live slots, variant
+    Why: fields have independent byte positions
     Skipped bit packing: bit packing leaves the stride unchanged
   image element holds 24 bytes, header 48 bytes: block size, count, capacity and flag, first live slot, end of live slots, variant
     Why: fields have independent byte positions
     Skipped bit packing: bit packing leaves the stride unchanged
-List<U8>: three words (buffer, start, length), 24 bytes. image element holds 1 byte, header 24 bytes: block size, count, capacity
-  Why: slices share a buffer, and fields have independent byte positions.
+List<U8>: three words (buffer, start, length), 24 bytes
+  Barb: Cons field 1 (U8): 97..99
+  Why: slices share a buffer
+  image element holds 1 byte, header 24 bytes: block size, count, capacity
+    Why: fields have independent byte positions
     Skipped bit packing: no runtime writes to this shape
 Nat: scalar
   Why: scalar width follows the value's bounds
 Result<Str, [OutOfBounds]>: tag and shared fields, 25 bytes. Tag comes first
+  Barb: Ok field 1 (Str): 1..2
+  Barb: Err field 1 ([OutOfBounds]): 0
   Why: acyclic sum fits the slot limit
-Str: three words (buffer, start, length), 24 bytes. image element holds 1 byte, header 24 bytes: block size, count, capacity
-  Why: slices share a buffer, and fields have independent byte positions.
+Str: three words (buffer, start, length), 24 bytes
+  Barb: Str field 1 (List<U8>): length 0..2
+  Why: slices share a buffer
+  image element holds 1 byte, header 24 bytes: block size, count, capacity
+    Why: fields have independent byte positions
     Skipped bit packing: no runtime writes to this shape
 U8: scalar
+  Barb: U8 field 1 (Nat): 0..2
   Why: scalar width follows the value's bounds
 
 Functions
 main!
-  result 1: word (copied at program entry)
+  result 1: word (copied at program entry), by value
+  Storage: extend buffer, may reuse storage or allocate (1 site)
 texts
+  Barb: pure, parameter v1: length 0..140737488355327, result: length 1..140737488355327
   result can be built in the region of parameter 2
 
 Destination calls
 start main! calling texts at line 13 of strings.fn: result may build in a region owned here, reset on exit edges of generated expression 20
-
-Specialized functions
 
 Stored list families
 Family 1
