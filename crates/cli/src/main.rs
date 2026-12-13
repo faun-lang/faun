@@ -64,12 +64,14 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             source,
             debug,
         } => test(&source, target, debug, reports)?,
+        Command::ListPasses => emit::list_passes(),
         Command::Emit {
+            after,
             target,
             stage,
             source,
             only,
-        } => emit::emit(stage, &source, target, only.as_deref())?,
+        } => emit::emit(stage, &source, target, only.as_deref(), after.as_deref())?,
         Command::Report(command) => return report::report(command, reports),
         Command::Bundle {
             target,

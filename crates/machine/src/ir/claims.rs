@@ -20,12 +20,16 @@ pub(crate) fn insert(
     word_bits: u16,
     heap: super::natural::Heap,
     report: Option<&mut super::Report>,
+    watch: super::Watch<'_>,
 ) -> Program {
     let placed = place(source, word_bits, heap);
+    watch("place", &placed);
     if let Some(report) = report {
         report.observe_buffer_uses(&placed);
     }
-    elide(&placed, word_bits)
+    let elided = elide(&placed, word_bits);
+    watch("elide", &elided);
+    elided
 }
 
 /// Make ownership transfers explicit before legalizing managed values.

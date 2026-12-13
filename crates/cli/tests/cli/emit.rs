@@ -83,3 +83,37 @@ fn writes_constants_where_they_are_read() {
     assert!(!text.contains("= const "), "{text}");
     assert!(text.contains("= Sub v") && text.contains(", 1\n"), "{text}");
 }
+
+#[test]
+fn every_listed_pass_can_be_printed() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
+        .args(["emit", "--list-passes"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let list = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(list.lines().count(), 4);
+    for line in list.lines() {
+        let (stage, names) = line.split_once(": ").unwrap();
+        let mut last = String::new();
+        for name in names.split_whitespace() {
+            last = printed(&[stage, "--after", name]);
+            assert!(!last.is_empty(), "{stage} {name}");
+        }
+        assert_eq!(last, printed(&[stage]), "{stage}");
+    }
+}
+
+#[test]
+fn pass_selection_respects_stage_and_definition() {
+    let text = printed(&["barb", "--after", "inline", "--only", "squares"]);
+    assert!(text.starts_with("squares("), "{text}");
+    let ran = emitted(&["machine", "--after", "inline"]);
+    assert_ne!(ran.status, Some(0));
+    assert!(
+        ran.stderr.contains("no pass named `inline` in machine"),
+        "{}",
+        ran.stderr
+    );
+    assert!(ran.stderr.contains("simplify"));
+}
