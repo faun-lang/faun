@@ -21,28 +21,25 @@ pub(crate) fn emit(
     target: &dyn Target,
     only: Option<&str>,
 ) -> Result<(), Diagnostic> {
-    let barb = faun_frontend::lower_to_barb_using(
-        source,
-        &faun_driver::platform(target),
-        resolve_packages(source)?,
-    )?
-    .output;
-    let barb = faun_driver::optimize(barb, target);
+    let platform = faun_driver::platform(target);
+    let packages = resolve_packages(source)?;
+    let checked = faun_frontend::lower_to_barb_using(source, &platform, packages)?;
+    let barb = faun_driver::optimize(checked.output, target);
     let machine = || faun_driver::lower_to_machine_ir(&barb, target);
     let text = match stage {
-        Stage::Barb => match only {
-            Some(name) => barb_definition(&barb.render(), name)?,
-            None => barb.render(),
-        },
+        Stage::Barb => {
+            let text = barb.render();
+            match only {
+                Some(name) => barb_definition(&text, name)?,
+                None => text,
+            }
+        }
         Stage::Machine => rendered(&machine()?, only)?,
-        Stage::Claims => rendered(
-            &faun_machine::ir::elide_claims(
-                &faun_machine::ir::place_claims(&machine()?, target.word(), target.heap()),
-                target.word(),
-            ),
-            only,
-        )?,
-        Stage::Target => rendered(&target.prepare(&machine()?).map_err(Diagnostic::new)?, only)?,
+        Stage::Claims => rendered(&target.with_claims(&machine()?), only)?,
+        Stage::Target => {
+            let prepared = target.prepare(&machine()?).map_err(Diagnostic::new)?;
+            rendered(&prepared, only)?
+        }
     };
     print!("{text}");
     Ok(())

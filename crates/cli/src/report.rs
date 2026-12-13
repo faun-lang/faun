@@ -4,7 +4,8 @@ use faun_frontend::diagnostic::Diagnostic;
 use faun_machine::ir::Report;
 
 use crate::args::{ReportCommand, Reports};
-use crate::{report_warnings, resolve_packages};
+use crate::diagnostics::report_warnings;
+use crate::resolve_packages;
 
 pub(crate) fn report(command: ReportCommand, reports: Reports) -> Result<ExitCode, Diagnostic> {
     let ReportCommand {
@@ -17,18 +18,12 @@ pub(crate) fn report(command: ReportCommand, reports: Reports) -> Result<ExitCod
         &faun_driver::platform(target).with_source_locations(),
         resolve_packages(&source)?,
     )?;
-    let barb = faun_driver::optimize(report_warnings(checked, reports)?, target);
+    let barb = report_warnings(checked, reports)?;
     let mut report = Report::default();
     if runtime {
         report.include_runtime();
     }
-    report.variants(barb.program());
-    let machine =
-        faun_machine::lower_to_machine_ir_reported(&barb, &target.routines(), &mut report)
-            .map_err(Diagnostic::compiler_bug)?;
-    target
-        .prepare_reported(&machine, &mut report)
-        .map_err(Diagnostic::new)?;
+    faun_driver::report(barb, target, &mut report)?;
     println!("Target {}", target.name());
     print!("{report}");
     Ok(ExitCode::SUCCESS)
