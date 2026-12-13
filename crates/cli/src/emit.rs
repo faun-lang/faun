@@ -10,7 +10,7 @@ use faun_frontend::diagnostic::Diagnostic;
 use faun_machine::ir::{Detail, Program, Rendering};
 use faun_machine::targets::Target;
 
-use crate::args::Stage;
+use crate::args::{EmitCommand, Stage};
 use crate::resolve_packages;
 
 impl Stage {
@@ -101,13 +101,36 @@ pub(crate) fn visit(
     Ok(())
 }
 
-pub(crate) fn emit(
-    stage: Stage,
+pub(crate) fn facts(
     source: &Path,
     target: &dyn Target,
     only: Option<&str>,
-    after: Option<&str>,
 ) -> Result<(), Diagnostic> {
+    let platform = faun_driver::platform(target);
+    let checked = faun_frontend::lower_to_barb_using(source, &platform, resolve_packages(source)?)?;
+    let optimized = faun_driver::optimize(checked.output, target);
+    let text = optimized.render_facts(only);
+    if let Some(name) = only
+        && text.is_empty()
+    {
+        return Err(
+            Diagnostic::new(format!("no type or function named `{name}`"))
+                .help("run faun facts without --only to list all names"),
+        );
+    }
+    println!("Target {}", target.name());
+    print!("{text}");
+    Ok(())
+}
+
+pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
+    let stage = command.stage;
+    let after = command.after.as_deref();
+    let only = command.only.as_deref();
+    if command.facts && (stage != Stage::Barb || after.is_some_and(|pass| pass != "for-target")) {
+        return Err(Diagnostic::new("--facts requires final optimized Barb")
+            .help("use faun emit barb PATH --facts without --after"));
+    }
     let passes = stage.passes();
     let pass = after.unwrap_or_else(|| passes.last().expect("each stage has passes"));
     if !passes.contains(&pass) {
@@ -117,9 +140,18 @@ pub(crate) fn emit(
         );
     }
     let mut output = None;
-    visit(stage, source, target, |name, view| {
+    visit(stage, &command.source, command.target, |name, view| {
         if name == pass {
-            output = Some(view.render(only));
+            output = Some(match view {
+                View::Optimized(program) if command.facts => {
+                    let text = program.render_annotated();
+                    match only {
+                        Some(name) => barb_definition(&text, name),
+                        None => Ok(text),
+                    }
+                }
+                _ => view.render(only),
+            });
         }
     })?;
     let text =

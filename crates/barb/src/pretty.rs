@@ -1,10 +1,12 @@
 //! Rendering a program as text, so that one can be read.
 
+mod facts;
+
 use std::fmt::Write;
 
 use super::model::{Body, ConstId, Expr, ExprId, FnId, Range, Symbol, TypeId};
 use super::program::Program;
-use super::{Facts, Operation, SequenceOperation, TagConversion};
+use super::{Facts, Operation, Optimized, SequenceOperation, TagConversion};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IntrinsicTraversal {
@@ -16,22 +18,27 @@ impl Program {
     /// The whole program: its types, then its functions.
     #[must_use]
     pub fn render(&self) -> String {
-        self.rendered(None)
+        self.rendered(None, None)
     }
 
     /// The same, each definition `facts` recognizes as an operation shown
     /// as that operation rather than its body.
     #[must_use]
     pub(crate) fn render_analyzed(&self, facts: &Facts) -> String {
-        self.rendered(Some(facts))
+        self.rendered(Some(facts), None)
     }
 
-    fn rendered(&self, facts: Option<&Facts>) -> String {
+    fn rendered(&self, facts: Option<&Facts>, notes: Option<&Optimized>) -> String {
         let mut out = String::new();
         for id in 0..self.types().len() {
             let id = TypeId::at(id);
             if !self.type_(id).is_inline() {
                 self.render_type(id, &mut out);
+                if let Some(analysis) = notes {
+                    for line in analysis.facts().field_summary(self, id) {
+                        let _ = writeln!(out, "  # {line}");
+                    }
+                }
             }
         }
         let shown = self.shown(facts);
@@ -40,7 +47,7 @@ impl Program {
             let id = FnId::at(at);
             if shown {
                 out.push('\n');
-                self.render_function(id, facts, &mut out);
+                self.render_function(id, facts, notes, &mut out);
             } else {
                 hidden.push(self.name(self.function(id).name));
             }
@@ -138,7 +145,13 @@ impl Program {
         };
     }
 
-    fn render_function(&self, id: FnId, facts: Option<&Facts>, out: &mut String) {
+    fn render_function(
+        &self,
+        id: FnId,
+        facts: Option<&Facts>,
+        notes: Option<&Optimized>,
+        out: &mut String,
+    ) {
         let function = self.function(id);
         let params: Vec<String> = self
             .parameter_names(id)
@@ -152,22 +165,27 @@ impl Program {
             params.join(", "),
             self.name(self.type_(function.result).name)
         );
-        if let Some(operation) = self.operation_name(id, facts) {
-            let _ = writeln!(out, " <{operation}>");
-            return;
-        }
-        match function.body() {
-            Some(body) => {
-                out.push('\n');
-                let locals = self.parameter_names(id).map(str::to_owned).collect();
-                BodyPrinter {
-                    program: self,
-                    locals,
-                    out,
-                }
-                .body(body, 1);
+        let operation = self.operation_name(id, facts);
+        let body = function.body();
+        match (&operation, body) {
+            (Some(op), _) => {
+                let _ = writeln!(out, " <{op}>");
             }
-            None => out.push_str(" <external>\n"),
+            (None, None) => out.push_str(" <external>\n"),
+            (None, Some(_)) => out.push('\n'),
+        }
+        if let Some(analysis) = notes {
+            analysis.write_facts(id, "  # ", out);
+        }
+        if let (None, Some(body)) = (operation, body) {
+            let locals = self.parameter_names(id).map(str::to_owned).collect();
+            BodyPrinter {
+                program: self,
+                locals,
+                out,
+                notes: notes.map(Optimized::facts),
+            }
+            .body(body, 1);
         }
     }
 
@@ -240,6 +258,7 @@ impl Program {
 struct BodyPrinter<'a> {
     program: &'a Program,
     locals: Vec<String>,
+    notes: Option<&'a Facts>,
     out: &'a mut String,
 }
 
@@ -290,6 +309,14 @@ impl BodyPrinter<'_> {
                     self.locals.truncate(base);
                 }
                 return;
+            }
+        }
+        if let Some(facts) = self.notes {
+            if let Some(range) = facts::interval(facts.expression_bounds(id)) {
+                let _ = write!(self.out, "  # {range}");
+            }
+            if facts.is_exact_difference(id) {
+                self.out.push_str("  # exact subtraction");
             }
         }
         self.out.push('\n');
