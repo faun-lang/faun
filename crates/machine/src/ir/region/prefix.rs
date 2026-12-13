@@ -79,7 +79,7 @@ fn stored(p: &Program, region: RegionId, slice: &[ValueId], cell: Class) -> bool
                 .iter()
                 .any(|&arm| p.outgoing(arm) == slice) =>
             {
-                checked = results
+                checked = results;
             }
             Op::Cell { fields, .. }
                 if p.class(results[0]) == cell
@@ -218,6 +218,11 @@ impl Scan<'_> {
                 _ => return false,
             }
         }
+        self.predicates(&checked, first, append)
+    }
+
+    fn predicates(&self, checked: &Set<RegionId>, first: ValueId, append: [ValueId; 2]) -> bool {
+        let p = self.p;
         regions(p, self.body)
             .filter(|id| !checked.contains(id))
             .all(|id| {
@@ -262,7 +267,7 @@ impl Pass for Prefixes {
                 let mut args = r.args(initial);
                 args.copy_within(0..2, 3);
                 let values = b.loop_(&args, &r.classes(results), |b, params| {
-                    r.region(b, body, params, self)
+                    r.region(b, body, params, self);
                 });
                 r.stand(results, &values);
             }
