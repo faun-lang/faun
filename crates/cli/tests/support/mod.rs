@@ -87,6 +87,10 @@ impl Package {
         self.0.join("main.fn")
     }
 
+    pub(crate) fn compile(&self) -> Executable {
+        Executable::load(&self.entry())
+    }
+
     pub(crate) fn run(&self) -> u32 {
         run_file(&self.entry(), &[]).status
     }
@@ -234,19 +238,7 @@ pub(crate) struct Counted {
 }
 
 pub(crate) fn run_counting_fuel(entry: &std::path::Path, input: &[u8]) -> Counted {
-    let mut barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
-        .unwrap_or_else(|error| panic!("{}", error.message));
-    let mut streams = Streams {
-        input: input.iter().copied().collect(),
-        ..Streams::default()
-    };
-    let Spent { status, fuel, .. } = try_run_spending(&mut barb, &mut streams, 100_000_000)
-        .unwrap_or_else(|error| panic!("{error:?}"));
-    Counted {
-        status,
-        written: String::from_utf8(streams.output).expect("text written"),
-        fuel,
-    }
+    Executable::load(entry).count_fuel(input)
 }
 
 /// Checks a behaviour the compiler does not have yet, named by a test whose
@@ -285,27 +277,7 @@ impl Called {
 }
 
 pub(crate) fn run_counting_calls(entry: &std::path::Path, input: &[u8]) -> Called {
-    let mut barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
-        .unwrap_or_else(|error| panic!("{}", error.message));
-    let mut streams = Streams {
-        input: input.iter().copied().collect(),
-        ..Streams::default()
-    };
-    let Spent {
-        status,
-        calls,
-        stored_bytes,
-        copies,
-        ..
-    } = try_run_spending(&mut barb, &mut streams, 100_000_000)
-        .unwrap_or_else(|error| panic!("{error:?}"));
-    Called {
-        status,
-        written: String::from_utf8(streams.output).expect("text written"),
-        stored_bytes,
-        copies,
-        calls,
-    }
+    Executable::load(entry).count_calls(input)
 }
 
 pub(crate) type Directory = BTreeMap<String, Vec<u8>>;
@@ -600,37 +572,104 @@ fn try_run_spending(
     streams: &mut Streams,
     fuel: u64,
 ) -> Result<Spent, Error> {
-    let optimized = faun_driver::optimize(std::mem::take(barb), &X86_64Linux);
-    let machine = faun_machine::lower_to_machine_ir(&optimized, &X86_64Linux.routines())
-        .unwrap_or_else(|error| panic!("{error}"));
-    let mut prepared = X86_64Linux
-        .prepare(&machine)
-        .unwrap_or_else(|error| panic!("{error}"));
-    streams.arguments = place_arguments(&mut prepared);
-    let evaluation = evaluate::evaluate(
-        &prepared,
-        prepared.entry(),
-        &[],
-        evaluate::Config {
-            fuel,
-            ..evaluate::Config::default()
-        },
-        streams,
-    )?;
-    let halted = evaluation.halted().expect("a program that exits");
-    let mut calls = BTreeMap::new();
-    for (function, &count) in prepared.functions().iter().zip(&evaluation.counts.calls) {
-        *calls
-            .entry(prepared.name(function.name).to_owned())
-            .or_default() += count;
+    Executable::prepare(std::mem::take(barb)).evaluate(streams, fuel)
+}
+
+/// Compile once per fixture. Each evaluation starts with fresh memory,
+/// streams and counters, even when two inputs use the same code.
+pub(crate) struct Executable {
+    program: faun_machine::ir::Program,
+    arguments: u64,
+}
+
+impl Executable {
+    fn load(entry: &std::path::Path) -> Self {
+        faun_standard::load();
+        let barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        Self::prepare(barb)
     }
-    Ok(Spent {
-        status: u32::try_from(&halted[0]).expect("a status"),
-        fuel: fuel - evaluation.fuel_remaining,
-        calls,
-        stored_bytes: evaluation.counts.stored_bytes,
-        copies: evaluation.counts.copies,
-    })
+
+    fn prepare(barb: barb::Program) -> Self {
+        let optimized = faun_driver::optimize(barb, &X86_64Linux);
+        let machine = faun_machine::lower_to_machine_ir(&optimized, &X86_64Linux.routines())
+            .unwrap_or_else(|error| panic!("{error}"));
+        let mut prepared = X86_64Linux
+            .prepare(&machine)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let arguments = place_arguments(&mut prepared);
+        Self {
+            program: prepared,
+            arguments,
+        }
+    }
+
+    pub(crate) fn count_fuel(&self, input: &[u8]) -> Counted {
+        let mut streams = Streams {
+            input: input.iter().copied().collect(),
+            ..Streams::default()
+        };
+        let Spent { status, fuel, .. } = self
+            .evaluate(&mut streams, 100_000_000)
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        Counted {
+            status,
+            written: String::from_utf8(streams.output).expect("text written"),
+            fuel,
+        }
+    }
+
+    pub(crate) fn count_calls(&self, input: &[u8]) -> Called {
+        let mut streams = Streams {
+            input: input.iter().copied().collect(),
+            ..Streams::default()
+        };
+        let Spent {
+            status,
+            calls,
+            stored_bytes,
+            copies,
+            ..
+        } = self
+            .evaluate(&mut streams, 100_000_000)
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        Called {
+            status,
+            written: String::from_utf8(streams.output).expect("text written"),
+            stored_bytes,
+            copies,
+            calls,
+        }
+    }
+
+    fn evaluate(&self, streams: &mut Streams, fuel: u64) -> Result<Spent, Error> {
+        streams.arguments = self.arguments;
+        let prepared = &self.program;
+        let evaluation = evaluate::evaluate(
+            prepared,
+            prepared.entry(),
+            &[],
+            evaluate::Config {
+                fuel,
+                ..evaluate::Config::default()
+            },
+            streams,
+        )?;
+        let halted = evaluation.halted().expect("a program that exits");
+        let mut calls = BTreeMap::new();
+        for (function, &count) in prepared.functions().iter().zip(&evaluation.counts.calls) {
+            *calls
+                .entry(prepared.name(function.name).to_owned())
+                .or_default() += count;
+        }
+        Ok(Spent {
+            status: u32::try_from(&halted[0]).expect("a status"),
+            fuel: fuel - evaluation.fuel_remaining,
+            calls,
+            stored_bytes: evaluation.counts.stored_bytes,
+            copies: evaluation.counts.copies,
+        })
+    }
 }
 
 impl Drop for Package {
