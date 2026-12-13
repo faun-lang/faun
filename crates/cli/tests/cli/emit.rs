@@ -91,9 +91,9 @@ fn every_listed_pass_can_be_printed() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    let list = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(list.lines().count(), 4);
-    for line in list.lines() {
+    let listing = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(listing.lines().count(), 4);
+    for line in listing.lines() {
         let (stage, names) = line.split_once(": ").unwrap();
         let mut last = String::new();
         for name in names.split_whitespace() {
