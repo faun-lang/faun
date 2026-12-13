@@ -870,3 +870,48 @@ fn split_skips_empty_fields_only_when_the_filter_is_its_only_reader() {
     assert_eq!(run(source, b"ab c"), "2\nab|c\n");
     assert_eq!(run(&both, b" ab  c def  "), "7\n3\nab|c|def\n");
 }
+
+const JOIN_SLICES: &str = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_utf8(read.ok_or([])).ok_or("")
+      host.println!(x.split("a").join("__"))
+      host.println!(x.split("b").join("XY"))
+      host.println!(x.split("a").join("__").split("b").join("XY"))
+      host.exit!(0)
+    )
+    "#;
+
+#[test]
+fn joining_private_slices_preserves_empty_fields_and_utf8() {
+    for target in ["mos6502-sim65", "wasm32-wasi", "x86_64-linux"] {
+        let code = Emitted::of_target(Stage::Claims, target, JOIN_SLICES);
+        assert_eq!(code.calls("seq.join_slices"), 4, "{target}");
+    }
+    let package = support::Package::new("joined", JOIN_SLICES);
+    for input in ["", "aa", "ab🙂ba", "élève", "baabaa", "ab"] {
+        let result = support::run_file(&package.entry(), input.as_bytes());
+        let a = input.replace('a', "__");
+        let b = input.replace('b', "XY");
+        let both = a.replace('b', "XY");
+        assert_eq!(result.status, 0);
+        assert_eq!(result.written, format!("{a}\n{b}\n{both}\n"));
+    }
+}
+
+#[test]
+fn joining_slices_keeps_a_list_with_another_reader() {
+    let source = JOIN_SLICES.replacen(
+        r#"host.println!(x.split("a").join("__"))"#,
+        r#"pieces = x.split("a")
+           host.println!(pieces.join("__"))
+           host.println!(pieces.len().to_str())"#,
+        1,
+    );
+    let code = Emitted::of(Stage::Claims, &source);
+    assert_eq!(code.calls("seq.join_slices"), 3);
+    let package = support::Package::new("shared", &source);
+    let result = support::run_file(&package.entry(), b"aab");
+    assert_eq!(result.status, 0);
+    assert_eq!(result.written, "____b\n3\naaXY\n____XY\n");
+}

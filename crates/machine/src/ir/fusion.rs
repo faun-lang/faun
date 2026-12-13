@@ -1,6 +1,7 @@
-//! Move a filter that discards empty slices to the two appends in a
-//! splitter. The accumulated list and its length must be private until
-//! that filter. Claims are placed on the surviving paths afterwards.
+//! Fuse a private list of slices with its filter or join before placing claims.
+mod join;
+pub(super) use join::joined;
+
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{
@@ -40,10 +41,10 @@ pub(super) fn nonempty(p: &Program) -> Option<Program> {
             let Some(shape) = scan.filter(filter) else {
                 continue;
             };
-            let Some(writes) = scan.producer(producer, seed, shape) else {
+            let Some(producer) = scan.producer(producer, seed, shape, Exit::Break) else {
                 continue;
             };
-            for (append, len) in writes {
+            for (append, len) in producer.writes {
                 plan.lengths.insert(append, len);
                 plan.replaced.insert(len);
             }
@@ -63,6 +64,11 @@ fn connected(p: &Program, values: &[ValueId], input: &[ValueId], output: &[Value
             .iter()
             .zip(output)
             .all(|(&a, &b)| p.class(a) == p.class(b))
+}
+
+struct Producer {
+    at: usize,
+    writes: [(ValueId, ValueId); 2],
 }
 
 struct Scan<'a> {
@@ -255,10 +261,11 @@ impl<'a> Scan<'a> {
         id: RegionId,
         seed: &[ValueId],
         shape: ShapeId,
-    ) -> Option<[(ValueId, ValueId); 2]> {
+        exit: Exit,
+    ) -> Option<Producer> {
         let p = self.p;
         let params = p.values(p.region(id).params);
-        let [finish, write, skip] = self.branches(id)?;
+        let [finish, write, skip] = self.branches(id, exit)?;
         let end = p.outgoing(finish);
         let Op::BufferAppend { operands, .. } = self.defs.op(*end.first()?)? else {
             return None;
@@ -288,10 +295,13 @@ impl<'a> Scan<'a> {
         }
         let first = self.write(write, p.outgoing(write).get(range)?, shape, source)?;
         let last = self.write(finish, end, shape, source)?;
-        Some([first, last])
+        Some(Producer {
+            at,
+            writes: [first, last],
+        })
     }
 
-    fn branches(&self, id: RegionId) -> Option<[RegionId; 3]> {
+    fn branches(&self, id: RegionId, exit: Exit) -> Option<[RegionId; 3]> {
         let p = self.p;
         let (
             &Op::If {
@@ -304,7 +314,7 @@ impl<'a> Scan<'a> {
         else {
             return None;
         };
-        if !self.exits(id, Exit::Break, results)
+        if !self.exits(id, exit, results)
             || p.region(finish).terminator?.exit != Exit::Yield
             || p.region(read).terminator.is_some()
         {
