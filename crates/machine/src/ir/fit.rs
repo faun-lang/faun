@@ -77,8 +77,10 @@ pub(crate) fn fit_if_needed(source: &Program, budget: Budget) -> Option<Program>
     if within(source, budget) {
         return None;
     }
-    let declared = declarations(source, budget);
+    let omitted = zero_arguments(source, budget);
+    let declared = declarations(source, budget, &omitted);
     let mut pass = Fit {
+        omitted,
         budget,
         entry: source.entry(),
         returns: budget.results,
@@ -109,9 +111,62 @@ fn within(source: &Program, budget: Budget) -> bool {
         })
 }
 
+/// A wide call can sometimes fit without a cell. Rematerialize word
+/// arguments that every caller passes as zero, e.g. the offset and length
+/// of an empty buffer. Keep the ordinary packing rule for tail calls.
+fn zero_arguments(source: &Program, budget: Budget) -> Vec<Vec<usize>> {
+    let mut omitted = vec![Vec::new(); source.functions.len()];
+    for (id, f) in source.functions.iter_enumerated() {
+        if id != source.entry() && f.external().is_none() && f.params.len() > budget.params {
+            for (i, c) in source.signature(f.params).iter().enumerate() {
+                if matches!(c, Class::Word | Class::Bounded(_)) {
+                    omitted[id.index()].push(i);
+                }
+            }
+        }
+    }
+    if omitted.iter().all(Vec::is_empty) {
+        return omitted;
+    }
+    let defs = source.definitions();
+    for region in &source.regions {
+        if let Some(Terminator {
+            exit: Exit::TailCall(id),
+            ..
+        }) = region.terminator
+        {
+            omitted[id.index()].clear();
+        }
+    }
+    let mut called = vec![false; omitted.len()];
+    for op in &source.ops {
+        if let Op::Call { function, args } = *op {
+            called[function.index()] = true;
+            let values = source.values(args);
+            omitted[function.index()]
+                .retain(|&i| matches!(defs.op(values[i]), Some(Op::Constant { value: 0 })));
+        }
+    }
+    for (id, f) in source.functions.iter_enumerated() {
+        let positions = &mut omitted[id.index()];
+        if !called[id.index()] || f.params.len() - positions.len() > budget.params {
+            positions.clear();
+        }
+    }
+    omitted
+}
+
+fn kept<T: Copy>(values: &[T], omit: &[usize]) -> Vec<T> {
+    values
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| (!omit.contains(&i)).then_some(v))
+        .collect()
+}
+
 /// Every declaration, with defined functions other than the entry packed
 /// to the budget. The pools are written afresh so no stale run survives.
-fn declarations(source: &Program, budget: Budget) -> Declarations {
+fn declarations(source: &Program, budget: Budget, omitted: &[Vec<usize>]) -> Declarations {
     let entry = source.entry();
     let mut declared = Declarations::of(source);
     declared.signature.clear();
@@ -121,7 +176,12 @@ fn declarations(source: &Program, budget: Budget) -> Declarations {
         let params = source.signature(function.params);
         let names = &source.parameters[function.parameters.range()];
         let packs = function.external().is_none() && id != entry;
-        let (params, names) = if packs && params.len() > budget.params {
+        let (params, names) = if !omitted[id.index()].is_empty() {
+            (
+                kept(params, &omitted[id.index()]),
+                kept(names, &omitted[id.index()]),
+            )
+        } else if packs && params.len() > budget.params {
             let kept = budget.params - 1;
             (
                 classes(&mut declared.types, params, budget.params),
@@ -147,6 +207,7 @@ fn declarations(source: &Program, budget: Budget) -> Declarations {
 }
 
 struct Fit {
+    omitted: Vec<Vec<usize>>,
     budget: Budget,
     entry: FunctionId,
     /// How many results the function being rebuilt may answer.
@@ -189,7 +250,13 @@ impl rewrite::Pass for Fit {
             Op::Call { function, args }
                 if rebuild.source().function(function).external().is_none() =>
             {
-                let args = pack(b, &rebuild.args(args), self.budget.params);
+                let args = rebuild.args(args);
+                let omit = &self.omitted[function.index()];
+                let args = if omit.is_empty() {
+                    pack(b, &args, self.budget.params)
+                } else {
+                    kept(&args, omit)
+                };
                 let result = b.call(function, &args);
                 unpack(b, &result, &rebuild.classes(results), self.budget.results)
             }
@@ -234,6 +301,14 @@ impl rewrite::Pass for Fit {
             return params.to_vec();
         }
         self.returns = self.budget.results;
+        let omit = &self.omitted[function.index()];
+        if !omit.is_empty() {
+            let mut all = params.to_vec();
+            for &i in omit {
+                all.insert(i, b.constant(source.signature(declared.params)[i], 0));
+            }
+            return all;
+        }
         unpack(
             b,
             params,
