@@ -41,6 +41,7 @@ pub fn accumulate(source: &Program) -> Program {
         return source.clone();
     }
     let mut output = rewrite::skeleton(source, rewrite::Declarations::of(source));
+    rewrite::reserve_body_storage(source, &mut output);
     let rebuild = Rebuild::new(source);
     for ((id, function), plan) in source.functions.iter_enumerated().zip(plans) {
         let Some(body) = function.body() else {
