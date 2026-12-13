@@ -49,11 +49,11 @@ Write down the facts needed to prove the rewrite safe, then the facts
 needed to decide whether it pays. Put each decision at the first tier
 that has those facts.
 
-| Facts the decision needs | Owner | Example |
-| --- | --- | --- |
-| Constructors, recursion, evaluation order, purity, readers, lengths | Barb | Feed a producer directly to its sole consumer |
+| Facts the decision needs                                                                    | Owner      | Example                                           |
+| ------------------------------------------------------------------------------------------- | ---------- | ------------------------------------------------- |
+| Constructors, recursion, evaluation order, purity, readers, lengths                         | Barb       | Feed a producer directly to its sole consumer     |
 | Concrete layouts, overlapping views, buffer offsets, capacity, claims, last uses of storage | Machine IR | Decide whether an append can reuse the allocation |
-| Calling convention, available registers, instruction costs | Target | Fit a loop's arguments to the call budget |
+| Calling convention, available registers, instruction costs                                  | Target     | Fit a loop's arguments to the call budget         |
 
 A single reader of a list does not prove exclusive ownership of the
 buffer behind it. Barb can eliminate the list while machine IR still
