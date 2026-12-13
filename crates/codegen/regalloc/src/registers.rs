@@ -472,8 +472,14 @@ impl<R: Copy> States<R> {
     }
 
     fn new(liveness: &Liveness) -> Self {
+        // Release builds save placements only at block boundaries.
+        let slots = liveness
+            .blocks
+            .iter()
+            .map(|block| liveness.live(block.entry).len() + liveness.live(block.terminator).len())
+            .sum();
         Self {
-            locations: Vec::new(),
+            locations: Vec::with_capacity(slots),
             starts: vec![None; liveness.points()],
         }
     }
