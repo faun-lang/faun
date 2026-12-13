@@ -7,10 +7,11 @@
 //! instructions it must or must not contain. A test named `gap_` checks a
 //! behaviour the compiler lacks, through `assert_gap`.
 
-use crate::support::emitted::{Emitted, Function, Stage};
+use crate::support::emitted::{Emitted, Function, Pattern, Stage};
+use faun_machine::ir::Relation;
 
-fn counts(function: &Function) -> usize {
-    function.count("claim ") + function.count("release ")
+fn counts(function: &Function<'_>) -> usize {
+    function.count(Pattern::Claim) + function.count(Pattern::Release)
 }
 
 const TREE: &str = "
@@ -47,8 +48,8 @@ fn records_of_numbers_are_not_counted() {
         ",
     );
     let merged = emitted.function("merged");
-    assert_eq!(counts(merged), 0, "{merged:?}");
-    assert_eq!(merged.count("= cell "), 0, "{merged:?}");
+    assert_eq!(counts(&merged), 0, "{merged:?}");
+    assert_eq!(merged.count(Pattern::Cell), 0, "{merged:?}");
 }
 
 #[test]
@@ -64,8 +65,8 @@ fn nat_fitting_a_word_is_not_counted() {
         ",
     );
     let mixed = emitted.function("mixed");
-    assert!(!mixed.signature().contains("natural"), "{mixed:?}");
-    assert_eq!(counts(mixed), 0, "{mixed:?}");
+    assert!(!mixed.has_natural(), "{mixed:?}");
+    assert_eq!(counts(&mixed), 0, "{mixed:?}");
 }
 
 /// A `Nat` with no bound may be too large for a word, so it has a count.
@@ -82,8 +83,8 @@ fn unbounded_nat_is_counted() {
         ",
     );
     let grown = emitted.function("grown");
-    assert!(grown.signature().contains("natural"), "{grown:?}");
-    assert!(grown.count("release ") > 0, "{grown:?}");
+    assert!(grown.has_natural(), "{grown:?}");
+    assert!(grown.count(Pattern::Release) > 0, "{grown:?}");
 }
 
 #[test]
@@ -102,7 +103,7 @@ fn read_only_cell_parameter_is_borrowed() {
     );
     for name in ["total", "repeated"] {
         let function = emitted.function(name);
-        assert_eq!(counts(function), 0, "{function:?}");
+        assert_eq!(counts(&function), 0, "{function:?}");
     }
 }
 
@@ -128,7 +129,7 @@ fn read_only_list_parameter_is_borrowed() {
     );
     for name in ["between", "repeated"] {
         let function = emitted.function(name);
-        assert_eq!(counts(function), 0, "{function:?}");
+        assert_eq!(counts(&function), 0, "{function:?}");
     }
 }
 
@@ -151,7 +152,7 @@ fn row_read_from_borrowed_list_is_borrowed() {
         ",
     );
     let sum = emitted.function("sum");
-    assert_eq!(counts(sum), 0, "{sum:?}");
+    assert_eq!(counts(&sum), 0, "{sum:?}");
 }
 
 /// The key is read from a cell the function borrows.
@@ -175,8 +176,11 @@ fn nat_read_from_borrowed_cell_is_borrowed() {
     );
     let deepest = emitted.function("deepest");
     // The key takes a claim only in the arm that yields it as the maximum so far.
-    assert_eq!(deepest.count("claim "), 1, "{deepest:?}");
-    assert!(deepest.has_before("Less ", "claim "), "{deepest:?}");
+    assert_eq!(deepest.count(Pattern::Claim), 1, "{deepest:?}");
+    assert!(
+        deepest.has_before(Pattern::Compare(Relation::Less), Pattern::Claim),
+        "{deepest:?}"
+    );
 }
 
 #[test]
@@ -201,6 +205,9 @@ fn value_is_released_after_its_last_use() {
         ),
     );
     let measured = emitted.function("measured");
-    assert_eq!(measured.count("release "), 1, "{measured:?}");
-    assert!(measured.has_before("release ", "call spun"), "{measured:?}");
+    assert_eq!(measured.count(Pattern::Release), 1, "{measured:?}");
+    assert!(
+        measured.has_before(Pattern::Release, Pattern::CallPrefix("spun")),
+        "{measured:?}"
+    );
 }

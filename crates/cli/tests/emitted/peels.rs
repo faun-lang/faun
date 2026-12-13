@@ -1,5 +1,6 @@
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{Package, faun};
+use faun_machine::ir::Relation;
 
 const TAKE: &str = "
   main!(host) -> (
@@ -27,7 +28,7 @@ const STRIKE: &str = "
 #[test]
 fn bounded_take_selects_the_shorter_length() {
     let emitted = Emitted::of(Stage::Claims, TAKE);
-    assert_eq!(emitted.function("main!").count(" = select "), 1);
+    assert_eq!(emitted.function("main!").count(Pattern::Select), 1);
     let package = Package::new("take-count", TAKE);
     for (args, expected) in [
         (["abc", "\x02"], "ab"),
@@ -51,7 +52,7 @@ fn a_fixed_block_size_keeps_the_branch() {
       )
     ";
     let emitted = Emitted::of(Stage::Claims, source);
-    assert_eq!(emitted.function("main!").count(" = select "), 0);
+    assert_eq!(emitted.function("main!").count(Pattern::Select), 0);
 }
 
 #[test]
@@ -59,7 +60,7 @@ fn guarded_replacement_does_not_recheck_the_store_index() {
     let emitted = Emitted::of(Stage::Target, STRIKE);
     let function = emitted.function("main!");
     assert_eq!(
-        function.count_within(" = Less ", "Bytes(24), 1"),
+        function.count_within(Pattern::Compare(Relation::Less), Pattern::StoreByte(24, 1)),
         1,
         "{function:?}"
     );
