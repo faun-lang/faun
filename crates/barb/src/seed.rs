@@ -21,16 +21,47 @@
 //! is an append, a join it comes first in, a pass to another such parameter
 //! or the result.
 
+mod joins;
 use super::copy::{self, Scope};
 use super::facts::Recognised;
 use super::program::FunctionBody;
 use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation};
+use rustc_hash::FxHashMap as Map;
 
 /// Pass each list or element a newly built list is put after to the call
 /// building it.
 pub(crate) fn seed(program: &mut Program) {
     let recognised = program.recognised().clone();
     let builders = Builders::of(program, &recognised);
+    apply(program, &recognised, &builders, &Map::default());
+}
+
+/// Seed joins while their first and later steps are still visible, before fusion.
+pub(crate) fn prefixes(program: &mut Program) {
+    let recognised = program.recognised().clone();
+    let joins: Map<_, _> = program
+        .function_ids()
+        .filter_map(|id| joins::Join::of(program, &recognised, id).map(|j| (id, j)))
+        .collect();
+    if joins.is_empty() {
+        return;
+    }
+    let builders = Builders {
+        seeds: program
+            .function_ids()
+            .map(|id| joins.get(&id).map(|j| j.acc))
+            .collect(),
+    };
+    apply(program, &recognised, &builders, &joins);
+}
+
+fn apply(
+    program: &mut Program,
+    recognised: &Recognised,
+    builders: &Builders,
+    joins: &Map<FnId, joins::Join>,
+) {
+    let mut variants = Map::default();
     if !builders.any() {
         return;
     }
@@ -48,8 +79,10 @@ pub(crate) fn seed(program: &mut Program) {
         let arity = program.params(id).len();
         let mut seeding = Seeding {
             program,
-            recognised: &recognised,
-            builders: &builders,
+            recognised,
+            builders,
+            joins,
+            variants: &mut variants,
             written: vec![None; arity],
             changed: false,
         };
@@ -216,6 +249,7 @@ fn extended(recognised: &Recognised, builders: &Builders, callee: FnId) -> Optio
 /// What a call building a list is passed in place of an empty one.
 #[derive(Clone, Copy)]
 enum Before {
+    Wrapped(Atom, super::CtorId),
     List(Atom),
     Element(Atom),
 }
@@ -227,6 +261,8 @@ struct Plan {
 }
 
 struct Seeding<'a> {
+    joins: &'a Map<FnId, joins::Join>,
+    variants: &'a mut Map<FnId, FnId>,
     program: &'a mut Program,
     recognised: &'a Recognised,
     builders: &'a Builders,
@@ -246,7 +282,7 @@ impl Seeding<'_> {
                 self.changed = true;
                 locals[alias.0.index()]
             } else if let Some(before) = plan.seeded[at] {
-                self.seeded_call(binding, before, &locals, &mut scope)
+                self.seeded_call(&bindings[at..], before, &locals, &mut scope)
             } else {
                 self.expr(binding, &locals, &mut scope)
             };
@@ -280,15 +316,32 @@ impl Seeding<'_> {
         copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
     }
 
-    /// The builder call `call` with `before` where its empty seed was.
+    fn wrap(
+        &mut self,
+        prefix: Atom,
+        ctor: super::CtorId,
+        locals: &[Atom],
+        remaining: &[ExprId],
+        scope: &mut Scope,
+    ) -> Atom {
+        let index = prefix.0.index();
+        let value = locals.get(index).copied().unwrap_or_else(|| {
+            let literal = self.program.expr(remaining[index - locals.len()]);
+            copy::push(self.program, scope, literal)
+        });
+        let fields = self.program.terms.store_atoms(std::iter::once(value));
+        copy::push(self.program, scope, Expr::Con(ctor, fields))
+    }
+
+    /// The first call in `remaining` with `before` where its empty seed was.
     fn seeded_call(
         &mut self,
-        call: ExprId,
+        remaining: &[ExprId],
         before: Before,
         locals: &[Atom],
         scope: &mut Scope,
     ) -> Atom {
-        let Expr::Call(callee, args) = self.program.expr(call) else {
+        let Expr::Call(callee, args) = self.program.expr(remaining[0]) else {
             unreachable!("a seeded binding is a call");
         };
         let seed = self.builders.seed(callee).expect("a builder");
@@ -298,7 +351,15 @@ impl Seeding<'_> {
             .iter()
             .map(|atom| locals[atom.0.index()])
             .collect();
+        let mut target = callee;
         args[seed] = match before {
+            Before::Wrapped(prefix, ctor) => {
+                target = *self
+                    .variants
+                    .entry(callee)
+                    .or_insert_with(|| self.joins[&callee].variant(self.program, callee));
+                self.wrap(prefix, ctor, locals, remaining, scope)
+            }
             Before::List(list) => locals[list.0.index()],
             Before::Element(element) => {
                 let list = self.program.params(callee)[seed];
@@ -314,7 +375,7 @@ impl Seeding<'_> {
             }
         };
         let args = self.program.terms.store_atoms(args.into_iter());
-        copy::push(self.program, scope, Expr::Call(callee, args))
+        copy::push(self.program, scope, Expr::Call(target, args))
     }
 
     /// Which of `bindings` and `tail`, the first at level `base`, are
@@ -326,13 +387,14 @@ impl Seeding<'_> {
             aliased: vec![None; count],
         };
         for (at, &reader) in bindings.iter().chain([&tail]).enumerate() {
-            let Some((before, built)) = self.put_after(reader) else {
+            let Some((before, built)) = self.put_after(reader, base + at) else {
                 continue;
             };
             let Some(call) = built.0.index().checked_sub(base) else {
                 continue;
             };
-            let (Before::List(earlier) | Before::Element(earlier)) = before;
+            let (Before::List(earlier) | Before::Element(earlier) | Before::Wrapped(earlier, _)) =
+                before;
             let rest = bindings[call + 1..].iter().copied().chain([tail]);
             let read_once = super::walk::reads(
                 self.program,
@@ -341,9 +403,13 @@ impl Seeding<'_> {
             ) == 1;
             if call < at
                 && plan.seeded[call].is_none()
-                && earlier.0.index() < built.0.index()
+                // A named join may precede its literal prefix. Only constants
+                // can be copied here without moving any computation.
+                && (earlier.0.index() < built.0.index()
+                    || matches!(before, Before::Wrapped(..))
+                    && matches!(self.program.expr(bindings[earlier.0.index()-base]), Expr::Static(_)))
                 && read_once
-                && self.builds_from_nothing(bindings, base, call)
+                && self.builds_from_nothing(bindings, base, call, before)
             {
                 plan.seeded[call] = Some(before);
                 plan.aliased[at] = Some(built);
@@ -354,7 +420,10 @@ impl Seeding<'_> {
 
     /// What `expr` puts before a list, and that list, where it is a join or
     /// a push.
-    fn put_after(&self, expr: ExprId) -> Option<(Before, Atom)> {
+    fn put_after(&self, expr: ExprId, level: usize) -> Option<(Before, Atom)> {
+        if !self.joins.is_empty() {
+            return joins::prefix(self.program, self.recognised, expr, level);
+        }
         match self.program.expr(expr) {
             Expr::Call(callee, args)
                 if self.recognised.sequences[callee.index()]
@@ -380,17 +449,46 @@ impl Seeding<'_> {
 
     /// Whether binding `call` of `bindings`, the first at level `base`,
     /// calls a builder with an empty list to build onto.
-    fn builds_from_nothing(&self, bindings: &[ExprId], base: usize, call: usize) -> bool {
+    fn builds_from_nothing(
+        &self,
+        bindings: &[ExprId],
+        base: usize,
+        call: usize,
+        before: Before,
+    ) -> bool {
         let Expr::Call(callee, args) = self.program.expr(bindings[call]) else {
             return false;
         };
         let Some(seed) = self.builders.seed(callee) else {
             return false;
         };
-        let passed = self.program.atoms(args)[seed].0.index();
-        let wrote = passed
-            .checked_sub(base)
-            .map_or_else(|| self.written[passed], |at| Some(bindings[at]));
+        let bound = |atom: Atom| {
+            let level = atom.0.index();
+            level
+                .checked_sub(base)
+                .map_or_else(|| self.written[level], |at| Some(bindings[at]))
+        };
+        let wrote = bound(self.program.atoms(args)[seed]);
+        if let Before::Wrapped(_, ctor) = before {
+            let join = self.joins[&callee];
+            let definition = |atom| bound(atom).map(|id| self.program.expr(id));
+            // Limit seeding to direct producers. A join over existing
+            // pieces (including split views) can return a lone piece
+            // unchanged and let its caller concatenate both ends at once.
+            let input = definition(self.program.atoms(args)[join.input]);
+            if !matches!(input, Some(Expr::Call(..))) {
+                return false;
+            }
+            let flag = definition(self.program.atoms(args)[join.flag]);
+            if join.wrapper != ctor || !matches!(flag, Some(Expr::Con(c, _)) if c == join.first) {
+                return false;
+            }
+            let Some(Expr::Con(_, fields)) = wrote.map(|id| self.program.expr(id)) else {
+                return false;
+            };
+            let list = definition(self.program.atoms(fields)[0]);
+            return matches!(list, Some(Expr::Con(_, args)) if args.is_empty());
+        }
         let Some(shape) =
             super::sequence::sequence(self.program, self.program.params(callee)[seed])
         else {
