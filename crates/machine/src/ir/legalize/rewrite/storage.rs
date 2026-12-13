@@ -56,19 +56,10 @@ impl Pass<'_> {
             }
             Op::BufferReplace { .. } => Site::Replace,
             Op::BufferAppend { .. } if map => return None,
-            Op::BufferAppend { .. } if self.scratch_append(results[0]) => Site::AppendUnique,
-            Op::BufferAppend { .. } | Op::BufferPush { .. }
-                if self.reserved.written.contains(&results[0]) =>
-            {
-                Site::ReservedWrite
+            Op::BufferAppend { operands, .. } | Op::BufferPush { operands, .. } => {
+                self.append_site(self.source.values(*operands)[0], results[0])
             }
-            Op::BufferAppend { .. } if self.unique.appended.contains(&results[0]) => {
-                Site::AppendUnique
-            }
-            Op::BufferAppend { .. }
-            | Op::BufferPush { .. }
-            | Op::BufferPrepend { .. }
-            | Op::BufferExtend { .. } => Site::Extend,
+            Op::BufferPrepend { .. } | Op::BufferExtend { .. } => Site::Join,
             Op::BufferMove { .. } => Site::Move,
             Op::BufferConcat { .. } => Site::Concat,
             Op::BufferRepeat { .. } => Site::Repeat,
@@ -77,6 +68,20 @@ impl Pass<'_> {
             Op::Frame { .. } => Site::Frame,
             _ => return None,
         })
+    }
+
+    fn append_site(&self, input: ValueId, result: ValueId) -> Site {
+        if self.is_destination_buffer(input) {
+            Site::Regional
+        } else if self.scratch_append(result) {
+            Site::AppendUnique
+        } else if self.reserved.written.contains(&result) {
+            Site::ReservedWrite
+        } else if self.unique.appended.contains(&result) {
+            Site::AppendUnique
+        } else {
+            Site::Extend
+        }
     }
 
     fn cell_site(&self, result: ValueId, form: CellForm) -> Site {
