@@ -19,6 +19,14 @@ pub(crate) struct ReportCommand {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct DiffCommand {
+    pub target: &'static dyn Target,
+    pub source: PathBuf,
+    pub pass: String,
+    pub only: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum Command {
     Check {
         target: &'static dyn Target,
@@ -42,6 +50,11 @@ pub(crate) enum Command {
         target: &'static dyn Target,
         source: PathBuf,
         debug: DebugMode,
+    },
+    Diff(DiffCommand),
+    Time {
+        target: &'static dyn Target,
+        source: PathBuf,
     },
     ListPasses,
     Emit {
@@ -164,6 +177,8 @@ fn parser() -> OptionParser<Invocation> {
         run().boxed(),
         test().boxed(),
         emit().boxed(),
+        diff().boxed(),
+        time().boxed(),
         report().boxed(),
         bundle().boxed(),
         fetch().boxed(),
@@ -256,7 +271,9 @@ fn describe_missing_argument(
 
 fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
-        ("check" | "build" | "run" | "test" | "emit" | "report", "PATH") => Some("a source file"),
+        ("check" | "build" | "run" | "test" | "emit" | "diff" | "time" | "report", "PATH") => {
+            Some("a source file")
+        }
         ("bundle" | "fetch" | "uses", "PATH") => Some("a package's root module"),
         ("emit", "STAGE") => Some("a stage to print: barb, machine, claims or target"),
         _ => None,
@@ -358,10 +375,7 @@ fn emit() -> impl Parser<Invocation> {
             _ => Err("expected barb, machine, claims or target"),
         });
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
-    let only = long("only")
-        .help("Print one definition, by name, in place of the whole program")
-        .argument::<String>("NAME")
-        .optional();
+    let only = definition();
     let after = long("after")
         .help("Show the result of a named pass in this stage")
         .argument::<String>("PASS")
@@ -380,6 +394,43 @@ fn emit() -> impl Parser<Invocation> {
         .to_options()
         .descr("Print an intermediate stage of a program")
         .command("emit")
+}
+
+fn definition() -> impl Parser<Option<String>> {
+    long("only")
+        .help("Print one definition, by name, in place of the whole program")
+        .argument::<String>("NAME")
+        .optional()
+}
+
+fn diff() -> impl Parser<Invocation> {
+    let target = target();
+    let source = positional::<PathBuf>("PATH").help("The source file to compile");
+    let pass = long("pass")
+        .help("The pass to compare, qualified by stage when ambiguous (machine:simplify)")
+        .argument::<String>("PASS");
+    let only = definition();
+    with_color(
+        construct!(DiffCommand {
+            target,
+            pass,
+            only,
+            source
+        })
+        .map(Command::Diff),
+    )
+    .to_options()
+    .descr("Show what one compiler pass changed")
+    .command("diff")
+}
+
+fn time() -> impl Parser<Invocation> {
+    let target = target();
+    let source = positional::<PathBuf>("PATH").help("The source file to compile");
+    with_reports(construct!(Command::Time { target, source }))
+        .to_options()
+        .descr("Time one compilation without writing or running the image")
+        .command("time")
 }
 
 fn report() -> impl Parser<Invocation> {
