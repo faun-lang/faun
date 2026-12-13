@@ -43,6 +43,12 @@ pub(crate) enum Command {
         source: PathBuf,
         debug: DebugMode,
     },
+    Diff {
+        target: &'static dyn Target,
+        source: PathBuf,
+        pass: String,
+        only: Option<String>,
+    },
     ListPasses,
     Emit {
         target: &'static dyn Target,
@@ -164,6 +170,7 @@ fn parser() -> OptionParser<Invocation> {
         run().boxed(),
         test().boxed(),
         emit().boxed(),
+        diff().boxed(),
         report().boxed(),
         bundle().boxed(),
         fetch().boxed(),
@@ -256,7 +263,9 @@ fn describe_missing_argument(
 
 fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
-        ("check" | "build" | "run" | "test" | "emit" | "report", "PATH") => Some("a source file"),
+        ("check" | "build" | "run" | "test" | "emit" | "diff" | "report", "PATH") => {
+            Some("a source file")
+        }
         ("bundle" | "fetch" | "uses", "PATH") => Some("a package's root module"),
         ("emit", "STAGE") => Some("a stage to print: barb, machine, claims or target"),
         _ => None,
@@ -358,10 +367,7 @@ fn emit() -> impl Parser<Invocation> {
             _ => Err("expected barb, machine, claims or target"),
         });
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
-    let only = long("only")
-        .help("Print one definition, by name, in place of the whole program")
-        .argument::<String>("NAME")
-        .optional();
+    let only = definition();
     let after = long("after")
         .help("Show the result of a named pass in this stage")
         .argument::<String>("PASS")
@@ -380,6 +386,31 @@ fn emit() -> impl Parser<Invocation> {
         .to_options()
         .descr("Print an intermediate stage of a program")
         .command("emit")
+}
+
+fn definition() -> impl Parser<Option<String>> {
+    long("only")
+        .help("Print one definition, by name, in place of the whole program")
+        .argument::<String>("NAME")
+        .optional()
+}
+
+fn diff() -> impl Parser<Invocation> {
+    let target = target();
+    let source = positional::<PathBuf>("PATH").help("The source file to compile");
+    let pass = long("pass")
+        .help("The pass to compare, qualified by stage when ambiguous (machine:simplify)")
+        .argument::<String>("PASS");
+    let only = definition();
+    with_color(construct!(Command::Diff {
+        target,
+        pass,
+        only,
+        source
+    }))
+    .to_options()
+    .descr("Show what one compiler pass changed")
+    .command("diff")
 }
 
 fn report() -> impl Parser<Invocation> {
