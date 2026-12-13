@@ -140,12 +140,11 @@ fn legalize_objects(
         planned,
         forest,
     };
-    let pass = prepare_pass(source, &mut output, library, prepared)?;
-    pass.define_bodies(&mut output);
+    let mut pass = prepare_pass(source, &mut output, library, prepared)?;
+    pass.define_bodies(&mut output, report.as_deref_mut());
     if let Some(report) = report {
         report.stored_accesses(source, &pass.byte_borrows);
         report.hidden_parameters(&output);
-        pass.record_sites(report);
         report.summarize(&output, Some(&pass.library));
     }
     validate_between_passes(&output)
@@ -257,6 +256,7 @@ fn prepare_pass<'a>(
     let chunks = (!plan.constructors.is_empty())
         .then(|| Chunks::append(output, &library, &plan, config.word_bits));
     Ok(Pass {
+        sites: None,
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
         reuse: reuse(source, &library, &shapes, &plan, destination),
         forest,
