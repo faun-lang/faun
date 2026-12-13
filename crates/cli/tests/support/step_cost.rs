@@ -5,7 +5,7 @@
 //! It is run on 100 bytes and on 200, so every cost is of 100 steps, and
 //! what the program does once, however much, costs nothing.
 
-use super::{Called, Package, run_counting_calls};
+use super::{Called, Package};
 
 pub(crate) const STEPS: u64 = 100;
 
@@ -22,8 +22,9 @@ impl StepCost {
             "step-cost",
             &format!("{body}\n\nmain!(host) -> host.run_stdin!(app)\n"),
         );
+        let program = package.compile();
         let run = |steps: usize| {
-            let called = run_counting_calls(&package.entry(), &vec![0; steps]);
+            let called = program.count_calls(&vec![0; steps]);
             assert_eq!(called.status, 0, "{}", called.written);
             called
         };

@@ -55,6 +55,7 @@ fn keeps_other_arithmetic() {
         main!(host) -> host.run_stdin!(app)
         "#,
     );
+    let program = package.compile();
     for (input, expected) in [
         ([3, 4, 0], "81 1 256"),
         ([5, 0, 1], "0 1 0"),
@@ -65,7 +66,7 @@ fn keeps_other_arithmetic() {
             status,
             written: output,
             ..
-        } = run_counting_fuel(&package.entry(), &input);
+        } = program.count_fuel(&input);
         assert_eq!(status, 0);
         assert_eq!(output.trim(), expected, "{input:?}");
     }
@@ -88,7 +89,8 @@ fn moves_bit_without_multiplying() {
         main!(host) -> host.run_stdin!(app)
         "#,
     );
-    let run = |places: u8| run_counting_fuel(&package.entry(), &[places]);
+    let program = package.compile();
+    let run = |places: u8| program.count_fuel(&[places]);
     let [near, far, past] = [1, 63, 64].map(run);
     assert_eq!(near.written.trim(), "True False True False");
     assert_eq!(far.written.trim(), "False True False True");

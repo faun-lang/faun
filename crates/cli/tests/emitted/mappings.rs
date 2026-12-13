@@ -15,7 +15,8 @@ const LENGTH: &str = "
 #[test]
 fn input_read_whole_is_copied_once_into_a_growing_mapping() {
     let package = Package::new("read-whole", LENGTH);
-    let run = |bytes: usize| run_counting_calls(&package.entry(), &vec![7; bytes]);
+    let program = package.compile();
+    let run = |bytes: usize| program.count_calls(&vec![7; bytes]);
     let (half, whole) = (run(1 << 19), run(1 << 20));
     assert_eq!(whole.written.trim(), "1048576");
     assert!(whole.calls_to("nat.map") >= 1);
