@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use faun_machine::ir::Program;
-use faun_machine::targets::{Target, write_image};
+use faun_machine::targets::{Instructions, Target, write_image};
 
 const I32: u8 = 0x7F;
 const I64: u8 = 0x7E;
@@ -35,20 +35,6 @@ impl Target for Wasm32Wasi {
         "wasm32-wasi"
     }
 
-    fn shifts_by_register(&self) -> bool {
-        true
-    }
-
-    fn cheap_high_product_bits(&self) -> u16 {
-        32
-    }
-
-    fn reciprocal_division_bits(&self) -> u16 {
-        // Widening multiplies are cheap, but a reciprocal costs at least
-        // as much fuel as native division at every width tested.
-        0
-    }
-
     fn word(&self) -> u16 {
         WORD_BITS
     }
@@ -62,24 +48,19 @@ impl Target for Wasm32Wasi {
         lower::Performed::named(routine).is_some()
     }
 
-    fn floats(&self) -> bool {
-        true
-    }
-
-    /// `select` chooses between two values.
-    fn chooses(&self) -> bool {
-        true
-    }
-
-    /// Each count is one instruction: `i32.popcnt`, `i32.ctz` or `i32.clz`.
-    fn counts(&self) -> barb::Counts {
-        barb::Counts::ALL
-    }
-
-    /// `memory.copy` and `memory.fill`; WebAssembly has no comparison or
-    /// search of memory.
-    fn blocks(&self) -> faun_machine::ir::block::Native {
-        faun_machine::ir::block::Native::Moves(faun_machine::ir::block::Placement::Inline)
+    // Keep default division tuning. Widening multiplies are cheap, but a
+    // reciprocal costs at least as much fuel as native division.
+    fn instructions(&self) -> Instructions {
+        Instructions {
+            shifts: faun_machine::ir::RegisterShifts::Supported,
+            floats: true,
+            select: true,
+            counts: barb::Counts::ALL,
+            blocks: faun_machine::ir::block::Native::Moves(
+                faun_machine::ir::block::Placement::Inline,
+            ),
+            ..Instructions::default()
+        }
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {

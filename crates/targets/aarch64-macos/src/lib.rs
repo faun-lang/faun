@@ -15,7 +15,7 @@ mod select;
 mod tests;
 
 use faun_machine::ir::{DataId, Program};
-use faun_machine::targets::{SymbolTable, Target, write_image};
+use faun_machine::targets::{Instructions, SymbolTable, Target, Tuning, write_image};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -51,37 +51,26 @@ impl Target for Aarch64Macos {
         select::performs(routine)
     }
 
-    /// Every `AArch64` processor has scalar binary32 and binary64
-    /// arithmetic, correctly rounded to nearest-even with exceptions
-    /// masked when a process starts.
-    /// `csel` chooses between two values.
-    fn chooses(&self) -> bool {
-        true
+    fn instructions(&self) -> Instructions {
+        Instructions {
+            shifts: faun_machine::ir::RegisterShifts::Supported,
+            wide_product: true, // umulh
+            digit_runs: true,   // adcs and sbcs
+            select: true,       // csel
+            floats: true,
+            counts: barb::Counts::NONE
+                .with(barb::Count::TrailingZeros)
+                .with(barb::Count::LeadingZeros),
+            blocks: faun_machine::ir::block::Native::Nothing,
+        }
     }
 
-    fn floats(&self) -> bool {
-        true
-    }
-
-    fn shifts_by_register(&self) -> bool {
-        true
-    }
-
-    /// `umulh` returns the high word of a product.
-    fn multiplies_wide(&self) -> bool {
-        true
-    }
-
-    /// `adcs` and `sbcs` carry from one digit to the next in the flags.
-    fn runs_digits(&self) -> bool {
-        true
-    }
-
-    /// `rbit` and `clz` count zeros at either end.
-    fn counts(&self) -> barb::Counts {
-        barb::Counts::NONE
-            .with(barb::Count::TrailingZeros)
-            .with(barb::Count::LeadingZeros)
+    fn tuning(&self) -> Tuning {
+        Tuning {
+            prefer_select: false,
+            reuse_quotient: true,
+            constant_division_bits: WORD_BITS,
+        }
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {

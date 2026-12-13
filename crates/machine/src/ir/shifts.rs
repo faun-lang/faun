@@ -11,7 +11,7 @@ use super::{Binary, Builder, Class, Direction, Op, Program, Relation, ValueId};
 
 /// Whether the target can shift by a runtime distance in one instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RegisterShifts {
+pub enum RegisterShifts {
     Supported,
     Unavailable,
 }
