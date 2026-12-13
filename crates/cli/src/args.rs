@@ -49,6 +49,10 @@ pub(crate) enum Command {
         pass: String,
         only: Option<String>,
     },
+    Time {
+        target: &'static dyn Target,
+        source: PathBuf,
+    },
     ListPasses,
     Emit {
         target: &'static dyn Target,
@@ -171,6 +175,7 @@ fn parser() -> OptionParser<Invocation> {
         test().boxed(),
         emit().boxed(),
         diff().boxed(),
+        time().boxed(),
         report().boxed(),
         bundle().boxed(),
         fetch().boxed(),
@@ -263,7 +268,7 @@ fn describe_missing_argument(
 
 fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
-        ("check" | "build" | "run" | "test" | "emit" | "diff" | "report", "PATH") => {
+        ("check" | "build" | "run" | "test" | "emit" | "diff" | "time" | "report", "PATH") => {
             Some("a source file")
         }
         ("bundle" | "fetch" | "uses", "PATH") => Some("a package's root module"),
@@ -411,6 +416,15 @@ fn diff() -> impl Parser<Invocation> {
     .to_options()
     .descr("Show what one compiler pass changed")
     .command("diff")
+}
+
+fn time() -> impl Parser<Invocation> {
+    let target = target();
+    let source = positional::<PathBuf>("PATH").help("The source file to compile");
+    with_reports(construct!(Command::Time { target, source }))
+        .to_options()
+        .descr("Time one compilation without writing or running the image")
+        .command("time")
 }
 
 fn report() -> impl Parser<Invocation> {

@@ -10,6 +10,7 @@ mod report;
 mod runner;
 mod stack;
 mod targets;
+mod timing;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -71,6 +72,7 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             pass,
             only,
         } => diff::diff(&source, target, &pass, only.as_deref())?,
+        Command::Time { source, target } => timing::time(&source, target, reports)?,
         Command::ListPasses => emit::list_passes(),
         Command::Emit {
             after,
