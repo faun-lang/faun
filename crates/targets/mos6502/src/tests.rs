@@ -9,7 +9,6 @@ use faun_machine::targets::Target;
 use crate::{Mos6502Sim65, T0, T1};
 use shared::{narrow, wide};
 
-use faun_machine as backend_core;
 #[path = "../../../machine/tests/support/faun.rs"]
 mod faun;
 

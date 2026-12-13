@@ -1,7 +1,6 @@
 //! Shared backend conformance tests. Each target supplies its runner and size
 //! baselines; every test here still runs independently against every emitter.
 
-use super::{backend_core as faun_machine, faun};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -12,7 +11,7 @@ use faun_machine::ir::{Binary, Class, Op, Program, ValueId};
 use faun_machine::programs;
 use faun_machine::targets::Target;
 
-use super::{RUNNER, TARGET};
+use super::{RUNNER, TARGET, faun};
 
 #[path = "backend/arithmetic.rs"]
 mod arithmetic;

@@ -1,8 +1,8 @@
-use super::faun_machine::targets::Target as _;
 use super::{
     Binary, EXAMPLES, LADDER, SIZES, TARGET, bytes, corpus, crates, execute, execute_counts,
     execute_with_input, faun, fs, programs, read, status, written,
 };
+use faun_machine::targets::Target as _;
 
 /// Lists of every kind of element, built from a number the program is
 /// passed so nothing is evaluated before it runs, then joined, reversed,

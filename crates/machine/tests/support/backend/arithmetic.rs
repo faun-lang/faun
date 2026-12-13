@@ -1,8 +1,8 @@
-use super::faun_machine::targets::Target as _;
 use super::{
     Binary, Class, LADDER, Op, Program, TARGET, ValueId, bytes, execute, execute_counts,
     expressions, optimized, programs, read, read_unoptimized, status,
 };
+use faun_machine::targets::Target as _;
 
 #[test]
 fn emits_same_image_for_folded_constant() {

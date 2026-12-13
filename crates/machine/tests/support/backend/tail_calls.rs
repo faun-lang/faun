@@ -3,8 +3,8 @@
 //! step, and calls each function from two places at least, so that none is
 //! moved into the one calling it and made a loop.
 
-use super::faun_machine::targets::Target as _;
 use super::{TARGET, programs, read, status};
+use faun_machine::targets::Target as _;
 
 /// More steps than the stack has frames for: x86-64's eight megabytes,
 /// wasmtime's half megabyte, the 6502's page.
