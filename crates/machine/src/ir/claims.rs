@@ -14,6 +14,20 @@ use super::region::{Candidates, Plan};
 use super::rewrite::{Declarations, Rebuild, skeleton};
 use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
 
+/// Record buffer uses before removing claims that need no runtime work.
+pub(crate) fn insert(
+    source: &Program,
+    word_bits: u16,
+    heap: super::natural::Heap,
+    report: Option<&mut super::Report>,
+) -> Program {
+    let placed = place(source, word_bits, heap);
+    if let Some(report) = report {
+        report.observe_buffer_uses(&placed);
+    }
+    elide(&placed, word_bits)
+}
+
 /// Make ownership transfers explicit before legalizing managed values.
 #[must_use]
 pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Program {

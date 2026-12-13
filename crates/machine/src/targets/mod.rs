@@ -212,6 +212,13 @@ pub trait Target: fmt::Debug {
         Ok(self.emit_with(&self.prepare(program)?, symbols))
     }
 
+    /// Show ownership operations on the supplied machine IR. Preparation uses
+    /// the same passes after fitting function boundaries to the target budget.
+    #[must_use]
+    fn with_claims(&self, program: &Program) -> Program {
+        crate::ir::insert_claims(program, self.word(), self.heap(), None)
+    }
+
     /// Fit boundaries to [`Self::budget`] before legalizing target
     /// representations.
     /// Heap exhaustion exits with status 2. Custom runtime layouts must match
