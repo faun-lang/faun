@@ -506,7 +506,42 @@ impl From<Diagnostic> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ModuleId;
+    use crate::{ModuleId, Sources};
+
+    #[test]
+    fn literal_advice_reaches_the_report_at_the_written_span() {
+        let mut sources = Sources::default();
+        let id = sources.add("main.fn", "x = -1");
+        let source = sources.get(id).unwrap();
+        let failure = crate::blessed::LiteralElaborationError::NegativeNat;
+        let error = failure.at(ModuleId::FIRST, Span::new(4, 6));
+        let report = error.into_diagnostic(|_| source);
+        assert_eq!(report.location().unwrap().column, 5);
+        assert_eq!(report.help, ["use `Int`, which has negative numbers"]);
+    }
+
+    #[test]
+    fn wide_labels_keep_secondary_text_and_note_order() {
+        let mut sources = Sources::default();
+        let id = sources.add("main.fn", "x = f(True)");
+        let source = sources.get(id).unwrap();
+        let report = Diagnostic::new("mismatch")
+            .at(source, Span::new(6, 10))
+            .expected_found("A".repeat(WIDTH), "Bool")
+            .secondary(source, Span::new(4, 5), "called here")
+            .note("more information")
+            .help("try again");
+        let plain = report.to_string();
+        let colored = report.colored().to_string();
+        for output in [plain, colored] {
+            assert!(output.contains(TYPES_DIFFER));
+            assert!(output.contains("called here"));
+            assert!(
+                output.find("found `Bool`").unwrap() < output.find("more information").unwrap()
+            );
+            assert!(output.contains("try again"));
+        }
+    }
 
     #[test]
     fn places_only_defects() {
@@ -523,7 +558,6 @@ mod tests {
             Err(error)
         );
     }
-    use crate::source::Sources;
 
     #[test]
     fn marks_primary_span() {

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use unicode_width::UnicodeWidthStr;
 
-use super::{Diagnostic, Label, Location, Severity, TYPES_DIFFER, WIDTH};
+use super::{Diagnostic, Location, Severity, TYPES_DIFFER, WIDTH};
 
 const DIAGNOSTIC_TAB: &str = "    ";
 
@@ -32,21 +32,12 @@ impl Location {
 }
 
 impl Diagnostic {
-    fn fitted(&self, gutter: &str) -> std::borrow::Cow<'_, Self> {
-        let Some((primary, Some(types))) = self.labels.first().map(|label| (label, &label.types))
-        else {
-            return std::borrow::Cow::Borrowed(self);
-        };
-        let at = &primary.location;
-        let (column, width) = at.display_marks();
+    fn type_note(&self, gutter: &str) -> Option<String> {
+        let primary = self.labels.first()?;
+        let types = primary.types.as_ref()?;
+        let (column, width) = primary.location.display_marks();
         let wide = gutter.len() + 3 + column - 1 + width + 1 + cells(&primary.text);
-        if primary.text != types.label() || wide <= WIDTH {
-            return std::borrow::Cow::Borrowed(self);
-        }
-        let mut fitted = self.clone();
-        TYPES_DIFFER.clone_into(&mut fitted.labels[0].text);
-        fitted.notes.insert(0, types.note());
-        std::borrow::Cow::Owned(fitted)
+        (wide > WIDTH && primary.text == types.label()).then(|| types.note())
     }
 
     #[must_use]
@@ -59,19 +50,15 @@ impl Diagnostic {
         f: &mut fmt::Formatter<'_>,
         gutter: &str,
         paint: Paint,
+        short_label: bool,
     ) -> fmt::Result {
         let bar = paint.with(GUTTER, " |");
-        for (index, FileLabels { path, mut labels }) in self.group_labels().into_iter().enumerate()
+        for (index, FileLabels { path, mut labels }) in
+            self.group_labels(short_label).into_iter().enumerate()
         {
-            labels.sort_by_key(|entry| {
-                (
-                    entry.label.location.line,
-                    entry.kind,
-                    entry.label.location.column,
-                )
-            });
+            labels.sort_by_key(|entry| (entry.location.line, entry.kind, entry.location.column));
             if index > 0 {
-                let first = &labels[0].label.location;
+                let first = labels[0].location;
                 write!(
                     f,
                     "\n{gutter}{} {}:{}:{}",
@@ -83,8 +70,8 @@ impl Diagnostic {
             }
             write!(f, "\n{gutter}{bar}")?;
             let mut previous: Option<usize> = None;
-            for line in labels.chunk_by(|a, b| a.label.location.line == b.label.location.line) {
-                let at = &line[0].label.location;
+            for line in labels.chunk_by(|a, b| a.location.line == b.location.line) {
+                let at = line[0].location;
                 if previous.is_some_and(|number| at.line > number + 1) {
                     write!(f, "\n{}", paint.with(GUTTER, "..."))?;
                 }
@@ -98,7 +85,7 @@ impl Diagnostic {
         Ok(())
     }
 
-    fn group_labels(&self) -> Vec<FileLabels<'_>> {
+    fn group_labels(&self, short_label: bool) -> Vec<FileLabels<'_>> {
         let mut files: Vec<FileLabels<'_>> = Vec::new();
         for (index, label) in self.labels.iter().enumerate() {
             let path = label.location.path.as_path();
@@ -107,7 +94,17 @@ impl Diagnostic {
             } else {
                 LabelKind::Secondary
             };
-            let label = SnippetLabel { kind, label };
+            let text = if short_label && kind == LabelKind::Primary {
+                TYPES_DIFFER
+            } else {
+                &label.text
+            };
+            let label = SnippetLabel {
+                kind,
+                location: &label.location,
+                text,
+                marks: label.location.display_marks(),
+            };
             match files.iter_mut().find(|file| file.path == path) {
                 Some(file) => file.labels.push(label),
                 None => files.push(FileLabels {
@@ -119,10 +116,19 @@ impl Diagnostic {
         files
     }
 
-    fn write_footer(&self, f: &mut fmt::Formatter<'_>, gutter: &str, paint: Paint) -> fmt::Result {
+    fn write_footer(
+        &self,
+        type_note: Option<&str>,
+        f: &mut fmt::Formatter<'_>,
+        gutter: &str,
+        paint: Paint,
+    ) -> fmt::Result {
         let equals = paint.with(GUTTER, " =");
-        let notes = self.notes.iter().map(|note| (note, "note", NOTE));
-        let help = self.help.iter().map(|help| (help, "help", HELP));
+        let notes = type_note
+            .into_iter()
+            .chain(self.notes.iter().map(String::as_str))
+            .map(|note| (note, "note", NOTE));
+        let help = self.help.iter().map(|help| (help.as_str(), "help", HELP));
         for (text, kind, style) in notes.chain(help) {
             let indent = " ".repeat(gutter.len() + " = : ".len() + kind.len());
             let text = text.replace('\n', &format!("\n{indent}"));
@@ -146,9 +152,8 @@ impl Diagnostic {
             .max();
         let gutter = " ".repeat(widest.unwrap_or(1));
         let bar = paint.with(GUTTER, " |");
-        let fitted = self.fitted(&gutter);
-        let this = fitted.as_ref();
-        if let Some(at) = this.location() {
+        let type_note = self.type_note(&gutter);
+        if let Some(at) = self.location() {
             write!(
                 f,
                 "\n{gutter}{} {}:{}:{}",
@@ -157,12 +162,12 @@ impl Diagnostic {
                 at.line,
                 at.column
             )?;
-            this.write_snippets(f, &gutter, paint)?;
-            if !this.notes.is_empty() || !this.help.is_empty() {
+            self.write_snippets(f, &gutter, paint, type_note.is_some())?;
+            if type_note.is_some() || !self.notes.is_empty() || !self.help.is_empty() {
                 write!(f, "\n{gutter}{bar}")?;
             }
         }
-        this.write_footer(f, &gutter, paint)?;
+        self.write_footer(type_note.as_deref(), f, &gutter, paint)?;
         for also in &self.also {
             write!(f, "\n\n")?;
             also.render(f, paint)?;
@@ -195,7 +200,9 @@ enum LabelKind {
 #[derive(Clone, Copy)]
 struct SnippetLabel<'a> {
     kind: LabelKind,
-    label: &'a Label,
+    location: &'a Location,
+    text: &'a str,
+    marks: (usize, usize),
 }
 
 struct FileLabels<'a> {
@@ -239,10 +246,10 @@ fn write_marks(
     paint: Paint,
 ) -> fmt::Result {
     let mut labels = labels.to_vec();
-    labels.sort_by_key(|entry| entry.label.location.display_marks().0);
+    labels.sort_by_key(|entry| entry.marks.0);
     let apart = labels.windows(2).all(|pair| {
-        let (left, width) = pair[0].label.location.display_marks();
-        let (right, _) = pair[1].label.location.display_marks();
+        let (left, width) = pair[0].marks;
+        let (right, _) = pair[1].marks;
         left + width <= right
     });
     let bar = paint.with(GUTTER, " | ");
@@ -256,10 +263,7 @@ fn write_marks(
     let (rightmost, hung) = labels.split_last().expect("a line has a place");
     write!(f, "\n{gutter}{bar}")?;
     write_row(f, &labels, *rightmost, paint)?;
-    let hung: Vec<_> = hung
-        .iter()
-        .filter(|entry| !entry.label.text.is_empty())
-        .collect();
+    let hung: Vec<_> = hung.iter().filter(|entry| !entry.text.is_empty()).collect();
     if hung.is_empty() {
         return Ok(());
     }
@@ -267,7 +271,7 @@ fn write_marks(
     write_pipes(f, &hung, "", paint)?;
     for index in (0..hung.len()).rev() {
         write!(f, "\n{gutter}{bar}")?;
-        let text = &hung[index].label.text;
+        let text = hung[index].text;
         write_pipes(f, &hung[..=index], text, paint)?;
     }
     Ok(())
@@ -280,23 +284,23 @@ fn write_row(
     paint: Paint,
 ) -> fmt::Result {
     let mut written = 1;
-    for SnippetLabel { kind, label } in labels {
-        let (column, width) = label.location.display_marks();
-        let mark = if *kind == LabelKind::Primary {
-            "^"
-        } else {
-            "-"
-        };
+    for &SnippetLabel {
+        kind,
+        marks: (column, width),
+        ..
+    } in labels
+    {
+        let mark = if kind == LabelKind::Primary { "^" } else { "-" };
         write!(
             f,
             "{}{}",
             " ".repeat(column - written),
-            paint.of(*kind, mark.repeat(width))
+            paint.of(kind, mark.repeat(width))
         )?;
         written = column + width;
     }
-    if !message.label.text.is_empty() {
-        write!(f, " {}", paint.of(message.kind, &message.label.text))?;
+    if !message.text.is_empty() {
+        write!(f, " {}", paint.of(message.kind, message.text))?;
     }
     Ok(())
 }
@@ -308,15 +312,16 @@ fn write_pipes(
     paint: Paint,
 ) -> fmt::Result {
     let mut written = 1;
-    for (index, SnippetLabel { kind, label }) in labels.iter().enumerate() {
-        let (column, _) = label.location.display_marks();
+    for (index, entry) in labels.iter().enumerate() {
+        let (column, _) = entry.marks;
+        let kind = entry.kind;
         let last = index + 1 == labels.len();
         let mark = if last && !text.is_empty() { text } else { "|" };
         write!(
             f,
             "{}{}",
             " ".repeat(column - written),
-            paint.of(*kind, mark)
+            paint.of(kind, mark)
         )?;
         written = column + 1;
     }
