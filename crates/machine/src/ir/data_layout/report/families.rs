@@ -13,11 +13,14 @@ pub(super) struct ReportFamilies {
 }
 
 impl Report {
-    pub(in crate::ir) fn stored_accesses(&mut self, program: &Program) {
+    pub(in crate::ir) fn stored_accesses(
+        &mut self,
+        program: &Program,
+        borrows: &crate::ir::data_layout::ByteBorrows,
+    ) {
         if program.stored_lists.is_empty() {
             return;
         }
-        let borrows = crate::ir::data_layout::ByteBorrows::of(program);
         self.stored_accesses = program
             .functions()
             .iter()
@@ -25,7 +28,7 @@ impl Report {
                 let body = function.body()?;
                 let mut counts = Accesses::default();
                 for (op, results) in program.walk_within(body) {
-                    counts.note(program, *op, results, &borrows);
+                    counts.note(program, *op, results, borrows);
                 }
                 counts.report(program.name(function.name))
             })

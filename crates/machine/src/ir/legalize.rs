@@ -79,7 +79,6 @@ pub(crate) fn legalize_reporting(
     let needs = inspect(source, config, &divisors)?;
     if let Some(report) = &mut report {
         report.contracts(source);
-        report.stored_accesses(source);
     }
     let has_naturals = has_class(source, |class| class == Class::Natural);
     let has_cells = has_class(source, Class::is_object);
@@ -140,6 +139,7 @@ fn legalize_objects(
     };
     let pass = prepare_pass(source, &mut output, library, prepared)?;
     if let Some(report) = report {
+        report.stored_accesses(source, &pass.byte_borrows);
         report.memory(
             source,
             &output,
