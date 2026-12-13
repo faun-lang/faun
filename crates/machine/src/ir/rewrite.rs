@@ -121,11 +121,21 @@ pub(super) fn rebuild_declared<P: Pass>(
     output
 }
 
+// Even one extra instruction near the end of a rewrite can otherwise
+// force a copy of the entire arena. Allow for small expansions.
+const fn rewrite_capacity(len: usize) -> usize {
+    len + len / 16
+}
+
 pub(super) fn reserve_body_storage(source: &Program, output: &mut Program) {
     // Most rewrites keep about as many instructions as they read.
-    output.ops.reserve_exact(source.ops.len());
-    output.results.reserve_exact(source.results.len());
-    output.operands.reserve_exact(source.operands.len());
+    output.ops.reserve_exact(rewrite_capacity(source.ops.len()));
+    output
+        .results
+        .reserve_exact(rewrite_capacity(source.results.len()));
+    output
+        .operands
+        .reserve_exact(rewrite_capacity(source.operands.len()));
 }
 
 /// The same program with its bodies emptied: every pool a rebuild keeps,
@@ -141,13 +151,13 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         globals: source.globals.clone(),
         spans: source.spans.clone(),
         functions: declared.functions,
-        classes: Pool::with_capacity(source.values_count()),
+        classes: Pool::with_capacity(rewrite_capacity(source.values_count())),
         signature: declared.signature,
         parameters: declared.parameters,
         ops: Vec::new(),
         results: Vec::new(),
         operands: Vec::new(),
-        regions: Pool::with_capacity(source.regions.len()),
+        regions: Pool::with_capacity(rewrite_capacity(source.regions.len())),
         names: source.names.clone(),
         symbols: source.symbols.clone(),
         shapes: source.shapes.clone(),
@@ -155,7 +165,7 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         stored_lists: source.stored_lists.clone(),
         known: source.known.clone(),
         types: declared.types,
-        convertible: Pool::with_capacity(source.values_count()),
+        convertible: Pool::with_capacity(rewrite_capacity(source.values_count())),
         fitted: rustc_hash::FxHashSet::default(),
     };
     for id in output.functions.ids() {
