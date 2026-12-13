@@ -419,35 +419,41 @@ impl LiveSet<'_> {
 
 index!(Local);
 
+/// The backward walk often crosses a point without changing the live
+/// values. Such points share one slice, already in program value order.
 #[derive(Default)]
-struct SortedSet(Vec<Local>);
+struct LiveValues {
+    values: Vec<VReg>,
+    saved: Option<LiveSpan>,
+}
 
-impl SortedSet {
-    fn clear(&mut self) {
-        self.0.clear();
+impl LiveValues {
+    fn start(&mut self, values: impl Iterator<Item = VReg>) {
+        self.values.clear();
+        self.values.extend(values);
+        self.saved = None;
     }
 
-    /// The set must be empty, and `locals` must be in ascending order.
-    fn extend(&mut self, locals: impl Iterator<Item = Local>) {
-        self.0.extend(locals);
-    }
-
-    fn insert(&mut self, local: Local) {
-        if let Err(at) = self.0.binary_search(&local) {
-            self.0.insert(at, local);
+    fn insert(&mut self, value: VReg) {
+        if let Err(at) = self.values.binary_search(&value) {
+            self.values.insert(at, value);
+            self.saved = None;
         }
     }
 
-    fn append_values_to(&self, values: &[VReg], entries: &mut Vec<VReg>) -> LiveSpan {
-        let start = u32::try_from(entries.len()).expect("fewer than 4G live entries");
-        entries.extend(self.0.iter().map(|local| values[local.index()]));
-        let end = u32::try_from(entries.len()).expect("fewer than 4G live entries");
-        LiveSpan { start, end }
+    fn save(&mut self, entries: &mut Vec<VReg>) -> LiveSpan {
+        *self.saved.get_or_insert_with(|| {
+            let start = u32::try_from(entries.len()).expect("fewer than 4G live entries");
+            entries.extend_from_slice(&self.values);
+            let end = u32::try_from(entries.len()).expect("fewer than 4G live entries");
+            LiveSpan { start, end }
+        })
     }
 
-    fn remove(&mut self, local: Local) {
-        if let Ok(at) = self.0.binary_search(&local) {
-            self.0.remove(at);
+    fn remove(&mut self, value: VReg) {
+        if let Ok(at) = self.values.binary_search(&value) {
+            self.values.remove(at);
+            self.saved = None;
         }
     }
 }
@@ -555,44 +561,34 @@ impl Liveness {
         numbering: &mut Numbering,
     ) {
         let values = numbering.number(code, blocks);
-        let number = |value: VReg| numbering.local[value.index()].expect("a value of its function");
         let live_out = live_out(code, blocks, values.len(), numbering);
-        // Most of a large function's values are dead at any one point, so the
-        // live set costs time in proportion to the values it contains. Its
-        // order is the order in which each point records it.
-        let mut live = SortedSet::default();
-        let mut live_entries = std::mem::take(&mut self.live);
-        let mut members = |live: &SortedSet| live.append_values_to(&values, &mut live_entries);
+        let mut live = LiveValues::default();
         for (at, &id) in blocks.iter().enumerate() {
             let layout = &self.blocks[id.index()];
             let block = code.blocks[id];
-            live.clear();
-            live.extend(live_out[at].iter());
-            let live = &mut live;
-            visit_terminator_values(code, block.terminator, |value| {
-                live.insert(number(value));
-            });
-            self.at[layout.terminator.index()] = members(live);
+            // Local numbers follow program value order.
+            live.start(live_out[at].iter().map(|local| values[local.index()]));
+            visit_terminator_values(code, block.terminator, |value| live.insert(value));
+            self.at[layout.terminator.index()] = live.save(&mut self.live);
             for points in layout.instructions.iter().rev() {
                 let inst = code.instructions[points.instruction];
                 if let Some(result) = inst.result {
-                    live.insert(number(result));
-                    self.at[points.late.index()] = members(live);
-                    live.remove(number(result));
-                } else {
-                    self.at[points.late.index()] = members(live);
+                    live.insert(result);
+                }
+                self.at[points.late.index()] = live.save(&mut self.live);
+                if let Some(result) = inst.result {
+                    live.remove(result);
                 }
                 for &operand in &code.operands[inst.operands.range()] {
-                    live.insert(number(operand));
+                    live.insert(operand);
                 }
-                self.at[points.early.index()] = members(live);
+                self.at[points.early.index()] = live.save(&mut self.live);
             }
             for &param in &code.block_params[block.params.range()] {
-                live.insert(number(param));
+                live.insert(param);
             }
-            self.at[layout.entry.index()] = members(live);
+            self.at[layout.entry.index()] = live.save(&mut self.live);
         }
-        self.live = live_entries;
         numbering.forget(&values);
     }
 }
@@ -2332,20 +2328,18 @@ impl<'a, R: Register> Allocator<'a, R> {
                 let mut distinct = parallel_copy::Distinct::default();
                 // Blocks are allocated independently, so they may place a
                 // dominating value differently although it is not a parameter.
-                for value in self.liveness.live(target_layout.entry).iter() {
+                let leaving = self.state(layout.terminator).expect("allocated exit");
+                let entering = self.state(target_layout.entry).expect("allocated entry");
+                for (value, to) in entering.values() {
                     if parameters.contains(&value) {
                         continue;
                     }
-                    if !self.liveness.live(layout.terminator).contains(value) {
-                        return Err(format!(
-                            "edge does not carry live-through v{}",
-                            value.index()
-                        ));
+                    let from = leaving.location(value).ok_or_else(|| {
+                        format!("edge does not carry live-through v{}", value.index())
+                    })?;
+                    if from == to {
+                        continue;
                     }
-                    let (from, to) = (
-                        self.location(layout.terminator, value)?,
-                        self.location(target_layout.entry, value)?,
-                    );
                     // No move is needed into a slot that already contains the
                     // value.
                     if matches!(from, Location::Register(_))
@@ -3575,6 +3569,19 @@ mod tests {
             allocation.results,
             vec![Some(Location::Register(Two::A)); 3]
         );
+    }
+
+    #[test]
+    fn unchanged_live_values_share_storage_until_a_definition_or_last_use() {
+        let code = defines_then_reads(1, &[0, 0]);
+        let live = Liveness::build(&code).unwrap();
+        let points = &live.blocks[0].instructions;
+        let span = |point: Point| live.at[point.index()];
+        let defined = span(points[0].late);
+        assert_eq!(defined.start, span(points[1].early).start);
+        assert_eq!(defined.start, span(points[2].early).start);
+        assert_eq!(live.live(points[2].late).len(), 0);
+        assert_eq!(live.live, [VReg::at(0)]);
     }
 
     fn under_pressure(count: usize) -> Code<Two> {
