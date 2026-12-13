@@ -60,6 +60,22 @@ The claims view shows ownership operations on machine IR before fitting
 function boundaries. Target preparation fits those boundaries first and
 places claims during legalization.
 
+Use `diff` to compare the input and output of a pass in one compilation.
+Qualify a shared name with its stage. If a pass removes the selected
+definition, the diff shows the deletion.
+
+```sh
+faun diff examples/hello.fn --pass inline
+faun diff examples/hello.fn --pass machine:simplify --only 'main!'
+faun time examples/hello.fn
+```
+
+`time` measures wall time from package resolution through image emission.
+It skips writing and running the image. Each pass includes work since the
+previous observation, including setup. The frontend row covers loading
+source through lowering to Barb. CLI startup and standard library
+initialization happen before timing starts.
+
 ## Rationale
 
 ### Why a first-order ANF core?

@@ -3,12 +3,14 @@
 mod args;
 mod bundle;
 mod diagnostics;
+mod diff;
 mod emit;
 mod fetch;
 mod report;
 mod runner;
 mod stack;
 mod targets;
+mod timing;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -64,6 +66,8 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             source,
             debug,
         } => test(&source, target, debug, reports)?,
+        Command::Diff(command) => diff::diff(&command)?,
+        Command::Time { source, target } => timing::time(&source, target, reports)?,
         Command::ListPasses => emit::list_passes(),
         Command::Emit {
             after,
