@@ -75,7 +75,7 @@ pub(crate) fn visit(
         observe("input", View::Barb(&checked.output));
         let optimized =
             faun_driver::optimize_watched(checked.output, target, &mut |name, program| {
-                observe(name, View::Barb(program))
+                observe(name, View::Barb(program));
             });
         observe("for-target", View::Optimized(&optimized));
         return Ok(());
@@ -84,7 +84,7 @@ pub(crate) fn visit(
     if stage == Stage::Machine {
         observe("input", View::Optimized(&optimized));
         faun_driver::lower_to_machine_ir_watched(&optimized, target, &mut |name, program| {
-            observe(name, View::Machine(program))
+            observe(name, View::Machine(program));
         })?;
         return Ok(());
     }
