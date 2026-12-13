@@ -50,6 +50,26 @@ pub(crate) enum Pattern {
     BlockEqual,
 }
 
+impl Pattern {
+    const fn matches_kind(self, op: Op) -> bool {
+        matches!(
+            (op, self),
+            (Op::Load { .. } | Op::Store { .. }, Pattern::Memory)
+                | (Op::Loop { .. }, Pattern::Loop)
+                | (Op::Claim { .. }, Pattern::Claim)
+                | (Op::Release { .. }, Pattern::Release)
+                | (Op::Select { .. }, Pattern::Select)
+                | (Op::Cell { .. }, Pattern::Cell)
+                | (Op::BufferPush { .. }, Pattern::BufferPush)
+                | (Op::BufferAppend { .. }, Pattern::BufferAppend)
+                | (Op::BufferRepeat { .. }, Pattern::BufferRepeat)
+                | (Op::BufferDifference { .. }, Pattern::BufferDifference)
+                | (Op::BufferConcat { .. }, Pattern::BufferConcat)
+                | (Op::BufferExtend { .. }, Pattern::BufferExtend)
+        )
+    }
+}
+
 pub(crate) const fn bounded(high: u64) -> Class {
     Class::Bounded(barb::Bounds {
         low: 0,
@@ -107,7 +127,7 @@ impl Emitted {
 
 pub(crate) struct Function<'a> {
     program: &'a Program,
-    function: &'a faun_machine::ir::Function,
+    definition: &'a faun_machine::ir::Function,
     constants: HashMap<ValueId, u64>,
     regions: Vec<RegionId>,
     sites: Vec<Site<'a>>,
@@ -124,7 +144,7 @@ impl<'a> Function<'a> {
     fn new(program: &'a Program, function: &'a faun_machine::ir::Function) -> Self {
         let mut f = Self {
             program,
-            function,
+            definition: function,
             constants: HashMap::new(),
             regions: Vec::new(),
             sites: Vec::new(),
@@ -169,11 +189,11 @@ impl<'a> Function<'a> {
     }
 
     pub(crate) fn params(&self) -> &[Class] {
-        self.program.signature(self.function.params)
+        self.program.signature(self.definition.params)
     }
 
     pub(crate) fn returns(&self) -> &[Class] {
-        self.program.signature(self.function.returns.classes())
+        self.program.signature(self.definition.returns.classes())
     }
 
     pub(crate) fn has_natural(&self) -> bool {
@@ -213,22 +233,10 @@ impl<'a> Function<'a> {
                     ..
                 },
                 Pattern::StoreAt(wanted, n),
-            ) => at == wanted && number(value) == Some(n),
+            ) => (at, number(value)) == (wanted, Some(n)),
             (Op::Frame { bytes, align }, Pattern::Frame(n, a)) => bytes == n && align.bytes() == a,
             (Op::Block { block, .. }, Pattern::BlockEqual) => block.kind == BlockKind::Equal,
-            (Op::Load { .. } | Op::Store { .. }, Pattern::Memory)
-            | (Op::Loop { .. }, Pattern::Loop)
-            | (Op::Claim { .. }, Pattern::Claim)
-            | (Op::Release { .. }, Pattern::Release)
-            | (Op::Select { .. }, Pattern::Select)
-            | (Op::Cell { .. }, Pattern::Cell)
-            | (Op::BufferPush { .. }, Pattern::BufferPush)
-            | (Op::BufferAppend { .. }, Pattern::BufferAppend)
-            | (Op::BufferRepeat { .. }, Pattern::BufferRepeat)
-            | (Op::BufferDifference { .. }, Pattern::BufferDifference)
-            | (Op::BufferConcat { .. }, Pattern::BufferConcat)
-            | (Op::BufferExtend { .. }, Pattern::BufferExtend) => true,
-            _ => false,
+            (op, kind) => kind.matches_kind(op),
         }
     }
 
@@ -300,7 +308,7 @@ impl std::fmt::Debug for Function<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let ids = self
             .program
-            .functions_named(self.program.name(self.function.name));
+            .functions_named(self.program.name(self.definition.name));
         f.write_str(&self.program.render_with(Rendering {
             functions: Some(&ids),
             detail: Detail::Compact,
