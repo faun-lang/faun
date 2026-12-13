@@ -17,8 +17,6 @@ use num_bigint::BigUint;
 
 use crate::oracle::{BUILD_MEMORY, NOT_LOWERED, Observation, finished, limited};
 
-static STANDARD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/standard.snapshot"));
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Schedule {
     Skipped,
@@ -84,7 +82,7 @@ thread_local! {
 /// Keeps the panics the reference catches off standard error, and loads
 /// the standard library's snapshot.
 pub(crate) fn prepare() {
-    faun_frontend::use_standard_snapshot(STANDARD);
+    faun_standard::load();
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         if !CAUGHT.get() {

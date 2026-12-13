@@ -21,6 +21,7 @@ faun-driver.workspace = true
 faun-frontend.workspace = true
 faun-machine.workspace = true
 faun-mos6502.workspace = true
+faun-standard.workspace = true
 faun-wasm32-wasi.workspace = true
 faun-x86-64-linux.workspace = true
 faun-x86-64-windows.workspace = true
@@ -28,11 +29,6 @@ mimalloc.workspace = true
 tar = { version = "0.4.46", default-features = false }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 zstd = "0.14.4"
-
-# The build checks the standard library once, and builds in what that
-# leaves.
-[build-dependencies]
-faun-frontend.workspace = true
 
 # The recognition tests name what a program holds by position, and write
 # Barb's table of the standard's float code. The sha256 library's digests
