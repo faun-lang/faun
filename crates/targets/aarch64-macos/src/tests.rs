@@ -1,7 +1,6 @@
 //! The shared conformance cases, run on a Mac.
 use crate::Aarch64Macos;
 
-use faun_machine as backend_core;
 #[path = "../../../machine/tests/support/faun.rs"]
 mod faun;
 

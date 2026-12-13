@@ -17,7 +17,6 @@ mod runtime_lifetimes;
 mod runtime_naturals;
 mod system_memory;
 
-use faun_machine as backend_core;
 #[path = "../../../machine/tests/support/faun.rs"]
 mod faun;
 

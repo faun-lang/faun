@@ -6,7 +6,6 @@ use faun_machine::targets::Target;
 use crate::Wasm32Wasi;
 use shared::{EXIT_ZERO, bytes, execute, narrow, read, status, wide};
 
-use faun_machine as backend_core;
 #[path = "../../../machine/tests/support/faun.rs"]
 mod faun;
 

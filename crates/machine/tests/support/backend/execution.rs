@@ -1,9 +1,9 @@
-use super::faun_machine::programs::CELLS;
-use super::faun_machine::targets::Target as _;
 use super::{
     Binary, Class, Directory, Op, Program, TARGET, ValueId, execute, execute_among, execute_counts,
     execute_with_input, faun, programs, read, status,
 };
+use faun_machine::programs::CELLS;
+use faun_machine::targets::Target as _;
 
 /// Every way a file is opened, beneath where the program runs, as
 /// `files.fn` says, and nothing made where there is nothing to read.
