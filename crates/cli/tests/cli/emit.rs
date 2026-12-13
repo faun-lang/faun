@@ -164,6 +164,12 @@ fn time_reports_one_compilation_in_order() {
     for expected in [
         "packages",
         "frontend",
+        "  load",
+        "  tokenize",
+        "  parse",
+        "  resolve",
+        "  check",
+        "  lower",
         "barb:inline",
         "machine:lower",
         "target:legalize",
