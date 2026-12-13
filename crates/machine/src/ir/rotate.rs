@@ -440,11 +440,8 @@ fn at_classes(
 /// loop leaving with what the result gives: and if so, its parts.
 fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     let region = source.region(body);
-    let ops: Vec<(Op, Vec<ValueId>)> = source
-        .walk(body)
-        .map(|(op, results)| (*op, results.to_vec()))
-        .collect();
-    let ((last, returned), header) = ops.split_last()?;
+    let mut ops = source.walk(body);
+    let (last, returned) = ops.next_back()?;
     let Op::If {
         condition,
         then_region,
@@ -454,16 +451,18 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
         return None;
     };
     let leaves = region.terminator?;
+    let (_, header) = source.ops(body).split_last()?;
     if leaves.exit != Exit::Break
-        || source.values(leaves.values) != returned.as_slice()
+        || source.values(leaves.values) != returned
         || header.len() > HEADER
-        || header.iter().any(|(op, _)| contains_region(*op))
+        || header.iter().any(|op| contains_region(*op))
     {
         return None;
     }
     let arms = arms(source, then_region, else_region)?;
-    let constants = constants(source, header, arms.step)?;
-    let header = without_step_constants(source, header, condition, arms.exit);
+    let header: Vec<_> = ops.map(|(op, results)| (*op, results.to_vec())).collect();
+    let constants = constants(source, &header, arms.step)?;
+    let header = without_step_constants(source, &header, condition, arms.exit);
     let leaves = source
         .region(arms.step)
         .terminator
