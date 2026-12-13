@@ -838,3 +838,35 @@ fn list_of_strings_joined_asks_for_room_each_step() {
     );
     assert!(cost.calls_to("seq.after") >= STEPS, "{cost:?}");
 }
+
+#[test]
+fn split_skips_empty_fields_only_when_the_filter_is_its_only_reader() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      text = Str.from_ascii(read.ok_or([])).ok_or("")
+      parts = text.split(" ")
+      words = parts.filter(|word| !word.is_empty())
+      host.println!(words.len().to_str())
+      host.println!(words.join("|"))
+      host.exit!(0)
+    )
+    "#;
+    let both = source.replace(
+        "host.println!(words.len()",
+        "host.println!(parts.len().to_str())\n      host.println!(words.len()",
+    );
+    let appends = |s| Emitted::of(Stage::Claims, s).count(Pattern::BufferAppend);
+    assert_eq!(appends(source), 2);
+    assert_eq!(appends(&both), 3);
+    let run = |s: &str, input: &[u8]| {
+        let package = support::Package::new("words", s);
+        let result = support::run_file(&package.entry(), input);
+        assert_eq!(result.status, 0);
+        result.written
+    };
+    assert_eq!(run(source, b" ab  c def  "), "3\nab|c|def\n");
+    assert_eq!(run(source, b""), "0\n\n");
+    assert_eq!(run(source, b"ab c"), "2\nab|c\n");
+    assert_eq!(run(&both, b" ab  c def  "), "7\n3\nab|c|def\n");
+}
