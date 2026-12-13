@@ -88,6 +88,7 @@ pub(crate) fn legalize_reporting(
     }
 
     let mut output = skeleton(source);
+    super::rewrite::reserve_body_storage(source, &mut output);
     output.runtime_cells |= has_cells;
     output.runtime_naturals |= has_naturals;
     legalize_objects(
