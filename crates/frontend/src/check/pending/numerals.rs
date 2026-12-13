@@ -162,9 +162,8 @@ impl Checker<'_> {
                 });
             }
         };
-        let elaboration_error = |error: blessed::LiteralElaborationError| {
-            error.advise(failure(numeral.module, numeral.span, error.to_string()))
-        };
+        let elaboration_error =
+            |error: blessed::LiteralElaborationError| error.at(numeral.module, numeral.span);
         if numeral.notation == Notation::Character {
             blessed::character(&numeral.magnitude, kind, self.prelude)
                 .map_err(elaboration_error)?;

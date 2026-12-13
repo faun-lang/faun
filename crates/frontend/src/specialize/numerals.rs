@@ -1,8 +1,8 @@
 use super::{
     Advised, Conversion, Defect, Expr, ExprKind, FunctionKey, HashMap, Instance, IntegerLiteral,
     LiteralExpr, LocateDefect, ModuleId, ModuleSite, Narrowed, Notation, NumeralType, PassError,
-    Signature, Specializer, Symbol, Type, TypeKind, View, defect, located, match_signature,
-    match_type, scheme_result, substitute_type, t,
+    Signature, Specializer, Symbol, Type, TypeKind, View, defect, match_signature, match_type,
+    scheme_result, substitute_type, t,
 };
 
 use crate::check::{DECIMAL_NOTE, NUMERAL_NOTE};
@@ -79,10 +79,10 @@ impl Specializer<'_> {
         })?;
         if numeral.notation == Notation::Character {
             crate::blessed::character(&numeral.magnitude, kind, self.prelude)
-                .map_err(|failure| failure.advise(located(module, span, &failure.to_string())))?;
+                .map_err(|failure| failure.at(module, span))?;
         }
         let literal = crate::blessed::numeral(numeral, kind, self.prelude)
-            .map_err(|failure| located(module, span, &failure.to_string()))?;
+            .map_err(|failure| failure.at(module, span))?;
         self.literal(module, span, &literal, ty)
     }
 
@@ -96,7 +96,7 @@ impl Specializer<'_> {
             }
             _ => "this numeral cannot have the type it is used at".to_owned(),
         };
-        located(module, span, &message)
+        PassError::at(module, span, message)
     }
 
     /// `low <= high` at `ty`: the `le` view of what `ty`'s `cmp` answers.
@@ -308,7 +308,7 @@ impl Specializer<'_> {
                     name,
                     result: rejected_value,
                 };
-                Err(failure.advise(located(module, span, &failure.to_string())))
+                Err(failure.at(module, span))
             }
         }
     }
