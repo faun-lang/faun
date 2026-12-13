@@ -54,18 +54,18 @@ impl Pattern {
     const fn matches_kind(self, op: Op) -> bool {
         matches!(
             (op, self),
-            (Op::Load { .. } | Op::Store { .. }, Pattern::Memory)
-                | (Op::Loop { .. }, Pattern::Loop)
-                | (Op::Claim { .. }, Pattern::Claim)
-                | (Op::Release { .. }, Pattern::Release)
-                | (Op::Select { .. }, Pattern::Select)
-                | (Op::Cell { .. }, Pattern::Cell)
-                | (Op::BufferPush { .. }, Pattern::BufferPush)
-                | (Op::BufferAppend { .. }, Pattern::BufferAppend)
-                | (Op::BufferRepeat { .. }, Pattern::BufferRepeat)
-                | (Op::BufferDifference { .. }, Pattern::BufferDifference)
-                | (Op::BufferConcat { .. }, Pattern::BufferConcat)
-                | (Op::BufferExtend { .. }, Pattern::BufferExtend)
+            (Op::Load { .. } | Op::Store { .. }, Self::Memory)
+                | (Op::Loop { .. }, Self::Loop)
+                | (Op::Claim { .. }, Self::Claim)
+                | (Op::Release { .. }, Self::Release)
+                | (Op::Select { .. }, Self::Select)
+                | (Op::Cell { .. }, Self::Cell)
+                | (Op::BufferPush { .. }, Self::BufferPush)
+                | (Op::BufferAppend { .. }, Self::BufferAppend)
+                | (Op::BufferRepeat { .. }, Self::BufferRepeat)
+                | (Op::BufferDifference { .. }, Self::BufferDifference)
+                | (Op::BufferConcat { .. }, Self::BufferConcat)
+                | (Op::BufferExtend { .. }, Self::BufferExtend)
         )
     }
 }
