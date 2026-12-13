@@ -19,6 +19,16 @@ pub(crate) struct ReportCommand {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct EmitCommand {
+    pub target: &'static dyn Target,
+    pub stage: Stage,
+    pub source: PathBuf,
+    pub only: Option<String>,
+    pub after: Option<String>,
+    pub facts: bool,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct DiffCommand {
     pub target: &'static dyn Target,
     pub source: PathBuf,
@@ -57,13 +67,11 @@ pub(crate) enum Command {
         source: PathBuf,
     },
     ListPasses,
-    Emit {
+    Emit(EmitCommand),
+    Facts {
         target: &'static dyn Target,
-        stage: Stage,
         source: PathBuf,
-        /// The one definition to print, in place of the whole program.
         only: Option<String>,
-        after: Option<String>,
     },
     Report(ReportCommand),
     Bundle {
@@ -177,6 +185,7 @@ fn parser() -> OptionParser<Invocation> {
         run().boxed(),
         test().boxed(),
         emit().boxed(),
+        facts().boxed(),
         diff().boxed(),
         time().boxed(),
         report().boxed(),
@@ -271,9 +280,10 @@ fn describe_missing_argument(
 
 fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
-        ("check" | "build" | "run" | "test" | "emit" | "diff" | "time" | "report", "PATH") => {
-            Some("a source file")
-        }
+        (
+            "check" | "build" | "run" | "test" | "emit" | "facts" | "diff" | "time" | "report",
+            "PATH",
+        ) => Some("a source file"),
         ("bundle" | "fetch" | "uses", "PATH") => Some("a package's root module"),
         ("emit", "STAGE") => Some("a stage to print: barb, machine, claims or target"),
         _ => None,
@@ -383,17 +393,39 @@ fn emit() -> impl Parser<Invocation> {
     let list = long("list-passes")
         .help("List passes without compiling a file")
         .req_flag(Command::ListPasses);
-    let print = construct!(Command::Emit {
+    let facts = long("facts")
+        .help("Annotate final Barb with inferred bounds and storage facts")
+        .switch();
+    let print = construct!(EmitCommand {
+        facts,
         after,
         target,
         only,
         stage,
         source,
-    });
+    })
+    .map(Command::Emit);
     with_color(construct!([print, list]))
         .to_options()
         .descr("Print an intermediate stage of a program")
         .command("emit")
+}
+
+fn facts() -> impl Parser<Invocation> {
+    let target = target();
+    let source = positional::<PathBuf>("PATH").help("The source file to compile");
+    let only = long("only")
+        .help("Select a type or function by name")
+        .argument::<String>("NAME")
+        .optional();
+    with_color(construct!(Command::Facts {
+        target,
+        only,
+        source
+    }))
+    .to_options()
+    .descr("Inspect the facts inferred for optimized Barb")
+    .command("facts")
 }
 
 fn definition() -> impl Parser<Option<String>> {
