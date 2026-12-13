@@ -15,6 +15,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::ir::RegisterShifts;
 use crate::ir::natural::{Heap, WordAccess};
 use crate::ir::{Budget, Class, Layout, Op, Program, Returns, ValueId, Watch};
 
@@ -41,9 +42,54 @@ pub enum CallAbi {
     ZeroPage,
 }
 
-/// A backend supplies everything below the IR.
-/// Shared preparation checks representation before target-specific ABI and
-/// image checks.
+/// Operations available to instruction selection. The default expands
+/// unsupported operations in machine IR or uses the standard definitions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each instruction can be supported independently"
+)]
+pub struct Instructions {
+    pub shifts: RegisterShifts,
+    pub wide_product: bool,
+    /// Carry across digits in the flags using [`crate::ir::natural::DIGIT_RUNS`].
+    pub digit_runs: bool,
+    pub select: bool,
+    pub floats: bool,
+    pub counts: barb::Counts,
+    pub blocks: crate::ir::block::Native,
+}
+
+impl Default for Instructions {
+    fn default() -> Self {
+        Self {
+            shifts: RegisterShifts::Unavailable,
+            wide_product: false,
+            digit_runs: false,
+            select: false,
+            floats: false,
+            counts: barb::Counts::NONE,
+            blocks: crate::ir::block::Native::Nothing,
+        }
+    }
+}
+
+/// Which rewrites pay for themselves on this target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tuning {
+    /// Replace cheap branches with a conditional select.
+    pub prefer_select: bool,
+    /// Compute a remainder from a quotient by multiplying and subtracting.
+    pub reuse_quotient: bool,
+    /// Largest width where multiplying by a reciprocal beats constant division.
+    /// Zero keeps native division at every width.
+    pub constant_division_bits: u16,
+}
+
+/// Implement [`Self::name`], [`Self::word`], [`Self::provides`] and [`Self::emit`]
+/// for a new backend. Describe available operations in [`Self::instructions`]
+/// and profitable rewrites in [`Self::tuning`]. Override layout, calling
+/// convention and image defaults where the platform requires it.
 pub trait Target: fmt::Debug {
     fn name(&self) -> &'static str;
 
@@ -65,44 +111,25 @@ pub trait Target: fmt::Debug {
     /// package or by one the compiler calls itself.
     fn provides(&self, routine: &str) -> bool;
 
-    fn floats(&self) -> bool {
-        false
+    fn instructions(&self) -> Instructions {
+        Instructions::default()
     }
 
-    /// Unsupported bit counts use the definition's body.
-    fn counts(&self) -> barb::Counts {
-        barb::Counts::NONE
+    fn tuning(&self) -> Tuning {
+        Tuning::default()
     }
 
     fn routines(&self) -> crate::platform::Routines {
+        let instructions = self.instructions();
         let routines = crate::platform::Routines::builtin()
             .with_word(self.word())
             .with_address(self.address())
-            .with_counts(self.counts());
-        if self.floats() {
+            .with_counts(instructions.counts);
+        if instructions.floats {
             routines.with_floats()
         } else {
             routines
         }
-    }
-
-    /// Emit an already accepted scalar program; [`Self::compile_machine_ir`]
-    /// validates it first.
-    fn emit(&self, program: &Program) -> Vec<u8>;
-
-    /// Emitting symbols also enables frame pointers where the target supports
-    /// them.
-    fn emit_with(&self, program: &Program, symbols: SymbolTable) -> Vec<u8> {
-        let _ = symbols;
-        self.emit(program)
-    }
-
-    /// Write the image at the output path using the target's file layout.
-    ///
-    /// # Errors
-    /// Reports what the filesystem refused.
-    fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
-        write_image(output, "", image, false)
     }
 
     /// Check ABI, logical entry, and representation limits after scalar class
@@ -140,59 +167,23 @@ pub trait Target: fmt::Debug {
         WordAccess::Anywhere
     }
 
-    /// Targets without register shifts use a loop of one-bit shifts.
-    fn shifts_by_register(&self) -> bool {
-        false
+    /// Emit an already accepted scalar program; [`Self::compile_machine_ir`]
+    /// validates it first.
+    fn emit(&self, program: &Program) -> Vec<u8>;
+
+    /// Emitting symbols also enables frame pointers where the target supports
+    /// them.
+    fn emit_with(&self, program: &Program, symbols: SymbolTable) -> Vec<u8> {
+        let _ = symbols;
+        self.emit(program)
     }
 
-    /// Targets without a wide product multiply natural digits by their halves.
-    fn multiplies_wide(&self) -> bool {
-        false
-    }
-
-    /// Whether a product and a difference cost less than a division.
-    fn multiplies_faster_than_it_divides(&self) -> bool {
-        self.multiplies_wide()
-    }
-
-    /// The largest operand width whose high product is available cheaply.
-    fn cheap_high_product_bits(&self) -> u16 {
-        if self.multiplies_wide() {
-            self.word()
-        } else {
-            0
-        }
-    }
-
-    /// The largest operand width where a reciprocal product pays for division.
-    fn reciprocal_division_bits(&self) -> u16 {
-        self.cheap_high_product_bits()
-    }
-
-    /// Which block operations the target selects; the rest are written out
-    /// as loops before it reads the program.
-    fn blocks(&self) -> crate::ir::block::Native {
-        crate::ir::block::Native::Nothing
-    }
-
-    /// A target that keeps digit carry in its flags provides
-    /// [`crate::ir::natural::DIGIT_RUNS`].
-    fn runs_digits(&self) -> bool {
-        false
-    }
-
-    /// Whether the target chooses between two values without a branch, as
-    /// [`crate::ir::Op::Select`] asks. Preparation turns each into a branch
-    /// where it does not.
-    fn chooses(&self) -> bool {
-        false
-    }
-
-    /// Whether a branch on loaded data is better written as a choice: where
-    /// a mispredicted branch costs more than running both cheap arms. Only
-    /// where the count of what runs and the estimate of cycles agree.
-    fn chooses_over_branches(&self) -> bool {
-        false
+    /// Write the image at the output path using the target's file layout.
+    ///
+    /// # Errors
+    /// Reports what the filesystem refused.
+    fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
+        write_image(output, "", image, false)
     }
 
     /// Prepare once, then accept and emit that same scalar program.
@@ -279,42 +270,44 @@ pub trait Target: fmt::Debug {
                 "{name} passes the entry nothing, and it takes `{parameter}`"
             ));
         }
+        let instructions = self.instructions();
         for (op, results) in program
             .functions()
             .iter()
             .filter_map(crate::ir::Function::body)
             .flat_map(|body| program.walk_within(body))
         {
-            accepts_op(self, program, op, results)?;
+            accepts_op(name, word, instructions, program, op, results)?;
         }
         self.limits(program)
     }
 }
 
-fn accepts_op<T: Target + ?Sized>(
-    target: &T,
+fn accepts_op(
+    name: &str,
+    word: u16,
+    instructions: Instructions,
     program: &Program,
     op: &Op,
     results: &[ValueId],
 ) -> Result<(), String> {
-    let (name, word) = (target.name(), target.word());
     if let Op::Binary {
         op: crate::ir::Binary::ShiftUp | crate::ir::Binary::ShiftDown,
         ..
     } = *op
-        && !target.shifts_by_register()
+        && instructions.shifts == RegisterShifts::Unavailable
     {
         return Err(format!("{name} shifts by a known distance only"));
     }
     if let Op::Select { .. } = *op
-        && !target.chooses()
+        && !instructions.select
     {
         return Err(format!(
             "{name} chooses by a branch, which preparation writes for a select"
         ));
     }
     if let Op::Count { count, .. } = *op
-        && (!target.counts().has(count.count) || count.bits > word)
+        && (!instructions.counts.has(count.count) || count.bits > word)
     {
         return Err(format!("{name} works out no {count} itself"));
     }
@@ -322,7 +315,7 @@ fn accepts_op<T: Target + ?Sized>(
         relation: crate::ir::Relation::FloatNotAbove(_),
         ..
     } = *op
-        && !target.floats()
+        && !instructions.floats
     {
         return Err(format!("{name} compares no float itself"));
     }
@@ -339,7 +332,8 @@ fn accepts_op<T: Target + ?Sized>(
 
 fn supports_external<T: Target + ?Sized>(target: &T, symbol_name: &str) -> bool {
     target.provides(symbol_name)
-        || (target.runs_digits() && crate::ir::natural::DIGIT_RUNS.contains(&symbol_name))
+        || (target.instructions().digit_runs
+            && crate::ir::natural::DIGIT_RUNS.contains(&symbol_name))
 }
 
 /// A target's word, and the widest number it holds as one value.

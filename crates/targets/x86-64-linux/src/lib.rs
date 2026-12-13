@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use faun_machine::ir::Program;
 use faun_machine::ir::natural::Heap;
-use faun_machine::targets::{SymbolTable, Target, write_image};
+use faun_machine::targets::{Instructions, SymbolTable, Target, Tuning, write_image};
 use faun_x86_64::{FramePointers, Options};
 use system::{Linux, SignalStack};
 
@@ -49,45 +49,17 @@ impl Target for X86_64Linux {
         47
     }
 
-    /// SSE2 is part of x86-64, so every processor has scalar binary32 and
-    /// binary64 arithmetic, and a process starts with rounding to
-    /// nearest-even and exceptions masked.
-    /// `cmov` chooses between two values.
-    fn chooses(&self) -> bool {
-        true
+    fn instructions(&self) -> Instructions {
+        Instructions {
+            blocks: faun_machine::ir::block::Native::Moves(
+                faun_machine::ir::block::Placement::Shared,
+            ),
+            ..faun_x86_64::INSTRUCTIONS
+        }
     }
 
-    /// The sieve's count of its flags mispredicted 83 thousand branches in a
-    /// million; as a choice, 800, at 0.3% fewer instructions.
-    fn chooses_over_branches(&self) -> bool {
-        true
-    }
-
-    fn floats(&self) -> bool {
-        true
-    }
-
-    fn shifts_by_register(&self) -> bool {
-        true
-    }
-
-    /// `mul` returns the product of two words in two words.
-    fn multiplies_wide(&self) -> bool {
-        true
-    }
-
-    /// `adc` and `sbb` carry from one digit to the next in the flags.
-    fn runs_digits(&self) -> bool {
-        true
-    }
-
-    /// Copies and fills by moves, a loop or a string instruction.
-    fn blocks(&self) -> faun_machine::ir::block::Native {
-        faun_machine::ir::block::Native::Moves(faun_machine::ir::block::Placement::Shared)
-    }
-
-    fn counts(&self) -> barb::Counts {
-        faun_x86_64::counts()
+    fn tuning(&self) -> Tuning {
+        faun_x86_64::TUNING
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {

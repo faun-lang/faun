@@ -315,7 +315,7 @@ fn matches_rust_bit_counts_at_each_width() {
             .expect("every target must support this test program");
         assert_eq!(
             counts_bits(&optimized),
-            TARGET.counts() != barb::Counts::NONE
+            TARGET.instructions().counts != barb::Counts::NONE
         );
         assert!(!counts_bits(&walked));
         for value in BIT_PATTERNS {

@@ -13,7 +13,7 @@ mod tests;
 
 use faun_machine::ir::Program;
 use faun_machine::ir::natural::{Heap, WordAccess};
-use faun_machine::targets::{Target, write_image};
+use faun_machine::targets::{Instructions, Target, write_image};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -45,8 +45,11 @@ impl Target for Armv6mMkr1010 {
         WordAccess::Aligned
     }
 
-    fn shifts_by_register(&self) -> bool {
-        true
+    fn instructions(&self) -> Instructions {
+        Instructions {
+            shifts: faun_machine::ir::RegisterShifts::Supported,
+            ..Instructions::default()
+        }
     }
 
     fn limits(&self, program: &Program) -> Result<(), String> {

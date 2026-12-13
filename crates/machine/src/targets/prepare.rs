@@ -58,7 +58,7 @@ fn fit<T: Target + ?Sized>(
     };
     accepts_layout(target.name(), layout, program)?;
     let (word, widest) = (target.word(), target.widest());
-    let program = crate::ir::expand_shifts(program, word, widest, register_shifts(target));
+    let program = crate::ir::expand_shifts(program, word, widest, target.instructions().shifts);
     watch("shifts", &program);
     let program = crate::ir::split(&program, word, widest);
     watch("split", &program);
@@ -94,24 +94,26 @@ fn legalize(
 /// product's high word, a shift of a natural's digits and block operations.
 fn expand<T: Target + ?Sized>(target: &T, prepared: Program, watch: Watch<'_>) -> Program {
     // Targets without a double-width multiply use half-word products.
-    let prepared = if target.multiplies_wide() {
+    let instructions = target.instructions();
+    let prepared = if instructions.wide_product {
         prepared
     } else {
         crate::ir::expand_high_products(&prepared, target.word())
     };
     watch("high-products", &prepared);
     // Targets without register shifts move natural digits one bit at a time.
-    let prepared = if target.shifts_by_register() {
+    let prepared = if instructions.shifts == RegisterShifts::Supported {
         prepared
     } else {
         let word = target.word();
         crate::ir::expand_shifts(&prepared, word, word, RegisterShifts::Unavailable)
     };
     watch("digit-shifts", &prepared);
-    let prepared = crate::ir::block::expand_blocks(&prepared, target.blocks(), block_words(target));
+    let prepared =
+        crate::ir::block::expand_blocks(&prepared, instructions.blocks, block_words(target));
     watch("blocks", &prepared);
     // Targets with no instruction that chooses write a select as a branch.
-    if target.chooses() {
+    if instructions.select {
         prepared
     } else {
         crate::ir::expand_selects(&prepared)
@@ -119,12 +121,9 @@ fn expand<T: Target + ?Sized>(target: &T, prepared: Program, watch: Watch<'_>) -
 }
 
 fn optimize(target: &(impl Target + ?Sized), program: &Program, watch: Watch<'_>) -> Program {
-    let constant_division_bits = target
-        .cheap_high_product_bits()
-        .min(target.reciprocal_division_bits());
     crate::ir::optimize_runtime(
         program,
-        constant_division_bits,
+        target.tuning().constant_division_bits,
         target.word(),
         target.budget().transfers(),
         watch,
@@ -132,14 +131,15 @@ fn optimize(target: &(impl Target + ?Sized), program: &Program, watch: Watch<'_>
 }
 
 fn finalize(target: &(impl Target + ?Sized), prepared: Program, watch: Watch<'_>) -> Program {
-    let prepared = if target.chooses_over_branches() {
+    let tuning = target.tuning();
+    let prepared = if tuning.prefer_select && target.instructions().select {
         crate::ir::choose(&prepared)
     } else {
         prepared
     };
     watch("choices", &prepared);
     // Sharing a variable quotient in the digit runtime raises wasm32 fuel.
-    let prepared = if target.multiplies_faster_than_it_divides() {
+    let prepared = if tuning.reuse_quotient {
         crate::ir::remainders(&prepared, target.word())
     } else {
         prepared
@@ -162,6 +162,7 @@ fn finalize(target: &(impl Target + ?Sized), prepared: Program, watch: Watch<'_>
 }
 
 fn runtime_config(target: &(impl Target + ?Sized)) -> crate::ir::natural::Config {
+    let instructions = target.instructions();
     let ample = target.code_space() == CodeSpace::Ample;
     crate::ir::natural::Config {
         word_bits: target.word(),
@@ -174,10 +175,10 @@ fn runtime_config(target: &(impl Target + ?Sized)) -> crate::ir::natural::Config
             ReferenceCounts::Calls
         },
         join_routines: ample && target.budget().carries(6, 2),
-        digit_runs: target.runs_digits(),
+        digit_runs: instructions.digit_runs,
         size_classes: ample,
         word_access: target.word_access(),
-        blocks: target.blocks(),
+        blocks: instructions.blocks,
     }
 }
 
@@ -186,13 +187,5 @@ fn block_words(target: &(impl Target + ?Sized)) -> crate::ir::block::Words {
     match target.word_access() {
         WordAccess::Anywhere => crate::ir::block::Words::Anywhere { word_bits },
         WordAccess::Aligned => crate::ir::block::Words::Aligned { word_bits },
-    }
-}
-
-fn register_shifts(target: &(impl Target + ?Sized)) -> RegisterShifts {
-    if target.shifts_by_register() {
-        RegisterShifts::Supported
-    } else {
-        RegisterShifts::Unavailable
     }
 }

@@ -153,7 +153,7 @@ pub(super) fn check(target: &dyn Target, runner: Option<&str>, exit: NestedExit)
             digit_runs: false,
             size_classes: false,
             word_access: super::ir::natural::WordAccess::Anywhere,
-            blocks: target.blocks(),
+            blocks: target.instructions().blocks,
         },
     )
     .expect("legalization with a target-matching tiny heap");
