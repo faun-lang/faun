@@ -8,11 +8,8 @@ mod system;
 #[cfg(test)]
 mod tests;
 
-use std::io;
-use std::path::{Path, PathBuf};
-
 use faun_machine::ir::Program;
-use faun_machine::targets::{Instructions, SymbolTable, Target, Tuning, write_image};
+use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning};
 use faun_x86_64::{FramePointers, Options};
 use import::Import;
 use system::Windows;
@@ -81,15 +78,7 @@ impl Target for X86_64Windows {
         pe::image(&code, &program, slots, system.imports())
     }
 
-    fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
-        let suffix = if output
-            .extension()
-            .is_some_and(|extension| extension == "exe")
-        {
-            ""
-        } else {
-            ".exe"
-        };
-        write_image(output, suffix, image, true)
+    fn image_file(&self) -> ImageFile {
+        ImageFile::Executable(".exe")
     }
 }

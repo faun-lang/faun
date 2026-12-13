@@ -86,6 +86,15 @@ pub struct Tuning {
     pub constant_division_bits: u16,
 }
 
+/// How to name and mark an image on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFile {
+    /// Append the suffix to the output name, including any existing extension.
+    Data(&'static str),
+    /// Mark the file executable and add the suffix only if missing.
+    Executable(&'static str),
+}
+
 /// Implement [`Self::name`], [`Self::word`], [`Self::provides`] and [`Self::emit`]
 /// for a new backend. Describe available operations in [`Self::instructions`]
 /// and profitable rewrites in [`Self::tuning`]. Override layout, calling
@@ -178,12 +187,24 @@ pub trait Target: fmt::Debug {
         self.emit(program)
     }
 
+    fn image_file(&self) -> ImageFile {
+        ImageFile::Data("")
+    }
+
     /// Write the image at the output path using the target's file layout.
     ///
     /// # Errors
     /// Reports what the filesystem refused.
     fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
-        write_image(output, "", image, false)
+        match self.image_file() {
+            ImageFile::Data(suffix) => write_image(output, suffix, image, false),
+            ImageFile::Executable(suffix) => {
+                let present = output
+                    .extension()
+                    .is_some_and(|ext| ext == suffix.trim_start_matches('.'));
+                write_image(output, if present { "" } else { suffix }, image, true)
+            }
+        }
     }
 
     /// Prepare once, then accept and emit that same scalar program.

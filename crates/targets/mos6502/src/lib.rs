@@ -21,12 +21,9 @@ mod split;
 #[cfg(test)]
 mod tests;
 
-use std::io;
-use std::path::{Path, PathBuf};
-
 use faun_machine::ir::natural::Heap;
 use faun_machine::ir::{Budget, Op, Program};
-use faun_machine::targets::{CodeSpace, Target, write_image};
+use faun_machine::targets::{CodeSpace, ImageFile, Target};
 
 use machine::Machine;
 pub use nes::Mos6502Nes;
@@ -141,8 +138,8 @@ impl Target for Mos6502Sim65 {
         image::image(&code, program)
     }
 
-    fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
-        write_image(output, ".bin", image, false)
+    fn image_file(&self) -> ImageFile {
+        ImageFile::Data(".bin")
     }
 }
 

@@ -6,11 +6,8 @@ mod module;
 #[cfg(test)]
 mod tests;
 
-use std::io;
-use std::path::{Path, PathBuf};
-
 use faun_machine::ir::Program;
-use faun_machine::targets::{Instructions, Target, write_image};
+use faun_machine::targets::{ImageFile, Instructions, Target};
 
 const I32: u8 = 0x7F;
 const I64: u8 = 0x7E;
@@ -67,8 +64,8 @@ impl Target for Wasm32Wasi {
         module::encode(&lower::lower(program))
     }
 
-    fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
-        write_image(output, ".wasm", image, false)
+    fn image_file(&self) -> ImageFile {
+        ImageFile::Data(".wasm")
     }
 }
 
