@@ -252,9 +252,6 @@ fn prepare_pass<'a>(
         shapes.cells(&families, forest.as_ref()),
     );
     let forest = ForestStorage::for_plan(output, &library, forest, cells.as_ref());
-    let constants = constants(source, output, config)?;
-    let chunks = (!plan.constructors.is_empty())
-        .then(|| Chunks::append(output, &library, &plan, config.word_bits));
     Ok(Pass {
         sites: None,
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
@@ -262,11 +259,13 @@ fn prepare_pass<'a>(
         forest,
         blocks: RefCell::default(),
         tags: RefCell::default(),
+        constants: constants(source, output, config)?,
+        chunks: (!plan.constructors.is_empty())
+            .then(|| Chunks::append(output, &library, &plan, config.word_bits)),
         read_room: input_storage(source, output, config, &shapes),
         checked_words: super::bounds::CheckedWords::of(source, config.word_bits),
         byte_borrows: super::data_layout::ByteBorrows::of(source),
         plan,
-        chunks,
         cell_form: Cell::new(CellForm::Counted),
         root_heads: RefCell::default(),
         merging: RefCell::default(),
@@ -280,7 +279,6 @@ fn prepare_pass<'a>(
         families,
         word_bytes: u64::from(config.word_bits / 8),
         sequences,
-        constants,
         divisors,
         values: vec![Cell::new(None); source.values_count()],
     })
