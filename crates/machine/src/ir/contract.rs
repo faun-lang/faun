@@ -14,9 +14,8 @@ use super::{Function, Program, Returns};
 pub struct Contract {
     pub effects: Effects,
     pub frequency: Frequency,
-    /// Buffer sources stated in Barb result paths and parameter positions.
-    pub(crate) returned_pieces: Box<[barb::ReturnedPiece]>,
-    pub(crate) destination_results: Box<[barb::DestinationResult]>,
+    /// A result may share a parameter's buffer. Used by bounded text readers.
+    pub(crate) returns_piece: bool,
     pub(crate) prepends_decimal: bool,
     pub(super) bounded_copy: bool,
 }

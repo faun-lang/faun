@@ -6,8 +6,25 @@ use super::{
 
 impl Display for Report {
     fn fmt(&self, out: &mut Formatter<'_>) -> fmt::Result {
-        self.write_types(out)?;
-        writeln!(out, "\nFunctions")?;
+        let types = !self.values.is_empty() || !self.objects.is_empty();
+        if types {
+            self.write_types(out)?;
+        }
+        if !self.functions.is_empty() || !self.source_functions.is_empty() {
+            if types {
+                writeln!(out)?;
+            }
+            self.write_functions(out)?;
+        }
+        self.write_destination_calls(out)?;
+        self.write_variants(out)?;
+        self.write_lists(out)
+    }
+}
+
+impl Report {
+    fn write_functions(&self, out: &mut Formatter<'_>) -> fmt::Result {
+        writeln!(out, "Functions")?;
         for function in self
             .functions
             .iter()
@@ -15,9 +32,10 @@ impl Display for Report {
         {
             function.fmt(out)?;
         }
-        self.write_expanded_pieces(out)?;
-        self.write_destination_calls(out)?;
-        self.write_variants(out)?;
+        self.write_expanded_pieces(out)
+    }
+
+    fn write_lists(&self, out: &mut Formatter<'_>) -> fmt::Result {
         if !self.families.shown.is_empty() {
             writeln!(out, "\nStored list families")?;
             for (at, family) in self.families.shown.iter().enumerate() {
@@ -33,15 +51,13 @@ impl Display for Report {
         }
         if !self.stored_accesses.is_empty() {
             writeln!(out, "\nStored text access sites")?;
-            for access in &self.stored_accesses {
-                writeln!(out, "{access}")?;
+            for (function, access) in &self.stored_accesses {
+                writeln!(out, "{function}: {access}")?;
             }
         }
         Ok(())
     }
-}
 
-impl Report {
     fn write_variants(&self, out: &mut Formatter<'_>) -> fmt::Result {
         if self.variants.is_empty() {
             return Ok(());

@@ -223,7 +223,7 @@ fn initial(source: &Program) -> Vec<Vec<Option<ValueId>>> {
         .functions()
         .iter()
         .map(|function| {
-            let borrowed = function.contract.returned_pieces.is_empty();
+            let borrowed = !function.contract.returns_piece;
             let Some(body) = function.body().filter(|_| borrowed) else {
                 return Vec::new();
             };
