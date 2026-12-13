@@ -122,7 +122,7 @@ pub(crate) use normalize::normalize_with_limits;
 pub(crate) use normalize::structural;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use optimize::schedule;
-pub use optimize::{Optimized, optimize};
+pub use optimize::{Optimized, optimize, optimize_watched, pass_names};
 pub use pieces::{ResultField, ReturnedPiece};
 pub(crate) use program::shape;
 pub use program::{
