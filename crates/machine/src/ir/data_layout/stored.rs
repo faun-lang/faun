@@ -37,11 +37,19 @@ impl StoredLists {
         carries: &[Storage],
         word_bits: u16,
         length_limit: Option<u64>,
+        report: Option<&mut super::Report>,
     ) -> Self {
-        if !switches::BOUNDED_TEXT || word_bits != 64 {
+        let enabled = switches::BOUNDED_TEXT && word_bits == 64;
+        if !enabled && report.is_none() {
             return Self::default();
         }
         let stores = families::evidence(program, facts, length_limit);
+        if let Some(report) = report {
+            report.trace_families(program, stores.families);
+        }
+        if !enabled {
+            return Self::default();
+        }
         let constants = constant_slots(program, carries, stores.constants);
         let flat = stored_flat_types(program, carries);
         let mut choices = BTreeMap::new();
