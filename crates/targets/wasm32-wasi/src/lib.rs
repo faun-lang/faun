@@ -9,8 +9,8 @@ mod tests;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use faun_core::ir::Program;
-use faun_core::targets::{Target, write_image};
+use faun_machine::ir::Program;
+use faun_machine::targets::{Target, write_image};
 
 const I32: u8 = 0x7F;
 const I64: u8 = 0x7E;
@@ -27,8 +27,8 @@ pub(crate) const WORD_BITS: u16 = 32;
 pub struct Wasm32Wasi;
 
 impl Target for Wasm32Wasi {
-    fn call_abi(&self) -> faun_core::targets::CallAbi {
-        faun_core::targets::CallAbi::Wasm
+    fn call_abi(&self) -> faun_machine::targets::CallAbi {
+        faun_machine::targets::CallAbi::Wasm
     }
 
     fn name(&self) -> &'static str {
@@ -78,8 +78,8 @@ impl Target for Wasm32Wasi {
 
     /// `memory.copy` and `memory.fill`; WebAssembly has no comparison or
     /// search of memory.
-    fn blocks(&self) -> faun_core::ir::block::Native {
-        faun_core::ir::block::Native::Moves(faun_core::ir::block::Placement::Inline)
+    fn blocks(&self) -> faun_machine::ir::block::Native {
+        faun_machine::ir::block::Native::Moves(faun_machine::ir::block::Placement::Inline)
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {

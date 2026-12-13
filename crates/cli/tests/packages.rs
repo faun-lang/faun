@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use faun_core::targets::{SymbolTable, Target};
+use faun_machine::targets::{SymbolTable, Target};
 use faun_x86_64_linux::X86_64Linux;
 
 struct Package(PathBuf);
@@ -63,7 +63,7 @@ fn builds_only_reachable() {
         .unwrap();
     assert!(barb.render().contains("unused(v0: Nat) -> Nat ="));
     let optimized = faun_driver::optimize(barb.clone(), &X86_64Linux);
-    let machine = faun_core::lower_to_machine_ir(&optimized, &X86_64Linux.routines()).unwrap();
+    let machine = faun_machine::lower_to_machine_ir(&optimized, &X86_64Linux.routines()).unwrap();
     assert!(!machine.render().contains("unused"));
     faun_driver::compile_barb(barb, &X86_64Linux, SymbolTable::Omitted).unwrap();
 }
@@ -97,7 +97,7 @@ fn bool_guard_bounds_match() {
     let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
         .unwrap();
     let barb = faun_driver::optimize(barb, &X86_64Linux);
-    let machine = faun_core::lower_to_machine_ir(&barb, &X86_64Linux.routines()).unwrap();
+    let machine = faun_machine::lower_to_machine_ir(&barb, &X86_64Linux.routines()).unwrap();
     let rendered = machine.render();
     assert!(rendered.contains("count(v0: 0..3999)"), "{rendered}");
 }

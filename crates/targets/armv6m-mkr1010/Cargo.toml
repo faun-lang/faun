@@ -6,11 +6,11 @@ license.workspace = true
 description = "The armv6m-mkr1010 target for Faun"
 
 [dependencies]
-faun-core.workspace = true
+faun-machine.workspace = true
 faun-thumb.workspace = true
 
 [dev-dependencies]
-faun-core = { workspace = true, features = ["test-support"] }
+faun-machine = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

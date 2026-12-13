@@ -11,9 +11,9 @@ mod vdso;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use faun_core::ir::Program;
-use faun_core::ir::natural::Heap;
-use faun_core::targets::{SymbolTable, Target, write_image};
+use faun_machine::ir::Program;
+use faun_machine::ir::natural::Heap;
+use faun_machine::targets::{SymbolTable, Target, write_image};
 use faun_x86_64::{FramePointers, Options};
 use system::{Linux, SignalStack};
 
@@ -21,7 +21,7 @@ use system::{Linux, SignalStack};
 pub struct X86_64Linux;
 
 impl Target for X86_64Linux {
-    fn call_abi(&self) -> faun_core::targets::CallAbi {
+    fn call_abi(&self) -> faun_machine::targets::CallAbi {
         faun_x86_64::CALL_ABI
     }
 
@@ -82,8 +82,8 @@ impl Target for X86_64Linux {
     }
 
     /// Copies and fills by moves, a loop or a string instruction.
-    fn blocks(&self) -> faun_core::ir::block::Native {
-        faun_core::ir::block::Native::Moves(faun_core::ir::block::Placement::Shared)
+    fn blocks(&self) -> faun_machine::ir::block::Native {
+        faun_machine::ir::block::Native::Moves(faun_machine::ir::block::Placement::Shared)
     }
 
     fn counts(&self) -> barb::Counts {
@@ -132,6 +132,6 @@ fn calls(program: &Program, routines: &[&str]) -> bool {
     program
         .functions()
         .iter()
-        .filter_map(faun_core::ir::Function::external)
+        .filter_map(faun_machine::ir::Function::external)
         .any(|symbol| routines.contains(&program.name(symbol)))
 }

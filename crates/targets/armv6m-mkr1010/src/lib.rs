@@ -11,9 +11,9 @@ mod image;
 #[cfg(test)]
 mod tests;
 
-use faun_core::ir::Program;
-use faun_core::ir::natural::{Heap, WordAccess};
-use faun_core::targets::{Target, write_image};
+use faun_machine::ir::Program;
+use faun_machine::ir::natural::{Heap, WordAccess};
+use faun_machine::targets::{Target, write_image};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 pub struct Armv6mMkr1010;
 
 impl Target for Armv6mMkr1010 {
-    fn call_abi(&self) -> faun_core::targets::CallAbi {
+    fn call_abi(&self) -> faun_machine::targets::CallAbi {
         faun_thumb::CALL_ABI
     }
 

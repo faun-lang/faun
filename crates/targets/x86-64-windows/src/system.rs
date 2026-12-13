@@ -6,8 +6,8 @@
 //! is a routine here that makes such a call with the registers [`System`]
 //! promises to keep.
 
-use faun_core::ir::DataId;
-use faun_core::targets::code::Label;
+use faun_machine::ir::DataId;
+use faun_machine::targets::code::Label;
 use faun_x86_64::{
     Alu, Condition, Emitter, MemoryWidth, Operation, ProgramUses, Reg, RegisterWidth,
     ShiftDirection, System,

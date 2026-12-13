@@ -1,8 +1,9 @@
 # Adding a target
 
-A target is a Rust crate that writes images, and a Faun package that says what a
-program can do there. They meet at a short list of routines. Each routine is declared
-once, in Faun.
+Each target has a Rust implementation that writes images and a Faun
+package that declares the routines available to programs. A single Rust
+crate can implement several targets, as [the 6502 crate](../../crates/targets/mos6502/NOTES.md)
+does for sim65 and the NES.
 
 ## The Faun package
 
@@ -97,8 +98,9 @@ The compiler generates three routines from others: `stop` from `write!` and `exi
 
 ## The Rust crate
 
-The crate implements the compiler's target interface and is added to the command's
-list of targets. Most of it is the processor. What is the system's is:
+Implement [`faun_machine::targets::Target`](../../crates/machine/src/targets/mod.rs)
+in [crates/targets](../../crates/targets) and register the target in
+[the CLI](../../crates/cli/src/main.rs). Each system defines the following.
 
 - **Whether the target implements a routine,** by name. It is read from the table in
   which the code generator looks a routine up, so there is one list.
@@ -107,8 +109,10 @@ list of targets. Most of it is the processor. What is the system's is:
 - **What every program needs**: `exit!`, and memory. A target either grows its memory
   on request or owns all of it ([memory](memory.md)).
 
-A target for a processor that already has a crate starts from that crate, as the
-x86-64 Windows target does from the x86-64 crate.
+Look in [crates/codegen](../../crates/codegen) for reusable instruction
+selection, register allocation and encoding. For example, Linux and
+Windows both use [x86-64](../../crates/codegen/x86-64). Each supplies
+its own startup code, system calls and executable format.
 
 ## Tests
 

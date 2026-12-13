@@ -1,5 +1,5 @@
-use faun_core::ir::{Binary, Class, Offset, Program, Relation, Width};
-use faun_core::programs::abi::{self, Transfer};
+use faun_machine::ir::{Binary, Class, Offset, Program, Relation, Width};
+use faun_machine::programs::abi::{self, Transfer};
 
 // The shared runner checks raw emission, without pruning results or fitting
 // the ABI first.

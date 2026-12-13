@@ -4,8 +4,8 @@
 //! Every address in the code is a displacement within the image, so the image
 //! loads anywhere without relocations.
 
-use faun_core::ir::{DataId, Origin, Program};
-use faun_core::targets::bytes::{Bytes, len32};
+use faun_machine::ir::{DataId, Origin, Program};
+use faun_machine::targets::bytes::{Bytes, len32};
 use faun_x86_64::Code;
 
 use crate::import::Import;

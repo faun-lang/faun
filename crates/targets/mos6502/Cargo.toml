@@ -1,0 +1,19 @@
+[package]
+name = "faun-mos6502"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The MOS 6502 targets for sim65 and NES"
+
+[dependencies]
+faun-machine.workspace = true
+rustc-hash.workspace = true
+
+[dev-dependencies]
+faun-barb = { workspace = true, features = ["test-support"] }
+faun-driver.workspace = true
+faun-frontend.workspace = true
+faun-machine = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

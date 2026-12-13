@@ -7,8 +7,8 @@ description = "The Faun compiler's one line: a target as the frontend reads it, 
 
 [dependencies]
 faun-barb.workspace = true
-faun-core.workspace = true
 faun-frontend.workspace = true
+faun-machine.workspace = true
 
 [lints]
 workspace = true

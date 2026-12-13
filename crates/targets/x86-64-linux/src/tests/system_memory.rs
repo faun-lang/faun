@@ -1,7 +1,7 @@
 use super::shared;
-use faun_core::ir;
+use faun_machine::ir;
 
-#[path = "../../../../core/tests/support/system_memory.rs"]
+#[path = "../../../../machine/tests/support/system_memory.rs"]
 mod fixture;
 
 #[test]

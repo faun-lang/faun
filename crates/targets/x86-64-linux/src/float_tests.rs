@@ -1,6 +1,8 @@
 use super::shared::status;
 use barb::float::{Float, Format, Operation};
-use faun_core::ir::{Binary, Builder, Class, Offset, Program, Relation, ValueId, Width, WordWidth};
+use faun_machine::ir::{
+    Binary, Builder, Class, Offset, Program, Relation, ValueId, Width, WordWidth,
+};
 use faun_regalloc::FrameSlot;
 use faun_x86_64::{Allocated, Assembler, Inst, MemoryWidth, Reg, RegisterWidth};
 
@@ -150,12 +152,12 @@ fn multiply_by_two_becomes_addition() {
             }
             b.ret(&[passed]);
         });
-        let optimized = faun_core::ir::optimize(&program);
+        let optimized = faun_machine::ir::optimize(&program);
         let body = optimized.function(twice).body().unwrap();
         assert!(
             !optimized
                 .every(body)
-                .any(|op| matches!(op, faun_core::ir::Op::Float { float, .. } if *float == mul))
+                .any(|op| matches!(op, faun_machine::ir::Op::Float { float, .. } if *float == mul))
         );
         assert_eq!(status(&optimized), 1, "{format:?}");
     }
@@ -445,7 +447,7 @@ fn capture(mut b: Assembler, slots: u32) -> Vec<u8> {
 }
 
 fn execute(program: &Allocated) -> Vec<u8> {
-    use faun_core::targets::write_image;
+    use faun_machine::targets::write_image;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
@@ -456,7 +458,7 @@ fn execute(program: &Allocated) -> Vec<u8> {
     let image = crate::elf::image(
         &faun_x86_64::encode(program),
         &Program::default(),
-        faun_core::targets::SymbolTable::Omitted,
+        faun_machine::targets::SymbolTable::Omitted,
     );
     write_image(&path, "", &image, true).unwrap();
     let mut command = std::process::Command::new(&path);
@@ -610,7 +612,7 @@ fn rejects_wrong_register_banks() {
 
 /// Reading the bit pattern as input keeps every operand live in the frontend.
 fn difference_program(format: Format, expression: &str) -> Program {
-    use faun_core::targets::Target;
+    use faun_machine::targets::Target;
     let bits = format.bits();
     let bytes = if bits == 32 {
         "a,b,c,d"

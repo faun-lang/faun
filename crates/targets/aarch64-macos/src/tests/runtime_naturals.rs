@@ -1,6 +1,6 @@
 use super::{RUNNER, faun};
 
-include!("../../../../core/tests/support/runtime_naturals.rs");
+include!("../../../../machine/tests/support/runtime_naturals.rs");
 
 #[test]
 fn compares_source_naturals_before_exit() {

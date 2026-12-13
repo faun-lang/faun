@@ -9,9 +9,9 @@
 //! the heap above it. A program that runs out of stack therefore faults
 //! rather than writing over either.
 
-use faun_core::ir::Program;
-use faun_core::targets::bytes::Bytes;
-use faun_core::targets::code::Label;
+use faun_machine::ir::Program;
+use faun_machine::targets::bytes::Bytes;
+use faun_machine::targets::code::Label;
 use faun_thumb::{
     Access, Alu, Assembler, Cond, Generated, Inst, Laid, Literal, Reg, Section, Size, StackUse,
     Sum, THUMB, generate,
