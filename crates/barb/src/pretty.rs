@@ -48,7 +48,7 @@ impl Program {
         if !hidden.is_empty() {
             let _ = writeln!(
                 out,
-                "\nCalled only by an answered body: {}",
+                "\n# Helpers used only inside recognized operations: {}",
                 hidden.join(", ")
             );
         }
@@ -159,10 +159,15 @@ impl Program {
         match function.body() {
             Some(body) => {
                 out.push('\n');
-                let level = u32::try_from(self.params(id).len()).expect("a sane arity");
-                self.render_body(body, level, 1, out);
+                let locals = self.parameter_names(id).map(str::to_owned).collect();
+                BodyPrinter {
+                    program: self,
+                    locals,
+                    out,
+                }
+                .body(body, 1);
             }
-            None => out.push_str(" <elsewhere>\n"),
+            None => out.push_str(" <external>\n"),
         }
     }
 
@@ -205,74 +210,6 @@ impl Program {
     }
 
     /// Each binding on its own line, then what the body answers.
-    fn render_body(&self, body: Body, level: u32, depth: usize, out: &mut String) {
-        let pad = "  ".repeat(depth);
-        let mut level = level;
-        for &binding in self.bindings(body.bindings) {
-            let mut bound = String::new();
-            self.render_expr(binding, level, depth, &mut bound);
-            // A match bound to a name runs over several lines; the rest keep
-            // the indentation they were rendered with.
-            let text = bound.trim_end();
-            let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-            let _ = writeln!(out, "{pad}v{level} = {}", first.trim_start());
-            if !rest.is_empty() {
-                let _ = writeln!(out, "{rest}");
-            }
-            level += 1;
-        }
-        self.render_expr(body.tail, level, depth, out);
-    }
-
-    fn render_expr(&self, expr: ExprId, level: u32, depth: usize, out: &mut String) {
-        let pad = "  ".repeat(depth);
-        match self.expr(expr) {
-            Expr::Atom(atom) => {
-                let _ = writeln!(out, "{pad}v{}", atom.0.0);
-            }
-            Expr::Con(ctor, args) => {
-                let _ = writeln!(out, "{pad}{}", self.render_call(self.ctor(ctor).name, args));
-            }
-            Expr::Call(function, args) => {
-                let name = self.function(function).name;
-                let _ = writeln!(out, "{pad}{}", self.render_call(name, args));
-            }
-            Expr::Static(value) => {
-                let _ = writeln!(out, "{pad}{}", self.render_known(value));
-            }
-            Expr::Match(scrutinee, arms) => {
-                let _ = writeln!(out, "{pad}match v{}", scrutinee.0.0);
-                for arm in self.arms(arms) {
-                    let fields = self.types_of(self.ctor(arm.ctor).fields).len();
-                    let bound: Vec<String> = (0..fields)
-                        .map(|at| format!("v{}", level + u32::try_from(at).expect("a sane arity")))
-                        .collect();
-                    let name = self.name(self.ctor(arm.ctor).name);
-                    let _ = if bound.is_empty() {
-                        writeln!(out, "{pad}  {name} =>")
-                    } else {
-                        writeln!(out, "{pad}  {name}({}) =>", bound.join(", "))
-                    };
-                    let inner = level + u32::try_from(fields).expect("a sane arity");
-                    self.render_body(arm.body, inner, depth + 2, out);
-                }
-            }
-        }
-    }
-
-    fn render_call(&self, name: Symbol, args: Range) -> String {
-        let args: Vec<String> = self
-            .atoms(args)
-            .iter()
-            .map(|atom| format!("v{}", atom.0.0))
-            .collect();
-        if args.is_empty() {
-            self.name(name).to_owned()
-        } else {
-            format!("{}({})", self.name(name), args.join(", "))
-        }
-    }
-
     /// A known value as what it stands for, not as its bytes.
     pub(super) fn render_known(&self, value: ConstId) -> String {
         let known = self.constant(value);
@@ -286,9 +223,90 @@ impl Program {
                 }
                 format!("<{} bytes>", known.encoded().len())
             }
+            super::ConstantView::Constructor(view)
+                if self.fields(view.constructor()).is_empty() =>
+            {
+                self.name(self.ctor(view.constructor()).name).to_owned()
+            }
             super::ConstantView::Constructor(_) => {
                 format!("<{}>", self.name(self.type_(known.owner()).name))
             }
+        }
+    }
+}
+
+// Local numbers are scoped to the current match arm. Keep their printed
+// names here so that substituting a literal never changes a later reference.
+struct BodyPrinter<'a> {
+    program: &'a Program,
+    locals: Vec<String>,
+    out: &'a mut String,
+}
+
+impl BodyPrinter<'_> {
+    fn body(&mut self, body: Body, depth: usize) {
+        let pad = "  ".repeat(depth);
+        let base = self.locals.len();
+        for &id in self.program.bindings(body.bindings) {
+            if let Expr::Static(value) = self.program.expr(id)
+                && let super::ConstantView::Natural(number) = self.program.constant(value).view()
+                && let Ok(number) = number.try_u64()
+            {
+                self.locals.push(number.to_string());
+                continue;
+            }
+            let name = format!("v{}", self.locals.len());
+            let _ = write!(self.out, "{pad}{name} = ");
+            self.expression(id, depth);
+            self.locals.push(name);
+        }
+        self.out.push_str(&pad);
+        self.expression(body.tail, depth);
+        self.locals.truncate(base);
+    }
+
+    fn expression(&mut self, id: ExprId, depth: usize) {
+        let program = self.program;
+        match program.expr(id) {
+            Expr::Atom(atom) => self.out.push_str(&self.locals[atom.0.index()]),
+            Expr::Con(ctor, args) => self.call(program.ctor(ctor).name, args),
+            Expr::Call(function, args) => self.call(program.function(function).name, args),
+            Expr::Static(value) => self.out.push_str(&program.render_known(value)),
+            Expr::Match(scrutinee, arms) => {
+                let _ = writeln!(self.out, "match {}", self.locals[scrutinee.0.index()]);
+                for arm in program.arms(arms) {
+                    let base = self.locals.len();
+                    let name = program.name(program.ctor(arm.ctor).name);
+                    let pad = "  ".repeat(depth + 1);
+                    let _ = write!(self.out, "{pad}{name}");
+                    for _ in program.fields(arm.ctor) {
+                        self.locals.push(format!("v{}", self.locals.len()));
+                    }
+                    if self.locals.len() > base {
+                        let _ = write!(self.out, "({})", self.locals[base..].join(", "));
+                    }
+                    self.out.push_str(" =>\n");
+                    self.body(arm.body, depth + 2);
+                    self.locals.truncate(base);
+                }
+                return;
+            }
+        }
+        self.out.push('\n');
+    }
+
+    fn call(&mut self, name: Symbol, args: Range) {
+        self.out.push_str(self.program.name(name));
+        let args = self.program.atoms(args);
+        if !args.is_empty() {
+            self.out.push('(');
+            for (index, atom) in args.iter().enumerate() {
+                if index > 0 {
+                    self.out.push_str(", ");
+                }
+                self.out.push_str(&self.locals[atom.0.index()]);
+            }
+            self.out.push(')');
         }
     }
 }
