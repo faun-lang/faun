@@ -18,6 +18,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+use super::definitions::Definitions;
 use super::model::Exit;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Op, Program, RegionId, ValueId};
@@ -93,10 +94,19 @@ const GAP: usize = 8;
 /// answers and which together answer at most `transfers` values, by the
 /// first branch's first arm.
 fn runs(source: &Program, limits: Limits) -> HashMap<RegionId, Run> {
-    let conditions = Conditions::of(source);
+    let conditions = Conditions {
+        source,
+        definitions: std::cell::OnceCell::new(),
+    };
+    let mut ops = Vec::new();
     let mut found = HashMap::default();
     for (region, _) in source.regions.iter_enumerated() {
-        let ops: Vec<_> = source.walk(region).collect();
+        let branch = |op: &&Op| matches!(op, Op::If { .. });
+        if source.ops(region).iter().filter(branch).nth(1).is_none() {
+            continue;
+        }
+        ops.clear();
+        ops.extend(source.walk(region));
         let mut at = 0;
         while at < ops.len() {
             let Some(condition) = branch_on(source, ops[at].0) else {
@@ -127,7 +137,7 @@ fn runs(source: &Program, limits: Limits) -> HashMap<RegionId, Run> {
 /// how each tests the condition.
 fn members(
     source: &Program,
-    conditions: &Conditions,
+    conditions: &Conditions<'_>,
     ops: &[(&Op, &[ValueId])],
     first: usize,
     condition: ValueId,
@@ -158,7 +168,7 @@ fn members(
 /// the branch must read none of them: they give the same after it.
 fn next_branch(
     source: &Program,
-    conditions: &Conditions,
+    conditions: &Conditions<'_>,
     ops: &[(&Op, &[ValueId])],
     [first, last]: [usize; 2],
     condition: ValueId,
@@ -178,7 +188,7 @@ fn next_branch(
         return None;
     };
     let tested = branch_on(source, ops[next].0)?;
-    let test = conditions.test(source, condition, tested, else_region)?;
+    let test = conditions.test(condition, tested, else_region)?;
     let between: Vec<_> = ops[first + 1..next]
         .iter()
         .filter(|&&(op, _)| !matches!(op, Op::If { .. }))
@@ -307,70 +317,41 @@ fn branch_on(source: &Program, op: &Op) -> Option<ValueId> {
 /// to one class twice is one condition, so a tag tested again after a
 /// branch on it is the same test, and a sum of tags is false only where
 /// each tag is.
-struct Conditions {
-    /// Each conversion's result, and the value converted.
-    converted: HashMap<ValueId, ValueId>,
-    /// Each sum or union that is zero only where both its parts are.
-    parts: HashMap<ValueId, [ValueId; 2]>,
+struct Conditions<'a> {
+    source: &'a Program,
+    definitions: std::cell::OnceCell<Definitions<'a>>,
 }
 
-impl Conditions {
-    fn of(source: &Program) -> Self {
-        let mut converted = HashMap::default();
-        let mut joined = Vec::new();
-        for (region, _) in source.regions.iter_enumerated() {
-            for (op, results) in source.walk(region) {
-                match (*op, results) {
-                    (Op::Convert { value }, &[result]) => {
-                        converted.insert(result, value);
-                    }
-                    (
-                        Op::Binary {
-                            op: op @ (Binary::Add | Binary::Or),
-                            left,
-                            right,
-                        },
-                        &[result],
-                    ) => joined.push((op, result, [left, right])),
-                    _ => {}
-                }
-            }
+impl Conditions<'_> {
+    // Equal IDs need no lookup. Only index definitions when a pair of
+    // different tests could merge, then inspect just the values they read.
+    fn definition(&self, value: ValueId) -> Option<Op> {
+        self.definitions
+            .get_or_init(|| self.source.definitions())
+            .op(value)
+    }
+
+    fn converted(&self, value: ValueId) -> Option<ValueId> {
+        match self.definition(value)? {
+            Op::Convert { value } => Some(value),
+            _ => None,
         }
-        let mut conditions = Self {
-            converted,
-            parts: HashMap::default(),
-        };
-        for (op, result, [left, right]) in joined {
-            let high = |value| conditions.high(source, value);
-            let wraps = op == Binary::Add
-                && high(left)
-                    .zip(high(right))
-                    .and_then(|(left, right)| left.checked_add(right))
-                    .is_none();
-            if !wraps {
-                conditions.parts.insert(result, [left, right]);
-            }
-        }
-        conditions
     }
 
     /// The same name is the same bits.
-    fn name(&self, source: &Program, value: ValueId) -> Name {
-        let class = source.class(value);
-        match self.converted.get(&value) {
-            Some(&converted) => Name {
-                value: self.cast_from(source, converted),
-                class,
-            },
-            None => Name { value, class },
-        }
+    fn name(&self, value: ValueId) -> Name {
+        let class = self.source.class(value);
+        let value = self
+            .converted(value)
+            .map_or(value, |from| self.cast_from(from));
+        Name { value, class }
     }
 
     /// The value `value` is a cast of, between words and addresses.
-    fn cast_from(&self, source: &Program, mut value: ValueId) -> ValueId {
-        let is_word = |value| matches!(source.class(value), Class::Word | Class::Address);
+    fn cast_from(&self, mut value: ValueId) -> ValueId {
+        let is_word = |value| matches!(self.source.class(value), Class::Word | Class::Address);
         while is_word(value)
-            && let Some(&converted) = self.converted.get(&value)
+            && let Some(converted) = self.converted(value)
             && is_word(converted)
         {
             value = converted;
@@ -379,29 +360,23 @@ impl Conditions {
     }
 
     /// The most `value` can be, where its class or a widening says.
-    fn high(&self, source: &Program, value: ValueId) -> Option<u64> {
-        if let Some(bounds) = source.class(value).facts() {
+    fn high(&self, value: ValueId) -> Option<u64> {
+        if let Some(bounds) = self.source.class(value).facts() {
             return bounds.high;
         }
-        let &converted = self.converted.get(&value)?;
-        source.class(converted).facts()?.high
+        let converted = self.converted(value)?;
+        self.source.class(converted).facts()?.high
     }
 
     /// How a branch testing `tested`, whose second arm is `else_region`, can
     /// join a run on `condition`.
-    fn test(
-        &self,
-        source: &Program,
-        condition: ValueId,
-        tested: ValueId,
-        else_region: RegionId,
-    ) -> Option<Test> {
-        if self.name(source, tested) == self.name(source, condition) {
+    fn test(&self, condition: ValueId, tested: ValueId, else_region: RegionId) -> Option<Test> {
+        if tested == condition || self.name(tested) == self.name(condition) {
             return Some(Test::Same);
         }
-        let part = self.part(source, condition, tested)?;
+        let part = self.part(condition, tested)?;
         // The second arm would be written twice.
-        source
+        self.source
             .walk(else_region)
             .next()
             .is_none()
@@ -409,12 +384,23 @@ impl Conditions {
     }
 
     /// The part of `condition` that tests what `tested` does.
-    fn part(&self, source: &Program, condition: ValueId, tested: ValueId) -> Option<Name> {
-        let tested = self.name(source, tested);
-        self.parts
-            .get(&condition)?
+    fn part(&self, condition: ValueId, tested: ValueId) -> Option<Name> {
+        let Op::Binary {
+            op: op @ (Binary::Add | Binary::Or),
+            left,
+            right,
+        } = self.definition(condition)?
+        else {
+            return None;
+        };
+        // A wrapping sum can be zero with two nonzero parts.
+        if op == Binary::Add {
+            self.high(left)?.checked_add(self.high(right)?)?;
+        }
+        let tested = self.name(tested);
+        [left, right]
             .iter()
-            .any(|&part| self.name(source, part) == tested)
+            .any(|&part| self.name(part) == tested)
             .then_some(tested)
     }
 }
