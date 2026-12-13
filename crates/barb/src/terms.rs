@@ -73,3 +73,97 @@ impl TermArena {
         append_range(&mut self.arms, arms)
     }
 }
+
+/// Copy a run only on its first edit. Other bodies may still refer to the original.
+fn replace<T: Copy>(pool: &mut Vec<T>, original: Range, run: &mut Range, at: usize, value: T) {
+    if *run == original {
+        *run = Range::of(pool.len(), original.len());
+        pool.extend_from_within(original.range());
+    }
+    pool[run.range().start + at] = value;
+}
+
+type Edit<'a> = dyn FnMut(&mut TermArena, ExprId) -> Option<Expr> + 'a;
+
+impl TermArena {
+    /// Replace expressions without changing local levels. Keep the IDs of
+    /// untouched siblings and copy only paths from edits to the root.
+    pub(super) fn rewrite(&mut self, body: Body, edit: &mut Edit<'_>) -> Body {
+        let mut bindings = body.bindings;
+        for (at, slot) in body.bindings.range().enumerate() {
+            let old = self.binding(slot);
+            let new = self.rewrite_expr(old, edit);
+            if new != old {
+                replace(&mut self.bindings, body.bindings, &mut bindings, at, new);
+            }
+        }
+        Body {
+            bindings,
+            tail: self.rewrite_expr(body.tail, edit),
+        }
+    }
+
+    fn rewrite_expr(&mut self, id: ExprId, edit: &mut Edit<'_>) -> ExprId {
+        if let Some(expr) = edit(self, id) {
+            return self.push(expr);
+        }
+        let Expr::Match(on, arms) = self.expr(id) else {
+            return id;
+        };
+        let mut changed = arms;
+        for (at, slot) in arms.range().enumerate() {
+            let arm = self.arm(slot);
+            let body = self.rewrite(arm.body, edit);
+            if body != arm.body {
+                replace(&mut self.arms, arms, &mut changed, at, Arm { body, ..arm });
+            }
+        }
+        if changed == arms {
+            id
+        } else {
+            self.push(Expr::Match(on, changed))
+        }
+    }
+}
+
+#[test]
+fn editing_one_arm_preserves_shared_terms_and_unrelated_ids() {
+    use super::{CtorId, Local};
+
+    let mut terms = TermArena::default();
+    let on = Atom(Local::at(0));
+    let same = terms.push(Expr::Atom(on));
+    let old = terms.push(Expr::Atom(on));
+    let left = terms.store_body(&[same, old, old], same);
+    let right = terms.store_body(&[], same);
+    let arms = terms.store_arms(&[
+        Arm {
+            ctor: CtorId::at(0),
+            body: left,
+        },
+        Arm {
+            ctor: CtorId::at(1),
+            body: right,
+        },
+    ]);
+    let tail = terms.push(Expr::Match(on, arms));
+    let body = terms.store_body(&[same], tail);
+    let before = terms.exprs_count();
+    assert_eq!(terms.rewrite(body, &mut |_, _| None), body);
+    assert_eq!(terms.exprs_count(), before);
+
+    let new = terms.rewrite(body, &mut |_, id| {
+        (id == old).then_some(Expr::Atom(Atom(Local::at(1))))
+    });
+    assert_eq!(new.bindings, body.bindings);
+    let Expr::Match(_, changed) = terms.expr(new.tail) else {
+        panic!("expected a match")
+    };
+    assert_eq!(terms.arms(changed)[1].body, right);
+    let bindings = terms.bindings(terms.arms(changed)[0].body.bindings);
+    assert_eq!(bindings[0], same);
+    assert_ne!(bindings[1], old);
+    assert_ne!(bindings[2], old);
+    assert_eq!(terms.bindings(left.bindings), &[same, old, old]);
+    assert_eq!(terms.arms(arms)[0].body, left);
+}

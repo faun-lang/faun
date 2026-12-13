@@ -81,34 +81,60 @@ pub(super) fn reads_field(program: &Program, arms: Range, level: usize) -> bool 
     })
 }
 
-/// An accumulator: a parameter a definition passes itself changed.
-#[derive(Clone, Copy)]
-pub(super) struct Started {
-    pub function: FnId,
-    pub parameter: usize,
-}
+/// Direct callers while a pass selects walks, before it rewrites any body.
+/// A function occurs at most once per callee, even when several arms call it.
+pub(super) struct Callers(Vec<Vec<FnId>>);
 
-impl Started {
-    /// Whether every other definition calling the function passes an empty
-    /// sequence for the parameter. A function a recognized operation calls
-    /// is how that operation is written, and counts as started otherwise.
-    pub(super) fn always_empty(self, program: &Program, recognised: &Recognised) -> bool {
-        let callers = program.function_ids().filter(|&id| id != self.function);
-        callers.into_iter().all(|caller| {
-            let Some(body) = program.function(caller).body() else {
-                return true;
+impl Callers {
+    pub(super) fn of(program: &Program) -> Self {
+        let mut callers = vec![Vec::new(); program.functions().len()];
+        for id in program.function_ids() {
+            let Some(body) = program.function(id).body() else {
+                continue;
             };
-            let mut holds = !(recognised.is_recognised(caller)
-                && super::walk::calls(program, body, self.function));
+            for expr in super::walk::within(program, body) {
+                if let Expr::Call(callee, _) = program.expr(expr) {
+                    let list = &mut callers[callee.index()];
+                    if list.last() != Some(&id) {
+                        list.push(id);
+                    }
+                }
+            }
+        }
+        Self(callers)
+    }
+
+    pub(super) fn calls_itself(&self, id: FnId) -> bool {
+        self.0[id.index()].contains(&id)
+    }
+
+    /// Only outside calls start the accumulator. A recognized caller may
+    /// implement its operation without executing the body we see.
+    pub(super) fn always_empty(
+        &self,
+        program: &Program,
+        recognised: &Recognised,
+        function: FnId,
+        parameter: usize,
+    ) -> bool {
+        self.0[function.index()].iter().all(|&caller| {
+            if caller == function {
+                return true;
+            }
+            if recognised.is_recognised(caller) {
+                return false;
+            }
+            let body = program.function(caller).body().expect("caller has a body");
+            let mut holds = true;
             visit(
                 program,
                 body,
                 &mut parameters(program, caller),
                 &mut |expr, origins| {
                     if let Expr::Call(callee, args) = program.expr(expr)
-                        && callee == self.function
+                        && callee == function
                     {
-                        holds &= is_empty(program, origins, program.atoms(args)[self.parameter]);
+                        holds &= is_empty(program, origins, program.atoms(args)[parameter]);
                     }
                 },
             );

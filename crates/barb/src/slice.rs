@@ -20,7 +20,7 @@ use rustc_hash::FxHashMap as HashMap;
 use super::copy::{self, Scope};
 use super::facts::Recognised;
 use super::program::FunctionBody;
-use super::scoped::{self, Origin, Started, is_empty};
+use super::scoped::{self, Callers, Origin, is_empty};
 use super::sequence::SequenceConstructors;
 use super::{
     Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation, TypeId,
@@ -32,17 +32,12 @@ use super::{
 /// accumulator.
 pub(crate) fn slices(program: &mut Program) -> Slices {
     let recognised = program.recognised().clone();
+    let callers = Callers::of(program);
     let walks: Vec<Walk> = program
         .function_ids()
-        .filter(|&id| !recognised.is_recognised(id))
+        .filter(|&id| !recognised.is_recognised(id) && callers.calls_itself(id))
         .filter_map(|id| Walk::of(program, &recognised, id))
-        .filter(|walk| {
-            let started = Started {
-                function: walk.id,
-                parameter: walk.accumulator,
-            };
-            started.always_empty(program, &recognised)
-        })
+        .filter(|walk| callers.always_empty(program, &recognised, walk.id, walk.accumulator))
         .collect();
     let mut slices = Slices::Unchanged;
     for walk in walks {
@@ -102,9 +97,6 @@ struct Walk {
 impl Walk {
     fn of(program: &Program, recognised: &Recognised, id: FnId) -> Option<Self> {
         let body = program.function(id).body()?;
-        if !super::walk::calls(program, body, id) {
-            return None;
-        }
         let params = program.params(id);
         let pairs = (0..params.len()).flat_map(|a| (0..params.len()).map(move |b| (a, b)));
         pairs
