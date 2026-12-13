@@ -15,8 +15,10 @@ mod forest;
 mod group;
 #[path = "region/nullable.rs"]
 mod nullable;
+mod prefix;
 #[path = "region/scratch.rs"]
 mod scratch;
+pub(super) use prefix::share_prefixes;
 
 pub(super) use buffers::Buffers;
 pub(super) use destination::Destination;
