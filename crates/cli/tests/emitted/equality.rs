@@ -98,7 +98,7 @@ fn ordering_and_inequality_share_the_scan() {
       )
     "#;
     let emitted = Emitted::of(Stage::Target, source);
-    assert_eq!(emitted.count(Pattern::Call("block.difference")), 2);
+    assert_eq!(emitted.calls("block.difference"), 2);
     let package = Package::new("shared-order", source);
     for (args, exit) in [
         (["abcdefghX", "abcdefghY", "abcdefghX"], 1),

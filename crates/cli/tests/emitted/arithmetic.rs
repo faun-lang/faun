@@ -162,7 +162,7 @@ const BYTE_SUM: &str = "
 #[test]
 fn bounded_terms_over_a_list_are_added_as_machine_numbers() {
     let emitted = Emitted::of(Stage::Target, BYTE_SUM);
-    assert_eq!(emitted.count(Pattern::Call("nat.add")), 0);
+    assert_eq!(emitted.calls("nat.add"), 0);
     let package = support::Package::new("bounded-list-sum", BYTE_SUM);
     let input = [0, 1, 127, 255];
     let reference = support::run_file(&package.entry(), &input);

@@ -40,7 +40,7 @@ const SHARED_TREE: &str = "
 fn cell_fields_follow_one_header_word() {
     let emitted = Emitted::of(Stage::Target, SHARED_TREE);
     let build = emitted.function("build");
-    assert!(build.count(Pattern::Call("cell.take")) > 0, "{build:?}");
+    assert!(build.calls("cell.take") > 0, "{build:?}");
     assert!(build.count(Pattern::LastArgument(24)) > 0, "{build:?}");
     assert_eq!(build.count(Pattern::LastArgument(32)), 0, "{build:?}");
 }
@@ -108,11 +108,7 @@ fn cell_release_walks_no_descriptor() {
     let emitted = Emitted::of(Stage::Target, SHARED_TREE);
     let release = emitted.function("cell.release");
     assert_eq!(release.count(Pattern::Loop), 0, "{release:?}");
-    assert_eq!(
-        release.count(Pattern::Call("cell.release")),
-        2,
-        "{release:?}"
-    );
+    assert_eq!(release.calls("cell.release"), 2, "{release:?}");
 }
 
 /// Each step builds a tree, shares it, reads it and gives it up whole.
