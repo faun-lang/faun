@@ -1,6 +1,7 @@
 use super::{
     Carried, Class, Demand, HostArgument, Parameter, Returns, Routine, Routines, Storage, classes,
-    describe_classes, describe_host_arguments, describe_parameters, field_carried, uninhabited,
+    describe_classes, describe_host_arguments, describe_parameters, field_carried, peeled,
+    uninhabited,
 };
 
 /// The routine answering for a name nothing defines, checked against what
@@ -366,7 +367,3 @@ pub(in crate::ir) fn byte_stored(
         Some(Carried::One(byte)) if byte.width().is_some_and(|bits| (1..=8).contains(&bits))
     )
 }
-
-/// Read through one-field products. Bounded by the declared types, so a
-/// cycle ends the walk rather than running forever.
-pub(in crate::ir::lower) use crate::ir::data_layout::peeled;
