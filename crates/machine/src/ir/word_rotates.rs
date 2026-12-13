@@ -20,6 +20,7 @@ pub struct Rotate {
     pub count: Count,
 }
 
+#[derive(Debug)]
 struct Join {
     result: ValueId,
     left: ValueId,
@@ -62,51 +63,22 @@ impl Plan {
     /// Only rotates of one of `widths` bits, which a target has.
     #[must_use]
     pub fn of_widths(program: &Program, word_bits: u16, widths: &[u16]) -> Self {
-        let mut defs = vec![None; program.values_count()];
-        let mut joins = Vec::new();
+        let mut candidates = Candidates::new(program);
         for body in program.functions().iter().filter_map(Function::body) {
             for (op, results) in program.walk_within(body) {
-                if let [result] = *results {
-                    defs[result.index()] = Some(op);
-                    if let Op::Binary {
-                        op: Binary::Add | Binary::Or | Binary::Xor,
-                        left,
-                        right,
-                    } = *op
-                    {
-                        joins.push(Join::new(result, left, right));
-                    }
-                }
+                candidates.record(op, results);
             }
         }
-        let shapes = Shapes {
-            program,
-            defs: &defs,
-            word_bits,
-        };
-        let mut plan = Self::default();
-        for Join {
-            result,
-            left,
-            right,
-        } in joins
-        {
-            let rotate = shapes
-                .join(left, right)
-                .or_else(|| shapes.join(right, left));
-            if let Some(rotate) = rotate.filter(|rotate| widths.contains(&rotate.bits)) {
-                plan.roots.insert(result, rotate);
-            }
-        }
-        if !plan.roots.is_empty() {
-            plan.omit_unused_inputs(program, &defs);
-        }
-        plan
+        candidates.finish(word_bits, widths, || program.use_counts())
     }
 
-    fn omit_unused_inputs(&mut self, program: &Program, defs: &[Option<&Op>]) {
+    fn omit_unused_inputs(
+        &mut self,
+        program: &Program,
+        defs: &[Option<&Op>],
+        mut uses: Vec<usize>,
+    ) {
         // An input used at another site or exit must still exist.
-        let mut uses = program.use_counts();
         let mut removed = Vec::new();
         for (&root, rotate) in &self.roots {
             uses[rotate.value.index()] += 1;
@@ -136,6 +108,82 @@ impl Plan {
                 }
             }
         }
+    }
+}
+
+/// Single-result definitions and possible rotate roots. Instruction selection
+/// can also query the definitions while matching addresses.
+#[derive(Debug)]
+pub struct Candidates<'a> {
+    program: &'a Program,
+    defs: Vec<Option<&'a Op>>,
+    joins: Vec<Join>,
+}
+
+impl<'a> Candidates<'a> {
+    #[must_use]
+    pub fn new(program: &'a Program) -> Self {
+        Self {
+            program,
+            defs: vec![None; program.values_count()],
+            joins: Vec::new(),
+        }
+    }
+
+    /// Record one instruction from the program.
+    ///
+    /// # Panics
+    /// If a result is outside the program.
+    pub fn record(&mut self, op: &'a Op, results: &[ValueId]) {
+        let [result] = *results else { return };
+        self.defs[result.index()] = Some(op);
+        if let Op::Binary {
+            op: Binary::Add | Binary::Or | Binary::Xor,
+            left,
+            right,
+        } = *op
+        {
+            self.joins.push(Join::new(result, left, right));
+        }
+    }
+
+    /// # Panics
+    /// If the value is outside the program.
+    #[must_use]
+    pub fn definition(&self, value: ValueId) -> Option<&'a Op> {
+        self.defs[value.index()]
+    }
+
+    /// Reuse the selector's use counts after address matching has finished.
+    #[must_use]
+    pub fn plan(self, word_bits: u16, uses: Vec<usize>) -> Plan {
+        self.finish(word_bits, &[8, 16, 32, 64], || uses)
+    }
+
+    fn finish(self, word_bits: u16, widths: &[u16], uses: impl FnOnce() -> Vec<usize>) -> Plan {
+        let shapes = Shapes {
+            program: self.program,
+            defs: &self.defs,
+            word_bits,
+        };
+        let mut plan = Plan::default();
+        for Join {
+            result,
+            left,
+            right,
+        } in self.joins
+        {
+            let rotate = shapes
+                .join(left, right)
+                .or_else(|| shapes.join(right, left));
+            if let Some(rotate) = rotate.filter(|rotate| widths.contains(&rotate.bits)) {
+                plan.roots.insert(result, rotate);
+            }
+        }
+        if !plan.roots.is_empty() {
+            plan.omit_unused_inputs(self.program, &self.defs, uses());
+        }
+        plan
     }
 }
 
