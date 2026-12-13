@@ -6,7 +6,7 @@ message, computed for the whole message at once or a piece at a time.
 The API and its `expect` examples are in
 [`src/sha256.fn`](src/sha256.fn). The library also checks FIPS 180-4's
 448-bit and 896-bit messages, and
-[`crates/cli/tests/sha256.rs`](../../../crates/cli/tests/sha256.rs) hashes
+[`crates/cli/tests/programs/sha256.rs`](../../../crates/cli/tests/programs/sha256.rs) hashes
 the standard's last message, a million a's, with the examples built.
 
 ## When to use it

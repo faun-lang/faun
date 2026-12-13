@@ -1,0 +1,17 @@
+#[path = "../support/mod.rs"]
+mod support;
+
+mod allocation;
+mod arithmetic;
+mod bounded_text;
+mod cells;
+mod construction;
+mod counts;
+mod dispatch;
+mod equality;
+mod float_order;
+mod mappings;
+mod peels;
+mod placement;
+mod regions;
+mod reuse;

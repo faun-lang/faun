@@ -209,7 +209,7 @@ expect sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_utf8
 
 # A message of 896 bits. FIPS 180-4's last example, a million a's, is
 # too long for the interpreter the test suite asks expectations with:
-# crates/cli/tests/sha256.rs feeds it to `examples/stream.fn`, built.
+# crates/cli/tests/programs/sha256.rs feeds it to `examples/stream.fn`, built.
 expect sha256(
   "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
     .to_utf8()).to_hex()
