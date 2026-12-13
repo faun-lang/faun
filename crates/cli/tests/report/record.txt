@@ -1,7 +1,10 @@
 Target x86_64-linux
 Types
-List<{x: U8, y: U8}>: three words (buffer, start, length), 24 bytes. heap element holds 2 bytes, header 24 bytes: block size, count, capacity
-  Why: slices share a buffer, and fields have independent byte positions.
+List<{x: U8, y: U8}>: three words (buffer, start, length), 24 bytes
+  Barb: Cons field 1 ({x: U8, y: U8}): tag 0
+  Why: slices share a buffer
+  heap element holds 2 bytes, header 24 bytes: block size, count, capacity
+    Why: fields have independent byte positions
     Skipped bit packing: bit packing leaves the stride unchanged
   image element holds 2 bytes, header 24 bytes: block size, count, capacity
     Why: fields have independent byte positions
@@ -9,19 +12,24 @@ List<{x: U8, y: U8}>: three words (buffer, start, length), 24 bytes. heap elemen
 Nat: scalar
   Why: scalar width follows the value's bounds
 Result<{x: U8, y: U8}, [OutOfBounds]>: tag and shared fields, 3 bytes. Tag comes first
+  Barb: Ok field 1 ({x: U8, y: U8}): tag 0
+  Barb: Err field 1 ([OutOfBounds]): 0
   Why: acyclic sum fits the slot limit
 U8: scalar
+  Barb: U8 field 1 (Nat): 0..255
   Why: scalar width follows the value's bounds
 {x: U8, y: U8}: fields stored together, 2 bytes
+  Barb: Record.x (U8): 0..255
+  Barb: Record.y (U8): 0..6
   Why: acyclic product fits the leaf limit
 
 Functions
 main!
-  result 1: word (copied at program entry)
+  result 1: word (copied at program entry), by value
+  Storage: append to unique buffer, may grow (1 site)
 points
+  Barb: pure, parameter v1: length 0..140737488355327, result: length 1..140737488355327
   result can be built in the region of parameter 2
 
 Destination calls
 start main! calling points at line 9 of record.fn: result may build in a region owned here, reset on exit edges of generated expression 24
-
-Specialized functions

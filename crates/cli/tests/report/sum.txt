@@ -1,25 +1,34 @@
 Target x86_64-linux
 Types
 Event: tag and shared fields, 3 bytes. Tag comes first
+  Barb: Key field 1 (U8): 0..255
+  Barb: Move field 1 (U8): 0..255
+  Barb: Move field 2 (U8): 0..6
   Why: acyclic sum fits the slot limit
-List<Event>: three words (buffer, start, length), 24 bytes. heap element holds 2 bytes, header 24 bytes: block size, count, capacity
-  Why: slices share a buffer, and bit packing reduces element stride.
+List<Event>: three words (buffer, start, length), 24 bytes
+  Barb: Cons field 1 (Event): tag 0..2
+  Why: slices share a buffer
+  heap element holds 2 bytes, header 24 bytes: block size, count, capacity
+    Why: bit packing reduces element stride
   image element holds 2 bytes, header 24 bytes: block size, count, capacity
     Why: bit packing reduces element stride
 Nat: scalar
   Why: scalar width follows the value's bounds
 Result<Event, [OutOfBounds]>: tag and shared fields, 4 bytes. Tag comes first
+  Barb: Ok field 1 (Event): tag 0..2
+  Barb: Err field 1 ([OutOfBounds]): 0
   Why: acyclic sum fits the slot limit
 U8: scalar
+  Barb: U8 field 1 (Nat): 0..255
   Why: scalar width follows the value's bounds
 
 Functions
 main!
-  result 1: word (copied at program entry)
+  result 1: word (copied at program entry), by value
+  Storage: append to unique buffer, may grow (1 site)
 events
+  Barb: pure, parameter v1: length 0..140737488355327, result: length 1..140737488355327
   result can be built in the region of parameter 2
 
 Destination calls
 start main! calling events at line 21 of sum.fn: result may build in a region owned here, reset after generated expression 25
-
-Specialized functions
