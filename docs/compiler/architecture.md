@@ -86,16 +86,17 @@ affects which functions survive optimization.
 
 ```sh
 file=crates/cli/tests/report/tree.fn
-faun report "$file" --facts --target x86_64-linux --only Tree
+faun report "$file" --target x86_64-linux --only Tree
 faun emit barb "$file" --target x86_64-linux --facts --only tree
 faun report "$file" --target x86_64-linux --only tree
 faun report "$file" --target x86_64-linux
 faun report "$file" --target mos6502-sim65
 ```
 
-1. **What can the value be?** `report --facts` lists the final Barb types and
-   functions, including definitions that machine lowering may inline.
-   `--only` matches a type or function name. Bounds are inclusive, so
+1. **What can the value be?** `emit barb --facts` annotates optimized
+   types, functions and expressions. Use `--only tree` to isolate the
+   builder or `report --only Tree` to inspect the type and its layout.
+   Bounds are inclusive, so
    `0..255` fits a byte and `1..` has no known upper limit. A tag bounds
    the constructor index. For `Tree`, tag 0 is `Leaf` and 1 is `Node`.
    Both children can hold either tag. This says nothing about tree depth.
@@ -122,8 +123,8 @@ faun report "$file" --target mos6502-sim65
 Use `report --only NAME` to read one type layout or function contract.
 A function report includes destination calls involving that function.
 The full report also includes the program-wide list families and storage
-choices. Add `--runtime` to inspect a host routine by name. The `--facts`
-view stops after Barb, so it cannot include runtime details.
+choices. Add `--runtime` to inspect a host routine by name. Use
+`emit barb --facts` for the earlier view before machine lowering.
 
 #### Does this function allocate or update in place?
 
@@ -164,7 +165,7 @@ does neither.
   results after a rewrite could attach them to the wrong definitions.
 - `barb/src/optimize.rs` keeps those facts with the final program and
   computes returned pieces and destinations together on first use.
-  Both `emit barb --facts` and `report --facts` read these tables.
+  Both `emit barb --facts` and `report` read these tables.
 - `barb/src/flow.rs` identifies reachable match arms and recursive
   calls in tail position. Barb also recognizes decimal builders and
   proves when a builder preserves ASCII. Machine lowering decides

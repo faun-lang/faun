@@ -224,20 +224,17 @@ fn selects_one_layout_or_contract_and_its_call_sites() {
         host.contains("argument_count\n") && host.contains("by the host"),
         "{host}"
     );
-    let facts = query(&["--facts", "--only", "tree"]);
-    assert!(facts.contains("tree builder"), "{facts}");
-    assert!(
-        !facts.contains("Storage:") && !facts.contains("registers"),
-        "{facts}"
-    );
 }
 
 #[test]
-fn rejects_conflicting_views_and_missing_definitions() {
+fn rejects_retired_facts_views_and_missing_definitions() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
-    for flags in [["--facts", "--runtime"], ["--only", "missing"]] {
+    for (flags, expected) in [
+        (&["facts"][..], "facts"),
+        (&["report", "--facts"], "--facts"),
+        (&["report", "--only", "missing"], "missing"),
+    ] {
         let result = Command::new(env!("CARGO_BIN_EXE_faun"))
-            .arg("report")
             .args(flags)
             .arg(&source)
             .output()
@@ -247,7 +244,7 @@ fn rejects_conflicting_views_and_missing_definitions() {
             "{result:?}"
         );
         assert!(
-            String::from_utf8_lossy(&result.stderr).contains(flags[1]),
+            String::from_utf8_lossy(&result.stderr).contains(expected),
             "{result:?}"
         );
     }
