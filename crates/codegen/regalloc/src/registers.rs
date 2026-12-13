@@ -1114,6 +1114,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         for at in allocation_order(self.liveness, flow, &self.heavy) {
             let layout = &self.liveness.blocks[at];
             self.owner = self.code.blocks[layout.block].owner;
+            self.distances.enter(self.code, self.liveness, layout);
             self.inherit(layout, &predecessors[layout.block.index()]);
             self.spill_across_loop(layout, &predecessors[layout.block.index()])?;
             self.settle_for_loop(layout, &predecessors[layout.block.index()]);
@@ -1128,6 +1129,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             }
             self.expire(definitions, layout.terminator);
             self.allocate_terminator(layout)?;
+            self.distances.clear(self.liveness, layout.terminator);
             for value in self.liveness.live(layout.terminator).iter() {
                 self.placement.remove(value);
             }
@@ -1221,12 +1223,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             }
             if !sorted {
                 candidates.sort_by_cached_key(|&value| {
-                    std::cmp::Reverse(self.distances.next(
-                        self.liveness,
-                        layout.block,
-                        layout.entry,
-                        value,
-                    ))
+                    std::cmp::Reverse(self.distances.next(layout.entry, value))
                 });
                 sorted = true;
             }
@@ -1345,10 +1342,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         let Some(last) = self.loop_end(predecessors) else {
             return;
         };
-        let next = |value| {
-            self.distances
-                .next(self.liveness, layout.block, layout.entry, value)
-        };
+        let next = |value| self.distances.next(layout.entry, value);
         let mut read: Vec<_> = self
             .liveness
             .live(layout.entry)
@@ -1457,9 +1451,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn is_unread_in_loop(&self, layout: &BlockPoints, value: VReg) -> bool {
-        self.distances
-            .next(self.liveness, layout.block, layout.entry, value)
-            >= distance::LOOP_EXIT_COST
+        self.distances.next(layout.entry, value) >= distance::LOOP_EXIT_COST
     }
 
     fn unread_in_loop(&self, layout: &BlockPoints) -> Vec<VReg> {
@@ -1665,10 +1657,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         value: VReg,
         inherited: Location<R>,
     ) -> Location<R> {
-        let soon = self
-            .distances
-            .next(self.liveness, layout.block, layout.entry, value)
-            < ENTRY_RELOAD_DISTANCE;
+        let soon = self.distances.next(layout.entry, value) < ENTRY_RELOAD_DISTANCE;
         if soon || matches!(inherited, Location::Spill(_)) {
             return inherited;
         }
@@ -1855,6 +1844,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         self.plan_operand_moves(points.instruction, inst.operands)?;
         self.evict_reserved(inst.scratch, protected)?;
         self.record(points.early);
+        self.distances.consumed(operands);
 
         self.now = Position {
             block,
@@ -2080,8 +2070,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn ahead(&self, value: VReg) -> u32 {
-        let Position { block, point } = self.now;
-        self.distances.next(self.liveness, block, point, value)
+        self.distances.next(self.now.point, value)
     }
 
     fn furthest(&self, protected: &[VReg], reserved: RegSet) -> Option<R> {
@@ -3900,12 +3889,38 @@ mod tests {
     }
 
     #[test]
+    fn repeated_operands_advance_to_the_next_instruction() {
+        let mut code = defines_then_reads(1, &[]);
+        let value = VReg::at(0);
+        code.blocks = Pool::default();
+        append(&mut code, &[value, value], None);
+        append(&mut code, &[value], None);
+        close(&mut code, 0, Terminator::Halt);
+
+        let live = Liveness::build(&code).unwrap();
+        let mut distances = Distances::new(&code, &live, &Flow::new(&code, &live));
+        let block = &live.blocks[0];
+        distances.enter(&code, &live, block);
+        let first = &block.instructions[1];
+        assert_eq!(distances.next(first.early, value), 0);
+        distances.consumed(&[value, value]);
+        assert_eq!(distances.next(first.late, value), 1);
+        distances.consumed(&[value]);
+        assert_eq!(distances.next(block.terminator, value), distance::NEVER);
+    }
+
+    #[test]
     fn next_read_at_loop_end_distinguishes_back_edge_from_exit() {
         let code = value_live_across_loop();
         let liveness = Liveness::build(&code).unwrap();
-        let distances = Distances::new(&code, &liveness, &Flow::new(&code, &liveness));
+        let mut distances = Distances::new(&code, &liveness, &Flow::new(&code, &liveness));
         let body = &liveness.blocks[1];
-        let next = |value| distances.next(&liveness, body.block, body.terminator, value);
+        distances.enter(&code, &liveness, body);
+        for points in &body.instructions {
+            distances
+                .consumed(&code.operands[code.instructions[points.instruction].operands.range()]);
+        }
+        let next = |value| distances.next(body.terminator, value);
         // Both successors read a value in their first instruction.
         assert_eq!(next(VReg::at(1)), 2);
         assert_eq!(next(VReg::at(0)), distance::LOOP_EXIT_COST + 2);
@@ -4469,9 +4484,10 @@ mod tests {
     fn back_edges_sharing_head_form_one_loop() {
         let code = loop_with_two_back_edges();
         let liveness = Liveness::build(&code).unwrap();
-        let distances = Distances::new(&code, &liveness, &Flow::new(&code, &liveness));
+        let mut distances = Distances::new(&code, &liveness, &Flow::new(&code, &liveness));
         let head = liveness.blocks[1].entry;
-        let next = distances.next(&liveness, BlockId::at(1), head, VReg::at(0));
+        distances.enter(&code, &liveness, &liveness.blocks[1]);
+        let next = distances.next(head, VReg::at(0));
         assert!(next < distance::LOOP_EXIT_COST, "{next}");
     }
 
