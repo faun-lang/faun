@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use super::{ObjectLayout, Report, ValueLayout};
-use crate::ir::data_layout::families::{self, BufferFacts, Family, ShownFamily, SiteLabel};
+use crate::ir::data_layout::families::{self, BufferFacts, ShownFamily};
 use crate::ir::{Class, Holds, Op, Program, TypeId, ValueId};
+use barb::list_flow::{Family, SiteLabel};
 
 #[derive(Debug, Default)]
 pub(super) struct ReportFamilies {

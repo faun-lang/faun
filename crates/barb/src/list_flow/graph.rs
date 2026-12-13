@@ -1,4 +1,4 @@
-use barb::{Bounds, CtorId, ExprId, FnId, TypeId};
+use crate::{Bounds, CtorId, ExprId, FnId, TypeId};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

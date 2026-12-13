@@ -476,12 +476,4 @@ fn summed(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> {
     Some(sum)
 }
 
-pub(super) fn peeled(program: &barb::Program, mut id: barb::TypeId) -> Option<barb::TypeId> {
-    for _ in 0..=program.types().len() {
-        match barb::type_shape(program, id) {
-            barb::TypeShape::Wrapper { field, .. } => id = field,
-            _ => return Some(id),
-        }
-    }
-    None
-}
+pub(super) use barb::peeled;
