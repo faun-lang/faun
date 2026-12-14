@@ -332,22 +332,48 @@ impl Simplify<'_> {
         op: Op,
         results: &[ValueId],
     ) -> bool {
-        let (operands, shape) = match op {
-            Op::BufferPrepend { operands, shape } | Op::BufferExtend { operands, shape } => {
-                (operands, shape)
-            }
-            _ => unreachable!(),
+        let (Op::BufferPrepend { operands, shape } | Op::BufferExtend { operands, shape }) = op
+        else {
+            unreachable!("a join")
         };
         let append = matches!(op, Op::BufferExtend { .. });
+        let args = rebuild.source().values(operands);
+        let piece = BufferSlice::read(&args[3..]);
+        let Some(elements) = self.short_elements(rebuild, b, piece, shape, append) else {
+            return false;
+        };
+        let [mut buffer, mut first, mut len] =
+            [args[0], args[1], args[2]].map(|v| rebuild.value(v));
+        for (at, fields) in elements.iter().enumerate() {
+            if at > 0 {
+                let one = b.constant(Class::Word, 1);
+                len = b.binary_at(Class::Word, Binary::Add, len, one);
+            }
+            let dest = BufferSlice::new(buffer, first, len);
+            [buffer, first] = if append {
+                b.buffer_append(dest, shape, fields)
+            } else {
+                b.buffer_push(dest, shape, fields)
+            };
+        }
+        rebuild.stands_for(results[0], buffer);
+        rebuild.stands_for(results[1], first);
+        true
+    }
+
+    fn short_elements(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        piece: BufferSlice,
+        shape: ShapeId,
+        append: bool,
+    ) -> Option<Vec<Vec<ValueId>>> {
         let source = rebuild.source();
-        let &[onto, start, len, mut from, mut first, count] = source.values(operands) else {
-            unreachable!("a join has two sequence views")
-        };
-        let Some(count @ 1..=4) = self.number(count) else {
-            return false;
-        };
-        if append && count == 1 {
-            return false;
+        let (mut from, mut first, count) = (piece.buffer, piece.start, piece.len);
+        let count = self.number(count)?;
+        if !(1..=4).contains(&count) || (append && count == 1) {
+            return None;
         }
         // Bound the number of inlined pushes. Verify the exact view at
         // every link before emitting anything, including its tail length.
@@ -367,40 +393,19 @@ impl Simplify<'_> {
                 elements.push(vec![b.constant(source.shaped(shape)[0], byte)]);
                 break;
             }
-            let Some(push) = self.pushes.get(&from) else {
-                return false;
-            };
+            let push = self.pushes.get(&from)?;
             if push.shape != shape || push.start != first || (append && !push.appended) {
-                return false;
+                return None;
             }
             let [buffer, start, len, fields @ ..] = source.values(push.operands) else {
                 unreachable!("a push takes a sequence and element fields")
             };
             if self.number(*len) != Some(tail) {
-                return false;
+                return None;
             }
             elements.push(fields.iter().map(|&v| rebuild.value(v)).collect());
             (from, first) = (*buffer, *start);
         }
-        let (mut buffer, mut first, mut len) = (
-            rebuild.value(onto),
-            rebuild.value(start),
-            rebuild.value(len),
-        );
-        for (at, fields) in elements.iter().enumerate() {
-            if at > 0 {
-                let one = b.constant(Class::Word, 1);
-                len = b.binary_at(Class::Word, Binary::Add, len, one);
-            }
-            let dest = BufferSlice::new(buffer, first, len);
-            [buffer, first] = if append {
-                b.buffer_append(dest, shape, fields)
-            } else {
-                b.buffer_push(dest, shape, fields)
-            };
-        }
-        rebuild.stands_for(results[0], buffer);
-        rebuild.stands_for(results[1], first);
-        true
+        Some(elements)
     }
 }

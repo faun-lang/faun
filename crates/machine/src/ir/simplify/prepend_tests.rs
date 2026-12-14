@@ -39,6 +39,7 @@ fn prepends_reversed_fresh_elements_directly() {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Join {
     Prepend,
     Append,
@@ -83,9 +84,8 @@ fn group(join: Join, size: u64, skip: u64, len: u64, ownership: Ownership) -> Pr
         } else {
             b.binary(Binary::Add, first, one)
         };
-        let length = b.constant(Class::Word, len);
         let dest = BufferSlice::new(dest, start, one);
-        let piece = BufferSlice::new(group, view, length);
+        let piece = BufferSlice::new(group, view, b.constant(Class::Word, len));
         let [out, mut at] = match join {
             Join::Prepend => b.buffer_prepend(dest, piece, shape),
             Join::Append => b.buffer_extend(dest, piece, shape),
