@@ -19,6 +19,11 @@ expect F32.sqrt(2.0).to_bits() == 0x3fb504f3        # the root of two
 expect f(0x3f800001).mul(f(0x3f800001)).to_bits() == 0x3f800002
 expect f(0x3f800001).mul(f(0x3f800001)).add(f(0xbf800002)) == 0.0
 expect F32.fma(f(0x3f800001), f(0x3f800001), f(0xbf800002)).to_bits() == 0x28800000
+expect F32.fma(f(0x3fc00000), f(0x40000000), f(0xc0400000)).to_bits() == 0x00000000
+expect F32.fma(f(0x00800001), f(0x3f000000), f(0x80800000)).to_bits() == 0x80400000
+expect F32.fma(f(0x7f7fffff), f(0x40000000), f(0xff7fffff)).to_bits() == 0x7f7fffff
+expect F32.fma(f(0x3f800001), f(0x33800000), f(0x3f800000)).to_bits() == 0x3f800001
+expect F32.fma(f(0x00000003), f(0x3f000000), f(0x80000000)).to_bits() == 0x00000002
 
 # Fixed rounding: nearest, ties to even. Past 2^24 the unit is 2, so adding
 # 1 is a tie and stays, adding 3 is a tie and rounds to the even neighbour.

@@ -54,6 +54,8 @@ impl Target for Aarch64Macos {
             digit_runs: true,   // adcs and sbcs
             select: true,       // csel
             floats: true,
+            // fmadd is in the base instruction set.
+            fused: faun_machine::platform::Fused::Native,
             counts: barb::Counts::NONE
                 .with(barb::Count::TrailingZeros)
                 .with(barb::Count::LeadingZeros),

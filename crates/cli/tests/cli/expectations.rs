@@ -7,7 +7,7 @@ use std::fs;
 
 use crate::support;
 use crate::support::{Checked, Exited, Package};
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 
 #[test]
 fn runs_every_expectation() {
@@ -83,7 +83,7 @@ fn expect_below_definition_is_example() {
          )
          expect Box(1).get() == 1",
     );
-    let platform = faun_driver::platform(&X86_64Linux);
+    let platform = faun_driver::platform(&X86_64_LINUX);
     let tests = faun_frontend::lower_tests_to_barb(&package.entry(), &platform).unwrap();
     let examples: Vec<_> = (tests.expectations.iter())
         .map(|expectation| expectation.example_of.as_deref())

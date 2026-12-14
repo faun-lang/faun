@@ -5,8 +5,8 @@ use super::render::differ;
 use super::{
     Advised, Cause, Checker, Collection, Coverage, CoverageRow, ExpressionSite, FunctionInputs,
     JoinConstraint, JoinKind, MethodCall, MethodName, Mismatch, ModuleId, ModuleSite, Notation,
-    PassError, PendingBare, PendingClosing, PendingNumeral, Reach, Scheme, Sign, Symbol, Ty,
-    TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View, binary_member, blessed,
+    PassError, PendingBare, PendingClosing, PendingNumeral, PendingUpdate, Reach, Scheme, Sign,
+    Symbol, Ty, TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View, binary_member, blessed,
     collect_pattern_locals, h, names_a_function, test_in, unary_member,
 };
 use crate::ast::Arrow;
@@ -177,6 +177,51 @@ impl Checker<'_> {
             || self.mismatch(module, span, &copied.ty, &shape, reason),
             |error| self.explain(error, module, Cause::Containing(copied), None),
         )
+    }
+
+    /// Check an update against the record it copies: the one a wrapper
+    /// holds, or the copied value itself.
+    fn settle_update(&mut self, pending: &PendingUpdate) -> Result<(), PassError> {
+        let copied = TypedSpan {
+            ty: self
+                .record_in_wrapper(pending.base.ty)
+                .unwrap_or(pending.base.ty),
+            ..pending.base
+        };
+        let update = Update {
+            copied,
+            fields: &pending.fields,
+            shape: pending.shape,
+        };
+        self.env
+            .infer
+            .unify(copied.ty, pending.shape)
+            .map_err(|reason| self.update_mismatch(pending.at, update, &reason))?;
+        self.unify_at(
+            pending.at.module,
+            pending.at.span,
+            &copied.ty,
+            &pending.result,
+        )
+    }
+
+    /// Settle the updates since `start` whose copied value has a known
+    /// type, or every one when `all`, taking a still unknown one for a
+    /// record. Whether any was settled.
+    pub(super) fn settle_updates(&mut self, start: usize, all: bool) -> Result<bool, PassError> {
+        let mut progress = false;
+        for index in start..self.work.pending_updates.len() {
+            let pending = &self.work.pending_updates[index];
+            let unknown = matches!(self.env.infer.resolve(pending.base.ty).view(), View::Var(_));
+            if pending.resolved || (unknown && !all) {
+                continue;
+            }
+            let pending = pending.clone();
+            self.settle_update(&pending)?;
+            self.work.pending_updates[index].resolved = true;
+            progress = true;
+        }
+        Ok(progress)
     }
 
     pub(super) fn expr(
@@ -515,10 +560,19 @@ impl Checker<'_> {
             // An update must preserve the record's field names and field types.
             h::ExprKind::Update(base, fields) => {
                 let base_ty = self.expr(module, base, locals)?;
-                let updated = self.record_in_wrapper(base_ty).unwrap_or(base_ty);
+                // A name not known yet, such as a lambda's parameter, may
+                // be a wrapper once the call it is passed to is checked. A
+                // path's inner update copies a field and is checked at once.
+                let waits = matches!(base.kind, h::ExprKind::Local(_))
+                    && matches!(self.env.infer.resolve(base_ty).view(), View::Var(_));
+                let result = if waits {
+                    self.env.infer.fresh()
+                } else {
+                    self.record_in_wrapper(base_ty).unwrap_or(base_ty)
+                };
                 let copied = TypedSpan {
                     span: base.span,
-                    ty: updated,
+                    ty: result,
                 };
                 let mut named = Vec::with_capacity(fields.len());
                 for (name, value) in fields {
@@ -527,23 +581,26 @@ impl Checker<'_> {
                     named.push((*name, ty));
                 }
                 named.sort_by_key(|(name, _)| *name);
-                let shape = Ty::record(named, Some(self.env.infer.fresh()));
-                self.env.infer.unify(updated, shape).map_err(|reason| {
-                    let at = ModuleSite {
+                let pending = PendingUpdate {
+                    at: ModuleSite {
                         module,
                         span: expression.span,
-                    };
-                    self.update_mismatch(
-                        at,
-                        Update {
-                            copied,
-                            fields,
-                            shape,
-                        },
-                        &reason,
-                    )
-                })?;
-                Ok(updated)
+                    },
+                    base: TypedSpan {
+                        span: base.span,
+                        ty: base_ty,
+                    },
+                    fields: fields.clone(),
+                    shape: Ty::record(named, Some(self.env.infer.fresh())),
+                    result,
+                    resolved: false,
+                };
+                if waits {
+                    self.work.pending_updates.push(pending);
+                } else {
+                    self.settle_update(&pending)?;
+                }
+                Ok(result)
             }
             h::ExprKind::Lambda(patterns, body) => {
                 // A lambda has no alternate clause to handle a failed test.
