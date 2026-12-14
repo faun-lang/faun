@@ -420,12 +420,16 @@ impl Seeding<'_> {
             };
             let (Before::List(earlier) | Before::Element(earlier) | Before::Wrapped(earlier, _)) =
                 before;
-            let rest = bindings[call + 1..].iter().copied().chain([tail]);
-            let read_once = super::walk::reads(
-                self.program,
-                super::walk::nested(self.program, rest),
-                built.0.index(),
-            ) == 1;
+            // Counting reads walks the rest of the body, so it is asked last:
+            // asked of every push, a list literal took quadratic time.
+            let read_once = || {
+                let rest = bindings[call + 1..].iter().copied().chain([tail]);
+                super::walk::reads(
+                    self.program,
+                    super::walk::nested(self.program, rest),
+                    built.0.index(),
+                ) == 1
+            };
             if call < at
                 && plan.seeded[call].is_none()
                 // A named join may precede its literal prefix. Only constants
@@ -433,8 +437,8 @@ impl Seeding<'_> {
                 && (earlier.0.index() < built.0.index()
                     || matches!(before, Before::Wrapped(..))
                     && matches!(self.program.expr(bindings[earlier.0.index()-base]), Expr::Static(_)))
-                && read_once
                 && self.builds_from_nothing(bindings, base, call, before)
+                && read_once()
             {
                 plan.seeded[call] = Some(before);
                 plan.aliased[at] = Some(built);
