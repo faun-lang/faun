@@ -48,6 +48,22 @@ fn documents_standard_library() {
     assert!(read(&site.join("search-index.js")).contains(r#"["List.map","List.html#map","#));
     assert!(list.contains(r#"aria-controls="navigation""#));
     assert!(read(&site.join("menu.js")).contains("aria-expanded"));
+    assert!(read(&site.join("favicon.svg")).starts_with("<svg"));
+    assert!(
+        !list.contains(r#"class="home""#),
+        "no home link unless asked"
+    );
+}
+
+#[test]
+fn links_each_page_to_the_home_given() {
+    let scratch = Package::empty("home-docs");
+    let entry = scratch.write("boxes.fn", BOXES);
+    let site = scratch.root().join("site");
+    document(&entry, &site, &["--home-url", "https://faun-lang.org/"]);
+    let link = r#"<a class="home" href="https://faun-lang.org/">faun-lang.org</a>"#;
+    assert!(read(&site.join("index.html")).contains(link));
+    assert!(read(&site.join("Box.html")).contains(link));
 }
 
 const BOXES: &str = "# Boxes.\n\nexport {Box, wrap}\n\nBox : [Box(Nat)].(\n  \

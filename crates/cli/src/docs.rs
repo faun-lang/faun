@@ -57,6 +57,7 @@ pub(crate) fn write(
     inferred: &Inferred,
     directory: &Path,
     sources: Option<&SourceLinks>,
+    home: Option<&str>,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
     let package = program
         .module(program.entry)
@@ -70,7 +71,7 @@ pub(crate) fn write(
         warnings: RefCell::default(),
     };
     let pages = builder.module(program.entry, &package, "");
-    let site = html::Site::new(&package, &pages);
+    let site = html::Site::new(&package, &pages, home);
     for page in &pages {
         write_file(&directory.join(&page.path), &site.render(page))?;
     }
@@ -78,6 +79,7 @@ pub(crate) fn write(
     write_file(&directory.join("style.css"), html::STYLE)?;
     write_file(&directory.join("search.js"), html::SEARCH)?;
     write_file(&directory.join("menu.js"), html::MENU)?;
+    write_file(&directory.join("favicon.svg"), html::ICON)?;
     Ok(builder.warnings.into_inner())
 }
 

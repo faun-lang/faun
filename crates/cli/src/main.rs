@@ -110,6 +110,7 @@ fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagn
         source,
         output,
         source_url,
+        home_url,
     } = command;
     let platform = faun_driver::platform(*target);
     let resolved = faun_frontend::resolve_package(source, &platform, resolve_packages(source)?)?;
@@ -125,7 +126,13 @@ fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagn
         || docs::SourceLinks::derived(root),
         |url| Some(docs::SourceLinks::given(root, url)),
     );
-    let warnings = docs::write(&program, &inferred, output, sources.as_ref())?;
+    let warnings = docs::write(
+        &program,
+        &inferred,
+        output,
+        sources.as_ref(),
+        home_url.as_deref(),
+    )?;
     report_warnings(
         faun_frontend::WithWarnings {
             output: (),
