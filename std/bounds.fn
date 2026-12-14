@@ -8,14 +8,17 @@ import mixer {Mixer}
 
 export {Equatable, Ordered, Printable, Hashable}
 
+# A type with an `equals` method, as `==` and `!=` need.
 Equatable(a) = where a.equals : (a, a) -> Bool
 
+# A type with a `cmp` method, as `<` and sorting need.
 Ordered(a) = where a.cmp : (a, a) -> Order
 
+# A type with a `to_str` method, as string interpolation needs.
 Printable(a) = where a.to_str : a -> Str
 
-# What a `Map`'s key or a `Set`'s member asks: equality, and feeding the
-# map's own hasher.
+# A type that can be a `Map`'s key or a `Set`'s member: it has `equals`, and
+# a `hash_into` that feeds the map's own hasher.
 Hashable(a) = where
   a.equals : (a, a) -> Bool,
   a.hash_into : (a, Mixer) -> Mixer
