@@ -1534,3 +1534,46 @@ fn check_readers(mut p: Program, w: &Walks, kept: FnId, cases: Vec<FnId>) {
         }
     }
 }
+
+#[test]
+fn an_absorbing_state_must_keep_its_fields_and_skip_no_call() {
+    let (mut p, w) = walks();
+    let observe = p.declare("observe!", &[w.nat], w.nat);
+    let keep = p.declare("keep", &[w.list, w.nat], w.nat);
+    let last = p.declare("last", &[w.list, w.nat], w.nat);
+    let eager = p.declare("eager", &[w.list, w.nat], w.nat);
+    let stuck = p.declare("stuck", &[w.list, w.nat], w.nat);
+    for id in [keep, last, eager, stuck] {
+        p.define(id, |b, args| {
+            b.match_(args[0], w.list, |b, ctor, fields| {
+                if ctor == w.nil {
+                    return args[1];
+                }
+                let next = b.match_(args[1], w.nat, |b, tag, payload| {
+                    if tag == w.zero || id == last {
+                        return b.con(w.succ, &[fields[0]]);
+                    }
+                    if id == eager {
+                        b.call(observe, &[fields[0]]);
+                    }
+                    b.con(w.succ, payload)
+                });
+                let rest = if id == stuck { args[0] } else { fields[1] };
+                b.call(id, &[rest, next])
+            })
+        });
+    }
+    crate::fixture::enter(&mut p, &[keep, last, eager, stuck]);
+    let before = p.clone();
+    crate::absorbing::stop(&mut p);
+    validate(&p).unwrap();
+    assert_ne!(p.function(keep).body(), before.function(keep).body());
+    for id in [last, eager, stuck] {
+        assert_eq!(p.function(id).body(), before.function(id).body());
+    }
+    let args = vec![w.list_of(&p, &[3, 4, 5]), Value(w.zero, vec![])];
+    let mut trace = vec![];
+    let expected = run(&p, eager, args.clone(), &mut trace);
+    assert_eq!(trace, [observe, observe]);
+    assert_eq!(run(&p, keep, args, &mut vec![]), expected);
+}
