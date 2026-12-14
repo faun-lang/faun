@@ -130,7 +130,7 @@ pub fn lower_checked(
     checked: CheckedProgram,
     platform: &Platform,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
-    let prepared = lower::prepare(checked)?;
+    let prepared = lower::prepare(checked, platform)?;
     prepared.package(platform.source_locations())
 }
 
@@ -293,7 +293,7 @@ pub fn lower_tests_to_barb_using(
     let resolved = analysis::resolve_loaded(package, platform.debug())?;
     let (tests, expectations) = expectations::add_runner(resolved, runner, reporting);
     let checked = check_resolved(tests)?;
-    let prepared = lower::prepare(checked)?;
+    let prepared = lower::prepare(checked, platform)?;
     let WithWarnings {
         output: barb,
         warnings,
