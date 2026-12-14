@@ -253,13 +253,13 @@ fn rejects_retired_facts_views_and_missing_definitions() {
 #[test]
 fn reporting_preserves_machine_contracts_and_operations() {
     use faun_machine::targets::Target;
-    use faun_x86_64_linux::X86_64Linux;
-    let routines = X86_64Linux.routines();
+    use faun_x86_64_linux::X86_64_LINUX;
+    let routines = X86_64_LINUX.routines();
     for name in ["returned-pieces", "tree", "family"] {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/report/{name}.fn"));
         let program =
-            faun_frontend::lower_to_barb(&source, &faun_driver::platform(&X86_64Linux)).unwrap();
-        let optimized = faun_driver::optimize(program, &X86_64Linux);
+            faun_frontend::lower_to_barb(&source, &faun_driver::platform(&X86_64_LINUX)).unwrap();
+        let optimized = faun_driver::optimize(program, &X86_64_LINUX);
         let ordinary = faun_machine::lower_to_machine_ir(&optimized, &routines).unwrap();
         let reported = faun_machine::lower_to_machine_ir_reported(
             &optimized,

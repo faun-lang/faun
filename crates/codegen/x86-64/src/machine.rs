@@ -351,8 +351,8 @@ pub enum Inst {
         src: Reg,
         width: RegisterWidth,
     },
-    /// `popcnt` is past the baseline, so it is emitted only where
-    /// `EXTENSIONS` allows it.
+    /// `popcnt` is past the baseline, so it is emitted only from
+    /// [`crate::Level::V2`].
     PopCount {
         dst: Reg,
         src: Reg,

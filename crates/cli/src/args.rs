@@ -553,12 +553,21 @@ fn color() -> impl Parser<Color> {
 }
 
 fn target() -> impl Parser<&'static dyn Target> {
-    long("target")
+    let target = long("target")
         .help("Machine to compile for")
         .argument::<String>("TARGET")
         .parse(|name| targets::named(&name))
         .fallback_with(|| targets::NATIVE.ok_or(NO_NATIVE))
-        .debug_fallback()
+        .debug_fallback();
+    let level = long("level")
+        .help("Instructions to assume the processor has, which change speed, never results: x86-64-v1 (the default) to x86-64-v4, or native for this machine's")
+        .argument::<String>("LEVEL")
+        .optional()
+        // Kept out of the usage line, which it would wrap; `--help` lists it.
+        .hide_usage();
+    construct!(target, level).parse(|(target, level)| {
+        level.map_or(Ok(target), |level| targets::at_level(target, &level))
+    })
 }
 
 const NO_NATIVE: &str = "this machine is not a target, so `--target` is needed";

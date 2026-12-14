@@ -12,7 +12,7 @@
 use faun_machine::targets::{SymbolTable, Target};
 use faun_mos6502::Mos6502Sim65;
 use faun_wasm32_wasi::Wasm32Wasi;
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 
 use crate::support::Package;
 
@@ -88,7 +88,7 @@ fn assert_same_images(case: &Case, targets: &[&dyn Target]) {
     }
 }
 
-const EVERY_TARGET: [&dyn Target; 3] = [&X86_64Linux, &Wasm32Wasi, &Mos6502Sim65];
+const EVERY_TARGET: [&dyn Target; 3] = [&X86_64_LINUX, &Wasm32Wasi, &Mos6502Sim65];
 
 #[test]
 fn scalar_wrapper_costs_nothing() {
@@ -148,7 +148,7 @@ fn float_wrapper_costs_nothing() {
         },
     };
     // The 6502 has no floats.
-    assert_same_images(&case, &[&X86_64Linux, &Wasm32Wasi]);
+    assert_same_images(&case, &[&X86_64_LINUX, &Wasm32Wasi]);
 }
 
 #[test]

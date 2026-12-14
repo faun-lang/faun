@@ -431,7 +431,7 @@ mod tests {
     use super::*;
 
     fn hello() -> Vec<u8> {
-        crate::X86_64Linux.emit(&faun_machine::programs::hello_world())
+        crate::X86_64_LINUX.emit(&faun_machine::programs::hello_world())
     }
 
     #[test]
@@ -452,7 +452,7 @@ mod tests {
     #[test]
     fn appends_symbol_table_after_segment() {
         let plain = hello();
-        let named = crate::X86_64Linux
+        let named = crate::X86_64_LINUX
             .emit_with(&faun_machine::programs::hello_world(), SymbolTable::Written);
 
         assert!(named.len() > plain.len());
