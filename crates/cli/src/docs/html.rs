@@ -9,17 +9,19 @@ use super::{Links, Page, PageKind};
 pub(crate) const STYLE: &str = include_str!("style.css");
 pub(crate) const SEARCH: &str = include_str!("search.js");
 pub(crate) const MENU: &str = include_str!("menu.js");
+pub(crate) const ICON: &str = include_str!("favicon.svg");
 
-/// What every page shares: the package's name, the pages and what links to
-/// each name.
+/// What every page shares: the package's name, the pages, what links to
+/// each name, and the site the header leads back to, if any.
 pub(crate) struct Site<'a> {
     package: &'a str,
+    home: Option<&'a str>,
     pages: &'a [Page],
     links: Links,
 }
 
 impl<'a> Site<'a> {
-    pub(crate) fn new(package: &'a str, pages: &'a [Page]) -> Self {
+    pub(crate) fn new(package: &'a str, pages: &'a [Page], home: Option<&'a str>) -> Self {
         let mut links = Links::new();
         for page in pages {
             let prefix = qualified_prefix(page);
@@ -33,6 +35,7 @@ impl<'a> Site<'a> {
         }
         Self {
             package,
+            home,
             pages,
             links,
         }
@@ -45,6 +48,15 @@ impl<'a> Site<'a> {
             include_str!("page.html"),
             title = escape(&page.title),
             package = escape(self.package),
+            home = self.home.map_or_else(String::new, |url| {
+                // Shown as its address, without the scheme or a final slash.
+                let shown = url.split_once("://").map_or(url, |(_, rest)| rest);
+                format!(
+                    r#"<a class="home" href="{}">{}</a>"#,
+                    escape(url),
+                    escape(shown.trim_end_matches('/'))
+                )
+            }),
             root = root,
             navigation = self.navigation(page, &root),
             main = main,

@@ -106,12 +106,12 @@ MEMORY = 256 << 20
 FUEL = 200_000_000_000
 CYCLES = 4_000_000_000
 
-# A checkout of faun-lang/examples, the flake's `examples` input, which the
-# eval shell names. Its benchmarks are measured from there, so that each is
+# A checkout of faun-lang/benchmarks, the flake's `benchmarks` input, which
+# the eval shell names. Its benchmarks are measured from there, so that each is
 # written once; these are the suites they sit in.
-EXAMPLES = Path(os.environ.get("FAUN_EXAMPLES", ROOT.parent / "examples"))
-GAME = EXAMPLES / "suites/benchmarks-game"
-FORMATS = EXAMPLES / "suites/formats"
+BENCHMARKS = Path(os.environ.get("FAUN_BENCHMARKS", ROOT.parent / "benchmarks"))
+GAME = BENCHMARKS / "suites/benchmarks-game"
+FORMATS = BENCHMARKS / "suites/formats"
 KERNELS = ROOT / "eval/workloads"
 # Read probes from the evaluator's export so a candidate cannot score itself.
 PROBES = ROOT / "eval/probes"
@@ -1647,7 +1647,7 @@ def evaluate(args):
             "candidate": candidate.describe(),
             "incumbent": incumbent.describe(),
             "machine": machine(),
-            "examples": str(EXAMPLES.resolve()),
+            "benchmarks": str(BENCHMARKS.resolve()),
             "tools": tools(work),
             "seed": seed,
             "rules": {

@@ -14,5 +14,11 @@ fuzz-findings/
 
 # Default binary output from CLI tests.
 /crates/cli/a.out.bin
-# What `faun docs` writes unless `-o` says where.
-/site
+# What `faun docs` writes unless `-o` says where, beside the site's own
+# folder, and what the site's build writes into that folder.
+/site/*.html
+/site/*.js
+/site/*.css
+/site/content/
+/site/data.json
+/site/static/std/

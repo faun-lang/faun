@@ -88,7 +88,7 @@ fn prints_counts_for_suite_and_probes() {
     }
 }
 
-/// The benchmarks the ratchet reads from faun-lang/examples.
+/// The benchmarks the ratchet reads from faun-lang/benchmarks.
 const BENCHMARKS: [&str; 10] = [
     "binary-trees",
     "fannkuch-redux",
