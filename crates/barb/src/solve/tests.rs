@@ -1392,6 +1392,7 @@ fn external_record(known: Option<Bounds>) -> Numeric {
 fn field_layout_agrees_with_recording_every_term() {
     for program in [
         rebuilding_nothing(),
+        counting_three_and_never_five().program,
         external_record(Some(Bounds::at(42))),
         external_record(None),
     ] {
@@ -1558,4 +1559,125 @@ fn sibling_arms_reuse_released_pack_slots() {
     scope.push(place(1));
     assert_eq!(scope.members(0), [0, 2]);
     assert_eq!(scope.place(2), place(1));
+}
+
+#[test]
+fn final_arguments_follow_the_inputs_of_the_walk() {
+    use super::{LastWalk, Phase, Plan, Propagation, record_arguments, walk_narrowing};
+
+    let program = remainder_check(Bounds::at(5));
+    let plan = Plan::<Octagon>::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    stored.phase = Phase::Narrowing;
+    walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    stored.phase = Phase::Specializing;
+    let cached = plan.final_walk(0, &stored, LastWalk::Checked).unwrap();
+    let mut arguments = vec![Vec::new(); program.terms];
+    record_arguments(&mut arguments, &cached.arguments);
+    assert_eq!(arguments[0], [Bounds::ANY, Bounds::at(5)]);
+    assert!(plan.final_walk(0, &stored, LastWalk::Trusted).is_none());
+
+    stored.results[0] = Some(Bounds::at(1));
+    assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
+    stored.results[0] = None;
+    stored.entries[0].values[1] = Some(Bounds::at(7));
+    assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
+}
+
+#[test]
+fn final_walk_rechecks_calls_that_can_specialize() {
+    use super::{LastWalk, Phase, Plan, Propagation, walk_narrowing};
+
+    let program = counting_three_and_never_five().program;
+    let plan = Plan::<Octagon>::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    stored.phase = Phase::Narrowing;
+    walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    assert!(plan.last_walk(0, &stored).is_some());
+    assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
+}
+
+#[test]
+fn an_omitted_record_still_widens_a_known_constructor() {
+    use super::{CallInputs, Entry, Record, Shape};
+    use crate::packs::Layout;
+    use std::rc::Rc;
+
+    let mut entry = Entry::new::<Intervals>(3, &Layout::default());
+    let known = Rc::new(Record::of(0, vec![Bounds::at(2)]));
+    let mut inputs = CallInputs::<Intervals> {
+        values: vec![Bounds::at(3), Bounds::at(2), Bounds::NOTHING],
+        records: vec![None, Some(Rc::clone(&known))],
+        relations: None,
+        unknown: Vec::new(),
+        from_itself: false,
+    };
+    assert!(entry.merge_inputs(&inputs, None, None));
+    assert_eq!(
+        entry.records,
+        [Shape::Unknown, Shape::Seen(known), Shape::Unseen]
+    );
+    assert!(!entry.merge_inputs(&inputs, None, None));
+    inputs.records.clear();
+    assert!(entry.merge_inputs(&inputs, None, None));
+    assert_eq!(entry.records[1], Shape::Unknown);
+}
+
+#[test]
+fn narrowing_propagates_calls_without_scheduling_another_walk() {
+    use super::{Phase, Plan, Propagation, walk_narrowing};
+
+    let program = remainder_check(Bounds::at(5));
+    let plan = Plan::<Octagon>::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    stored.phase = Phase::Narrowing;
+    let before = stored.grown.clone();
+    let last = walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    assert!(stored.learn(&plan, &last.result.found).is_empty());
+    assert_eq!(stored.entries[1].values[1], Some(Bounds::at(5)));
+    assert!(stored.grown == before);
+}
+
+#[test]
+fn failed_checks_leave_the_bounds_for_climbing_again() {
+    use super::{LastWalk, Phase, Plan, Propagation, finished};
+
+    let program = remainder_check(Bounds::at(5));
+    let plan = Plan::<Octagon>::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    stored.phase = Phase::Narrowing;
+    let before = stored.clone();
+    assert!(finished(&program, &plan, &mut stored, LastWalk::Checked).is_none());
+    assert!(stored == before);
+}
+
+#[test]
+fn narrowing_reuses_a_settled_walk_with_its_arguments() {
+    use super::{Phase, Plan, Propagation, climb, walk_narrowing};
+    use std::rc::Rc;
+
+    let program = remainder_check(Bounds::at(5));
+    let plan = Plan::<Octagon>::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    climb(&program, &plan, &mut stored).unwrap();
+    stored.phase = Phase::Narrowing;
+    let cached = plan.last_walk(0, &stored).unwrap();
+    assert!(!cached.arguments.is_empty());
+    let next = walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    assert!(Rc::ptr_eq(&cached, &next));
+    stored.entries[0].values[1] = Some(Bounds::at(7));
+    assert!(plan.last_walk(0, &stored).is_none());
+}
+
+#[test]
+fn narrowing_revisits_unreached_sequence_operands() {
+    use super::{Phase, Plan, Propagation, climb, walk_narrowing};
+
+    let program = reversing_lists_never_built();
+    let plan = Plan::<Octagon>::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    climb(&program, &plan, &mut stored).unwrap();
+    stored.phase = Phase::Narrowing;
+    assert!(plan.last_walk(1, &stored).is_none());
+    assert!(walk_narrowing(&program, &plan, &stored, 1).is_some());
 }
