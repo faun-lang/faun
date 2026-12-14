@@ -43,6 +43,7 @@ pub(crate) struct DocsCommand {
     pub source: PathBuf,
     pub output: PathBuf,
     pub source_url: Option<String>,
+    pub home_url: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -509,12 +510,17 @@ fn docs() -> impl Parser<Invocation> {
         .help("The package's directory online, to link each definition to its source; by default its GitHub repository at the checked-out tag")
         .argument::<String>("URL")
         .optional();
+    let home_url = long("home-url")
+        .help("A site to link to from each page's header, such as the project's own")
+        .argument::<String>("URL")
+        .optional();
     let source = positional::<PathBuf>("PATH").help("The root module of the package to document");
     with_reports(
         construct!(DocsCommand {
             target,
             output,
             source_url,
+            home_url,
             source,
         })
         .map(Command::Docs),

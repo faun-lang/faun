@@ -69,6 +69,9 @@ Each definition is shown in this order:
   A site built from no tag links to none, so a link never shows code other
   than the release's.
 
+`--home-url` adds a link to another site to each page's header, such as
+the project's own, where the documentation is part of it.
+
 Code in backquotes links to the definition it names, and on a type's page a
 bare name finds the type's method first.
 
