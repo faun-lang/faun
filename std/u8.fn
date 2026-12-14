@@ -246,11 +246,20 @@ U8 : Nat.(
   # It is the checked parse, as `from_nat` is the checked narrowing, so a
   # number too large is rejected rather than wrapped.
   from_utf8 : List(U8) -> Result(U8, [Malformed, TooBig])
-  from_utf8(bytes) -> Nat.from_utf8(bytes).map_err(|_| Malformed).and_then(|n| from_nat(n).map_err(|_| TooBig))
+  from_utf8([]) -> Err(Malformed)
+  from_utf8(bytes) if bytes.len() < 3 then u8_digits(bytes, zero)
+  from_utf8(bytes) -> u8_checked(bytes, zero)
   expect U8.from_utf8("255".to_utf8()) == Ok(255)
   expect U8.from_utf8("256".to_utf8()) == Err(TooBig)
   expect U8.from_utf8([]) == Err(Malformed)
   expect U8.from_utf8("1x".to_utf8()) == Err(Malformed)
+  expect U8.from_utf8("0".to_utf8()) == Ok(0)
+  expect U8.from_utf8("99".to_utf8()) == Ok(99)
+  expect U8.from_utf8("000255".to_utf8()) == Ok(255)
+  expect U8.from_utf8("2550".to_utf8()) == Err(TooBig)
+  expect U8.from_utf8("256x".to_utf8()) == Err(Malformed)
+  expect U8.from_utf8("x".to_utf8()) == Err(Malformed)
+  expect U8.from_utf8("9x".to_utf8()) == Err(Malformed)
 
   # The number `text` writes in decimal, when it fits, as `from_utf8`
   # reads it.
@@ -274,3 +283,25 @@ U8 : Nat.(
 
 expect !'/'.is_digit() & !':'.is_digit()
 expect !'@'.is_ascii_letter() & !'['.is_ascii_letter()
+
+# Digits too few to pass the word's top, so no step can carry out of it.
+u8_digits : (List(U8), U8) -> Result(U8, [Malformed, TooBig])
+u8_digits([], value) -> Ok(value)
+u8_digits([byte, *rest], value) -> (
+  digit = byte - '0'
+  if digit < 10 then u8_digits(rest, value * 10 + digit)
+  else Err(Malformed)
+)
+
+# Each digit is taken while the value times ten plus it still fits. Past
+# that the rest decides between too big and malformed, as reading the
+# whole natural first would.
+u8_checked : (List(U8), U8) -> Result(U8, [Malformed, TooBig])
+u8_checked([], value) -> Ok(value)
+u8_checked([byte, *rest], value) -> (
+  digit = byte - '0'
+  if 9 < digit return Err(Malformed)
+  if value < 25 | (value == 25 & digit <= 5) then u8_checked(rest, value * 10 + digit)
+  if rest.all(.is_digit()) then Err(TooBig)
+  else Err(Malformed)
+)

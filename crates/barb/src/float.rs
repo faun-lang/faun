@@ -46,6 +46,8 @@ pub enum Operation {
     Mul,
     Div,
     Sqrt,
+    /// `a * b + c`, rounded once.
+    Fma,
 }
 
 impl Operation {
@@ -55,6 +57,7 @@ impl Operation {
         match self {
             Self::Sqrt => 1,
             Self::Add | Self::Sub | Self::Mul | Self::Div => 2,
+            Self::Fma => 3,
         }
     }
 }
@@ -80,12 +83,14 @@ impl Float {
             Format::Binary64 => {
                 let a = f64::from_bits(patterns[0]);
                 let b = patterns.get(1).copied().map_or(0.0, f64::from_bits);
+                let c = patterns.get(2).copied().map_or(0.0, f64::from_bits);
                 match self.operation {
                     Operation::Add => a + b,
                     Operation::Sub => a - b,
                     Operation::Mul => a * b,
                     Operation::Div => a / b,
                     Operation::Sqrt => a.sqrt(),
+                    Operation::Fma => a.mul_add(b, c),
                 }
                 .to_bits()
             }
@@ -95,6 +100,7 @@ impl Float {
                 };
                 let a = narrow(patterns[0]);
                 let b = patterns.get(1).copied().map_or(0.0, narrow);
+                let c = patterns.get(2).copied().map_or(0.0, narrow);
                 u64::from(
                     match self.operation {
                         Operation::Add => a + b,
@@ -102,6 +108,7 @@ impl Float {
                         Operation::Mul => a * b,
                         Operation::Div => a / b,
                         Operation::Sqrt => a.sqrt(),
+                        Operation::Fma => a.mul_add(b, c),
                     }
                     .to_bits(),
                 )
@@ -122,6 +129,7 @@ impl std::fmt::Display for Float {
             Operation::Mul => "mul",
             Operation::Div => "div",
             Operation::Sqrt => "sqrt",
+            Operation::Fma => "fma",
         };
         write!(f, "{format} {operation}")
     }
@@ -146,6 +154,19 @@ mod tests {
             format: Format::Binary32,
         };
         assert_eq!(sqrt.calculate(&[2.0f32.to_bits().into()]), 0x3fb5_04f3);
+        // `mul_add` rounds once: (1 + 2^-52)^2 - (1 + 2^-51) is 2^-104.
+        let fma = Float {
+            operation: Operation::Fma,
+            format: Format::Binary64,
+        };
+        assert_eq!(
+            fma.calculate(&[
+                0x3ff0_0000_0000_0001,
+                0x3ff0_0000_0000_0001,
+                0xbff0_0000_0000_0002
+            ]),
+            0x3970_0000_0000_0000
+        );
         // Bits above a binary32 pattern are not part of it.
         assert_eq!(
             sqrt.calculate(&[(1 << 40) | u64::from(4.0f32.to_bits())]),
