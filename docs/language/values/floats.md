@@ -93,9 +93,11 @@ of fuel.
 
 `sin` and `cos` in `std/float/trig.fn` are ordinary source, built on the
 recognized operations and `U64` arithmetic, so no target has an instruction
-for them and none is needed. On x86-64 they cost about 250 instructions a
-call for `|x| <= 3`, against glibc's 90, and about 400 for `|x|` up to
-`1e300`, where glibc takes 470. Rarely, near a hard case, a slower exact
+for them and none is needed. Their exact products are `fma`, as CORE-MATH's
+are. On x86-64 with FMA3 they cost about 250 instructions a call for
+`|x| <= 3`, against glibc's 90, and about 400 for `|x|` up to `1e300`,
+where glibc takes 470. Without FMA3 a call for `|x| <= 3` costs about
+1,300, and on wasm32 about 2,600 units of fuel. Rarely, near a hard case, a slower exact
 path takes about 2,200. Using either adds about 20 KB to an image, and both
 about 25 KB.
 
