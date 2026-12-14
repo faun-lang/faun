@@ -14,16 +14,6 @@ pub(super) struct Pushed {
     shape: ShapeId,
 }
 
-fn used_as(
-    candidate: Option<(ValueId, Pushed)>,
-    uses: &[usize],
-    count: usize,
-) -> Option<(ValueId, Pushed)> {
-    candidate.filter(|&(buffer, push)| {
-        uses[buffer.index()] == count && uses[push.start.index()] == count
-    })
-}
-
 /// Both results must have a single use. An escaping buffer may be read
 /// through its address; a separately used start keeps the push live.
 pub(super) fn temporary_pushes(source: &Program, uses: &[usize]) -> HashMap<ValueId, Pushed> {
@@ -55,15 +45,110 @@ pub(super) fn temporary_pushes(source: &Program, uses: &[usize]) -> HashMap<Valu
     pushes
 }
 
-#[derive(Default)]
-pub(super) struct Singletons {
-    joined: HashMap<ValueId, Pushed>,
-    initial: HashMap<ValueId, Pushed>,
+#[derive(Clone, Copy)]
+enum Tail {
+    Byte(ValueId),
+    Slice(BufferSlice),
 }
 
-impl Singletons {
+#[derive(Clone, Copy)]
+struct Piece {
+    result: [ValueId; 2],
+    shape: ShapeId,
+    first: BufferSlice,
+    tail: Tail,
+}
+
+impl Piece {
+    /// A byte pushed onto an empty buffer or two concatenated byte slices.
+    fn of(source: &Program, wrote: &Wrote<'_>, op: Op, results: &[ValueId]) -> Option<Self> {
+        let (shape, first, tail) = match op {
+            Op::BufferPush { operands, shape } => {
+                let args = source.values(operands);
+                let first = BufferSlice::read(args);
+                if wrote.number(first.len) != Some(0)
+                    || !matches!(wrote.op(first.buffer), Some(Op::BufferEmpty { .. }))
+                {
+                    return None;
+                }
+                (shape, first, Tail::Byte(args[3]))
+            }
+            Op::BufferExtend { operands, shape } => {
+                let args = source.values(operands);
+                (
+                    shape,
+                    BufferSlice::read(args),
+                    Tail::Slice(BufferSlice::read(&args[3..])),
+                )
+            }
+            _ => return None,
+        };
+        Some(Self {
+            result: [results[0], results[1]],
+            shape,
+            first,
+            tail,
+        })
+    }
+
+    fn uses(self, uses: &[usize], count: usize) -> bool {
+        self.result.iter().all(|v| uses[v.index()] == count)
+    }
+
+    // A view into the result must keep its original bounds.
+    fn whole(self, wrote: &Wrote<'_>, args: &[ValueId]) -> bool {
+        if args[..2] != self.result {
+            return false;
+        }
+        let len = args[2];
+        let Tail::Slice(last) = self.tail else {
+            return wrote.number(len) == Some(1);
+        };
+        let a = self.first.len;
+        let b = last.len;
+        matches!(wrote.op(len), Some(Op::Binary { op: Binary::Add, left, right })
+            if [left, right] == [a, b] || [left, right] == [b, a])
+    }
+
+    /// Keep the first piece intact. For later pieces, extend the running
+    /// destination with each slice in order, without building their join.
+    fn write(
+        self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        onto: Option<BufferSlice>,
+    ) -> [ValueId; 2] {
+        let remap =
+            |part: BufferSlice| BufferSlice::read(&part.operands().map(|v| rebuild.value(v)));
+        let first = remap(self.first);
+        match (onto, self.tail) {
+            (None, Tail::Byte(byte)) => b.buffer_push(first, self.shape, &[rebuild.value(byte)]),
+            (Some(dest), Tail::Byte(byte)) => {
+                b.buffer_append(dest, self.shape, &[rebuild.value(byte)])
+            }
+            (None, Tail::Slice(last)) => b.buffer_extend(first, remap(last), self.shape),
+            (Some(dest), Tail::Slice(last)) => {
+                let [buffer, start] = b.buffer_extend(dest, first, self.shape);
+                let len = b.binary_at(Class::Word, Binary::Add, dest.len, first.len);
+                b.buffer_extend(
+                    BufferSlice::new(buffer, start, len),
+                    remap(last),
+                    self.shape,
+                )
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Pieces {
+    joined: HashMap<ValueId, Piece>,
+    initial: HashMap<ValueId, Piece>,
+}
+
+impl Pieces {
     pub(super) fn of(source: &Program, wrote: &Wrote<'_>, uses: &[usize]) -> Self {
-        let mut singletons = Self::default();
+        let mut pieces = Self::default();
         if source.word().bits() >= 32
             && source
                 .ops
@@ -71,35 +156,30 @@ impl Singletons {
                 .any(|op| matches!(op, Op::BufferExtend { .. }))
         {
             for region in source.regions.ids() {
-                singletons.region(source, wrote, uses, region);
+                pieces.region(source, wrote, uses, region);
             }
         }
-        singletons
+        pieces
     }
 
     fn region(&mut self, source: &Program, wrote: &Wrote<'_>, uses: &[usize], region: RegionId) {
-        let mut candidate = None;
+        let mut candidate: Option<Piece> = None;
         for (&op, results) in source.walk(region) {
             match op {
-                Op::BufferPush { operands, shape }
+                Op::BufferPush { shape, .. } | Op::BufferExtend { shape, .. }
                     if super::super::fronts::byte_shape(source, shape) =>
                 {
-                    candidate = Some((
-                        results[0],
-                        Pushed {
-                            start: results[1],
-                            operands,
-                            shape,
-                        },
-                    ));
-                }
-                Op::BufferExtend { operands, shape } => {
-                    let args = source.values(operands);
-                    if let Some((buffer, push)) = used_as(candidate.take(), uses, 1)
-                        && push.shape == shape
-                        && args[3..5] == [buffer, push.start]
+                    if let Op::BufferExtend { operands, .. } = op
+                        && let Some(piece) = candidate
+                        && piece.uses(uses, 1)
+                        && matches!(piece.tail, Tail::Byte(_))
+                        && piece.shape == shape
+                        && piece.whole(wrote, &source.values(operands)[3..])
                     {
-                        self.joined.insert(results[0], push);
+                        self.joined.insert(results[0], piece);
+                        candidate = None;
+                    } else {
+                        candidate = Piece::of(source, wrote, op, results);
                     }
                 }
                 Op::If {
@@ -107,10 +187,10 @@ impl Singletons {
                     else_region,
                     ..
                 } => {
-                    if let Some((buffer, push)) = used_as(candidate.take(), uses, 2)
-                        && empty_seed(source, wrote, push)
+                    if let Some(built) = candidate.take()
+                        && built.uses(uses, 2)
                     {
-                        self.disjoint(source, wrote, [then_region, else_region], buffer, push);
+                        self.disjoint(source, wrote, [then_region, else_region], built);
                     }
                 }
                 _ if scalar(op) => {}
@@ -122,21 +202,13 @@ impl Singletons {
     /// The first joined element becomes the accumulator. Later elements
     /// can go straight after the separator. Both uses must be in disjoint,
     /// effect-free arms of the same branch.
-    fn disjoint(
-        &mut self,
-        source: &Program,
-        wrote: &Wrote<'_>,
-        arms: [RegionId; 2],
-        buffer: ValueId,
-        push: Pushed,
-    ) {
-        let piece = [buffer, push.start];
-        let reading = |arm| piece_in_arm(source, wrote, arm, piece, push.shape);
+    fn disjoint(&mut self, source: &Program, wrote: &Wrote<'_>, arms: [RegionId; 2], built: Piece) {
+        let reading = |arm| piece_in_arm(source, wrote, arm, built);
         if let [Some(ArmUse::Initial), Some(ArmUse::Appended(result))]
         | [Some(ArmUse::Appended(result)), Some(ArmUse::Initial)] = arms.map(reading)
         {
-            self.initial.insert(buffer, push);
-            self.joined.insert(result, push);
+            self.initial.insert(built.result[0], built);
+            self.joined.insert(result, built);
         }
     }
 
@@ -151,22 +223,15 @@ impl Singletons {
         }
         let source = rebuild.source();
         let args = source.values(end.values);
-        let Some((at, push)) = args
+        let Some((at, built)) = args
             .iter()
             .enumerate()
-            .find_map(|(at, buffer)| self.initial.get(buffer).map(|push| (at, push)))
+            .find_map(|(at, buffer)| self.initial.get(buffer).map(|built| (at, built)))
         else {
             return false;
         };
-        let &[seed, start, len, byte] = source.values(push.operands) else {
-            unreachable!("a single-byte push");
-        };
         let value = |value| rebuild.value(value);
-        let [buffer, start] = b.buffer_push(
-            BufferSlice::new(value(seed), value(start), value(len)),
-            push.shape,
-            &[value(byte)],
-        );
+        let [buffer, start] = built.write(rebuild, b, None);
         let mut next = Vec::with_capacity(args.len());
         next.extend(args[..at].iter().copied().map(value));
         next.extend([buffer, start]);
@@ -183,12 +248,6 @@ const fn scalar(op: Op) -> bool {
     )
 }
 
-fn empty_seed(source: &Program, wrote: &Wrote<'_>, push: Pushed) -> bool {
-    let operands = source.values(push.operands);
-    wrote.number(operands[2]) == Some(0)
-        && matches!(wrote.op(operands[0]), Some(Op::BufferEmpty { .. }))
-}
-
 enum ArmUse {
     Initial,
     Appended(ValueId),
@@ -198,8 +257,7 @@ fn piece_in_arm(
     source: &Program,
     wrote: &Wrote<'_>,
     arm: RegionId,
-    piece: [ValueId; 2],
-    shape: ShapeId,
+    built: Piece,
 ) -> Option<ArmUse> {
     let end = source.region(arm).terminator?;
     if end.exit != Exit::Continue {
@@ -211,9 +269,9 @@ fn piece_in_arm(
             Op::BufferExtend {
                 operands,
                 shape: actual,
-            } if actual == shape => {
+            } if actual == built.shape => {
                 let args = source.values(operands);
-                if args[3..5] == piece && wrote.number(args[5]) == Some(1) {
+                if built.whole(wrote, &args[3..]) {
                     appended = Some(ArmUse::Appended(results[0]));
                 }
             }
@@ -224,7 +282,7 @@ fn piece_in_arm(
     let initial = source
         .values(end.values)
         .windows(3)
-        .any(|args| args[..2] == piece && wrote.number(args[2]) == Some(1));
+        .any(|args| built.whole(wrote, args));
     if initial {
         Some(ArmUse::Initial)
     } else {
@@ -233,7 +291,7 @@ fn piece_in_arm(
 }
 
 impl Simplify<'_> {
-    pub(super) fn append_singleton(
+    pub(super) fn append_piece(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
         b: &mut Builder,
@@ -241,26 +299,14 @@ impl Simplify<'_> {
         shape: ShapeId,
         results: &[ValueId],
     ) -> bool {
-        let Some(push) = self.singletons.joined.get(&results[0]) else {
+        let Some(built) = self.pieces.joined.get(&results[0]) else {
             return false;
         };
         let source = rebuild.source();
         let args = source.values(operands);
-        let &[seed, _, seed_len, byte] = source.values(push.operands) else {
-            return false;
-        };
-        if self.number(args[5]) != Some(1)
-            || self.number(seed_len) != Some(0)
-            || !matches!(self.wrote.op(seed), Some(Op::BufferEmpty { .. }))
-        {
-            return false;
-        }
+        debug_assert_eq!(built.shape, shape);
         let [buffer, start, len] = [args[0], args[1], args[2]].map(|value| rebuild.value(value));
-        let written = b.buffer_append(
-            BufferSlice::new(buffer, start, len),
-            shape,
-            &[rebuild.value(byte)],
-        );
+        let written = built.write(rebuild, b, Some(BufferSlice::new(buffer, start, len)));
         rebuild.stands_for(results[0], written[0]);
         rebuild.stands_for(results[1], written[1]);
         true
