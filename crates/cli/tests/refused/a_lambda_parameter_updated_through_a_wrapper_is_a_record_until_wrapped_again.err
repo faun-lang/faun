@@ -1,0 +1,14 @@
+error: mismatched types
+ --> a_lambda_parameter_updated_through_a_wrapper_is_a_record_until_wrapped_again.fn:4:40
+  |
+4 | bump(box, xs) -> xs.fold(box, |box, x| {n: box.n + x, *box})
+  |                                        ^^^^^^^^^^^^^^^^^^^^ expected one type, found another
+  |
+  = note: expected `Box`
+             found `{n: Nat}`
+
+error: `{n: Nat}` has no field `waiting`
+ --> a_lambda_parameter_updated_through_a_wrapper_is_a_record_until_wrapped_again.fn:7:47
+  |
+7 | renamed(box, xs) -> xs.fold(box, |box, x| Box({waiting: x, *box}))
+  |                                               ^^^^^^^^^^^^^^^^^^

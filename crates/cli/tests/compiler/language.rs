@@ -88,6 +88,26 @@ const RUNNING: &[Program] = &[
         expected: 234,
     },
     Program {
+        name: "a lambda's parameter is updated through the wrapper the call passes it",
+        source: "Box : {n: Nat, label: Str}
+         Boxed(a) : {value: a, count: Nat}
+
+         bump : (Box, List(Nat)) -> Box
+         bump(box, xs) -> xs.fold(box, |box, x| Box({n: box.n + x, *box}))
+
+         counted : (Boxed(Str), List(Nat)) -> Boxed(Str)
+         counted(boxed, xs) -> xs.fold(boxed, |boxed, x| Boxed({count: boxed.count + x, *boxed}))
+
+         main! : Host => []
+         main!(host) -> (
+           box = bump(Box({n: host.args.len(), label: \"ab\"}), [2, 3])
+           boxed = counted(Boxed({value: \"abc\", count: 1}), [4, 5])
+           plain = [1, 2].fold({n: 0, m: 7}, |record, x| {n: record.n + x, *record})
+           host.exit!(U8.of_nat(box.n * 10 + box.label.len() + boxed.count + boxed.value.len() + plain.n + plain.m))
+         )",
+        expected: 85,
+    },
+    Program {
         name: "an unsigned definition needs a method through a bound that uses the definition",
         source: "Tree : [Leaf(Nat), Node(List(Tree))].(
            cmp(a, b) -> value(a).cmp(value(b))
