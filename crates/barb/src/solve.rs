@@ -13,7 +13,7 @@ use super::numeric::{
     ParameterTest, SlotBounds, Term, Test,
 };
 use super::octagon::{Bound, Constraint, Domain, INFINITE, node};
-use super::packs::{Layout, LayoutContext, PackPosition, Recursion};
+use super::packs::{Layout, LayoutContext, Recursion};
 use crate::Bounds;
 
 mod counted_result;
@@ -26,7 +26,7 @@ mod steps;
 pub(super) mod tests;
 mod walk;
 
-use state::{Record, Shape, State};
+use state::{Record, Scope, Shape, State};
 use steps::{Loop, Passed};
 use walk::walk;
 
@@ -257,7 +257,8 @@ fn summaries<D: Domain>(
         .iter()
         .enumerate()
         .map(|(at, entry)| {
-            let InitialState::Reachable(mut state) = started::<D>(&plan.layouts[at], entry)? else {
+            let InitialState::Reachable { mut state, .. } = started::<D>(&plan.layouts[at], entry)?
+            else {
                 return None;
             };
             plan.bound_ordered_parameters(at, entry, &mut state.values);
@@ -370,7 +371,7 @@ struct Known<'a> {
 
 #[derive(Clone)]
 enum InitialState<D> {
-    Reachable(State<D>),
+    Reachable { state: State<D>, scope: Scope },
     Infeasible,
 }
 
@@ -1788,7 +1789,10 @@ fn starts_alike<D: Domain>(layout: &Layout, first: &Entry, second: &Entry) -> bo
     }
     match (started::<D>(layout, first), started::<D>(layout, second)) {
         (None, None) | (Some(InitialState::Infeasible), Some(InitialState::Infeasible)) => true,
-        (Some(InitialState::Reachable(first)), Some(InitialState::Reachable(second))) => {
+        (
+            Some(InitialState::Reachable { state: first, .. }),
+            Some(InitialState::Reachable { state: second, .. }),
+        ) => {
             first.values == second.values
                 && first
                     .packs
@@ -1815,23 +1819,13 @@ fn started<D: Domain>(layout: &Layout, entry: &Entry) -> Option<InitialState<D>>
         values[sum.total] = values[sum.total].and(limit);
     }
     let params = values.len();
-    let places: Vec<Option<PackPosition>> = (0..params).map(|at| layout.place(at)).collect();
-    let mut members: Vec<Vec<usize>> = layout
-        .sizes
-        .iter()
-        .map(|&size| vec![usize::MAX; size])
-        .collect();
-    for (level, place) in places.iter().enumerate() {
-        if let Some(PackPosition { pack, slot: at }) = *place {
-            members[pack][at] = level;
-        }
-    }
+    let scope = Scope::new(layout, params);
     let mut packs = Vec::with_capacity(layout.sizes.len());
     let mut empty = false;
     for (pack, &size) in layout.sizes.iter().enumerate() {
         let mut domain = D::top(size);
-        for (at, &level) in members[pack].iter().enumerate() {
-            if level >= params || values[level].is_nothing() {
+        for (at, &level) in scope.members(pack).iter().enumerate() {
+            if values[level].is_nothing() {
                 continue;
             }
             domain.assume(Constraint::least(at, Bound::from(values[level].low)));
@@ -1841,8 +1835,8 @@ fn started<D: Domain>(layout: &Layout, entry: &Entry) -> Option<InitialState<D>>
             if entry.relations.is_empty() {
                 continue;
             }
-            for (other, &with) in members[pack].iter().enumerate() {
-                if with >= params || with == level || values[with].is_nothing() {
+            for (other, &with) in scope.members(pack).iter().enumerate() {
+                if with == level || values[with].is_nothing() {
                     continue;
                 }
                 let pair = entry.pair::<D>(level, with);
@@ -1863,16 +1857,14 @@ fn started<D: Domain>(layout: &Layout, entry: &Entry) -> Option<InitialState<D>>
     let fresh = vec![false; values.len()];
     let mut state = State {
         values,
-        places,
         packs,
-        members,
         fresh,
         narrowed: Vec::new(),
         shifts: Vec::new(),
     };
-    let holds = !empty && (0..layout.sizes.len()).all(|pack| state.sync(pack));
+    let holds = !empty && (0..layout.sizes.len()).all(|pack| state.sync(pack, &scope));
     Some(if holds {
-        InitialState::Reachable(state)
+        InitialState::Reachable { state, scope }
     } else {
         InitialState::Infeasible
     })
