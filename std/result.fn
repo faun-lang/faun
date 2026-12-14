@@ -59,8 +59,8 @@ Result(a, e) : [Ok(a), Err(e)].(
   # Returns the first result when it is `Ok`, and the second otherwise.
   #
   # Written `|`, so a chain of them gives the first `Ok`, or the last error.
-  # Both are evaluated, as any arguments are. When the second costs something,
-  # `or_else` computes it only for an `Err`.
+  # It is an ordinary call, `|` included: it doesn't promise to skip the
+  # second. `or_else` computes the second only for an `Err`.
   or : (Result(a, e), Result(a, e)) -> Result(a, e)
   or(Ok(value), _) -> Ok(value)
   or(Err(_), other) -> other
@@ -92,8 +92,8 @@ Result(a, e) : [Ok(a), Err(e)].(
 
   # Returns the value of an `Ok`, or the fallback for an `Err`.
   #
-  # The error is dropped. The fallback is evaluated either way, as any
-  # argument is.
+  # The error is dropped. An ordinary call: it doesn't promise to skip the
+  # fallback for an `Ok`.
   ok_or : (Result(a, e), a) -> a
   ok_or(Ok(value), _) -> value
   ok_or(Err(_), fallback) -> fallback

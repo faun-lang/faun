@@ -3,9 +3,9 @@ error: this call cannot pass a function
    |
 10 | main!(host) -> host.exit!(U8.of_nat(True.select(twice, half)(3)))
    |                                     ^^^^^^^^^^^^^^^^^^^^^^^^
-  ::: std/bool.fn:52:27
+  ::: std/bool.fn:51:27
    |
-52 |   select(True, yes, _) -> yes
+51 |   select(True, yes, _) -> yes
    |                           --- the function is used as a value here
    |
    = note: a function can only be called or passed as an argument

@@ -55,8 +55,8 @@ Order : [Lt, Eq, Gt].(
   # Returns the first order unless it is `Eq`, and the second otherwise.
   #
   # A tuple is ordered this way, position by position: the first position that
-  # differs decides. Written `|`. Both sides are evaluated, as any arguments
-  # are.
+  # differs decides. Written `|`, which on orders is an ordinary call: it
+  # doesn't promise to skip the second.
   or : (Order, Order) -> Order
   or(Eq, next) -> next
   or(decided, _) -> decided
