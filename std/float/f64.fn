@@ -383,8 +383,7 @@ F64 : U64.(
 # The sine and cosine follow CORE-MATH (see `trig.fn`). A fast path in
 # double-double arithmetic gives the result with an error bound; where the
 # bound leaves the rounding open, `accurate` decides it in 128-bit fixed
-# point. CORE-MATH's exact `fma` products are Dekker's here, which return
-# the same values on the operations every target recognizes.
+# point. Their `fma` products are `fma` here too.
 
 # `|x|`. Not `abs`, whose result wasm32 feeds to a float operation without
 # clearing the sign: there `(-1.5).abs() * 2.0` is `-3.0`.
@@ -404,22 +403,10 @@ fields64(F64(w)) -> (((w >> 52) & 0x7ff).to_nat(), (w & 0xfffffffffffff) | 0x100
 entry64 : (List(U64), U64, Nat) -> F64
 entry64(table, index, part) -> F64(table.get(index.to_nat() * 4 + part).ok_or(0))
 
-# The error of the product `p` of `a` and `b`, exactly: `a * b - p`, by
-# Veltkamp's split of each factor into halves whose products are exact.
-# Exact where no product underflows, as none here does.
+# The error of the product `p` of `a` and `b`, exactly: `a * b - p`, where
+# `p` is the rounded product and nothing underflows.
 product_error : (F64, F64, F64) -> F64
-product_error(a, b, p) -> (
-  (ah, al) = split(a)
-  (bh, bl) = split(b)
-  ((ah * bh - p) + ah * bl + al * bh) + al * bl
-)
-
-split : F64 -> (F64, F64)
-split(a) -> (
-  c = F64(0x41a0000002000000) * a
-  high = c - (c - a)
-  (high, a - high)
-)
+product_error(a, b, p) -> a.fma(b, -p)
 
 # `a + b` as a sum and its error, for `|a| >= |b|`.
 fast_two_sum : (F64, F64) -> (F64, F64)
