@@ -1,0 +1,8 @@
+error: this lambda does not handle every constructor of `Shape`
+ --> a_lambda_naming_its_argument_must_still_match_every_one.fn:4:29
+  |
+4 | radii(shapes) -> shapes.map(|shape is Circle(r)| r)
+  |                             ^^^^^^^^^^^^^^^^^^^^ only this pattern matches
+  |
+  = note: the missing case is `Square(_)`
+  = help: name the argument and test it on a line of its body: `value is P else return …`, or match it: `value is (… then …)`

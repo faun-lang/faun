@@ -19,8 +19,10 @@ functions to [methods](../forms/methods.md).
   is rejected, and so is the call `zero()` of a value.
 - **A lambda** is `|patterns| body`, written only as a call's argument. It
   takes one parameter or more, and each is a pattern that matches every
-  value it can be passed. It reads the names around it and assigns none of
-  them. `?` inside a lambda returns from the lambda.
+  value it can be passed, such as `|(a, b)|`, `|Box(n)|` or
+  `|f is Finder(s)|` ([pattern matching](../forms/pattern-matching.md)). It
+  reads the names around it and assigns none of them. `?` inside a lambda
+  returns from the lambda.
 - **A lambda calls effects** only where the parameter it is passed for has
   a `=>` type ([effects](../forms/effects.md)).
 

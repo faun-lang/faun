@@ -5,12 +5,22 @@ use super::{
 };
 
 impl ClauseResolver<'_> {
-    /// Bindings and lambda parameters must always match, so they cannot use
-    /// alternatives.
-    pub(super) fn total_pattern(&mut self, pattern: s::PatternId) -> Result<h::Pattern, PassError> {
+    /// A line's binding names the whole on a line of its own, so its pattern
+    /// cannot also name it, `whole is P = value`.
+    pub(super) fn binding_pattern(
+        &mut self,
+        pattern: s::PatternId,
+    ) -> Result<h::Pattern, PassError> {
         if let Some(span) = named_whole(self.tree, pattern) {
             return Err(error(self.module, span, ResolveError::BindingNamesWhole));
         }
+        self.total_pattern(pattern)
+    }
+
+    /// Bindings and lambda parameters must always match, so they cannot use
+    /// alternatives. A lambda's parameter may name the whole value and
+    /// destructure it, `|f is Finder(s)|`, as a clause's parameter may.
+    pub(super) fn total_pattern(&mut self, pattern: s::PatternId) -> Result<h::Pattern, PassError> {
         let resolved = self.pattern(pattern)?;
         if resolved.has_alternatives() {
             return Err(error(
