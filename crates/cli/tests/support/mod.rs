@@ -133,6 +133,27 @@ pub(crate) fn library(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The folder of a program the ratchet measures: a kernel in
+/// `eval/workloads`, or one of the benchmarks game programs in a checkout of
+/// faun-lang/examples, which the flake's shells name in `FAUN_EXAMPLES`.
+pub(crate) fn ratchet_program(name: &str) -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let kernel = root.join("eval/workloads").join(name);
+    if kernel.exists() {
+        return kernel;
+    }
+    let examples =
+        std::env::var_os("FAUN_EXAMPLES").map_or_else(|| root.join("../examples"), PathBuf::from);
+    let program = examples.join("examples").join(name);
+    assert!(
+        program.exists(),
+        "{} is missing: run the tests in `nix develop`, which names a checkout of \
+         faun-lang/examples in FAUN_EXAMPLES",
+        program.display()
+    );
+    program
+}
+
 pub(crate) struct BuiltExamples(pub(crate) PathBuf);
 
 impl BuiltExamples {

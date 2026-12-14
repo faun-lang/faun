@@ -6,7 +6,7 @@ The ratchet is a benchmark suite for the compiler: the frontend, Barb, the backe
 
 ## What is measured
 
-**The suite** is the programs `WORKLOADS` in [`eval/ratchet.py`](ratchet.py) names, each a `main.fn` beside a C twin `main.c`. The benchmarks game's and MD5 are in [`eval/benchmarks-game`](benchmarks-game/README.md); the kernels are in [`eval/workloads`](workloads), written without floats where they can be, so that cc65 can build their twins and the programs can fit the 6502. Every program is plain Faun, written as one would teach the algorithm, and every twin is C as plain.
+**The suite** is the programs `WORKLOADS` in [`eval/ratchet.py`](ratchet.py) names, each a `main.fn` beside a C twin `main.c`. Five of the benchmarks game's, binary-trees, fannkuch-redux, k-nucleotide, n-body and spectral-norm, are read from [faun-lang/examples](https://github.com/faun-lang/examples), as the next section says. The kernels are in [`eval/workloads`](workloads), written without floats where they can be, so that cc65 can build their twins and the programs can fit the 6502. The kernels include the game's fasta, mandelbrot and pidigits, which the examples repository does not have, and MD5, until it does. Their C programs are the game's, under its [revised BSD license](workloads/LICENSE-benchmarks-game). Every program is plain Faun, written as one would teach the algorithm, and every twin is C as plain.
 
 **The probes** are in [`probes`](probes). Each shows one behaviour of the compiler: `main.fn` is a short program written the natural way, and `twin.fn` the workaround a library once used in its place, also in Faun, printing the same. Each takes its size as its one argument and prints a checksum of what it built, and `sizes` gives the size on each target it runs on, a line each, such as `x86_64-linux 100000`. The natural spelling is what is measured; the twin says how far the compiler has to go.
 
@@ -74,6 +74,20 @@ module and replays it with a counter in front of each bulk instruction.
 `adjusted_fuel` adds one unit per eight bulk bytes, rounded up over the
 run. This charges an eight-byte store's fuel per word, a small allowance
 beside a word loop's loads, addressing and branches.
+
+## Programs from faun-lang/examples
+
+The benchmarks game programs are written once, in faun-lang/examples, where they are also measured against C, Rust and Go. Performance work in Faun is judged by that repository's results as well as by the ratchet. The flake's `examples` input is a checkout of it, pinned in `flake.lock`. `nix flake update examples` moves it to the newest commit. The eval, test and default shells name the checkout in `FAUN_EXAMPLES`, and `GAME` in `eval/ratchet.py` is where the programs sit within it. Without the variable, the ratchet and the tests look for a checkout beside this one, at `../examples`.
+
+The twins are the C programs the examples repository keeps beside its Faun programs. Those are the benchmarks game's own C programs, built here as the other twins are. On the 6502, cc65 builds none of them. Each needs `malloc.h`, `math.h`, `khash.h` or C99 declarations, so those cells have no C to compare against, as before. On wasm32 and x86-64, all five build.
+
+Both compilers build the same programs, so a change of syntax needs programs written for the candidate:
+
+1. Rewrite the programs on a branch of faun-lang/examples.
+2. In the compiler's pull request, pin the input to that branch's commit: `nix flake lock --override-input examples github:faun-lang/examples/COMMIT`. The tests and the ratchet both read the pinned commit.
+3. The incumbent cannot build the rewritten programs. A cell the incumbent cannot build and the candidate can is **skipped**: it is left out of the score and listed under the run's caveats and in the report's `skipped`. This holds for every program, the kernels and probes included. A cell only the candidate cannot build is still broken.
+
+The kernels and probes change in the compiler's own pull request, as before.
 
 ## Reading the report
 

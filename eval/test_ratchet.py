@@ -36,6 +36,7 @@ from ratchet import (
     score,
     same_compiler,
     same_work,
+    skip_unbuilt,
     slower,
     standings,
     table,
@@ -1081,6 +1082,23 @@ class WrongCode(unittest.TestCase):
         self.assertEqual(writer["candidate"]["twin"], "ok")
         self.assertNotIn("twin", cells[MOS, "sieve"]["candidate"])
         self.assertEqual(verdict(cells), "better")
+
+
+class Unbuilt(unittest.TestCase):
+    """A program only the candidate builds, written for a change of syntax,
+    is skipped rather than counted as repaired; one only the incumbent
+    builds is broken."""
+
+    def test_a_program_the_incumbent_cannot_build_is_skipped(self):
+        cells = suite([cell(), cell()], [cell(status="build: error"), cell()], X86)
+        self.assertEqual(skip_unbuilt(cells), [f"{X86} program-0"])
+        self.assertEqual(list(cells), [(X86, "program-1")])
+        self.assertEqual(verdict(cells), "no change")
+
+    def test_a_program_the_candidate_cannot_build_is_broken(self):
+        cells = suite([wrong(status="build: error"), cell()], target=X86)
+        self.assertEqual(skip_unbuilt(cells), [])
+        self.assertEqual(verdict(cells), "broken")
 
 
 class Series(unittest.TestCase):

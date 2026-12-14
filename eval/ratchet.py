@@ -106,7 +106,11 @@ MEMORY = 256 << 20
 FUEL = 200_000_000_000
 CYCLES = 4_000_000_000
 
-GAME = ROOT / "eval/benchmarks-game"
+# A checkout of faun-lang/examples, the flake's `examples` input, which the
+# eval shell names. Its benchmarks game programs are measured from there, so
+# that they are written once; GAME is where they sit in it.
+EXAMPLES = Path(os.environ.get("FAUN_EXAMPLES", ROOT.parent / "examples"))
+GAME = EXAMPLES / "examples"
 KERNELS = ROOT / "eval/workloads"
 # Read probes from the evaluator's export so a candidate cannot score itself.
 PROBES = ROOT / "eval/probes"
@@ -153,13 +157,13 @@ def sizes(x86, wasm, mos):
 WORKLOADS = [
     Workload("binary-trees", GAME, "argument", sizes(14, 12, 4)),
     Workload("fannkuch-redux", GAME, "argument", sizes(8, 8, 5)),
-    Workload("fasta", GAME, "argument", sizes(100_000, 100_000, 50)),
+    Workload("fasta", KERNELS, "argument", sizes(100_000, 100_000, 50)),
     Workload("k-nucleotide", GAME, "fasta", sizes(2500, 1000, 100)),
-    Workload("mandelbrot", GAME, "argument", sizes(400, 12, 4)),
-    Workload("md5", GAME, "bytes", sizes(1 << 20, 1 << 18, 256)),
+    Workload("mandelbrot", KERNELS, "argument", sizes(400, 12, 4)),
+    Workload("md5", KERNELS, "bytes", sizes(1 << 20, 1 << 18, 256)),
     Workload("n-body", GAME, "argument", sizes(200_000, 50, 2)),
     # The C twin leaves out a last line of fewer than ten digits.
-    Workload("pidigits", GAME, "argument", sizes(500, 300, 20), 10, ("-lgmp",)),
+    Workload("pidigits", KERNELS, "argument", sizes(500, 300, 20), 10, ("-lgmp",)),
     Workload("spectral-norm", GAME, "argument", sizes(300, 6, 2)),
     Workload("checksum", KERNELS, "bytes", sizes(1 << 22, 1 << 20, 1024)),
     # Its table is a top-level constant, which the compiler works out again
@@ -472,7 +476,9 @@ def c_build(target, workload, directory, reference):
     directory.mkdir(parents=True, exist_ok=True)
     # cl65 leaves its object files beside the source, so compile a copy.
     copy = directory / f"{workload.name}-source"
-    shutil.copytree(workload.home, copy)
+    # Writable, as a program from the Nix store is not.
+    shutil.copytree(workload.home, copy, copy_function=shutil.copyfile)
+    copy.chmod(0o755)
     command, image = c_command(
         target, workload, copy / "main.c", directory / workload.name
     )
@@ -893,6 +899,19 @@ def with_adjusted_fuel(cells):
                 adjusted = dict(cells)
             adjusted[key] = sides | bulk
     return adjusted
+
+
+def skip_unbuilt(cells):
+    """Take out the cells the incumbent's compiler cannot build and the
+    candidate's can, answering where each was: a program written for a
+    change of syntax, which says nothing of the code either side writes."""
+    skipped = []
+    for key, sides in sorted(cells.items()):
+        old, new = sides["incumbent"]["status"], sides["candidate"]["status"]
+        if old.startswith("build") and not new.startswith("build"):
+            del cells[key]
+            skipped.append(" ".join(key))
+    return skipped
 
 
 def score(cells):
@@ -1631,6 +1650,7 @@ def evaluate(args):
             "candidate": candidate.describe(),
             "incumbent": incumbent.describe(),
             "machine": machine(),
+            "examples": str(EXAMPLES.resolve()),
             "tools": tools(work),
             "seed": seed,
             "rules": {
@@ -1655,6 +1675,7 @@ def evaluate(args):
         report["cycle_estimate"] = cycle_estimates(
             cells, oracle, chosen, args.jobs, args.cycles
         )
+    skipped = skip_unbuilt(cells)
     scored = score(cells)
     slowed, steady = [], []
     for (t, w), sides in sorted(cells.items()):
@@ -1676,6 +1697,10 @@ def evaluate(args):
             caveats.append("uncommitted changes in the candidate")
         if args.only:
             caveats.append(f"only the workloads holding `{args.only}`")
+        if skipped:
+            caveats.append(
+                f"skipped where the incumbent cannot build: {', '.join(skipped)}"
+            )
         if same_compiler(report["incumbent"], report["candidate"]):
             caveats.append("the same compiler built from different sources")
     report |= {
@@ -1693,6 +1718,7 @@ def evaluate(args):
             }
             for (t, w), sides in sorted(cells.items())
         ],
+        "skipped": skipped,
         "slowed": slowed,
         "steady": steady,
         "verdict": verdict,
