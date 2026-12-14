@@ -190,11 +190,8 @@ fn specialized<D: Domain>(
     None
 }
 
-/// The solution `stored` gives, read by walking every definition once more,
-/// or nothing where that walk is checked and passes a callee what its entry
-/// does not hold or builds what a slot does not: the last walk reads no
-/// walk apart from a cache, so it can run out of walks apart where a pass
-/// did not.
+/// Collect the final arguments and differences. A checked solution must
+/// still hold everything the walks pass, build and return.
 fn finished<D: Domain>(
     numeric: &Numeric,
     plan: &Plan<D>,
@@ -204,17 +201,30 @@ fn finished<D: Domain>(
     let mut arguments = vec![Vec::new(); numeric.terms];
     let mut apart = Vec::new();
     let mut differences = vec![None; numeric.terms];
+    let mut fresh = Vec::new();
     for at in 0..numeric.functions.len() {
-        if let Some(WalkResult { computed, found }) =
-            walk(numeric, plan, &stored, at, Some(&mut arguments))
-        {
-            let found = flattened(found);
-            if last == LastWalk::Checked && !stored.holds(plan, at, computed, &found) {
-                return None;
-            }
-            record_differences(&mut differences, &found.written);
-            apart.extend(found.apart);
+        let cached = plan.final_walk(at, &stored, last);
+        let walked;
+        let result = if let Some(cached) = &cached {
+            record_arguments(&mut arguments, &cached.arguments);
+            &cached.result
+        } else {
+            fresh.clear();
+            let Some(WalkResult { computed, found }) =
+                walk(numeric, plan, &stored, at, Some(&mut fresh))
+            else {
+                continue;
+            };
+            record_arguments(&mut arguments, &fresh);
+            let mut found = flattened(found);
+            apart.append(&mut found.apart);
+            walked = WalkResult { computed, found };
+            &walked
+        };
+        if last == LastWalk::Checked && !stored.holds(plan, at, result.computed, &result.found) {
+            return None;
         }
+        record_differences(&mut differences, &result.found.written);
     }
     let (parameter_bounds, result_bounds) = summaries(plan, &stored, apart);
     Some(Solution {
@@ -228,6 +238,22 @@ fn finished<D: Domain>(
         #[cfg(test)]
         walks: plan.walks.take(),
     })
+}
+
+fn record_arguments(arguments: &mut [Vec<Bounds>], passed: &[Argument]) {
+    for &Argument {
+        expr,
+        param,
+        bounds,
+    } in passed
+    {
+        let values = &mut arguments[expr];
+        if param == values.len() {
+            values.push(bounds);
+        } else {
+            values[param] = values[param].or(bounds);
+        }
+    }
 }
 
 fn exact_differences(differences: Vec<Option<bool>>) -> Vec<bool> {
@@ -350,10 +376,18 @@ enum Phase {
     Specializing,
 }
 
-#[derive(Clone)]
 struct CachedWalk<D> {
     phase: Phase,
-    walk: Rc<Kept<D>>,
+    entry: Entry,
+    read: Read,
+    result: WalkResult<D>,
+    arguments: Vec<Argument>,
+}
+
+struct Argument {
+    expr: usize,
+    param: usize,
+    bounds: Bounds,
 }
 
 struct DependencyGraph<'a> {
@@ -362,6 +396,7 @@ struct DependencyGraph<'a> {
     counts_down: &'a [Vec<usize>],
 }
 
+#[derive(Clone, Copy)]
 struct Known<'a> {
     results: &'a [Option<Bounds>],
     result_shape: &'a [Shape],
@@ -425,7 +460,7 @@ struct Plan<D> {
     extent_lengths: Vec<Option<counted_result::Length>>,
     extents: extents::Extents,
     /// Cached narrowing results require unchanged dependencies.
-    walked: RefCell<Vec<Option<CachedWalk<D>>>>,
+    walked: RefCell<Vec<Option<Rc<CachedWalk<D>>>>>,
     specialized_sites: RefCell<Vec<bool>>,
     /// Specialization results require unchanged dependencies.
     kept: RefCell<Vec<Vec<Rc<Kept<D>>>>>,
@@ -817,6 +852,26 @@ struct Reads {
 }
 
 impl Reads {
+    /// Compare in place. Only a new walk needs an owned copy of its inputs.
+    fn unchanged(&self, read: &Read, known: Known<'_>) -> bool {
+        self.result_bounds
+            .iter()
+            .zip(&read.result_bounds)
+            .all(|(&id, (bounds, shape))| {
+                known.results[id] == *bounds && known.result_shape[id] == *shape
+            })
+            && self
+                .slots
+                .iter()
+                .zip(&read.fields)
+                .all(|(&id, field)| known.fields[id] == *field)
+            && self
+                .entries
+                .iter()
+                .zip(&read.entries)
+                .all(|(&id, entry)| known.entries[id] == *entry)
+    }
+
     fn of(
         numeric: &Numeric,
         at: usize,
@@ -905,16 +960,29 @@ impl<D: Domain> Plan<D> {
             .cloned()
     }
 
-    fn last_walk(&self, at: usize, stored: &Propagation<D>, read: &Read) -> Option<Rc<Kept<D>>> {
-        self.walked.borrow()[at]
-            .clone()
-            .filter(|cached| {
-                // Mode does not matter when no call can specialize.
-                (cached.phase == stored.phase || self.reads[at].entries.is_empty())
-                    && cached.walk.entry == stored.entries[at]
-                    && cached.walk.read == *read
-            })
-            .map(|cached| cached.walk)
+    fn last_walk(&self, at: usize, stored: &Propagation<D>) -> Option<Rc<CachedWalk<D>>> {
+        let walked = self.walked.borrow();
+        let cached = walked[at].as_ref()?;
+        let reads = &self.reads[at];
+        // Narrowing and specialization agree when no call can specialize.
+        ((cached.phase == stored.phase || reads.entries.is_empty())
+            && cached.entry == stored.entries[at]
+            && reads.unchanged(&cached.read, stored.into()))
+        .then(|| Rc::clone(cached))
+    }
+
+    /// A specialization can consume a different budget on the last walk.
+    /// A trusted walk follows widening, which can relate unreached operands.
+    fn final_walk(
+        &self,
+        at: usize,
+        stored: &Propagation<D>,
+        last: LastWalk,
+    ) -> Option<Rc<CachedWalk<D>>> {
+        if last == LastWalk::Trusted || !self.reads[at].entries.is_empty() {
+            return None;
+        }
+        self.last_walk(at, stored)
     }
 
     fn keep(&self, at: usize, kept: Rc<Kept<D>>) {
@@ -1738,8 +1806,8 @@ fn narrowed<D: Domain>(
         let Some(last) = walk_narrowing(numeric, plan, stored, at) else {
             continue;
         };
-        let computed = last.computed;
-        let found = &last.found;
+        let computed = last.result.computed;
+        let found = &last.result.found;
         replay(&found.written, &mut next.terms, &mut next.matched);
         next.results[at] = Some(computed);
         if !computed.is_nothing() {
@@ -1759,24 +1827,24 @@ fn walk_narrowing<D: Domain>(
     plan: &Plan<D>,
     stored: &Propagation<D>,
     at: usize,
-) -> Option<Rc<Kept<D>>> {
-    let read = plan.read(at, stored.into());
-    if let Some(last) = plan.last_walk(at, stored, &read) {
+) -> Option<Rc<CachedWalk<D>>> {
+    if let Some(last) = plan.last_walk(at, stored) {
         return Some(last);
     }
-    let WalkResult { computed, found } = walk(numeric, plan, stored, at, None)?;
-    let kept = Rc::new(Kept {
-        callee: at,
-        entry: stored.entries[at].clone(),
-        read,
-        computed,
-        taken: Vec::new(),
-        found: flattened(found),
-    });
-    plan.walked.borrow_mut()[at] = Some(CachedWalk {
+    let mut arguments = Vec::new();
+    let record = plan.reads[at].entries.is_empty().then_some(&mut arguments);
+    let WalkResult { computed, found } = walk(numeric, plan, stored, at, record)?;
+    let kept = Rc::new(CachedWalk {
         phase: stored.phase,
-        walk: Rc::clone(&kept),
+        entry: stored.entries[at].clone(),
+        read: plan.read(at, stored.into()),
+        result: WalkResult {
+            computed,
+            found: flattened(found),
+        },
+        arguments,
     });
+    plan.walked.borrow_mut()[at] = Some(Rc::clone(&kept));
     Some(kept)
 }
 

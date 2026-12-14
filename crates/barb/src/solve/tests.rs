@@ -1559,3 +1559,39 @@ fn sibling_arms_reuse_released_pack_slots() {
     assert_eq!(scope.members(0), [0, 2]);
     assert_eq!(scope.place(2), place(1));
 }
+
+#[test]
+fn final_arguments_follow_the_inputs_of_the_walk() {
+    use super::{LastWalk, Phase, Plan, Propagation, record_arguments, walk_narrowing};
+
+    let program = remainder_check(Bounds::at(5));
+    let plan = Plan::<Octagon>::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    stored.phase = Phase::Narrowing;
+    walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    stored.phase = Phase::Specializing;
+    let cached = plan.final_walk(0, &stored, LastWalk::Checked).unwrap();
+    let mut arguments = vec![Vec::new(); program.terms];
+    record_arguments(&mut arguments, &cached.arguments);
+    assert_eq!(arguments[0], [Bounds::ANY, Bounds::at(5)]);
+    assert!(plan.final_walk(0, &stored, LastWalk::Trusted).is_none());
+
+    stored.results[0] = Some(Bounds::at(1));
+    assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
+    stored.results[0] = None;
+    stored.entries[0].values[1] = Some(Bounds::at(7));
+    assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
+}
+
+#[test]
+fn final_walk_rechecks_calls_that_can_specialize() {
+    use super::{LastWalk, Phase, Plan, Propagation, walk_narrowing};
+
+    let program = counting_three_and_never_five().program;
+    let plan = Plan::<Octagon>::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    stored.phase = Phase::Narrowing;
+    walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    assert!(plan.last_walk(0, &stored).is_some());
+    assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
+}

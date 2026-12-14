@@ -14,11 +14,11 @@ use crate::octagon::{Bound, Constraint, Domain, INFINITE, SIGNS, Sign, node};
 use crate::packs::{Layout, PackPosition};
 
 use super::state::{Joined, Record, Scope, Shape, State};
+use super::{Argument, PendingCall, RecordedBounds};
 use super::{
     COUNTED, CachedStart, CallInputs, Entry, Found, InitialState, Kept, Known, Phase, Plan,
     Propagation, SPECIALIZATION_BUDGET, WalkResult, started,
 };
-use super::{PendingCall, RecordedBounds};
 
 mod grid;
 mod list_elements;
@@ -33,7 +33,7 @@ pub(super) fn walk<D: Domain>(
     plan: &Plan<D>,
     stored: &Propagation<D>,
     at: usize,
-    arguments: Option<&mut [Vec<Bounds>]>,
+    arguments: Option<&mut Vec<Argument>>,
 ) -> Option<WalkResult<D>> {
     let layout = &plan.layouts[at];
     let entry = &stored.entries[at];
@@ -226,7 +226,7 @@ struct FunctionWalk<'a, D> {
     result_implications: Option<Rc<Implications>>,
     exact: Vec<Option<u128>>,
     record_terms: bool,
-    arguments: Option<&'a mut [Vec<Bounds>]>,
+    arguments: Option<&'a mut Vec<Argument>>,
 }
 
 impl<D: Domain> FunctionWalk<'_, D> {
@@ -695,22 +695,19 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
         // A term passed a value that holds nothing is never evaluated, so
         // it is passed nothing: what its other arguments hold says nothing.
-        if self.arguments.is_some()
-            && let Kind::Call(Call { args, .. }) | Kind::Build { args, .. } = &term.kind
-            && args.iter().all(|&arg| !self.state.values[arg].is_nothing())
+        if let Kind::Call(Call { args, .. }) | Kind::Build { args, .. } = &term.kind
+            && let Some(arguments) = self.arguments.take()
         {
-            let passed: Vec<Bounds> = args
-                .iter()
-                .enumerate()
-                .map(|(param, &arg)| self.passed(&term.kind, param, self.state.values[arg]))
-                .collect();
-            if let Some(arguments) = &mut self.arguments {
-                let found = &mut arguments[term.expr];
-                found.resize(args.len(), Bounds::NOTHING);
-                for (bound, passed) in found.iter_mut().zip(passed) {
-                    *bound = bound.or(passed);
+            if args.iter().all(|&arg| !self.state.values[arg].is_nothing()) {
+                for (param, &arg) in args.iter().enumerate() {
+                    arguments.push(Argument {
+                        expr: term.expr,
+                        param,
+                        bounds: self.passed(&term.kind, param, self.state.values[arg]),
+                    });
                 }
             }
+            self.arguments = Some(arguments);
         }
         match &term.kind {
             Kind::Copy(from) => {
