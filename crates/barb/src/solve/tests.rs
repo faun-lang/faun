@@ -1650,3 +1650,34 @@ fn failed_checks_leave_the_bounds_for_climbing_again() {
     assert!(finished(&program, &plan, &mut stored, LastWalk::Checked).is_none());
     assert!(stored == before);
 }
+
+#[test]
+fn narrowing_reuses_a_settled_walk_with_its_arguments() {
+    use super::{Phase, Plan, Propagation, climb, walk_narrowing};
+    use std::rc::Rc;
+
+    let program = remainder_check(Bounds::at(5));
+    let plan = Plan::<Octagon>::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    climb(&program, &plan, &mut stored).unwrap();
+    stored.phase = Phase::Narrowing;
+    let cached = plan.last_walk(0, &stored).unwrap();
+    assert!(!cached.arguments.is_empty());
+    let next = walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    assert!(Rc::ptr_eq(&cached, &next));
+    stored.entries[0].values[1] = Some(Bounds::at(7));
+    assert!(plan.last_walk(0, &stored).is_none());
+}
+
+#[test]
+fn narrowing_revisits_unreached_sequence_operands() {
+    use super::{Phase, Plan, Propagation, climb, walk_narrowing};
+
+    let program = reversing_lists_never_built();
+    let plan = Plan::<Octagon>::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    climb(&program, &plan, &mut stored).unwrap();
+    stored.phase = Phase::Narrowing;
+    assert!(plan.last_walk(1, &stored).is_none());
+    assert!(walk_narrowing(&program, &plan, &stored, 1).is_some());
+}
