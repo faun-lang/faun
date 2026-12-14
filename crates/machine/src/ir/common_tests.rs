@@ -98,6 +98,25 @@ fn confines_local_values_to_their_branches() {
     }
 }
 
+/// Two leaves packed in one word each read it, and nothing between them
+/// writes memory: the second read is the first.
+#[test]
+fn shares_a_load_nothing_writes_between() {
+    let (mut p, main) = Program::new("main");
+    let data = p.global(&[3, 0, 0, 0, 0, 0, 0, 0]);
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let first = b.load(Width::Word, address, Offset::Bytes(0));
+        let address = b.address_of(data);
+        let second = b.load(Width::Word, address, Offset::Bytes(0));
+        let sum = b.binary(Binary::Add, first, second);
+        b.ret(&[sum]);
+    });
+    let optimized = checked(&p);
+    assert_eq!(count(&optimized, |op| matches!(op, Op::Load { .. })), 1);
+    assert_eq!(returned(&optimized, optimized.entry()), [6u8.into()]);
+}
+
 #[test]
 fn keeps_loads_distinct_across_stores() {
     let (mut p, main) = Program::new("main");

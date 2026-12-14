@@ -596,3 +596,40 @@ fn recursive_list_map_can_change_a_constructor() {
     );
     assert_eq!(cost.printed(), "2418");
 }
+
+/// Records of three bytes packed in a word, each updated in one field of
+/// a list shared or not: only that field's bits are written over what the
+/// element holds, and the rest read back as they were.
+#[test]
+fn update_writes_only_the_changed_packed_field() {
+    let package = crate::support::Package::new(
+        "packed-update",
+        "
+        Rec = {a: U8, b: U8, c: U8}
+
+        total : List(Rec) -> Nat
+        total(rs) -> rs.fold(0, |sum, r| sum + r.a.to_nat() * 100 + r.b.to_nat() * 10 + r.c.to_nat())
+
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          n = read.ok_or([]).len()
+          k = U8.wrap(n)
+          rs = [{a: k, b: 2, c: 3}, {a: 4, b: k, c: 6}]
+          changed = rs.update(n % 2, |r| {b: k + 1, *r})
+          host.println!(\"${total(changed)} ${total(rs)}\")
+          alone = [{a: 7, b: k, c: 9}].update(n / 4, |r| {c: k, *r})
+          host.println!(\"${total(alone)}\")
+          host.exit!(0)
+        )
+        ",
+    );
+    for (input, expected) in [
+        (&b"abc"[..], "769 759\n733"),
+        (b"abcd", "899 869\n749"),
+        (b"abcdefgh", "1379 1309\n789"),
+    ] {
+        let called = crate::support::run_counting_calls(&package.entry(), input);
+        assert_eq!(called.status, 0);
+        assert_eq!(called.written.trim(), expected);
+    }
+}
