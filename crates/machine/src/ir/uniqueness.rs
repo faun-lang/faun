@@ -21,6 +21,11 @@ use super::{Binary, Class, Exit, Op, Program, Range, RegionId, ShapeId, ValueId}
 pub(super) struct Unique {
     /// Each in-place replacement's unchanged leaves, in shape order.
     pub(super) replaced: HashMap<ValueId, Vec<usize>>,
+    /// Each replacement's leaves read from the element it replaces, with
+    /// nothing written to the buffer since, in shape order: in place or in
+    /// a copy, which copies the element too, they hold what they would be
+    /// written with.
+    pub(super) kept: HashMap<ValueId, Vec<usize>>,
     /// Appends to a buffer nothing else holds.
     pub(super) appended: HashSet<ValueId>,
     /// Each loop's buffers made ones nothing else holds on entry.
@@ -560,6 +565,12 @@ impl<'a> Walk<'a> {
                 continue;
             };
             let buffer = self.source.values(operands)[0];
+            if plain(shape) && matches!(op, Op::BufferReplace { .. }) {
+                let kept = self.unchanged_fields(at, operands, shape);
+                if !kept.is_empty() {
+                    found.kept.insert(results[0], kept);
+                }
+            }
             if plain(shape) && self.fresh(buffer, carried, known) && self.moved(buffer, *site) {
                 if matches!(op, Op::BufferAppend { .. }) {
                     found.appended.insert(results[0]);
@@ -572,7 +583,7 @@ impl<'a> Walk<'a> {
     }
 
     fn unchanged_fields(&self, at: usize, operands: Range, shape: ShapeId) -> Vec<usize> {
-        let &[buffer, start, _, index, ref fields @ ..] = self.source.values(operands) else {
+        let &[buffer, start, len, index, ref fields @ ..] = self.source.values(operands) else {
             unreachable!("a replacement names a sequence and index");
         };
         let first = self.ops[..at]
@@ -602,7 +613,7 @@ impl<'a> Walk<'a> {
                     && read_shape == shape
                     && self.source.class(value) == class
                     && usize::try_from(field) == Ok(leaf)
-                    && self.is_element_position(position, start, index))
+                    && self.is_element_position(position, start, self.clamped(index, len)))
                 .then_some(leaf)
             })
             .collect()
@@ -612,6 +623,32 @@ impl<'a> Walk<'a> {
         match *self.defs.get(&value)? {
             Def::Result(at, 0) => Some(self.ops[at].op),
             _ => None,
+        }
+    }
+
+    /// The index a replacement at `index` writes: where `index` is the
+    /// least of `len` and another value, as an update clamps it, that
+    /// other value, since a replacement is only ever within the sequence.
+    fn clamped(&self, index: ValueId, len: ValueId) -> ValueId {
+        let Some(Op::If {
+            then_region,
+            else_region,
+            ..
+        }) = self.definition(index)
+        else {
+            return index;
+        };
+        let yielded = |arm: RegionId| {
+            let terminator = self.source.region(arm).terminator?;
+            match self.source.values(terminator.values) {
+                &[value] if terminator.exit == Exit::Yield => Some(value),
+                _ => None,
+            }
+        };
+        match (yielded(then_region), yielded(else_region)) {
+            (Some(a), Some(b)) if a == len => b,
+            (Some(a), Some(b)) if b == len => a,
+            _ => index,
         }
     }
 
