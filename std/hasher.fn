@@ -8,6 +8,8 @@
 
 export {Hasher}
 
+# A type that can be fed a word and a byte string, as a key's `hash_into`
+# feeds it.
 Hasher(h) = where
   h.write_u64 : (h, U64) -> h,
   h.write_bytes : (h, List(U8)) -> h

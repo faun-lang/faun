@@ -19,63 +19,93 @@ import duration {Duration}
 export {Timestamp}
 
 Timestamp : [Timestamp(Int)].(
-  # The earlier moment first.
+  # Compares two moments, the earlier first.
   cmp : (Timestamp, Timestamp) -> Order
 
-  # `hasher` with the moment fed: its nanoseconds from the epoch.
+  # Feeds the moment's nanoseconds from the epoch to the hasher, and returns the
+  # hasher.
   hash_into : (Timestamp, h) -> h where Hasher(h)
 
-  # 1970-01-01 00:00:00 UTC.
+  # Returns the Unix epoch, 1970-01-01 00:00:00 UTC.
   unix_epoch : Timestamp
   unix_epoch = Timestamp(Int.zero)
+  expect Timestamp.unix_epoch.to_unix_nanos() == 0
 
-  # The moment `count` nanoseconds after the Unix epoch, or before it
-  # where `count` is negative.
+  # Returns the moment a number of nanoseconds after the Unix epoch.
+  #
+  # A negative number gives a moment before the epoch.
   of_unix_nanos : Int -> Timestamp
   of_unix_nanos(count) -> Timestamp(count)
+  expect Timestamp.of_unix_nanos(-1) < Timestamp.unix_epoch
 
-  # The moment `count` milliseconds after the Unix epoch.
+  # Returns the moment a number of milliseconds after the Unix epoch.
+  #
+  # A negative number gives a moment before the epoch.
   of_unix_millis : Int -> Timestamp
   of_unix_millis(count) -> Timestamp(count * 1000000)
+  expect Timestamp.of_unix_millis(1) == Timestamp.of_unix_nanos(1000000)
 
-  # The moment `count` seconds after the Unix epoch.
+  # Returns the moment a number of seconds after the Unix epoch.
+  #
+  # A negative number gives a moment before the epoch.
   of_unix_secs : Int -> Timestamp
   of_unix_secs(count) -> Timestamp(count * 1000000000)
   expect Timestamp.of_unix_secs(2) == Timestamp.of_unix_millis(2000)
 
-  # How many nanoseconds after the epoch, exactly.
+  # Returns how many nanoseconds the moment is after the epoch, exactly.
+  #
+  # It is negative for a moment before the epoch.
   to_unix_nanos : Timestamp -> Int
   to_unix_nanos(Timestamp(count)) -> count
+  expect Timestamp.of_unix_millis(-2).to_unix_nanos() == -2000000
 
-  # The whole seconds after the epoch, rounded down: a moment half a second
-  # before the epoch is in second -1.
+  # Returns the whole seconds after the epoch, rounded down.
+  #
+  # A moment half a second before the epoch is in second -1. See also
+  # `subsec_nanos`.
   unix_secs : Timestamp -> Int
   unix_secs(Timestamp(count)) -> count / 1000000000
   expect Timestamp.of_unix_millis(1500).unix_secs() == 1
   expect Timestamp.of_unix_millis(-500).unix_secs() == -1
+  expect Timestamp.of_unix_millis(-1500).unix_secs() == -2
 
-  # The nanoseconds past `unix_secs`, from 0 to 999999999.
+  # Returns the nanoseconds past `unix_secs`, from 0 to 999999999.
+  #
+  # It is never negative, even before the epoch.
   subsec_nanos : Timestamp -> Nat
   subsec_nanos(Timestamp(count)) -> (count % 1000000000).abs()
   expect Timestamp.of_unix_millis(-500).subsec_nanos() == 500000000
+  expect Timestamp.of_unix_millis(1500).subsec_nanos() == 500000000
 
-  # How long from `earlier` to `later`: negative where `earlier` is the
-  # later of the two.
+  # Returns how long after an earlier moment this one is.
+  #
+  # It is negative where the other moment is in fact the later, as a wall clock
+  # set back between reads can make it.
   since : (Timestamp, Timestamp) -> Duration
   since(Timestamp(later), Timestamp(earlier)) -> Duration.of_nanos(later - earlier)
   expect Timestamp.of_unix_secs(5).since(Timestamp.of_unix_secs(2)) == Duration.of_secs(3)
+  expect Timestamp.of_unix_secs(2).since(Timestamp.of_unix_secs(5)) == Duration.of_secs(-3)
 
-  # `duration` later, or earlier where it is negative.
+  # Returns the moment a length later.
+  #
+  # A negative length gives an earlier moment. It never overflows. See also
+  # `minus`.
   plus : (Timestamp, Duration) -> Timestamp
   plus(Timestamp(at), duration) -> Timestamp(at + duration.to_nanos())
+  expect Timestamp.unix_epoch.plus(Duration.of_millis(1500)) == Timestamp.of_unix_millis(1500)
+  expect Timestamp.unix_epoch.plus(Duration.of_secs(-1)) == Timestamp.of_unix_secs(-1)
 
-  # `duration` earlier, or later where it is negative.
+  # Returns the moment a length earlier.
+  #
+  # A negative length gives a later moment. See also `plus`.
   minus : (Timestamp, Duration) -> Timestamp
   minus(at, duration) -> at.plus(duration.neg())
   expect Timestamp.unix_epoch.minus(Duration.of_secs(1)) == Timestamp.of_unix_secs(-1)
+  expect Timestamp.unix_epoch.minus(Duration.of_secs(-1)) == Timestamp.of_unix_secs(1)
 
-  # As RFC 3339 writes it in UTC, with as many decimals of a second as it
-  # needs and no more: `2026-12-02T15:04:05Z`, `1969-12-31T23:59:59.5Z`.
+  # Returns the moment as RFC 3339 writes it in UTC.
+  #
+  # It has as many decimals of a second as it needs and no more.
   to_str : Timestamp -> Str
   to_str(at) -> (
     seconds = at.unix_secs()
