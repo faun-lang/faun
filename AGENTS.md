@@ -30,8 +30,8 @@ Deleting something that turns out to be needed is cheap to undo;
 accumulating bespoke tooling is not.
 
 The ratchet in [`eval/`](eval/RATCHET.md) is the one way to measure the
-compiler here. Comparisons with other languages and showcase programs belong
-in [faun-lang/examples](https://github.com/faun-lang/examples), and
+compiler here. Comparisons with other languages belong in
+[faun-lang/benchmarks](https://github.com/faun-lang/benchmarks), and
 performance work compares against its results there. Benchmarks are not
-copied here: the ratchet and the tests read them from the flake's `examples`
-input.
+copied here: the ratchet, the tests, the [site](site) and the
+[history](history) read them from the flake's `benchmarks` input.
