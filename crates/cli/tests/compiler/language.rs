@@ -11,6 +11,18 @@ struct Program {
 
 const RUNNING: &[Program] = &[
     Program {
+        name: "a list built with elements after its rest appends them",
+        source: "main! : Host => []
+         main!(host) -> (
+           xs = List.range(host.args.len() + 2)
+           one = [*xs, 7]
+           several = [5, *xs, 8, 9]
+           empty = [*[], 4]
+           host.exit!(U8.of_nat(several.fold(0, |sum, x| sum * 2 + x) + one.get(3).ok_or(0) * 5 + empty.sum()))
+         )",
+        expected: 240,
+    },
+    Program {
         name: "an unsigned definition needs a method through a bound that uses the definition",
         source: "Tree : [Leaf(Nat), Node(List(Tree))].(
            cmp(a, b) -> value(a).cmp(value(b))

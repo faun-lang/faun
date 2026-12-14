@@ -731,7 +731,6 @@ impl Tree {
             ExprKind::Wild
             | ExprKind::Equal(_)
             | ExprKind::Range { .. }
-            | ExprKind::Ending(..)
             | ExprKind::Arms(_)
             | ExprKind::Match(..)
             | ExprKind::Return(_)
@@ -1236,7 +1235,8 @@ pub enum ExprKind {
         start: Option<Bound>,
         end: Option<Bound>,
     },
-    /// `*front, a, b` as a list's rest is a pattern form only, as `Wild` is.
+    /// `*front, a, b` is a list's rest followed by its last elements: a
+    /// pattern matches the list's end, and a value appends them to `front`.
     Ending(ExprId, Run<ExprId>),
 }
 

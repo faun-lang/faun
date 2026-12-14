@@ -183,8 +183,8 @@ line-tail         = "=" expr | "else" leave ;
 (* The only ways a body leaves: `return`'s value is any expression, a
    block among them. *)
 leave             = "return" plain ;
-(* A list's rest may have elements after it, which its end matches:
-   `[*front, last]`. *)
+(* A list's rest may have elements after it: a pattern matches the list's
+   end, and a value appends them, `[*front, last]`. *)
 elements          = expr [ "," [ elements ] ]
                   | rest [ "," [ exprs ] ] ;
 (* A field may be a path, given its value, `{a.b: e, *base}`, replacing a

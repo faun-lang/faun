@@ -28,6 +28,40 @@ impl ClauseResolver<'_> {
         self.written(&tree[expression])
     }
 
+    /// Lower `[a, *front, b, c]` to `[a, *front.concat([b, c])]`, and one
+    /// element after the rest to `front.append(b)`.
+    fn list_rest(&mut self, rest: s::ExprId) -> Result<h::Expr, PassError> {
+        let tree = self.tree;
+        let s::ExprKind::Ending(front, last) = tree[rest].kind else {
+            return self.expr(rest);
+        };
+        let front_span = tree[front].span;
+        let front = self.expr(front)?;
+        // `[*front]` checks `front` as a list before its method is chosen.
+        let front = self.sites.expr(
+            front_span,
+            h::ExprKind::List(Vec::new(), Some(Box::new(front))),
+        );
+        let mut last = tree[last]
+            .iter()
+            .map(|&element| self.expr(element))
+            .collect::<Result<Vec<_>, _>>()?;
+        let after = last[0].span.through(last[last.len() - 1].span);
+        let (method, argument) = if last.len() == 1 {
+            ("append", last.remove(0))
+        } else {
+            (
+                "concat",
+                self.sites.expr(after, h::ExprKind::List(last, None)),
+            )
+        };
+        let method = self.symbols.intern(method);
+        Ok(self.sites.expr(
+            tree[rest].span,
+            h::ExprKind::Method(Box::new(front), method, after, vec![argument]),
+        ))
+    }
+
     /// See [`Self::expr`].
     #[expect(
         clippy::too_many_lines,
@@ -111,7 +145,8 @@ impl ClauseResolver<'_> {
                     .iter()
                     .map(|&element| self.expr(element))
                     .collect::<Result<_, _>>()?,
-                rest.map(|rest| self.expr(rest).map(Box::new)).transpose()?,
+                rest.map(|rest| self.list_rest(rest).map(Box::new))
+                    .transpose()?,
             ),
             s::ExprKind::Record(fields) => {
                 let fields = tree[fields]
@@ -305,11 +340,11 @@ impl ClauseResolver<'_> {
                 let (left, right) = both?;
                 h::ExprKind::Binary(s::BinaryOp::And, Box::new(left), Box::new(right))
             }
-            s::ExprKind::Wild
-            | s::ExprKind::Equal(_)
-            | s::ExprKind::Range { .. }
-            | s::ExprKind::Ending(..) => {
+            s::ExprKind::Wild | s::ExprKind::Equal(_) | s::ExprKind::Range { .. } => {
                 unreachable!("pattern syntax must appear only in a pattern")
+            }
+            s::ExprKind::Ending(..) => {
+                unreachable!("a list's end appears only as the list's rest")
             }
             s::ExprKind::Tuple(members) => h::ExprKind::Tuple(
                 tree[members]
