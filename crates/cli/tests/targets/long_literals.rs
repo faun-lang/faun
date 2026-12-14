@@ -1,6 +1,8 @@
 //! A list literal of any length compiles on a test thread's stack, for every
 //! target, and runs to the same result on each target that tests run on.
 
+use std::time::{Duration, Instant};
+
 use faun_armv6m_mkr1010::Armv6mMkr1010;
 use faun_machine::targets::{SymbolTable, Target};
 use faun_mos6502::Mos6502Sim65;
@@ -64,4 +66,52 @@ fn long_list_literal_runs_on_every_machine() {
             faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(expected(elements)), "{target}: {stderr}");
     }
+}
+
+/// A literal with an element known only when the program runs in every
+/// thousand, so the program builds it, a cell at a time.
+fn built_at_run_time(elements: u32) -> Package {
+    let elements: Vec<String> = (0..elements)
+        .map(|n| {
+            if n % 1000 == 0 {
+                "n".to_owned()
+            } else {
+                (n % 7).to_string()
+            }
+        })
+        .collect();
+    let source = format!(
+        "main! : Host => []\nmain!(host) -> (\n  n = host.args.len()\n  table = [{}]\n  host.exit!(U8.wrap(table.sum() % 100))\n)",
+        elements.join(", ")
+    );
+    Package::new("built-list-literal", &source)
+}
+
+fn compile_time(package: &Package) -> Duration {
+    faun_standard::load();
+    let start = Instant::now();
+    let platform = faun_driver::platform(&X86_64_LINUX);
+    let barb = faun_frontend::lower_to_barb(&package.entry(), &platform)
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    faun_driver::compile_barb(barb, &X86_64_LINUX, SymbolTable::Omitted)
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    start.elapsed()
+}
+
+/// Eight times the elements take about eight times as long, and well under
+/// the 64 times a quadratic pass would. One that asked every push about the
+/// rest of its body once took 48 s for 100,000 elements.
+#[test]
+fn literal_built_at_run_time_compiles_in_linear_time() {
+    let small_package = built_at_run_time(10_000);
+    let small = compile_time(&small_package);
+    let large = compile_time(&built_at_run_time(80_000));
+    assert!(
+        large < small * 20,
+        "10,000 elements took {small:?} and 80,000 took {large:?}"
+    );
+    let sum: u32 = (0..10_000)
+        .map(|n| if n % 1000 == 0 { 1 } else { n % 7 })
+        .sum();
+    assert_eq!(small_package.run(), sum % 100);
 }
