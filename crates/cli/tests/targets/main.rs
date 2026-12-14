@@ -4,6 +4,7 @@ mod support;
 mod float_signs;
 mod found;
 mod host_surface;
+mod long_literals;
 mod loops_6502;
 mod mkr1010;
 mod sums_by_value;
