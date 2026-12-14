@@ -29,6 +29,19 @@ const RUNNING: &[Program] = &[
         expected: 145,
     },
     Program {
+        name: "a list built with elements and lists after its rest joins them in order",
+        source: "main! : Host => []
+         main!(host) -> (
+           xs = List.range(host.args.len() + 2)
+           one = [*xs, 7]
+           several = [5, *xs, 8, 9]
+           empty = [*[], 4]
+           joined = [*xs, *one, 6, *xs]
+           host.exit!(U8.of_nat(several.fold(0, |sum, x| sum * 2 + x) + one.get(3).ok_or(0) * 5 + empty.sum() - joined.fold(0, |sum, x| sum * 3 + x) % 7))
+         )",
+        expected: 234,
+    },
+    Program {
         name: "an unsigned definition needs a method through a bound that uses the definition",
         source: "Tree : [Leaf(Nat), Node(List(Tree))].(
            cmp(a, b) -> value(a).cmp(value(b))

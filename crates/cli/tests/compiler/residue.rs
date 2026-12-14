@@ -63,7 +63,7 @@ impl Counted {
 #[test]
 #[ignore = "prints a table to read, and compiles a hundred programs"]
 fn prints_counts_for_suite_and_probes() {
-    let suite = ["examples/benchmarks-game", "eval/workloads"];
+    let suite = ["eval/benchmarks-game", "eval/workloads"];
     for (group, folders) in [("suite", &suite[..]), ("probes", &["eval/probes"])] {
         let programs = programs_in(folders);
         let mut passes: Vec<&'static str> = Vec::new();
