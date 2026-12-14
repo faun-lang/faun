@@ -60,10 +60,6 @@ fn check(case: &Case<'_>) {
         })
         .filter_map(|family| family.lines().find_map(|line| line.strip_prefix(&label)))
         .collect();
-    if case.reason == "no reported place" {
-        assert!(observed.is_empty(), "{}: {observed:?}", case.file);
-        return;
-    }
     let expected = if case.outcome == Outcome::Eligible {
         "eligible".to_owned()
     } else {
@@ -114,4 +110,15 @@ fn rejects_longer_shared_calls_mixed_sources_and_second_owners() {
 fn gap_proves_more_of_the_natural_stored_families() {
     // Each row names the blocker where a natural program could use the form.
     check_outcome(Outcome::Gap);
+}
+
+#[test]
+fn csv_search_fuses_the_split_without_storing_columns() {
+    let report = super::report("x86_64-linux", "robustness/slices/csv-search");
+    assert!(report.contains("split_into.counted_runs+List.find"));
+    assert!(
+        !report
+            .lines()
+            .any(|line| { line.starts_with("  Places: ") && line.contains("List<Str> elements") })
+    );
 }
