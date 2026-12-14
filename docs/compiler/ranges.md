@@ -86,7 +86,9 @@ says which a pattern is until an operation reads it. `faun emit barb
   binary32's, with a number narrows the float in each arm. So does it
   narrow each pattern the field was read through: the pattern with its
   sign cleared, or the one a match returns where its other arms are
-  constants outside the fields, as `to_bits` returns the NaN.
+  constants outside the fields, as `to_bits` returns the NaN. A constant
+  arm outside what an earlier test proved of the match is not taken
+  either, so a second test of a field narrows through `to_bits` too.
 - A definition starts from the join of what every call passes it. A
   recognized definition starts from anything, since lowering calls its body
   with operands no call here passes. A small definition is also walked
@@ -95,6 +97,12 @@ says which a pattern is until an operation reads it. `faun emit barb
 - A parameter or result that grows more than eight times is taken to be
   anything, which bounds the walks of a recursion that keeps growing a
   float.
+- A product's error whose factors are both finite, normal, below `2^996`,
+  with exponents summing to between -970 and 1021, or zero, is computed
+  exactly by Dekker's product, the range `F64.product_error` tests before
+  using it. Lowering then computes it that way with no test where the
+  machine has no fused multiply-add, and with the program's own product
+  where one is in scope.
 
 ### Why pentagons?
 
@@ -283,6 +291,7 @@ for one.
 ## History
 
 - **2026-12-14:** magnitudes of floats.
+- **2026-12-14:** a product's error split exactly where both factors are proven in range.
 - **2026-12-09:** pentagons and bounds derived from recursive edges,
   counted results, remainders and midpoints became the default.
 - **2026-11-18:** octagons in packs replaced an interval analysis that had

@@ -20,6 +20,13 @@ pub(super) const KNOWN: &[(u128, Float)] = &[
         },
     ),
     (
+        0x2e9c_d14e_6162_9505_edf5_43a8_3cc2_5007,
+        Float {
+            operation: Operation::ProductError,
+            format: Format::Binary64,
+        },
+    ),
+    (
         0x30e7_596c_ffc3_2be6_c1ea_223f_82aa_405e,
         Float {
             operation: Operation::Fma,

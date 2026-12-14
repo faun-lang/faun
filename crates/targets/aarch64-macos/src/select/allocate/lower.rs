@@ -1144,6 +1144,12 @@ impl<'a> Lowering<'a> {
                     Operation::Div => FloatOp::Div,
                     Operation::Sqrt => FloatOp::Sqrt,
                     Operation::Fma => FloatOp::MulAdd { addend: reg(2)? },
+                    Operation::MulSub => FloatOp::MulSub {
+                        subtrahend: reg(2)?,
+                    },
+                    Operation::ProductError => {
+                        unreachable!("machine lowering splits a product's error")
+                    }
                 };
                 let left = reg(0)?;
                 let right = if float.operation.arity() >= 2 {

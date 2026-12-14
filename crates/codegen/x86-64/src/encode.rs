@@ -944,17 +944,23 @@ impl RawEncoder {
         use barb::float::{Format, Operation};
         self.step();
         let wide = float.format == Format::Binary64;
-        if let (Operation::Fma, Some(right)) = (float.operation, right) {
+        if let (Operation::Fma | Operation::MulSub, Some(right)) = (float.operation, right) {
             // `vfmadd231sd` or `ss`: VEX.LIG.66.0F38.W1 or W0 B9, which
             // adds the product of the second and third operands to the
-            // first. Each VEX register bit is inverted.
+            // first, or `vfmsub231` (BB), which subtracts the first from
+            // it. Each VEX register bit is inverted.
+            let opcode = if float.operation == Operation::Fma {
+                0xB9
+            } else {
+                0xBB
+            };
             let inverted = |reg: Reg| u8::from(!reg.is_extended());
             let number = u8::from(left) & 15;
             self.emit(&[
                 0xC4,
                 (inverted(dst) << 7) | (1 << 6) | (inverted(right) << 5) | 0b00010,
                 (u8::from(wide) << 7) | ((!number & 15) << 3) | 0b01,
-                0xB9,
+                opcode,
                 modrm(dst, right),
             ]);
             return;
@@ -972,7 +978,10 @@ impl RawEncoder {
             Operation::Sub => 0x5C,
             Operation::Div => 0x5E,
             Operation::Sqrt => 0x51,
-            Operation::Fma => unreachable!("a fused multiply-add is encoded above"),
+            Operation::Fma | Operation::MulSub => {
+                unreachable!("a fused multiply-add is encoded above")
+            }
+            Operation::ProductError => unreachable!("machine lowering splits a product's error"),
         };
         let source = right.unwrap_or(left);
         self.emit(&[if wide { 0xF2 } else { 0xF3 }]);

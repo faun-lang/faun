@@ -254,6 +254,23 @@ impl Magnitude {
         parts.join(" or ")
     }
 
+    /// Whether Dekker's product of a binary64 of this magnitude and one of
+    /// `other`'s is the product's error exactly, as `F64.product_error`'s
+    /// `splits` tests it: both finite, normal and below `2^996`, with
+    /// exponents summing to between -970 and 1021. A zero factor makes
+    /// both zero.
+    #[must_use]
+    pub(crate) fn splits_exactly(self, other: Self) -> bool {
+        let normal = |fields: Option<Fields>| {
+            fields.is_none_or(|fields| fields.least >= 1 && fields.most <= 2018)
+        };
+        let summed = match (self.fields, other.fields) {
+            (Some(a), Some(b)) => a.least + b.least >= 1076 && a.most + b.most <= 3067,
+            _ => true,
+        };
+        !self.nonfinite && !other.nonfinite && normal(self.fields) && normal(other.fields) && summed
+    }
+
     fn parts(self, layout: Layout) -> Parts {
         let span = self.fields.map(|fields| Span {
             least: if fields.least == 0 {
@@ -303,7 +320,8 @@ pub(crate) fn after(operation: Operation, format: Format, operands: &[Magnitude]
         (Operation::Mul, &[x, y]) => product(format, x, y),
         (Operation::Div, &[x, y]) => quotient(format, x, y),
         (Operation::Sqrt, &[x]) => root(format, x),
-        (Operation::Fma, &[x, y, z]) => fused(format, x, y, z),
+        (Operation::Fma | Operation::MulSub, &[x, y, z]) => fused(format, x, y, z),
+        (Operation::ProductError, &[x, y]) => fused(format, x, y, product(format, x, y)),
         _ => panic!("{operation:?} takes {} operands", operation.arity()),
     }
 }
