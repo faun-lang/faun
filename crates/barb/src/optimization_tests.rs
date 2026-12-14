@@ -635,12 +635,15 @@ fn shares_fold_fuel_across_definitions() {
     let mul = named(&program, "mul");
     let ty = program.params(mul)[0];
     let mut tests = vec![];
-    let n = program.intern_number(ty, 3).unwrap();
+    // Each on its own number: one call already worked out is not paid for
+    // again.
+    let three = program.intern_number(ty, 3).unwrap();
     for at in 0..200 {
+        let n = program.intern_number(ty, at).unwrap();
         let id = program.declare(&format!("wide_{at}"), &[], ty);
         program.define(id, |b, _| {
-            let n = b.known(n);
-            b.call(mul, &[n, n])
+            let args = [b.known(n), b.known(three)];
+            b.call(mul, &args)
         });
         tests.push(id);
     }
@@ -664,7 +667,7 @@ fn shares_fold_fuel_across_definitions() {
     let last = *tests.last().unwrap();
     assert_eq!(
         run(&program, last, vec![], &mut vec![]),
-        super::tests::nat(&program, ty, 9)
+        super::tests::nat(&program, ty, 199 * 3)
     );
 }
 

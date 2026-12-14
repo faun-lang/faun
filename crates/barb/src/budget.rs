@@ -5,6 +5,12 @@ use std::fmt;
 /// Values longer than this many bytes are shared rather than copied.
 pub(crate) const SHARED_ABOVE: usize = 64;
 
+/// How many bytes a folded value may hold beyond the values it was
+/// worked out from. A larger one, such as a table built by a loop, would
+/// make the program larger than the code that computes it, so it is left
+/// to be computed.
+pub(crate) const FOLDED_GROWTH: usize = 256;
+
 /// What passing on a shared value costs, however long it is: about what
 /// copying a number does, so that the limits allow about as much
 /// evaluation of short values as when every value was copied.
