@@ -181,8 +181,6 @@ pub struct Function {
     pub stack_results: usize,
     /// How many bytes its locals take: the slots of its frame operations.
     pub locals: u32,
-    /// Whether a program reaches it only on a rarely taken path.
-    pub cold: bool,
 }
 
 #[derive(Debug)]
