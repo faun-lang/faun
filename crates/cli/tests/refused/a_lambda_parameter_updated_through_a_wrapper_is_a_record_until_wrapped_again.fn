@@ -1,0 +1,7 @@
+Box : {n: Nat}
+
+bump : (Box, List(Nat)) -> Box
+bump(box, xs) -> xs.fold(box, |box, x| {n: box.n + x, *box})
+
+renamed : (Box, List(Nat)) -> Box
+renamed(box, xs) -> xs.fold(box, |box, x| Box({waiting: x, *box}))

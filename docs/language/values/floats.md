@@ -87,7 +87,11 @@ not in x86-64's baseline, so an x86-64 program that calls `fma` asks the
 processor once as it starts, as Go's `math.FMA` does, and each call
 branches between `vfmadd231sd` and the definition. Both return the same
 bits, so the branch cannot be observed. A call costs about 6 instructions
-with FMA3 and 360 without. Core wasm has no fused multiply-add, and relaxed
+with FMA3 and 360 without. Built with `--level x86-64-v3` or above, or
+`--level native` on a machine with FMA3, a program assumes FMA3 and each
+call is one `vfmadd231sd`. A level changes only speed, never results: every
+level computes the same bits, and an image runs only on processors that have
+its level. Core wasm has no fused multiply-add, and relaxed
 SIMD's may round twice, so wasm32 runs the definition, at about 700 units
 of fuel.
 

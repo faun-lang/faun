@@ -41,7 +41,11 @@ parameters of their own, before ranges are read
   The result bound follows called definitions and length-preserving
   operations, including into fields that store a built table.
 - A remainder by a positive divisor is strictly below it. The divisor
-  can be a field, such as the positive capacity of a map. Contracts on
+  can be a field, such as the positive capacity of a map, or a parameter
+  a walk passes on unchanged whose count is nought when it is, as in a
+  fold over `range(n * 8)` taking remainders by `n`: the walk is entered
+  only where `n` is past nought. A remainder of a number below every
+  divisor is the number. Contracts on
   external results also give bounds on the fields of the particular call.
 - For naturals with `low < high`, the midpoint `(low + high) / 2` is at
   least `low` and below `high`. These are the bounds a binary search needs.
@@ -149,6 +153,10 @@ than the memory a target addresses: 2^47 bytes on x86-64, 2^32 on wasm32
 and 2^16 on the 6502. With that bound, a position compared with
 `input.len() * 8` is a word. A probe that reads by position ran 19.5
 million instructions where it ran 57.7.
+
+The bound holds for a list that fusion never builds, since the fused walk
+checks the length the list would have had and exits with status 2 where it
+is too long ([computation](../language/computation.md#why-strict-rather-than-lazy)).
 
 ### Why copy a counted walk?
 

@@ -1470,9 +1470,9 @@ fn guarded_source_bounds_an_earlier_shift_by_a_constant() {
 }
 
 #[test]
-fn only_returned_lists_inherit_the_target_length_limit() {
+fn only_lists_inherit_the_target_length_limit() {
     let (mut program, nat, _, list) = crate::tests::types();
-    program.declare("list", &[], list);
+    program.declare("list", &[nat, list], list);
     program.declare("count", &[], nat);
     let mut numeric = Numeric {
         length: Some(Bounds {
@@ -1481,7 +1481,8 @@ fn only_returned_lists_inherit_the_target_length_limit() {
         }),
         ..Numeric::default()
     };
-    numeric.limit_sequence_results(&program);
+    numeric.limit_sequences(&program);
+    assert_eq!(numeric.sequence_params, [(0, 1)]);
     assert_eq!(numeric.result_length_limits, [Some(255), None]);
 }
 
@@ -1680,4 +1681,24 @@ fn narrowing_revisits_unreached_sequence_operands() {
     stored.phase = Phase::Narrowing;
     assert!(plan.last_walk(1, &stored).is_none());
     assert!(walk_narrowing(&program, &plan, &stored, 1).is_some());
+}
+
+#[test]
+fn a_list_limits_the_walk_even_when_the_caller_lost_its_length() {
+    let mut program = counting(1000);
+    program.length = Some(Bounds {
+        low: 0,
+        high: Some(255),
+    });
+    let most = |program: &Numeric| {
+        solve::<Differences<true, true>>(program).parameter_bounds[0]
+            .as_ref()
+            .unwrap()[1]
+            .high
+    };
+    assert_eq!(most(&program), Some(1000));
+    program.sequence_params.push((0, 0));
+    assert_eq!(most(&program), Some(255));
+    program.functions[0].entry_inputs.as_mut().unwrap()[0] = Bounds::ANY;
+    assert_eq!(most(&program), Some(255));
 }
