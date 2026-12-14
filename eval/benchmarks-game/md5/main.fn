@@ -1,7 +1,7 @@
 # Hash standard input in chunks and print the 16-byte digest in lowercase hex.
 package {
   uses: {
-    md5: "../../libraries/md5/src/md5"
+    md5: "../../../examples/libraries/md5/src/md5"
   }
 }
 

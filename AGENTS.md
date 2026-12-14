@@ -21,3 +21,14 @@ Test the rewrite and a case it must decline. Inspect the next tier with
 `faun emit` and measure effects on relevant workloads and targets.
 Update [the architecture guide](docs/compiler/architecture.md#where-a-pass-belongs)
 when responsibilities change.
+
+## Tooling
+
+Consolidate and simplify. Prefer fewer commands, scripts and recipes.
+When tooling duplicates something, delete one rather than keep both.
+Deleting something that turns out to be needed is cheap to undo;
+accumulating bespoke tooling is not.
+
+The ratchet in [`eval/`](eval/RATCHET.md) is the one way to measure the
+compiler. Comparisons with other languages and showcase programs belong
+in [faun-lang/examples](https://github.com/faun-lang/examples).
