@@ -102,17 +102,19 @@ that is exact: both factors normal and below `2^996` and their exponents
 summing to between `-970` and `1021`. Elsewhere it calls `fma`. Barb
 recognizes it like `fma`. Where `fma` is an instruction, it is the product
 and a fused multiply-subtract (`fnmsub` on AArch64, `vfmsub231sd` from
-x86-64-v3), and x86-64 below v3 branches as for `fma`: a call costs 3
-instructions over the product at v3, 7 at v1 with FMA3 and 88 without.
-wasm32 compiles the definition as any code, about 130 units of fuel.
+x86-64-v3). Elsewhere machine lowering writes the definition's test of the
+exponents and Dekker's product inline, and calls the definition only past
+Dekker's range; x86-64 below v3 branches between the two as for `fma`. A
+call costs 3 instructions over the product at v3, 10 at v1 with FMA3 and
+58 without, and about 120 units of fuel on wasm32.
 
 `sin` and `cos` in `std/float/trig.fn` are ordinary source, built on the
 recognized operations and `U64` arithmetic, so no target has an instruction
 for them and none is needed. Their exact products are `product_error`. On
-x86-64 with FMA3 they cost about 230 instructions a call for `|x| <= 3`,
-190 at x86-64-v3, against glibc's 90, and about 400 for `|x|` up to
-`1e300`, where glibc takes 470. Without FMA3 a call costs about 490, and on
-wasm32 about 840 units of fuel. Rarely, near a hard case, a slower exact
+x86-64 with FMA3 they cost about 220 instructions a call for `|x| <= 3`,
+170 at x86-64-v3, against glibc's 90, and about 400 for `|x|` up to
+`1e300`, where glibc takes 470. Without FMA3 a call costs about 370, and on
+wasm32 about 770 units of fuel. Rarely, near a hard case, a slower exact
 path takes about 2,200. Using either adds about 20 KB to an image, and both
 about 25 KB.
 

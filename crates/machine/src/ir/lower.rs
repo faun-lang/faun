@@ -33,6 +33,7 @@ mod calls;
 mod constants;
 mod construct;
 mod flow;
+mod fused;
 mod host_calls;
 mod matches;
 mod ranges;
@@ -156,7 +157,10 @@ fn describe_functions(
         let name = match *callee {
             Callee::Function(machine_id)
             | Callee::Detected {
-                function: machine_id,
+                fallback:
+                    fused::Fallback {
+                        body: machine_id, ..
+                    },
                 ..
             } => machine.name(machine.functions[machine_id].name),
             Callee::Inline { .. }
@@ -290,7 +294,11 @@ impl Callee {
     /// The machine function a source function's body is lowered into.
     const fn lowered_body(&self) -> Option<FunctionId> {
         match *self {
-            Self::Function(id) | Self::Detected { function: id, .. } => Some(id),
+            Self::Function(id)
+            | Self::Detected {
+                fallback: fused::Fallback { body: id, .. },
+                ..
+            } => Some(id),
             _ => None,
         }
     }
@@ -333,12 +341,11 @@ enum Callee {
     Float(barb::float::Float),
     /// The target's routine for a float whose patterns are wider than a word.
     WideFloat(FunctionId),
-    /// The float's instruction where `available` answers one, and otherwise
-    /// a call of `function`, its body.
+    /// A float operation that needs a fused multiply-add, where the
+    /// target has none, or only some of its processors have one.
     Detected {
         float: barb::float::Float,
-        function: FunctionId,
-        available: FunctionId,
+        fallback: fused::Fallback,
     },
     Rotation(barb::Rotation),
     Count(barb::BitCount, CountPlan),
@@ -473,15 +480,35 @@ fn declare(
                     machine.declare_named(name, &named, &returns)
                 };
                 float_detected(facts, routines, id).map_or(Callee::Function(lowered), |float| {
+                    let available =
+                        (routines.fused() == crate::platform::Fused::Detected).then(|| {
+                            *available.get_or_insert_with(|| {
+                                let routine = routines
+                                    .get(crate::platform::FMA_AVAILABLE)
+                                    .expect("a target that detects fma asks for it");
+                                declare_inert(routine, machine)
+                            })
+                        });
+                    let wide = (float.format.bits() > routines.word()).then(|| {
+                        let mut routine = |operation| {
+                            let routine = routines
+                                .wide_float(WideFloat::Operation(operation))
+                                .expect("a target with wide floats has their routines");
+                            declare_inert(routine, machine)
+                        };
+                        fused::WideRoutines {
+                            add: routine(barb::float::Operation::Add),
+                            sub: routine(barb::float::Operation::Sub),
+                            mul: routine(barb::float::Operation::Mul),
+                        }
+                    });
                     Callee::Detected {
                         float,
-                        function: lowered,
-                        available: *available.get_or_insert_with(|| {
-                            let routine = routines
-                                .get(crate::platform::FMA_AVAILABLE)
-                                .expect("a target that detects fma asks for it");
-                            declare_inert(routine, machine)
-                        }),
+                        fallback: fused::Fallback {
+                            body: lowered,
+                            available,
+                            wide,
+                        },
                     }
                 })
             }

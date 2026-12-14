@@ -61,7 +61,8 @@ pub(super) fn recognise(program: &mut Program) {
             let print = fingerprint(program, id)?;
             let &(_, float) = known::KNOWN.iter().find(|(known, _)| *known == print)?;
             (float.operation.arity() == program.params(id).len()
-                && !(program.unfused() && float.operation == crate::float::Operation::ProductError))
+                && !(program.without_floats()
+                    && float.operation == crate::float::Operation::ProductError))
                 .then_some((id, float))
         })
         .collect();

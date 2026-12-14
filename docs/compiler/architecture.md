@@ -381,11 +381,12 @@ and walking every body to check them. Where only some processors of a
 target have an instruction, as x86-64's FMA3, machine lowering keeps the
 body and branches on what the target's start found, unless the target is
 built for a level that has it (`--level x86-64-v3`). A level is a target of
-its own, from `Target::levels`, that differs only in `instructions`. A
-target with no fused multiply-add at all leaves `product_error`
-unrecognized, so its definition, Dekker's product, is compiled as any code
-is; machine lowering writes a recognized one as the product and a fused
-multiply-subtract of it.
+its own, from `Target::levels`, that differs only in `instructions`.
+Machine lowering writes a recognized `product_error` as the product and a
+fused multiply-subtract of it, and without one as its definition's test of
+the exponents and Dekker's product inline, calling the body only past
+Dekker's range. A target without float instructions leaves it
+unrecognized.
 
 ## Related
 
