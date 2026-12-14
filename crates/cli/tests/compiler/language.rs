@@ -88,6 +88,26 @@ const RUNNING: &[Program] = &[
         expected: 234,
     },
     Program {
+        name: "a lambda's parameter is updated through the wrapper the call passes it",
+        source: "Box : {n: Nat, label: Str}
+         Boxed(a) : {value: a, count: Nat}
+
+         bump : (Box, List(Nat)) -> Box
+         bump(box, xs) -> xs.fold(box, |box, x| Box({n: box.n + x, *box}))
+
+         counted : (Boxed(Str), List(Nat)) -> Boxed(Str)
+         counted(boxed, xs) -> xs.fold(boxed, |boxed, x| Boxed({count: boxed.count + x, *boxed}))
+
+         main! : Host => []
+         main!(host) -> (
+           box = bump(Box({n: host.args.len(), label: \"ab\"}), [2, 3])
+           boxed = counted(Boxed({value: \"abc\", count: 1}), [4, 5])
+           plain = [1, 2].fold({n: 0, m: 7}, |record, x| {n: record.n + x, *record})
+           host.exit!(U8.of_nat(box.n * 10 + box.label.len() + boxed.count + boxed.value.len() + plain.n + plain.m))
+         )",
+        expected: 85,
+    },
+    Program {
         name: "an unsigned definition needs a method through a bound that uses the definition",
         source: "Tree : [Leaf(Nat), Node(List(Tree))].(
            cmp(a, b) -> value(a).cmp(value(b))
@@ -1044,6 +1064,21 @@ const RUNNING: &[Program] = &[
         expected: 7,
     },
     Program {
+        name: "a binding takes apart the one constructor whose others hold the empty row",
+        source: "pair : Nat -> Result((Nat, Nat), [])
+         pair(n) -> Ok((n, n + 1))
+
+         main! : Host => []
+         main!(host) -> (
+           Ok((low, high)) = pair(host.args.len())
+           (Ok(i), _) = (Int.from_nat(4), 0)
+           Ok(_) = pair(0)
+           whole = pair(2) is (Ok((a, b)) then a + b)
+           host.exit!(U8.of_nat(low + high + i.abs() + whole))
+         )",
+        expected: 12,
+    },
+    Program {
         name: "a binding takes apart a type's one constructor",
         source: "Memo : List(Nat)
          Pair : [Pair(Nat, Nat)]
@@ -1882,6 +1917,19 @@ fn programs_return_expected() {
     {
         assert_eq!(Package::new(name, source).run(), *expected, "{name}");
     }
+}
+
+/// A list literal nests one `Cons` per element, and a table of 512 once
+/// overflowed a test thread's stack on its way through the frontend.
+#[test]
+fn long_list_literal_compiles_on_a_test_thread() {
+    let elements: Vec<String> = (0..1024).map(|n| (n % 7).to_string()).collect();
+    let source = format!(
+        "table : List(Nat)\ntable = [{}]\n\nmain! : Host => []\nmain!(host) -> host.exit!(U8.wrap(table.sum()))",
+        elements.join(", ")
+    );
+    let status = Package::new("long-list-literal", &source).run();
+    assert_eq!(status, (0..1024u32).map(|n| n % 7).sum::<u32>() % 256);
 }
 
 #[test]

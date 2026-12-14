@@ -383,6 +383,12 @@ impl Compiler<'_> {
             .into_iter()
             .map(|binding| {
                 let site = binding.value.site();
+                if self
+                    .names_one_of_several(&binding.pattern, binding.value.ty)
+                    .or_defect_at(site)?
+                {
+                    return self.narrowed(binding.pattern, binding.value);
+                }
                 let unpack = self
                     .unpack(binding.pattern, binding.value.ty)
                     .or_defect_at(site)?;
@@ -415,6 +421,134 @@ impl Compiler<'_> {
             bindings,
             result: body.result,
         })
+    }
+
+    /// Whether a binding's pattern names a constructor of a type with
+    /// others. Coverage accepts that only where the others cannot be built,
+    /// as `Err` of `Result(a, [])`.
+    fn names_one_of_several(&self, pattern: &Pattern, ty: Type) -> Result<bool, Defect> {
+        let parts: Vec<(&Pattern, Type)> = match (pattern, ty.kind()) {
+            (Pattern::As(_, inner), _) => vec![(&**inner, ty)],
+            (Pattern::Constructor(constructor, patterns), _) => {
+                if ty.constructors(self.data, self.symbols)?.len() > 1 {
+                    return Ok(true);
+                }
+                let fields = ty
+                    .fields_of(*constructor, self.data, self.symbols)?
+                    .ok_or_else(|| defect("a binding names a constructor its type lacks"))?;
+                patterns.iter().zip(fields).collect()
+            }
+            (Pattern::Product(members), TypeKind::Tuple(types)) => {
+                members.iter().zip(types.iter().copied()).collect()
+            }
+            (Pattern::Record(named), TypeKind::Record(fields)) => named
+                .iter()
+                .filter_map(|(name, pattern)| {
+                    let (_, ty) = fields.iter().find(|(field, _)| field == name)?;
+                    Some((pattern, *ty))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (part, ty) in parts {
+            if self.names_one_of_several(part, ty)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// A binding compiled as an `is` with one arm, whose value is the names
+    /// the pattern binds.
+    fn narrowed(&self, pattern: Pattern, value: Expr) -> Result<Binding, StepError> {
+        let site = value.site();
+        let mut bound = Vec::new();
+        self.bound_types(&pattern, value.ty, &mut bound)
+            .or_defect_at(site)?;
+        let local = |(local, ty): &(LocalId, Type)| Expr {
+            module: value.module,
+            span: value.span,
+            ty: *ty,
+            kind: ExprKind::Local(*local),
+        };
+        let (unpack, kind, ty) = match bound.as_slice() {
+            [] => (
+                Unpack::Ignore,
+                ExprKind::Record(Vec::new()),
+                Type::record(Vec::new(), self.symbols),
+            ),
+            [only] => (Unpack::Bind(only.0), ExprKind::Local(only.0), only.1),
+            _ => {
+                let ty = Type::tuple(bound.iter().map(|(_, ty)| *ty).collect());
+                let fields = bound
+                    .iter()
+                    .map(|(local, _)| Unpack::Bind(*local))
+                    .collect();
+                let members = bound.iter().map(local).collect();
+                (
+                    Unpack::Fields { owner: ty, fields },
+                    ExprKind::Tuple(members),
+                    ty,
+                )
+            }
+        };
+        let result = Expr {
+            module: value.module,
+            span: value.span,
+            ty,
+            kind,
+        };
+        let row = Row {
+            patterns: vec![pattern],
+            guard: Vec::new(),
+            body: Body {
+                bindings: Vec::new(),
+                result,
+            },
+            locals: HashMap::default(),
+        };
+        let value = self.match_subject(value, &[row]).or_defect_at(site)?;
+        Ok(Binding { unpack, value })
+    }
+
+    fn bound_types(
+        &self,
+        pattern: &Pattern,
+        ty: Type,
+        bound: &mut Vec<(LocalId, Type)>,
+    ) -> Result<(), Defect> {
+        match (pattern, ty.kind()) {
+            (Pattern::Bind(local), _) => bound.push((*local, ty)),
+            (Pattern::As(local, inner), _) => {
+                bound.push((*local, ty));
+                self.bound_types(inner, ty, bound)?;
+            }
+            (Pattern::Constructor(constructor, patterns), _) => {
+                let fields = ty
+                    .fields_of(*constructor, self.data, self.symbols)?
+                    .ok_or_else(|| defect("a binding names a constructor its type lacks"))?;
+                for (pattern, ty) in patterns.iter().zip(fields) {
+                    self.bound_types(pattern, ty, bound)?;
+                }
+            }
+            (Pattern::Product(members), TypeKind::Tuple(types)) => {
+                for (pattern, ty) in members.iter().zip(types) {
+                    self.bound_types(pattern, *ty, bound)?;
+                }
+            }
+            (Pattern::Record(named), TypeKind::Record(fields)) => {
+                for (name, pattern) in named {
+                    let (_, ty) = fields
+                        .iter()
+                        .find(|(field, _)| field == name)
+                        .ok_or_else(|| defect("a record pattern names a field its type lacks"))?;
+                    self.bound_types(pattern, *ty, bound)?;
+                }
+            }
+            (Pattern::Wild, _) => {}
+            _ => return Err(defect("a binding's pattern cannot be unpacked")),
+        }
+        Ok(())
     }
 
     fn unpack(&self, pattern: Pattern, ty: Type) -> Result<Unpack, Defect> {
