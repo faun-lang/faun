@@ -4,6 +4,9 @@ Faun is an experimental, compiled functional language. The goal is C-like
 performance with a small language, immutable values, and no source-level
 memory management.
 
+[Website](https://faun-lang.org) · [Standard library](https://faun-lang.org/std/) ·
+[Benchmarks](https://faun-lang.github.io/benchmarks/)
+
 ## Try Faun
 
 From a checkout, use [rustup](https://rustup.rs/) and a C compiler.
