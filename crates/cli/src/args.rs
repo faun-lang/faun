@@ -76,6 +76,11 @@ pub(crate) enum Command {
         source: PathBuf,
         output: PathBuf,
     },
+    Docs {
+        target: &'static dyn Target,
+        source: PathBuf,
+        output: PathBuf,
+    },
     Fetch {
         source: PathBuf,
     },
@@ -187,6 +192,7 @@ fn parser() -> OptionParser<Invocation> {
         time().boxed(),
         report().boxed(),
         bundle().boxed(),
+        docs().boxed(),
         fetch().boxed(),
         uses().boxed(),
     ])
@@ -485,6 +491,25 @@ fn bundle() -> impl Parser<Invocation> {
     .to_options()
     .descr("Write a package as a hash-named bundle for URL dependencies")
     .command("bundle")
+}
+
+fn docs() -> impl Parser<Invocation> {
+    let target = target();
+    let output = short('o')
+        .long("output")
+        .help("The directory to write the website into")
+        .argument::<PathBuf>("DIR")
+        .fallback(PathBuf::from("site"))
+        .debug_fallback();
+    let source = positional::<PathBuf>("PATH").help("The root module of the package to document");
+    with_reports(construct!(Command::Docs {
+        target,
+        output,
+        source,
+    }))
+    .to_options()
+    .descr("Write a package's documentation as a static website")
+    .command("docs")
 }
 
 fn fetch() -> impl Parser<Invocation> {
