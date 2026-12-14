@@ -195,7 +195,7 @@ pub(super) struct DepthFirst {
     pub(super) back: Vec<[bool; 2]>,
     /// Each block comes after every successor it reaches by an edge that is
     /// not a back edge.
-    finished: Vec<BlockId>,
+    pub(super) finished: Vec<BlockId>,
 }
 
 pub(super) fn depth_first<R: Register>(code: &Code<R>) -> DepthFirst {
