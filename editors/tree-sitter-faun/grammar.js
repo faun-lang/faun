@@ -56,16 +56,16 @@ function elements(element, rest) {
 }
 
 /**
- * A list's elements, its rest perhaps with more after it: `[a, *rest, b]`.
+ * A list's elements and the lists it copies, in any order:
+ * `[a, *front, b, *back]`. A pattern has one rest, which a check after
+ * parsing enforces.
  *
  * @param {RuleOrLiteral} element
  * @param {RuleOrLiteral} rest
  */
 function listElements(element, rest) {
-  return seq(
-    repeat(seq(element, ',')),
-    optional(choice(element, seq(rest, optional(seq(',', commaSep(element)))))),
-  );
+  const item = choice(element, rest);
+  return seq(repeat(seq(item, ',')), optional(item));
 }
 
 /**
