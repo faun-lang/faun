@@ -11,25 +11,35 @@ Nat : [Zero, Succ(Nat)].(
   zero = 0
   expect Nat.zero == 0
 
-  # A numeral of a generic type is what its type's `from_nat` returns for
-  # the number written, and a natural is already one, whichever it is.
+  # Returns the natural in an `Ok`; it never fails.
+  #
+  # A numeral of a generic type is what its type's `from_nat` returns for the
+  # number written, and a natural is already one.
   from_nat : Nat -> Result(Nat, [])
   from_nat(n) -> Ok(n)
   expect Nat.from_nat(3) == Ok(3)
 
-  # The natural itself, for operations generic over a natural projection.
+  # Returns the natural itself.
+  #
+  # It lets code generic over anything with a `to_nat` take a `Nat`.
   to_nat : Nat -> Nat
   to_nat(n) -> n
   expect Nat.to_nat(3) == 3
 
-  # `a + b`, which never overflows.
+  # Adds two naturals.
+  #
+  # Written `+`. A natural has no fixed width, so the sum never overflows.
   add : (Nat, Nat) -> Nat
   add(0, y) -> y
   add(Succ(n), y) -> Succ(n + y)
   expect 2 + 3 == 5
+  expect 0 + 7 == 7
 
-  # `a - b`, or 0 where `b` is the larger, since a natural stops at zero.
-  # `checked_sub` reports that case instead.
+  # Subtracts the second natural from the first, stopping at zero.
+  #
+  # Written `-`. A larger second natural gives 0 rather than a negative. See
+  # also `checked_sub`, which reports that case, and `Int.sub`, which goes below
+  # zero.
   sub : (Nat, Nat) -> Nat
   sub(0, _) -> 0
   sub(m, 0) -> m
@@ -37,21 +47,29 @@ Nat : [Zero, Succ(Nat)].(
   expect 5 - 3 == 2
   expect 3 - 5 == 0
 
-  # `a - b`, or `Err(Negative)` where `b` is the larger and `a - b` would
-  # stop at zero.
+  # Subtracts the second natural from the first, or returns `Err(Negative)` when
+  # the second is larger.
+  #
+  # Equal naturals give `Ok(0)`. See also `sub`, which stops at zero instead.
   checked_sub : (Nat, Nat) -> Result(Nat, [Negative])
   checked_sub(a, b) -> if a < b then Err(Negative) else Ok(a - b)
   expect 5.checked_sub(3) == Ok(2)
   expect 5.checked_sub(5) == Ok(0)
   expect 3.checked_sub(5) == Err(Negative)
 
-  # `a * b`, which never overflows.
+  # Multiplies two naturals.
+  #
+  # Written `*`. A natural has no fixed width, so the product never overflows.
   mul : (Nat, Nat) -> Nat
   mul(0, _) -> 0
   mul(Succ(m), y) -> y + m * y
   expect 4 * 3 == 12
+  expect 4 * 0 == 0
 
-  # `a` divided by `b`, rounded down, and 0 where `b` is 0.
+  # Divides, rounding down. Dividing by zero gives zero.
+  #
+  # Written `/`. With `%`, `a == (a / b) * b + a % b` holds for every pair of
+  # naturals, zero included.
   div : (Nat, Nat) -> Nat
   div(_, 0) -> 0
   div(0, Succ(_)) -> 0
@@ -62,7 +80,10 @@ Nat : [Zero, Succ(Nat)].(
   expect 7 / 2 == 3
   expect 7 / 0 == 0
 
-  # The remainder of `a / b`, and `a` where `b` is 0.
+  # Returns the remainder after dividing the first natural by the second.
+  #
+  # Written `%`. Dividing by zero gives the first natural. Otherwise the
+  # remainder is below the divisor.
   mod : (Nat, Nat) -> Nat
   mod(a, 0) -> a
   mod(0, Succ(_)) -> 0
@@ -73,89 +94,116 @@ Nat : [Zero, Succ(Nat)].(
   expect 7 % 3 == 1
   expect 7 % 0 == 7
 
-  # `base` to the `exponent`.
+  # Raises the natural to a power.
   #
-  # Squaring the base as the exponent halves: as many steps as the exponent
-  # has bits, each iterating again. The compiler recognizes the walk. With
-  # `base.pow(exponent) % modulus`, a power used only by the remainder in
-  # the same block can be reduced after every multiplication, without
-  # constructing the full power.
+  # Any natural to the power 0 is 1, `0.pow(0)` included. The base is squared as
+  # the exponent halves, so it takes as many steps as the exponent has bits; the
+  # compiler recognizes the walk. In `base.pow(exponent) % modulus`, a power
+  # used only by the remainder in the same block is reduced after every
+  # multiplication, without building the full power.
   pow : (Nat, Nat) -> Nat
   pow(base, exponent) -> pow_into(base, exponent, 1)
   expect 2.pow(10) == 1024
   expect 0.pow(0) == 1
 
-  # `value` passed through `f` as many times as the count.
+  # Applies a function to a value as many times as the natural counts.
+  #
+  # A count of zero gives the value unchanged.
   times : (Nat, a, a -> a) -> a
   times(0, value, _) -> value
   times(Succ(count), value, f) -> times(count, f(value), f)
   expect 3.times(1, |n| n * 2) == 8
+  expect 0.times("a", |t| t.concat("b")) == "a"
 
-  # Which natural is the larger, in one comparison.
+  # Compares two naturals in one comparison.
   #
-  # One comparison each way, which the compiler recognizes as instructions,
-  # rather than a walk down both counts. `equals` is its `Eq`, which the
-  # compiler returns as the one comparison again.
+  # The compiler recognizes it as instructions rather than a walk down both
+  # counts. `equals` is its `Eq`, which the compiler also returns as one
+  # comparison.
   cmp : (Nat, Nat) -> Order
   cmp(a, b) -> nat_order(nat_below(a, b), nat_same(a, b))
   expect 3.cmp(5) == Lt
+  expect 5.cmp(5) == Eq
 
-  # The smaller of the two.
+  # Returns the smaller of two naturals.
+  #
+  # See also `max`.
   min : (Nat, Nat) -> Nat
   min(a, b) -> (a <= b).select(a, b)
   expect 3.min(5) == 3
 
-  # The larger of the two.
+  # Returns the larger of two naturals.
+  #
+  # See also `min`.
   max : (Nat, Nat) -> Nat
   max(a, b) -> (a <= b).select(b, a)
   expect 3.max(5) == 5
 
-  # `a & b`: a bit for each place where both have one.
+  # Computes the bitwise and of two naturals, setting each bit that both have.
   #
-  # Bitwise, a bit of the result for each place either has one: `a & b`,
-  # `a | b` and `a ^ b`. Each walk continues only while both have bits left.
-  # The compiler recognizes these walks, and returns each as one instruction
-  # on a word, or a digit at a time past one.
+  # Written `&`, which binds more loosely than `==`, so write `(a & b) == c`.
+  # The walk continues only while both have bits left. The compiler recognizes
+  # it, as it does `or` and `xor`, and evaluates each as one instruction on a
+  # word, or a digit at a time past one.
   and : (Nat, Nat) -> Nat
   and(a, b) -> and_bits(a, b, 1, 0)
   expect (12 & 10) == 8
 
-  # `a | b`: a bit for each place where either has one.
+  # Computes the bitwise or of two naturals, setting each bit that either has.
+  #
+  # Written `|`. Like `and`, it is one instruction on a word.
   or : (Nat, Nat) -> Nat
   or(a, b) -> or_bits(a, b, 1, 0)
   expect (12 | 10) == 14
 
-  # `a ^ b`: a bit for each place where exactly one has one.
+  # Computes the bitwise exclusive or of two naturals, setting each bit that
+  # exactly one has.
+  #
+  # Written `^`. Like `and`, it is one instruction on a word.
   xor : (Nat, Nat) -> Nat
   xor(a, b) -> xor_bits(a, b, 1, 0)
   expect (12 ^ 10) == 6
 
-  # The bits moved up by `amount`, a natural having no top to lose them
-  # past: `n * 2.pow(amount)`.
+  # Shifts the natural's bits up, multiplying it by 2 to the power of the shift.
+  #
+  # A natural has no top, so no bit is lost. See also `shift_right`.
   shift_left : (Nat, Nat) -> Nat
   shift_left(n, amount) -> n * 2.pow(amount)
   expect 5.shift_left(3) == 40
 
-  # The bits moved down by `amount`, those below the bottom lost:
-  # `n / 2.pow(amount)`.
+  # Shifts the natural's bits down, dividing it by 2 to the power of the shift
+  # and rounding down.
+  #
+  # The bits shifted below the bottom are lost. See also `shift_left`.
   shift_right : (Nat, Nat) -> Nat
   shift_right(n, amount) -> n / 2.pow(amount)
   expect 40.shift_right(3) == 5
 
-  # The decimal text.
+  # Returns the natural as decimal text.
+  #
+  # The text has no leading zeros, and zero is `"0"`.
   to_str : Nat -> Str
   to_str(n) -> Str.from_ascii(nat_decimal(n)).ok_or("")
   expect 42.to_str() == "42"
+  expect 0.to_str() == "0"
 
-  # `Ok` of the number `text` writes in decimal: one digit or more, and
-  # nothing else, no sign and no space.
+  # Parses decimal text, or returns `Err(Malformed)` when the text isn't one or
+  # more ASCII digits.
+  #
+  # The text must hold only digits: no sign, no space, and no other script's
+  # digits. Leading zeros are read. Empty text gives `Err(Malformed)`. See also
+  # `from_utf8`.
   from_str : Str -> Result(Nat, [Malformed])
   from_str(text) -> from_utf8(text.to_utf8())
   expect Nat.from_str("007") == Ok(7)
   expect Nat.from_str("-1") == Err(Malformed)
+  expect Nat.from_str(" 1") == Err(Malformed)
 
-  # `Ok` of the number the bytes write in decimal, as `from_str` reads
-  # a text.
+  # Parses decimal digits, or returns `Err(Malformed)` when a byte isn't a
+  # digit.
+  #
+  # No bytes give `Err(Malformed)`. It reads as `from_str` does, without first
+  # making a text.
   from_utf8 : List(U8) -> Result(Nat, [Malformed])
   from_utf8([]) -> Err(Malformed)
   from_utf8(bytes) -> nat_digits(bytes, 0)
@@ -164,27 +212,32 @@ Nat : [Zero, Succ(Nat)].(
   expect Nat.from_utf8([49, 255]) == Err(Malformed)
   expect Nat.from_utf8("１２".to_utf8()) == Err(Malformed)
 
-  # `Ok(n)` when `i` is the natural `n`, and otherwise `Err(Negative)`.
+  # Converts an integer to a natural, or returns `Err(Negative)` when it is
+  # below zero.
   #
-  # It is the fallible narrowing `Int.of_nat` widens from, where `Int.abs`
-  # drops the sign instead.
+  # It undoes `Int.of_nat`. See also `Int.abs`, which drops the sign instead of
+  # failing.
   from_int : Int -> Result(Nat, [Negative])
   from_int(n) -> if n.is_negative() then Err(Negative) else Ok(n.abs())
   expect Nat.from_int(4) == Ok(4)
   expect Nat.from_int(-2) == Err(Negative)
+  expect Nat.from_int(Int.zero) == Ok(0)
 
-  # The greatest common divisor.
+  # Returns the greatest common divisor, the largest natural dividing both.
   #
-  # The largest natural dividing both, so `gcd(n, 0)` is `n`, and zero only
-  # for `gcd(0, 0)`. Euclid's, each step one remainder, which is one
-  # instruction where both fit a word and a digit at a time past one.
+  # Every natural divides zero, so a natural and zero give the natural, and the
+  # result is zero only where both are zero. It is Euclid's algorithm, each step
+  # one remainder, which is one instruction where both fit a word and a digit at
+  # a time past one.
   gcd : (Nat, Nat) -> Nat
   gcd(a, 0) -> a
   gcd(a, b) -> gcd(b, a % b)
   expect Nat.gcd(12, 18) == 6
   expect Nat.gcd(0, 0) == 0
 
-  # `hasher` with `n` fed: its value.
+  # Feeds the natural to the hasher as a `U64`, and returns the hasher.
+  #
+  # A natural past 64 bits feeds its low 64 bits, as `U64.of_nat` keeps.
   hash_into : (Nat, h) -> h where Hasher(h)
   hash_into(n, hasher) -> hasher.write_u64(U64.of_nat(n))
 
