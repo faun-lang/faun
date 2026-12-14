@@ -56,6 +56,8 @@ pub struct Instructions {
     pub digit_runs: bool,
     pub select: bool,
     pub floats: bool,
+    /// How a recognized `fma` runs, where `floats` is set.
+    pub fused: crate::platform::Fused,
     pub counts: barb::Counts,
     pub blocks: crate::ir::block::Native,
 }
@@ -68,6 +70,7 @@ impl Default for Instructions {
             digit_runs: false,
             select: false,
             floats: false,
+            fused: crate::platform::Fused::Software,
             counts: barb::Counts::NONE,
             blocks: crate::ir::block::Native::Nothing,
         }
@@ -139,7 +142,7 @@ pub trait Target: fmt::Debug {
             .with_address(self.address())
             .with_counts(instructions.counts);
         if instructions.floats {
-            routines.with_floats()
+            routines.with_floats().with_fused(instructions.fused)
         } else {
             routines
         }

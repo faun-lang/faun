@@ -78,6 +78,8 @@ pub(crate) struct Linux {
     /// are touched only by an overflow; in the start's frame they would push
     /// every other frame a page further from the top of the stack.
     pub(crate) signal_stack: SignalStack,
+    /// Where the start records whether the processor has FMA3.
+    pub(crate) fma: Option<DataId>,
 }
 
 pub(crate) enum SignalStack {
@@ -298,6 +300,10 @@ impl System for Linux {
     }
 
     fn finish(&mut self, _: &mut Emitter) {}
+
+    fn fma_slot(&self) -> Option<DataId> {
+        self.fma
+    }
 }
 
 /// Ignoring `SIGPIPE` makes a write to a pipe nobody reads return `EPIPE`.
