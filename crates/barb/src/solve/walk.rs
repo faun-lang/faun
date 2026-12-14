@@ -324,7 +324,26 @@ impl<D: Domain> FunctionWalk<'_, D> {
             self.relate(level, term);
         }
         self.record(term.expr, self.state.values[level]);
-        true
+        self.checked_length(term, level)
+    }
+
+    /// A length checked goes no further, so what it checked is within
+    /// the check, as is each number it was worked out from.
+    fn checked_length(&mut self, term: &Term, level: Var) -> bool {
+        let Kind::Call(call) = &term.kind else {
+            return true;
+        };
+        let &[checked] = &call.args[..] else {
+            return true;
+        };
+        if !matches!(
+            self.numeric.functions[call.callee].evaluation,
+            Evaluation::Capped(_)
+        ) || call.recognition.arithmetic.is_some()
+        {
+            return true;
+        }
+        self.narrow(checked, self.state.values[level]) && self.backward()
     }
 
     fn sum_step(&mut self, statement: &Statement) -> Option<Bounds> {
@@ -803,8 +822,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 self.sequence_element_lengths(callee, op, args);
                 self.sequence(op, &stored)
             }
-            // A list length bound cannot impose a new constraint on the
-            // original number.
             (None, None)
                 if let Evaluation::Capped(cap) = &self.numeric.functions[callee].evaluation =>
             {
