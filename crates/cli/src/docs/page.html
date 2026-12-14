@@ -7,9 +7,11 @@
 <link rel="stylesheet" href="{root}style.css">
 <script src="{root}search-index.js" defer></script>
 <script src="{root}search.js" defer></script>
+<script src="{root}menu.js" defer></script>
 </head>
 <body data-root="{root}">
 <header>
+<button class="menu" type="button" aria-controls="navigation" aria-expanded="false" aria-label="Contents"><span></span></button>
 <a class="package" href="{root}index.html">{package}</a>
 <div class="search">
 <input id="search" type="search" placeholder="Search {package}  /" autocomplete="off" spellcheck="false" aria-label="Search">
@@ -17,7 +19,8 @@
 </div>
 </header>
 <div class="layout">
-<nav>{navigation}</nav>
+<nav id="navigation" aria-label="Contents">{navigation}</nav>
+<div class="backdrop" hidden></div>
 <main>{main}</main>
 </div>
 </body>

@@ -103,9 +103,15 @@ the site works from files on disk, with no server.
 
 ## Files
 
-The site is HTML, one stylesheet and one script. The compiler writes all of
-it, so building documentation needs nothing but `faun`: no Node, no
-templates, no theme. The style follows the reader's light or dark setting.
+The site is HTML, one stylesheet, and two short scripts, for search and the
+menu. The compiler writes all of it, so building documentation needs
+nothing but `faun`: no Node, no templates, no theme. The style follows the
+reader's light or dark setting.
+
+On a screen 900 pixels wide or less, the navigation moves into a panel
+that a menu button in the header opens. Choosing a link, pressing Escape
+or tapping beside the panel closes it, and the button says whether it is
+open.
 
 ## Publishing
 

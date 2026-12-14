@@ -8,6 +8,7 @@ use super::{Links, Page, PageKind};
 
 pub(crate) const STYLE: &str = include_str!("style.css");
 pub(crate) const SEARCH: &str = include_str!("search.js");
+pub(crate) const MENU: &str = include_str!("menu.js");
 
 /// What every page shares: the package's name, the pages and what links to
 /// each name.

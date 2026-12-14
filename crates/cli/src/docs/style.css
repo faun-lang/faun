@@ -163,8 +163,55 @@ details[open] summary { color: var(--text); }
 .comment { color: var(--comment); font-style: italic; }
 .effect { color: var(--effect); }
 
-@media (max-width: 760px) {
-  nav { display: none; }
+.menu, .backdrop { display: none; }
+
+/* A narrow screen keeps the navigation in a panel that the menu button opens. */
+@media (max-width: 900px) {
+  header { z-index: 3; padding-left: 12px; gap: 12px; }
+  .menu {
+    display: block;
+    flex: none;
+    width: 40px;
+    height: 36px;
+    padding: 0;
+    color: var(--text);
+    background: none;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  /* Three bars: the span and its two shadows. */
+  .menu span {
+    display: block;
+    width: 18px;
+    height: 2px;
+    margin: auto;
+    background: currentColor;
+    box-shadow: 0 -6px currentColor, 0 6px currentColor;
+  }
+  nav {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 2;
+    width: min(300px, 85vw);
+    align-self: stretch;
+    max-height: none;
+    padding-top: 80px;
+    background: var(--background);
+    border-right: 1px solid var(--line);
+    visibility: hidden;
+    transform: translateX(-100%);
+    transition: transform 0.2s, visibility 0.2s;
+  }
+  nav.open { visibility: visible; transform: none; }
+  .backdrop { display: block; position: fixed; inset: 0; z-index: 1; background: rgb(0 0 0 / 0.35); }
+  .backdrop[hidden] { display: none; }
   main { padding: 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  nav { transition: none; }
 }
 .definition + .definition { padding-top: 28px; border-top: 1px solid var(--line); }
