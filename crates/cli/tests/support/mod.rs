@@ -164,27 +164,27 @@ pub(crate) fn library(name: &str) -> PathBuf {
 }
 
 /// The folder of a program the ratchet measures: a kernel in
-/// `eval/workloads`, or a benchmark in a suite of faun-lang/examples, whose
-/// checkout the flake's shells name in `FAUN_EXAMPLES`.
+/// `eval/workloads`, or a benchmark in a suite of faun-lang/benchmarks, whose
+/// checkout the flake's shells name in `FAUN_BENCHMARKS`.
 pub(crate) fn ratchet_program(name: &str) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let kernel = root.join("eval/workloads").join(name);
     if kernel.exists() {
         return kernel;
     }
-    let examples =
-        std::env::var_os("FAUN_EXAMPLES").map_or_else(|| root.join("../examples"), PathBuf::from);
-    let suites = fs::read_dir(examples.join("suites")).unwrap_or_else(|error| {
+    let benchmarks = std::env::var_os("FAUN_BENCHMARKS")
+        .map_or_else(|| root.join("../benchmarks"), PathBuf::from);
+    let suites = fs::read_dir(benchmarks.join("suites")).unwrap_or_else(|error| {
         panic!(
             "{}: {error}: run the tests in `nix develop`, which names a checkout of \
-             faun-lang/examples in FAUN_EXAMPLES",
-            examples.display()
+             faun-lang/benchmarks in FAUN_BENCHMARKS",
+            benchmarks.display()
         )
     });
     suites
         .map(|suite| suite.unwrap().path().join(name))
         .find(|program| program.join("main.fn").exists())
-        .unwrap_or_else(|| panic!("no suite of {} holds {name}", examples.display()))
+        .unwrap_or_else(|| panic!("no suite of {} holds {name}", benchmarks.display()))
 }
 
 pub(crate) struct BuiltExamples(pub(crate) PathBuf);

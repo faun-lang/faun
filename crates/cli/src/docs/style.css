@@ -61,6 +61,7 @@ header {
 }
 
 .package { font-weight: 700; font-size: 18px; color: var(--text); }
+.home { color: var(--quiet); }
 
 .search { position: relative; flex: 1; max-width: 560px; }
 

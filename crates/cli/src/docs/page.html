@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · {package}</title>
+<link rel="icon" href="{root}favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="{root}style.css">
 <script src="{root}search-index.js" defer></script>
 <script src="{root}search.js" defer></script>
@@ -12,7 +13,7 @@
 <body data-root="{root}">
 <header>
 <button class="menu" type="button" aria-controls="navigation" aria-expanded="false" aria-label="Contents"><span></span></button>
-<a class="package" href="{root}index.html">{package}</a>
+{home}<a class="package" href="{root}index.html">{package}</a>
 <div class="search">
 <input id="search" type="search" placeholder="Search {package}  /" autocomplete="off" spellcheck="false" aria-label="Search">
 <ol id="results" hidden></ol>

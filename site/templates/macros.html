@@ -1,0 +1,12 @@
+{# A line over time, from zero. The line stretches to its box, and the dots are
+   laid over it, so that they stay round. Each leads to its Faun commit. #}
+{% macro line(found, label) %}
+<div class="line" role="img" aria-label="{{ label }}">
+  <svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+    {% for points in found.lines %}<polyline points="{{ points }}"/>{% endfor %}
+  </svg>
+  {% for point in found.points -%}
+  <a href="https://github.com/faun-lang/faun/commit/{{ point.commit }}" style="left:{{ point.x / 10 }}%;top:{{ point.y }}%" title="{{ point.date }}, {{ point.commit | truncate(length=7, end='') }}: {{ point.value }}" aria-label="{{ point.date }}: {{ point.value }}"></a>
+  {%- endfor %}
+</div>
+{% endmacro %}
