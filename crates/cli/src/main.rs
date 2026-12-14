@@ -17,6 +17,7 @@ mod census {
 }
 mod diagnostics;
 mod diff;
+mod docs;
 mod emit;
 mod fetch;
 mod report;
@@ -90,6 +91,11 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             source,
             output,
         } => write_bundle(&source, &output, target)?,
+        Command::Docs {
+            target,
+            source,
+            output,
+        } => write_docs(&source, &output, target, reports)?,
         Command::Fetch { source } => fetch(&source)?,
         Command::Uses { source } => print_uses(&source)?,
     }
@@ -99,6 +105,20 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
 fn write_bundle(source: &Path, output: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
     let written = bundle::bundle(source, output, target)?;
     println!("wrote {}", written.display());
+    Ok(())
+}
+
+fn write_docs(
+    source: &Path,
+    output: &Path,
+    target: &dyn Target,
+    reports: Reports,
+) -> Result<(), Diagnostic> {
+    check_package(source, target, DebugMode::Disabled, reports)?;
+    let platform = faun_driver::platform(target);
+    let program = faun_frontend::load_program(source, &platform, resolve_packages(source)?)?;
+    docs::write(&program, output)?;
+    println!("wrote {}", output.join("index.html").display());
     Ok(())
 }
 
