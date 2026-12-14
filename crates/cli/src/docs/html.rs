@@ -159,14 +159,38 @@ impl<'a> Site<'a> {
         }
     }
 
+    /// A definition in the order its source writes it: the comment, the
+    /// signature with the whole source folded beneath, then the examples.
     fn definition(&self, definition: &Definition, root: &str, prefix: &str) -> String {
+        let name = escape(&definition.name);
+        let mut html = format!(r#"<section class="definition" id="{name}">"#);
+        html.push_str(&self.prose(&definition.comment, root, prefix));
+        html.push_str(&self.code(definition, root));
+        let _ = write!(
+            html,
+            r#"<details><summary>Source</summary><pre class="source"><code>{}</code></pre></details>"#,
+            highlight(&definition.source, &self.links, root)
+        );
+        if !definition.examples.is_empty() {
+            let _ = write!(
+                html,
+                r#"<pre class="examples"><code>{}</code></pre>"#,
+                highlight(&definition.examples.join("\n"), &self.links, root)
+            );
+        }
+        html.push_str("</section>");
+        html
+    }
+
+    /// The signature, with links to this definition and to its source online.
+    fn code(&self, definition: &Definition, root: &str) -> String {
         let name = escape(&definition.name);
         let heading = definition.signature.as_deref().map_or_else(
             || name.clone(),
             |signature| highlight(signature, &self.links, root),
         );
         let mut html = format!(
-            r##"<section class="definition" id="{name}"><a class="anchor" href="#{name}" aria-label="Link to {name}">#</a><pre class="signature"><code>{heading}</code></pre>"##
+            r##"<div class="code"><a class="anchor" href="#{name}" aria-label="Link to {name}">#</a><pre class="signature"><code>{heading}</code></pre>"##
         );
         if let Some(link) = &definition.link {
             let _ = write!(
@@ -176,19 +200,7 @@ impl<'a> Site<'a> {
                 escape(&link_text(link, definition.lines.first))
             );
         }
-        html.push_str(&self.prose(&definition.comment, root, prefix));
-        if !definition.examples.is_empty() {
-            let _ = write!(
-                html,
-                r#"<pre class="examples"><code>{}</code></pre>"#,
-                highlight(&definition.examples.join("\n"), &self.links, root)
-            );
-        }
-        let _ = write!(
-            html,
-            r#"<details><summary>Source</summary><pre class="source"><code>{}</code></pre></details></section>"#,
-            highlight(&definition.source, &self.links, root)
-        );
+        html.push_str("</div>");
         html
     }
 

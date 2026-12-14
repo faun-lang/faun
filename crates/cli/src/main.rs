@@ -122,7 +122,14 @@ fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagn
         || docs::SourceLinks::derived(root),
         |url| Some(docs::SourceLinks::given(root, url)),
     );
-    docs::write(&program, output, sources.as_ref())?;
+    let warnings = docs::write(&program, output, sources.as_ref())?;
+    report_warnings(
+        faun_frontend::WithWarnings {
+            output: (),
+            warnings,
+        },
+        reports,
+    )?;
     println!("wrote {}", output.join("index.html").display());
     Ok(())
 }

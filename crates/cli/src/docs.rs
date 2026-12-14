@@ -11,6 +11,7 @@ mod highlight;
 mod html;
 mod source_links;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -26,7 +27,8 @@ pub(crate) use source_links::SourceLinks;
 /// What a name in code or a comment links to, from the site's root.
 pub(crate) type Links = HashMap<String, String>;
 
-/// Writes the documentation of `program`'s package into `directory`.
+/// Writes the documentation of `program`'s package into `directory`, and
+/// returns a warning for each public definition with no comment.
 ///
 /// # Errors
 /// Reports a file that cannot be written.
@@ -34,20 +36,26 @@ pub(crate) fn write(
     program: &LoadedProgram,
     directory: &Path,
     sources: Option<&SourceLinks>,
-) -> Result<(), Diagnostic> {
+) -> Result<Vec<Diagnostic>, Diagnostic> {
     let package = program
         .module(program.entry)
         .path
         .file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-    let pages = Pages { program, sources }.module(program.entry, &package, "");
+    let builder = Pages {
+        program,
+        sources,
+        warnings: RefCell::default(),
+    };
+    let pages = builder.module(program.entry, &package, "");
     let site = html::Site::new(&package, &pages);
     for page in &pages {
         write_file(&directory.join(&page.path), &site.render(page))?;
     }
     write_file(&directory.join("search-index.js"), &site.search_index())?;
     write_file(&directory.join("style.css"), html::STYLE)?;
-    write_file(&directory.join("search.js"), html::SEARCH)
+    write_file(&directory.join("search.js"), html::SEARCH)?;
+    Ok(builder.warnings.into_inner())
 }
 
 /// One HTML file: a module's or a type's.
@@ -83,6 +91,7 @@ pub(crate) struct Child {
 struct Pages<'a> {
     program: &'a LoadedProgram,
     sources: Option<&'a SourceLinks>,
+    warnings: RefCell<Vec<Diagnostic>>,
 }
 
 impl Pages<'_> {
@@ -148,7 +157,7 @@ impl Pages<'_> {
             declaration: Some(if open { declaration } else { sealed }),
             definitions: methods
                 .into_iter()
-                .map(|method| self.linked(id, method))
+                .map(|method| self.placed(id, &format!("{name}."), method))
                 .collect(),
             children: Vec::new(),
         }
@@ -160,8 +169,9 @@ impl Pages<'_> {
         let found = definitions::definitions(module, self.program.source(id).text())
             .into_iter()
             .find(|definition| definition.name == local)?;
-        Some(self.linked(
+        Some(self.placed(
             id,
+            "",
             Definition {
                 name: name.to_owned(),
                 ..found
@@ -169,7 +179,15 @@ impl Pages<'_> {
         ))
     }
 
-    fn linked(&self, id: ModuleId, definition: Definition) -> Definition {
+    /// `definition` with its link, warned of where it has no comment.
+    fn placed(&self, id: ModuleId, prefix: &str, definition: Definition) -> Definition {
+        if definition.comment.is_empty() {
+            let warning = Diagnostic::new(format!("`{prefix}{}` has no comment", definition.name))
+                .at(self.program.source(id), definition.name_span)
+                .help("write what it returns in a comment directly above it")
+                .into_warning();
+            self.warnings.borrow_mut().push(warning);
+        }
         let file = &self.program.module(id).path;
         Definition {
             link: self
