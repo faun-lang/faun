@@ -166,6 +166,18 @@ the original runs. Half a word is the limit so that the product of two
 counted numbers still fits a word. A walk that reads a sequence counts
 positions in it, which the length already bounds, and is not copied.
 
+A fused walk that stands for a list already tests its count once, where it
+starts, against the longest list the target holds: `faun.as_length` leaves
+with status 2 past it, as allocating the list would have. On a 64-bit
+target that bounds the count to a word, so the walk needs no natural
+arithmetic to count. It does not bound it to half a word, so the copy
+still pays for products. Where a word cannot spare sixteen bits beyond the
+longest list, as on wasm32 and the 6502, the count is left unbounded:
+bounded there, a product of two counts would need several words where a
+small natural needs one. A walk counting a number down that stands for no
+list, plain recursion on an argument, has no such test to lean on, since
+no list would have run out of memory.
+
 The walk family's fold, sum and pattern ran 19.0 million instructions on
 x86-64 and run 4.7. On the 6502 they ran 9.05 million cycles and run 2.86.
 

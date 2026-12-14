@@ -14,7 +14,7 @@ const EXAMPLES: &[&str] = &[
     "examples/hello.fn",
     "examples/sat.fn",
     "examples/regex.fn",
-    "eval/benchmarks-game/n-body/main.fn",
+    "examples/nbody-untyped/main.fn",
     "examples/newton.fn",
 ];
 
