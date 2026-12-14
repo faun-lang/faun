@@ -155,7 +155,11 @@ impl Writer<'_> {
     }
 
     fn type_(&mut self, ty: TypeId) -> Option<()> {
-        let TypeDefinition::Defined(ctors) = self.program.type_(ty).definition else {
+        let TypeDefinition::Defined {
+            constructors: ctors,
+            ..
+        } = self.program.type_(ty).definition
+        else {
             return None;
         };
         self.hash.count(ctors.len());

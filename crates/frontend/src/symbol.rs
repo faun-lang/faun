@@ -24,8 +24,30 @@ impl Symbol {
 /// index, and reading them back interns each again.
 #[derive(Clone, Debug, Default)]
 pub struct Symbols {
-    names: Vec<Box<str>>,
+    names: Vec<Name>,
     buckets: HashMap<u64, Vec<Symbol>>,
+}
+
+#[derive(Clone, Debug)]
+struct Name {
+    text: Box<str>,
+    spelling_start: usize,
+}
+
+impl Name {
+    fn new(text: Box<str>) -> Self {
+        // A module prefix ends at the last separator. Its ASCII bytes
+        // cannot split a UTF-8 character.
+        let spelling_start = text
+            .as_bytes()
+            .windows(2)
+            .rposition(|pair| pair == b"$$")
+            .map_or(0, |at| at + 2);
+        Self {
+            text,
+            spelling_start,
+        }
+    }
 }
 
 impl Symbols {
@@ -35,32 +57,31 @@ impl Symbols {
     ///
     /// Panics after more than `u32::MAX` distinct names in one invocation.
     pub fn intern(&mut self, text: &str) -> Symbol {
-        let hash = hash(text.as_bytes());
-        if let Some(found) = self.buckets.get(&hash).and_then(|bucket| {
-            bucket
-                .iter()
-                .copied()
-                .find(|symbol| self.names[symbol.index()].as_ref() == text)
-        }) {
+        self.intern_text(text)
+    }
+
+    fn intern_text(&mut self, text: impl AsRef<str> + Into<Box<str>>) -> Symbol {
+        let hash = hash(text.as_ref().as_bytes());
+        if let Some(found) = self.lookup(hash, text.as_ref()) {
             return found;
         }
         let symbol = Symbol(u32::try_from(self.names.len()).expect("fewer than 2^32 symbols"));
-        self.names.push(text.into());
+        self.names.push(Name::new(text.into()));
         self.buckets.entry(hash).or_default().push(symbol);
         symbol
     }
 
     #[must_use]
     pub fn text(&self, symbol: Symbol) -> &str {
-        &self.names[symbol.index()]
+        &self.names[symbol.index()].text
     }
 
     /// A global's name as its program spells it: its text without the
     /// module identity resolution prefixes it with, `$$`.
     #[must_use]
     pub fn spelling(&self, symbol: Symbol) -> &str {
-        let text = self.text(symbol);
-        text.rsplit_once("$$").map_or(text, |(_, spelled)| spelled)
+        let name = &self.names[symbol.index()];
+        &name.text[name.spelling_start..]
     }
 
     /// The order a record's fields and a tag row's tags are kept in
@@ -82,12 +103,15 @@ impl Symbols {
 
     #[must_use]
     pub fn find(&self, text: &str) -> Option<Symbol> {
-        self.buckets.get(&hash(text.as_bytes())).and_then(|bucket| {
-            bucket
-                .iter()
-                .copied()
-                .find(|symbol| self.names[symbol.index()].as_ref() == text)
-        })
+        self.lookup(hash(text.as_bytes()), text)
+    }
+
+    fn lookup(&self, hash: u64, text: &str) -> Option<Symbol> {
+        self.buckets
+            .get(&hash)?
+            .iter()
+            .copied()
+            .find(|&symbol| self.text(symbol) == text)
     }
 
     #[must_use]
@@ -103,21 +127,22 @@ impl Symbols {
 
 impl Serialize for Symbols {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.names.serialize(serializer)
+        serializer.collect_seq(self.names.iter().map(|name| &name.text))
     }
 }
 
 impl<'de> Deserialize<'de> for Symbols {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let names = Vec::<Box<str>>::deserialize(deserializer)?;
+        let count = names.len();
         let mut symbols = Self {
-            names: Vec::with_capacity(names.len()),
+            names: Vec::with_capacity(count),
             buckets: HashMap::default(),
         };
-        for name in &names {
-            symbols.intern(name);
+        for name in names {
+            symbols.intern_text(name);
         }
-        if symbols.len() != names.len() {
+        if symbols.len() != count {
             return Err(serde::de::Error::custom("a spelling is written twice"));
         }
         Ok(symbols)
@@ -148,6 +173,38 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(symbols.len(), 1);
         assert_eq!(symbols.text(first), "Nat");
+    }
+
+    #[test]
+    fn spelling_uses_the_last_module_separator() {
+        let mut symbols = Symbols::default();
+        for (text, spelling) in [
+            ("plain", "plain"),
+            ("a$b", "a$b"),
+            ("α$$β$$γ", "γ"),
+            ("a$$$b", "b"),
+            ("end$$", ""),
+        ] {
+            let symbol = symbols.intern(text);
+            assert_eq!(symbols.spelling(symbol), spelling);
+            assert_eq!(symbols.text(symbol), text);
+            assert_eq!(symbols.find(text), Some(symbol));
+        }
+    }
+
+    #[test]
+    fn snapshots_rebuild_spellings_and_preserve_order() {
+        let mut symbols = Symbols::default();
+        let left = symbols.intern("a$$field");
+        let right = symbols.intern("b$$field");
+        let names = vec!["a$$field", "b$$field"];
+        let bytes = postcard::to_stdvec(&names).unwrap();
+        assert_eq!(postcard::to_stdvec(&symbols).unwrap(), bytes);
+        let restored: Symbols = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(restored.spelling(left), restored.spelling(right));
+        assert_eq!(restored.order(left, right), std::cmp::Ordering::Less);
+        let duplicate = postcard::to_stdvec(&["x", "x"]).unwrap();
+        assert!(postcard::from_bytes::<Symbols>(&duplicate).is_err());
     }
 
     /// Names are ordered by their spelling, not by when each was first
