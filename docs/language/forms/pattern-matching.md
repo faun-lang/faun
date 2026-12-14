@@ -109,6 +109,10 @@ value it does.
   `Nat` or `Int`, and `==name`.
 - **A numeral on `Nat` is one of its constructors,** so `0` and an imported
   `Succ(n)` cover a `Nat`, and numerals alone never do.
+- **A tag row with no tags, `[]`, has no values,** so a case of it is never
+  missing. `Ok(v) = r` is a binding where `r` is a `Result(a, [])`, since
+  its `Err` cannot be built. Whether a lookup can miss is never proved from
+  values ([lookups that cannot miss](../../design/lookups-that-cannot-miss.md)).
 - **Clauses or arms that destructure a tag row with no catch-all close the
   row,** so a caller cannot pass a tag that nothing matches
   ([tags](../values/tags.md)). An `if … is … then … else` closes nothing,
