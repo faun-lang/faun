@@ -53,7 +53,7 @@ impl From<LimitExceeded> for DecodeError {
 fn defined(types: TypeInfo<'_>, owner: TypeId) -> bool {
     types
         .get_type(owner)
-        .is_some_and(|ty| matches!(ty.definition, TypeDefinition::Defined(_)))
+        .is_some_and(|ty| matches!(ty.definition, TypeDefinition::Defined { .. }))
 }
 
 pub(super) fn natural(types: TypeInfo<'_>, owner: TypeId) -> Result<(), ConstructionError> {

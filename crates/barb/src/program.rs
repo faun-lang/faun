@@ -584,7 +584,9 @@ impl Program {
                 details,
             });
         }
-        self.types[id].definition = TypeDefinition::Defined(Range::of(start, ctors.len()));
+        self.types[id].definition = self
+            .type_info()
+            .definition(id, Range::of(start, ctors.len()));
     }
 
     pub(super) fn field_names(&self, ctor: &Ctor) -> impl Iterator<Item = Option<&str>> + '_ {
@@ -805,8 +807,10 @@ impl Program {
     /// The replacement type must have the same constructor structure.
     pub(super) fn retype_field(&mut self, ctor: CtorId, at: usize, ty: TypeId) {
         self.redefined();
-        let fields = self.ctors[ctor].fields;
+        let Ctor { owner, fields, .. } = self.ctors[ctor];
         self.types_pool[fields.range()][at] = ty;
+        let constructors = self.types[owner].constructors();
+        self.types[owner].definition = self.type_info().definition(owner, constructors);
     }
 
     /// The replacement type must have the same constructor structure.

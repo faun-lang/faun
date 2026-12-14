@@ -2,7 +2,8 @@
 //! Program supplies this view from its own pools; IDs remain program-local.
 
 use super::{Ctor, CtorId, Type, TypeId};
-use crate::index::Pool;
+use crate::index::{Pool, Range};
+use crate::model::TypeDefinition;
 
 /// Structural behavior relevant to runtime representation selection.
 ///
@@ -98,12 +99,28 @@ impl<'a> TypeInfo<'a> {
     }
 
     pub(super) fn shape(self, id: TypeId) -> TypeShape {
-        let count = self.ctors(id).len();
+        match self.type_(id).definition {
+            TypeDefinition::Defined { shape, .. } => shape,
+            TypeDefinition::Declared => panic!("a type must be defined before use"),
+        }
+    }
+
+    // Shape depends only on this declaration and direct field IDs. A field
+    // may refer to another type whose constructors are still unknown.
+    pub(super) fn definition(self, id: TypeId, constructors: Range) -> TypeDefinition {
+        TypeDefinition::Defined {
+            constructors,
+            shape: self.classify(id, constructors),
+        }
+    }
+
+    fn classify(self, id: TypeId, constructors: Range) -> TypeShape {
+        let count = constructors.len();
         if count == 0 {
             return TypeShape::Uninhabited;
         }
         if count == 1 {
-            let constructor = self.ctor_at(id, 0);
+            let constructor = CtorId(constructors.start());
             return match self.fields(constructor) {
                 [] => TypeShape::Unit { constructor },
                 [field] => TypeShape::Wrapper {
@@ -114,19 +131,22 @@ impl<'a> TypeInfo<'a> {
             };
         }
         if count == 2
-            && let Some(spine) = self.spine(id)
+            && let Some(spine) = self.spine(id, constructors.start())
         {
             return spine;
         }
-        if self.all_nullary(id, count) {
+        if self.ctors.as_slice()[constructors.range()]
+            .iter()
+            .all(|ctor| ctor.fields.is_empty())
+        {
             TypeShape::Enumeration
         } else {
             TypeShape::Sum
         }
     }
 
-    fn spine(self, id: TypeId) -> Option<TypeShape> {
-        let (first, second) = (self.ctor_at(id, 0), self.ctor_at(id, 1));
+    fn spine(self, id: TypeId, start: u32) -> Option<TypeShape> {
+        let (first, second) = (CtorId(start), CtorId(start + 1));
         for (empty, push) in [(first, second), (second, first)] {
             if !self.fields(empty).is_empty() {
                 continue;
@@ -165,13 +185,6 @@ impl<'a> TypeInfo<'a> {
             });
         }
         None
-    }
-
-    fn all_nullary(self, id: TypeId, count: usize) -> bool {
-        (0..count).all(|tag| {
-            let tag = u32::try_from(tag).expect("a constructor count fits its encoded range");
-            self.fields(self.ctor_at(id, tag)).is_empty()
-        })
     }
 }
 
