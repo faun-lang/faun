@@ -107,3 +107,31 @@ fn warns_of_public_definitions_without_comments() {
     let denied = faun_docs(&entry, &site, &["--deny-warnings"]);
     assert!(!denied.status.success());
 }
+
+#[test]
+fn shows_the_inferred_type_of_a_definition_without_a_signature() {
+    let scratch = Package::empty("inferred-docs");
+    let entry = scratch.write(
+        "inferred.fn",
+        "export {twice, largest, one}\n\n# Applies a function twice.\n\
+         twice(f, x) -> f(f(x))\n\n# Returns the larger.\n\
+         largest(a, b) -> if a.cmp(b).gt() then a else b\n\n# One.\none = Nat.add(0, 1)\n",
+    );
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let index = read(&site.join("index.html"));
+    assert!(
+        index.contains("<code>twice : (a -&gt; a, a) -&gt; a</code>"),
+        "{index}"
+    );
+    assert!(
+        index.contains(
+            r#"largest : (a, a) -&gt; a <span class="keyword">where</span> a.cmp : (a, a) -&gt; <span class="type">Order</span>"#
+        ),
+        "{index}"
+    );
+    assert!(
+        index.contains(r#"<code>one : <span class="type">Nat</span></code>"#),
+        "a value's type is its result's: {index}"
+    );
+}

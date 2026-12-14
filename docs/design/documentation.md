@@ -51,7 +51,10 @@ Each definition is shown in this order:
   line between: a one-sentence summary of what it returns or does.
 - **Its signature, as written,** with each documented type linked to its
   page, and its whole source folded beneath. Faun definitions are short, so
-  the source often says more than a comment could.
+  the source often says more than a comment could. A definition written
+  without a signature shows the type the checker infers, as a signature
+  would write it: variables named `a`, `b`, … in the order they appear,
+  and bounds in a `where`.
 - **The rest of the comment,** in quieter text: edge cases, cost and
   related definitions. The summary stays beside the signature, and the
   detail is there for whoever reads on.
@@ -71,7 +74,9 @@ bare name finds the type's method first.
 
 A public definition with no comment is a warning, so `--deny-warnings`
 keeps a package fully documented. A long comment begins with one sentence
-that reads alone, then a blank comment line, then the detail.
+that reads alone, then a blank comment line, then the detail. The style
+guide's [documentation comments](../development/STYLE.md#documentation-comments)
+say how to write them.
 
 Code is coloured by the compiler's lexer, so the colours follow the
 language as it changes. Nothing private appears: a helper the module does
@@ -140,9 +145,3 @@ added to it.
 Each repository has its own site, showing its latest release. One site
 searching every package, as DevDocs does, and a page per older version, as
 docs.rs keeps, are left out.
-
-## Open questions
-
-- **Types without a signature.** A definition written without one shows its
-  name alone. The checker infers its type, and the page could print it as
-  an error message prints a type.
