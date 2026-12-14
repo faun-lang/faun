@@ -7,10 +7,12 @@ import hasher {Hasher}
 export {Int.*}
 
 Int : [Pos(Nat), NegSucc(Nat)].(
+  # The integer 0.
   zero : Int
   zero = Pos(0)
   expect Int.zero == 0
 
+  # The natural as an integer, which always fits.
   of_nat : Nat -> Int
   of_nat(n) -> Pos(n)
   expect Int.of_nat(3) == 3
@@ -21,22 +23,26 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   from_nat(n) -> Ok(Pos(n))
   expect Int.from_nat(3) == Ok(3)
 
+  # The distance from zero, as a natural: 5 for -5.
   abs : Int -> Nat
   abs(Pos(n)) -> n
   abs(NegSucc(n)) -> n + 1
   expect (-5).abs() == 5
 
+  # Whether it is below zero.
   is_negative : Int -> Bool
   is_negative(Pos(_)) -> False
   is_negative(NegSucc(_)) -> True
   expect (-1).is_negative() & !Int.zero.is_negative()
 
+  # `-a`: as far from zero, on the other side.
   neg : Int -> Int
   neg(Pos(0)) -> Pos(0)
   neg(Pos(Succ(n))) -> NegSucc(n)
   neg(NegSucc(n)) -> Pos(n + 1)
   expect (-5).neg() == 5
 
+  # `a + b`, which never overflows.
   add : (Int, Int) -> Int
   add(Pos(a), Pos(b)) -> Pos(a + b)
   add(NegSucc(a), NegSucc(b)) -> NegSucc(a + b + 1)
@@ -44,10 +50,12 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   add(NegSucc(a), Pos(b)) -> difference(b, Succ(a))
   expect -3 + 5 == 2
 
+  # `a - b`, which never overflows.
   sub : (Int, Int) -> Int
   sub(a, b) -> a + neg(b)
   expect -2 - 3 == -5
 
+  # `a * b`, which never overflows.
   mul : (Int, Int) -> Int
   mul(Pos(a), Pos(b)) -> Pos(a * b)
   mul(Pos(a), NegSucc(b)) -> neg(of_nat(a * (b + 1)))
@@ -55,13 +63,14 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   mul(NegSucc(a), NegSucc(b)) -> Pos((a + 1) * (b + 1))
   expect -2 * 3 == -6
 
-  # `a` divided by `b`, Euclidean: the remainder is never negative, so
-  # `0 <= a % b < |b|` whatever the signs, and `a = (a / b) * b + a % b`
+  # `a` divided by `b`, Euclidean, so the remainder is never negative.
+  #
+  # So `0 <= a % b < |b|` whatever the signs, and `a = (a / b) * b + a % b`
   # holds throughout. That is the choice that makes `%` usable as an index;
-  # truncating division would give `-7 % 3 = -1`, which indexes nothing.
-  # A negative dividend rounds away from zero, since rounding toward it
-  # would leave a negative remainder. At a zero divisor, `a / 0` is 0 and
-  # `a % 0` is `a`, as for `Nat`, which keeps the identity there too.
+  # truncating division would give `-7 % 3 = -1`, which indexes nothing. A
+  # negative dividend rounds away from zero, since rounding toward it would
+  # leave a negative remainder. At a zero divisor, `a / 0` is 0 and `a % 0`
+  # is `a`, as for `Nat`, which keeps the identity there too.
   div : (Int, Int) -> Int
   div(_, Pos(0)) -> Pos(0)
   div(Pos(a), Pos(b)) -> Pos(a / b)
@@ -71,9 +80,11 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect -7 / 3 == -3
   expect 7 / -3 == -2
 
-  # `a` modulo `b`, Euclidean: the one `r` in `0 <= r < |b|` with
-  # `a = q * b + r`. The divisor's sign does not reach the remainder; a
-  # negative dividend's is folded up into `[0, |b|)`.
+  # `a` modulo `b`, Euclidean: never negative.
+  #
+  # It is the one `r` in `0 <= r < |b|` with `a = q * b + r`. The divisor's
+  # sign does not reach the remainder; a negative dividend's is folded up
+  # into `[0, |b|)`.
   mod : (Int, Int) -> Int
   mod(a, Pos(0)) -> a
   mod(Pos(a), Pos(b)) -> Pos(a % b)
@@ -92,14 +103,17 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   cmp(NegSucc(_), Pos(_)) -> Lt
   expect (-2).cmp(1) == Lt
 
+  # The smaller of the two.
   min : (Int, Int) -> Int
   min(a, b) -> (a <= b).select(a, b)
   expect (-2).min(1) == -2
 
+  # The larger of the two.
   max : (Int, Int) -> Int
   max(a, b) -> (a <= b).select(b, a)
   expect (-2).max(1) == 1
 
+  # The decimal text, with a `-` before a negative one.
   to_str : Int -> Str
   to_str(Pos(n)) -> n.to_str()
   to_str(NegSucc(n)) -> "-".concat((n + 1).to_str())
@@ -112,6 +126,8 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect Int.from_str("-42") == Ok(-42)
   expect Int.from_str("--1") == Err(Malformed)
 
+  # `Ok` of the number the bytes write in decimal, as `from_str` reads
+  # a text.
   from_utf8 : List(U8) -> Result(Int, [Malformed])
   from_utf8(['-', *digits]) -> Nat.from_utf8(digits).map_ok(|n| Int.of_nat(n).neg())
   from_utf8(digits) -> Nat.from_utf8(digits).map_ok(Int.of_nat)
