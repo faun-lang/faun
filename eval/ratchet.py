@@ -162,7 +162,8 @@ WORKLOADS = [
     Workload("mandelbrot", GAME, "argument", sizes(400, 12, 4)),
     Workload("md5", FORMATS, "bytes", sizes(1 << 20, 1 << 18, 256)),
     Workload("n-body", GAME, "argument", sizes(200_000, 50, 2)),
-    Workload("pidigits", GAME, "argument", sizes(500, 300, 20)),
+    # The game's C uses GMP, which only the x86-64 twin links.
+    Workload("pidigits", GAME, "argument", sizes(500, 300, 20), ("-lgmp",)),
     Workload("spectral-norm", GAME, "argument", sizes(300, 6, 2)),
     Workload("checksum", KERNELS, "bytes", sizes(1 << 22, 1 << 20, 1024)),
     # Its table is a top-level constant, which the compiler works out again

@@ -3,11 +3,11 @@
     "examples": {
       "flake": false,
       "locked": {
-        "lastModified": 1797279532,
-        "narHash": "sha256-3un4btcoZvVUffbXfzTbkwqNHQB9Hv6ucKKn++zr22w=",
+        "lastModified": 1797282152,
+        "narHash": "sha256-VDoI7LgTbUk20pyLBw2PuSR8qWO2SyuW+M+ZowuqHvE=",
         "owner": "faun-lang",
         "repo": "examples",
-        "rev": "9d96d25caba3a685cbeb544f4aa208ae1875c37b",
+        "rev": "d5805c80f9abad2fb8db4b97c5ec8e00f5242052",
         "type": "github"
       },
       "original": {
