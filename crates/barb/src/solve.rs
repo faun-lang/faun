@@ -1795,7 +1795,10 @@ fn once<D: Domain>(
     {
         plan.walks.borrow_mut()[at] += 1;
     }
-    let Some(walked) = walk(numeric, plan, stored, at, None) else {
+    let mut arguments = Vec::new();
+    let keep = !stored.terms.is_empty() && !plan.reads.is_empty();
+    let record = (keep && plan.reads[at].entries.is_empty()).then_some(&mut arguments);
+    let Some(walked) = walk(numeric, plan, stored, at, record) else {
         return Vec::new();
     };
     // Only specialization walks a call apart.
@@ -1805,26 +1808,36 @@ fn once<D: Domain>(
         &mut stored.terms,
         &mut stored.matched,
     );
-    apply_walk(plan, stored, at, walked)
+    let again = apply_walk(plan, stored, at, &walked);
+    // The queue sends a definition back to itself if it changed anything
+    // it reads. Otherwise its inputs still describe the completed walk.
+    if keep && !walked.found.widening_only && !again.contains(&at) {
+        plan.walked.borrow_mut()[at] = Some(Rc::new(CachedWalk {
+            phase: Phase::Narrowing,
+            entry: stored.entries[at].clone(),
+            read: plan.read(at, (&*stored).into()),
+            result: walked,
+            arguments,
+        }));
+    }
+    again
 }
 
 fn apply_walk<D: Domain>(
     plan: &Plan<D>,
     stored: &mut Propagation<D>,
     at: usize,
-    WalkResult {
-        computed,
-        mut found,
-    }: WalkResult<D>,
+    walked: &WalkResult<D>,
 ) -> Vec<usize> {
-    let result_shape = found.result_shape.take();
-    let mut again = stored.learn_walk(plan, at, &found);
+    let computed = walked.computed;
+    let found = &walked.found;
+    let mut again = stored.learn_walk(plan, at, found);
     let wide = stored
         .grown
         .wide(GrowthKey::Result(at))
         .then_some(&plan.thresholds);
     let shaped =
-        !computed.is_nothing() && stored.result_shape[at].take(result_shape.as_ref(), wide);
+        !computed.is_nothing() && stored.result_shape[at].take(found.result_shape.as_ref(), wide);
     if settle(&mut stored.results[at], computed, wide) | shaped {
         stored.grown.grew(plan, GrowthKey::Result(at));
         again.extend_from_slice(&plan.callers[at]);
@@ -2054,6 +2067,8 @@ enum RecordedBounds {
 /// What one walk forwards.
 #[derive(Clone)]
 struct Found<D> {
+    /// An unreached operand made this walk depend on widening rules.
+    widening_only: bool,
     /// What the definition's answer was built as, where every way it is
     /// made is seen.
     result_shape: Option<Rc<Record>>,
@@ -2081,6 +2096,7 @@ impl<D> Default for Found<D> {
             written: Vec::new(),
             parts: Vec::new(),
             increment: Bounds::NOTHING,
+            widening_only: false,
         }
     }
 }

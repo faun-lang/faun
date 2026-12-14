@@ -507,10 +507,11 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 // Past climbing, an operand that holds nothing is never
                 // reached and has no bounds to relate by. Climbing keeps
                 // relating it, since that moves where bounds are widened.
-                if self.phase != Phase::Widening
-                    && args.iter().any(|&arg| self.state.values[arg].is_nothing())
-                {
-                    return;
+                if args.iter().any(|&arg| self.state.values[arg].is_nothing()) {
+                    if self.phase != Phase::Widening {
+                        return;
+                    }
+                    self.found.widening_only = true;
                 }
                 let stored = |at: usize| self.state.values[args[at]];
                 let operation = recognition
@@ -1426,7 +1427,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         domain
     }
 
-    fn sequence(&self, op: SequenceOperation, stored: &[Bounds]) -> Bounds {
+    fn sequence(&mut self, op: SequenceOperation, stored: &[Bounds]) -> Bounds {
         let counted = match op {
             SequenceOperation::Length | SequenceOperation::Replace => stored[0],
             SequenceOperation::Append => stored[0].up(),
@@ -1441,6 +1442,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         // widening, so delay the maximum length until widening ends.
         if counted.is_nothing() {
             return if self.phase == Phase::Widening {
+                self.found.widening_only = true;
                 counted
             } else {
                 length
