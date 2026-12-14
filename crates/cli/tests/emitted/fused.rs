@@ -31,6 +31,22 @@ fn fma_asks_the_processor_on_x86_64() {
     assert_eq!(main.calls("F64.fma") + main.calls("F32.fma"), 2, "{main:?}");
 }
 
+/// From x86-64-v3 every processor has FMA3, so nothing is asked.
+#[test]
+fn fma_is_one_instruction_from_x86_64_v3() {
+    let emitted = Emitted::of_level(Stage::Target, "x86-64-v3", FUSED);
+    assert_eq!(emitted.count(Pattern::Float(Operation::Fma)), 2);
+    assert_eq!(emitted.calls("fma_available"), 0);
+    assert!(!emitted.has("F64.fma") && !emitted.has("F32.fma"));
+}
+
+/// x86-64-v2 has `popcnt` but not FMA3, so the question stays.
+#[test]
+fn fma_asks_the_processor_at_x86_64_v2() {
+    let emitted = Emitted::of_level(Stage::Target, "x86-64-v2", FUSED);
+    assert_eq!(emitted.calls("fma_available"), 2);
+}
+
 /// Core wasm has no fused multiply-add, so the definition runs.
 #[test]
 fn fma_runs_its_definition_on_wasm32() {

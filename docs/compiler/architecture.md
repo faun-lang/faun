@@ -378,7 +378,9 @@ run wherever nothing faster does, on a target without float instructions
 such as the 6502, and `examples/floats/` is run both with the instructions
 and walking every body to check them. Where only some processors of a
 target have an instruction, as x86-64's FMA3, machine lowering keeps the
-body and branches on what the target's start found.
+body and branches on what the target's start found, unless the target is
+built for a level that has it (`--level x86-64-v3`). A level is a target of
+its own, from `Target::levels`, that differs only in `instructions`.
 
 ## Related
 
