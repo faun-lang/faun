@@ -571,10 +571,10 @@ impl Split {
             Divisor::Word(d) => (d, self.long(b, x, d, top)),
             Divisor::Wide => {
                 let y = self.words(rebuild, b, right, all);
-                let x = self.natural(b, x);
-                let y = self.natural(b, &y);
-                let result = b.binary(op, x, y);
-                return self.natural_words(b, result, own);
+                if self.past_word(rebuild.source().class(right)) {
+                    return self.through_natural(b, op, x, &y, own);
+                }
+                return self.wide_divided(b, op, x, &y, own);
             }
         };
         let ShortDivision {
@@ -602,6 +602,61 @@ impl Split {
                 }
             })
             .collect()
+    }
+
+    /// `x` divided by `y`, both as words: where no word of either is set
+    /// above its lowest, the lowest words' own quotient or remainder, by
+    /// zero as a word's is, and otherwise through a natural.
+    fn wide_divided(
+        &self,
+        b: &mut Builder,
+        op: Binary,
+        x: &[ValueId],
+        y: &[ValueId],
+        own: usize,
+    ) -> Vec<ValueId> {
+        let mut high = b.constant(W, 0);
+        for &word in x[1..].iter().chain(&y[1..]) {
+            high = b.binary(Binary::Or, high, word);
+        }
+        let zero = b.constant(W, 0);
+        let small = b.compare(Relation::Equal, high, zero);
+        b.if_(
+            small,
+            &vec![W; own],
+            |b| {
+                let answer = b.binary(op, x[0], y[0]);
+                let mut words = vec![answer];
+                words.resize_with(own, || b.constant(W, 0));
+                b.yield_(&words);
+            },
+            |b| {
+                let words = self.through_natural(b, op, x, y, own);
+                b.yield_(&words);
+            },
+        )
+    }
+
+    fn through_natural(
+        &self,
+        b: &mut Builder,
+        op: Binary,
+        x: &[ValueId],
+        y: &[ValueId],
+        own: usize,
+    ) -> Vec<ValueId> {
+        let x = self.natural(b, x);
+        let y = self.natural(b, y);
+        let result = b.binary(op, x, y);
+        self.natural_words(b, result, own)
+    }
+
+    /// Whether every value of `class` sets a word above its lowest.
+    fn past_word(&self, class: Class) -> bool {
+        class
+            .facts()
+            .and_then(|facts| facts.low.checked_shr(self.word_bits().into()))
+            .is_some_and(|high| high != 0)
     }
 
     /// What a number or shaped instruction touching a wide value becomes,
