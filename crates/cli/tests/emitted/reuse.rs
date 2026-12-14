@@ -280,7 +280,7 @@ fn unshared_map_is_updated_in_place() {
 }
 
 #[test]
-fn gap_previous_map_read_next_step_is_not_copied() {
+fn previous_map_read_next_step_is_not_copied() {
     let cost = StepCost::of(
         "
         fill : (Map(U32, U32), Map(U32, U32), Nat, Nat) -> Nat
@@ -296,7 +296,7 @@ fn gap_previous_map_read_next_step_is_not_copied() {
         ",
     );
     assert_eq!(cost.printed(), "1616");
-    assert_gap(cost.calls_to("seq.own") == 0, &cost);
+    assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
 }
 
 /// The set's removed entries are compacted as it fills, which copies it

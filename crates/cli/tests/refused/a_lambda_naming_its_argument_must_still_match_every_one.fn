@@ -1,0 +1,4 @@
+Shape : [Circle(Nat), Square(Nat)]
+
+radii : List(Shape) -> List(Nat)
+radii(shapes) -> shapes.map(|shape is Circle(r)| r)

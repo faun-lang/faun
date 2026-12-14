@@ -40,12 +40,3 @@ trip that checks a codec.
   nearest `F64`.
 - **A float that is not finite is written `null`,** since it has no JSON
   spelling.
-
-## Performance
-
-[`bench/`](bench) times parsing, and decoding with writing back, against
-serde_json, Node and Python on the same input:
-
-```sh
-python3 bench/run.py --cpu 3
-```

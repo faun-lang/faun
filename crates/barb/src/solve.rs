@@ -100,7 +100,7 @@ const fn walk_limit(numeric: &Numeric) -> usize {
 /// Field layout needs only the slots built during climbing. It never reads
 /// term bounds or call arguments, so skip recording them and the final walk.
 pub(super) fn solve_fields<D: Domain>(numeric: &Numeric) -> Vec<Option<Bounds>> {
-    let plan = Plan::<D>::new(numeric);
+    let plan = Plan::<D>::build(numeric, Purpose::Fields);
     climb_fields(numeric, &plan, 0).fields
 }
 
@@ -119,27 +119,22 @@ struct NotSettled;
 /// stopping [`WIDENED_WALKS`] times as many after that.
 fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, NotSettled> {
     let plan = Plan::<D>::new(numeric);
-    let mut stored = Propagation::<D>::start(numeric, &plan, numeric.terms);
-    stored.grown.patience = walks;
-    climb(numeric, &plan, &mut stored)?;
+    let mut climbed = Propagation::<D>::start(numeric, &plan, numeric.terms);
+    climbed.grown.patience = walks;
+    climb(numeric, &plan, &mut climbed)?;
 
     // Narrowing can recover bounds lost to widening, such as a divisor's
-    // upper bound on the remainder.
-    stored.phase = Phase::Narrowing;
-    let climbed = stored.clone();
-    for _ in 0..NARROWINGS {
-        let next = narrowed(numeric, &plan, &stored);
-        if next == stored {
-            break;
-        }
-        stored = next;
-    }
-    if let Some(specialized) = specialized(numeric, &plan, &stored)
-        && let Some(solution) = finished(numeric, &plan, specialized, LastWalk::Checked)
+    // upper bound on the remainder. Keep the climb itself for fallback.
+    climbed.phase = Phase::Narrowing;
+    let (mut stored, _) = narrow(numeric, &plan, &climbed, NARROWINGS);
+    stored.phase = Phase::Specializing;
+    if let Some(mut specialized) = specialized(numeric, &plan, &stored)
+        && let Some(solution) = finished(numeric, &plan, &mut specialized, LastWalk::Checked)
     {
         return Ok(solution);
     }
-    if let Some(solution) = finished(numeric, &plan, stored.clone(), LastWalk::Checked) {
+    stored.phase = Phase::Narrowing;
+    if let Some(solution) = finished(numeric, &plan, &mut stored, LastWalk::Checked) {
         return Ok(solution);
     }
     // Narrowing that has not settled can hold less than a call passes.
@@ -149,8 +144,8 @@ fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, 
     Ok(trusted(numeric, &plan, resumed))
 }
 
-fn trusted<D: Domain>(numeric: &Numeric, plan: &Plan<D>, stored: Propagation<D>) -> Solution {
-    finished(numeric, plan, stored, LastWalk::Trusted).expect("a trusted walk is kept")
+fn trusted<D: Domain>(numeric: &Numeric, plan: &Plan<D>, mut stored: Propagation<D>) -> Solution {
+    finished(numeric, plan, &mut stored, LastWalk::Trusted).expect("a trusted walk is kept")
 }
 
 /// Whether [`finished`] checks the last walk against what it read.
@@ -159,6 +154,29 @@ enum LastWalk {
     Checked,
     /// Climbing stops only where a walk finds nothing more.
     Trusted,
+}
+
+/// Each pass reads its predecessor and builds fresh bounds. Borrow the
+/// initial bounds so the caller still has them if the checks fail.
+fn narrow<D: Domain>(
+    numeric: &Numeric,
+    plan: &Plan<D>,
+    start: &Propagation<D>,
+    passes: usize,
+) -> (Propagation<D>, bool) {
+    let mut previous = start;
+    let mut current;
+    let mut pass = 0;
+    loop {
+        pass += 1;
+        let next = narrowed(numeric, plan, previous);
+        let settled = next == *previous;
+        if settled || pass >= passes {
+            return (next, settled);
+        }
+        current = next;
+        previous = &current;
+    }
 }
 
 /// `general` made tighter by walking small counted calls apart, where that
@@ -172,14 +190,9 @@ fn specialized<D: Domain>(
 ) -> Option<Propagation<D>> {
     // Specialization starts from stable bounds because its tighter results
     // can take many passes to propagate.
-    let mut stored = general.clone();
-    stored.phase = Phase::Specializing;
-    for _ in 0..SPECIALIZATION_PASSES {
-        let next = narrowed(numeric, plan, &stored);
-        if next == stored {
-            return Some(stored);
-        }
-        stored = next;
+    let (mut stored, settled) = narrow(numeric, plan, general, SPECIALIZATION_PASSES);
+    if settled {
+        return Some(stored);
     }
     for _ in 0..JOINED_PASSES {
         let next = narrowed(numeric, plan, &stored);
@@ -190,44 +203,71 @@ fn specialized<D: Domain>(
     None
 }
 
-/// The solution `stored` gives, read by walking every definition once more,
-/// or nothing where that walk is checked and passes a callee what its entry
-/// does not hold or builds what a slot does not: the last walk reads no
-/// walk apart from a cache, so it can run out of walks apart where a pass
-/// did not.
+/// Collect the final arguments and differences. A checked solution must
+/// still hold everything the walks pass, build and return.
+/// Take the solution from the stored bounds only after every check passes.
 fn finished<D: Domain>(
     numeric: &Numeric,
     plan: &Plan<D>,
-    stored: Propagation<D>,
+    stored: &mut Propagation<D>,
     last: LastWalk,
 ) -> Option<Solution> {
     let mut arguments = vec![Vec::new(); numeric.terms];
     let mut apart = Vec::new();
     let mut differences = vec![None; numeric.terms];
+    let mut fresh = Vec::new();
     for at in 0..numeric.functions.len() {
-        if let Some(WalkResult { computed, found }) =
-            walk(numeric, plan, &stored, at, Some(&mut arguments))
-        {
-            let found = flattened(found);
-            if last == LastWalk::Checked && !stored.holds(plan, at, computed, &found) {
-                return None;
-            }
-            record_differences(&mut differences, &found.written);
-            apart.extend(found.apart);
+        let cached = plan.final_walk(at, stored, last);
+        let walked;
+        let result = if let Some(cached) = &cached {
+            record_arguments(&mut arguments, &cached.arguments);
+            &cached.result
+        } else {
+            fresh.clear();
+            let Some(WalkResult { computed, found }) =
+                walk(numeric, plan, stored, at, Some(&mut fresh))
+            else {
+                continue;
+            };
+            record_arguments(&mut arguments, &fresh);
+            let mut found = flattened(found);
+            apart.append(&mut found.apart);
+            walked = WalkResult { computed, found };
+            &walked
+        };
+        if last == LastWalk::Checked && !stored.holds(plan, at, result.computed, &result.found) {
+            return None;
         }
+        record_differences(&mut differences, &result.found.written);
     }
-    let (parameter_bounds, result_bounds) = summaries(plan, &stored, apart);
+    let (parameter_bounds, result_bounds) = summaries(plan, stored, apart);
     Some(Solution {
-        terms: stored.terms,
-        matched: stored.matched,
+        terms: std::mem::take(&mut stored.terms),
+        matched: std::mem::take(&mut stored.matched),
         arguments,
         parameter_bounds,
         result_bounds,
-        slots: stored.fields,
+        slots: std::mem::take(&mut stored.fields),
         exact_differences: exact_differences(differences),
         #[cfg(test)]
         walks: plan.walks.take(),
     })
+}
+
+fn record_arguments(arguments: &mut [Vec<Bounds>], passed: &[Argument]) {
+    for &Argument {
+        expr,
+        param,
+        bounds,
+    } in passed
+    {
+        let values = &mut arguments[expr];
+        if param == values.len() {
+            values.push(bounds);
+        } else {
+            values[param] = values[param].or(bounds);
+        }
+    }
 }
 
 fn exact_differences(differences: Vec<Option<bool>>) -> Vec<bool> {
@@ -350,10 +390,18 @@ enum Phase {
     Specializing,
 }
 
-#[derive(Clone)]
 struct CachedWalk<D> {
     phase: Phase,
-    walk: Rc<Kept<D>>,
+    entry: Entry,
+    read: Read,
+    result: WalkResult<D>,
+    arguments: Vec<Argument>,
+}
+
+struct Argument {
+    expr: usize,
+    param: usize,
+    bounds: Bounds,
 }
 
 struct DependencyGraph<'a> {
@@ -362,6 +410,7 @@ struct DependencyGraph<'a> {
     counts_down: &'a [Vec<usize>],
 }
 
+#[derive(Clone, Copy)]
 struct Known<'a> {
     results: &'a [Option<Bounds>],
     result_shape: &'a [Shape],
@@ -406,6 +455,12 @@ impl<D> WalkResult<D> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Fields,
+    Bounds,
+}
+
 struct Plan<D> {
     layouts: Vec<Layout>,
     rank: Vec<usize>,
@@ -425,7 +480,7 @@ struct Plan<D> {
     extent_lengths: Vec<Option<counted_result::Length>>,
     extents: extents::Extents,
     /// Cached narrowing results require unchanged dependencies.
-    walked: RefCell<Vec<Option<CachedWalk<D>>>>,
+    walked: RefCell<Vec<Option<Rc<CachedWalk<D>>>>>,
     specialized_sites: RefCell<Vec<bool>>,
     /// Specialization results require unchanged dependencies.
     kept: RefCell<Vec<Vec<Rc<Kept<D>>>>>,
@@ -450,11 +505,15 @@ impl<D: Domain> Plan<D> {
         }
     }
 
+    fn new(numeric: &Numeric) -> Self {
+        Self::build(numeric, Purpose::Bounds)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "the call graph, its rounds, the readers of each slot and each definition's packs, in one pass"
     )]
-    fn new(numeric: &Numeric) -> Self {
+    fn build(numeric: &Numeric, purpose: Purpose) -> Self {
         let relates = D::RELATES;
         let count = numeric.functions.len();
         let joins = if D::DIRECT_FACTS && numeric.text_lengths {
@@ -485,55 +544,35 @@ impl<D: Domain> Plan<D> {
                 }
             }
         }
-        // Widening does not walk call contexts. Only their later cache keys
-        // need the dependencies inherited from callees.
-        let direct = D::DIRECT_QUEUE.then(|| (callers.clone(), readers.clone()));
-        // Specialization inherits the callee's dependencies transitively.
-        for at in 0..count {
-            if counts_down[at].is_empty() {
-                continue;
-            }
-            let mut apart: Vec<usize> = Vec::new();
-            let mut next: Vec<usize> = vec![at];
-            while let Some(walked) = next.pop() {
-                for &caller in &callers[walked] {
-                    if caller != at && !apart.contains(&caller) {
-                        apart.push(caller);
-                        if !counts_down[caller].is_empty() {
-                            next.push(caller);
-                        }
-                    }
-                }
-            }
-            for id in &calls[at] {
-                if id.index() != at {
-                    callers[id.index()].extend_from_slice(&apart);
-                }
-            }
-            for each in &mut readers {
-                if each.contains(&at) {
-                    each.extend_from_slice(&apart);
-                }
-            }
+        // Widening never specializes a call. With a direct queue, field
+        // layout needs neither inherited edges nor cache keys.
+        let bounds = purpose == Purpose::Bounds;
+        let direct = (bounds && D::DIRECT_QUEUE).then(|| (callers.clone(), readers.clone()));
+        if bounds || !D::DIRECT_QUEUE {
+            inherit(&calls, &counts_down, &mut callers, &mut readers);
         }
         for each in &mut readers {
             each.sort_unstable();
             each.dedup();
         }
-        let mut slots_read = vec![Vec::new(); count];
-        for (slot, each) in readers.iter().enumerate() {
-            for &reader in each {
-                slots_read[reader].push(slot);
+        let reads = if bounds {
+            let mut slots_read = vec![Vec::new(); count];
+            for (slot, each) in readers.iter().enumerate() {
+                for &reader in each {
+                    slots_read[reader].push(slot);
+                }
             }
-        }
-        let dependencies = DependencyGraph {
-            result_dependencies: &result_dependencies,
-            slots_read: &slots_read,
-            counts_down: &counts_down,
+            let dependencies = DependencyGraph {
+                result_dependencies: &result_dependencies,
+                slots_read: &slots_read,
+                counts_down: &counts_down,
+            };
+            (0..count)
+                .map(|at| Reads::of(numeric, at, &dependencies))
+                .collect()
+        } else {
+            Vec::new()
         };
-        let reads = (0..count)
-            .map(|at| Reads::of(numeric, at, &dependencies))
-            .collect();
         if let Some((direct_callers, direct_readers)) = direct {
             callers = direct_callers;
             readers = direct_readers;
@@ -744,6 +783,42 @@ impl CountScan {
     }
 }
 
+/// A specialized call can depend on everything its callee reads.
+fn inherit(
+    calls: &[Vec<super::FnId>],
+    counts_down: &[Vec<usize>],
+    callers: &mut [Vec<usize>],
+    readers: &mut [Vec<usize>],
+) {
+    for at in 0..calls.len() {
+        if counts_down[at].is_empty() {
+            continue;
+        }
+        let mut apart: Vec<usize> = Vec::new();
+        let mut next: Vec<usize> = vec![at];
+        while let Some(walked) = next.pop() {
+            for &caller in &callers[walked] {
+                if caller != at && !apart.contains(&caller) {
+                    apart.push(caller);
+                    if !counts_down[caller].is_empty() {
+                        next.push(caller);
+                    }
+                }
+            }
+        }
+        for id in &calls[at] {
+            if id.index() != at {
+                callers[id.index()].extend_from_slice(&apart);
+            }
+        }
+        for each in &mut *readers {
+            if each.contains(&at) {
+                each.extend_from_slice(&apart);
+            }
+        }
+    }
+}
+
 struct Uses {
     calls: Vec<Vec<super::FnId>>,
     callers: Vec<Vec<usize>>,
@@ -817,6 +892,26 @@ struct Reads {
 }
 
 impl Reads {
+    /// Compare in place. Only a new walk needs an owned copy of its inputs.
+    fn unchanged(&self, read: &Read, known: Known<'_>) -> bool {
+        self.result_bounds
+            .iter()
+            .zip(&read.result_bounds)
+            .all(|(&id, (bounds, shape))| {
+                known.results[id] == *bounds && known.result_shape[id] == *shape
+            })
+            && self
+                .slots
+                .iter()
+                .zip(&read.fields)
+                .all(|(&id, field)| known.fields[id] == *field)
+            && self
+                .entries
+                .iter()
+                .zip(&read.entries)
+                .all(|(&id, entry)| known.entries[id] == *entry)
+    }
+
     fn of(
         numeric: &Numeric,
         at: usize,
@@ -905,16 +1000,29 @@ impl<D: Domain> Plan<D> {
             .cloned()
     }
 
-    fn last_walk(&self, at: usize, stored: &Propagation<D>, read: &Read) -> Option<Rc<Kept<D>>> {
-        self.walked.borrow()[at]
-            .clone()
-            .filter(|cached| {
-                // Mode does not matter when no call can specialize.
-                (cached.phase == stored.phase || self.reads[at].entries.is_empty())
-                    && cached.walk.entry == stored.entries[at]
-                    && cached.walk.read == *read
-            })
-            .map(|cached| cached.walk)
+    fn last_walk(&self, at: usize, stored: &Propagation<D>) -> Option<Rc<CachedWalk<D>>> {
+        let walked = self.walked.borrow();
+        let cached = walked[at].as_ref()?;
+        let reads = &self.reads[at];
+        // Narrowing and specialization agree when no call can specialize.
+        ((cached.phase == stored.phase || reads.entries.is_empty())
+            && cached.entry == stored.entries[at]
+            && reads.unchanged(&cached.read, stored.into()))
+        .then(|| Rc::clone(cached))
+    }
+
+    /// A specialization can consume a different budget on the last walk.
+    /// A trusted walk follows widening, which can relate unreached operands.
+    fn final_walk(
+        &self,
+        at: usize,
+        stored: &Propagation<D>,
+        last: LastWalk,
+    ) -> Option<Rc<CachedWalk<D>>> {
+        if last == LastWalk::Trusted || !self.reads[at].entries.is_empty() {
+            return None;
+        }
+        self.last_walk(at, stored)
     }
 
     fn keep(&self, at: usize, kept: Rc<Kept<D>>) {
@@ -1225,20 +1333,13 @@ impl Entry {
         let passed = Passed::new(stepping, inputs.from_itself, &inputs.values);
         let mut grew = self.remember_sum(inputs, widen);
         for (at, (stored, &found)) in self.values.iter_mut().zip(&inputs.values).enumerate() {
-            if passed.skips(at) {
-                continue;
+            if !passed.skips(at) {
+                let stops = stops.get(at).map_or(&[][..], Vec::as_slice);
+                grew |= settle_stopping(stored, passed.value(at, found), widen, stops);
             }
-            let stops = stops.get(at).map_or(&[][..], Vec::as_slice);
-            grew |= settle_stopping(stored, passed.value(at, found), widen, stops);
-        }
-        for ((stored, found), value) in self
-            .records
-            .iter_mut()
-            .zip(&inputs.records)
-            .zip(&inputs.values)
-        {
-            if !value.is_nothing() || found.is_some() {
-                grew |= stored.take(found.as_ref(), widen);
+            let record = inputs.records.get(at).and_then(Option::as_ref);
+            if !found.is_nothing() || record.is_some() {
+                grew |= self.records[at].take(record, widen);
             }
         }
         if D::DIRECT_FACTS && !inputs.from_itself {
@@ -1307,7 +1408,8 @@ impl Entry {
 #[derive(Clone, Debug)]
 struct CallInputs<D> {
     values: Vec<Bounds>,
-    /// A record is tracked only when all its possible constructions are known.
+    /// Missing positions have no known constructor. A call passing only
+    /// numbers needs no record storage.
     records: Vec<Option<Rc<Record>>>,
     relations: Option<D>,
     /// For calls carrying relations, which arguments held nothing before
@@ -1525,6 +1627,22 @@ impl<D: Domain> Propagation<D> {
 
     fn start(numeric: &Numeric, plan: &Plan<D>, terms: usize) -> Self {
         let count = numeric.functions.len();
+        let grown = Growth {
+            entries: vec![Grown::NEVER; count],
+            results: vec![Grown::NEVER; count],
+            fields: vec![Grown::NEVER; numeric.slots],
+            sweep: 0,
+            walks: 0,
+            patience: usize::MAX,
+            widen: WIDEN,
+            round: None,
+            rounds: 0,
+        };
+        Self::with_growth(numeric, plan, terms, grown)
+    }
+
+    fn with_growth(numeric: &Numeric, plan: &Plan<D>, terms: usize, grown: Growth) -> Self {
+        let count = numeric.functions.len();
         let entries = (0..count)
             .map(|at| Self::entry(numeric, plan, at))
             .collect();
@@ -1539,17 +1657,7 @@ impl<D: Domain> Propagation<D> {
             terms: vec![Bounds::NOTHING; terms],
             matched: vec![Bounds::NOTHING; terms],
             fields,
-            grown: Growth {
-                entries: vec![Grown::NEVER; count],
-                results: vec![Grown::NEVER; count],
-                fields: vec![Grown::NEVER; numeric.slots],
-                sweep: 0,
-                walks: 0,
-                patience: usize::MAX,
-                widen: WIDEN,
-                round: None,
-                rounds: 0,
-            },
+            grown,
             phase: Phase::Widening,
             marker: std::marker::PhantomData,
         }
@@ -1615,45 +1723,44 @@ impl<D: Domain> Propagation<D> {
             })
     }
 
-    /// Take in what one walk found, answering which definitions to walk
-    /// again for what grew. `widen` says whether a value growing again may
-    /// be widened, which narrowing never does.
-    fn learn(&mut self, plan: &Plan<D>, found: &Found<D>, phase: Phase) -> Vec<usize> {
+    /// Only climbing schedules readers and counts growth. Narrowing reads
+    /// the previous pass and rebuilds all entries without widening them.
+    fn learn(&mut self, plan: &Plan<D>, found: &Found<D>) -> Vec<usize> {
+        let climbing = self.phase == Phase::Widening;
         let mut again = Vec::new();
         for &SlotBounds { slot, bounds } in &found.built {
-            let wide = (phase == Phase::Widening && self.grown.wide(GrowthKey::Field(slot)))
-                .then_some(&plan.thresholds);
-            if settle(&mut self.fields[slot], bounds, wide) {
+            let wide =
+                (climbing && self.grown.wide(GrowthKey::Field(slot))).then_some(&plan.thresholds);
+            let grew = settle(&mut self.fields[slot], bounds, wide);
+            if climbing && grew {
                 self.grown.grew(plan, GrowthKey::Field(slot));
                 again.extend_from_slice(&plan.readers[slot]);
             }
         }
         for &SlotBounds { slot, bounds } in &found.resets {
             // Replacing a wider bound could alternate with what widens it.
-            let bounds = if self.grown.widens_all() {
+            let bounds = if climbing && self.grown.widens_all() {
                 self.fields[slot].map_or(bounds, |stored| stored.or(bounds))
             } else {
                 bounds
             };
-            if self.fields[slot] != Some(bounds) {
-                self.fields[slot] = Some(bounds);
+            let previous = self.fields[slot].replace(bounds);
+            if climbing && previous != Some(bounds) {
                 again.extend_from_slice(&plan.readers[slot]);
             }
         }
-        for &PendingCall {
-            callee: called,
-            ref inputs,
-        } in &found.calls
-        {
-            let wide = (phase == Phase::Widening && self.grown.wide(GrowthKey::Entry(called)))
-                .then_some(&plan.thresholds);
+        for call in &found.calls {
+            let called = call.callee;
+            let wide =
+                (climbing && self.grown.wide(GrowthKey::Entry(called))).then_some(&plan.thresholds);
             let stops = plan.thresholds.tested(called);
-            if self.entries[called].merge_inputs_with_limits(
-                inputs,
+            let grew = self.entries[called].merge_inputs_with_limits(
+                &call.inputs,
                 wide,
                 stops,
                 plan.loops[called].as_ref(),
-            ) {
+            );
+            if climbing && grew {
                 self.grown.grew(plan, GrowthKey::Entry(called));
                 again.push(called);
             }
@@ -1663,12 +1770,12 @@ impl<D: Domain> Propagation<D> {
 
     fn learn_walk(&mut self, plan: &Plan<D>, at: usize, found: &Found<D>) -> Vec<usize> {
         if found.increment.is_nothing() {
-            return self.learn(plan, found, Phase::Widening);
+            return self.learn(plan, found);
         }
         let key = GrowthKey::Entry(at);
         let wide = self.grown.wide(key).then_some(&plan.thresholds);
         let grew = self.entries[at].merge_increment(found.increment, wide);
-        let mut again = self.learn(plan, found, Phase::Widening);
+        let mut again = self.learn(plan, found);
         if grew {
             self.grown.grew(plan, key);
             again.push(at);
@@ -1688,7 +1795,10 @@ fn once<D: Domain>(
     {
         plan.walks.borrow_mut()[at] += 1;
     }
-    let Some(walked) = walk(numeric, plan, stored, at, None) else {
+    let mut arguments = Vec::new();
+    let keep = !stored.terms.is_empty() && !plan.reads.is_empty();
+    let record = (keep && plan.reads[at].entries.is_empty()).then_some(&mut arguments);
+    let Some(walked) = walk(numeric, plan, stored, at, record) else {
         return Vec::new();
     };
     // Only specialization walks a call apart.
@@ -1698,26 +1808,36 @@ fn once<D: Domain>(
         &mut stored.terms,
         &mut stored.matched,
     );
-    apply_walk(plan, stored, at, walked)
+    let again = apply_walk(plan, stored, at, &walked);
+    // The queue sends a definition back to itself if it changed anything
+    // it reads. Otherwise its inputs still describe the completed walk.
+    if keep && !walked.found.widening_only && !again.contains(&at) {
+        plan.walked.borrow_mut()[at] = Some(Rc::new(CachedWalk {
+            phase: Phase::Narrowing,
+            entry: stored.entries[at].clone(),
+            read: plan.read(at, (&*stored).into()),
+            result: walked,
+            arguments,
+        }));
+    }
+    again
 }
 
 fn apply_walk<D: Domain>(
     plan: &Plan<D>,
     stored: &mut Propagation<D>,
     at: usize,
-    WalkResult {
-        computed,
-        mut found,
-    }: WalkResult<D>,
+    walked: &WalkResult<D>,
 ) -> Vec<usize> {
-    let result_shape = found.result_shape.take();
-    let mut again = stored.learn_walk(plan, at, &found);
+    let computed = walked.computed;
+    let found = &walked.found;
+    let mut again = stored.learn_walk(plan, at, found);
     let wide = stored
         .grown
         .wide(GrowthKey::Result(at))
         .then_some(&plan.thresholds);
     let shaped =
-        !computed.is_nothing() && stored.result_shape[at].take(result_shape.as_ref(), wide);
+        !computed.is_nothing() && stored.result_shape[at].take(found.result_shape.as_ref(), wide);
     if settle(&mut stored.results[at], computed, wide) | shaped {
         stored.grown.grew(plan, GrowthKey::Result(at));
         again.extend_from_slice(&plan.callers[at]);
@@ -1732,24 +1852,22 @@ fn narrowed<D: Domain>(
     plan: &Plan<D>,
     stored: &Propagation<D>,
 ) -> Propagation<D> {
-    let mut next = Propagation::start(numeric, plan, numeric.terms);
+    let mut next = Propagation::with_growth(numeric, plan, numeric.terms, stored.grown.clone());
     next.phase = stored.phase;
     for at in 0..numeric.functions.len() {
         let Some(last) = walk_narrowing(numeric, plan, stored, at) else {
             continue;
         };
-        let computed = last.computed;
-        let found = &last.found;
+        let computed = last.result.computed;
+        let found = &last.result.found;
         replay(&found.written, &mut next.terms, &mut next.matched);
         next.results[at] = Some(computed);
         if !computed.is_nothing() {
             next.result_shape[at].take(found.result_shape.as_ref(), None);
         }
         next.entries[at].merge_increment(found.increment, None);
-        next.learn(plan, found, stored.phase);
+        next.learn(plan, found);
     }
-    // Narrowing widens nothing, so how often anything grew is as it was.
-    next.grown = stored.grown.clone();
     next
 }
 
@@ -1759,24 +1877,24 @@ fn walk_narrowing<D: Domain>(
     plan: &Plan<D>,
     stored: &Propagation<D>,
     at: usize,
-) -> Option<Rc<Kept<D>>> {
-    let read = plan.read(at, stored.into());
-    if let Some(last) = plan.last_walk(at, stored, &read) {
+) -> Option<Rc<CachedWalk<D>>> {
+    if let Some(last) = plan.last_walk(at, stored) {
         return Some(last);
     }
-    let WalkResult { computed, found } = walk(numeric, plan, stored, at, None)?;
-    let kept = Rc::new(Kept {
-        callee: at,
-        entry: stored.entries[at].clone(),
-        read,
-        computed,
-        taken: Vec::new(),
-        found: flattened(found),
-    });
-    plan.walked.borrow_mut()[at] = Some(CachedWalk {
+    let mut arguments = Vec::new();
+    let record = plan.reads[at].entries.is_empty().then_some(&mut arguments);
+    let WalkResult { computed, found } = walk(numeric, plan, stored, at, record)?;
+    let kept = Rc::new(CachedWalk {
         phase: stored.phase,
-        walk: Rc::clone(&kept),
+        entry: stored.entries[at].clone(),
+        read: plan.read(at, stored.into()),
+        result: WalkResult {
+            computed,
+            found: flattened(found),
+        },
+        arguments,
     });
+    plan.walked.borrow_mut()[at] = Some(Rc::clone(&kept));
     Some(kept)
 }
 
@@ -1949,6 +2067,8 @@ enum RecordedBounds {
 /// What one walk forwards.
 #[derive(Clone)]
 struct Found<D> {
+    /// An unreached operand made this walk depend on widening rules.
+    widening_only: bool,
     /// What the definition's answer was built as, where every way it is
     /// made is seen.
     result_shape: Option<Rc<Record>>,
@@ -1976,6 +2096,7 @@ impl<D> Default for Found<D> {
             written: Vec::new(),
             parts: Vec::new(),
             increment: Bounds::NOTHING,
+            widening_only: false,
         }
     }
 }

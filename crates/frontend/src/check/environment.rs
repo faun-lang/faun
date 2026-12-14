@@ -139,6 +139,9 @@ impl<'a> Checker<'a> {
                 return Err(self.open_declaration(data));
             }
             if let View::Record(fields, _) = field.view() {
+                self.env
+                    .record_wrappers
+                    .insert(data.name, wrapper.constructor);
                 for (name, field_ty) in fields {
                     let ty = Ty::function(vec![result], Arrow::Pure, *field_ty);
                     self.env.fields.entry(*name).or_default().push(FieldImpl {
