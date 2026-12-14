@@ -1595,3 +1595,44 @@ fn final_walk_rechecks_calls_that_can_specialize() {
     assert!(plan.last_walk(0, &stored).is_some());
     assert!(plan.final_walk(0, &stored, LastWalk::Checked).is_none());
 }
+
+#[test]
+fn an_omitted_record_still_widens_a_known_constructor() {
+    use super::{CallInputs, Entry, Record, Shape};
+    use crate::packs::Layout;
+    use std::rc::Rc;
+
+    let mut entry = Entry::new::<Intervals>(3, &Layout::default());
+    let known = Rc::new(Record::of(0, vec![Bounds::at(2)]));
+    let mut inputs = CallInputs::<Intervals> {
+        values: vec![Bounds::at(3), Bounds::at(2), Bounds::NOTHING],
+        records: vec![None, Some(Rc::clone(&known))],
+        relations: None,
+        unknown: Vec::new(),
+        from_itself: false,
+    };
+    assert!(entry.merge_inputs(&inputs, None, None));
+    assert_eq!(
+        entry.records,
+        [Shape::Unknown, Shape::Seen(known), Shape::Unseen]
+    );
+    assert!(!entry.merge_inputs(&inputs, None, None));
+    inputs.records.clear();
+    assert!(entry.merge_inputs(&inputs, None, None));
+    assert_eq!(entry.records[1], Shape::Unknown);
+}
+
+#[test]
+fn narrowing_propagates_calls_without_scheduling_another_walk() {
+    use super::{Phase, Plan, Propagation, walk_narrowing};
+
+    let program = remainder_check(Bounds::at(5));
+    let plan = Plan::<Octagon>::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    stored.phase = Phase::Narrowing;
+    let before = stored.grown.clone();
+    let last = walk_narrowing(&program, &plan, &stored, 0).unwrap();
+    assert!(stored.learn(&plan, &last.result.found).is_empty());
+    assert_eq!(stored.entries[1].values[1], Some(Bounds::at(5)));
+    assert!(stored.grown == before);
+}

@@ -1162,7 +1162,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
         } else {
             (None, Vec::new())
         };
-        let records = atoms.iter().map(|&atom| self.record_of(atom)).collect();
+        let mut records = Vec::new();
+        for (at, &atom) in atoms.iter().enumerate() {
+            if let Some(record) = self.record_of(atom) {
+                records.resize(at, None);
+                records.push(Some(record));
+            }
+        }
         CallInputs {
             values,
             records,

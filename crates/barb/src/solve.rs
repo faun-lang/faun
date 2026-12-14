@@ -1293,20 +1293,13 @@ impl Entry {
         let passed = Passed::new(stepping, inputs.from_itself, &inputs.values);
         let mut grew = self.remember_sum(inputs, widen);
         for (at, (stored, &found)) in self.values.iter_mut().zip(&inputs.values).enumerate() {
-            if passed.skips(at) {
-                continue;
+            if !passed.skips(at) {
+                let stops = stops.get(at).map_or(&[][..], Vec::as_slice);
+                grew |= settle_stopping(stored, passed.value(at, found), widen, stops);
             }
-            let stops = stops.get(at).map_or(&[][..], Vec::as_slice);
-            grew |= settle_stopping(stored, passed.value(at, found), widen, stops);
-        }
-        for ((stored, found), value) in self
-            .records
-            .iter_mut()
-            .zip(&inputs.records)
-            .zip(&inputs.values)
-        {
-            if !value.is_nothing() || found.is_some() {
-                grew |= stored.take(found.as_ref(), widen);
+            let record = inputs.records.get(at).and_then(Option::as_ref);
+            if !found.is_nothing() || record.is_some() {
+                grew |= self.records[at].take(record, widen);
             }
         }
         if D::DIRECT_FACTS && !inputs.from_itself {
@@ -1375,7 +1368,8 @@ impl Entry {
 #[derive(Clone, Debug)]
 struct CallInputs<D> {
     values: Vec<Bounds>,
-    /// A record is tracked only when all its possible constructions are known.
+    /// Missing positions have no known constructor. A call passing only
+    /// numbers needs no record storage.
     records: Vec<Option<Rc<Record>>>,
     relations: Option<D>,
     /// For calls carrying relations, which arguments held nothing before
