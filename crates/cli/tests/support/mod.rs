@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use faun_machine::ir::evaluate::{self, Error, Host, HostResult, Memory};
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 use num_bigint::BigUint;
 
 pub(crate) mod emitted;
@@ -25,9 +25,9 @@ pub(crate) mod step_cost;
 
 pub(crate) fn storage_report(entry: &std::path::Path) -> faun_machine::ir::Report {
     faun_standard::load();
-    let barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux)).unwrap();
+    let barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64_LINUX)).unwrap();
     let mut report = faun_machine::ir::Report::default();
-    faun_driver::report(barb, &X86_64Linux, &mut report).unwrap();
+    faun_driver::report(barb, &X86_64_LINUX, &mut report).unwrap();
     report
 }
 
@@ -472,7 +472,7 @@ fn evaluate_expectations(
         warnings,
     } = faun_frontend::lower_tests_to_barb_using(
         entry,
-        &faun_driver::platform(&X86_64Linux),
+        &faun_driver::platform(&X86_64_LINUX),
         faun_frontend::packages::Packages::default(),
         reporting,
     )
@@ -587,16 +587,16 @@ pub(crate) struct Executable {
 impl Executable {
     pub(crate) fn load(entry: &std::path::Path) -> Self {
         faun_standard::load();
-        let barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
+        let barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64_LINUX))
             .unwrap_or_else(|error| panic!("{}", error.message));
         Self::prepare(barb)
     }
 
     fn prepare(barb: barb::Program) -> Self {
-        let optimized = faun_driver::optimize(barb, &X86_64Linux);
-        let machine = faun_machine::lower_to_machine_ir(&optimized, &X86_64Linux.routines())
+        let optimized = faun_driver::optimize(barb, &X86_64_LINUX);
+        let machine = faun_machine::lower_to_machine_ir(&optimized, &X86_64_LINUX.routines())
             .unwrap_or_else(|error| panic!("{error}"));
-        let mut prepared = X86_64Linux
+        let mut prepared = X86_64_LINUX
             .prepare(&machine)
             .unwrap_or_else(|error| panic!("{error}"));
         let arguments = place_arguments(&mut prepared);

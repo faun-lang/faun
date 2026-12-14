@@ -89,3 +89,77 @@ fn shared_facts_lower() {
         assert_eq!(status, Some(2), "{target}: {said}");
     }
 }
+
+/// Fused products, square roots and counts of ones, which some levels give
+/// instructions of their own.
+const LEVELED: &str = r"sum : (Nat, F64, U64) -> (F64, U64)
+        sum(0, total, ones) -> (total, ones)
+        sum(n, total, ones) -> (
+          x = F64.of_nat(n) * 0.37
+          sum(n - 1, x.fma(x + 0.1, total * 0.5) + x.sqrt(), ones + U64.of_nat(U64.of_nat(n * 2654435761).count_ones()))
+        )
+        main!(host) -> (
+          (total, ones) = sum(1000 + host.args.len(), 0.0, 0)
+          host.println!(total.to_str())
+          host.println!(ones.to_str())
+          host.exit!(0)
+        )";
+
+/// A level changes how fast a program runs, never what it prints.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn every_level_prints_the_same() {
+    let package = Package::new("leveled", LEVELED);
+    let mut levels = vec!["x86-64-v1", "x86-64-v2", "native"];
+    if std::arch::is_x86_feature_detected!("fma") && std::arch::is_x86_feature_detected!("avx2") {
+        levels.push("x86-64-v3");
+    }
+    let printed: Vec<_> = levels
+        .iter()
+        .map(|level| {
+            let ran = faun(&["run", "--level", level], &package.entry(), &[], b"");
+            assert_eq!(ran.status, Some(0), "{level}: {}", ran.stderr);
+            ran.stdout
+        })
+        .collect();
+    assert!(
+        printed.iter().all(|out| *out == printed[0]),
+        "{levels:?}: {printed:?}"
+    );
+}
+
+#[test]
+fn a_level_must_be_one_the_target_has() {
+    let package = Package::new("unleveled", "main!(host) -> host.exit!(0)");
+    for (command, said) in [
+        (
+            &["check", "--target", "wasm32-wasi", "--level", "x86-64-v3"][..],
+            "wasm32-wasi has no levels; `--level` applies to x86_64-linux and x86_64-windows",
+        ),
+        (
+            &["check", "--target", "aarch64-macos", "--level", "native"],
+            "aarch64-macos has no levels",
+        ),
+        (
+            &["check", "--target", "x86_64-linux", "--level", "x86-64-v5"],
+            "expected x86-64-v1, x86-64-v2, x86-64-v3, x86-64-v4 or native",
+        ),
+    ] {
+        let ran = faun(command, &package.entry(), &[], b"");
+        assert_eq!(ran.status, Some(2), "{command:?}: {}", ran.stderr);
+        assert!(ran.stderr.contains(said), "{command:?}: {}", ran.stderr);
+    }
+    let ran = faun(
+        &[
+            "check",
+            "--target",
+            "x86_64-windows",
+            "--level",
+            "x86-64-v4",
+        ],
+        &package.entry(),
+        &[],
+        b"",
+    );
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+}
