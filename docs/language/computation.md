@@ -132,7 +132,13 @@ keeps what it reads alive for as long as it waits.
 The compiler recovers much of what laziness is used for. Fusion runs a walk
 that builds a list together with the walk that destructures it, so the
 intermediate list is never built, and stops the producer where the consumer
-stops. Pruning drops a walk whose result is unused. Constant folding
+stops. Fusion keeps the list's exit for running out of memory: where the
+list it stands for is longer than any list the target can hold, the fused
+walk exits with status 2 where building the list would have
+([memory](../compiler/memory.md#where-counts-are-placed)), so a length still bounds
+every position in the walk ([ranges](../compiler/ranges.md#why-does-memory-bound-a-length)).
+A shorter list that would only have filled the heap is not built, so its
+walk may finish. Pruning drops a walk whose result is unused. Constant folding
 evaluates closed calls during compilation, within a budget.
 
 The cost is that work the optimizer misses is done: `select` evaluates
