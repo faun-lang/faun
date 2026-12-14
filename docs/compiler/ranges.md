@@ -59,7 +59,42 @@ parameters of their own, before ranges are read
   bounds so an oversized request fails at the check. For `width * height`,
   a height of zero leaves the width unrestricted.
 
-## Rationale
+## Floats
+
+A float is a pattern of bits to Barb, so the integer range of a pattern
+says little of the number. `float_ranges.rs` bounds each float's magnitude
+on its own terms: whether it can be zero, the least and greatest exponent
+field of its other finite values, where a subnormal's is the least, and
+whether it can be an infinity or the NaN. Signs are not kept. A value has
+one such bound as a binary32 and another as a binary64, since nothing
+says which a pattern is until an operation reads it. `faun emit barb
+--facts` prints the bound of each float operation and float parameter.
+
+- A constant has its own magnitude, and an element of a constant list the
+  join of the list's. A pattern that the integer ranges bound, such as a
+  natural converted to a float, has the magnitudes of the patterns in
+  the range, since patterns of one sign are ordered by magnitude.
+- Rounding to nearest is monotone, so each operation bounds its exact
+  result by powers of two and rounds the bounds. A difference is at least
+  half the greater operand where that is more than twice the other, and
+  otherwise zero or a multiple of the smaller unit in the last place. A
+  root can be the NaN, as a negative number's is, and a result past the
+  greatest finite value an infinity.
+- Clearing the sign, or a remainder by a power of two past it, keeps the
+  magnitude.
+- Matching a comparison of an exponent field, `(bits >> 52) & 0x7ff` or
+  binary32's, with a number narrows the float in each arm. So does it
+  narrow each pattern the field was read through: the pattern with its
+  sign cleared, or the one a match returns where its other arms are
+  constants outside the fields, as `to_bits` returns the NaN.
+- A definition starts from the join of what every call passes it. A
+  recognized definition starts from anything, since lowering calls its body
+  with operands no call here passes. A small definition is also walked
+  where it is called, on the values passed to it
+  ([why](#why-walk-a-small-definition-where-it-is-called)).
+- A parameter or result that grows more than eight times is taken to be
+  anything, which bounds the walks of a recursion that keeps growing a
+  float.
 
 ### Why pentagons?
 
@@ -223,6 +258,21 @@ tuple on is not copied, since no bound comes of it, and neither is one
 whose tuple holds no natural: SHA-256's eight words ran 2.4% slower
 unpacked.
 
+### Why bound a float by exponent fields?
+
+The float routines test exponent fields, as `sin` does to choose a path,
+and the ranges where a float algorithm is exact, such as Dekker's product,
+are stated in exponents. An interval of values would keep signs, which
+neither reads, and would round each end of each bound.
+
+### Why walk a small definition where it is called?
+
+A test through a helper narrows nothing where the helper stays a call,
+since the field it returns is the helper's result, not the caller's
+float. The `sin` benchmark tests `|x| < 2^-26` through a shift that Barb
+leaves as a call. Joined at the helper, the argument of `sine_moderate`
+could be zero. Walked where it is called, the test bounds it to `2^-26`.
+
 ### Why are there two other analyses of numbers?
 
 Each answers a different question. Barb's affine summaries say what an
@@ -232,6 +282,7 @@ for one.
 
 ## History
 
+- **2026-12-14:** magnitudes of floats.
 - **2026-12-09:** pentagons and bounds derived from recursive edges,
   counted results, remainders and midpoints became the default.
 - **2026-11-18:** octagons in packs replaced an interval analysis that had

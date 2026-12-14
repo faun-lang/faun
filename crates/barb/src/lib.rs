@@ -35,6 +35,7 @@ mod fingerprint;
 pub mod fixture;
 pub mod float;
 mod float_compare;
+mod float_ranges;
 mod floats;
 pub mod flow;
 mod forward;
