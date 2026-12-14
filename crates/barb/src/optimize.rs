@@ -166,6 +166,7 @@ const CLEANUP: &[Pass] = &[
     ("slices", slices),
     ("unreverse", super::reversed::unreversed),
     ("cleanup", super::cleanup::cleanup),
+    ("reread", super::normalize::reread),
 ];
 
 // Count callers only after sweeping unreachable definitions. Replacing a

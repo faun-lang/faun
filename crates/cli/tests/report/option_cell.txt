@@ -54,4 +54,4 @@ choices
 
 Destination calls
 choices calling tree at line 14 of option_cell.fn: result is carried across a recursive call
-start main! calling choices at line 26 of option_cell.fn: result may build in a region owned here, reset after generated expression 19
+start main! calling choices at line 26 of option_cell.fn: result may build in a region owned here, reset after generated expression 140
