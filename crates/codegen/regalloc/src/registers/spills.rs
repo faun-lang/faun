@@ -17,8 +17,8 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{
-    Allocator, BlockId, BlockPoints, Location, Predecessor, Register, Transition, VReg, edges,
-    function_count, successors,
+    Allocator, BlockId, BlockPoints, Flow, Location, Predecessor, Register, Transition, VReg,
+    edges, function_count, successors,
 };
 
 type Predecessors = [Vec<Predecessor>];
@@ -105,11 +105,12 @@ struct SpillWrite {
 }
 
 impl<R: Register> Allocator<'_, R> {
-    pub(super) fn place_spills(&mut self, predecessors: &Predecessors) -> Spills {
-        let at_definition = self.stored_at_definition();
+    pub(super) fn place_spills(&mut self, flow: &Flow) -> Spills {
+        let predecessors = &flow.incoming;
+        let definition_blocks = &flow.definitions;
+        let at_definition = self.stored_at_definition(definition_blocks);
         // Numbers are per function, so a block's set is only as wide as the
         // set for its own function.
-        let definition_blocks = self.definition_blocks();
         let owners = function_count(self.code);
         let mut spill_numbers = vec![None; self.code.values];
         let mut counts = vec![0; owners];
@@ -216,8 +217,7 @@ impl<R: Register> Allocator<'_, R> {
         }
     }
 
-    fn stored_at_definition(&self) -> Vec<bool> {
-        let definition_blocks = self.definition_blocks();
+    fn stored_at_definition(&self, definition_blocks: &[Option<BlockId>]) -> Vec<bool> {
         let mut sites = vec![SpillSites::default(); self.code.values];
         let mut written_in: HashMap<VReg, Vec<BlockId>> = HashMap::default();
         for &transition in &self.transitions {
@@ -237,7 +237,7 @@ impl<R: Register> Allocator<'_, R> {
         }
         sites
             .iter()
-            .zip(definition_blocks)
+            .zip(definition_blocks.iter().copied())
             .enumerate()
             .map(|(value, (sites, definition))| {
                 let Some(definition) = definition else {
@@ -320,22 +320,6 @@ impl<R: Register> Allocator<'_, R> {
             }
         }
         order
-    }
-
-    fn definition_blocks(&self) -> Vec<Option<BlockId>> {
-        let mut definition_blocks = vec![None; self.code.values];
-        for layout in &self.liveness.blocks {
-            let block = self.code.blocks[layout.block];
-            for &param in &self.code.block_params[block.params.range()] {
-                definition_blocks[param.index()] = Some(layout.block);
-            }
-            for points in &layout.instructions {
-                if let Some(result) = self.code.instructions[points.instruction].result {
-                    definition_blocks[result.index()] = Some(layout.block);
-                }
-            }
-        }
-        definition_blocks
     }
 
     fn stored_on_edge(&self, from: BlockId, target: BlockId) -> Vec<VReg> {
