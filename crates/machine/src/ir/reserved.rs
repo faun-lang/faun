@@ -60,6 +60,28 @@ const fn nests(op: &Op) -> bool {
     matches!(op, Op::If { .. } | Op::Loop { .. })
 }
 
+/// Whether `op` only works out numbers, in any choice it makes: such a
+/// choice writes no element and reads no list.
+fn reckons(source: &Program, op: &Op) -> bool {
+    match *op {
+        Op::Constant { .. }
+        | Op::Binary { .. }
+        | Op::Compare { .. }
+        | Op::Shift { .. }
+        | Op::Convert { .. }
+        | Op::Select { .. } => true,
+        Op::If {
+            then_region,
+            else_region,
+            ..
+        } => [then_region, else_region].into_iter().all(|region| {
+            let yields = source.region(region).terminator.map(|end| end.exit) == Some(Exit::Yield);
+            yields && source.walk(region).all(|(op, _)| reckons(source, op))
+        }),
+        _ => false,
+    }
+}
+
 /// The instructions of a region holding no region of its own, by result.
 struct Flat<'a> {
     source: &'a Program,
@@ -72,7 +94,8 @@ impl<'a> Flat<'a> {
             .walk(region)
             .map(|(op, results)| (*op, results))
             .collect();
-        (!ops.iter().any(|(op, _)| nests(op))).then_some(Self { source, ops })
+        let nested = |op: &Op| nests(op) && !reckons(source, op);
+        (!ops.iter().any(|(op, _)| nested(op))).then_some(Self { source, ops })
     }
 
     fn wrote(&self, value: ValueId) -> Option<Op> {
