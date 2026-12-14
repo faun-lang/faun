@@ -733,3 +733,36 @@ fn walk_over_multiple_of_divisor_divides_past_nought() {
 fn walk_over_count_apart_from_divisor_may_divide_by_nought() {
     assert!(!divides_past_nought("m"));
 }
+
+/// `spelled` makes a word of `length` letters on the 6502, each `letter`
+/// of a seed that may take two words and a position that takes one.
+fn spelled(stage: Stage, letter: &str) -> Emitted {
+    Emitted::of_target(
+        stage,
+        "mos6502-sim65",
+        &format!(
+            "
+            letter : (Nat, Nat) -> U8
+            letter(seed, at) -> {letter}
+
+            spelled : (Nat, Nat) -> Str
+            spelled(length, seed) -> Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or(\"\")
+
+            main!(host) -> (
+              n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(5)
+              host.println!(spelled(n % 12, n % 60000))
+              host.exit!(0)
+            )
+            "
+        ),
+    )
+}
+
+const DIVIDED: &str = "'a' + U8.wrap((seed * 31 + at * 17) % 26)";
+
+/// A term of a sum is worked out at its own width, not the sum's.
+#[test]
+fn term_of_a_wide_sum_is_held_at_its_own_width() {
+    let emitted = spelled(Stage::Claims, DIVIDED);
+    assert!(emitted.count(Pattern::Bounded(Binary::Mul, 187)) > 0);
+}
