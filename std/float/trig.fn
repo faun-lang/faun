@@ -1,0 +1,617 @@
+# The integer half of `F64.sin` and `F64.cos`: the tables, the reductions
+# of a large argument, and the accurate path. `f64.fn` has the fast path,
+# which runs on the recognized float operations. This is a port of
+# CORE-MATH's correctly rounded binary64 sine and cosine
+# (https://core-math.gitlabpages.inria.fr/, `src/binary64/sin/sin.c` and
+# `src/binary64/cos/cos.c`); the tables, constants and the order of every
+# operation are theirs, which is what their error bounds are proved for.
+# Their 128-bit words are pairs of `U64` halves here, wrapping where C's
+# `u128` would, and their `fma` products are Dekker's exact products.
+#
+# Copyright (c) 2026 Paul Zimmermann and Alexei Sibidanov
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+export {accurate, coarse, fine, reduce_large, Wave.*}
+
+Wave : [Sine, Cosine]
+
+# A 128-bit word as its high and low halves, for CORE-MATH's `u128`.
+# Arithmetic on it wraps, as C's does.
+Wide = (U64, U64)
+
+add : (Wide, Wide) -> Wide
+add((ah, al), (bh, bl)) -> (
+  low = al + bl
+  (ah + bh + (if low < al then 1 else 0), low)
+)
+
+sub : (Wide, Wide) -> Wide
+sub((ah, al), (bh, bl)) -> (ah - bh - (if al < bl then 1 else 0), al - bl)
+
+less : (Wide, Wide) -> Bool
+less((ah, al), (bh, bl)) -> (ah < bh) | ((ah == bh) & (al < bl))
+
+# The bits of `x` from `n` up, for `n < 128`.
+shift_down : (Wide, Nat) -> Wide
+shift_down((high, low), n)
+  if n >= 64 then (0, high >> (n - 64))
+  else (high >> n, (low >> n) | (high << (64 - n)))
+
+# The full product of two words.
+product : (U64, U64) -> Wide
+product(a, b) -> (
+  a0 = a & 0xffffffff
+  a1 = a >> 32
+  b0 = b & 0xffffffff
+  b1 = b >> 32
+  p01 = a0 * b1
+  p10 = a1 * b0
+  middle = ((a0 * b0) >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+  (a1 * b1 + (p01 >> 32) + (p10 >> 32) + (middle >> 32), (middle << 32) | ((a0 * b0) & 0xffffffff))
+)
+
+# CORE-MATH's `mhUU`: the high half of a 128-bit product, without the
+# product of the low halves or the carries out of the cross terms.
+high : (Wide, Wide) -> Wide
+high((ah, al), (bh, bl)) -> (
+  (cross1, _) = product(ah, bl)
+  (cross2, _) = product(al, bh)
+  add(add(product(ah, bh), (0, cross1)), (0, cross2))
+)
+
+# A word of `inverse_two_pi` shifted up by `f` bits, taking the top of the
+# next word, for `f < 64`.
+window : (U64, U64, Nat) -> U64
+window(word, next, f) -> (word << f) | (next >> (64 - f))
+
+# The 128 bits of `1/(2pi)` that matter for `x = m 2^(field - 1075)` with
+# `field >= 1054`; with the 53-bit mantissa `m`, the product's top 15 bits
+# are `x/(2pi) mod 1` to `2^-15` and the next 53 the rest, rounded. Returns
+# those 15 bits and the 53.
+reduce_large : (Nat, U64) -> (U64, U64)
+reduce_large(field, m) -> (
+  i = (field - 1011) >> 6
+  f = (field - 1011) % 64
+  v0 = window(word(i), word(i + 1), f)
+  v1 = window(word(i + 1), word(i + 2), f)
+  (high, low) = product(m, v1)
+  (uh, ul) = add((high + m * v0, low), (0x1000000000000, 0x810000000000000))
+  (uh >> 49, ((uh << 15) | (ul >> 49)) >> 11)
+)
+
+# `x/(2pi) mod 1` as `k/2^13 + r/2^128`, with `k` rounded to nearest so
+# that `|r| <= 2^-14`, for `field >= 996`: returns `k`, `|r|` and whether
+# `r` is negative.
+reduce_accurate : (Nat, U64) -> (Nat, Wide, Bool)
+reduce_accurate(field, m) -> (
+  # `word(i - 1)`, `word(i)`, ... are CORE-MATH's `_T[i]`, `_T[i+1]`, ...
+  i = (field - 947) >> 6
+  f = (field + 13) % 64
+  first = if i == 0 then 0 else word(i - 1)
+  v0 = window(first, word(i), f)
+  v1 = window(word(i), word(i + 1), f)
+  v2 = window(word(i + 1), word(i + 2), f)
+  (high, low) = product(m, v1)
+  (extra, _) = product(m, v2)
+  (uh, ul) = add((high + m * v0, low), (0, extra))
+  k = (uh >> 51).to_nat()
+  r = (uh & 0x7ffffffffffff, ul)
+  if ((uh >> 50) & 1) == 1 then ((k + 1) % 8192, sub((0x8000000000000, 0), r), True)
+  else (k, r, False)
+)
+
+word : Nat -> U64
+word(i) -> inverse_two_pi.get(i).ok_or(0)
+
+# `sin(x)` or `cos(x)` correctly rounded, as a pattern, for `|x|` with
+# exponent field `field` and mantissa `m`, of at least `2^-16` for the sine
+# and `2^-27` for the cosine; `negative` is the sign of `x`, which only the
+# sine reads.
+accurate : (Wave, Nat, U64, Bool) -> U64
+accurate(wave, field, m, negative) -> (
+  (k, reduced, below) = reduce_accurate(field, m)
+  (rh, rl) = reduced
+  u = ((rh << 3) | (rl >> 61), rl << 3)
+  u2 = high(u, u)
+  u4 = high(u2, u2)
+  (u2h, _) = u2
+  i1 = (k >> 6) % 64
+  i2 = k % 64
+  first = i1 < 32
+  # `sin` and `cos` of `pi i1/2^6`, the cosine's absolute value, read off
+  # the sines of the first quadrant.
+  s1 = entry(sines, if i1 <= 32 then i1 else 64 - i1)
+  c1 = entry(sines, if i1 <= 32 then 32 - i1 else i1 - 32)
+  # `|sin z|` and `cos z` for `z = pi (i1/2^6 + i2/2^12)`.
+  sz = if first then add(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
+    else sub(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
+  cz = if first then sub(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
+    else add(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
+  sr = sine_poly(u, u2, u2h, u4)
+  cr = cosine_poly(u2, u2h, u4)
+  odd = (k >> 12) % 2 == 1
+  combine(wave, {field, m, negative, sz, cz, sr, cr, first, below, odd})
+)
+
+Parts = {field: Nat, m: U64, negative: Bool, sz: Wide, cz: Wide, sr: Wide, cr: Wide, first: Bool, below: Bool, odd: Bool}
+
+# `sin x = sin z cos 2pi r + cos z sin 2pi r` and `cos x = cos z cos 2pi r
+# - sin z sin 2pi r`, each with its sign.
+combine : (Wave, Parts) -> U64
+combine(Sine, {negative, sz, cz, sr, cr, first, below, odd, *}) ->
+  sine_sum(high(sz, cr), high(cz, sr), first != below, negative != odd)
+combine(Cosine, {field, m, sz, cz, sr, cr, first, below, odd, *}) ->
+  cosine_sum(field, m, high(cz, cr), high(sz, sr), first == below, odd != !first)
+
+sine_sum : (Wide, Wide, Bool, Bool) -> U64
+sine_sum(a, b, True, sign) -> to_pattern(add(a, b), sign)
+sine_sum(a, b, False, sign) if less(a, b) then to_pattern(sub(b, a), !sign)
+sine_sum(a, b, False, sign) -> to_pattern(sub(a, b), sign)
+
+cosine_sum : (Nat, U64, Wide, Wide, Bool, Bool) -> U64
+cosine_sum(field, m, c, s, True, sign) -> cosine_round(field, m, add(c, s), sign)
+cosine_sum(field, m, c, s, False, sign) if !less(s, c) then cosine_round(field, m, sub(s, c), !sign)
+cosine_sum(field, m, c, s, False, sign) -> cosine_round(field, m, sub(c, s), sign)
+
+# The four arguments where the cosine is too close to halfway for the
+# accurate path, with their correctly rounded results.
+cosine_round : (Nat, U64, Wide, Bool) -> U64
+cosine_round(field, m, c is (_, low), sign)
+  if low + 5 > 3 then to_pattern(c, sign)
+  else cosine_exception((U64.of_nat(field) << 52) | (m & 0xfffffffffffff)).ok_or(to_pattern(c, sign))
+
+cosine_exception : U64 -> Result(U64, [Ordinary])
+cosine_exception(0x3e88000000000009) -> Ok(0x3fefffffffffff70)
+cosine_exception(0x3e98000000000024) -> Ok(0x3feffffffffffdc0)
+cosine_exception(0x3ea8000000000090) -> Ok(0x3feffffffffff700)
+cosine_exception(0x3eb20000000000f3) -> Ok(0x3fefffffffffebc0)
+cosine_exception(_) -> Err(Ordinary)
+
+# `(-1)^sign r/2^128` rounded: the 53 bits from the leading one, up by one
+# where the next bit is set. `r` is at least `2^-61` (`2^128`), so the result
+# is normal.
+to_pattern : (Wide, Bool) -> U64
+to_pattern(r is (high, _), negative) -> (
+  shift = high.leading_zeros()
+  (_, top) = shift_down(r, 75 - shift)
+  (_, next) = shift_down(r, 74 - shift)
+  sign = if negative then 0x8000000000000000 else 0
+  sign + (U64.of_nat(1022 - shift) << 52) + (top - 0x10000000000000) + (next & 1)
+)
+
+# `sin(2pi r)` for `|r| <= 2^-14`, from `u = 8r`, `u2 = u^2`, its high
+# word `u2h` and `u4 = u^4`, all scaled by `2^128`.
+sine_poly : (Wide, Wide, U64, Wide) -> Wide
+sine_poly(u, u2, u2h, u4) -> (
+  (_, c3) = entry(sine_coefficients, 3)
+  sh = high(sub(entry(sine_coefficients, 2), product(c3, u2h)), u4)
+  s = sub(entry(sine_coefficients, 0), high(entry(sine_coefficients, 1), u2))
+  high(add(s, sh), u)
+)
+
+# `cos(2pi r)`, from the same powers as `sine_poly`.
+cosine_poly : (Wide, U64, Wide) -> Wide
+cosine_poly(u2, u2h, u4) -> (
+  (_, c4) = entry(cosine_coefficients, 4)
+  sh = sub(entry(cosine_coefficients, 3), product(u2h, c4))
+  sh2 = sub(entry(cosine_coefficients, 2), high(sh, u2))
+  s = sub(entry(cosine_coefficients, 0), high(entry(cosine_coefficients, 1), u2))
+  add(s, high(sh2, u4))
+)
+
+entry : (List(U64), Nat) -> Wide
+entry(table, i) -> (table.get(2 * i).ok_or(0), table.get(2 * i + 1).ok_or(0))
+
+# `1/(2pi)` rounded down to 1216 bits: word `i` holds the bits from
+# `2^-(64i - 63)` to `2^-64i`, and word 0 the integer part.
+inverse_two_pi : List(U64)
+inverse_two_pi = [
+  0x0000000000000000, 0x28be60db9391054a, 0x7f09d5f47d4d3770, 0x36d8a5664f10e410,
+  0x7f9458eaf7aef158, 0x6dc91b8e909374b8, 0x01924bba82746487, 0x3f877ac72c4a69cf,
+  0xba208d7d4baed121, 0x3a671c09ad17df90, 0x4e64758e60d4ce7d, 0x272117e2ef7e4a0e,
+  0xc7fe25fff7816603, 0xfbcbc462d6829b47, 0xdb4d9fb3c9f2c26d, 0xd3d18fd9a797fa8b,
+  0x5d49eeb1faf97c5e, 0xcf41ce7de294a4ba, 0x9afed7ec47e35742, 0x1580cc11bf1edaea,
+]
+
+# For `j < 128`, entries `4j` to `4j + 3` are `sin(j pi/2^7)` and
+# `cos(j pi/2^7)`, each as a high and a low binary64.
+coarse : List(U64)
+coarse = [
+  0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000,
+  0x3f992155f7a3667e, 0xbbfb1d63091a0130, 0x3feffd886084cd0d, 0xbc81354d4556e4cb,
+  0x3fa91f65f10dd814, 0xbc2912bd0d569a90, 0x3feff621e3796d7e, 0xbc6c57bc2e24aa15,
+  0x3fb2d52092ce19f6, 0xbc49a088a8bf6b2c, 0x3fefe9cdad01883a, 0x3c6521ecd0c67e35,
+  0x3fb917a6bc29b42c, 0xbc3e2718d26ed688, 0x3fefd88da3d12526, 0xbc887df6378811c7,
+  0x3fbf564e56a9730e, 0x3c4a2704729ae56d, 0x3fefc26470e19fd3, 0x3c81ec8668ecacee,
+  0x3fc2c8106e8e613a, 0x3c513000a89a11e0, 0x3fefa7557f08a517, 0xbc87a0a8ca13571f,
+  0x3fc5e214448b3fc6, 0x3c6531ff779ddac6, 0x3fef8764fa714ba9, 0x3c7ab256778ffcb6,
+  0x3fc8f8b83c69a60b, 0xbc626d19b9ff8d82, 0x3fef6297cff75cb0, 0x3c7562172a361fd3,
+  0x3fcc0b826a7e4f63, 0xbc1af1439e521935, 0x3fef38f3ac64e589, 0xbc7d7bafb51f72e6,
+  0x3fcf19f97b215f1b, 0xbc642deef11da2c4, 0x3fef0a7efb9230d7, 0x3c752c7adc6b4989,
+  0x3fd111d262b1f677, 0x3c7824c20ab7aa9a, 0x3feed740e7684963, 0x3c7e82c791f59cc2,
+  0x3fd294062ed59f06, 0xbc75d28da2c4612d, 0x3fee9f4156c62dda, 0x3c8760b1e2e3f81e,
+  0x3fd4135c94176601, 0x3c70c97c4afa2518, 0x3fee6288ec48e112, 0xbc616b56f2847754,
+  0x3fd58f9a75ab1fdd, 0xbc1efdc0d58cf620, 0x3fee212104f686e5, 0xbc8014c76c126527,
+  0x3fd7088530fa459f, 0xbc744b19e0864c5d, 0x3feddb13b6ccc23c, 0x3c883c37c6107db3,
+  0x3fd87de2a6aea963, 0xbc672cedd3d5a610, 0x3fed906bcf328d46, 0x3c7457e610231ac2,
+  0x3fd9ef7943a8ed8a, 0x3c66da81290bdbab, 0x3fed4134d14dc93a, 0xbc84ef5295d25af2,
+  0x3fdb5d1009e15cc0, 0x3c65b362cb974183, 0x3feced7af43cc773, 0xbc5e7b6bb5ab58ae,
+  0x3fdcc66e9931c45e, 0x3c56850e59c37f8f, 0x3fec954b213411f5, 0xbc52fb761e946603,
+  0x3fde2b5d3806f63b, 0x3c5e0d891d3c6841, 0x3fec38b2f180bdb1, 0xbc76e0b1757c8d07,
+  0x3fdf8ba4dbf89aba, 0xbc32ec1fc1b776b8, 0x3febd7c0ac6f952a, 0xbc8825a732ac700a,
+  0x3fe073879922ffee, 0xbc8a5a014347406c, 0x3feb728345196e3e, 0xbc8bc69f324e6d61,
+  0x3fe11eb3541b4b23, 0xbc8ef23b69abe4f1, 0x3feb090a58150200, 0xbc8926da300ffcce,
+  0x3fe1c73b39ae68c8, 0x3c8b25dd267f6600, 0x3fea9b66290ea1a3, 0x3c39f630e8b6dac8,
+  0x3fe26d054cdd12df, 0xbc85da743ef3770c, 0x3fea29a7a0462782, 0xbc7128bb015df175,
+  0x3fe30ff7fce17035, 0xbc6efcc626f74a6f, 0x3fe9b3e047f38741, 0xbc830ee286712474,
+  0x3fe3affa292050b9, 0x3c7e3e25e3954964, 0x3fe93a22499263fb, 0x3c83d419a920df0b,
+  0x3fe44cf325091dd6, 0x3c68076a2cfdc6b3, 0x3fe8bc806b151741, 0xbc82c5e12ed1336d,
+  0x3fe4e6cabbe3e5e9, 0x3c63c293edceb327, 0x3fe83b0e0bff976e, 0xbc76f420f8ea3475,
+  0x3fe57d69348ceca0, 0xbc875720992bfbb2, 0x3fe7b5df226aafaf, 0xbc70f537acdf0ad7,
+  0x3fe610b7551d2cdf, 0xbc7251b352ff2a37, 0x3fe72d0837efff96, 0x3c80d4ef0f1d915c,
+  0x3fe6a09e667f3bcd, 0xbc8bdd3413b26456, 0x3fe6a09e667f3bcd, 0xbc8bdd3413b26456,
+  0x3fe72d0837efff96, 0x3c80d4ef0f1d915c, 0x3fe610b7551d2cdf, 0xbc7251b352ff2a37,
+  0x3fe7b5df226aafaf, 0xbc70f537acdf0ad7, 0x3fe57d69348ceca0, 0xbc875720992bfbb2,
+  0x3fe83b0e0bff976e, 0xbc76f420f8ea3475, 0x3fe4e6cabbe3e5e9, 0x3c63c293edceb327,
+  0x3fe8bc806b151741, 0xbc82c5e12ed1336d, 0x3fe44cf325091dd6, 0x3c68076a2cfdc6b3,
+  0x3fe93a22499263fb, 0x3c83d419a920df0b, 0x3fe3affa292050b9, 0x3c7e3e25e3954964,
+  0x3fe9b3e047f38741, 0xbc830ee286712474, 0x3fe30ff7fce17035, 0xbc6efcc626f74a6f,
+  0x3fea29a7a0462782, 0xbc7128bb015df175, 0x3fe26d054cdd12df, 0xbc85da743ef3770c,
+  0x3fea9b66290ea1a3, 0x3c39f630e8b6dac8, 0x3fe1c73b39ae68c8, 0x3c8b25dd267f6600,
+  0x3feb090a58150200, 0xbc8926da300ffcce, 0x3fe11eb3541b4b23, 0xbc8ef23b69abe4f1,
+  0x3feb728345196e3e, 0xbc8bc69f324e6d61, 0x3fe073879922ffee, 0xbc8a5a014347406c,
+  0x3febd7c0ac6f952a, 0xbc8825a732ac700a, 0x3fdf8ba4dbf89aba, 0xbc32ec1fc1b776b8,
+  0x3fec38b2f180bdb1, 0xbc76e0b1757c8d07, 0x3fde2b5d3806f63b, 0x3c5e0d891d3c6841,
+  0x3fec954b213411f5, 0xbc52fb761e946603, 0x3fdcc66e9931c45e, 0x3c56850e59c37f8f,
+  0x3feced7af43cc773, 0xbc5e7b6bb5ab58ae, 0x3fdb5d1009e15cc0, 0x3c65b362cb974183,
+  0x3fed4134d14dc93a, 0xbc84ef5295d25af2, 0x3fd9ef7943a8ed8a, 0x3c66da81290bdbab,
+  0x3fed906bcf328d46, 0x3c7457e610231ac2, 0x3fd87de2a6aea963, 0xbc672cedd3d5a610,
+  0x3feddb13b6ccc23c, 0x3c883c37c6107db3, 0x3fd7088530fa459f, 0xbc744b19e0864c5d,
+  0x3fee212104f686e5, 0xbc8014c76c126527, 0x3fd58f9a75ab1fdd, 0xbc1efdc0d58cf620,
+  0x3fee6288ec48e112, 0xbc616b56f2847754, 0x3fd4135c94176601, 0x3c70c97c4afa2518,
+  0x3fee9f4156c62dda, 0x3c8760b1e2e3f81e, 0x3fd294062ed59f06, 0xbc75d28da2c4612d,
+  0x3feed740e7684963, 0x3c7e82c791f59cc2, 0x3fd111d262b1f677, 0x3c7824c20ab7aa9a,
+  0x3fef0a7efb9230d7, 0x3c752c7adc6b4989, 0x3fcf19f97b215f1b, 0xbc642deef11da2c4,
+  0x3fef38f3ac64e589, 0xbc7d7bafb51f72e6, 0x3fcc0b826a7e4f63, 0xbc1af1439e521935,
+  0x3fef6297cff75cb0, 0x3c7562172a361fd3, 0x3fc8f8b83c69a60b, 0xbc626d19b9ff8d82,
+  0x3fef8764fa714ba9, 0x3c7ab256778ffcb6, 0x3fc5e214448b3fc6, 0x3c6531ff779ddac6,
+  0x3fefa7557f08a517, 0xbc87a0a8ca13571f, 0x3fc2c8106e8e613a, 0x3c513000a89a11e0,
+  0x3fefc26470e19fd3, 0x3c81ec8668ecacee, 0x3fbf564e56a9730e, 0x3c4a2704729ae56d,
+  0x3fefd88da3d12526, 0xbc887df6378811c7, 0x3fb917a6bc29b42c, 0xbc3e2718d26ed688,
+  0x3fefe9cdad01883a, 0x3c6521ecd0c67e35, 0x3fb2d52092ce19f6, 0xbc49a088a8bf6b2c,
+  0x3feff621e3796d7e, 0xbc6c57bc2e24aa15, 0x3fa91f65f10dd814, 0xbc2912bd0d569a90,
+  0x3feffd886084cd0d, 0xbc81354d4556e4cb, 0x3f992155f7a3667e, 0xbbfb1d63091a0130,
+  0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+  0x3feffd886084cd0d, 0xbc81354d4556e4cb, 0xbf992155f7a3667e, 0x3bfb1d63091a0130,
+  0x3feff621e3796d7e, 0xbc6c57bc2e24aa15, 0xbfa91f65f10dd814, 0x3c2912bd0d569a90,
+  0x3fefe9cdad01883a, 0x3c6521ecd0c67e35, 0xbfb2d52092ce19f6, 0x3c49a088a8bf6b2c,
+  0x3fefd88da3d12526, 0xbc887df6378811c7, 0xbfb917a6bc29b42c, 0x3c3e2718d26ed688,
+  0x3fefc26470e19fd3, 0x3c81ec8668ecacee, 0xbfbf564e56a9730e, 0xbc4a2704729ae56d,
+  0x3fefa7557f08a517, 0xbc87a0a8ca13571f, 0xbfc2c8106e8e613a, 0xbc513000a89a11e0,
+  0x3fef8764fa714ba9, 0x3c7ab256778ffcb6, 0xbfc5e214448b3fc6, 0xbc6531ff779ddac6,
+  0x3fef6297cff75cb0, 0x3c7562172a361fd3, 0xbfc8f8b83c69a60b, 0x3c626d19b9ff8d82,
+  0x3fef38f3ac64e589, 0xbc7d7bafb51f72e6, 0xbfcc0b826a7e4f63, 0x3c1af1439e521935,
+  0x3fef0a7efb9230d7, 0x3c752c7adc6b4989, 0xbfcf19f97b215f1b, 0x3c642deef11da2c4,
+  0x3feed740e7684963, 0x3c7e82c791f59cc2, 0xbfd111d262b1f677, 0xbc7824c20ab7aa9a,
+  0x3fee9f4156c62dda, 0x3c8760b1e2e3f81e, 0xbfd294062ed59f06, 0x3c75d28da2c4612d,
+  0x3fee6288ec48e112, 0xbc616b56f2847754, 0xbfd4135c94176601, 0xbc70c97c4afa2518,
+  0x3fee212104f686e5, 0xbc8014c76c126527, 0xbfd58f9a75ab1fdd, 0x3c1efdc0d58cf620,
+  0x3feddb13b6ccc23c, 0x3c883c37c6107db3, 0xbfd7088530fa459f, 0x3c744b19e0864c5d,
+  0x3fed906bcf328d46, 0x3c7457e610231ac2, 0xbfd87de2a6aea963, 0x3c672cedd3d5a610,
+  0x3fed4134d14dc93a, 0xbc84ef5295d25af2, 0xbfd9ef7943a8ed8a, 0xbc66da81290bdbab,
+  0x3feced7af43cc773, 0xbc5e7b6bb5ab58ae, 0xbfdb5d1009e15cc0, 0xbc65b362cb974183,
+  0x3fec954b213411f5, 0xbc52fb761e946603, 0xbfdcc66e9931c45e, 0xbc56850e59c37f8f,
+  0x3fec38b2f180bdb1, 0xbc76e0b1757c8d07, 0xbfde2b5d3806f63b, 0xbc5e0d891d3c6841,
+  0x3febd7c0ac6f952a, 0xbc8825a732ac700a, 0xbfdf8ba4dbf89aba, 0x3c32ec1fc1b776b8,
+  0x3feb728345196e3e, 0xbc8bc69f324e6d61, 0xbfe073879922ffee, 0x3c8a5a014347406c,
+  0x3feb090a58150200, 0xbc8926da300ffcce, 0xbfe11eb3541b4b23, 0x3c8ef23b69abe4f1,
+  0x3fea9b66290ea1a3, 0x3c39f630e8b6dac8, 0xbfe1c73b39ae68c8, 0xbc8b25dd267f6600,
+  0x3fea29a7a0462782, 0xbc7128bb015df175, 0xbfe26d054cdd12df, 0x3c85da743ef3770c,
+  0x3fe9b3e047f38741, 0xbc830ee286712474, 0xbfe30ff7fce17035, 0x3c6efcc626f74a6f,
+  0x3fe93a22499263fb, 0x3c83d419a920df0b, 0xbfe3affa292050b9, 0xbc7e3e25e3954964,
+  0x3fe8bc806b151741, 0xbc82c5e12ed1336d, 0xbfe44cf325091dd6, 0xbc68076a2cfdc6b3,
+  0x3fe83b0e0bff976e, 0xbc76f420f8ea3475, 0xbfe4e6cabbe3e5e9, 0xbc63c293edceb327,
+  0x3fe7b5df226aafaf, 0xbc70f537acdf0ad7, 0xbfe57d69348ceca0, 0x3c875720992bfbb2,
+  0x3fe72d0837efff96, 0x3c80d4ef0f1d915c, 0xbfe610b7551d2cdf, 0x3c7251b352ff2a37,
+  0x3fe6a09e667f3bcd, 0xbc8bdd3413b26456, 0xbfe6a09e667f3bcd, 0x3c8bdd3413b26456,
+  0x3fe610b7551d2cdf, 0xbc7251b352ff2a37, 0xbfe72d0837efff96, 0xbc80d4ef0f1d915c,
+  0x3fe57d69348ceca0, 0xbc875720992bfbb2, 0xbfe7b5df226aafaf, 0x3c70f537acdf0ad7,
+  0x3fe4e6cabbe3e5e9, 0x3c63c293edceb327, 0xbfe83b0e0bff976e, 0x3c76f420f8ea3475,
+  0x3fe44cf325091dd6, 0x3c68076a2cfdc6b3, 0xbfe8bc806b151741, 0x3c82c5e12ed1336d,
+  0x3fe3affa292050b9, 0x3c7e3e25e3954964, 0xbfe93a22499263fb, 0xbc83d419a920df0b,
+  0x3fe30ff7fce17035, 0xbc6efcc626f74a6f, 0xbfe9b3e047f38741, 0x3c830ee286712474,
+  0x3fe26d054cdd12df, 0xbc85da743ef3770c, 0xbfea29a7a0462782, 0x3c7128bb015df175,
+  0x3fe1c73b39ae68c8, 0x3c8b25dd267f6600, 0xbfea9b66290ea1a3, 0xbc39f630e8b6dac8,
+  0x3fe11eb3541b4b23, 0xbc8ef23b69abe4f1, 0xbfeb090a58150200, 0x3c8926da300ffcce,
+  0x3fe073879922ffee, 0xbc8a5a014347406c, 0xbfeb728345196e3e, 0x3c8bc69f324e6d61,
+  0x3fdf8ba4dbf89aba, 0xbc32ec1fc1b776b8, 0xbfebd7c0ac6f952a, 0x3c8825a732ac700a,
+  0x3fde2b5d3806f63b, 0x3c5e0d891d3c6841, 0xbfec38b2f180bdb1, 0x3c76e0b1757c8d07,
+  0x3fdcc66e9931c45e, 0x3c56850e59c37f8f, 0xbfec954b213411f5, 0x3c52fb761e946603,
+  0x3fdb5d1009e15cc0, 0x3c65b362cb974183, 0xbfeced7af43cc773, 0x3c5e7b6bb5ab58ae,
+  0x3fd9ef7943a8ed8a, 0x3c66da81290bdbab, 0xbfed4134d14dc93a, 0x3c84ef5295d25af2,
+  0x3fd87de2a6aea963, 0xbc672cedd3d5a610, 0xbfed906bcf328d46, 0xbc7457e610231ac2,
+  0x3fd7088530fa459f, 0xbc744b19e0864c5d, 0xbfeddb13b6ccc23c, 0xbc883c37c6107db3,
+  0x3fd58f9a75ab1fdd, 0xbc1efdc0d58cf620, 0xbfee212104f686e5, 0x3c8014c76c126527,
+  0x3fd4135c94176601, 0x3c70c97c4afa2518, 0xbfee6288ec48e112, 0x3c616b56f2847754,
+  0x3fd294062ed59f06, 0xbc75d28da2c4612d, 0xbfee9f4156c62dda, 0xbc8760b1e2e3f81e,
+  0x3fd111d262b1f677, 0x3c7824c20ab7aa9a, 0xbfeed740e7684963, 0xbc7e82c791f59cc2,
+  0x3fcf19f97b215f1b, 0xbc642deef11da2c4, 0xbfef0a7efb9230d7, 0xbc752c7adc6b4989,
+  0x3fcc0b826a7e4f63, 0xbc1af1439e521935, 0xbfef38f3ac64e589, 0x3c7d7bafb51f72e6,
+  0x3fc8f8b83c69a60b, 0xbc626d19b9ff8d82, 0xbfef6297cff75cb0, 0xbc7562172a361fd3,
+  0x3fc5e214448b3fc6, 0x3c6531ff779ddac6, 0xbfef8764fa714ba9, 0xbc7ab256778ffcb6,
+  0x3fc2c8106e8e613a, 0x3c513000a89a11e0, 0xbfefa7557f08a517, 0x3c87a0a8ca13571f,
+  0x3fbf564e56a9730e, 0x3c4a2704729ae56d, 0xbfefc26470e19fd3, 0xbc81ec8668ecacee,
+  0x3fb917a6bc29b42c, 0xbc3e2718d26ed688, 0xbfefd88da3d12526, 0x3c887df6378811c7,
+  0x3fb2d52092ce19f6, 0xbc49a088a8bf6b2c, 0xbfefe9cdad01883a, 0xbc6521ecd0c67e35,
+  0x3fa91f65f10dd814, 0xbc2912bd0d569a90, 0xbfeff621e3796d7e, 0x3c6c57bc2e24aa15,
+  0x3f992155f7a3667e, 0xbbfb1d63091a0130, 0xbfeffd886084cd0d, 0x3c81354d4556e4cb,
+]
+
+# As `coarse`, for `sin(j pi/2^14)` and `cos(j pi/2^14)`.
+fine : List(U64)
+fine = [
+  0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000,
+  0x3f2921fb51aeb57c, 0xbbca6e1d4916c435, 0x3feffffff621619c, 0xbc87507dbbbd8fe6,
+  0x3f3921fb49ee4ea6, 0x3bde894d744a453e, 0x3fefffffd8858675, 0xbc879f0e54748eab,
+  0x3f42d97c6dc23a75, 0xbbd1c27727253849, 0x3fefffffa72c6e9d, 0x3c7ffa0e2a0e5c29,
+  0x3f4921fb2aecb360, 0x3be876157e566b4c, 0x3fefffff62161a34, 0xbc6136dcb1f9b9c4,
+  0x3f4f6a79d8965eba, 0xbbea2a951670a396, 0x3fefffff09428963, 0x3c82f505fba9c0b0,
+  0x3f52d97c396f8497, 0xbbd45cb4cc3d0fb1, 0x3feffffe9cb1bc62, 0x3c70fe9fa3478ec9,
+  0x3f55fdbb7af33fbb, 0x3bec0c37a5d5101d, 0x3feffffe1c63b373, 0x3c8a50f155e87e56,
+  0x3f5921faaee6472e, 0xbbfee52e284a9df8, 0x3feffffd88586ee6, 0x3c81af64f173ae5b,
+  0x3f5c4639d358815a, 0x3ba0ffa0e86b4dcc, 0x3feffffce08fef16, 0x3c592e420a03bf59,
+  0x3f5f6a78e659d4b6, 0x3bfcb8a9b355ac80, 0x3feffffc250a346a, 0x3c7d099c02280c58,
+  0x3f61475bf2fd13e2, 0xbc04ae6ded9797cc, 0x3feffffb55c73f56, 0x3c8ee2ae1596963a,
+  0x3f62d97b6824b087, 0xbc09dae69dd4f97f, 0x3feffffa72c7105b, 0xbc8564ec4a452371,
+  0x3f646b9ad1abb397, 0xbbfac1b1950e9dc6, 0x3feffff97c09a803, 0xbc7961ec991858f1,
+  0x3f65fdba2e9a1066, 0x3bff1ed8abaaa608, 0x3feffff8718f06e7, 0x3c6793938ee3fc9a,
+  0x3f678fd97df7ba51, 0xbc02f2580c9ba856, 0x3feffff753572dac, 0xbc65df4d689b3227,
+  0x3f6921f8becca4ba, 0x3c02ba407bcab5b2, 0x3feffff621621d02, 0xbc76acfcebc82813,
+  0x3f6ab417f020c310, 0x3be7fb6c9ae3781a, 0x3feffff4dbafd5a6, 0xbc8d017de84ebc3f,
+  0x3f6c463710fc08c9, 0xbbff621bbef801cf, 0x3feffff382405860, 0xbc2f949383d834e0,
+  0x3f6dd85620666965, 0x3be5a1a4ecd8345a, 0x3feffff21513a606, 0x3c7ee48b39cc31cf,
+  0x3f6f6a751d67d871, 0xbc066bdef183ff59, 0x3feffff09429bf7a, 0xbc8cabd3ded13a63,
+  0x3f707e4a038424c1, 0x3c07e6886ed9bec7, 0x3fefffeeff82a5a7, 0x3c86efc1cf23e273,
+  0x3f7147596e27d81f, 0xbc1bbfe9edba714a, 0x3fefffed571e5989, 0x3c8151c0e15503cf,
+  0x3f721068ce230028, 0x3c06ce44ca79798d, 0x3fefffeb9afcdc25, 0x3c632c5af9456b9f,
+  0x3f72d97822f996bc, 0x3c13e5a15ed6aa3e, 0x3fefffe9cb1e2e8d, 0xbc810f44663fd601,
+  0x3f73a2876c2f95c0, 0x3c003f5805a36f7e, 0x3fefffe7e78251de, 0x3c889b8834c8800c,
+  0x3f746b96a948f720, 0xbbe3fbff884c87da, 0x3fefffe5f0294744, 0x3c85e809bdc855fc,
+  0x3f7534a5d9c9b4d0, 0xbc18653d3b3f3bf5, 0x3fefffe3e5130ff5, 0x3c68d94f3d6ca2d6,
+  0x3f75fdb4fd35c8cb, 0xbc14b73d73e9b437, 0x3fefffe1c63fad33, 0x3c8429d08eb02c47,
+  0x3f76c6c413112d15, 0xbc0c66913985b2a8, 0x3fefffdf93af204e, 0xbc74ade22d9f9483,
+  0x3f778fd31adfdbba, 0xbbf03bf7bee2893d, 0x3fefffdd4d616aa0, 0xbc8422710e8c8595,
+  0x3f7858e21425cecf, 0xbc05af2befb31c3c, 0x3fefffdaf3568d90, 0x3c599c62dc3a22ac,
+  0x3f7921f0fe670071, 0x3bfab967fe6b7a9b, 0x3fefffd8858e8a92, 0x3c8359c71883bcf7,
+  0x3f79eaffd9276ac8, 0xbc1558e4e5ccafc7, 0x3fefffd604096326, 0xbc37d6bdd1c1f436,
+  0x3f7ab40ea3eb0803, 0xbbc7fe2a8e15f257, 0x3fefffd36ec718d7, 0xbc75c59ffcfba7e4,
+  0x3f7b7d1d5e35d25d, 0x3c19cfe67f192cd7, 0x3fefffd0c5c7ad3d, 0xbc819d99906d21e9,
+  0x3f7c462c078bc41b, 0x3c19f6db9a6ada3c, 0x3fefffce090b21fc, 0xbc80389138f7e5ef,
+  0x3f7d0f3a9f70d78c, 0xbbea08e48b732df4, 0x3fefffcb389178c4, 0x3c72883b1fe7d578,
+  0x3f7dd84925690709, 0xbc10441c939bd6da, 0x3fefffc8545ab352, 0x3c861157c68f984b,
+  0x3f7ea15798f84cf7, 0xbc1bd41d0fe0c595, 0x3fefffc55c66d36f, 0xbc5ab98d6fcf9cd6,
+  0x3f7f6a65f9a2a3c6, 0xbc1de8c48783f3ae, 0x3fefffc250b5daef, 0xbc813b48657081cd,
+  0x3f8019ba237602f9, 0xbc22479c7145927d, 0x3fefffbf3147cbb3, 0xbc86a078c1216e21,
+  0x3f807e41402c3701, 0xbbc93e58a2a04d27, 0x3fefffbbfe1ca7a8, 0xbc7698b82e41cfae,
+  0x3f80e2c852b5eb46, 0xbc29b8495e4ec41d, 0x3fefffb8b73470c8, 0xbc8bc4e4be396442,
+  0x3f81474f5ad51d17, 0xbc1a0fb850f9330d, 0x3fefffb55c8f2917, 0x3c86af540576eb51,
+  0x3f81abd6584bc9cb, 0x3c221b927d9670cc, 0x3fefffb1ee2cd2a9, 0xbc73ee83959a5f1d,
+  0x3f82105d4adbeec0, 0x3c24e6ed5742dcf7, 0x3fefffae6c0d6f9a, 0xbc7102fd2cb5b720,
+  0x3f8274e43247895a, 0xbc046ca3539434ea, 0x3fefffaad6310214, 0x3c8b8629443a759a,
+  0x3f82d96b0e509703, 0xbc01e9131ff52dc9, 0x3fefffa72c978c4f, 0xbc822cb000328f91,
+  0x3f833df1deb9152d, 0x3c1f5fb935dbf892, 0x3fefffa36f41108b, 0x3c655d1c829905c6,
+  0x3f83a278a3430152, 0xbc02c26d82855518, 0x3fefff9f9e2d9118, 0x3c6102f90f3495e0,
+  0x3f8406ff5bb058f1, 0x3c26e66ff4bcd327, 0x3fefff9bb95d1050, 0x3c87fb680db05f83,
+  0x3f846b8607c31993, 0x3c291d1ac2a2ced6, 0x3fefff97c0cf909b, 0xbc6b418b1f88cf02,
+  0x3f84d00ca73d40c8, 0xbc2fae7469c8dbd1, 0x3fefff93b485146b, 0xbc843e02406fb373,
+  0x3f85349339e0cc25, 0xbbfec016ea8e8f27, 0x3fefff8f947d9e3f, 0xbc42cefd02ebe75c,
+  0x3f859919bf6fb94b, 0xbc11ca7261e51e18, 0x3fefff8b60b930a3, 0x3c797dbe1fdcab90,
+  0x3f85fda037ac05e1, 0xbc2ff59bf4b574ee, 0x3fefff871937ce2f, 0xbc638dae49f0be32,
+  0x3f866226a257af95, 0x3c23cd7a66dfafc8, 0x3fefff82bdf97986, 0xbc6507b1e2913e3b,
+  0x3f86c6acff34b421, 0x3c0b03798bbe7197, 0x3fefff7e4efe3558, 0x3c6ebe425d873a16,
+  0x3f872b334e051144, 0x3c1caf2df425ef35, 0x3fefff79cc460462, 0xbc86c8d94412b92a,
+  0x3f878fb98e8ac4c8, 0xbc2555202816f3a5, 0x3fefff7535d0e96b, 0xbc7c5727ff41299b,
+  0x3f87f43fc087cc7d, 0x3c200a2a3a85d253, 0x3fefff708b9ee748, 0xbc37ff8f5cefe85a,
+  0x3f8858c5e3be2640, 0xbc1ee9c7105192d8, 0x3fefff6bcdb000da, 0xbc665348e4f5cd16,
+  0x3f88bd4bf7efcff3, 0x3c066640846e6109, 0x3fefff66fc04390d, 0x3c877f5704f2756c,
+  0x3f8921d1fcdec784, 0x3c29878ebe836d9d, 0x3fefff62169b92db, 0x3c85dda3c81fbd0d,
+  0x3f898657f24d0aea, 0x3c211d4d1d1806d2, 0x3fefff5d1d761149, 0x3c0e7b86f31e2875,
+  0x3f89eaddd7fc9825, 0xbc15adb5adfd3669, 0x3fefff581093b768, 0xbc83eeee9513ae4c,
+  0x3f8a4f63adaf6d3e, 0xbbff838d8dd726dc, 0x3fefff52eff48855, 0xbc6514532e82de3f,
+  0x3f8ab3e973278849, 0x3c235b145a18353c, 0x3fefff4dbb98873a, 0x3c8857663dc92252,
+  0x3f8b186f2826e765, 0xbc26b3b32921e88c, 0x3fefff48737fb74e, 0xbc5d462b0c1681e7,
+  0x3f8b7cf4cc6f88b8, 0xbc132c6a46235330, 0x3fefff4317aa1bd2, 0xbc86a0039355b637,
+  0x3f8be17a5fc36a75, 0x3c0c404548edfc51, 0x3fefff3da817b814, 0xbc82b464e14730c0,
+  0x3f8c45ffe1e48ad9, 0x3c04060e4bd32e79, 0x3fefff3824c88f6f, 0xbc8ed820f3fe6980,
+  0x3f8caa855294e82b, 0x3bdeca8fa79834de, 0x3fefff328dbca549, 0xbc86ca1af321dc1c,
+  0x3f8d0f0ab19680bd, 0xbbfe9c612f8a4102, 0x3fefff2ce2f3fd15, 0xbc762ccf8bdb122f,
+  0x3f8d738ffeab52ec, 0xbc1c110bc5257c8c, 0x3fefff27246e9a52, 0xbc416d6346f3f55f,
+  0x3f8dd81539955d20, 0xbc2eaf6d880c7f01, 0x3fefff21522c808b, 0x3c7a190e2d2eaf6e,
+  0x3f8e3c9a62169dcb, 0x3c26666333e35e32, 0x3fefff1b6c2db358, 0xbc7f4664a9ad833c,
+  0x3f8ea11f77f1136e, 0xbc17a617506aacb8, 0x3fefff157272365b, 0x3c644ef643864760,
+  0x3f8f05a47ae6bc91, 0xbbf0935bb936be66, 0x3fefff0f64fa0d45, 0xbc7ac9acb9bb8d2d,
+  0x3f8f6a296ab997cb, 0xbc2f2943d8fe7033, 0x3fefff0943c53bd1, 0xbc847399f361d158,
+  0x3f8fceae472ba3bc, 0xbbf3a08b18043960, 0x3fefff030ed3c5c7, 0xbc82504b1dc047e8,
+  0x3f90199987ff6f89, 0x3c38daccef2e2556, 0x3feffefcc625aefb, 0x3c4fbb0dd6af1603,
+  0x3f904bdbe27aa444, 0x3c30c87a06c6956d, 0x3feffef669bafb4e, 0xbc5b5a4e5318177b,
+  0x3f907e1e32e86f72, 0xbc3f40145dde0463, 0x3feffeeff993aeac, 0xbc599db334be163b,
+  0x3f90b0607929d07a, 0x3c2f989b780d54e7, 0x3feffee975afcd0e, 0xbc82df82b9320ecd,
+  0x3f90e2a2b51fc6ce, 0xbc22ca118aaa212f, 0x3feffee2de0f5a78, 0x3c59daa217acc1b0,
+  0x3f9114e4e6ab51e2, 0x3c110d53d5e0ffc5, 0x3feffedc32b25afc, 0xbbfbb89d7b0d4487,
+  0x3f9147270dad7133, 0x3c08769e00e01800, 0x3feffed57398d2b7, 0xbc80bb0db6384cf3,
+  0x3f9179692a072443, 0x3c3d40c977f2fe27, 0x3feffecea0c2c5d2, 0xbc87a22a10e4cb4f,
+  0x3f91abab3b996a9d, 0xbc3e21a2ef2391d3, 0x3feffec7ba303882, 0x3c7b209ec7100e1a,
+  0x3f91dded424543ce, 0x3c22ecdb3d03a70b, 0x3feffec0bfe12f0a, 0x3c78b1483b4090ed,
+  0x3f92102f3debaf6f, 0xbc145a1ea37e10ea, 0x3feffeb9b1d5adb7, 0x3c8d5b363c2f4370,
+  0x3f9242712e6dad1c, 0x3c30317d8ce1d1b9, 0x3feffeb2900db8e4, 0x3c618f6a66301d60,
+  0x3f9274b313ac3c7a, 0x3c3b29e49acf7e7e, 0x3feffeab5a8954f6, 0x3c80652cfe4cebfa,
+  0x3f92a6f4ed885d35, 0xbc35a8a13d8f9966, 0x3feffea411488660, 0x3c8b77e2735c69f9,
+  0x3f92d936bbe30efd, 0x3c2b5f91ee371d64, 0x3feffe9cb44b51a1, 0x3c75b43366df6670,
+  0x3f930b787e9d518d, 0x3c3b620c940df42a, 0x3feffe954391bb43, 0x3c7ddd5377beef1a,
+  0x3f933dba359824a6, 0xbc26c4020b5f32a8, 0x3feffe8dbf1bc7de, 0xbc8cc391831cbcd0,
+  0x3f936ffbe0b4880e, 0x3c24b88026f4e07b, 0x3feffe8626e97c13, 0x3c7cdb27525fcaf7,
+  0x3f93a23d7fd37b96, 0xbc3dd9e849a0a5d5, 0x3feffe7e7afadc94, 0xbc8db1225b06b02c,
+  0x3f93d47f12d5ff12, 0x3c3add51eab25dd4, 0x3feffe76bb4fee1a, 0xbc60c43dae9e89c6,
+  0x3f9406c0999d1263, 0xbc2cf7cbeea1ddcf, 0x3feffe6ee7e8b56e, 0x3c57ecac48a7b7bc,
+  0x3f9439021409b56c, 0x3c181352c74c7ae2, 0x3feffe6700c53764, 0xbc84f502302afd49,
+  0x3f946b4381fce81b, 0x3c3ff9f89fb65be3, 0x3feffe5f05e578db, 0xbc7b71f7469ecc13,
+  0x3f949d84e357aa66, 0xbc29143373e36698, 0x3feffe56f7497ec0, 0xbc8ddf92a8d40b30,
+  0x3f94cfc637fafc48, 0xbc3a3541bb15d5ba, 0x3feffe4ed4f14e0a, 0x3c7e48478b2f0ba1,
+  0x3f9502077fc7ddc5, 0x3c325236a8347d96, 0x3feffe469edcebbf, 0x3c88fc7557d6bc53,
+  0x3f953448ba9f4eeb, 0x3c2e6adde30ec695, 0x3feffe3e550c5cf0, 0xbc858fb3ae72192e,
+  0x3f956689e8624fce, 0xbc2b967a2d3ee5b3, 0x3feffe35f77fa6b8, 0xbc6a7661b121429a,
+  0x3f9598cb08f1e089, 0x3c356f9c34c216b4, 0x3feffe2d8636ce41, 0x3c6b4243168ab5a4,
+  0x3f95cb0c1c2f0142, 0x3c3c2c42ac4d436c, 0x3feffe250131d8c0, 0x3c8ed2d09d5789d3,
+  0x3f95fd4d21fab226, 0xbc20c0a91c37851c, 0x3feffe1c6870cb77, 0x3c889aa14768323e,
+  0x3f962f8e1a35f369, 0xbc344ab93e20133f, 0x3feffe13bbf3abb3, 0x3c86721eee289b1d,
+  0x3f9661cf04c1c548, 0x3c33d6cc7ce6ff57, 0x3feffe0afbba7ece, 0x3c66ecd981464044,
+  0x3f96940fe17f280b, 0xbc384bf8988cc420, 0x3feffe0227c54a2d, 0x3c8eeed1d70e13e2,
+  0x3f96c650b04f1bfe, 0x3ba53e382471fa0c, 0x3feffdf940141344, 0xbc8a63fc248c2dac,
+  0x3f96f8917112a179, 0x3c3b6de0ad6e9445, 0x3feffdf044a6df8f, 0xbc8798cfb498d8b1,
+  0x3f972ad223aab8dd, 0xbc3cf17a0ad13b4a, 0x3feffde7357db499, 0x3c409337deb3ff5a,
+  0x3f975d12c7f86290, 0xbc307d8473495aae, 0x3feffdde129897f9, 0x3c844e8786dedb6b,
+  0x3f978f535ddc9f04, 0x3c2b194ad9b1aa97, 0x3feffdd4dbf78f52, 0x3c8216679a26323d,
+  0x3f97c193e5386eb4, 0x3c0725118c2860e7, 0x3feffdcb919aa053, 0xbc755c1ce37ae6f6,
+  0x3f97f3d45decd222, 0x3c32fe8cfe80809d, 0x3feffdc23381d0b6, 0x3c600d15f9603fed,
+  0x3f982614c7dac9db, 0x3c0e95f011ac18c6, 0x3feffdb8c1ad2643, 0x3c7e79471744a0cb,
+  0x3f98585522e35674, 0xbc3d5a766c5894c1, 0x3feffdaf3c1ca6ce, 0xbc79c0f0834fa422,
+  0x3f988a956ee7788a, 0x3c219dfbd12ff726, 0x3feffda5a2d05835, 0x3c86dbc405ff8e25,
+  0x3f98bcd5abc830c7, 0xbc3f7d609f14a311, 0x3feffd9bf5c84066, 0xbc835167a6ce828d,
+  0x3f98ef15d9667fda, 0xbc3668dc9ba82a70, 0x3feffd9235046557, 0xbc7c3c6e16616fb2,
+]
+
+# The tables of 128-bit words below hold each as two, high half first.
+#
+# `sin(pi i/2^6) * 2^128` for `i <= 32`, the last capped at `2^128 - 1`.
+sines : List(U64)
+sines = [
+  0x0000000000000000, 0x0000000000000000, 0x0c8fb2f886ec09f3, 0x76a17954b2b7c517,
+  0x1917a6bc29b42be1, 0xd8e72d912977ee71, 0x259020dd1cc27444, 0xc002a2684781f080,
+  0x31f17078d34c156c, 0x9732300393f33614, 0x3e33f2f642be355e, 0x90887712e9dc9663,
+  0x4a5018bb567c16a2, 0xd725d3b9ed35fbaa, 0x563e69d6ac7f73f8, 0x408fca9cc277fc1f,
+  0x61f78a9abaa58b46, 0x98916152cf7eee1c, 0x6d744027857300ad, 0x9b165cba0c171818,
+  0x78ad74e01bd8ec78, 0x362474f1a105878f, 0x839c3cc917ff6cb4, 0xbfd79717f2880abf,
+  0x8e39d9cd73464364, 0xbba4cfecbff54867, 0x987fbfe70b81a708, 0x19cec845ac87a5c6,
+  0xa267992848eeb0c0, 0x3b5167ee359a234e, 0xabeb49a46764fd15, 0x1becda8089c1a94c,
+  0xb504f333f9de6484, 0x597d89b3754abe9f, 0xbdaef913557d76f0, 0xac85320f528d6d5d,
+  0xc5e40358a8ba05a7, 0x43da25d99267326b, 0xcd9f023f9c3a059e, 0x23af31db7179a4aa,
+  0xd4db3148750d1819, 0xf630e8b6dac83e69, 0xdb941a28cb71ec87, 0x2c19b63253da43fc,
+  0xe1c5978c05ed8691, 0xf4e8a8372f8c5810, 0xe76bd7a1e63b9786, 0x125129529d48a92f,
+  0xec835e79946a3145, 0x7e610231ac1d6181, 0xf1090827b43725fd, 0x67127db35b287316,
+  0xf4fa0ab6316ed2ec, 0x163c5c7f03b718c5, 0xf853f7dc9186b952, 0xc7adc6b4988891bb,
+  0xfb14be7fbae58156, 0x2172a361fd2a722f, 0xfd3aabf84528b50b, 0xeae6bd951c1dabbe,
+  0xfec46d1e89292cf0, 0x41390efdc726e9ef, 0xffb10f1bcb6bef1d, 0x421e8edaaf59453e,
+  0xffffffffffffffff, 0xffffffffffffffff,
+]
+
+# `sin(pi i/2^12) * 2^128` for `i < 64`.
+fine_sines : List(U64)
+fine_sines = [
+  0x0000000000000000, 0x0000000000000000, 0x003243f655d966c0, 0xc3b0abf2b35a62f8,
+  0x006487eabb991cb6, 0x11ad1d7b5620834a, 0x0096cbdb41258434, 0xc4a32c4560d01e70,
+  0x00c90fc5f66525d2, 0x57480f7956b64707, 0x00fb53a8eb3ec385, 0x328421cf8014d698,
+  0x012d97822f996bc4, 0xf96857b5aa8f6208, 0x015fdb4fd35c8caa, 0xd230a30592f25049,
+  0x01921f0fe6700711, 0xab967fe6b7a9b037, 0x01c462c078bc41b6, 0x7db6e69ab68f0d10,
+  0x01f6a65f9a2a3c58, 0x85cede1f0314607b, 0x0228e9eb5aa3a2d9, 0x7c11ebc1b33cafb5,
+  0x025b2d61ca12e05d, 0xc2dd9c015a46e767, 0x028d70c0f863326c, 0x8e8d6151676ae94d,
+  0x02bfb406f580bc10, 0x053205a54588f0ab, 0x02f1f731d15898f5, 0x556febf4862da970,
+  0x03243a3f9bd8f08c, 0xc3c75f41b6ce7aa8, 0x03567d2e64f10929, 0xad8a2d0c1a9e3a8c,
+  0x0388bffc3c915b22, 0x80c1c97a65cf2291, 0x03bb02a732aba3f0, 0xa8493bf9c07f7765,
+  0x03ed452d5732f950, 0x6b5e1380c7e6bddb, 0x041f878cba1bdc60, 0xbfeba221fb9d05be,
+  0x0451c9c36b5c4cc3, 0x0ed3c01c030008bb, 0x04840bcf7aebdbba, 0xe97857207bc589da,
+  0x04b64daef8c3bf4d, 0xafc8f71b8eb233ee, 0x04e88f5ff4dee562, 0x2617b65f5a2a8f5a,
+  0x051ad0e07f3a06df, 0xf9f89fb65be2a455, 0x054d122ea7d3bacf, 0x356ef187634a531d,
+  0x057f53487eac8977, 0x9fab71e43d71e2b7, 0x05b1942c13c6ff80, 0x0a9f1c1238fd05d5,
+  0x05e3d4d77727c10d, 0x8ca56cd8d54b97f0, 0x06161548b8d59ce2, 0xa58993a76b3f4ffe,
+  0x0648557de8d99f7e, 0x4e29cf6e5fed0679, 0x067a9575173f263a, 0xf1fc3edb7a0f1757,
+  0x06acd52c5413f26d, 0x51b86c83422cbab4, 0x06df14a1af683c83, 0x4e68e062eb177e2d,
+  0x071153d3394ec722, 0x9c28010f1c93a252, 0x074392bf01dcf247, 0x5bcb8fd41cb1096f,
+  0x0775d163192ace62, 0x9ac20c033d7f5cc3, 0x07a80fbd8f532f78, 0xb8654aa824578975,
+  0x07da4dcc7473c03f, 0xb00590e675e4e556, 0x080c8b8dd8ad153d, 0x46f0804dae5f13ba,
+  0x083ec8ffcc22bfe5, 0x1db725856ff8c284, 0x087106205efb61b6, 0xa3f67ad05a5be69e,
+  0x08a342eda160bf5a, 0xede5b1068d174bea, 0x08d57f65a37fd3c2, 0x6aed92d34c17df54,
+  0x0907bb867588e342, 0x7c8c5732d89e910b, 0x0939f74e27af8eb2, 0xecc93966728e412d,
+  0x096c32baca2ae68b, 0x437b2dd49d5fca3c, 0x099e6dca6d357dff, 0xf9a60c93317892c4,
+  0x09d0a87b210d7e1f, 0x8a318ba775fd7b04, 0x0a02e2caf5f4b8ef, 0x5f3d645e787b94f2,
+  0x0a351cb7fc30bc88, 0x9b56007d16d4ad5a, 0x0a675640440ae634, 0xbdcd0d6bb4b9cd3e,
+  0x0a998f61ddd0758a, 0x217954ed6093c44c, 0x0acbc81ad9d29f88, 0x55213c653bfb79b7,
+  0x0afe00694866a1b4, 0x4cd34d2751c2e1da, 0x0b30384b39e5d534, 0x6b7029d39efd7682,
+  0x0b626fbebeadc1ec, 0x63a95642f565102f, 0x0b94a6c1e7203198, 0xefb8391d83d6da18,
+  0x0bc6dd52c3a342eb, 0x5f10bfca3d646401, 0x0bf9136f64a17ca4, 0xf9530f050886d756,
+  0x0c2b4915da89e0b2, 0x35bfac0f965612e2, 0x0c5d7e4435cfff45, 0xc6718c1dfd2aa612,
+]
+
+# `cos(pi i/2^12) * 2^128` for `i < 64`, the first capped at `2^128 - 1`.
+cosines : List(U64)
+cosines = [
+  0xffffffffffffffff, 0xffffffffffffffff, 0xfffffb10b0d19f76, 0x491a703231e0a12e,
+  0xffffec42c3773235, 0xec9e2e75cb525f2c, 0xffffd3963882d553, 0x6276b75b91de105e,
+  0xffffb10b10e80e95, 0x3031437d7eccb9df, 0xffff84a14dfbcc6a, 0x858425d8b397dee6,
+  0xffff4e58f17465de, 0x177338053fd93920, 0xffff0e31fd699a85, 0x3a11d60588d8b96e,
+  0xfffec42c7454926b, 0x38e310779edfec68, 0xfffe7048590fddf8, 0xedd8e1034213f22b,
+  0xfffe1285aed775d8, 0x96f351efc65556cf, 0xfffdaae47948bad5, 0xea80aedd6a19710f,
+  0xfffd3964bc6275ba, 0x69fff9ae0dedb047, 0xfffcbe067c84d725, 0xf3a703b987eca44a,
+  0xfffc38c9be717763, 0x928db07a0e70ba36, 0xfffba9ae874b563a, 0x8d800bed6653dcba,
+  0xfffb10b4dc96dabb, 0xb47903f7a19f8ee2, 0xfffa6ddcc439d30a, 0xecc7b9244a48eb19,
+  0xfff9c126447b7424, 0xfbe18032d0016082, 0xfff90a91640459a1, 0x90e2d2eaf6da4d1e,
+  0xfff84a1e29de8571, 0x8cc193c5d508e13f, 0xfff77fcc9d755f99, 0x89332d07a713477e,
+  0xfff6ab9cc695b5e8, 0x9e4938f661aa140c, 0xfff5cd8ead6dbbab, 0x66c785e86dfbb75f,
+  0xfff4e5a25a8d095b, 0x43366df666fd54ff, 0xfff3f3d7d6e49c49, 0xdbb49f29fa872a83,
+  0xfff2f82f2bc6d648, 0xe08b96133ecce0bd, 0xfff1f2a862e77d4e, 0x098a31bcda3def20,
+  0xfff0e343865bbb13, 0x5428ed0647c9e5d1, 0xffefca00a09a1cb3, 0x807b6e7a4a723dae,
+  0xffeea6dfbc7a9242, 0xccf344c647917821, 0xffed79e0e5366e63, 0xf0f7cb05bde024f1,
+  0xffec4304266865d9, 0x5657552366961732, 0xffeb02498c0c8f12, 0x9195e99fbca2f10a,
+  0xffe9b7b1228061b6, 0x191df31aaa6f7f45, 0xffe8633af682b627, 0x3b57790bf77b6b2d,
+  0xffe704e71533c508, 0x53aa9423bb0adc21, 0xffe59cb58c1526b9, 0x3e71f7d99688082a,
+  0xffe42aa66909d2d2, 0x0be28fbec7cfb8a6, 0xffe2aeb9ba561f99, 0xf1ed54343fe7be24,
+  0xffe128ef8e9fc17a, 0x7d209f32d42d864e, 0xffdf9947f4edca6f, 0x008e6ee05573d420,
+  0xffddffc2fca8a970, 0x44bd28b8d85b530a, 0xffdc5c60b59a29dc, 0x75a8951fc304b914,
+  0xffdaaf212fed72db, 0x4fd8f038449ec436, 0xffd8f8047c2f06be, 0x8c9611f0b1d8f023,
+  0xffd7370aab4cc25e, 0x8d3cd437dc7fa9d2, 0xffd56c33ce95dc73, 0x45bd035edb0a65f5,
+  0xffd3977ff7bae4e9, 0x664649b4d541b9c5, 0xffd1b8ef38cdc433, 0xc42aac754bedcfde,
+  0xffcfd081a441ba99, 0x01fd552bf146b4a6, 0xffcdde374ceb5f7d, 0x76f487bb853a6989,
+  0xffcbe2104600a0a9, 0x5595ca3f421ae09c, 0xffc9dc0ca318c18b, 0x11b369083a7a62e5,
+  0xffc7cc2c782c5a76, 0x05c2a6019679e41f, 0xffc5b26fd99557dd, 0x579207cfe424dcb7,
+  0xffc38ed6dc0ef98b, 0x1c676208aa3be545, 0xffc1616194b5d1d3, 0xbc8d54e81d94f831,
+  0xffbf2a101907c4c5, 0x965827f33d906c7c, 0xffbce8e27ee40754, 0xe0aa07fcb29eef39,
+  0xffba9dd8dc8b1e83, 0xccfed60a91097c48, 0xffb848f3489ede86, 0xe907d9a298ab1feb,
+  0xffb5ea31da2269e5, 0xbfdfce09aea7ac02, 0xffb38194a87a3097, 0xbadfe70a1ef51116,
+]
+
+# `sin(2pi/8 u)` for `u < 2^-11` to `2^-128.6`: the coefficients of `u`,
+# `-u^3` and `u^5` scaled by `2^128`, and of `-u^7` by `2^64`.
+sine_coefficients : List(U64)
+sine_coefficients = [
+  0xc90fdaa22168c234, 0xc4c6628b80dbed80,
+  0x14abbce625be52be, 0xabb8e5506ca45b03,
+  0x00a335e33bad570e, 0x044c54995bb97635,
+  0x0000000000000000, 0x000265a5999d06c4,
+]
+
+# `cos(2pi/8 u)` for `u < 2^-11` to `2^-128`: the coefficients of `1`,
+# `-u^2`, `u^4` and `-u^6` scaled by `2^128`, and of `u^8` by `2^64`.
+cosine_coefficients : List(U64)
+cosine_coefficients = [
+  0xffffffffffffffff, 0xffffffffffffffff,
+  0x4ef4f326f9177969, 0x2b71366cbcf0b096,
+  0x040f07c206d6b0ec, 0xd4c9076e3db78fed,
+  0x00155d3c7e3cbef9, 0xeec6962368fb7c41,
+  0x0000000000000000, 0x00003c3e845b5510,
+]

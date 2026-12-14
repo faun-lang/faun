@@ -44,8 +44,12 @@ of them at both widths, with expected values from the host FPU.
   the two compose to the identity. `to_fixed`, `to_exponent` and
   `to_precision` round the exact value once at the chosen digit.
 
-The standard library has no transcendental functions: no `exp`, `log` or
-`sin`.
+`F64` has `sin` and `cos`, correctly rounded for every input like the
+operations above: `sin(x)` is the exact sine of `x` rounded once, to
+nearest, ties to even. A huge argument is reduced exactly, so `1.0e22.sin()`
+is `-0.8522008497671888`. A NaN or an infinity gives the NaN, and
+`(-0.0).sin()` is `-0.0`. `F32` has neither, and the standard library has no
+other transcendental function: no `exp`, `log` or `tan`.
 
 ## Equality and order
 
@@ -74,6 +78,14 @@ AArch64 and wasm32 emit the machine's instruction for a recognized call,
 and constant folding uses the compiler's host arithmetic. ARMv6-M and the
 6502 run the definitions, as does every unrecognized operation: `fma`, `of_decimal`, the other
 conversions and the text. Each of those costs thousands of instructions.
+
+`sin` and `cos` in `std/float/trig.fn` are ordinary source, built on the
+recognized operations and `U64` arithmetic, so no target has an instruction
+for them and none is needed. On x86-64 they cost about 250 instructions a
+call for `|x| <= 3`, against glibc's 90, and about 400 for `|x|` up to
+`1e300`, where glibc takes 470. Rarely, near a hard case, a slower exact
+path takes about 2,200. Using either adds about 20 KB to an image, and both
+about 25 KB.
 
 A stale table recognizes nothing, and a program is only slower for it. The
 expectations in `examples/floats/` run twice, once compiled for the machine
@@ -152,6 +164,19 @@ The cost is speed wherever recognition does not reach: an unrecognized
 operation costs thousands of instructions, and ARMv6-M and the
 6502 emit an instruction for none. With every operation in its loop recognized, n-body's
 x86-64 code uses `addsd`, `mulsd`, `divsd` and `sqrtsd`.
+
+### Why are `sin` and `cos` correctly rounded?
+
+So they return the same bits on every target and in constant folding, as
+the other operations do. A libm's `sin` is usually within one unit in the
+last place, and libms differ in which inputs they miss, so a result would
+depend on the machine. No target has a usable instruction: SSE2, AArch64
+and wasm have none, and x87's `fsin` reduces with a 66-bit pi. The code is
+a port of CORE-MATH's `sin` and `cos` (MIT), which proved correct rounding
+for every input: a fast path with an error bound, and an exact path when
+the bound cannot decide the rounding. The port is checked bit for bit
+against CORE-MATH over its worst cases. CORE-MATH's exact products use
+`fma`, and here they use Dekker's product, since `fma` is not recognized.
 
 ### Why not contract `a * b + c` into an `fma`?
 
