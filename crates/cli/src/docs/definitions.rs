@@ -13,6 +13,8 @@ pub(crate) struct Definition {
     pub source: String,
     pub examples: Vec<String>,
     pub lines: Lines,
+    /// Where its name is first written.
+    pub name_span: Span,
     /// Where the source is read online, when that is known.
     pub link: Option<String>,
 }
@@ -198,6 +200,7 @@ fn start(source: &str, name: Span, span: Span) -> Open {
         definition: Definition {
             name: name.text(source).to_owned(),
             comment: comment_above(source, span.start),
+            name_span: name,
             ..Definition::default()
         },
         span,
@@ -294,6 +297,7 @@ mod tests {
                     "expect double(0) == 0".to_owned()
                 ],
                 lines: Lines { first: 2, last: 3 },
+                name_span: Span::new(13, 19),
                 link: None,
             }]
         );

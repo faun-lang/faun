@@ -3,13 +3,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use crate::support::Package;
 
-fn document(entry: &Path, output: &Path, options: &[&str]) {
+fn faun_docs(entry: &Path, output: &Path, options: &[&str]) -> Output {
     let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std");
-    let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
+    Command::new(env!("CARGO_BIN_EXE_faun"))
         .arg("docs")
         .args(options)
         .arg(entry)
@@ -17,7 +17,11 @@ fn document(entry: &Path, output: &Path, options: &[&str]) {
         .arg(output)
         .env("FAUN_STD", &standard)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn document(entry: &Path, output: &Path, options: &[&str]) {
+    let ran = faun_docs(entry, output, options);
     assert!(
         ran.status.success(),
         "{}",
@@ -34,7 +38,7 @@ fn documents_standard_library() {
     let scratch = Package::empty("standard-docs");
     let site = scratch.root().join("site");
     let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std");
-    document(&standard.join("std.fn"), &site, &[]);
+    document(&standard.join("std.fn"), &site, &["--deny-warnings"]);
     assert!(read(&site.join("index.html")).contains(r#"href="List.html""#));
     let list = read(&site.join("List.html"));
     assert!(list.contains(r#"id="map""#));
@@ -82,4 +86,24 @@ fn links_each_definition_to_its_lines() {
     let page = read(&site.join("Box.html"));
     assert!(page.contains(r#"href="https://example.com/boxes/blob/v1.0.0/boxes.fn#L7-L8""#));
     assert!(read(&site.join("index.html")).contains("boxes.fn#L17-L18"));
+}
+
+#[test]
+fn warns_of_public_definitions_without_comments() {
+    let scratch = Package::empty("bare-docs");
+    let entry = scratch.write(
+        "bare.fn",
+        "export {one}\n\none : Nat\none = helper\n\nhelper : Nat\nhelper = 1\n",
+    );
+    let site = scratch.root().join("site");
+    let warned = faun_docs(&entry, &site, &[]);
+    let stderr = String::from_utf8_lossy(&warned.stderr);
+    assert!(warned.status.success(), "{stderr}");
+    assert!(stderr.contains("`one` has no comment"), "{stderr}");
+    assert!(
+        !stderr.contains("`helper`"),
+        "a private definition needs none"
+    );
+    let denied = faun_docs(&entry, &site, &["--deny-warnings"]);
+    assert!(!denied.status.success());
 }
