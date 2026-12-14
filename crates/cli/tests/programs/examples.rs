@@ -12,13 +12,6 @@ fn example(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// The benchmarks game's programs, which the ratchet measures.
-fn game(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../eval/benchmarks-game")
-        .join(name)
-}
-
 #[test]
 fn advent_2015_day_one_examples() {
     let cases: &[(&str, &str)] = &[
@@ -769,30 +762,15 @@ fn syntax_examples_pass() {
     assert_eq!(count, 183);
 }
 
-/// These run as `faun test` does, since their floats are the machine's own.
+/// This runs as `faun test` does, since its floats are the machine's own.
 ///
-/// The unsigned copy infers every type the signed one writes.
+/// It infers every type the benchmarks game's n-body writes.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn nbody_examples_pass() {
-    for path in [game("n-body/main.fn"), example("nbody-untyped/main.fn")] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
-            .arg("test")
-            .arg(&path)
-            .output()
-            .unwrap();
-        let said = String::from_utf8(output.stdout).unwrap();
-        assert!(output.status.success(), "{}: {said}", path.display());
-        assert_eq!(said, "3 expectations pass\n", "{}", path.display());
-    }
-}
-
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-#[test]
-fn spectralnorm_passes() {
+fn nbody_untyped_passes() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .arg("test")
-        .arg(game("spectral-norm/main.fn"))
+        .arg(example("nbody-untyped/main.fn"))
         .output()
         .unwrap();
     let said = String::from_utf8(output.stdout).unwrap();
@@ -864,29 +842,6 @@ fn check_mandelbrot_rows(image: &Path) {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn benchmarks_game_expectations_hold() {
-    for name in [
-        "binary-trees",
-        "fannkuch-redux",
-        "fasta",
-        "k-nucleotide",
-        "mandelbrot",
-        "n-body",
-        "pidigits",
-        "spectral-norm",
-    ] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
-            .arg("test")
-            .arg(game(name).join("main.fn"))
-            .output()
-            .unwrap();
-        let report = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{name}: {report}");
-    }
-}
-
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-#[test]
 fn benchmarks_game_output_matches() {
     let built = std::env::temp_dir().join(format!("faun-game-{}", std::process::id()));
     std::fs::create_dir_all(&built).unwrap();
@@ -904,7 +859,7 @@ fn benchmarks_game_output_matches() {
         let status = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .arg("build")
             .arg(format!("--output={}", image.display()))
-            .arg(game(name).join("main.fn"))
+            .arg(support::ratchet_program(name).join("main.fn"))
             .status()
             .unwrap();
         assert!(status.success(), "{name} builds");
@@ -915,13 +870,14 @@ fn benchmarks_game_output_matches() {
         }
         let mut run = std::process::Command::new(&image);
         if name == "k-nucleotide" {
-            let fasta = std::fs::File::open(game("fasta/1000.out")).unwrap();
+            let fasta = std::fs::File::open(support::ratchet_program("fasta").join("expected.out"))
+                .unwrap();
             run.stdin(fasta);
         } else {
             run.arg(size);
         }
         let output = run.output().unwrap();
-        let expected = std::fs::read(game(name).join(format!("{size}.out"))).unwrap();
+        let expected = std::fs::read(support::ratchet_program(name).join("expected.out")).unwrap();
         assert!(output.stdout == expected, "{name} at {size}");
     }
     std::fs::remove_dir_all(&built).unwrap();

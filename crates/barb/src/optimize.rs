@@ -146,6 +146,7 @@ const SIMPLIFICATION: &[Pass] = &[
     ("inline", |program| {
         super::normalize::inline_with_identities(program, InlineLimits::for_program(program));
     }),
+    ("downward", super::downward::downward),
     ("prefixes", super::seed::prefixes),
     ("fuse", super::fuse::fuse),
     ("heads", super::head::heads),
@@ -168,6 +169,7 @@ const CLEANUP: &[Pass] = &[
     ("unreverse", super::reversed::unreversed),
     ("products", super::unpack::products),
     ("cleanup", super::cleanup::cleanup),
+    ("reread", super::normalize::reread),
 ];
 
 // Count callers only after sweeping unreachable definitions. Replacing a

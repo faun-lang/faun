@@ -113,6 +113,11 @@ chosen:
   Nothing is retained only to be released.
 - A parameter that its function neither keeps nor rebuilds is borrowed. The
   caller keeps its claim, and passing the value costs nothing.
+- A value laid out before the program runs, such as the empty buffer, counts
+  no claims. A constructor of a tagged union fills the slots it does not use with such
+  values. So a match that knows the tag, as `?` does on a `Result` a call
+  returned, releases nothing for the other constructors' slots. A slot is
+  known to hold one when every return reaching it does, under that tag.
 
 When the last claim on an object is released, the claims of its fields are
 released and its block returns to the heap. A release walks only the kinds

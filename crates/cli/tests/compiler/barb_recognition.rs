@@ -265,8 +265,7 @@ fn float_sign_keeps_signed_zero() {
 
 #[test]
 fn tree_facts_name_builder_and_reader() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../eval/benchmarks-game/binary-trees/main.fn");
+    let path = support::ratchet_program("binary-trees").join("main.fn");
     let program =
         faun_frontend::lower_to_barb(&path, &faun_driver::platform(&X86_64_LINUX)).unwrap();
     let optimized = faun_driver::optimize(program, &X86_64_LINUX);
