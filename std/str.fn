@@ -20,14 +20,16 @@ Str : List(U8).(
   empty = Str([])
   expect Str.empty == "" & Str.empty.is_empty()
 
+  # The two texts, one after the other.
   concat : (Str, Str) -> Str
   concat(Str(left), Str(right)) -> Str(left.concat(right))
   expect "foot".concat("ball") == "football"
 
-  # The text as a literal writes it: in double quotes, with `"`, `\`, a
-  # `$` opening `${`, and control characters escaped, so a string among a
-  # list's elements or a record's fields reads as one, `["a", "b, c"]`. A
-  # splice of a `Str` is its text, not this.
+  # The text as a literal writes it, in double quotes.
+  #
+  # It escapes `"`, `\`, a `$` opening `${`, and control characters escaped,
+  # so a string among a list's elements or a record's fields reads as one,
+  # `["a", "b, c"]`. A splice of a `Str` is its text, not this.
   to_str : Str -> Str
   to_str(Str(bytes)) -> (
     after = bytes.drop(1).append(0)
@@ -42,9 +44,11 @@ Str : List(U8).(
   expect "hi".to_utf8() == ['h', 'i']
   expect "é".to_utf8() == [0xc3, 0xa9]
 
+  # Byte order, which for UTF-8 is codepoint order.
+  #
   # Byte order: the first differing byte decides, and a string comes before
-  # every string extending it. UTF-8 keeps that codepoint order. It is not
-  # a collation.
+  # every string extending it. UTF-8 keeps that codepoint order. It is not a
+  # collation.
   cmp : (Str, Str) -> Order
   cmp(Str(left), Str(right)) -> bytes_cmp(left, right)
   expect "apple".cmp("banana") == Lt
@@ -90,6 +94,7 @@ Str : List(U8).(
   expect Str.from_utf8([0xc3, 0xa9]) == Ok("é")
   expect Str.from_utf8([0xff]) == Err(InvalidUtf8)
 
+  # Whether the text is `""`.
   is_empty : Str -> Bool
   is_empty(Str(bytes)) -> bytes.is_empty()
   expect "".is_empty() & !" ".is_empty()
@@ -101,16 +106,20 @@ Str : List(U8).(
   expect "ab".repeat(3) == "ababab"
   expect "ab".repeat(0) == ""
 
-  # The text with spaces after or before it to fill `width` characters,
-  # as `${value:<12}` and `${value:>7}` write. Text already that wide is
-  # left as it is. A character is a Unicode scalar: one a terminal shows
-  # two columns wide, or one joining its neighbour, still counts once.
+  # The text with spaces after it to fill `width` characters.
+  #
+  # `pad_start` puts them before it. They write what `${value:<12}` and
+  # `${value:>7}` write. Text already that wide is left as it is. A
+  # character is a Unicode scalar: one a terminal shows two columns wide, or
+  # one joining its neighbour, still counts once.
   pad_end : (Str, Nat) -> Str
   pad_end(text, width) -> text.concat(" ".repeat(width - scalars(text)))
   expect "ab".pad_end(4) == "ab  "
   expect "é".pad_end(3) == "é  "
   expect "🦌".pad_end(2) == "🦌 "
 
+  # `text` after enough spaces to make it `width` scalars long. A text
+  # that long already is returned unchanged.
   pad_start : (Str, Nat) -> Str
   pad_start(text, width) -> " ".repeat(width - scalars(text)).concat(text)
   expect "7".pad_start(3) == "  7"
@@ -120,12 +129,14 @@ Str : List(U8).(
   # anyway: no byte continuing a character equals a byte beginning one, so
   # a match never begins inside a character.
 
+  # Whether the text begins with `prefix`.
   starts_with : (Str, Str) -> Bool
   starts_with(Str(bytes), Str(prefix)) -> strip_prefix(bytes, prefix).is_ok()
   expect "prefix-body".starts_with("prefix")
   expect "anything".starts_with("")
   expect !"pre".starts_with("prefix")
 
+  # Whether the text ends with `suffix`.
   ends_with : (Str, Str) -> Bool
   ends_with(Str(bytes), Str(suffix)) -> bytes.drop(bytes.len() - suffix.len()) == suffix
   expect "file.txt".ends_with(".txt")
@@ -167,9 +178,10 @@ Str : List(U8).(
   expect "one::two::".split("::") == ["one", "two", ""]
   expect "".split(",") == [""]
 
-  # The lines, each without its end, which is `\n` or `\r\n`. A final line
-  # end ends the last line rather than beginning an empty one, and a `\r`
-  # anywhere else is kept.
+  # The lines, each without its end, which is `\n` or `\r\n`.
+  #
+  # A final line end ends the last line rather than beginning an empty one,
+  # and a `\r` anywhere else is kept.
   lines : Str -> List(Str)
   lines(Str(bytes)) -> lines_into(bytes, [], [])
   expect "one\ntwo\r\nthree\n".lines() == ["one", "two", "three"]

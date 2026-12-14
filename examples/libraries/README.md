@@ -6,6 +6,13 @@ the `expect` lines in the library's source, which the tests run. See
 [packages and imports](../../docs/language/forms/modules.md) for dependency
 setup.
 
+Libraries that other repositories use live in repositories of their own,
+and a package depends on one by the URL of a release's bundle, which each
+release's notes give: [base64](https://github.com/faun-lang/base64),
+[json](https://github.com/faun-lang/json),
+[md5](https://github.com/faun-lang/md5) and
+[sha256](https://github.com/faun-lang/sha256).
+
 - [ansi](ansi/README.md): Build ANSI terminal styling and cursor controls
   without assembling escape sequences by hand.
 - [chess](chess/README.md): FEN positions, legal moves and perft.
@@ -24,13 +31,10 @@ setup.
   smallest key comes out first.
 - [html](html/README.md): Build HTML values with named element and attribute
   constructors and escape text on rendering.
-- [json](json/README.md): JSON parsing and typed codecs.
 - [leftist](leftist/README.md): Use a persistent min-heap with a merge
   operation for combining priority queues.
 - [lru](lru/README.md): Keep a small, bounded cache and evict the least
   recently used entry when it fills.
-- [md5](md5/README.md): Compute an MD5 digest in one call or feed a message a
-  piece at a time.
 - [memoize](memoize/README.md): Reuse results of pure computations in a memo
   table you pass explicitly.
 - [parser](parser/README.md): Parse bytes with an explicit cursor, or apply
@@ -50,7 +54,6 @@ setup.
   through 3,999.
 - [select](select/README.md): Find ranked elements without sorting the whole
   list, or use the sibling sorting helpers.
-- [sha256](sha256/README.md): One-shot and incremental SHA-256.
 - [strings](strings/README.md): Find patterns and compare sequences of bytes,
   Unicode scalars, or any equatable elements.
 - [template](template/README.md): Compile small HTML templates into Faun

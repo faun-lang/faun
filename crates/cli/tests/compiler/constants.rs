@@ -4,7 +4,7 @@
 //! read, to be fused with what reads it.
 
 use crate::support::{Counted, Package, crc32, run_counting_fuel};
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 
 /// CRC-32 a byte at a time, through a table named inside the walk.
 ///
@@ -34,9 +34,9 @@ const CRC: &str = r"
 
 fn optimize_package(package: &Package) -> barb::Program {
     let program =
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
             .unwrap();
-    faun_driver::optimize(program, &X86_64Linux)
+    faun_driver::optimize(program, &X86_64_LINUX)
         .program()
         .clone()
 }

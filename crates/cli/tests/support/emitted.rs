@@ -84,7 +84,20 @@ impl Emitted {
     }
 
     pub(crate) fn of_target(stage: Stage, name: &str, source: &str) -> Self {
-        let target = targets::named(name).unwrap();
+        Self::built_for(stage, targets::named(name).unwrap(), source)
+    }
+
+    /// For x86-64 Linux at the instruction set level named `level`.
+    pub(crate) fn of_level(stage: Stage, level: &str, source: &str) -> Self {
+        let linux = targets::named("x86_64-linux").unwrap();
+        Self::built_for(stage, targets::at_level(linux, level).unwrap(), source)
+    }
+
+    fn built_for(
+        stage: Stage,
+        target: &'static dyn faun_machine::targets::Target,
+        source: &str,
+    ) -> Self {
         faun_standard::load();
         let package = Package::new("emitted", source);
         let platform = faun_driver::platform(target);

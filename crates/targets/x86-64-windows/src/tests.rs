@@ -2,11 +2,11 @@
 
 use faun_machine::targets::Target;
 
-use crate::X86_64Windows;
+use crate::X86_64_WINDOWS;
 
 #[test]
 fn image_has_pe_headers_and_only_used_imports() {
-    let image = X86_64Windows.emit(&faun_machine::programs::hello_world());
+    let image = X86_64_WINDOWS.emit(&faun_machine::programs::hello_world());
     assert_eq!(&image[..2], b"MZ");
     assert_eq!(&image[64..70], b"PE\0\0\x64\x86");
     assert_eq!(image.len() % 0x200, 0);
@@ -17,14 +17,14 @@ fn image_has_pe_headers_and_only_used_imports() {
 
 #[test]
 fn build_repeats() {
-    let build = || X86_64Windows.emit(&faun_machine::programs::hello_world());
+    let build = || X86_64_WINDOWS.emit(&faun_machine::programs::hello_world());
     assert_eq!(build(), build());
 }
 
 #[test]
 fn empty_buffer_takes_no_room_in_image() {
     let mut program = faun_machine::programs::hello_world();
-    let small = X86_64Windows.emit(&program).len();
+    let small = X86_64_WINDOWS.emit(&program).len();
     program.global(&vec![0; 1 << 20]);
-    assert_eq!(X86_64Windows.emit(&program).len(), small);
+    assert_eq!(X86_64_WINDOWS.emit(&program).len(), small);
 }

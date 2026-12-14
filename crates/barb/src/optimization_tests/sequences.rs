@@ -1475,6 +1475,51 @@ fn two_readers_share_a_filter_only_when_both_finish_it() {
         });
         cases.push(id);
     }
+    check_readers(p, &w, kept, cases);
+}
+
+#[test]
+fn a_branching_fold_can_come_before_a_sum_or_a_length() {
+    let (mut p, w) = walks();
+    let kept = filter_at_least(&mut p, &w);
+    let length = crate::sequence::write_length(&mut p, w.list, w.nat);
+    let count = p.declare("count_positive", &[w.list, w.nat], w.nat);
+    p.define(count, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            b.match_(fields[0], w.nat, |b, tag, _| {
+                let next = if tag == w.zero {
+                    args[1]
+                } else {
+                    b.con(w.succ, &[args[1]])
+                };
+                b.call(count, &[fields[1], next])
+            })
+        })
+    });
+    let mut cases = Vec::new();
+    for reader in [length, w.total, count] {
+        let id = p.declare("summary", &[w.list], w.bool_);
+        p.define(id, |b, args| {
+            let nil = b.con(w.nil, &[]);
+            let zero = b.con(w.zero, &[]);
+            let xs = b.call(kept, &[args[0], zero, nil]);
+            let positives = b.call(count, &[xs, zero]);
+            let other = if reader == length {
+                b.call(length, &[xs])
+            } else {
+                b.call(reader, &[xs, zero])
+            };
+            b.call(w.less_than, &[positives, other])
+        });
+        cases.push(id);
+    }
+    check_readers(p, &w, kept, cases);
+}
+
+fn check_readers(mut p: Program, w: &Walks, kept: FnId, cases: Vec<FnId>) {
     crate::fixture::enter(&mut p, &cases);
     validate(&p).unwrap();
     let original = p.clone();
@@ -1482,7 +1527,7 @@ fn two_readers_share_a_filter_only_when_both_finish_it() {
     validate(&p).unwrap();
     for (id, retained) in cases.into_iter().zip([false, false, true]) {
         assert_eq!(callees(&p, id).contains(&kept), retained);
-        for values in [&[][..], &[1], &[2], &[4, 0, 9, 1]] {
+        for values in [&[][..], &[1], &[0], &[2], &[4, 0, 9, 1]] {
             let args = vec![w.list_of(&original, values)];
             let expected = run(&original, id, args.clone(), &mut vec![]);
             assert_eq!(run(&p, id, args, &mut vec![]), expected, "{values:?}");

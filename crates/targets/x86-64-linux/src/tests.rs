@@ -2,7 +2,7 @@
 use faun_machine::targets::Target;
 use faun_x86_64::{Allocated, FramePointers, Options};
 
-use crate::X86_64Linux;
+use crate::{X86_64_LINUX, X86_64Linux};
 use shared::{narrow, wide};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -23,7 +23,7 @@ mod faun;
 #[path = "../../../machine/tests/support/backend.rs"]
 mod shared;
 
-const TARGET: X86_64Linux = X86_64Linux;
+const TARGET: X86_64Linux = X86_64_LINUX;
 const RUNNER: Option<&str> = None;
 
 fn allocate(program: &faun_machine::ir::Program) -> Result<Allocated, String> {

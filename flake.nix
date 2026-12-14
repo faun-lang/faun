@@ -35,6 +35,37 @@
         ];
       # Unicorn is the processor the armv6m-mkr1010 tests run images on.
       testPython = pkgs: pkgs.python3.withPackages (python: [ python.unicorn ]);
+      # The libraries the programs the tests build depend on by URL, in
+      # examples/ and in faun-lang/examples: the sandbox the package's tests
+      # run in has no network, so each bundle is fetched here and unpacked
+      # where the compiler's cache keeps it, named by the hash its URL ends
+      # in. A program that moves to another release needs its bundle here.
+      bundles = [
+        {
+          url = "https://github.com/faun-lang/json/releases/download/v0.1.0/GECTUpMRkmX7P1X8jYC6sZ8ani1RnUGYkx8KT1QjouAo.tar.zst";
+          hash = "sha256-Tk+5dnKBdtsL4t0hHWNcAZZAEsq04UkN+bJ8TtAmfE8=";
+        }
+        {
+          url = "https://github.com/faun-lang/md5/releases/download/v0.1.0/9xLpXe5MwH6eanqwbFmBw7V9FTQQo63h731WfxSmztvd.tar.zst";
+          hash = "sha256-AwgJG3qrtiXvOePambthFogZM/6HqxqJvOQ25/rEsAU=";
+        }
+        {
+          url = "https://github.com/faun-lang/sha256/releases/download/v0.1.0/41n8XomV6vZvoPxLWEq33W6cQm2iSNGNYVLHVUCUBwT4.tar.zst";
+          hash = "sha256-aZR9WuAdaM6ZgWS0V4t83XPO5aHGpWUdDNAxUJdF5GE=";
+        }
+      ];
+      unpackBundles =
+        pkgs:
+        nixpkgs.lib.concatMapStrings (
+          bundle:
+          let
+            directory = "$FAUN_CACHE/packages/${nixpkgs.lib.removeSuffix ".tar.zst" (baseNameOf bundle.url)}";
+          in
+          ''
+            mkdir -p "${directory}"
+            tar --zstd -xf ${pkgs.fetchurl bundle} -C "${directory}"
+          ''
+        ) bundles;
     in
     {
       packages = forAllSystems (
@@ -59,12 +90,17 @@
               "--workspace"
               "--no-fail-fast"
             ];
-            nativeCheckInputs = testTools pkgs ++ [ (testPython pkgs) ];
+            nativeCheckInputs = testTools pkgs ++ [
+              (testPython pkgs)
+              pkgs.zstd
+            ];
             # wasmtime keeps a cache under the home, which the sandbox has
             # none of.
             preCheck = ''
               export HOME=$(mktemp -d)
-            '';
+              export FAUN_CACHE=$(mktemp -d)
+            ''
+            + unpackBundles pkgs;
             postCheck =
               let
                 flags = "--offline --profile release --target ${pkgs.stdenv.hostPlatform.rust.rustcTargetSpec}";
