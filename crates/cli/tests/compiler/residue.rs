@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::support::Package;
 use faun_machine::ir::Residue;
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 
 const TOTAL: &str = r#"
     total : Nat -> Nat
@@ -29,16 +29,16 @@ impl Counted {
     }
 
     fn of_file(entry: &Path) -> Self {
-        let barb = crate::support::lower_to_barb(entry, &X86_64Linux).unwrap();
-        let barb = faun_driver::optimize(barb, &X86_64Linux);
+        let barb = crate::support::lower_to_barb(entry, &X86_64_LINUX).unwrap();
+        let barb = faun_driver::optimize(barb, &X86_64_LINUX);
         let mut rows = Vec::new();
         let mut row = |pass: &'static str, program: &faun_machine::ir::Program| {
             rows.push((pass, Residue::of(program)));
         };
         let machine =
-            faun_machine::lower_to_machine_ir_watched(&barb, &X86_64Linux.routines(), &mut row)
+            faun_machine::lower_to_machine_ir_watched(&barb, &X86_64_LINUX.routines(), &mut row)
                 .unwrap();
-        X86_64Linux.prepare_watched(&machine, &mut row).unwrap();
+        X86_64_LINUX.prepare_watched(&machine, &mut row).unwrap();
         Self(rows)
     }
 

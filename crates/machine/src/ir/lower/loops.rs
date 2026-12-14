@@ -116,13 +116,32 @@ fn extends_literal_join(
     byte_join(demand, earlier, bytes) && program.constant(value).constructor() == push
 }
 
-/// A target without native floating-point instructions uses the routine body.
+/// A target without native floating-point instructions uses the routine body,
+/// as does one without `fma` for it.
 pub(super) fn float_here(
     facts: &barb::Facts,
     routines: &Routines,
     id: barb::FnId,
 ) -> Option<barb::float::Float> {
-    facts.float(id).filter(|_| routines.floats())
+    facts.float(id).filter(|float| {
+        routines.floats()
+            && (float.operation != barb::float::Operation::Fma
+                || routines.fused() == crate::platform::Fused::Native)
+    })
+}
+
+/// A recognized `fma` that runs the instruction where the processor has
+/// it and its body elsewhere.
+pub(super) fn float_detected(
+    facts: &barb::Facts,
+    routines: &Routines,
+    id: barb::FnId,
+) -> Option<barb::float::Float> {
+    facts.float(id).filter(|float| {
+        routines.floats()
+            && float.operation == barb::float::Operation::Fma
+            && routines.fused() == crate::platform::Fused::Detected
+    })
 }
 
 pub(super) fn is_intrinsic(facts: &barb::Facts, routines: &Routines, id: barb::FnId) -> bool {

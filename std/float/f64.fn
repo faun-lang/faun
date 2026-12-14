@@ -7,7 +7,7 @@
 import int {Pos, NegSucc}
 import float.format {
   add_unpacked, binary64, div_unpacked, exponent, fixed,
-  fma_unpacked, from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
+  fused, from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
   precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, unpack,
   Unpacked.*,
 }
@@ -251,9 +251,15 @@ F64 : U64.(
   mul(x, y) -> wrap64(mul_unpacked(binary64, unpack64(x), unpack64(y)))
   expect 1.5 * 2.0 == 3.0
 
-  # `x * y + z` with one rounding of the exact result.
+  # `x * y + z` with one rounding of the exact result. Where a factor is
+  # zero or not finite the product is exact, and so is `x * y` where the
+  # addend is zero; otherwise the sum is computed on words.
   fma : (F64, F64, F64) -> F64
-  fma(x, y, z) -> wrap64(fma_unpacked(binary64, unpack64(x), unpack64(y), unpack64(z)))
+  fma(x, y, z)
+    if is_zero(x) | is_zero(y) | !is_finite(x) | !is_finite(y) then x * y + z
+    if is_zero(z) then x * y
+    if !is_finite(z) then z
+    else fused64(x, y, z)
   expect 1.5.fma(2.0, 0.5) == 3.5
 
   # `x / y`, correctly rounded.
@@ -288,9 +294,9 @@ F64 : U64.(
   cos : F64 -> F64
   cos(x)
     if field64(x) < 996 then F64(0x3ff0000000000000)
-    if field64(x) < 1054 then cosine_moderate(positive64(x))
+    if field64(x) < 1054 then cosine_moderate(x.abs())
     if field64(x) == 2047 then nan
-    else cosine_large(positive64(x))
+    else cosine_large(x.abs())
   expect 0.0.cos() == 1.0
   expect (-0.0).cos() == 1.0
   expect 1.0e-10.cos() == 1.0
@@ -379,11 +385,6 @@ F64 : U64.(
 # bound leaves the rounding open, `accurate` decides it in 128-bit fixed
 # point. CORE-MATH's exact `fma` products are Dekker's here, which return
 # the same values on the operations every target recognizes.
-
-# `|x|`. Not `abs`, whose result wasm32 feeds to a float operation without
-# clearing the sign: there `(-1.5).abs() * 2.0` is `-3.0`.
-positive64 : F64 -> F64
-positive64(x) -> if is_negative64(x) then -x else x
 
 field64 : F64 -> U64
 field64(F64(w)) -> (w >> 52) & 0x7ff
@@ -496,7 +497,7 @@ settled(high, low, negative, bound) -> (
 # `sin x` for `2^-26 <= |x| < 2^31`.
 sine_moderate : F64 -> F64
 sine_moderate(x) -> (
-  (r, j) = reduce_moderate(positive64(x))
+  (r, j) = reduce_moderate(x.abs())
   r2 = r * r
   (sh, sl, ch) = sine_table(j)
   sine_r = r * (F64(0x3ff0000000000000) - F64(0x3fc55555553068f0) * r2)
@@ -512,7 +513,7 @@ sine_moderate(x) -> (
 # `sin x` for `|x| >= 2^31`.
 sine_large : F64 -> F64
 sine_large(x) -> (
-  (r, j) = reduce_large64(positive64(x))
+  (r, j) = reduce_large64(x.abs())
   r2 = r * r
   (sh, sl, ch) = sine_table(j)
   sine_r = r * (F64(0x401921fb54442d18) - F64(0x4044abbcdb6b26d1) * r2)
@@ -588,6 +589,9 @@ cosine_accurate(x) -> (
 # This is the smallest magnitude with unit spacing.
 two_to_52 : F64
 two_to_52 = F64(0x4330000000000000)
+
+fused64 : (F64, F64, F64) -> F64
+fused64(F64(x), F64(y), F64(z)) -> F64(fused(binary64, x, y, z))
 
 wrap64 : Nat -> F64
 wrap64(pattern) -> F64(U64.of_nat(pattern))

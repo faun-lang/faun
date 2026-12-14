@@ -1,5 +1,5 @@
 use super::test_support::returned;
-use super::{Binary, Class, Op, Program, claims::place, validate};
+use super::{Binary, Class, Op, Program, Relation, claims::place, validate};
 use super::{BufferPosition, BufferSlice};
 use crate::ir::test_support::{self, BUFFERS};
 
@@ -121,7 +121,7 @@ fn summed() -> (Program, super::FunctionId) {
         let zero = b.constant(Class::Word, 0);
         let result = b.loop_(&[params[0], zero, zero], &[Class::Word], |b, state| {
             let (buffer, at, total) = (state[0], state[1], state[2]);
-            let done = b.compare(super::Relation::Equal, at, params[2]);
+            let done = b.compare(Relation::Equal, at, params[2]);
             b.exit_if(done, |b| b.break_(&[total]));
             let start = b.binary(Binary::Add, params[1], at);
             let read = b.buffer_field(Class::Word, word, BufferPosition::new(buffer, start), 0);
@@ -339,4 +339,96 @@ fn counts_a_remainder_by_a_divisor_that_may_be_zero() {
         counted(&super::claims::elide(&placed, 64)).1
     };
     assert_eq!(releases(None), releases(Some(3)) + 1);
+}
+
+const UNION: [Class; 3] = [Class::Word, Class::Word, Class::Buffer(BUFFERS)];
+
+/// A tagged union of a word and a buffer: tag 1 holds a pushed buffer, and
+/// tag 0 the empty one, or another pushed buffer where `filled`.
+fn define_pick(p: &mut Program, pick: super::FunctionId, filled: bool) {
+    let union = UNION;
+    p.define(pick, |b, params| {
+        let word = b.shape(&[Class::Word]);
+        let zero = b.constant(Class::Word, 0);
+        let first = b.compare(Relation::Equal, params[0], zero);
+        let results = b.if_(
+            first,
+            &union,
+            |b| {
+                let empty = b.buffer_empty(BUFFERS, word);
+                let held = if filled {
+                    b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[zero])[0]
+                } else {
+                    empty
+                };
+                let seven = b.constant(Class::Word, 7);
+                b.yield_(&[zero, seven, held]);
+            },
+            |b| {
+                let empty = b.buffer_empty(BUFFERS, word);
+                let [pushed, start] =
+                    b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[params[0]]);
+                let one = b.constant(Class::Word, 1);
+                b.yield_(&[one, start, pushed]);
+            },
+        );
+        b.ret(&results);
+    });
+}
+
+/// `main` asks `pick` for its union, and reads the word where the tag is 0
+/// and the buffer's first element where it is 1.
+fn picked(filled: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    let pick = p.declare("pick", &[Class::Word], &UNION);
+    define_pick(&mut p, pick, filled);
+    p.define(main, |b, _| {
+        let word = b.shape(&[Class::Word]);
+        let zero = b.constant(Class::Word, 0);
+        let picked = b.call(pick, &[zero]);
+        let held = b.compare(Relation::Equal, picked[0], zero);
+        let result = b.if_(
+            held,
+            &[Class::Word],
+            |b| b.yield_(&[picked[1]]),
+            |b| {
+                let read = b.buffer_field(Class::Word, word, [picked[2], picked[1]].into(), 0);
+                b.yield_(&[read]);
+            },
+        );
+        b.ret(&result);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+/// Where the tag says the buffer is the empty one every return of `pick`
+/// leaves there, releasing it would count nothing, so only the arm that
+/// reads it gives it up.
+#[test]
+fn leaves_inactive_slot_unreleased() {
+    let p = picked(false);
+    let placed = place(
+        &p,
+        64,
+        super::natural::Heap::Requested { first_bytes: 1024 },
+    );
+    validate(&placed).unwrap();
+    assert_eq!(counted(&placed), (0, 1));
+    assert_eq!(returned(&placed, placed.entry()), [7u8.into()]);
+}
+
+/// A return holding a buffer of its own under the same tag keeps the
+/// release there.
+#[test]
+fn releases_slot_another_return_fills() {
+    let p = picked(true);
+    let placed = place(
+        &p,
+        64,
+        super::natural::Heap::Requested { first_bytes: 1024 },
+    );
+    validate(&placed).unwrap();
+    assert_eq!(counted(&placed), (0, 2));
+    assert_eq!(returned(&placed, placed.entry()), [7u8.into()]);
 }

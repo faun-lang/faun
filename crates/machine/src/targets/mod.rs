@@ -56,6 +56,8 @@ pub struct Instructions {
     pub digit_runs: bool,
     pub select: bool,
     pub floats: bool,
+    /// How a recognized `fma` runs, where `floats` is set.
+    pub fused: crate::platform::Fused,
     pub counts: barb::Counts,
     pub blocks: crate::ir::block::Native,
 }
@@ -68,6 +70,7 @@ impl Default for Instructions {
             digit_runs: false,
             select: false,
             floats: false,
+            fused: crate::platform::Fused::Software,
             counts: barb::Counts::NONE,
             blocks: crate::ir::block::Native::Nothing,
         }
@@ -128,6 +131,18 @@ pub trait Target: fmt::Debug {
         Instructions::default()
     }
 
+    /// The name of the instruction set level the target is built for, where
+    /// it has levels.
+    fn level(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The target at each level it can be built for, lowest first, or none.
+    /// A level changes how fast a program runs, never what it computes.
+    fn levels(&self) -> &'static [&'static dyn Target] {
+        &[]
+    }
+
     fn tuning(&self) -> Tuning {
         Tuning::default()
     }
@@ -139,7 +154,7 @@ pub trait Target: fmt::Debug {
             .with_address(self.address())
             .with_counts(instructions.counts);
         if instructions.floats {
-            routines.with_floats()
+            routines.with_floats().with_fused(instructions.fused)
         } else {
             routines
         }

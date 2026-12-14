@@ -471,6 +471,9 @@ impl<'a> Coverage<'a> {
                 Vec::new()
             };
         }
+        if is_empty_row(&columns[0]) {
+            return Vec::new();
+        }
         let heads = || rows.iter().map(|row| &row[0]);
         if heads().any(|head| matches!(head, Pattern::Record(_))) {
             return self.missing_record(rows, columns, budget);
@@ -967,6 +970,11 @@ fn after(rows: &[Vec<Pattern>], keep: impl Fn(&Pattern) -> bool) -> Vec<Vec<Patt
         .filter(|row| keep(&row[0]))
         .map(|row| row[1..].to_vec())
         .collect()
+}
+
+/// A closed row with no tags has no values, so no case of it can be missing.
+fn is_empty_row(column: &Column) -> bool {
+    matches!(column.map(Ty::view), Some(View::Variants(tags, None)) if tags.is_empty())
 }
 
 fn is_open(column: &Column) -> bool {

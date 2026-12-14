@@ -84,6 +84,13 @@ The default target is native on x86-64 Linux, x86-64 Windows and Apple Silicon
 macOS. For other hosts, choose `--target wasm32-wasi` or `--target mos6502-sim65`;
 `nix develop .#test` includes their runners.
 
+On x86-64, `--level` picks the psABI level an image may assume:
+`x86-64-v1`, the default, which every x86-64 processor runs, up to
+`x86-64-v4`, or `native` for the highest this machine has. A level changes
+how fast a program runs, never what it computes; today `x86-64-v2` adds
+`popcnt` and `x86-64-v3` makes `fma` one instruction. An image runs only on
+processors that have its level.
+
 `--target x86_64-windows` builds an `.exe` on any of them. The flake's
 `windows` shell has Wine, which `faun run` opens it in.
 

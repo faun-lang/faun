@@ -6,10 +6,10 @@ use std::fmt::Write as _;
 use crate::support;
 use crate::support::Package;
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 
 fn optimize_package(package: &Package) -> barb::Optimized {
-    optimize_for(package, &X86_64Linux)
+    optimize_for(package, &X86_64_LINUX)
 }
 
 fn optimize_for(package: &Package, target: &dyn Target) -> barb::Optimized {
@@ -108,7 +108,7 @@ fn reports_same_counts_on_every_target() {
     let package = every_bit_count();
     let wasm = bit_counts(&package, &faun_wasm32_wasi::Wasm32Wasi);
     assert!(!wasm.is_empty());
-    assert_eq!(bit_counts(&package, &X86_64Linux), wasm);
+    assert_eq!(bit_counts(&package, &X86_64_LINUX), wasm);
     assert_eq!(bit_counts(&package, &faun_mos6502::Mos6502Sim65), wasm);
 }
 
@@ -267,8 +267,8 @@ fn float_sign_keeps_signed_zero() {
 fn tree_facts_name_builder_and_reader() {
     let path = support::ratchet_program("binary-trees").join("main.fn");
     let program =
-        faun_frontend::lower_to_barb(&path, &faun_driver::platform(&X86_64Linux)).unwrap();
-    let optimized = faun_driver::optimize(program, &X86_64Linux);
+        faun_frontend::lower_to_barb(&path, &faun_driver::platform(&X86_64_LINUX)).unwrap();
+    let optimized = faun_driver::optimize(program, &X86_64_LINUX);
     let (program, facts) = (optimized.program(), optimized.facts());
     let roles: Vec<_> = program
         .function_ids()
@@ -342,12 +342,13 @@ const fn spelled(faun: &'static str, barb: &'static str) -> Spelling {
 
 /// These cover every float operation the standard has, at both formats.
 const FLOATS: [Spelling; 2] = [spelled("F64", "Binary64"), spelled("F32", "Binary32")];
-const OPERATIONS: [Spelling; 5] = [
+const OPERATIONS: [Spelling; 6] = [
     spelled("add", "Add"),
     spelled("sub", "Sub"),
     spelled("mul", "Mul"),
     spelled("div", "Div"),
     spelled("sqrt", "Sqrt"),
+    spelled("fma", "Fma"),
 ];
 
 struct Recognized {
@@ -363,8 +364,8 @@ fn every_float_operation() -> Package {
           n = host.args.len()
           wide = F64.of_nat(n)
           narrow = F32.of_nat(n)
-          host.print!((wide + wide - wide * wide / wide).sqrt().to_str())
-          host.print!((narrow + narrow - narrow * narrow / narrow).sqrt().to_str())
+          host.print!((wide + wide - wide * wide / wide).sqrt().fma(wide, wide).to_str())
+          host.print!((narrow + narrow - narrow * narrow / narrow).sqrt().fma(narrow, narrow).to_str())
           host.exit!(0)
         )
     ",
@@ -374,7 +375,7 @@ fn every_float_operation() -> Package {
 fn reference_fingerprints() -> BTreeMap<u128, Recognized> {
     let package = every_float_operation();
     let targets: [&dyn Target; 4] = [
-        &X86_64Linux,
+        &X86_64_LINUX,
         &faun_aarch64_macos::Aarch64Macos,
         &faun_wasm32_wasi::Wasm32Wasi,
         &faun_mos6502::Mos6502Sim65,
@@ -456,6 +457,8 @@ const STALE: &str = "Barb's table of the standard's float code (crates/barb/src/
 fn program_calling(float: &str, method: &str) -> Package {
     let expression = if method == "sqrt" {
         "x.sqrt()".to_owned()
+    } else if method == "fma" {
+        "x.fma(x, x)".to_owned()
     } else {
         let symbol = match method {
             "add" => "+",
@@ -752,10 +755,10 @@ fn every_call_passes_what_its_callee_holds() {
         "#,
     );
     let program =
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
             .unwrap();
-    let target = faun_machine::ir::barb_target(&program, &X86_64Linux.routines());
-    let optimized = faun_driver::optimize(program, &X86_64Linux);
+    let target = faun_machine::ir::barb_target(&program, &X86_64_LINUX.routines());
+    let optimized = faun_driver::optimize(program, &X86_64_LINUX);
     assert_eq!(barb::test_support::unheld_call(&optimized, &target), None);
 }
 
@@ -797,10 +800,10 @@ fn calls_never_reached_pass_nothing() {
     for source in [never_built, too_long] {
         let package = Package::new("unreached", source);
         let program =
-            faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+            faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
                 .unwrap();
-        let target = faun_machine::ir::barb_target(&program, &X86_64Linux.routines());
-        let optimized = faun_driver::optimize(program, &X86_64Linux);
+        let target = faun_machine::ir::barb_target(&program, &X86_64_LINUX.routines());
+        let optimized = faun_driver::optimize(program, &X86_64_LINUX);
         assert_eq!(barb::test_support::unheld_call(&optimized, &target), None);
     }
 }

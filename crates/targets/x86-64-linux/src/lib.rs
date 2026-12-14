@@ -11,11 +11,35 @@ mod vdso;
 use faun_machine::ir::Program;
 use faun_machine::ir::natural::Heap;
 use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning};
-use faun_x86_64::{FramePointers, Options};
+use faun_x86_64::{FramePointers, Level, Options};
 use system::{Linux, SignalStack};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct X86_64Linux;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct X86_64Linux {
+    pub level: Level,
+}
+
+/// As `--help` shows the default target: by name, with any level but the
+/// baseline.
+impl std::fmt::Debug for X86_64Linux {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("X86_64Linux")?;
+        if self.level != Level::V1 {
+            write!(f, " at {}", self.level.name())?;
+        }
+        Ok(())
+    }
+}
+
+/// The target at the baseline level, which every x86-64 processor runs.
+pub const X86_64_LINUX: X86_64Linux = X86_64Linux { level: Level::V1 };
+
+const LEVELS: [&dyn Target; 4] = [
+    &X86_64Linux { level: Level::V1 },
+    &X86_64Linux { level: Level::V2 },
+    &X86_64Linux { level: Level::V3 },
+    &X86_64Linux { level: Level::V4 },
+];
 
 impl Target for X86_64Linux {
     fn call_abi(&self) -> faun_machine::targets::CallAbi {
@@ -51,8 +75,16 @@ impl Target for X86_64Linux {
             blocks: faun_machine::ir::block::Native::Moves(
                 faun_machine::ir::block::Placement::Shared,
             ),
-            ..faun_x86_64::INSTRUCTIONS
+            ..faun_x86_64::instructions(self.level)
         }
+    }
+
+    fn level(&self) -> Option<&'static str> {
+        Some(self.level.name())
+    }
+
+    fn levels(&self) -> &'static [&'static dyn Target] {
+        &LEVELS
     }
 
     fn tuning(&self) -> Tuning {
@@ -94,6 +126,7 @@ fn linux_for(program: &mut Program) -> Linux {
         vdso,
         reads_arguments: calls(program, &["argument_count", "argument_array"]),
         signal_stack,
+        fma: faun_x86_64::fma_slot(program),
     }
 }
 

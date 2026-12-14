@@ -25,6 +25,8 @@ mod counting;
 mod decimal;
 mod descent;
 mod destinations;
+mod downward;
+mod entered;
 mod evaluate;
 mod external_bounds;
 mod facts;

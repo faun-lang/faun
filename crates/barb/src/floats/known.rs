@@ -6,9 +6,23 @@ use crate::float::{Float, Format, Operation};
 
 pub(super) const KNOWN: &[(u128, Float)] = &[
     (
+        0x1cf9_61e7_54ff_6f4b_016f_dab9_e14e_8d51,
+        Float {
+            operation: Operation::Fma,
+            format: Format::Binary32,
+        },
+    ),
+    (
         0x2bd8_5f82_a4dd_42b0_5765_bbda_399f_1f08,
         Float {
             operation: Operation::Sqrt,
+            format: Format::Binary64,
+        },
+    ),
+    (
+        0x30e7_596c_ffc3_2be6_c1ea_223f_82aa_405e,
+        Float {
+            operation: Operation::Fma,
             format: Format::Binary64,
         },
     ),

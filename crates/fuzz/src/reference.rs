@@ -12,7 +12,7 @@ use std::time::Duration;
 use faun_machine::ir::evaluate::{self, Error, Host, HostResult, Memory};
 use faun_machine::ir::natural::live_objects;
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 use num_bigint::BigUint;
 
 use crate::oracle::{BUILD_MEMORY, NOT_LOWERED, Observation, finished, limited};
@@ -51,7 +51,7 @@ impl Target for Word32 {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        X86_64Linux.provides(routine)
+        X86_64_LINUX.provides(routine)
     }
 
     fn emit(&self, _: &faun_machine::ir::Program) -> Vec<u8> {
@@ -101,7 +101,7 @@ fn catching<T>(work: impl FnOnce() -> T) -> std::thread::Result<T> {
 /// # Errors
 /// What the frontend said of the source, or how it panicked.
 pub(crate) fn lower(source: &Path) -> Result<Lowered, Observation> {
-    let platform = faun_driver::platform(&X86_64Linux);
+    let platform = faun_driver::platform(&X86_64_LINUX);
     match catching(|| faun_frontend::lower_to_barb(source, &platform)) {
         Ok(Ok(barb)) => Ok(Lowered(barb)),
         Ok(Err(diagnostic)) => Err(Observation::Rejected(diagnostic.message)),
@@ -216,7 +216,7 @@ fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits)
     };
     let target: &dyn Target = match schedule {
         Schedule::RunAt32 => &Word32,
-        Schedule::Skipped | Schedule::Run => &X86_64Linux,
+        Schedule::Skipped | Schedule::Run => &X86_64_LINUX,
     };
     let prepared = prepared(barb, schedule, target);
     let mut prepared = match prepared {

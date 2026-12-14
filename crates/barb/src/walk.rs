@@ -107,3 +107,32 @@ pub(super) fn bound(program: &Program, body: Body, base: usize, level: usize) ->
     let at = level.checked_sub(base)?;
     program.bindings(body.bindings).get(at).copied()
 }
+
+/// A dead construction does not count as reading its fields.
+pub(super) fn live_reads(program: &Program, body: Body, base: usize) -> Vec<usize> {
+    let bindings = program.bindings(body.bindings);
+    let mut reads = vec![0; bindings.len()];
+    for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
+        for inner in nested(program, [expr]) {
+            for atom in operands(program, inner) {
+                let level = atom.0.index();
+                if (base..base + at).contains(&level) {
+                    reads[level - base] += 1;
+                }
+            }
+        }
+    }
+    for at in (0..bindings.len()).rev() {
+        if reads[at] == 0
+            && let Expr::Con(_, fields) = program.expr(bindings[at])
+        {
+            for atom in program.atoms(fields) {
+                let level = atom.0.index();
+                if (base..base + at).contains(&level) {
+                    reads[level - base] -= 1;
+                }
+            }
+        }
+    }
+    reads
+}

@@ -10,12 +10,36 @@ mod tests;
 
 use faun_machine::ir::Program;
 use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning};
-use faun_x86_64::{FramePointers, Options};
+use faun_x86_64::{FramePointers, Level, Options};
 use import::Import;
 use system::Windows;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct X86_64Windows;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct X86_64Windows {
+    pub level: Level,
+}
+
+/// As `--help` shows the default target: by name, with any level but the
+/// baseline.
+impl std::fmt::Debug for X86_64Windows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("X86_64Windows")?;
+        if self.level != Level::V1 {
+            write!(f, " at {}", self.level.name())?;
+        }
+        Ok(())
+    }
+}
+
+/// The target at the baseline level, which every x86-64 processor runs.
+pub const X86_64_WINDOWS: X86_64Windows = X86_64Windows { level: Level::V1 };
+
+const LEVELS: [&dyn Target; 4] = [
+    &X86_64Windows { level: Level::V1 },
+    &X86_64Windows { level: Level::V2 },
+    &X86_64Windows { level: Level::V3 },
+    &X86_64Windows { level: Level::V4 },
+];
 
 impl Target for X86_64Windows {
     fn call_abi(&self) -> faun_machine::targets::CallAbi {
@@ -42,7 +66,15 @@ impl Target for X86_64Windows {
     }
 
     fn instructions(&self) -> Instructions {
-        faun_x86_64::INSTRUCTIONS
+        faun_x86_64::instructions(self.level)
+    }
+
+    fn level(&self) -> Option<&'static str> {
+        Some(self.level.name())
+    }
+
+    fn levels(&self) -> &'static [&'static dyn Target] {
+        &LEVELS
     }
 
     fn tuning(&self) -> Tuning {
@@ -69,7 +101,8 @@ impl Target for X86_64Windows {
         let padding = program.globals().len().next_multiple_of(8) - program.globals().len();
         program.global(&vec![0; padding]);
         let slots = program.global(&[0; Import::SLOTS_BYTES + 8]);
-        let mut system = Windows::new(slots);
+        let fma = faun_x86_64::fma_slot(&mut program);
+        let mut system = Windows::new(slots, fma);
         let options = Options {
             frame_pointers: FramePointers::Omitted,
         };
