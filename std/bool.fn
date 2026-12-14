@@ -14,19 +14,18 @@ Bool : [False, True].(
   expect True.not() == False
   expect !False
 
-  # Returns whether both are `True`.
+  # Returns whether both are true.
   #
-  # Written `&`. Both sides are evaluated, as any arguments are; where the
-  # right side costs something, `if` evaluates it only when needed.
+  # An ordinary call: unlike `&`, it doesn't promise to skip its right side.
   and : (Bool, Bool) -> Bool
   and(True, True) -> True
   and(_, _) -> False
   expect True.and(False) == False
   expect (True & True) & !(False & True)
 
-  # Returns whether either is `True`.
+  # Returns whether either is true.
   #
-  # Written `|`. Both sides are evaluated, as any arguments are.
+  # An ordinary call: unlike `|`, it doesn't promise to skip its right side.
   or : (Bool, Bool) -> Bool
   or(False, False) -> False
   or(_, _) -> True
@@ -46,8 +45,8 @@ Bool : [False, True].(
   # Returns the first value when the receiver is `True`, and the second when it
   # is `False`.
   #
-  # Both are evaluated, as any arguments are, so it suits values already
-  # computed; `if` evaluates only the branch it takes.
+  # An ordinary call, so it suits values already computed: unlike `if`, it
+  # doesn't promise to skip the value it doesn't return.
   select : (Bool, a, a) -> a
   select(True, yes, _) -> yes
   select(False, _, no) -> no
