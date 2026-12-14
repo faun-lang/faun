@@ -108,7 +108,8 @@ pub(crate) fn lower_reporting(
         report.stored_lists = stored.describe(program);
     }
 
-    let splits = optimized.float_ranges();
+    let unread = barb::FloatRanges::default();
+    let splits = splits(optimized, &callees).unwrap_or(&unread);
     let lowering = lowering(demand, splits, routines, callees, &mut machine, &stored);
     for (id, callee) in program.function_ids().zip(&lowering.callees) {
         if callee.lowered_body().is_some() && program.function(id).body().is_some() {
@@ -174,6 +175,19 @@ fn describe_functions(
         };
         report.note_function(optimized, id, name);
     }
+}
+
+/// Barb's magnitudes of floats, where a product's error is lowered without
+/// the instruction, the only reader of them, since they take a walk of the
+/// program to find.
+fn splits<'a>(optimized: &'a barb::Optimized, callees: &[Callee]) -> Option<&'a barb::FloatRanges> {
+    callees
+        .iter()
+        .any(|callee| {
+            matches!(callee, Callee::Detected { float, .. }
+                if float.operation == barb::float::Operation::ProductError)
+        })
+        .then(|| optimized.float_ranges())
 }
 
 fn lowering<'a>(
