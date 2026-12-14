@@ -788,12 +788,6 @@ struct Predecessor {
 struct Incoming<'a, R> {
     state: PointState<'a, R>,
     args: Range,
-}
-
-/// Where a predecessor's values are at its end.
-#[derive(Clone, Copy, Debug)]
-struct Leaving<'a, R> {
-    state: PointState<'a, R>,
     heavy: bool,
 }
 
@@ -1360,29 +1354,25 @@ impl<'a, R: Register> Allocator<'a, R> {
         // A predecessor that is neither rare nor makes a call comes first, so
         // that a value that lived across a call is brought back on the call's
         // path, where the call costs far more than the reload.
-        let allocated = predecessors
+        let incoming: Vec<_> = predecessors
             .iter()
             .filter_map(|&Predecessor { from, args }| {
                 let exit = self.liveness.blocks[from.index()].terminator;
-                self.state(exit)
-                    .map(|state| (from, Incoming { state, args }))
-            });
-        let Some((_, Incoming { state, args })) = allocated
-            .clone()
-            .find(|&(from, _)| !self.is_heavy(from))
-            .or_else(|| allocated.clone().next())
+                Some(Incoming {
+                    state: self.state(exit)?,
+                    args,
+                    heavy: self.is_heavy(from),
+                })
+            })
+            .collect();
+        let Some(first) = incoming
+            .iter()
+            .find(|edge| !edge.heavy)
+            .or_else(|| incoming.first())
         else {
             return Vec::new();
         };
-        let location_of = |value: VReg| state.location(value);
-        let leaving: Vec<_> = allocated
-            .clone()
-            .map(|(from, incoming)| Leaving {
-                state: incoming.state,
-                heavy: self.is_heavy(from),
-            })
-            .collect();
-        let incoming: Vec<_> = allocated.map(|(_, incoming)| incoming).collect();
+        let location_of = |value: VReg| first.state.location(value);
         let block = self.code.blocks[layout.block];
         let params = &self.code.block_params[block.params.range()];
         let mut locations: Vec<_> = self
@@ -1392,11 +1382,11 @@ impl<'a, R: Register> Allocator<'a, R> {
             .filter(|value| !params.contains(value))
             .filter_map(|value| {
                 let from = location_of(value)?;
-                let location = self.entry_location(layout, &leaving, value, from);
+                let location = self.entry_location(layout, &incoming, value, from);
                 Some(EntryLocation { value, location })
             })
             .collect();
-        let args = &self.code.operands[args.range()];
+        let args = &self.code.operands[first.args.range()];
         locations.extend(self.parameter_locations(layout.block, args, location_of, &incoming));
         locations
     }
@@ -1470,7 +1460,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     fn entry_location(
         &self,
         layout: &BlockPoints,
-        leaving: &[Leaving<'_, R>],
+        incoming: &[Incoming<'_, R>],
         value: VReg,
         inherited: Location<R>,
     ) -> Location<R> {
@@ -1480,10 +1470,10 @@ impl<'a, R: Register> Allocator<'a, R> {
         }
         let spare = self.distances.is_in_loop(layout.block)
             && self.pressure[layout.block.index()] < self.registers_for(value);
-        leaving
+        incoming
             .iter()
-            .filter(|leaving| !(leaving.heavy && spare))
-            .find_map(|leaving| match leaving.state.location(value) {
+            .filter(|edge| !(edge.heavy && spare))
+            .find_map(|edge| match edge.state.location(value) {
                 Some(slot @ Location::Spill(_)) => Some(slot),
                 _ => None,
             })
