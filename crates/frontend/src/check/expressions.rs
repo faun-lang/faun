@@ -552,7 +552,7 @@ impl Checker<'_> {
                     let message = format!("this lambda's parameter cannot test a {test}");
                     return Err(PassError::at(module, expression.span, message)
                         .note("a test can fail, and a lambda has no other clause")
-                        .help("name the argument and match it: `|value| value is (… then …)`"));
+                        .help("name the argument and test it on a line of its body: `value is P else return …`, or match it: `value is (… then …)`"));
                 }
                 let parameters: Vec<_> = patterns.iter().map(|_| self.env.infer.fresh()).collect();
                 let mut bound = Vec::new();

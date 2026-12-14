@@ -46,7 +46,9 @@ impl Alone<'_> {
     const fn help(&self) -> &'static str {
         match self {
             Self::Binding(_) => "test the value: `value is … else return …`",
-            Self::Lambda { .. } => "name the argument and match it: `|value| value is (… then …)`",
+            Self::Lambda { .. } => {
+                "name the argument and test it on a line of its body: `value is P else return …`, or match it: `value is (… then …)`"
+            }
         }
     }
 }

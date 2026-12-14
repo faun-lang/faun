@@ -1665,17 +1665,31 @@ impl Parser<'_> {
         error.help(format!("write a lambda: `|{name}| {name}{written}`"))
     }
 
-    /// Each parameter is an operand, which contains no `or`.
+    /// Each parameter is an operand, which contains no `or`, or names the
+    /// whole of one, `f is Finder(s)`, as a clause's parameter may.
     fn lambda(&mut self) -> Parsed<ExprId> {
         let open = self.bump();
         let parameters = self
-            .exprs(Empty::Refused, can_begin_expr, "a pattern", Self::operand)?
+            .exprs(
+                Empty::Refused,
+                can_begin_expr,
+                "a pattern",
+                Self::lambda_parameter,
+            )?
             .items;
         self.expect(Kind::Bar, "`|`")?;
         let body = self.expr()?;
         let patterns = lines::parameters(&mut self.tree, None, parameters, self.source)?;
         let span = open.span().through(self.tree[body].span);
         Ok(self.add(span, ExprKind::Lambda(patterns, body)))
+    }
+
+    fn lambda_parameter(&mut self) -> Parsed<ExprId> {
+        let parameter = self.operand()?;
+        if self.peek() == Kind::KwIs {
+            return self.is(parameter);
+        }
+        Ok(parameter)
     }
 
     fn primary(&mut self) -> Parsed<ExprId> {
