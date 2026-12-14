@@ -1152,3 +1152,41 @@ fn an_unshared_string_can_still_grow_in_place() {
     assert_eq!(code.count(Pattern::BufferConcat), 0);
     assert!(code.count(Pattern::BufferExtend) > 0);
 }
+
+#[test]
+fn a_private_string_builder_starts_with_its_callers_prefix() {
+    let source = r#"
+    write : (Nat, Str, Str) -> Str
+    write(0, out, _) -> out
+    write(n, out, piece) -> write(n - 1, out.concat(piece).concat("!"), piece)
+
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      body = write(read.ok_or([]).len(), "", "ab")
+      host.print!("[".concat(body).concat("]"))
+      host.exit!(0)
+    )
+    "#;
+    let shared = source.replace("host.exit!", "host.print!(body)\n      host.exit!");
+    assert_eq!(
+        Emitted::of(Stage::Claims, source).count(Pattern::BufferExtend),
+        3
+    );
+    assert_eq!(
+        Emitted::of(Stage::Claims, &shared).count(Pattern::BufferExtend),
+        4
+    );
+    let doubled = source.replace("out.concat(piece)", "out.concat(out)");
+    let seeded = source.replace(r#"len(), """#, r#"len(), "x""#);
+    for (text, expected) in [
+        (source, "[ab!ab!]"),
+        (&shared, "[ab!ab!]ab!ab!"),
+        (&doubled, "[!!!]"),
+        (&seeded, "[xab!ab!]"),
+    ] {
+        let package = support::Package::new("builder", text);
+        let run = support::run_file(&package.entry(), b"ab");
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, expected);
+    }
+}
