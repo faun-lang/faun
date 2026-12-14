@@ -17,15 +17,35 @@ use std::fs;
 use std::path::Path;
 
 use faun_frontend::ast::Item;
+use faun_frontend::check::written_scheme;
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::modules::{LoadedModule, LoadedProgram};
-use faun_frontend::{ModuleId, Symbol};
+use faun_frontend::{CheckedProgram, ModuleId, Symbol};
 
 use definitions::{Definition, TypeDefinition};
 pub(crate) use source_links::SourceLinks;
 
 /// What a name in code or a comment links to, from the site's root.
 pub(crate) type Links = HashMap<String, String>;
+
+/// Each checked definition's type as a signature writes it, by its module and
+/// where its first line starts.
+pub(crate) type Inferred = HashMap<(ModuleId, u32), String>;
+
+/// The types of a checked program's definitions, for those written without a
+/// signature.
+pub(crate) fn inferred(checked: &CheckedProgram) -> Inferred {
+    let symbols = &checked.context.symbols;
+    checked
+        .program
+        .functions
+        .iter()
+        .map(|function| {
+            let written = written_scheme(&function.scheme, symbols);
+            ((function.module, function.span.start), written)
+        })
+        .collect()
+}
 
 /// Writes the documentation of `program`'s package into `directory`, and
 /// returns a warning for each public definition with no comment.
@@ -34,6 +54,7 @@ pub(crate) type Links = HashMap<String, String>;
 /// Reports a file that cannot be written.
 pub(crate) fn write(
     program: &LoadedProgram,
+    inferred: &Inferred,
     directory: &Path,
     sources: Option<&SourceLinks>,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
@@ -44,6 +65,7 @@ pub(crate) fn write(
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
     let builder = Pages {
         program,
+        inferred,
         sources,
         warnings: RefCell::default(),
     };
@@ -90,6 +112,7 @@ pub(crate) struct Child {
 
 struct Pages<'a> {
     program: &'a LoadedProgram,
+    inferred: &'a Inferred,
     sources: Option<&'a SourceLinks>,
     warnings: RefCell<Vec<Diagnostic>>,
 }
@@ -189,12 +212,30 @@ impl Pages<'_> {
             self.warnings.borrow_mut().push(warning);
         }
         let file = &self.program.module(id).path;
+        let signature =
+            (definition.signature.clone()).or_else(|| self.inferred_signature(id, &definition));
         Definition {
+            signature,
             link: self
                 .sources
                 .and_then(|sources| sources.link(file, definition.lines)),
             ..definition
         }
+    }
+
+    /// The signature the checker inferred for a definition written without
+    /// one. A value's type is its result's, as its signature would write it.
+    fn inferred_signature(&self, id: ModuleId, definition: &Definition) -> Option<String> {
+        let ty = self.inferred.get(&(id, definition.name_span.start))?;
+        let after_name = definition
+            .source
+            .trim_start()
+            .strip_prefix(&definition.name)?;
+        let ty = match ty.strip_prefix("() -> ") {
+            Some(result) if after_name.trim_start().starts_with('=') => result,
+            _ => ty,
+        };
+        Some(format!("{} : {ty}", definition.name))
     }
 
     /// The module that declares a global, and its name there.

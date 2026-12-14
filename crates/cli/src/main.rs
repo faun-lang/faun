@@ -111,8 +111,11 @@ fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagn
         output,
         source_url,
     } = command;
-    check_package(source, *target, DebugMode::Disabled, reports)?;
     let platform = faun_driver::platform(*target);
+    let resolved = faun_frontend::resolve_package(source, &platform, resolve_packages(source)?)?;
+    let checked = faun_frontend::check_resolved(resolved)?;
+    let inferred = docs::inferred(&checked);
+    report_warnings(faun_frontend::lower_checked(checked, &platform)?, reports)?;
     let program = faun_frontend::load_program(source, &platform, resolve_packages(source)?)?;
     let root = source
         .parent()
@@ -122,7 +125,7 @@ fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagn
         || docs::SourceLinks::derived(root),
         |url| Some(docs::SourceLinks::given(root, url)),
     );
-    let warnings = docs::write(&program, output, sources.as_ref())?;
+    let warnings = docs::write(&program, &inferred, output, sources.as_ref())?;
     report_warnings(
         faun_frontend::WithWarnings {
             output: (),
