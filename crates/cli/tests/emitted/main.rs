@@ -10,6 +10,7 @@ mod counts;
 mod dispatch;
 mod equality;
 mod float_order;
+mod fused;
 mod mappings;
 mod peels;
 mod placement;

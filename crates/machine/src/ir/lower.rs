@@ -12,6 +12,7 @@ pub(super) use demand::Demand;
 use demand::field_carried;
 mod loops;
 use barb::flow::{calls_of, reachable, tail_calls, tails, unbounded_callers};
+use loops::float_detected;
 use loops::float_here;
 use loops::is_intrinsic;
 use loops::written_where_called;
@@ -108,7 +109,7 @@ pub(crate) fn lower_reporting(
 
     let lowering = lowering(demand, routines, callees, &mut machine, &stored);
     for (id, callee) in program.function_ids().zip(&lowering.callees) {
-        if matches!(callee, Callee::Function(_)) && program.function(id).body().is_some() {
+        if callee.lowered_body().is_some() && program.function(id).body().is_some() {
             lowering.function(&mut machine, id)?;
         }
     }
@@ -125,7 +126,7 @@ fn attach_contracts(
     let program = optimized.program();
     let facts = optimized.facts();
     for (source, callee) in program.function_ids().zip(callees) {
-        let Callee::Function(id) = *callee else {
+        let Some(id) = callee.lowered_body() else {
             continue;
         };
         let function = &mut machine.functions[id];
@@ -153,7 +154,11 @@ fn describe_functions(
             continue;
         }
         let name = match *callee {
-            Callee::Function(machine_id) => machine.name(machine.functions[machine_id].name),
+            Callee::Function(machine_id)
+            | Callee::Detected {
+                function: machine_id,
+                ..
+            } => machine.name(machine.functions[machine_id].name),
             Callee::Inline { .. }
                 if !optimized.returned_pieces(id).is_empty()
                     || !optimized.destination_results(id).is_empty() =>
@@ -281,6 +286,16 @@ impl Fact {
     }
 }
 
+impl Callee {
+    /// The machine function a source function's body is lowered into.
+    const fn lowered_body(&self) -> Option<FunctionId> {
+        match *self {
+            Self::Function(id) | Self::Detected { function: id, .. } => Some(id),
+            _ => None,
+        }
+    }
+}
+
 enum Formed {
     Constant(barb::ConstId),
     Leaves(Rc<[super::KnownLeaf]>),
@@ -299,6 +314,13 @@ enum Callee {
     Float(barb::float::Float),
     /// The target's routine for a float whose patterns are wider than a word.
     WideFloat(FunctionId),
+    /// The float's instruction where `available` answers one, and otherwise
+    /// a call of `function`, its body.
+    Detected {
+        float: barb::float::Float,
+        function: FunctionId,
+        available: FunctionId,
+    },
     Rotation(barb::Rotation),
     Count(barb::BitCount, CountPlan),
     Tags(barb::TagConversion),
@@ -361,6 +383,7 @@ fn declare(
     let mut callees = Vec::with_capacity(program.functions().len());
     let mut too_long = None;
     let mut never = None;
+    let mut available = None;
     let written = written_where_called(demand, entry);
     for (id, reached) in program.function_ids().zip(&demand.reached) {
         if id == entry {
@@ -425,10 +448,22 @@ fn declare(
         }
         callees.push(match function.definition {
             barb::Definition::Body(_) => {
-                Callee::Function(if uninhabited(program, function.result) {
+                let lowered = if uninhabited(program, function.result) {
                     machine.declare_never_named(name, &named)
                 } else {
                     machine.declare_named(name, &named, &returns)
+                };
+                float_detected(facts, routines, id).map_or(Callee::Function(lowered), |float| {
+                    Callee::Detected {
+                        float,
+                        function: lowered,
+                        available: *available.get_or_insert_with(|| {
+                            let routine = routines
+                                .get(crate::platform::FMA_AVAILABLE)
+                                .expect("a target that detects fma asks for it");
+                            declare_inert(routine, machine)
+                        }),
+                    }
                 })
             }
             barb::Definition::External { symbol, .. } => {
@@ -1109,7 +1144,7 @@ impl Lowering<'_> {
             .function(id)
             .body()
             .expect("a function with a body");
-        let Callee::Function(into) = self.callees[id.index()] else {
+        let Some(into) = self.callees[id.index()].lowered_body() else {
             unreachable!("only machine functions have bodies to lower");
         };
         let destination = self.return_destination(id);

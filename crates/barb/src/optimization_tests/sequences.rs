@@ -457,24 +457,33 @@ fn forwards_unbuilt_list_length() {
     assert_eq!(names, [crate::split::AS_LENGTH, "upto+total"]);
 }
 
-/// A list read twice is built once and read twice: fusing it into one
-/// reader would leave the other nothing to read.
 #[test]
-fn materializes_list_read_twice() {
+fn two_sums_share_a_walk_unless_the_second_needs_the_first() {
     let (mut p, w) = walks();
-    let twice = p.declare("twice", &[w.list], w.nat);
-    p.define(twice, |b, args| {
-        let empty = b.con(w.nil, &[]);
-        let bumped = b.call(w.bump, &[args[0], empty]);
-        let zero = b.con(w.zero, &[]);
-        let first = b.call(w.total, &[bumped, zero]);
-        let second = b.call(w.total, &[bumped, zero]);
-        b.call(w.add, &[first, second])
-    });
-    crate::fixture::enter(&mut p, &[twice]);
+    let mut cases = Vec::new();
+    for dependent in [false, true] {
+        let twice = p.declare("twice", &[w.list], w.nat);
+        p.define(twice, |b, args| {
+            let empty = b.con(w.nil, &[]);
+            let bumped = b.call(w.bump, &[args[0], empty]);
+            let zero = b.con(w.zero, &[]);
+            let first = b.call(w.total, &[bumped, zero]);
+            let seed = if dependent { first } else { zero };
+            let second = b.call(w.total, &[bumped, seed]);
+            b.call(w.add, &[first, second])
+        });
+        cases.push(twice);
+    }
+    crate::fixture::enter(&mut p, &cases);
+    let original = p.clone();
     crate::fuse::fuse(&mut p);
     validate(&p).unwrap();
-    assert!(callees(&p, twice).contains(&w.bump));
+    for (id, dependent) in cases.into_iter().zip([false, true]) {
+        assert_eq!(callees(&p, id).contains(&w.bump), dependent);
+        let args = vec![w.list_of(&original, &[1, 3, 5])];
+        let expected = run(&original, id, args.clone(), &mut vec![]);
+        assert_eq!(run(&p, id, args, &mut vec![]), expected);
+    }
 }
 
 /// A walk reaching something outside may do something while it walks, so
@@ -631,6 +640,162 @@ fn keeps_walk_changing_swapped_value() {
     crate::fixture::enter(&mut p, &[swap]);
     crate::swap::swaps(&mut p);
     assert!(callees(&p, swap).contains(&swap));
+}
+
+/// A list of numbers, the arithmetic over them, and `up(x, n, built)`
+/// building `x, x + step .. x + (n - 1) step` after `built`, as a range
+/// built forwards does: `step` is the constant given, or a parameter.
+struct Counting {
+    p: Program,
+    nat: TypeId,
+    list: TypeId,
+    nil: crate::CtorId,
+    reverse: FnId,
+    up: FnId,
+}
+
+/// `up`: see [`Counting`].
+fn write_up(
+    p: &mut Program,
+    params: &[TypeId],
+    add: FnId,
+    append: FnId,
+    step: Option<u64>,
+) -> FnId {
+    let (nat, list) = (params[0], params[2]);
+    let up = p.declare("up", params, list);
+    p.define(up, |b, args| {
+        b.match_(args[1], nat, |b, _, fields| {
+            let [left] = fields else {
+                return args[2];
+            };
+            let by = step.map_or_else(
+                || args[3],
+                |step| {
+                    let value = b.number(nat, step).unwrap();
+                    b.known(value)
+                },
+            );
+            let next = b.call(add, &[args[0], by]);
+            let built = b.call(append, &[args[2], args[0]]);
+            let mut again = args.to_vec();
+            again[0] = next;
+            again[1] = *left;
+            again[2] = built;
+            b.call(up, &again)
+        })
+    });
+    up
+}
+
+fn counting(step: Option<u64>) -> Counting {
+    let library = crate::fixture::Library::new();
+    let (nat, add) = (library.nat, library.add);
+    let mut p = library.program;
+    let list = p.declare_type("List");
+    p.define_type(
+        list,
+        &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
+    );
+    let nil = p.ctor_at(list, 0);
+    let reverse = crate::sequence::write_reverse_onto(&mut p, list);
+    let prepend = crate::sequence::write_prepend(&mut p, list, reverse);
+    let append = crate::sequence::write_append(&mut p, list, nat, prepend);
+    let params: &[TypeId] = if step.is_some() {
+        &[nat, nat, list]
+    } else {
+        &[nat, nat, list, nat]
+    };
+    let up = write_up(&mut p, params, add, append, step);
+    Counting {
+        p,
+        nat,
+        list,
+        nil,
+        reverse,
+        up,
+    }
+}
+
+/// `down(x, n, onto) = reverse(up(x, n, start), onto)`, with `start` and
+/// `onto` empty, or `[7]` where `seeded` says.
+fn reversed_up(c: &mut Counting, seeded: [bool; 2]) -> FnId {
+    let Counting {
+        nat,
+        list,
+        nil,
+        reverse,
+        up,
+        ..
+    } = *c;
+    let cons = c.p.ctor_at(list, 1);
+    let mut params = c.p.params(up).to_vec();
+    params.remove(2);
+    let down = c.p.declare("down", &params, list);
+    c.p.define(down, |b, args| {
+        let list = |b: &mut Builder, empty: bool| {
+            let nothing = b.con(nil, &[]);
+            if empty {
+                return nothing;
+            }
+            let seven = b.number(nat, 7).unwrap();
+            let seven = b.known(seven);
+            b.con(cons, &[seven, nothing])
+        };
+        let start = list(b, !seeded[0]);
+        let onto = list(b, !seeded[1]);
+        let mut passed = args.to_vec();
+        passed.insert(2, start);
+        let built = b.call(up, &passed);
+        b.call(reverse, &[built, onto])
+    });
+    down
+}
+
+fn calls_named(p: &Program, id: FnId, name: &str) -> bool {
+    callees(p, id)
+        .into_iter()
+        .any(|called| p.name(p.function(called).name) == name)
+}
+
+/// A counted run of numbers built forwards and reversed is built counting
+/// down, by a constant step or one passed in, with no reversal left.
+#[test]
+fn counts_reversed_run_down() {
+    for step in [Some(1), Some(3), None] {
+        let mut c = counting(step);
+        let down = reversed_up(&mut c, [false, false]);
+        crate::fixture::enter(&mut c.p, &[down]);
+        validate(&c.p).unwrap();
+        let original = c.p.clone();
+        crate::downward::downward(&mut c.p);
+        validate(&c.p).unwrap();
+        assert!(calls_named(&c.p, down, "up.down"), "{}", c.p.render());
+        assert!(!callees(&c.p, down).contains(&c.reverse));
+        for (x, n) in [(0, 0), (0, 4), (5, 3)] {
+            let nat = |v| crate::tests::nat(&original, c.nat, v);
+            let mut args = vec![nat(x), nat(n)];
+            if step.is_none() {
+                args.push(nat(2));
+            }
+            let expected = run(&original, down, args.clone(), &mut vec![]);
+            assert_eq!(run(&c.p, down, args, &mut vec![]), expected);
+        }
+    }
+}
+
+/// A run started after a list, or reversed onto one, is left as it is.
+#[test]
+fn keeps_reversal_of_run_after_or_onto_a_list() {
+    for seeded in [[true, false], [false, true]] {
+        let mut c = counting(Some(1));
+        let down = reversed_up(&mut c, seeded);
+        crate::fixture::enter(&mut c.p, &[down]);
+        crate::downward::downward(&mut c.p);
+        validate(&c.p).unwrap();
+        assert!(callees(&c.p, down).contains(&c.reverse), "{}", c.p.render());
+        assert!(!calls_named(&c.p, down, "up.down"));
+    }
 }
 
 /// Declare `update(xs, i)`: the element at `i` written back where it was
@@ -1281,5 +1446,46 @@ fn short_reversal_preserves_sharing_and_effects() {
         assert_eq!(run(&p, entry, args, &mut after), expected);
         assert_eq!(after, before);
         assert_eq!(after, vec![first, second, observe]);
+    }
+}
+
+#[test]
+fn two_readers_share_a_filter_only_when_both_finish_it() {
+    let (mut p, w) = walks();
+    let kept = filter_at_least(&mut p, &w);
+    let length = crate::sequence::write_length(&mut p, w.list, w.nat);
+    let two = p.intern_number(w.nat, 2).unwrap();
+    let mut cases = Vec::new();
+    for reader in [length, w.total, w.index_over] {
+        let id = p.declare("summary", &[w.list], w.nat);
+        p.define(id, |b, args| {
+            let nil = b.con(w.nil, &[]);
+            let zero = b.con(w.zero, &[]);
+            let limit = b.known(two);
+            let xs = b.call(kept, &[args[0], limit, nil]);
+            let sum = b.call(w.total, &[xs, zero]);
+            let other = if reader == length {
+                b.call(length, &[xs])
+            } else if reader == w.total {
+                b.call(reader, &[xs, limit])
+            } else {
+                b.call(reader, &[xs, limit, zero])
+            };
+            b.call(w.add, &[sum, other])
+        });
+        cases.push(id);
+    }
+    crate::fixture::enter(&mut p, &cases);
+    validate(&p).unwrap();
+    let original = p.clone();
+    crate::fuse::fuse(&mut p);
+    validate(&p).unwrap();
+    for (id, retained) in cases.into_iter().zip([false, false, true]) {
+        assert_eq!(callees(&p, id).contains(&kept), retained);
+        for values in [&[][..], &[1], &[2], &[4, 0, 9, 1]] {
+            let args = vec![w.list_of(&original, values)];
+            let expected = run(&original, id, args.clone(), &mut vec![]);
+            assert_eq!(run(&p, id, args, &mut vec![]), expected, "{values:?}");
+        }
     }
 }

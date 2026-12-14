@@ -408,8 +408,9 @@ pub enum Inst {
         right: Reg,
         bits: u16,
     },
-    /// Binary operations tie their result to the left input, and sqrt has
-    /// independent operands.
+    /// Binary operations tie their result to the left input, sqrt has
+    /// independent operands, and a fused multiply-add adds the product of
+    /// `left` and `right` to `dst`.
     Float {
         float: barb::float::Float,
         dst: Reg,
@@ -417,6 +418,11 @@ pub enum Inst {
         right: Option<Reg>,
     },
     Syscall,
+    /// Leaf `eax` of the processor's identification, into `eax`, `ebx`,
+    /// `ecx` and `edx`.
+    Cpuid,
+    /// The extended control register `ecx`, into `edx:eax`.
+    Xgetbv,
     RepeatString(StringMove),
     /// A user program may not run `hlt`, so the processor faults and the
     /// kernel ends the program with `SIGSEGV`.
@@ -507,8 +513,8 @@ impl Inst {
                 dst.is_xmm()
                     && left.is_xmm()
                     && right.is_none_or(Reg::is_xmm)
-                    && (float.operation.arity() == 2) == right.is_some()
-                    && (right.is_none() || dst == left)
+                    && (float.operation.arity() >= 2) == right.is_some()
+                    && (right.is_none() || dst == left || float.operation.arity() == 3)
             }
             Self::Load {
                 width, dst, base, ..
@@ -606,6 +612,8 @@ impl Inst {
             | Self::Divide(_)
             | Self::MultiplyWide
             | Self::Syscall
+            | Self::Cpuid
+            | Self::Xgetbv
             | Self::RepeatString(_)
             | Self::Halt
             | Self::Call { .. }
@@ -1026,6 +1034,14 @@ impl Assembler {
 
     pub fn syscall(&mut self) {
         self.push(Inst::Syscall);
+    }
+
+    pub fn cpuid(&mut self) {
+        self.push(Inst::Cpuid);
+    }
+
+    pub fn xgetbv(&mut self) {
+        self.push(Inst::Xgetbv);
     }
 
     pub fn repeat_string(&mut self, string: StringMove) {

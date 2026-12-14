@@ -1143,9 +1143,10 @@ impl<'a> Lowering<'a> {
                     Operation::Mul => FloatOp::Mul,
                     Operation::Div => FloatOp::Div,
                     Operation::Sqrt => FloatOp::Sqrt,
+                    Operation::Fma => FloatOp::MulAdd { addend: reg(2)? },
                 };
                 let left = reg(0)?;
-                let right = if float.operation.arity() == 2 {
+                let right = if float.operation.arity() >= 2 {
                     reg(1)?
                 } else {
                     left

@@ -179,6 +179,8 @@ pub fn encode(program: &Allocated) -> Code {
                 asm.emit(&[0xFF, 0xC0 | dst.low()]);
             }
             Inst::Syscall => asm.fixed(&[0x0F, 0x05]),
+            Inst::Cpuid => asm.fixed(&[0x0F, 0xA2]),
+            Inst::Xgetbv => asm.fixed(&[0x0F, 0x01, 0xD0]),
             Inst::RepeatString(StringMove::Copy) => asm.fixed(&[0xF3, 0xA4]),
             Inst::RepeatString(StringMove::Fill) => asm.fixed(&[0xF3, 0xAA]),
             Inst::Halt => asm.fixed(&[0xF4]),
@@ -942,6 +944,21 @@ impl RawEncoder {
         use barb::float::{Format, Operation};
         self.step();
         let wide = float.format == Format::Binary64;
+        if let (Operation::Fma, Some(right)) = (float.operation, right) {
+            // `vfmadd231sd` or `ss`: VEX.LIG.66.0F38.W1 or W0 B9, which
+            // adds the product of the second and third operands to the
+            // first. Each VEX register bit is inverted.
+            let inverted = |reg: Reg| u8::from(!reg.is_extended());
+            let number = u8::from(left) & 15;
+            self.emit(&[
+                0xC4,
+                (inverted(dst) << 7) | (1 << 6) | (inverted(right) << 5) | 0b00010,
+                (u8::from(wide) << 7) | ((!number & 15) << 3) | 0b01,
+                0xB9,
+                modrm(dst, right),
+            ]);
+            return;
+        }
         if !wide && float.operation == Operation::Sqrt && dst != left {
             // sqrtss does not change destination bits 32..127. They must
             // not leak into a later word spill or integer bit observation.
@@ -955,6 +972,7 @@ impl RawEncoder {
             Operation::Sub => 0x5C,
             Operation::Div => 0x5E,
             Operation::Sqrt => 0x51,
+            Operation::Fma => unreachable!("a fused multiply-add is encoded above"),
         };
         let source = right.unwrap_or(left);
         self.emit(&[if wide { 0xF2 } else { 0xF3 }]);
