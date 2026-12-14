@@ -36,7 +36,10 @@ fn match_rules<'a, 'l>() -> [MatchRule<'a, 'l>; 5] {
         rewrite.rules.reads_through()
     }
     const fn recognises(rewrite: &Rewrite<'_>) -> bool {
-        !matches!(rewrite.rules, super::Rules::Recognition)
+        !matches!(
+            rewrite.rules,
+            super::Rules::Recognition | super::Rules::Reread
+        )
     }
     [
         Rule::new(always, Rewrite::selected),
@@ -265,6 +268,8 @@ impl Rewrite<'_> {
     fn selected<'l>(&mut self, scope: &mut Scope, site: &Matching<'l>) -> Option<MatchStep<'l>> {
         let (ctor, fields) = match self.written_as(site.scrutinee)? {
             Expr::Con(ctor, fields) => (ctor, self.program.atoms(fields).to_vec()),
+            // Rereading changes nothing it has not built.
+            Expr::Static(_) if site_rereads(self) => return None,
             Expr::Static(value) => self.opened(value, scope)?,
             Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => return None,
         };
@@ -693,6 +698,10 @@ impl Rewrite<'_> {
             _ => false,
         }
     }
+}
+
+const fn site_rereads(rewrite: &Rewrite<'_>) -> bool {
+    matches!(rewrite.rules, super::Rules::Reread)
 }
 
 /// Whether `expr` is a known value or a constructor without fields,
