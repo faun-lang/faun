@@ -475,6 +475,33 @@ fn walk_on_a_sixteen_bit_machine_counts_down() {
     );
 }
 
+/// `hash` counts down and works with what is left, so it is split from a
+/// copy taking only a count that fits a word; `skip` only counts with it,
+/// so it is left whole.
+#[test]
+fn walk_reading_what_is_left_counts_in_words() {
+    let emitted = Emitted::of_target(
+        Stage::Target,
+        "mos6502-sim65",
+        "
+        hash : (Nat, Nat) -> Nat
+        hash(0, h) -> h
+        hash(i, h) -> (
+          j = i - 1
+          hash(j, (h * 31 + j) % 1000003)
+        )
+
+        skip : (Nat, Nat) -> Nat
+        skip(0, h) -> h
+        skip(i, h) -> skip(i - 1, (h * 31 + 5) % 1000003)
+
+        main!(host) -> host.exit!(U8.wrap(hash(host.args.len() + 100, 0) + skip(host.args.len() + 50, 0)))
+        ",
+    );
+    assert!(emitted.has("hash.counted.asked"));
+    assert!(!emitted.has("skip.counted.asked"));
+}
+
 /// `walk` adds the `term` of each step's elements to its sum, the elements
 /// of a list of `element`.
 fn summed_terms(element: &str, term: &str) -> Emitted {
