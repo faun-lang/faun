@@ -381,15 +381,27 @@ impl Lowering<'_> {
             &Callee::AsLength(checked) => {
                 let args = self.call_arguments(function, arguments, locals);
                 let number = args[0];
-                if let Some((most, fail)) = checked {
+                let held = b.class(number);
+                let within = |most| {
+                    held.facts()
+                        .and_then(|facts| facts.high)
+                        .is_some_and(|high| high <= most)
+                };
+                if let Some((most, fail)) = checked.filter(|&(most, _)| !within(most)) {
+                    // A number a word holds is compared as one.
+                    let class = if held.fits(Class::Word, b.word()) {
+                        Class::Word
+                    } else {
+                        Class::Natural
+                    };
                     let lowered = b.constant(Class::Word, most);
-                    let most = b.convert(Class::Natural, lowered);
-                    let wide = if b.class(number) == Class::Natural {
+                    let most = b.convert(class, lowered);
+                    let number = if held == class {
                         number
                     } else {
-                        b.convert(Class::Natural, number)
+                        b.convert(class, number)
                     };
-                    let past = b.compare(Relation::Less, most, wide);
+                    let past = b.compare(Relation::Less, most, number);
                     b.fail_if(past, fail);
                 }
                 let class = self.width(expr);
