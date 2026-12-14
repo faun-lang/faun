@@ -244,7 +244,7 @@ impl Joins {
             for part in end.inputs {
                 scan.collect(part, end.run, &mut joined);
             }
-            if joined.parts.len() >= 3 && scan.starts_with_literal(&joined.parts) {
+            if joined.parts.len() >= 3 && scan.needs_destination(&joined.parts) {
                 self.record(&scan, end, joined, sequence_limit);
             }
         }
@@ -545,10 +545,17 @@ impl Scan<'_> {
         sum.then_some(join)
     }
 
-    fn starts_with_literal(&self, parts: &[BufferSlice]) -> bool {
-        let first = parts[0];
-        matches!(self.wrote.get(&first.buffer), Some(Op::Known(_)))
-            && self.number(first.len).is_some_and(|len| len > 0)
+    // A literal or a buffer needed again in this tree cannot grow in
+    // place. Otherwise leave the first operand available to the join,
+    // especially when it carries an accumulator around a loop.
+    fn needs_destination(&self, parts: &[BufferSlice]) -> bool {
+        let first = parts[0].buffer;
+        (matches!(self.wrote.get(&first), Some(Op::Known(_)))
+            || parts[1..].iter().any(|part| part.buffer == first))
+            && parts.iter().any(|part| {
+                matches!(self.wrote.get(&part.buffer), Some(Op::Known(_)))
+                    && self.number(part.len).is_some_and(|n| n > 0)
+            })
     }
 
     fn coalesced(&self, parts: &[BufferSlice], run: usize) -> Vec<Piece> {
