@@ -75,8 +75,11 @@ A tuple's positions are an order its author wrote, so comparing first
 members first is the only reading. A record's fields have no order
 ([records](records.md)). So a tuple is how a program sorts records by
 several keys, `people.sort_on(|p| (p.surname, p.name))`, and keys a
-`SortedMap` by two values. A tuple whose order should mean something else
-becomes a declared type that writes its own `cmp`.
+`SortedMap` by two values. `Descending`, from `import std {Descending}`,
+reverses one position and keeps the others ascending, which reversing the
+sorted list cannot: `counts.sort_on(|(word, n)| (Descending(n), word))` is
+the most frequent first, ties by word. A tuple whose order should mean
+something else becomes a declared type that writes its own `cmp`.
 
 ## Related
 

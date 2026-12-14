@@ -1,0 +1,20 @@
+# A sort key ordered from greatest to least: `Descending(a) < Descending(b)`
+# where `a > b`. In a tuple key it reverses one position and leaves the
+# others ascending, which reversing the sorted list cannot, since that
+# reverses the order of ties too. Haskell's `Down` and Rust's `Reverse`.
+
+import order {Order}
+import bounds {Ordered, Printable}
+
+export {Descending.*}
+
+Descending(a) : [Descending(a)].(
+  to_str : Descending(a) -> Str where Printable(a)
+
+  cmp : (Descending(a), Descending(a)) -> Order where Ordered(a)
+  cmp(Descending(left), Descending(right)) -> right.cmp(left)
+  expect Descending(2) < Descending(1) & Descending("b") < Descending("a")
+  expect Descending(3) == Descending(3) & Descending(3).cmp(Descending(3)) == Eq
+  expect [1, 3, 2].sort_on(Descending) == [3, 2, 1]
+  expect [("fig", 2), ("kiwi", 5), ("apple", 2), ("pear", 5)].sort_on(|(word, count)| (Descending(count), word)) == [("kiwi", 5), ("pear", 5), ("apple", 2), ("fig", 2)]
+)
