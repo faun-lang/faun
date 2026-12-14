@@ -52,7 +52,7 @@ enum Shown {
     Same(ValueId),
 }
 
-struct Printer<'a> {
+pub(super) struct Printer<'a> {
     program: &'a Program,
     shown: Vec<Shown>,
     borrowed: Vec<bool>,
@@ -226,7 +226,7 @@ impl Program {
 }
 
 impl<'a> Printer<'a> {
-    fn new(program: &'a Program, detail: Detail) -> Self {
+    pub(super) fn new(program: &'a Program, detail: Detail) -> Self {
         let mut shown = vec![Shown::Named; program.values_count()];
         if detail == Detail::Compact {
             for (op, results) in program.ops.iter().zip(&program.results) {
@@ -296,7 +296,7 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn terminator(&self, term: super::Terminator) -> String {
+    pub(super) fn terminator(&self, term: super::Terminator) -> String {
         let program = self.program;
         let values = self.arguments(program.values(term.values));
         match term.exit {
@@ -309,7 +309,7 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn instruction(&self, op: Op, results: &[ValueId]) -> String {
+    pub(super) fn instruction(&self, op: Op, results: &[ValueId]) -> String {
         let written = if results.is_empty() {
             String::new()
         } else {
