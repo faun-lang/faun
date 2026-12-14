@@ -247,14 +247,18 @@ impl ClauseResolver<'_> {
             }
             s::ExprKind::Paren(_) => unreachable!("a value in parentheses is read as the value"),
             s::ExprKind::Call(head, arguments) => {
-                let applied = self.expr(head)?;
-                if matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
-                    && self.is_value_reference(&applied.kind)
-                {
-                    return Err(self.called_value(tree[head].span));
+                if let Some(local) = self.bound_lambda(head) {
+                    self.bound_lambda_call(local, head, arguments)?
+                } else {
+                    let applied = self.expr(head)?;
+                    if matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
+                        && self.is_value_reference(&applied.kind)
+                    {
+                        return Err(self.called_value(tree[head].span));
+                    }
+                    let arguments = self.parts(tree[arguments].iter().copied())?;
+                    h::ExprKind::Call(Box::new(applied), arguments)
                 }
-                let arguments = self.parts(tree[arguments].iter().copied())?;
-                h::ExprKind::Call(Box::new(applied), arguments)
             }
             s::ExprKind::Member(head, member) => {
                 self.reject_module_head(head, member, "use")?;
@@ -301,6 +305,9 @@ impl ClauseResolver<'_> {
                         arguments,
                     )
                 } else {
+                    if self.bound_lambda(head).is_some() {
+                        self.expr(head)?;
+                    }
                     // Resolve the receiver first to preserve evaluation order.
                     let mut parts =
                         self.parts(std::iter::once(head).chain(tree[arguments].iter().copied()))?;
@@ -398,6 +405,15 @@ impl ClauseResolver<'_> {
     pub(super) fn name(&mut self, name: s::Name) -> Result<h::ExprKind, PassError> {
         let spelling = self.symbols.intern(name.text(self.source));
         if let Some(&local) = self.locals.get(&spelling) {
+            if self.lambdas.contains_key(&local) {
+                self.read.insert(local);
+                let written = name.text(self.source).to_owned();
+                return Err(error(
+                    self.module,
+                    name.0,
+                    ResolveError::StoredLambda { name: written },
+                ));
+            }
             self.read.insert(local);
             return Ok(h::ExprKind::Local(local));
         }

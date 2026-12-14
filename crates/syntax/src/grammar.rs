@@ -807,7 +807,12 @@ impl Parser<'_> {
 
     fn statement_after(&mut self, value: ExprId) -> Parsed<Written> {
         if self.eat(Kind::Eq).is_some() {
-            let bound = self.expr()?;
+            let bound =
+                if self.peek() == Kind::Bar && matches!(self.tree[value].kind, ExprKind::Name(_)) {
+                    self.lambda()?
+                } else {
+                    self.expr()?
+                };
             if self.peek() == Kind::KwElse {
                 return Err(self.binding_with_else(value, bound));
             }
