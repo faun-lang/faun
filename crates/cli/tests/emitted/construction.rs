@@ -987,6 +987,17 @@ fn barb_fuses_a_private_split_before_machine_lowering() {
     }
 }
 
+fn has_seeded_join(package: &support::Package) -> bool {
+    let result = support::faun(
+        &["emit", "barb", "--after=prefixes"],
+        &package.entry(),
+        &[],
+        b"",
+    );
+    assert_eq!(result.status, Some(0));
+    result.stdout.contains("join_into.seeded(")
+}
+
 #[test]
 fn barb_seeds_private_joins_across_literal_bindings() {
     let source = r#"
@@ -1021,18 +1032,7 @@ fn barb_seeds_private_joins_across_literal_bindings() {
         ),
     ] {
         let package = support::Package::new("prefix", &source.replace("RENDER", render));
-        let result = support::faun(
-            &["emit", "barb", "--after=prefixes"],
-            &package.entry(),
-            &[],
-            b"",
-        );
-        assert_eq!(result.status, Some(0));
-        assert_eq!(
-            result.stdout.contains("join_into.seeded("),
-            private,
-            "{render}"
-        );
+        assert_eq!(has_seeded_join(&package), private, "{render}");
         let run = support::run_file(&package.entry(), b"abcaada");
         assert_eq!(run.status, 0);
         let extra = if private { "" } else { "0, 2, 0, 1, 0\n" };
@@ -1042,22 +1042,15 @@ fn barb_seeds_private_joins_across_literal_bindings() {
 
 #[test]
 fn a_prefixed_join_keeps_the_prefix_when_there_are_no_pieces() {
-    let source = r#"
+    let source = r"
     main!(host) -> (
       read = host.stdin.read_to_end!()
       host.println!(List.range(read.ok_or([]).len()).to_str())
       host.exit!(0)
     )
-    "#;
+    ";
     let package = support::Package::new("range", source);
-    let result = support::faun(
-        &["emit", "barb", "--after=prefixes"],
-        &package.entry(),
-        &[],
-        b"",
-    );
-    assert_eq!(result.status, Some(0));
-    assert!(result.stdout.contains("join_into.seeded("));
+    assert!(has_seeded_join(&package));
     for (input, expected) in [("", "[]\n"), ("a", "[0]\n"), ("abc", "[0, 1, 2]\n")] {
         let run = support::run_file(&package.entry(), input.as_bytes());
         assert_eq!(run.status, 0);
@@ -1077,14 +1070,7 @@ fn a_split_piece_can_still_pass_through_a_join_unchanged() {
     )
     "#;
     let package = support::Package::new("pieces", source);
-    let result = support::faun(
-        &["emit", "barb", "--after=prefixes"],
-        &package.entry(),
-        &[],
-        b"",
-    );
-    assert_eq!(result.status, Some(0));
-    assert!(!result.stdout.contains("join_into.seeded("));
+    assert!(!has_seeded_join(&package));
     let run = support::run_file(&package.entry(), b"xyz");
     assert_eq!(run.status, 0);
     assert_eq!(run.written, "[xyz]\n");
