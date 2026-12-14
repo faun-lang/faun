@@ -26,7 +26,7 @@ use heap::{
 pub(super) use heap::{
     CellBlocks, KeptHeap, KeptRuns, RunsHeap, SizeWord, block_bytes, most_block_bytes,
 };
-pub(super) use large::LARGE_BYTES;
+pub(super) use large::{LARGE_BYTES, PAGE};
 mod owned;
 use owned::allocator;
 mod operations;

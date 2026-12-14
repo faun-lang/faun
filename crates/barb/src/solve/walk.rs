@@ -1673,6 +1673,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 let stored = self.state.values[at];
                 let holds = match self.defined[at] {
                     Some(Defined::Copy(from)) => self.narrow(from, stored),
+                    Some(Defined::Operation(Operation::Mul, a, b)) if a == b => {
+                        self.narrow(a, crate::backward::square_root(stored))
+                    }
                     Some(Defined::Operation(op, a, b)) => crate::backward::operands(
                         op,
                         stored,
