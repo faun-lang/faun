@@ -69,7 +69,8 @@ impl Target for X86_64Windows {
         let padding = program.globals().len().next_multiple_of(8) - program.globals().len();
         program.global(&vec![0; padding]);
         let slots = program.global(&[0; Import::SLOTS_BYTES + 8]);
-        let mut system = Windows::new(slots);
+        let fma = faun_x86_64::fma_slot(&mut program);
+        let mut system = Windows::new(slots, fma);
         let options = Options {
             frame_pointers: FramePointers::Omitted,
         };
