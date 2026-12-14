@@ -4,10 +4,13 @@
 //! A `Nat` spine reduces to a count with logarithmic encoded size.
 //! Machine IR chooses the target layout.
 
+use std::sync::{Arc, OnceLock};
+
 use num_bigint::BigUint;
 
 #[cfg(test)]
 use super::Program;
+use super::budget::SHARED_ABOVE;
 use super::types::{TypeInfo, TypeShape};
 use super::{CtorId, TypeId};
 
@@ -21,19 +24,159 @@ pub use view::{Constant, ConstantView, ConstructorView, NaturalView, SpineView, 
 pub(super) use view::{DecodedConstructor, natural_size};
 
 /// Only the codec may construct this validated value.
+///
+/// A long encoding is shared, so passing it on copies nothing. A list is
+/// taken apart and put together without copying what follows its first
+/// element: the rest that matching leaves is read in place from the list it
+/// came from, and a list made from an element and a rest holds the rest.
+/// A walk down a list, or building one an element at a time, costs its
+/// length rather than its length times its size. The whole encoding is
+/// written out only where something reads it whole.
 #[derive(Clone, Debug)]
 pub(super) struct OwnedConstant {
     owner: TypeId,
-    bytes: Vec<u8>,
+    bytes: Held,
+}
+
+/// A short value is copied whole, which costs no more than sharing it.
+#[derive(Clone, Debug)]
+enum Held {
+    Short(Box<[u8]>),
+    Shared(Arc<Encoding>),
+}
+
+#[derive(Debug)]
+enum Encoding {
+    Whole(Box<[u8]>),
+    /// The last `count` elements of the spine `list`, whose encoding is
+    /// whole, starting at its byte `at`.
+    Rest {
+        count: BigUint,
+        list: Arc<Self>,
+        at: usize,
+        whole: OnceLock<Box<[u8]>>,
+    },
+    /// A spine of `count` elements: one whose fields but the rest are
+    /// encoded in `head`, then the spine `rest`.
+    Linked {
+        count: BigUint,
+        head: Box<[u8]>,
+        rest: Arc<Self>,
+        len: usize,
+        whole: OnceLock<Box<[u8]>>,
+    },
+}
+
+impl Encoding {
+    fn encoded(&self) -> &[u8] {
+        match self {
+            Self::Whole(bytes) => bytes,
+            Self::Rest { count, whole, .. } | Self::Linked { count, whole, .. } => whole
+                .get_or_init(|| {
+                    let mut bytes = Vec::with_capacity(self.len());
+                    write_natural(count, &mut bytes);
+                    self.write_elements(&mut bytes);
+                    bytes.into()
+                }),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Whole(bytes) => bytes.len(),
+            Self::Rest {
+                count, list, at, ..
+            } => natural_len(count) + list.encoded().len() - at,
+            Self::Linked { len, .. } => *len,
+        }
+    }
+
+    /// A spine's count, read from its header or kept beside it.
+    fn count(&self) -> BigUint {
+        match self {
+            Self::Whole(bytes) => read_natural(bytes).0,
+            Self::Rest { count, .. } | Self::Linked { count, .. } => count.clone(),
+        }
+    }
+
+    /// A spine's elements, as its encoding writes them after its count.
+    fn write_elements(&self, out: &mut Vec<u8>) {
+        let mut at = self;
+        loop {
+            match at {
+                Self::Whole(bytes) => {
+                    let header = header_bytes(bytes).expect("a validated count").len();
+                    return out.extend_from_slice(&bytes[header..]);
+                }
+                Self::Rest { list, at, .. } => {
+                    return out.extend_from_slice(&list.encoded()[*at..]);
+                }
+                Self::Linked { head, rest, .. } => {
+                    out.extend_from_slice(head);
+                    at = rest;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Encoding {
+    /// A long linked list is let go of a link at a time rather than
+    /// recursively.
+    fn drop(&mut self) {
+        let Self::Linked { rest, .. } = self else {
+            return;
+        };
+        let mut next = std::mem::replace(rest, Arc::new(Self::Whole(Box::default())));
+        while let Ok(mut encoding) = Arc::try_unwrap(next) {
+            let Self::Linked { rest, .. } = &mut encoding else {
+                return;
+            };
+            next = std::mem::replace(rest, Arc::new(Self::Whole(Box::default())));
+        }
+    }
 }
 
 impl OwnedConstant {
+    pub(super) fn new(owner: TypeId, bytes: Vec<u8>) -> Self {
+        let bytes = if bytes.len() > SHARED_ABOVE {
+            Held::Shared(Arc::new(Encoding::Whole(bytes.into())))
+        } else {
+            Held::Short(bytes.into())
+        };
+        Self { owner, bytes }
+    }
+
+    const fn shared(owner: TypeId, encoding: Arc<Encoding>) -> Self {
+        Self {
+            owner,
+            bytes: Held::Shared(encoding),
+        }
+    }
+
     pub(super) const fn owner(&self) -> TypeId {
         self.owner
     }
+
     pub(super) fn encoded(&self) -> &[u8] {
-        &self.bytes
+        match &self.bytes {
+            Held::Short(bytes) => bytes,
+            Held::Shared(encoding) => encoding.encoded(),
+        }
     }
+
+    /// How many bytes it is encoded in, without writing it out.
+    pub(super) fn encoded_len(&self) -> usize {
+        match &self.bytes {
+            Held::Short(bytes) => bytes.len(),
+            Held::Shared(encoding) => encoding.len(),
+        }
+    }
+}
+
+/// How many bytes `value` is written in.
+fn natural_len(value: &BigUint) -> usize {
+    usize::try_from(value.bits().div_ceil(7).max(1)).expect("a count in memory")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

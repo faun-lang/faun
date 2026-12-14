@@ -423,3 +423,215 @@ fn naming_probe(names: ProbeNames) -> (Program, FnId) {
     p.set_entry(probe);
     (p, probe)
 }
+
+/// A list of naturals, with `nth(list, n)`, its element at `n` or zero
+/// past its end, and `count_down(n, rest)`, the naturals below `n`
+/// counted up and put before `rest`, one element at a time.
+struct Lists {
+    program: Program,
+    operations: Vec<Option<Operation>>,
+    list: TypeId,
+    nth: FnId,
+    count_down: FnId,
+}
+
+impl Lists {
+    fn new() -> Self {
+        let library = fixture::Library::new();
+        let (nat, zero) = (library.nat, library.zero);
+        let mut p = library.program;
+        let list = p.declare_type("List");
+        p.define_type(
+            list,
+            &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
+        );
+        let nth = Self::nth(&mut p, nat, zero, list);
+        let count_down = Self::count_down(&mut p, nat, zero, list);
+        let main = p.declare("main", &[], nat);
+        p.define(main, |b, _| b.con(zero, &[]));
+        p.set_entry(main);
+        validate(&p).unwrap();
+        let operations = arithmetic::recognise(&p);
+        Self {
+            program: p,
+            operations,
+            list,
+            nth,
+            count_down,
+        }
+    }
+
+    fn nth(p: &mut Program, nat: TypeId, zero: CtorId, list: TypeId) -> FnId {
+        let nil = p.ctor_at(list, 0);
+        let nth = p.declare("nth", &[list, nat], nat);
+        p.define(nth, |b, args| {
+            b.match_(args[0], list, |b, ctor, element| {
+                if ctor == nil {
+                    return b.con(zero, &[]);
+                }
+                b.match_(args[1], nat, |b, ctor, less| {
+                    if ctor == zero {
+                        element[0]
+                    } else {
+                        b.call(nth, &[element[1], less[0]])
+                    }
+                })
+            })
+        });
+        nth
+    }
+
+    fn count_down(p: &mut Program, nat: TypeId, zero: CtorId, list: TypeId) -> FnId {
+        let cons = p.ctor_at(list, 1);
+        let count_down = p.declare("count_down", &[nat, list], list);
+        p.define(count_down, |b, args| {
+            b.match_(args[0], nat, |b, ctor, less| {
+                if ctor == zero {
+                    args[1]
+                } else {
+                    let longer = b.con(cons, &[less[0], args[1]]);
+                    b.call(count_down, &[less[0], longer])
+                }
+            })
+        });
+        count_down
+    }
+
+    fn call(
+        &self,
+        function: FnId,
+        args: &[OwnedConstant],
+        budget: &mut Budget,
+    ) -> Result<OwnedConstant, evaluate::CannotFold> {
+        Evaluator {
+            program: &self.program,
+            operations: &self.operations,
+        }
+        .call(function, args.to_vec(), budget)
+    }
+
+    fn natural(&self, n: u64) -> OwnedConstant {
+        let owner = self.program.params(self.nth)[1];
+        OwnedConstant::number(self.program.type_info(), owner, &BigUint::from(n))
+    }
+
+    /// The naturals below `n`, counted up, written whole.
+    fn counted(&mut self, n: u8) -> OwnedConstant {
+        let bytes: Vec<u8> = (0..n).collect();
+        let known = self.program.intern_byte_spine(self.list, &bytes).unwrap();
+        self.program
+            .constant(known)
+            .to_owned(&mut Budget::unlimited())
+            .unwrap()
+    }
+}
+
+/// How much of `limits` evaluating `function` spends, or why it stops.
+fn spent(
+    lists: &Lists,
+    function: FnId,
+    args: &[OwnedConstant],
+    limits: FoldLimits,
+) -> Result<(OwnedConstant, u64), evaluate::CannotFold> {
+    let mut budget = Budget::new(limits);
+    let value = lists.call(function, args, &mut budget)?;
+    Ok((value, limits.work - budget.remaining))
+}
+
+/// Walking down a known list to an element shares what is left at each
+/// step rather than copying it: the walk costs the steps, not the steps
+/// times the list's size.
+#[test]
+fn walks_a_list_in_steps_of_its_length() {
+    let mut lists = Lists::new();
+    let list = lists.counted(250);
+    let limits = FoldLimits::default();
+    for at in [10, 100, 249] {
+        let (value, _) = spent(
+            &lists,
+            lists.nth,
+            &[list.clone(), lists.natural(at)],
+            limits,
+        )
+        .unwrap();
+        same(&value, &lists.natural(at));
+    }
+    // The same hundred steps down a list two and a half times as long cost
+    // about the same; a copy of the rest at each step would cost about
+    // three times as much.
+    let shorter = lists.counted(100);
+    let costs: Vec<_> = [shorter, list.clone()]
+        .into_iter()
+        .map(|list| {
+            spent(&lists, lists.nth, &[list, lists.natural(99)], limits)
+                .unwrap()
+                .1
+        })
+        .collect();
+    assert!(costs[1] * 2 < costs[0] * 3, "{costs:?}");
+    // Past the end there is no element.
+    let (value, _) = spent(
+        &lists,
+        lists.nth,
+        &[list.clone(), lists.natural(400)],
+        limits,
+    )
+    .unwrap();
+    same(&value, &lists.natural(0));
+    // A list too large to hold is refused whether it is copied or shared.
+    let small = FoldLimits {
+        max_bytes: 100,
+        ..limits
+    };
+    assert_eq!(
+        spent(&lists, lists.nth, &[list, lists.natural(249)], small).unwrap_err(),
+        evaluate::CannotFold::Limit(LimitExceeded::ValueSize)
+    );
+}
+
+/// A list built an element at a time holds what it was put before rather
+/// than copying it, and reads back as the same list written whole.
+#[test]
+fn builds_a_list_in_steps_of_its_length() {
+    let mut lists = Lists::new();
+    let nil = OwnedConstant::build(
+        lists.program.type_info(),
+        lists.program.ctor_at(lists.list, 0),
+        &[],
+        &mut Budget::unlimited(),
+    )
+    .unwrap();
+    let limits = FoldLimits::default();
+    let (built, cost) = spent(
+        &lists,
+        lists.count_down,
+        &[lists.natural(250), nil.clone()],
+        limits,
+    )
+    .unwrap();
+    same(&built, &lists.counted(250));
+    // Twice as long costs about twice as much; a copy of the rest at each
+    // step would make it about four times.
+    let (_, half) = spent(
+        &lists,
+        lists.count_down,
+        &[lists.natural(125), nil.clone()],
+        limits,
+    )
+    .unwrap();
+    assert!(cost < half * 3, "{half} then {cost}");
+    // Walking what was built finds each element where it was put.
+    for at in [0, 1, 70, 249] {
+        let (value, _) = spent(
+            &lists,
+            lists.nth,
+            &[built.clone(), lists.natural(at)],
+            limits,
+        )
+        .unwrap();
+        same(&value, &lists.natural(at));
+    }
+    // And a rest of one is what remains of the other, shared or not.
+    let (short, _) = spent(&lists, lists.count_down, &[lists.natural(3), nil], limits).unwrap();
+    same(&short, &lists.counted(3));
+}
