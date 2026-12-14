@@ -81,7 +81,9 @@ Benchmarks are written once, in faun-lang/examples, where they are also measured
 
 The twins are the C programs the examples repository keeps beside its Faun programs: the benchmarks game's own, except pidigits, whose C writes its own big integers where the game's uses GMP. On the 6502, cc65 builds none of the benchmarks game's twins, for want of floats, 64-bit integers and C99, and those cells have no C to compare against. On wasm32 and x86-64 all of them build.
 
-Both compilers build the same programs, and a program either cannot build fails the run, as a wrong output does. A change to the compiler that breaks a program, such as a change of syntax, updates the program first: rewrite it, or remove it, on a branch of faun-lang/examples, and pin the compiler's pull request to that branch's commit with `nix flake lock --override-input examples github:faun-lang/examples/COMMIT`. The tests and the ratchet both read the pinned commit. Both compilers must build the updated program, so a change that removes syntax goes in after the programs stop using it.
+Both compilers build the same programs, and a program either cannot build fails the run, as a wrong output does. A change to the compiler that breaks a program, such as a change of syntax, updates the program first: rewrite it, or remove it, on a branch of faun-lang/examples, and pin the compiler's pull request to that branch's commit with `nix flake lock --override-input examples github:faun-lang/examples/COMMIT`. The tests and the ratchet both read the pinned commit.
+
+Removing syntax takes two compiler pull requests, since the incumbent must build every program too. The first accepts both the old spelling and the new; once it is merged, the programs in faun-lang/examples move to the new spelling, which that compiler, now the incumbent, builds. The second removes the old spelling, once no program uses it. The ratchet has no special case for either.
 
 ## Reading the report
 
