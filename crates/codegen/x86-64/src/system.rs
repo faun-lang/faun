@@ -22,6 +22,12 @@ pub trait System {
 
     /// Writes the routines that the rest calls, after all other code.
     fn finish(&mut self, out: &mut Emitter);
+
+    /// The byte where the program's start records whether the processor has
+    /// FMA3, from [`crate::fma_slot`], where the program asks.
+    fn fma_slot(&self) -> Option<faun_machine::ir::DataId> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
