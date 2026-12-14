@@ -11,14 +11,11 @@ use std::time::{Duration, Instant};
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const EXAMPLES: &[&str] = &[
-    "hello.fn",
-    "bench/codon-count.fn",
-    "bench/grep.fn",
-    "bench/hex-encode.fn",
-    "bench/sat.fn",
-    "bench/wordfreq.fn",
-    "benchmarks-game/n-body/main.fn",
-    "newton.fn",
+    "examples/hello.fn",
+    "examples/sat.fn",
+    "examples/regex.fn",
+    "eval/benchmarks-game/n-body/main.fn",
+    "examples/newton.fn",
 ];
 
 fn main() {
@@ -29,7 +26,7 @@ fn main() {
     let snapshot = standard_snapshot().expect("the built-in standard library checks");
     use_standard_snapshot(snapshot.leak());
     let platform = Platform::new("x86_64-linux");
-    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     println!("{:36} median through Barb", "example");
     for name in EXAMPLES.iter().filter(|name| name.contains(&filter)) {
         let elapsed = measure(&examples.join(name), &platform);
