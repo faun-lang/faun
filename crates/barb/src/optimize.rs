@@ -146,6 +146,7 @@ const SIMPLIFICATION: &[Pass] = &[
     ("inline", |program| {
         super::normalize::inline_with_identities(program, InlineLimits::for_program(program));
     }),
+    ("downward", super::downward::downward),
     ("prefixes", super::seed::prefixes),
     ("fuse", super::fuse::fuse),
     ("heads", super::head::heads),
