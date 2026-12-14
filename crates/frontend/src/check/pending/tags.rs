@@ -149,14 +149,16 @@ impl Checker<'_> {
     /// At function type, a bare tag takes fields from the parameters. Otherwise
     /// it has no fields, including when defaulting.
     pub(super) fn settle_bare(&mut self, resolution: TagResolution) -> Result<bool, PassError> {
-        let mut progress = false;
-        for index in 0..self.work.pending_bare.len() {
-            let pending = self.work.pending_bare[index].clone();
-            if pending.resolved {
-                continue;
-            }
+        let count = self.work.pending_bare.len();
+        let mut waiting = 0;
+        for index in 0..count {
+            let pending = self.work.pending_bare[index];
             let expected_type = match self.env.infer.resolve(pending.ty).view() {
-                View::Var(_) if resolution == TagResolution::Wait => continue,
+                View::Var(_) if resolution == TagResolution::Wait => {
+                    self.work.pending_bare[waiting] = pending;
+                    waiting += 1;
+                    continue;
+                }
                 View::Function(parameters, _) => {
                     let row = self.tag(pending.label, parameters.to_vec());
                     Ty::function(parameters.to_vec(), Arrow::Pure, row)
@@ -169,10 +171,9 @@ impl Checker<'_> {
             };
             self.unify_at(pending.module, pending.span, &expected_type, &pending.ty)
                 .map_err(|error| self.explain_recorded(error, at, None))?;
-            self.work.pending_bare[index].resolved = true;
-            progress = true;
         }
-        Ok(progress)
+        self.work.pending_bare.truncate(waiting);
+        Ok(waiting != count)
     }
 
     /// Choose the sole constructor candidate or the one matching the expected

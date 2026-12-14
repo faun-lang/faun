@@ -135,6 +135,7 @@ const RECOGNITION: &[Pass] = &[
     ("canonical", super::canonical),
     ("floats", super::floats::recognise),
     ("swap", super::swap::swaps),
+    ("vacate", super::vacate::vacated),
     ("forward", super::forward::forward),
     ("descent", super::descent::descend),
 ];
@@ -165,6 +166,7 @@ const CLEANUP: &[Pass] = &[
     ("resweep", super::sweep::sweep),
     ("slices", slices),
     ("unreverse", super::reversed::unreversed),
+    ("products", super::unpack::products),
     ("cleanup", super::cleanup::cleanup),
 ];
 

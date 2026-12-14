@@ -11,17 +11,20 @@
 //! calculations between them that the later ones do not read, each arm of
 //! which answers rather than leaving, are one branch: its first arm does
 //! what each first arm did, in order, and its second what each second arm
-//! did, each reading what those before it answered there. What the
-//! program does is the same, with one test and one jump. What an earlier
-//! branch answered that only later arms of its run read is not answered by
-//! the merged branch, so nothing holds it longer than it was held.
+//! did, each reading what those before it answered there. A branch on
+//! whether the condition is zero joins the run with its arms the other way
+//! round: a division of a natural asks whether its tag is clear, and the
+//! release after it whether the tag is set. What the program does is the
+//! same, with one test and one jump. What an earlier branch answered that
+//! only later arms of its run read is not answered by the merged branch,
+//! so nothing holds it longer than it was held.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::definitions::Definitions;
 use super::model::Exit;
 use super::rewrite::{self, Pass, Rebuild};
-use super::{Binary, Builder, Class, Op, Program, RegionId, ValueId};
+use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
 /// `source` with each run of branches on one condition merged into one.
 ///
@@ -68,6 +71,9 @@ struct Branch {
 enum Test {
     /// The run's condition.
     Same,
+    /// The run's condition compared with zero: its arms are the run's the
+    /// other way round.
+    Opposite,
     /// A part of the run's condition, false wherever the condition is. The
     /// branch stays a branch in the merged first arm, testing the part
     /// again from what it is made of so the part is not held past the
@@ -374,6 +380,9 @@ impl Conditions<'_> {
         if tested == condition || self.name(tested) == self.name(condition) {
             return Some(Test::Same);
         }
+        if self.is_zero_test(condition, tested) || self.is_zero_test(tested, condition) {
+            return Some(Test::Opposite);
+        }
         let part = self.part(condition, tested)?;
         // The second arm would be written twice.
         self.source
@@ -381,6 +390,21 @@ impl Conditions<'_> {
             .next()
             .is_none()
             .then_some(Test::Part(part))
+    }
+
+    /// Whether `test` is whether `value` is zero.
+    fn is_zero_test(&self, test: ValueId, value: ValueId) -> bool {
+        let Some(Op::Compare {
+            relation: Relation::Equal,
+            left,
+            right,
+        }) = self.definition(test)
+        else {
+            return false;
+        };
+        let is_zero = |value| matches!(self.definition(value), Some(Op::Constant { value: 0 }));
+        let name = self.name(value);
+        (is_zero(right) && self.name(left) == name) || (is_zero(left) && self.name(right) == name)
     }
 
     /// The part of `condition` that tests what `tested` does.
@@ -457,8 +481,12 @@ impl Merge {
                     }
                     self.branch(rebuild, b, branch, tested)
                 }
-                (Arm::Then, Test::Same) => self.copied(rebuild, b, branch.then_region),
-                (Arm::Else, _) => self.copied(rebuild, b, branch.else_region),
+                (Arm::Then, Test::Same) | (Arm::Else, Test::Opposite) => {
+                    self.copied(rebuild, b, branch.then_region)
+                }
+                (Arm::Else, Test::Same | Test::Part(_)) | (Arm::Then, Test::Opposite) => {
+                    self.copied(rebuild, b, branch.else_region)
+                }
             };
             // What a later arm reads of this branch is what this arm answered.
             for (&result, &value) in branch.results.iter().zip(&values) {

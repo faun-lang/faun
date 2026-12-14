@@ -47,6 +47,18 @@ pub(super) enum ResolveError {
         written: String,
     },
     ExpectWithoutBool,
+    /// A lambda bound to a name is used other than called or passed.
+    StoredLambda {
+        name: String,
+    },
+    EffectfulBoundLambda {
+        name: String,
+    },
+    LambdaArity {
+        name: String,
+        parameters: usize,
+        arguments: usize,
+    },
 
     BindingNamesWhole,
     BindingWithAlternatives,
@@ -265,6 +277,25 @@ impl From<ResolveError> for Unplaced {
                     .help(format!("remove the parentheses: `{written}`"))
             }
             E::ExpectWithoutBool => Self::from("`expect` needs `Bool`, but it is not in scope"),
+            E::StoredLambda { name } => {
+                Self::from(format!("`{name}` is a lambda, which can only be called or passed"))
+                    .note("a function is never stored, so no closure exists at run time")
+                    .help(format!("call it, `{name}(…)`, or pass it to a call, `xs.map({name})`"))
+            }
+            E::EffectfulBoundLambda { name } => {
+                Self::from(format!("`{name}` is bound to a lambda that calls an effect"))
+                    .note("a call of a name without `!` cannot run an effect")
+                    .help("pass the lambda to the call directly: `xs.each!(|x| …)`")
+            }
+            E::LambdaArity {
+                name,
+                parameters,
+                arguments,
+            } => Self::from(format!(
+                "`{name}` takes {}, but this call passes {}",
+                counted(parameters, "argument"),
+                counted(arguments, "argument"),
+            )),
 
             E::BindingNamesWhole => {
                 Self::from("this binding names the value and destructures it")

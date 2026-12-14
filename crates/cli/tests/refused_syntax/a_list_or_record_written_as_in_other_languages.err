@@ -14,50 +14,42 @@ error: expected `*`, `]` or an expression, found `..`
   |
   = help: write `*` to copy the rest: `[x, *list]`
 
-error: this list cannot contain a second `*`
- --> a_list_or_record_written_as_in_other_languages.fn:3:25
-  |
-3 | joined(xs, ys) -> [*xs, *ys]
-  |                         ^
-  |
-  = help: join two lists with `concat`: `front.concat(back)`
-
 error: expected `*`, `}` or a name, found `..`
- --> a_list_or_record_written_as_in_other_languages.fn:4:14
+ --> a_list_or_record_written_as_in_other_languages.fn:3:14
   |
-4 | moved(p) -> {...p}
+3 | moved(p) -> {...p}
   |              ^^
   |
   = help: write `*` to copy the rest: `{x: 1, *record}`
 
 error: expected `,` or `}`, found `=`
- --> a_list_or_record_written_as_in_other_languages.fn:5:12
+ --> a_list_or_record_written_as_in_other_languages.fn:4:12
   |
-5 | point = {x = 1}
+4 | point = {x = 1}
   |            ^
   |
   = help: write a field's value after `:`: `x: …`
 
 error: expected a name, found `0`
- --> a_list_or_record_written_as_in_other_languages.fn:6:24
+ --> a_list_or_record_written_as_in_other_languages.fn:5:24
   |
-6 | position(pair) -> pair.0
+5 | position(pair) -> pair.0
   |                        ^
   |
   = help: destructure a tuple with a pattern: `(first, _) = …`
 
 error: field `asm.macros` needs a value
- --> a_list_or_record_written_as_in_other_languages.fn:7:23
+ --> a_list_or_record_written_as_in_other_languages.fn:6:23
   |
-7 | nested(c, macros) -> {asm.macros, *c}
+6 | nested(c, macros) -> {asm.macros, *c}
   |                       ^^^^^^^^^^
   |
   = help: write its value after `:`: `asm.macros: …`
 
 error: this tuple has only one member
- --> a_list_or_record_written_as_in_other_languages.fn:8:14
+ --> a_list_or_record_written_as_in_other_languages.fn:7:14
   |
-8 | single(a) -> (a,)
+7 | single(a) -> (a,)
   |              ^^^^
   |
   = help: remove the comma: `(a)`

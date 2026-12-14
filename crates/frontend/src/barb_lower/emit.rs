@@ -679,23 +679,20 @@ fn emit_value(
                 unreachable!("an update builds a record")
             };
             let constructor = context.record_constructor_ids[&expression.ty];
-            builder.match_(
-                record,
-                context.type_ids[&expression.ty],
-                |builder, _, fields| {
-                    let rebuilt: Vec<_> = layout
-                        .iter()
-                        .zip(fields)
-                        .map(|((name, _), kept)| {
-                            replaced
-                                .iter()
-                                .find(|(found, _)| found == name)
-                                .map_or(*kept, |(_, value)| *value)
-                        })
-                        .collect();
-                    builder.con(constructor, &rebuilt)
-                },
-            )
+            // A record wrapper holds its record's fields itself, in order.
+            builder.match_(record, context.type_ids[&base.ty], |builder, _, fields| {
+                let rebuilt: Vec<_> = layout
+                    .iter()
+                    .zip(fields)
+                    .map(|((name, _), kept)| {
+                        replaced
+                            .iter()
+                            .find(|(found, _)| found == name)
+                            .map_or(*kept, |(_, value)| *value)
+                    })
+                    .collect();
+                builder.con(constructor, &rebuilt)
+            })
         }
         ExprKind::Project(receiver, field) => {
             let atom = emit_expr(context, builder, receiver, locals);
