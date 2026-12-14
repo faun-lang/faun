@@ -1,11 +1,11 @@
 # Advent of Code 2015, day 4: The Ideal Stocking Stuffer.
 # The search counts up until it finds the AdventCoin the puzzle promises; for
-# a key with none, it never ends. The MD5 implementation is another example
-# library and is checked against RFC vectors there.
+# a key with none, it never ends. MD5 is the faun-lang/md5 library, checked
+# against RFC vectors there.
 
 package {
   uses: {
-    md5: "../libraries/md5/src/md5"
+    md5: "https://github.com/faun-lang/md5/releases/download/v0.1.0/9xLpXe5MwH6eanqwbFmBw7V9FTQQo63h731WfxSmztvd.tar.zst"
   }
 }
 

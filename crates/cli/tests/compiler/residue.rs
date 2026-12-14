@@ -29,8 +29,7 @@ impl Counted {
     }
 
     fn of_file(entry: &Path) -> Self {
-        let barb =
-            faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux)).unwrap();
+        let barb = crate::support::lower_to_barb(entry, &X86_64Linux).unwrap();
         let barb = faun_driver::optimize(barb, &X86_64Linux);
         let mut rows = Vec::new();
         let mut row = |pass: &'static str, program: &faun_machine::ir::Program| {
