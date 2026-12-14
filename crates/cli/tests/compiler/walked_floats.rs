@@ -259,3 +259,83 @@ fn match_recognized_on_x86_64() {
 fn match_recognized_on_wasm32() {
     check(Backend::Wasm);
 }
+
+/// Sums the patterns `fma` answers for random triples and triples whose
+/// addend cancels most of the product, so a wrong rounding anywhere shows.
+const FUSED: &str = "
+    step : U64 -> U64
+    step(s) -> (
+      a = s ^ (s << 13)
+      b = a ^ (a >> 7)
+      b ^ (b << 17)
+    )
+
+    # A pattern near one in magnitude, or across the whole range.
+    operand : U64 -> F64
+    operand(r) -> if r % 3 == 0 then F64.of_bits(r) else F64.of_bits((r & 0x800fffffffffffff) | (((r >> 59) + 1015) << 52))
+
+    sum : (U64, Nat, U64) -> U64
+    sum(_, 0, total) -> total
+    sum(s, n, total) -> (
+      x = operand(step(s))
+      y = operand(step(step(s)))
+      t = step(step(step(s)))
+      z = if t % 2 == 0 then (x * y).neg() + operand(t) * F64.epsilon else operand(t)
+      r = x.fma(y, z).to_bits()
+      narrow = F32.of_bits(U32.wrap(r)).fma(F32.of_bits(U32.wrap(t)), F32.of_bits(U32.wrap(s)))
+      sum(step(t), n - 1, (total * 31) ^ r ^ U64.wrap(narrow.to_bits()))
+    )
+
+    main!(host) -> (
+      host.println!(sum(88172645463325252, 20000, 0).to_str())
+      host.exit!(0)
+    )
+";
+
+/// The two ways an x86-64 image computes `fma`, the instruction and the
+/// definition, and the definition walked, all answer alike. The image takes
+/// the definition where its start writes zero for whether the processor
+/// has FMA3, so a copy is patched to write zero.
+#[test]
+fn fma_paths_agree_on_x86_64() {
+    let package = crate::support::Package::new("fused-paths", FUSED);
+    let recognized = build_image(&package.entry(), Backend::X86, Floats::Recognized);
+    let fused = [0xC4, 0xE2, 0xF9, 0xB9];
+    assert!(
+        recognized.windows(4).any(|bytes| bytes == fused),
+        "no vfmadd231sd"
+    );
+    // `mov eax, 1` and the byte store of `al` that records FMA3.
+    let found = [0xB8, 1, 0, 0, 0, 0x48, 0x88, 0x01];
+    let at: Vec<_> = recognized
+        .windows(found.len())
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == found)
+        .map(|(at, _)| at)
+        .collect();
+    let [at] = at[..] else {
+        panic!("the start records FMA3 once, at {at:?}");
+    };
+    let mut software = recognized.clone();
+    software[at + 1] = 0;
+    let walked = build_image(&package.entry(), Backend::X86, Floats::Walked);
+    let scratch = std::env::temp_dir().join(format!("faun-fused-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let [instruction, definition, walked] = [
+        (&recognized, "instruction"),
+        (&software, "definition"),
+        (&walked, "walked"),
+    ]
+    .map(|(image, name)| run(image, Backend::X86, Input::Nothing, &scratch.join(name)));
+    std::fs::remove_dir_all(&scratch).unwrap();
+    assert_eq!(instruction.status, 0);
+    assert!(!instruction.output.is_empty());
+    assert!(
+        instruction == definition,
+        "the definition answers otherwise"
+    );
+    assert!(
+        instruction == walked,
+        "the walked definition answers otherwise"
+    );
+}

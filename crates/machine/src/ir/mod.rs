@@ -82,6 +82,7 @@ mod fit;
 mod frame;
 mod fronts;
 mod high_products;
+mod inactive;
 mod layout;
 mod legalize;
 mod lower;

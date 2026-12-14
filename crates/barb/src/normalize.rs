@@ -35,6 +35,9 @@ enum Rules {
     #[cfg(any(test, feature = "test-support"))]
     Fold,
     Simplify,
+    /// Only reading through matches that only build, once the rest is
+    /// simplified.
+    Reread,
 }
 
 impl Rules {
@@ -64,6 +67,18 @@ impl Rules {
     /// second reader prevents fusion.
     const fn simplifies(self) -> bool {
         matches!(self, Self::Simplify)
+    }
+
+    /// Read a match on a value another match only built through that
+    /// match's question. Earlier, recognising indexed readers and updates
+    /// needs the value: a slice read later holds its buffer longer.
+    const fn reads_through(self) -> bool {
+        match self {
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Structural => true,
+            Self::Reread => true,
+            _ => false,
+        }
     }
 }
 
@@ -142,6 +157,31 @@ pub(crate) fn fold_with_limits(program: &mut Program, limits: FoldLimits) {
 
 pub(super) fn simplify(program: &mut Program) {
     rewrite(program, None, Rules::Simplify, FoldLimits::default(), None);
+}
+
+/// [`simplify`] once indexed readers and in-place updates are recognised,
+/// reading through matches that only build.
+/// Only definitions asking about such a value are rewritten: for most
+/// there is nothing to read through, and rewriting costs compile time.
+pub(super) fn reread(program: &mut Program) {
+    let reading: Vec<_> = (0..program.functions().len())
+        .map(FnId::at)
+        .filter(|&id| {
+            program
+                .function(id)
+                .body()
+                .is_some_and(|body| matches::reads_built(program, body, program.params(id).len()))
+        })
+        .collect();
+    if !reading.is_empty() {
+        rewrite(
+            program,
+            None,
+            Rules::Reread,
+            FoldLimits::default(),
+            Some(&reading),
+        );
+    }
 }
 
 pub(super) fn resimplify(program: &mut Program, changed: &[FnId]) {
@@ -669,6 +709,19 @@ impl Rewrite<'_> {
         value: super::ConstId,
         scope: &mut Scope,
     ) -> Option<(super::CtorId, Vec<Atom>)> {
+        let (ctor, fields) = self.known_fields(value)?;
+        let atoms = fields
+            .into_iter()
+            .map(|field| self.push(Expr::Static(field), scope))
+            .collect();
+        Some((ctor, atoms))
+    }
+
+    /// A known value's constructor and its fields, each a known value.
+    fn known_fields(
+        &mut self,
+        value: super::ConstId,
+    ) -> Option<(super::CtorId, Vec<super::ConstId>)> {
         let constant = self.program.constant(value);
         let ctor = constant.constructor();
         let owner = constant.owner();
@@ -696,11 +749,7 @@ impl Rewrite<'_> {
             }
             super::ConstantView::Spine(_) => return None,
         };
-        let atoms = fields
-            .into_iter()
-            .map(|field| self.push(Expr::Static(field), scope))
-            .collect();
-        Some((ctor, atoms))
+        Some((ctor, fields))
     }
 
     /// The arm binds no fields, so its local levels already match the insertion
