@@ -13,7 +13,7 @@ use crate::numeric::{
 use crate::octagon::{Bound, Constraint, Domain, INFINITE, SIGNS, Sign, node};
 use crate::packs::{Layout, PackPosition};
 
-use super::state::{Joined, Record, Shape, State};
+use super::state::{Joined, Record, Scope, Shape, State};
 use super::{
     COUNTED, CachedStart, CallInputs, Entry, Found, InitialState, Kept, Known, Phase, Plan,
     Propagation, SPECIALIZATION_BUDGET, WalkResult, started,
@@ -51,7 +51,7 @@ pub(super) fn walk<D: Domain>(
         });
         initial
     };
-    let InitialState::Reachable(state) = initial else {
+    let InitialState::Reachable { state, scope } = initial else {
         return Some(WalkResult::bounds(Bounds::NOTHING));
     };
     let body = match &numeric.functions[at].evaluation {
@@ -89,6 +89,7 @@ pub(super) fn walk<D: Domain>(
         coordinates: grid::Coordinates::default(),
         result_implications: None,
         exact: vec![None; count],
+        scope,
         state,
         phase: stored.phase,
         record_terms: !stored.terms.is_empty(),
@@ -211,6 +212,7 @@ struct FunctionWalk<'a, D> {
     results: &'a [Option<Bounds>],
     fields: &'a [Option<Bounds>],
     found: Found<D>,
+    scope: Scope,
     state: State<D>,
     phase: Phase,
     implied: Vec<Option<Rc<Implications>>>,
@@ -379,12 +381,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn push(&mut self, stored: Bounds, place: Option<PackPosition>) {
-        let level = self.state.values.len();
         self.state.values.push(stored);
-        self.state.places.push(place);
+        self.scope.push(place);
         self.state.fresh.push(true);
         if let Some(PackPosition { pack, slot: at }) = place {
-            self.state.members[pack][at] = level;
             let domain = self.state.pack(pack);
             domain.forget(at);
             if !stored.is_nothing() {
@@ -404,10 +404,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
         self.state.values[level] = narrowed;
         self.state.narrowed.push(level);
-        let Some(PackPosition { pack, slot: at }) = self.state.places[level] else {
+        let Some(PackPosition { pack, slot: at }) = self.scope.place(level) else {
             return true;
         };
-        self.state.pack(pack).narrow(at, narrowed) && self.state.sync(pack)
+        self.state.pack(pack).narrow(at, narrowed) && self.state.sync(pack, &self.scope)
     }
 
     fn constrain(&mut self, constraint: Constraint) -> bool {
@@ -427,13 +427,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 pack: with,
                 slot: other,
             }),
-        ) = (self.state.places[x], self.state.places[y])
+        ) = (self.scope.place(x), self.scope.place(y))
             && pack == with
         {
             if !self.state.pack(pack).add(constraint.renamed(at, other)) {
                 return false;
             }
-            return self.state.sync(pack);
+            return self.state.sync(pack, &self.scope);
         }
         let (first, second) = by_bounds(constraint, first, second);
         self.narrow(x, first) && self.narrow(y, second)
@@ -449,7 +449,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 pack: with,
                 slot: other,
             }),
-        ) = (self.state.places[x], self.state.places[y])
+        ) = (self.scope.place(x), self.scope.place(y))
         else {
             return;
         };
@@ -461,7 +461,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         if self.state.fresh.get(x).copied().unwrap_or(false) {
             self.state.fresh[x] = false;
             if self.state.pack(pack).assign(at, other, least, most) {
-                self.state.sync(pack);
+                self.state.sync(pack, &self.scope);
             }
             return;
         }
@@ -475,7 +475,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             said.push(Constraint::difference(other, at, -least));
         }
         if self.state.pack(pack).add_all(&said) {
-            self.state.sync(pack);
+            self.state.sync(pack, &self.scope);
         }
     }
 
@@ -600,7 +600,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 continue;
             }
             let holds = self.state.pack(pack).add_all(&constraints);
-            if !holds || !self.state.sync(pack) {
+            if !holds || !self.state.sync(pack, &self.scope) {
                 return false;
             }
         }
@@ -626,21 +626,15 @@ impl<D: Domain> FunctionWalk<'_, D> {
             let (x, y) = shift.variables();
             (x < level && y < level && !outer.shifts.contains(&shift)).then_some(Said::Shift(shift))
         }));
-        for (pack, members) in outer.members.iter().enumerate() {
+        for pack in 0..outer.packs.len() {
             let (now, before) = (&self.state.packs[pack], &outer.packs[pack]);
             if Rc::ptr_eq(now, before) || now == before {
                 continue;
             }
-            let live: Vec<(usize, usize)> = members
-                .iter()
-                .enumerate()
-                .filter(|&(at, &member)| {
-                    member < level && outer.places[member] == Some(PackPosition { pack, slot: at })
-                })
-                .map(|(at, &level)| (at, level))
-                .collect();
-            for (index, &(at, first)) in live.iter().enumerate() {
-                for &(other, second) in &live[index + 1..] {
+            let members = self.scope.members(pack);
+            let live = &members[..members.partition_point(|&member| member < level)];
+            for (at, &first) in live.iter().enumerate() {
+                for (other, &second) in live.iter().enumerate().skip(at + 1) {
                     for (from, to) in SIGNS {
                         let bound = now.get(node(at, from), node(other, to));
                         if bound < before.get(node(at, from), node(other, to)) {
@@ -1092,7 +1086,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let Evaluation::Body(body) = &self.numeric.functions[callee].evaluation else {
             return None;
         };
-        let InitialState::Reachable(state) = initial else {
+        let InitialState::Reachable { state, scope } = initial else {
             return Some((Bounds::NOTHING, Some(Rc::new(Record::empty()))));
         };
         let count = state.values.len();
@@ -1123,6 +1117,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             phase: self.phase,
             record_terms: self.record_terms,
             arguments: self.arguments.as_deref_mut(),
+            scope,
             state,
         };
         let mut taken = walk.state.values.clone();
@@ -1181,8 +1176,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn common_pack(&self, first: Var, second: Var) -> Option<PackPair> {
-        let first = self.state.places[first]?;
-        let second = self.state.places[second]?;
+        let first = self.scope.place(first)?;
+        let second = self.scope.place(second)?;
         (first.pack == second.pack).then_some(PackPair {
             pack: first.pack,
             first: first.slot,
@@ -1546,6 +1541,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn truncate(&mut self, level: usize) {
+        self.scope.truncate(level);
         self.implied.truncate(level);
         self.records.truncate(level);
         self.defined.truncate(level);
