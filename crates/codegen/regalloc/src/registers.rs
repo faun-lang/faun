@@ -18,15 +18,13 @@ mod slots;
 mod spills;
 mod written;
 
-use std::collections::VecDeque;
-
 use distance::Distances;
 
 use super::parallel_copy::{
     self, Copy as ParallelCopy, CopySource, Move as CopyMove, Place, TransitionCost,
 };
 use super::{FrameOrder, FrameSlot, FunctionId, RegSet, Register};
-use barb::index::{BitSet, Pool, Range, index};
+use barb::index::{Pool, Range, index};
 
 index!(pub VReg, BlockId, InstId);
 
@@ -182,9 +180,11 @@ struct PlacedAllocation<R> {
 
 fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String> {
     verify_register_sets(code)?;
-    let liveness = Liveness::build(code)?;
+    let flow = Flow::new(code);
+    let liveness = Liveness::build(code, &flow)?;
     let homes = preferred_sets(code);
-    let PlacedAllocation { allocation, states } = Allocator::allocate(code, &liveness, &homes)?;
+    let PlacedAllocation { allocation, states } =
+        Allocator::new(code, &liveness, &homes, &flow)?.run(flow)?;
     allocation.verify(code, &liveness)?;
     Ok(Recorded {
         liveness,
@@ -393,8 +393,6 @@ impl LiveSet<'_> {
     }
 }
 
-index!(Local);
-
 /// The backward walk often crosses a point without changing the live
 /// values. Such points share one slice, already in program value order.
 #[derive(Default)]
@@ -509,7 +507,7 @@ impl Liveness {
         self.point_blocks[point.index()]
     }
 
-    fn build<R: Register>(code: &Code<R>) -> Result<Self, String> {
+    fn build<R: Register>(code: &Code<R>, flow: &Flow) -> Result<Self, String> {
         let NumberedPoints { blocks, points } = number_points(code)?;
         // Each block occupies a consecutive run of points, in block order.
         let mut point_blocks = Vec::with_capacity(points);
@@ -522,56 +520,33 @@ impl Liveness {
             point_blocks,
             blocks,
         };
-        let mut by_function = vec![Vec::new(); function_count(code)];
-        for (id, block) in code.blocks.iter_enumerated() {
-            by_function[block.owner.index()].push(id);
-        }
-        let mut numbering = Numbering {
-            local: vec![None; code.values],
-            position: vec![0; code.blocks.len()],
-        };
-        for function in &by_function {
-            liveness.solve_function(code, function, &mut numbering);
-        }
-        Ok(liveness)
-    }
-
-    fn solve_function<R: Register>(
-        &mut self,
-        code: &Code<R>,
-        blocks: &[BlockId],
-        numbering: &mut Numbering,
-    ) {
-        let values = numbering.number(code, blocks);
-        let live_out = live_out(code, blocks, values.len(), numbering);
+        let live_out = flow.live_out(code);
         let mut live = LiveValues::default();
-        for (at, &id) in blocks.iter().enumerate() {
-            let layout = &self.blocks[id.index()];
-            let block = code.blocks[id];
-            // Local numbers follow program value order.
-            live.start(live_out[at].iter().map(|local| values[local.index()]));
+        for (layout, values) in liveness.blocks.iter().zip(live_out) {
+            let block = code.blocks[layout.block];
+            live.start(values.into_iter());
             visit_terminator_values(code, block.terminator, |value| live.insert(value));
-            self.at[layout.terminator.index()] = live.save(&mut self.live);
+            liveness.at[layout.terminator.index()] = live.save(&mut liveness.live);
             for points in layout.instructions.iter().rev() {
                 let inst = code.instructions[points.instruction];
                 if let Some(result) = inst.result {
                     live.insert(result);
                 }
-                self.at[points.late.index()] = live.save(&mut self.live);
+                liveness.at[points.late.index()] = live.save(&mut liveness.live);
                 if let Some(result) = inst.result {
                     live.remove(result);
                 }
                 for &operand in &code.operands[inst.operands.range()] {
                     live.insert(operand);
                 }
-                self.at[points.early.index()] = live.save(&mut self.live);
+                liveness.at[points.early.index()] = live.save(&mut liveness.live);
             }
             for &param in &code.block_params[block.params.range()] {
                 live.insert(param);
             }
-            self.at[layout.entry.index()] = live.save(&mut self.live);
+            liveness.at[layout.entry.index()] = live.save(&mut liveness.live);
         }
-        numbering.forget(&values);
+        Ok(liveness)
     }
 }
 
@@ -610,126 +585,6 @@ fn number_points<R: Register>(code: &Code<R>) -> Result<NumberedPoints, String> 
         blocks,
         points: cursor,
     })
-}
-
-fn live_out<R: Register>(
-    code: &Code<R>,
-    blocks: &[BlockId],
-    bound: usize,
-    numbering: &Numbering,
-) -> Vec<BitSet<Local>> {
-    let number = |value: VReg| numbering.local[value.index()].expect("a value of its function");
-    let UsesAndDefs { uses, defs } = block_uses_and_defs(code, blocks, bound, number);
-    let mut live_in = vec![BitSet::new(bound); blocks.len()];
-    let mut live_out = live_in.clone();
-    let mut incoming = BitSet::new(bound);
-    let mut predecessors = vec![Vec::new(); blocks.len()];
-    for (at, &id) in blocks.iter().enumerate() {
-        for successor in successors(code.blocks[id].terminator).into_iter().flatten() {
-            predecessors[numbering.position[successor.index()]].push(at);
-        }
-    }
-    let mut pending: VecDeque<_> = (0..blocks.len()).rev().collect();
-    let mut queued = vec![true; blocks.len()];
-    while let Some(at) = pending.pop_front() {
-        queued[at] = false;
-        for successor in successors(code.blocks[blocks[at]].terminator)
-            .into_iter()
-            .flatten()
-        {
-            live_out[at].union_with(&live_in[numbering.position[successor.index()]]);
-        }
-        // Live-out can grow even when the new values are all defined here.
-        incoming.clone_from(&live_out[at]);
-        incoming.subtract(&defs[at]);
-        incoming.union_with(&uses[at]);
-        if incoming != live_in[at] {
-            live_in[at].clone_from(&incoming);
-            for &predecessor in &predecessors[at] {
-                if !queued[predecessor] {
-                    queued[predecessor] = true;
-                    pending.push_back(predecessor);
-                }
-            }
-        }
-    }
-    live_out
-}
-
-struct Numbering {
-    local: Vec<Option<Local>>,
-    position: Vec<usize>,
-}
-
-impl Numbering {
-    /// The numbers follow the ascending order of the values, so a local set
-    /// lists its members in the same order as the program's numbering.
-    fn number<R: Register>(&mut self, code: &Code<R>, blocks: &[BlockId]) -> Vec<VReg> {
-        let mut values = Vec::new();
-        for (at, &id) in blocks.iter().enumerate() {
-            self.position[id.index()] = at;
-            let block = code.blocks[id];
-            values.extend_from_slice(&code.block_params[block.params.range()]);
-            for &instruction in &code.order[block.instructions.range()] {
-                let inst = code.instructions[instruction];
-                values.extend(inst.result);
-                values.extend_from_slice(&code.operands[inst.operands.range()]);
-            }
-            visit_terminator_values(code, block.terminator, |value| values.push(value));
-        }
-        values.sort_unstable();
-        values.dedup();
-        for (at, &value) in values.iter().enumerate() {
-            self.local[value.index()] = Some(Local::at(at));
-        }
-        values
-    }
-
-    fn forget(&mut self, values: &[VReg]) {
-        for &value in values {
-            self.local[value.index()] = None;
-        }
-    }
-}
-
-fn block_uses_and_defs<R: Register>(
-    code: &Code<R>,
-    blocks: &[BlockId],
-    bound: usize,
-    number: impl Fn(VReg) -> Local,
-) -> UsesAndDefs {
-    let mut uses = vec![BitSet::new(bound); blocks.len()];
-    let mut defs = uses.clone();
-    for (at, &id) in blocks.iter().enumerate() {
-        let block = code.blocks[id];
-        for &param in &code.block_params[block.params.range()] {
-            defs[at].insert(number(param));
-        }
-        for &instruction in &code.order[block.instructions.range()] {
-            let inst = code.instructions[instruction];
-            for &operand in &code.operands[inst.operands.range()] {
-                if !defs[at].contains(number(operand)) {
-                    uses[at].insert(number(operand));
-                }
-            }
-            if let Some(result) = inst.result {
-                defs[at].insert(number(result));
-            }
-        }
-        let (block_uses, block_defs) = (&mut uses[at], &defs[at]);
-        visit_terminator_values(code, block.terminator, |value| {
-            if !block_defs.contains(number(value)) {
-                block_uses.insert(number(value));
-            }
-        });
-    }
-    UsesAndDefs { uses, defs }
-}
-
-#[derive(Debug)]
-struct UsesAndDefs {
-    uses: Vec<BitSet<Local>>,
-    defs: Vec<BitSet<Local>>,
 }
 
 fn visit_terminator_values<R: Register>(
@@ -933,12 +788,6 @@ struct Predecessor {
 struct Incoming<'a, R> {
     state: PointState<'a, R>,
     args: Range,
-}
-
-/// Where a predecessor's values are at its end.
-#[derive(Clone, Copy, Debug)]
-struct Leaving<'a, R> {
-    state: PointState<'a, R>,
     heavy: bool,
 }
 
@@ -970,15 +819,6 @@ struct EntryLocation<R> {
 }
 
 impl<'a, R: Register> Allocator<'a, R> {
-    fn allocate(
-        code: &'a Code<R>,
-        liveness: &'a Liveness,
-        homes: &'a [RegSet],
-    ) -> Result<PlacedAllocation<R>, String> {
-        let flow = Flow::new(code, liveness);
-        Self::new(code, liveness, homes, &flow)?.run(flow)
-    }
-
     fn new(
         code: &'a Code<R>,
         liveness: &'a Liveness,
@@ -1021,7 +861,7 @@ impl<'a, R: Register> Allocator<'a, R> {
 
     fn run(mut self, flow: Flow) -> Result<PlacedAllocation<R>, String> {
         self.allocate_blocks(&flow)?;
-        let spills = self.place_spills(&flow.incoming);
+        let spills = self.place_spills(&flow);
         drop(flow);
         self.share_slots();
         self.plan_edges(&spills)?;
@@ -1514,29 +1354,25 @@ impl<'a, R: Register> Allocator<'a, R> {
         // A predecessor that is neither rare nor makes a call comes first, so
         // that a value that lived across a call is brought back on the call's
         // path, where the call costs far more than the reload.
-        let allocated = predecessors
+        let incoming: Vec<_> = predecessors
             .iter()
             .filter_map(|&Predecessor { from, args }| {
                 let exit = self.liveness.blocks[from.index()].terminator;
-                self.state(exit)
-                    .map(|state| (from, Incoming { state, args }))
-            });
-        let Some((_, Incoming { state, args })) = allocated
-            .clone()
-            .find(|&(from, _)| !self.is_heavy(from))
-            .or_else(|| allocated.clone().next())
+                Some(Incoming {
+                    state: self.state(exit)?,
+                    args,
+                    heavy: self.is_heavy(from),
+                })
+            })
+            .collect();
+        let Some(first) = incoming
+            .iter()
+            .find(|edge| !edge.heavy)
+            .or_else(|| incoming.first())
         else {
             return Vec::new();
         };
-        let location_of = |value: VReg| state.location(value);
-        let leaving: Vec<_> = allocated
-            .clone()
-            .map(|(from, incoming)| Leaving {
-                state: incoming.state,
-                heavy: self.is_heavy(from),
-            })
-            .collect();
-        let incoming: Vec<_> = allocated.map(|(_, incoming)| incoming).collect();
+        let location_of = |value: VReg| first.state.location(value);
         let block = self.code.blocks[layout.block];
         let params = &self.code.block_params[block.params.range()];
         let mut locations: Vec<_> = self
@@ -1546,11 +1382,11 @@ impl<'a, R: Register> Allocator<'a, R> {
             .filter(|value| !params.contains(value))
             .filter_map(|value| {
                 let from = location_of(value)?;
-                let location = self.entry_location(layout, &leaving, value, from);
+                let location = self.entry_location(layout, &incoming, value, from);
                 Some(EntryLocation { value, location })
             })
             .collect();
-        let args = &self.code.operands[args.range()];
+        let args = &self.code.operands[first.args.range()];
         locations.extend(self.parameter_locations(layout.block, args, location_of, &incoming));
         locations
     }
@@ -1624,7 +1460,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     fn entry_location(
         &self,
         layout: &BlockPoints,
-        leaving: &[Leaving<'_, R>],
+        incoming: &[Incoming<'_, R>],
         value: VReg,
         inherited: Location<R>,
     ) -> Location<R> {
@@ -1634,10 +1470,10 @@ impl<'a, R: Register> Allocator<'a, R> {
         }
         let spare = self.distances.is_in_loop(layout.block)
             && self.pressure[layout.block.index()] < self.registers_for(value);
-        leaving
+        incoming
             .iter()
-            .filter(|leaving| !(leaving.heavy && spare))
-            .find_map(|leaving| match leaving.state.location(value) {
+            .filter(|edge| !(edge.heavy && spare))
+            .find_map(|edge| match edge.state.location(value) {
                 Some(slot @ Location::Spill(_)) => Some(slot),
                 _ => None,
             })
@@ -3225,8 +3061,9 @@ fn reach_from(block: BlockId, successors: &[[Option<BlockId>; 2]], marks: &mut M
     }
 }
 
-/// Distance solving, allocation order and spill placement use the same graph.
+/// Liveness, distance solving, allocation order and spill placement share this graph.
 struct Flow {
+    definitions: Vec<Option<BlockId>>,
     traversal: distance::DepthFirst,
     incoming: Vec<Vec<Predecessor>>,
     /// Successors excluding edges that close a loop.
@@ -3234,7 +3071,7 @@ struct Flow {
 }
 
 impl Flow {
-    fn new<R: Register>(code: &Code<R>, liveness: &Liveness) -> Self {
+    fn new<R: Register>(code: &Code<R>) -> Self {
         let traversal = distance::depth_first(code);
         let forward = code
             .blocks
@@ -3252,20 +3089,70 @@ impl Flow {
             .collect();
         Self {
             traversal,
-            incoming: predecessors(code, liveness),
+            incoming: predecessors(code),
+            definitions: definition_blocks(code),
             forward,
         }
     }
+
+    /// Walk back from each use outside its defining block. Visiting values
+    /// in order keeps each list sorted and makes its last value the visit mark.
+    fn live_out<R: Register>(&self, code: &Code<R>) -> Vec<Vec<VReg>> {
+        let mut uses = vec![Vec::new(); code.values];
+        for (id, block) in code.blocks.iter_enumerated() {
+            let mut read = |value: VReg| {
+                if self.definitions[value.index()] != Some(id) {
+                    uses[value.index()].push(id);
+                }
+            };
+            for &instruction in &code.order[block.instructions.range()] {
+                let inst = code.instructions[instruction];
+                for &operand in &code.operands[inst.operands.range()] {
+                    read(operand);
+                }
+            }
+            visit_terminator_values(code, block.terminator, read);
+        }
+        let mut out = vec![Vec::new(); code.blocks.len()];
+        for (at, mut pending) in uses.into_iter().enumerate() {
+            let value = VReg::at(at);
+            while let Some(id) = pending.pop() {
+                for edge in &self.incoming[id.index()] {
+                    let values = &mut out[edge.from.index()];
+                    if values.last() == Some(&value) {
+                        continue;
+                    }
+                    values.push(value);
+                    if self.definitions[at] != Some(edge.from) {
+                        pending.push(edge.from);
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
-fn predecessors<R: Register>(code: &Code<R>, liveness: &Liveness) -> Vec<Vec<Predecessor>> {
+fn definition_blocks<R: Register>(code: &Code<R>) -> Vec<Option<BlockId>> {
+    let mut definitions = vec![None; code.values];
+    for (id, block) in code.blocks.iter_enumerated() {
+        for &param in &code.block_params[block.params.range()] {
+            definitions[param.index()] = Some(id);
+        }
+        for &instruction in &code.order[block.instructions.range()] {
+            if let Some(result) = code.instructions[instruction].result {
+                definitions[result.index()] = Some(id);
+            }
+        }
+    }
+    definitions
+}
+
+fn predecessors<R: Register>(code: &Code<R>) -> Vec<Vec<Predecessor>> {
     let mut found = vec![Vec::new(); code.blocks.len()];
-    for layout in &liveness.blocks {
-        for (target, args) in edges(code.blocks[layout.block].terminator) {
-            found[target.index()].push(Predecessor {
-                from: layout.block,
-                args,
-            });
+    for (from, block) in code.blocks.iter_enumerated() {
+        for (target, args) in edges(block.terminator) {
+            found[target.index()].push(Predecessor { from, args });
         }
     }
     found
@@ -3447,7 +3334,7 @@ mod tests {
     #[test]
     fn only_simultaneous_moves_form_a_cycle() {
         let code = defines_then_reads(2, &[0, 1]);
-        let live = Liveness::build(&code).unwrap();
+        let live = Liveness::build(&code, &Flow::new(&code)).unwrap();
         let movement = |at, value, from, to| Transition {
             at: Point(at),
             value: VReg::at(value),
@@ -3525,7 +3412,7 @@ mod tests {
     #[test]
     fn unchanged_live_values_share_storage_until_a_definition_or_last_use() {
         let code = defines_then_reads(1, &[0, 0]);
-        let live = Liveness::build(&code).unwrap();
+        let live = Liveness::build(&code, &Flow::new(&code)).unwrap();
         let points = &live.blocks[0].instructions;
         let span = |point: Point| live.at[point.index()];
         let defined = span(points[0].late);
@@ -3593,17 +3480,8 @@ mod tests {
         code
     }
 
-    fn solve_live_out(code: &Code<Two>, blocks: &[BlockId]) -> Vec<BitSet<Local>> {
-        let mut numbering = Numbering {
-            local: vec![None; code.values],
-            position: vec![0; code.blocks.len()],
-        };
-        let bound = numbering.number(code, blocks).len();
-        live_out(code, blocks, bound, &numbering)
-    }
-
     #[test]
-    fn live_out_grows_without_live_in_change() {
+    fn live_out_stops_at_the_definition() {
         let mut code = defines_then_reads(1, &[0]);
         let define = BlockId::at(0);
         let read = code.blocks.push(Block {
@@ -3616,16 +3494,38 @@ mod tests {
             args: Range::EMPTY,
         };
 
-        let empty = BitSet::new(1);
-        let mut live = empty.clone();
-        live.insert(Local::at(0));
-        assert_eq!(
-            solve_live_out(&code, &[define, read]),
-            [live.clone(), empty.clone()]
-        );
-        // In this order the definition is processed before the use and must
-        // be revisited.
-        assert_eq!(solve_live_out(&code, &[read, define]), [empty, live]);
+        let out = Flow::new(&code).live_out(&code);
+        assert_eq!(out[define.index()], [VReg::at(0)]);
+        assert!(out[read.index()].is_empty());
+    }
+
+    #[test]
+    fn repeated_reads_propagate_once_in_value_order() {
+        let mut code = defines_then_reads(3, &[2, 0, 2, 1]);
+        let entry = BlockId::at(0);
+        let read = code.blocks.push(Block {
+            instructions: Range::of(3, 4),
+            ..code.blocks[entry]
+        });
+        let middle = code.blocks.push(Block {
+            instructions: Range::EMPTY,
+            terminator: Terminator::Jump {
+                target: read,
+                args: Range::EMPTY,
+            },
+            ..code.blocks[entry]
+        });
+        code.blocks[entry].instructions = Range::of(0, 3);
+        code.blocks[entry].terminator = Terminator::Jump {
+            target: middle,
+            args: Range::EMPTY,
+        };
+
+        let out = Flow::new(&code).live_out(&code);
+        let expected = [VReg::at(0), VReg::at(1), VReg::at(2)];
+        assert_eq!(out[entry.index()], expected);
+        assert_eq!(out[middle.index()], expected);
+        assert!(out[read.index()].is_empty());
     }
 
     #[test]
@@ -3652,13 +3552,10 @@ mod tests {
             ..code.blocks[entry]
         });
 
-        let empty = BitSet::new(1);
-        let mut live = empty.clone();
-        live.insert(Local::at(0));
-        assert_eq!(
-            solve_live_out(&code, &[entry, define, read]),
-            [empty, live.clone(), live]
-        );
+        let out = Flow::new(&code).live_out(&code);
+        assert!(out[entry.index()].is_empty());
+        assert_eq!(out[define.index()], [VReg::at(0)]);
+        assert_eq!(out[read.index()], [VReg::at(0)]);
     }
 
     fn spilled(liveness: &Liveness, states: &States<Two>, value: usize) -> bool {
@@ -3852,8 +3749,9 @@ mod tests {
         append(&mut code, &[value], None);
         close(&mut code, 0, Terminator::Halt);
 
-        let live = Liveness::build(&code).unwrap();
-        let mut distances = Distances::new(&code, &live, &Flow::new(&code, &live));
+        let flow = Flow::new(&code);
+        let live = Liveness::build(&code, &flow).unwrap();
+        let mut distances = Distances::new(&code, &live, &flow);
         let block = &live.blocks[0];
         distances.enter(&code, &live, block);
         let first = &block.instructions[1];
@@ -3867,8 +3765,9 @@ mod tests {
     #[test]
     fn next_read_at_loop_end_distinguishes_back_edge_from_exit() {
         let code = value_live_across_loop();
-        let liveness = Liveness::build(&code).unwrap();
-        let mut distances = Distances::new(&code, &liveness, &Flow::new(&code, &liveness));
+        let flow = Flow::new(&code);
+        let liveness = Liveness::build(&code, &flow).unwrap();
+        let mut distances = Distances::new(&code, &liveness, &flow);
         let body = &liveness.blocks[1];
         distances.enter(&code, &liveness, body);
         for points in &body.instructions {
@@ -4282,12 +4181,12 @@ mod tests {
     #[test]
     fn slot_read_without_its_store_is_rejected() {
         let code = two_calls_on_arms(&[], true);
-        let liveness = Liveness::build(&code).unwrap();
-        let flow = Flow::new(&code, &liveness);
+        let flow = Flow::new(&code);
+        let liveness = Liveness::build(&code, &flow).unwrap();
         let homes = preferred_sets(&code);
         let mut allocator = Allocator::new(&code, &liveness, &homes, &flow).unwrap();
         allocator.allocate_blocks(&flow).unwrap();
-        let spills = allocator.place_spills(&flow.incoming);
+        let spills = allocator.place_spills(&flow);
         allocator.plan_edges(&spills).unwrap();
         allocator.stores(&spills).unwrap();
         let error = allocator.verify_slots_written(&[]).unwrap_err();
@@ -4329,8 +4228,9 @@ mod tests {
     #[test]
     fn exit_before_loop_allocated_after_predecessor() {
         let code = exit_laid_out_first();
-        let liveness = Liveness::build(&code).unwrap();
-        let order = allocation_order(&liveness, &Flow::new(&code, &liveness), &code.deferred);
+        let flow = Flow::new(&code);
+        let liveness = Liveness::build(&code, &flow).unwrap();
+        let order = allocation_order(&liveness, &flow, &code.deferred);
         assert_eq!(order, [0, 2, 3, 1]);
         let Recorded { allocation, .. } = allocate_recording(&code).unwrap();
         let out = allocation
@@ -4396,14 +4296,15 @@ mod tests {
     fn join_allocated_after_frequent_predecessor() {
         for shape in [Shape::Straight, Shape::Loop] {
             let code = rare_arm_first(shape);
-            let liveness = Liveness::build(&code).unwrap();
-            let order = allocation_order(&liveness, &Flow::new(&code, &liveness), &code.deferred);
+            let flow = Flow::new(&code);
+            let liveness = Liveness::build(&code, &flow).unwrap();
+            let order = allocation_order(&liveness, &flow, &code.deferred);
             assert_eq!(order, [0, 1, 2, 4, 3, 5], "{shape:?}");
             let mut common = code.clone();
             common.deferred = Vec::new();
-            let liveness = Liveness::build(&common).unwrap();
-            let order =
-                allocation_order(&liveness, &Flow::new(&common, &liveness), &common.deferred);
+            let flow = Flow::new(&common);
+            let liveness = Liveness::build(&common, &flow).unwrap();
+            let order = allocation_order(&liveness, &flow, &common.deferred);
             assert_eq!(order, [0, 1, 2, 3, 4, 5], "{shape:?}");
             allocate_recording(&code).unwrap();
         }
@@ -4438,8 +4339,9 @@ mod tests {
     #[test]
     fn back_edges_sharing_head_form_one_loop() {
         let code = loop_with_two_back_edges();
-        let liveness = Liveness::build(&code).unwrap();
-        let mut distances = Distances::new(&code, &liveness, &Flow::new(&code, &liveness));
+        let flow = Flow::new(&code);
+        let liveness = Liveness::build(&code, &flow).unwrap();
+        let mut distances = Distances::new(&code, &liveness, &flow);
         let head = liveness.blocks[1].entry;
         distances.enter(&code, &liveness, &liveness.blocks[1]);
         let next = distances.next(head, VReg::at(0));
