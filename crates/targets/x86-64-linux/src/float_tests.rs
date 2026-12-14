@@ -639,7 +639,7 @@ main!(host) -> (
 ",
         bits / 8
     );
-    let target = crate::X86_64Linux;
+    let target = crate::X86_64_LINUX;
     target
         .prepare(&super::faun::lower(&source, &target).unwrap())
         .unwrap()
