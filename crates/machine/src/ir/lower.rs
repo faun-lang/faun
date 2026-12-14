@@ -306,6 +306,25 @@ enum Formed {
     },
 }
 
+/// A list literal of many elements is a long chain of pushes. Dropping it a
+/// link at a time keeps the stack flat, where the drop Rust writes would
+/// take a frame per element.
+impl Drop for Formed {
+    fn drop(&mut self) {
+        let unlinked = || Rc::new(Self::Leaves(Rc::from([])));
+        let Self::Pushed { rest, .. } = self else {
+            return;
+        };
+        let mut rest = std::mem::replace(rest, unlinked());
+        while let Some(mut formed) = Rc::into_inner(rest) {
+            let Self::Pushed { rest: next, .. } = &mut formed else {
+                return;
+            };
+            rest = std::mem::replace(next, unlinked());
+        }
+    }
+}
+
 /// Keep one entry per source function without inventing IDs for intrinsics.
 #[derive(Clone)]
 enum Callee {

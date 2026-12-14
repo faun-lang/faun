@@ -7,7 +7,7 @@ use crate::support::{Counted, Package, run_counting_fuel};
 use faun_machine::targets::Target;
 use faun_mos6502::Mos6502Sim65;
 use faun_wasm32_wasi::Wasm32Wasi;
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 
 struct Measured {
     printed: String,
@@ -331,7 +331,7 @@ fn assert_written_over(package: &Package) {
             .unwrap()
             .render()
     };
-    let placing: [&dyn Target; 2] = [&X86_64Linux, &Wasm32Wasi];
+    let placing: [&dyn Target; 2] = [&X86_64_LINUX, &Wasm32Wasi];
     for target in placing {
         assert!(written(target).contains(".place"));
     }

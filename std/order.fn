@@ -8,48 +8,69 @@ import hasher {Hasher}
 export {Order.*}
 
 Order : [Lt, Eq, Gt].(
+  # Returns whether the comparison found less.
+  #
+  # The `<` operator reads a comparison through it.
   lt : Order -> Bool
   lt(Lt) -> True
   lt(_) -> False
   expect Lt.lt() & !Eq.lt()
+  expect 1.cmp(2).lt() == (1 < 2)
 
+  # Returns whether the comparison found less or equal, which is anything but
+  # `Gt`.
   le : Order -> Bool
   le(Gt) -> False
   le(_) -> True
-  expect Eq.le() & !Gt.le()
+  expect Eq.le() & Lt.le() & !Gt.le()
 
+  # Returns whether the comparison found greater.
+  #
+  # The `>` operator reads a comparison through it.
   gt : Order -> Bool
   gt(Gt) -> True
   gt(_) -> False
   expect Gt.gt() & !Eq.gt()
+  expect 2.cmp(1).gt() == (2 > 1)
 
+  # Returns whether the comparison found greater or equal, which is anything
+  # but `Lt`.
   ge : Order -> Bool
   ge(Lt) -> False
   ge(_) -> True
-  expect Eq.ge() & !Lt.ge()
+  expect Eq.ge() & Gt.ge() & !Lt.ge()
 
+  # Returns whether the comparison found equal.
   eq : Order -> Bool
   eq(Eq) -> True
   eq(_) -> False
   expect Eq.eq() & !Lt.eq()
 
+  # Returns whether the comparison found anything but equal.
   ne : Order -> Bool
   ne(Eq) -> False
   ne(_) -> True
   expect Lt.ne() & !Eq.ne()
 
-  # This order, or where it is `Eq`, the next: how a tuple is ordered
-  # position by position. Written `|`, as `a.cmp(b) | c.cmp(d)`.
+  # Returns the first order unless it is `Eq`, and the second otherwise.
+  #
+  # A tuple is ordered this way, position by position: the first position that
+  # differs decides. Written `|`. Both sides are evaluated, as any arguments
+  # are.
   or : (Order, Order) -> Order
   or(Eq, next) -> next
   or(decided, _) -> decided
   expect Eq.or(Gt) == Gt
   expect (1.cmp(2) | 5.cmp(3)) == Lt
+  expect ("ab".cmp("ab") | 2.cmp(1)) == Gt
 
+  # Returns whether the two are the same order.
   equals : (Order, Order) -> Bool
 
+  # Returns `"Lt"`, `"Eq"` or `"Gt"`, the order as it is written.
   to_str : Order -> Str
 
+  # Returns the hasher with the order fed to it, as which of the three it is.
   hash_into : (Order, h) -> h where Hasher(h)
 )
 

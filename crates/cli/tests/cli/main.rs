@@ -4,6 +4,7 @@ mod support;
 mod arguments;
 mod census;
 mod debug;
+mod documentation;
 mod emit;
 mod expectations;
 mod packages;

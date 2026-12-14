@@ -638,6 +638,27 @@ fn emit_value(
                 .collect::<Vec<_>>();
             context.construct(builder, *constructor, expression.ty, &fields)
         }
+        // The elements are evaluated in the order written, then put in
+        // front of the rest from the last, a cell at a time.
+        ExprKind::List(elements, rest) => {
+            let elements = elements
+                .iter()
+                .map(|element| emit_expr(context, builder, element, locals))
+                .collect::<Vec<_>>();
+            let mut list = match rest {
+                Some(rest) => emit_expr(context, builder, rest, locals),
+                None => context.construct(builder, context.prelude.list_nil, expression.ty, &[]),
+            };
+            for element in elements.into_iter().rev() {
+                list = context.construct(
+                    builder,
+                    context.prelude.list_cons,
+                    expression.ty,
+                    &[element, list],
+                );
+            }
+            list
+        }
         // Evaluated in the order written, then placed in the order the
         // record's type keeps its fields.
         ExprKind::Record(fields) => {

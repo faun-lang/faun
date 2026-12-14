@@ -1,6 +1,5 @@
 //! Two exhaustive folds can share the step of a private producer.
-//! The first must advance in a straight line, so its step need not be
-//! duplicated across branches of the second.
+//! Put a straight step before a branching one, so neither is duplicated.
 
 use super::Producer;
 use super::{
@@ -52,11 +51,7 @@ impl Fusion<'_> {
             if reads[at] != 2 {
                 continue;
             }
-            let Some([a, b]) = self.readers(body, base + at, at) else {
-                continue;
-            };
-            let [left, right] = if self.length(a.id) { [b, a] } else { [a, b] };
-            let Some(pair) = self.pair(left.id, right.id) else {
+            let Some((left, right, pair)) = self.readers(body, base + at, at) else {
                 continue;
             };
             let site = Site {
@@ -122,7 +117,7 @@ impl Fusion<'_> {
             .emit(self.program, scope)
     }
 
-    fn readers(&self, body: Body, level: usize, at: usize) -> Option<[Call; 2]> {
+    fn readers(&mut self, body: Body, level: usize, at: usize) -> Option<(Call, Call, FnId)> {
         let p = &*self.program;
         let mut first: Option<Call> = None;
         for (i, &expr) in p.bindings(body.bindings).iter().enumerate().skip(at + 1) {
@@ -138,7 +133,11 @@ impl Fusion<'_> {
                     {
                         return None;
                     }
-                    return Some([a, reader]);
+                    return [(a, reader), (reader, a)]
+                        .into_iter()
+                        .find_map(|(left, right)| {
+                            self.pair(left.id, right.id).map(|id| (left, right, id))
+                        });
                 }
                 first = Some(reader);
             } else if first.is_some() {
@@ -163,12 +162,12 @@ impl Fusion<'_> {
             return Some(id);
         }
         let first = self.fold(left)?;
-        if !matches!(self.program.expr(first.step.item.tail), Expr::Call(..)) {
-            return None;
-        }
         let second = if self.length(right) {
             None
         } else {
+            if !matches!(self.program.expr(first.step.item.tail), Expr::Call(..)) {
+                return None;
+            }
             Some(self.fold(right)?)
         };
         let program = &mut *self.program;
@@ -187,6 +186,7 @@ impl Fusion<'_> {
         let pair = Folds {
             id,
             offset,
+            left,
             first,
             second,
             right,
@@ -225,6 +225,7 @@ fn field(p: &mut Program, scope: &mut Scope, value: Atom, ctor: CtorId, i: usize
 struct Folds {
     id: FnId,
     offset: usize,
+    left: FnId,
     first: Consumer,
     second: Option<Consumer>,
     right: FnId,
@@ -279,20 +280,21 @@ impl Folds {
         let mut locals: Vec<_> = (0..self.offset).map(local).collect();
         locals.extend(fields);
         let first = self.first.step.item;
-        for expr in p.bindings(first.bindings).to_vec() {
-            let value = copy::expr(p, expr, &locals, &mut scope, None);
-            locals.push(value);
-        }
-        let Expr::Call(_, next) = p.expr(first.tail) else {
-            unreachable!()
-        };
-        let mut step = OriginalCall::mapped(self.id, p.atoms(next), &locals);
+        let rest = fields[self.first.step.recursive];
         let value = if let Some(second) = self.second {
+            for expr in p.bindings(first.bindings).to_vec() {
+                let value = copy::expr(p, expr, &locals, &mut scope, None);
+                locals.push(value);
+            }
+            let Expr::Call(_, next) = p.expr(first.tail) else {
+                unreachable!()
+            };
+            let step = OriginalCall::mapped(self.id, p.atoms(next), &locals);
             others.extend(fields);
             let mut advance = |p: &mut Program, _: &mut Scope, _, expr| {
                 if let Expr::Call(id, args) = expr
                     && id == self.right
-                    && p.atoms(args)[0] == step.args[0]
+                    && p.atoms(args)[0] == rest
                 {
                     let mut all = step.args.clone();
                     all.extend_from_slice(&p.atoms(args)[1..]);
@@ -302,16 +304,28 @@ impl Folds {
             };
             copy::into(p, second.step.item, others, &mut scope, Some(&mut advance))
         } else {
-            let TypeShape::Natural { push, .. } =
-                crate::type_shape(p, p.function(self.right).result)
-            else {
-                unreachable!()
-            };
-            let args = p.terms.store_atoms(std::iter::once(local(self.offset)));
-            step.args
-                .push(copy::push(p, &mut scope, Expr::Con(push, args)));
-            step.emit(p, &mut scope)
+            self.counted(p, &mut scope, rest, locals)
         };
         copy::close(p, scope, value)
+    }
+
+    fn counted(&self, p: &mut Program, scope: &mut Scope, rest: Atom, locals: Vec<Atom>) -> Atom {
+        let TypeShape::Natural { push, .. } = crate::type_shape(p, p.function(self.right).result)
+        else {
+            unreachable!()
+        };
+        let mut advance = |p: &mut Program, scope: &mut Scope, _, expr| {
+            if let Expr::Call(id, args) = expr
+                && id == self.left
+                && p.atoms(args)[0] == rest
+            {
+                let mut all = p.atoms(args).to_vec();
+                let n = p.terms.store_atoms(std::iter::once(local(self.offset)));
+                all.push(copy::push(p, scope, Expr::Con(push, n)));
+                return Expr::Call(self.id, p.terms.store_atoms(all.into_iter()));
+            }
+            expr
+        };
+        copy::into(p, self.first.step.item, locals, scope, Some(&mut advance))
     }
 }

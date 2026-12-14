@@ -1,0 +1,330 @@
+//! What a module's source says about each definition: the comment directly
+//! above it, its signature, its source and its examples. The association is
+//! the one `faun test` uses for examples: no blank line between.
+
+use faun_frontend::ast::{Clause, DataDecl, Expect, Item, MethodItem, Module, SignatureDecl, Span};
+
+/// A function or value, as its module writes it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Definition {
+    pub name: String,
+    pub comment: String,
+    pub signature: Option<String>,
+    pub source: String,
+    pub examples: Vec<String>,
+    pub lines: Lines,
+    /// Where its name is first written.
+    pub name_span: Span,
+    /// Where the source is read online, when that is known.
+    pub link: Option<String>,
+}
+
+/// The first and last lines of a definition, counted from one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Lines {
+    pub first: usize,
+    pub last: usize,
+}
+
+/// A type, with its methods.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TypeDefinition {
+    pub comment: String,
+    /// The declaration before its method block, constructors included.
+    pub declaration: String,
+    /// The name and parameters alone, for a type whose constructors are
+    /// private.
+    pub sealed: String,
+    pub methods: Vec<Definition>,
+}
+
+/// The comment at the top of a module, where a blank line separates it from
+/// what follows.
+pub(crate) fn module_comment(source: &str) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    let length = lines
+        .iter()
+        .take_while(|line| line.trim_start().starts_with('#'))
+        .count();
+    let separated = lines.get(length).is_none_or(|line| line.trim().is_empty());
+    if separated {
+        comment_text(&lines[..length])
+    } else {
+        String::new()
+    }
+}
+
+/// The top-level definitions of `module`, in source order.
+pub(crate) fn definitions(module: &Module, source: &str) -> Vec<Definition> {
+    group(module.items.iter().map(Part::from), source)
+}
+
+/// The type named `name`, if `module` declares one.
+pub(crate) fn type_definition(module: &Module, source: &str, name: &str) -> Option<TypeDefinition> {
+    module.items.iter().find_map(|item| match item {
+        Item::Data(data) if data.name.text(source) == name => {
+            Some(data_definition(module, source, data))
+        }
+        Item::Alias(alias) if alias.name.text(source) == name => {
+            Some(plain_type(source, alias.span))
+        }
+        Item::Constraints(constraints) if constraints.name.text(source) == name => {
+            Some(plain_type(source, constraints.span))
+        }
+        _ => None,
+    })
+}
+
+fn data_definition(module: &Module, source: &str, data: &DataDecl) -> TypeDefinition {
+    let written = lines_of(source, data.span);
+    let declaration = written
+        .find(".(")
+        .map_or(written.as_str(), |at| &written[..at])
+        .trim_end()
+        .to_owned();
+    let parameters: Vec<&str> = module.tree[data.params]
+        .iter()
+        .map(|name| name.text(source))
+        .collect();
+    let name = data.name.text(source);
+    let sealed = if parameters.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}({})", parameters.join(", "))
+    };
+    let methods = module.tree[data.methods].iter().map(Part::from);
+    TypeDefinition {
+        comment: comment_above(source, data.span.start),
+        declaration,
+        sealed,
+        methods: group(methods, source),
+    }
+}
+
+fn plain_type(source: &str, span: Span) -> TypeDefinition {
+    let written = lines_of(source, span);
+    TypeDefinition {
+        comment: comment_above(source, span.start),
+        declaration: written.clone(),
+        sealed: written,
+        methods: Vec::new(),
+    }
+}
+
+/// The items that make up a definition, at the top level or in a type's
+/// method block.
+#[derive(Clone, Copy)]
+enum Part {
+    Signature(SignatureDecl),
+    Clause(Clause),
+    Example { of: Span, span: Span },
+    Other,
+}
+
+impl Part {
+    fn example(expect: &Expect) -> Self {
+        expect
+            .example_of
+            .map_or(Self::Other, |example| Self::Example {
+                of: example.name.0,
+                span: expect.clause.span,
+            })
+    }
+}
+
+impl From<&Item> for Part {
+    fn from(item: &Item) -> Self {
+        match item {
+            Item::Signature(signature) => Self::Signature(*signature),
+            Item::Clause(clause) => Self::Clause(*clause),
+            Item::Expect(expect) => Self::example(expect),
+            _ => Self::Other,
+        }
+    }
+}
+
+impl From<&MethodItem> for Part {
+    fn from(item: &MethodItem) -> Self {
+        match item {
+            MethodItem::Signature(signature) => Self::Signature(*signature),
+            MethodItem::Clause(clause) => Self::Clause(*clause),
+            MethodItem::Expect(expect) => Self::example(expect),
+            MethodItem::Error(_) => Self::Other,
+        }
+    }
+}
+
+/// A definition being read: where it starts and ends.
+struct Open {
+    definition: Definition,
+    span: Span,
+}
+
+fn group(parts: impl Iterator<Item = Part>, source: &str) -> Vec<Definition> {
+    let mut done = Vec::new();
+    let mut open: Option<Open> = None;
+    for part in parts {
+        match part {
+            Part::Signature(signature) => {
+                done.extend(open.take().map(|open| close(open, source)));
+                open = Some(start(source, signature.name.0, signature.span));
+                if let Some(open) = &mut open {
+                    open.definition.signature = Some(lines_of(source, signature.span));
+                }
+            }
+            Part::Clause(clause) => match &mut open {
+                Some(current) if current.definition.name == clause.name.text(source) => {
+                    current.span.end = clause.span.end;
+                }
+                _ => {
+                    done.extend(open.take().map(|open| close(open, source)));
+                    open = Some(start(source, clause.name.0, clause.span));
+                }
+            },
+            Part::Example { of, span } => {
+                if let Some(current) = &mut open
+                    && current.definition.name == of.text(source)
+                {
+                    current.definition.examples.push(lines_of(source, span));
+                }
+            }
+            Part::Other => done.extend(open.take().map(|open| close(open, source))),
+        }
+    }
+    done.extend(open.map(|open| close(open, source)));
+    done
+}
+
+fn start(source: &str, name: Span, span: Span) -> Open {
+    Open {
+        definition: Definition {
+            name: name.text(source).to_owned(),
+            comment: comment_above(source, span.start),
+            name_span: name,
+            ..Definition::default()
+        },
+        span,
+    }
+}
+
+fn close(open: Open, source: &str) -> Definition {
+    Definition {
+        source: lines_of(source, open.span),
+        lines: Lines {
+            first: line_number(source, open.span.start),
+            last: line_number(source, open.span.end),
+        },
+        ..open.definition
+    }
+}
+
+/// The whole lines `span` touches, without their common indentation.
+fn lines_of(source: &str, span: Span) -> String {
+    let start = line_start(source, offset(span.start));
+    let end = source[offset(span.end)..]
+        .find('\n')
+        .map_or(source.len(), |at| offset(span.end) + at);
+    let lines: Vec<&str> = source[start..end].lines().collect();
+    let indent = lines
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    let dedented: Vec<&str> = lines
+        .iter()
+        .map(|line| line.get(indent..).unwrap_or(""))
+        .collect();
+    dedented.join("\n")
+}
+
+/// The comment lines directly above the line that `at` is on.
+fn comment_above(source: &str, at: u32) -> String {
+    let above: Vec<&str> = source[..line_start(source, offset(at))].lines().collect();
+    let length = above
+        .iter()
+        .rev()
+        .take_while(|line| line.trim_start().starts_with('#'))
+        .count();
+    comment_text(&above[above.len() - length..])
+}
+
+fn comment_text(lines: &[&str]) -> String {
+    let text: Vec<&str> = lines
+        .iter()
+        .map(|line| {
+            let line = line.trim_start().trim_start_matches('#');
+            line.strip_prefix(' ').unwrap_or(line)
+        })
+        .collect();
+    text.join("\n")
+}
+
+fn line_number(source: &str, at: u32) -> usize {
+    source[..offset(at)].matches('\n').count() + 1
+}
+
+fn line_start(source: &str, at: usize) -> usize {
+    source[..at].rfind('\n').map_or(0, |newline| newline + 1)
+}
+
+fn offset(at: u32) -> usize {
+    usize::try_from(at).expect("u32 fits usize")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(source: &str) -> Module {
+        faun_frontend::parse(source).unwrap()
+    }
+
+    #[test]
+    fn reads_comment_signature_source_and_examples() {
+        let source = "# Twice `n`.\ndouble : Nat -> Nat\ndouble(n) -> n * 2\n\
+                      expect double(2) == 4\nexpect double(0) == 0\n";
+        let found = definitions(&parsed(source), source);
+        assert_eq!(
+            found,
+            [Definition {
+                name: "double".to_owned(),
+                comment: "Twice `n`.".to_owned(),
+                signature: Some("double : Nat -> Nat".to_owned()),
+                source: "double : Nat -> Nat\ndouble(n) -> n * 2".to_owned(),
+                examples: vec![
+                    "expect double(2) == 4".to_owned(),
+                    "expect double(0) == 0".to_owned()
+                ],
+                lines: Lines { first: 2, last: 3 },
+                name_span: Span::new(13, 19),
+                link: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn leaves_out_comments_and_tests_set_apart_by_a_blank_line() {
+        let source = "# The module.\n\n# Not about one.\n\none : Nat\none = 1\n\n\
+                      expect one == 1\n";
+        let found = definitions(&parsed(source), source);
+        assert_eq!(module_comment(source), "The module.");
+        assert_eq!(found[0].comment, "");
+        assert!(found[0].examples.is_empty());
+    }
+
+    #[test]
+    fn reads_methods_without_their_indentation() {
+        let source = "Box : [Box(Nat)].(\n  # The number inside.\n  get : Box -> Nat\n  \
+                      get(Box(n)) -> n\n  expect Box(3).get() == 3\n)\n";
+        let found = type_definition(&parsed(source), source, "Box").unwrap();
+        assert_eq!(found.declaration, "Box : [Box(Nat)]");
+        assert_eq!(found.sealed, "Box");
+        assert_eq!(found.methods[0].comment, "The number inside.");
+        assert_eq!(
+            found.methods[0].source,
+            "get : Box -> Nat\nget(Box(n)) -> n"
+        );
+        assert_eq!(found.methods[0].examples, ["expect Box(3).get() == 3"]);
+    }
+}

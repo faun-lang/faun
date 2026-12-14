@@ -38,6 +38,14 @@ pub(crate) struct DiffCommand {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct DocsCommand {
+    pub target: &'static dyn Target,
+    pub source: PathBuf,
+    pub output: PathBuf,
+    pub source_url: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum Command {
     Check {
         target: &'static dyn Target,
@@ -76,6 +84,7 @@ pub(crate) enum Command {
         source: PathBuf,
         output: PathBuf,
     },
+    Docs(DocsCommand),
     Fetch {
         source: PathBuf,
     },
@@ -187,6 +196,7 @@ fn parser() -> OptionParser<Invocation> {
         time().boxed(),
         report().boxed(),
         bundle().boxed(),
+        docs().boxed(),
         fetch().boxed(),
         uses().boxed(),
     ])
@@ -487,6 +497,33 @@ fn bundle() -> impl Parser<Invocation> {
     .command("bundle")
 }
 
+fn docs() -> impl Parser<Invocation> {
+    let target = target();
+    let output = short('o')
+        .long("output")
+        .help("The directory to write the website into")
+        .argument::<PathBuf>("DIR")
+        .fallback(PathBuf::from("site"))
+        .debug_fallback();
+    let source_url = long("source-url")
+        .help("The package's directory online, to link each definition to its source; by default its GitHub repository at the checked-out tag")
+        .argument::<String>("URL")
+        .optional();
+    let source = positional::<PathBuf>("PATH").help("The root module of the package to document");
+    with_reports(
+        construct!(DocsCommand {
+            target,
+            output,
+            source_url,
+            source,
+        })
+        .map(Command::Docs),
+    )
+    .to_options()
+    .descr("Write a package's documentation as a static website")
+    .command("docs")
+}
+
 fn fetch() -> impl Parser<Invocation> {
     let source = positional::<PathBuf>("PATH").help("The root module of the package");
     with_color(construct!(Command::Fetch { source }))
@@ -553,12 +590,21 @@ fn color() -> impl Parser<Color> {
 }
 
 fn target() -> impl Parser<&'static dyn Target> {
-    long("target")
+    let target = long("target")
         .help("Machine to compile for")
         .argument::<String>("TARGET")
         .parse(|name| targets::named(&name))
         .fallback_with(|| targets::NATIVE.ok_or(NO_NATIVE))
-        .debug_fallback()
+        .debug_fallback();
+    let level = long("level")
+        .help("Instructions to assume the processor has, which change speed, never results: x86-64-v1 (the default) to x86-64-v4, or native for this machine's")
+        .argument::<String>("LEVEL")
+        .optional()
+        // Kept out of the usage line, which it would wrap; `--help` lists it.
+        .hide_usage();
+    construct!(target, level).parse(|(target, level)| {
+        level.map_or(Ok(target), |level| targets::at_level(target, &level))
+    })
 }
 
 const NO_NATIVE: &str = "this machine is not a target, so `--target` is needed";
