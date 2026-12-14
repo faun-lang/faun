@@ -137,7 +137,8 @@ Nat : [Zero, Succ(Nat)].(
   expect Nat.from_str("-1") == Err(Malformed)
 
   from_utf8 : List(U8) -> Result(Nat, [Malformed])
-  from_utf8(bytes) -> nat_digits(bytes, 0, False)
+  from_utf8([]) -> Err(Malformed)
+  from_utf8(bytes) -> nat_digits(bytes, 0)
   expect Nat.from_utf8([48, 55]) == Ok(7)
   expect Nat.from_utf8([]) == Err(Malformed)
   expect Nat.from_utf8([49, 255]) == Err(Malformed)
@@ -176,11 +177,10 @@ nat_decimal_onto(n, written)
   if n < 10 then [U8.of_nat(n + '0'), *written]
   else nat_decimal_onto(n / 10, [U8.of_nat(n % 10 + '0'), *written])
 
-nat_digits : (List(U8), Nat, Bool) -> Result(Nat, [Malformed])
-nat_digits([], value, seen) -> seen.select(Ok(value), Err(Malformed))
-nat_digits([byte, *rest], value, _) if byte.is_digit() then
-  nat_digits(rest, value * 10 + (byte.to_nat() - '0'), True)
-nat_digits(_, _, _) -> Err(Malformed)
+nat_digits : (List(U8), Nat) -> Result(Nat, [Malformed])
+nat_digits([], value) -> Ok(value)
+nat_digits([byte, *rest], value) if byte.is_digit() then nat_digits(rest, value * 10 + (byte.to_nat() - '0'))
+nat_digits(_, _) -> Err(Malformed)
 
 and_bits : (Nat, Nat, Nat, Nat) -> Nat
 and_bits(0, _, _, built) -> built
