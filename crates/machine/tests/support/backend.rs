@@ -184,7 +184,9 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("hello world", [179, 61, 138]),
     ("a call", [141, 78, 113]),
     ("recursion", [302, 260, 141]),
-    ("values across a call", [213, 390, 168]),
+    // On x86-64, treating all caller-saved registers as clobbered
+    // costs 20 bytes here even though this callee uses few of them.
+    ("values across a call", [233, 390, 168]),
     ("a global", [224, 118, 132]),
     ("a computed length", [236, 110, 152]),
     ("eight bits", [133, 49, 104]),
