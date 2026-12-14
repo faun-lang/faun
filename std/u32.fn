@@ -180,11 +180,20 @@ U32 : Nat.(
   # as `from_nat` is the checked narrowing, so a number too large is
   # rejected rather than wrapped.
   from_utf8 : List(U8) -> Result(U32, [Malformed, TooBig])
-  from_utf8(bytes) -> Nat.from_utf8(bytes).map_err(|_| Malformed).and_then(|n| from_nat(n).map_err(|_| TooBig))
+  from_utf8([]) -> Err(Malformed)
+  from_utf8(bytes) if bytes.len() < 10 then u32_digits(bytes, zero)
+  from_utf8(bytes) -> u32_checked(bytes, zero)
   expect U32.from_utf8("4294967295".to_utf8()) == Ok(4294967295)
   expect U32.from_utf8("4294967296".to_utf8()) == Err(TooBig)
   expect U32.from_utf8([]) == Err(Malformed)
   expect U32.from_utf8("1x".to_utf8()) == Err(Malformed)
+  expect U32.from_utf8("0".to_utf8()) == Ok(0)
+  expect U32.from_utf8("999999999".to_utf8()) == Ok(999999999)
+  expect U32.from_utf8("0004294967295".to_utf8()) == Ok(4294967295)
+  expect U32.from_utf8("42949672950".to_utf8()) == Err(TooBig)
+  expect U32.from_utf8("4294967296x".to_utf8()) == Err(Malformed)
+  expect U32.from_utf8("x".to_utf8()) == Err(Malformed)
+  expect U32.from_utf8("99999999x".to_utf8()) == Err(Malformed)
 
   # The number `text` writes in decimal, when it fits, as `from_utf8`
   # reads it.
@@ -245,4 +254,26 @@ U32 : Nat.(
   # `hasher` with `a` fed: widened to a word.
   hash_into : (U32, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(U64.of_nat(to_nat(a)))
+)
+
+# Digits too few to pass the word's top, so no step can carry out of it.
+u32_digits : (List(U8), U32) -> Result(U32, [Malformed, TooBig])
+u32_digits([], value) -> Ok(value)
+u32_digits([byte, *rest], value) -> (
+  digit = byte - '0'
+  if digit < 10 then u32_digits(rest, value * 10 + U32.of_u8(digit))
+  else Err(Malformed)
+)
+
+# Each digit is taken while the value times ten plus it still fits. Past
+# that the rest decides between too big and malformed, as reading the
+# whole natural first would.
+u32_checked : (List(U8), U32) -> Result(U32, [Malformed, TooBig])
+u32_checked([], value) -> Ok(value)
+u32_checked([byte, *rest], value) -> (
+  digit = byte - '0'
+  if 9 < digit return Err(Malformed)
+  if value < 429496729 | (value == 429496729 & digit <= 5) then u32_checked(rest, value * 10 + U32.of_u8(digit))
+  if rest.all(.is_digit()) then Err(TooBig)
+  else Err(Malformed)
 )

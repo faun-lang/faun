@@ -1,6 +1,7 @@
 //! What inference holds until a type decides it: a method call until its
 //! receiver is known, a word a declaration claims until its position's
-//! type chooses the tag or the constructor, and a numeral until its type
+//! type chooses the tag or the constructor, an update until its copied
+//! name's type says whether it is a wrapper, and a numeral until its type
 //! is. Each is settled once unification has said what it can, at the end
 //! of a binding, a clause, or a group of definitions inferred together.
 
@@ -361,6 +362,7 @@ impl Checker<'_> {
             methods: self.work.pending_methods.len(),
             numerals: self.work.pending_numerals.len(),
             tags: self.work.pending_tags.len(),
+            updates: self.work.pending_updates.len(),
             closings: self.work.pending_closings.len(),
             function_inputs: self.work.function_inputs.len(),
             join_inputs: self.work.pending_join_inputs.len(),

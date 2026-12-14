@@ -250,8 +250,10 @@ fn compared_literal() {
         // The literal's remainder is found before the list is looked at, and
         // a remainder by a constant is several operations. The loop by hand
         // gives up the key in the branch that matched it, which the literal's
-        // comparison, a call, cannot: some ten fuel a step.
-        9,
+        // comparison, a call, cannot: some ten fuel a step. Its match also
+        // knows where the list `key` returns is the empty one, and leaves
+        // that unreleased: some seven more.
+        16,
         r"
         key : Nat -> List(Nat)
         key(at) -> if at % 3 == 0 then [] else [at % 5]

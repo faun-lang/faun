@@ -131,15 +131,18 @@ pub(crate) struct Windows {
     imports: Vec<Import>,
     routines: Vec<Used>,
     changes_console: bool,
+    /// Where the start records whether the processor has FMA3.
+    fma: Option<DataId>,
 }
 
 impl Windows {
-    pub(crate) const fn new(slots: DataId) -> Self {
+    pub(crate) const fn new(slots: DataId, fma: Option<DataId>) -> Self {
         Self {
             slots,
             imports: Vec::new(),
             routines: Vec::new(),
             changes_console: false,
+            fma,
         }
     }
 
@@ -631,6 +634,10 @@ impl System for Windows {
     fn exit(&mut self, out: &mut Emitter) {
         let label = self.label(Routine::Exit, out);
         out.asm.call(label);
+    }
+
+    fn fma_slot(&self) -> Option<DataId> {
+        self.fma
     }
 
     fn finish(&mut self, out: &mut Emitter) {
