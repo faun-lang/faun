@@ -11,10 +11,12 @@ Each file's signatures and `expect` lines state its methods.
 ## The containers
 
 - **`List(a)`** is declared `[Nil, Cons(a, List(a))]` and written with
-  brackets, `[1, 2, 3]`. One `*` copies another list's elements, and
-  elements may stand before and after it: `[0, *xs, 8, 9]` is
-  `[0, *xs.concat([8, 9])]`. How a list is laid out, and when one is written in
-  place, is in [memory](../../compiler/memory.md).
+  brackets, `[1, 2, 3]`. A `*` copies another list's elements, and a built
+  list may mix copies and elements in any order: `[0, *xs, 8, *ys]` is
+  `[0, *xs.append(8).concat(ys)]`, the first list copied extended in place
+  where nothing else reads it. A pattern has one `*`. How a list is laid
+  out, and when one is written in place, is in
+  [memory](../../compiler/memory.md).
 - **A lookup that can miss** returns a structural tag, `Err(OutOfBounds)`,
   `Err(Empty)`, `Err(NotFound)` or `Err(Missing)`, so a caller's own
   failures join it in one row ([tags](tags.md)).

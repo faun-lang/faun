@@ -686,11 +686,11 @@ fn grammar_matches_parser_on_samples() {
 fn grammar_matches_parser_on_commas() {
     let grammar = Grammar::read(GRAMMAR);
     let read = "f(x,) -> [x, *,]\ng : (Nat,) -> {a: Nat, *,}\nh : ((a, b)) -> [A,]\n\
-                i([*r, a], [*, a,], [a, *r, b, c]) -> 1\n";
+                i([*r, a], [*, a,], [a, *r, b, c]) -> [*r, a, *r,]\n";
     assert!(parse_with_both(&grammar, read, read), "{read} is read");
     for rejected in [
         "f(x) -> [*r a]\n",
-        "f(x) -> [*r, a, *s]\n",
+        "f(x) -> [*r *s]\n",
         "f(x) -> {*r, a}\n",
         "f(x) -> {a: 1 b}\n",
         "f(x) -> (,)\n",
@@ -788,6 +788,7 @@ fn reports_ll1_conflicts_and_unused_rules() {
 const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::PatternAsValue, "f(x) -> [_, ==x, 1..3]\n"),
     (LateCheck::PatternAsValue, "f(x) -> [*, x]\n"),
+    (LateCheck::ValueAsPattern, "f([*x, 0, *y]) -> x\n"),
     (LateCheck::PatternAsValue, "f(x) -> {a: 1, *}\n"),
     (LateCheck::ValueAsPattern, "f(x + 1) -> x\n"),
     (LateCheck::ValueAsPattern, "f(x) -> x is 1.5\n"),

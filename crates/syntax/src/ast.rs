@@ -945,7 +945,8 @@ impl Tree {
             | ExprKind::Unary(_, inner)
             | ExprKind::Try(inner)
             | ExprKind::Return(inner)
-            | ExprKind::Is(inner, _) => visit(inner),
+            | ExprKind::Is(inner, _)
+            | ExprKind::Spread(inner) => visit(inner),
             ExprKind::Call(head, arguments)
             | ExprKind::Method {
                 receiver: head,
@@ -1238,6 +1239,9 @@ pub enum ExprKind {
     /// `*front, a, b` is a list's rest followed by its last elements: a
     /// pattern matches the list's end, and a value appends them to `front`.
     Ending(ExprId, Run<ExprId>),
+    /// `*list` among a built list's last elements copies another list; a
+    /// pattern rejects it, as it has one rest.
+    Spread(ExprId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

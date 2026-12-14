@@ -917,6 +917,17 @@ pub(crate) fn pattern(
             }
         }
         ExprKind::Ending(front, last) => {
+            if let Some(&second) = tree[last]
+                .iter()
+                .find(|&&element| matches!(tree[element].kind, ExprKind::Spread(_)))
+            {
+                return Err(SyntaxError::late(
+                    LateCheck::ValueAsPattern,
+                    tree[second].span,
+                    "this list pattern cannot contain a second `*`",
+                )
+                .note("which elements each `*` matches would be ambiguous"));
+            }
             let front = pattern(tree, front, source)?;
             let last = patterns(tree, last, source)?;
             Pattern::Ending { span, front, last }
@@ -1124,10 +1135,12 @@ fn expression(
             span,
             format!("`{}` is a pattern, not a value", span.text(source)),
         )),
-        ExprKind::List(_, Some(rest)) if matches!(tree[front(tree, rest)].kind, ExprKind::Wild) => {
+        ExprKind::List(_, Some(copied)) | ExprKind::Spread(copied)
+            if matches!(tree[front(tree, copied)].kind, ExprKind::Wild) =>
+        {
             Err(SyntaxError::late(
                 LateCheck::PatternAsValue,
-                tree[front(tree, rest)].span,
+                tree[front(tree, copied)].span,
                 "this `*` needs a list after it",
             )
             .help("write the list to copy: `[x, *list]`"))
