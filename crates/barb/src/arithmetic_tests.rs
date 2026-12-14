@@ -472,6 +472,12 @@ fn intervals_cover_small_arithmetic_results() {
     assert_eq!(Bounds::at(u64::MAX).plus(Bounds::at(1)).high, None);
     assert_eq!(Bounds::ANY.times(Bounds::at(0)), Bounds::at(0));
     assert_eq!(Bounds::ANY.remainder(Bounds::at(0)), Bounds::ANY);
+    let positive = Bounds {
+        low: 1,
+        high: Some(49),
+    };
+    assert_eq!(positive.remainder(Bounds::at(50)), positive);
+    assert_eq!(positive.remainder(Bounds::at(49)).low, 0);
     assert_eq!(Bounds::ANY.quotient(Bounds::at(0)), Bounds::at(0));
     assert_eq!(
         Bounds::at(0).merged(Bounds::at(0), BitwiseMerge::Or),
