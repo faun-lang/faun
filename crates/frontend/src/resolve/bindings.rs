@@ -355,7 +355,7 @@ impl ClauseResolver<'_> {
             self.shadowing = Some(HashSet::default());
             self.binding_context = BindingContext::Binding;
             let pattern = match pattern {
-                Some(pattern) => self.total_pattern(pattern),
+                Some(pattern) => self.binding_pattern(pattern),
                 None if tree.is_unit_valued(value) => self.pattern_written(&s::Pattern::Record {
                     span: tree[value].span,
                     fields: s::Run::empty(),
@@ -635,16 +635,29 @@ impl ClauseResolver<'_> {
             .and_then(|patterns| Ok((patterns, self.expr(body)?)));
         self.locals = outer;
         let (patterns, result) = resolved?;
-        let bindings = patterns
-            .into_iter()
-            .zip(&tree[parameters])
-            .zip(values)
-            .map(|((pattern, &parameter), value)| h::Binding {
-                pattern,
-                pattern_span: tree[parameter].span(),
+        let mut bindings = Vec::with_capacity(patterns.len());
+        for ((pattern, &parameter), value) in
+            patterns.into_iter().zip(&tree[parameters]).zip(values)
+        {
+            let pattern_span = tree[parameter].span();
+            let mut wholes = Vec::new();
+            bindings.push(h::Binding {
+                pattern: named_wholes(pattern, &mut wholes),
+                pattern_span,
                 value,
-            })
-            .collect();
+            });
+            // A line's pattern cannot name its whole, so a parameter's
+            // `whole is P` binds the whole, then unpacks it on a line of its
+            // own, as a clause's parameter does.
+            while let Some((whole, inner)) = wholes.pop() {
+                let read = self.sites.expr(pattern_span, h::ExprKind::Local(whole));
+                bindings.push(h::Binding {
+                    pattern: named_wholes(inner, &mut wholes),
+                    pattern_span,
+                    value: read,
+                });
+            }
+        }
         Ok(h::ExprKind::Block(Box::new(h::Body { bindings, result })))
     }
 
@@ -685,5 +698,34 @@ impl ClauseResolver<'_> {
             tree[pattern].span(),
             ResolveError::EffectfulBoundLambda { name },
         ))
+    }
+}
+
+/// `pattern` with each `whole is P` in it binding only the whole, and each
+/// `P` left to unpack that whole on a line of its own.
+fn named_wholes(pattern: h::Pattern, wholes: &mut Vec<(h::LocalId, h::Pattern)>) -> h::Pattern {
+    let mut each = |patterns: Vec<h::Pattern>| -> Vec<h::Pattern> {
+        patterns
+            .into_iter()
+            .map(|pattern| named_wholes(pattern, wholes))
+            .collect()
+    };
+    match pattern {
+        h::Pattern::As(whole, inner) => {
+            wholes.push((whole, *inner));
+            h::Pattern::Bind(whole)
+        }
+        h::Pattern::Constructor(name, parts) => h::Pattern::Constructor(name, each(parts)),
+        h::Pattern::Tag(name, parts) => h::Pattern::Tag(name, each(parts)),
+        h::Pattern::Dual(dual, parts) => h::Pattern::Dual(dual, each(parts)),
+        h::Pattern::Tuple(parts) => h::Pattern::Tuple(each(parts)),
+        h::Pattern::Record(fields, open) => h::Pattern::Record(
+            fields
+                .into_iter()
+                .map(|(name, part)| (name, named_wholes(part, wholes)))
+                .collect(),
+            open,
+        ),
+        other => other,
     }
 }
