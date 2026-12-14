@@ -1242,7 +1242,8 @@ fn carries_parameter_order_through_copies() {
             from_itself: false,
         };
         entry.merge_inputs(&inputs, None, None);
-        let Some(super::InitialState::Reachable(state)) = super::started::<Orders>(layout, &entry)
+        let Some(super::InitialState::Reachable { state, .. }) =
+            super::started::<Orders>(layout, &entry)
         else {
             panic!("either order is possible");
         };
@@ -1540,4 +1541,21 @@ fn only_returning_arms_can_discard_their_state() {
             }
         );
     }
+}
+
+#[test]
+fn sibling_arms_reuse_released_pack_slots() {
+    use crate::packs::{Layout, PackPosition};
+    let mut layout = Layout::default();
+    layout.sizes.push(2);
+    let mut scope = super::Scope::new(&layout, 0);
+    let place = |slot| Some(PackPosition { pack: 0, slot });
+    scope.push(place(0));
+    scope.push(place(1));
+    scope.truncate(1);
+    assert_eq!(scope.members(0), [0]);
+    scope.push(None);
+    scope.push(place(1));
+    assert_eq!(scope.members(0), [0, 2]);
+    assert_eq!(scope.place(2), place(1));
 }
