@@ -28,6 +28,7 @@ pub(crate) enum Pattern {
     CallWith(&'static str, u64),
     Binary(Binary),
     Bounded(Binary, u64),
+    Float(barb::float::Operation),
     Compare(Relation),
     Uses(u64),
     Yield(u64),
@@ -217,6 +218,7 @@ impl<'a> Function<'a> {
                     && matches!(p.values(args), [id] if number(*id) == Some(value))
             }
             (Op::Binary { op, .. }, Pattern::Binary(wanted)) => op == wanted,
+            (Op::Float { float, .. }, Pattern::Float(wanted)) => float.operation == wanted,
             (Op::Binary { op, .. }, Pattern::Bounded(wanted, high)) => {
                 op == wanted && p.class(site.results[0]) == bounded(high)
             }

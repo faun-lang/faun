@@ -358,3 +358,71 @@ fn reduces_at_most_to_one_comparison() {
     assert_eq!(body.matches("less_than(v1, v4)").count(), 1, "{rendered}");
     assert!(!body.contains("equals"), "{rendered}");
 }
+
+#[derive(Clone, Copy)]
+enum Carried {
+    Argument,
+    Sum,
+}
+
+/// `r = if flag then Some(a) else None`, or `Some(a + a)`, read by two
+/// matches.
+fn option_read_twice(carried: Carried) -> (Program, FnId) {
+    let library = super::fixture::Library::new();
+    let (nat, bool_, add, true_) = (library.nat, library.bool_, library.add, library.true_);
+    let mut program = library.program;
+    let option = program.declare_type("Option");
+    program.define_type(
+        option,
+        &[constructor("None", &[]), constructor("Some", &[nat])],
+    );
+    let [none, some] = [0, 1].map(|at| program.ctor_at(option, at));
+    let main = program.declare("main", &[bool_, nat, nat], nat);
+    program.define(main, |b, args| {
+        let built = b.match_(args[0], bool_, |b, ctor, _| {
+            if ctor != true_ {
+                return b.con(none, &[]);
+            }
+            let value = match carried {
+                Carried::Argument => args[1],
+                Carried::Sum => b.call(add, &[args[1], args[1]]),
+            };
+            b.con(some, &[value])
+        });
+        let mut read = |fallback: Atom| {
+            b.match_(built, option, |_, ctor, fields| {
+                if ctor == none { fallback } else { fields[0] }
+            })
+        };
+        let x = read(args[2]);
+        let y = read(args[1]);
+        b.call(add, &[x, y])
+    });
+    program.set_entry(main);
+    validate(&program).unwrap();
+    structural(&mut program);
+    validate(&program).unwrap();
+    (program, main)
+}
+
+/// Whether anything reads the option, bound after the three parameters.
+fn option_read(program: &Program, function: FnId) -> bool {
+    let body = program.function(function).body().unwrap();
+    super::walk::reads(program, super::walk::within(program, body), 3) > 0
+}
+
+/// Each read of an option a match built asks that match's question, so
+/// nothing reads the option and cleanup drops it.
+#[test]
+fn reads_through_match_building_constructors() {
+    let (program, main) = option_read_twice(Carried::Argument);
+    assert!(!option_read(&program, main), "{}", program.render());
+}
+
+/// Where building it evaluates a call, reading through would evaluate the
+/// call again, so the option is built once and read.
+#[test]
+fn keeps_constructor_built_after_a_call() {
+    let (program, main) = option_read_twice(Carried::Sum);
+    assert!(option_read(&program, main), "{}", program.render());
+}

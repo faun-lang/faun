@@ -204,6 +204,10 @@ pub(crate) enum FloatOp {
     Mul,
     Div,
     Sqrt,
+    /// `fmadd`: the product of the operands plus `addend`, rounded once.
+    MulAdd {
+        addend: Reg,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -60,6 +60,8 @@ pub(crate) enum Extra {
     EpollWait,
     FloatConstant,
     ScaledAdd,
+    /// One where the processor has FMA3, from the byte the start wrote.
+    FmaAvailable,
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
@@ -156,6 +158,7 @@ impl Described for Opcode {
             "exit!" => Self::Exit,
             "grow" | "map" => Self::Grow,
             "events!" => EPOLL_WAIT,
+            faun_machine::platform::FMA_AVAILABLE => Self::Target(Extra::FmaAvailable),
             _ => return None,
         })
     }
@@ -341,10 +344,7 @@ impl Placed for Inst {
         }
         let use_at = at.checked_sub(def)?;
         let constraint = match self.opcode {
-            Opcode::Float
-                if use_at == 0
-                    && matches!(self.immediate, Immediate::Float(float) if float.operation.arity() == 2) =>
-            {
+            Opcode::Float if matches!(self.immediate, Immediate::Float(float) if overwritten(float) == Some(use_at)) => {
                 Constraint::Tied(0)
             }
             op if op.is_in_place() && use_at == 0 && !self.can_place_result_anywhere() => {
@@ -405,6 +405,16 @@ impl Placed for Inst {
             | Opcode::StoreOutgoing => SCALARS,
             _ => GPRS,
         }
+    }
+}
+
+/// The operand a float instruction writes its result over: the left of a
+/// binary one, and the addend of `vfmadd231`.
+const fn overwritten(float: barb::float::Float) -> Option<usize> {
+    match float.operation.arity() {
+        2 => Some(0),
+        3 => Some(2),
+        _ => None,
     }
 }
 

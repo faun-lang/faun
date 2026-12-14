@@ -342,12 +342,13 @@ const fn spelled(faun: &'static str, barb: &'static str) -> Spelling {
 
 /// These cover every float operation the standard has, at both formats.
 const FLOATS: [Spelling; 2] = [spelled("F64", "Binary64"), spelled("F32", "Binary32")];
-const OPERATIONS: [Spelling; 5] = [
+const OPERATIONS: [Spelling; 6] = [
     spelled("add", "Add"),
     spelled("sub", "Sub"),
     spelled("mul", "Mul"),
     spelled("div", "Div"),
     spelled("sqrt", "Sqrt"),
+    spelled("fma", "Fma"),
 ];
 
 struct Recognized {
@@ -363,8 +364,8 @@ fn every_float_operation() -> Package {
           n = host.args.len()
           wide = F64.of_nat(n)
           narrow = F32.of_nat(n)
-          host.print!((wide + wide - wide * wide / wide).sqrt().to_str())
-          host.print!((narrow + narrow - narrow * narrow / narrow).sqrt().to_str())
+          host.print!((wide + wide - wide * wide / wide).sqrt().fma(wide, wide).to_str())
+          host.print!((narrow + narrow - narrow * narrow / narrow).sqrt().fma(narrow, narrow).to_str())
           host.exit!(0)
         )
     ",
@@ -456,6 +457,8 @@ const STALE: &str = "Barb's table of the standard's float code (crates/barb/src/
 fn program_calling(float: &str, method: &str) -> Package {
     let expression = if method == "sqrt" {
         "x.sqrt()".to_owned()
+    } else if method == "fma" {
+        "x.fma(x, x)".to_owned()
     } else {
         let symbol = match method {
             "add" => "+",

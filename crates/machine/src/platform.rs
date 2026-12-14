@@ -174,6 +174,24 @@ fn natural_bounds(class: Class) -> barb::Bounds {
     barb::Bounds { low: 0, high }
 }
 
+/// How a target computes a recognized `fma`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fused {
+    /// The definition runs.
+    #[default]
+    Software,
+    /// The instruction, which every processor of the target has.
+    Native,
+    /// The instruction where the processor has it, as the routine
+    /// [`FMA_AVAILABLE`] answers, and the definition elsewhere. Both return
+    /// the same bits, so the choice is not observable.
+    Detected,
+}
+
+/// Whether the processor running the program has a fused multiply-add:
+/// the same answer for the whole run.
+pub const FMA_AVAILABLE: &str = "fma_available";
+
 /// A binary64 computation as a routine. A target computing floats in a word
 /// narrower than the pattern is passed each pattern as words and performs
 /// the routine in place of a call.
@@ -204,6 +222,7 @@ impl WideFloat {
             Self::Operation(Operation::Mul) => "f64.mul",
             Self::Operation(Operation::Div) => "f64.div",
             Self::Operation(Operation::Sqrt) => "f64.sqrt",
+            Self::Operation(Operation::Fma) => "f64.fma",
             Self::NotAbove => "f64.not_above",
         }
     }
@@ -235,6 +254,7 @@ pub struct Routines {
     word: u16,
     address: Option<u16>,
     floats: bool,
+    fused: Fused,
     counts: barb::Counts,
 }
 
@@ -248,6 +268,7 @@ impl Default for Routines {
             word: DEFAULT_WORD,
             address: None,
             floats: false,
+            fused: Fused::Software,
             counts: barb::Counts::NONE,
         }
     }
@@ -285,6 +306,7 @@ impl Routines {
             word: DEFAULT_WORD,
             address: None,
             floats: false,
+            fused: Fused::Software,
             counts: barb::Counts::NONE,
         }
     }
@@ -320,6 +342,26 @@ impl Routines {
         self.contracts
             .extend(WideFloat::ALL.map(WideFloat::routine));
         self
+    }
+
+    /// How a recognized `fma` runs. Where the processor decides, the
+    /// routine that asks it is part of the contract.
+    #[must_use]
+    pub fn with_fused(mut self, fused: Fused) -> Self {
+        self.fused = fused;
+        if fused == Fused::Detected {
+            self.contracts.push(Routine::new(
+                FMA_AVAILABLE,
+                &[],
+                Returns::Value(Class::fixed(1)),
+            ));
+        }
+        self
+    }
+
+    #[must_use]
+    pub const fn fused(&self) -> Fused {
+        self.fused
     }
 
     /// The routine computing `float` where its patterns are wider than a word.

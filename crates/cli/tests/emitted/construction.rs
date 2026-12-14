@@ -53,6 +53,30 @@ fn a_byte_joined_to_the_end_is_appended_without_a_temporary() {
 }
 
 #[test]
+fn short_pieces_append_their_elements_in_order() {
+    for piece in [
+        "[byte, byte]",
+        "[' ', byte, ' ']",
+        "[byte, byte, byte, byte]",
+    ] {
+        let source = SINGLETON.replace("[byte]", piece);
+        let emitted = Emitted::of(Stage::Claims, &source);
+        let main = emitted.function("main!");
+        assert_eq!(main.count(Pattern::BufferPush), 0, "{piece}");
+        assert_eq!(main.count(Pattern::BufferExtend), 0, "{piece}");
+    }
+}
+
+#[test]
+fn short_pieces_stay_materialized_across_effects_and_other_readers() {
+    for effect in ["host.print!(\"begin\")", "host.stdout.write_all!(piece)"] {
+        let source = SINGLETON.replace("[byte]", &format!("[' ', byte, ' ']\n      {effect}"));
+        let emitted = Emitted::of(Stage::Claims, &source);
+        assert!(emitted.function("main!").count(Pattern::BufferExtend) > 0);
+    }
+}
+
+#[test]
 fn a_byte_piece_with_another_reader_stays_materialized() {
     let source = SINGLETON.replace(
         "piece = [byte]",
