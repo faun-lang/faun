@@ -4,10 +4,8 @@
 //! Recursive call groups stabilize before their callers are revisited.
 //! A finite set of widening thresholds ensures convergence.
 
-use super::index::{BitSet, index};
 use std::cell::RefCell;
-use std::collections::HashSet;
-use std::ops::Range;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use super::numeric::{
@@ -317,70 +315,58 @@ fn climb<D: Domain>(
     stored: &mut Propagation<D>,
 ) -> Result<(), NotSettled> {
     let count = numeric.functions.len();
-    let mut waiting = BitSet::new(count);
-    for &position in &plan.position {
-        waiting.insert(position);
-    }
-    let mut after = 0;
+    let mut waiting: BTreeSet<(usize, usize)> = (0..count).map(|at| (plan.rank[at], at)).collect();
+    let mut after = (0, 0);
     loop {
-        let next = waiting.take_first(after..count).or_else(|| {
+        let next = waiting.range(after..).next().copied();
+        let Some(next) = next.or_else(|| {
             stored.grown.sweep += 1;
-            waiting.take_first(0..count)
-        });
-        let Some(next) = next else {
+            waiting.first().copied()
+        }) else {
             return Ok(());
         };
-        let round = plan.rank[plan.order[next.index()]];
-        if let Some(group) = &plan.groups[round] {
-            stored.grown.enter(round);
-            go_round(numeric, plan, stored, &mut waiting, next, group.clone())?;
-            stored.grown.round = None;
-            after = group.end;
+        waiting.remove(&next);
+        let round = next.0;
+        if plan.goes_round[round] {
+            go_round(numeric, plan, stored, &mut waiting, next)?;
+            after = (round + 1, 0);
         } else {
-            walk_pending(numeric, plan, stored, &mut waiting, next)?;
-            after = next.index() + 1;
+            after = (round, next.1 + 1);
+            stored.grown.walk()?;
+            let grown = once(numeric, plan, stored, next.1);
+            waiting.extend(grown.into_iter().map(|at| (plan.rank[at], at)));
         }
     }
 }
 
-index!(Position);
-
-fn walk_pending<D: Domain>(
-    numeric: &Numeric,
-    plan: &Plan<D>,
-    stored: &mut Propagation<D>,
-    waiting: &mut BitSet<Position>,
-    position: Position,
-) -> Result<(), NotSettled> {
-    stored.grown.walk()?;
-    for at in once(numeric, plan, stored, plan.order[position.index()]) {
-        waiting.insert(plan.position[at]);
-    }
-    Ok(())
-}
-
-/// Finish the recursive group before proceeding to any of its callers.
+/// Walk the recursive call group of `first`, starting there, until nothing
+/// in it is waiting.
 fn go_round<D: Domain>(
     numeric: &Numeric,
     plan: &Plan<D>,
     stored: &mut Propagation<D>,
-    waiting: &mut BitSet<Position>,
-    mut current: Position,
-    group: Range<usize>,
+    waiting: &mut BTreeSet<(usize, usize)>,
+    first: (usize, usize),
 ) -> Result<(), NotSettled> {
+    let (round, mut at) = first;
+    stored.grown.enter(round);
     loop {
-        walk_pending(numeric, plan, stored, waiting, current)?;
-        let next = waiting
-            .take_first(current.index() + 1..group.end)
-            .or_else(|| {
-                stored.grown.again();
-                waiting.take_first(group.clone())
-            });
-        let Some(next) = next else {
-            return Ok(());
+        stored.grown.walk()?;
+        let grown = once(numeric, plan, stored, at);
+        waiting.extend(grown.into_iter().map(|at| (plan.rank[at], at)));
+        let mut next = waiting.range((round, at + 1)..(round + 1, 0)).next();
+        if next.is_none() {
+            stored.grown.again();
+            next = waiting.range((round, 0)..(round + 1, 0)).next();
+        }
+        let Some(&next) = next else {
+            break;
         };
-        current = next;
+        waiting.remove(&next);
+        at = next.1;
     }
+    stored.grown.round = None;
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -459,10 +445,7 @@ struct Plan<D> {
     layouts: Vec<Layout>,
     rank: Vec<usize>,
     /// A singleton group counts as recursive only if it calls itself.
-    groups: Vec<Option<Range<usize>>>,
-    /// In call group order, then definition order. Widening depends on this order.
-    order: Vec<usize>,
-    position: Vec<Position>,
+    goes_round: Vec<bool>,
     callers: Vec<Vec<usize>>,
     readers: Vec<Vec<usize>>,
     /// Small countdowns can specialize functions with no mutual recursion.
@@ -524,14 +507,8 @@ impl<D: Domain> Plan<D> {
         let mut rank = vec![0; count];
         let mut recursive = vec![false; count];
         let mut counts_down = vec![Vec::new(); count];
-        let mut order = Vec::with_capacity(count);
-        let mut position = vec![Position::at(0); count];
-        let mut groups = Vec::with_capacity(rounds.len());
         for (at, members) in rounds.iter().enumerate() {
-            let start = order.len();
             for id in members {
-                position[id.index()] = Position::at(order.len());
-                order.push(id.index());
                 rank[id.index()] = at;
                 recursive[id.index()] = members.len() > 1 || calls[id.index()].contains(id);
                 if members.len() == 1
@@ -542,7 +519,6 @@ impl<D: Domain> Plan<D> {
                         counted(body, id.index(), numeric.functions[id.index()].counts.len());
                 }
             }
-            groups.push(recursive[order[start]].then_some(start..order.len()));
         }
         // Widening does not walk call contexts. Only their later cache keys
         // need the dependencies inherited from callees.
@@ -692,12 +668,14 @@ impl<D: Domain> Plan<D> {
             each.sort_unstable();
             each.dedup();
         }
+        let goes_round = rounds
+            .iter()
+            .map(|members| members.iter().any(|id| recursive[id.index()]))
+            .collect();
         Self {
             layouts,
             rank,
-            groups,
-            order,
-            position,
+            goes_round,
             callers,
             readers,
             counts_down,
@@ -1286,7 +1264,7 @@ impl Entry {
         stored
     }
 
-    const fn pair<D: Domain>(&self, x: usize, y: usize) -> Range<usize> {
+    const fn pair<D: Domain>(&self, x: usize, y: usize) -> std::ops::Range<usize> {
         let width = D::PARAMETER_SIGNS.len();
         let start = (x * self.values.len() + y) * width;
         start..start + width
