@@ -200,7 +200,8 @@ module.exports = grammar({
     binding: $ => seq(
       field('pattern', $._expression),
       '=',
-      field('value', choice($._expression, $.constraints)),
+      // Faun's parser reads a lambda only after a name in a block.
+      field('value', choice($._expression, $.constraints, $.lambda)),
     ),
 
     clause: $ => seq(
