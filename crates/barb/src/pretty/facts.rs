@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use crate::float_ranges::Magnitude;
 use crate::{
     Bounds, Containment, Facts, FnId, Optimized, Program, ResultField, TreeRole, TypeId, TypeShape,
     type_shape,
@@ -83,6 +84,15 @@ impl Optimized {
         {
             if let Some(range) = interval(bounds) {
                 lines.push(format!("parameter {name}: {}{range}", measure(program, ty)));
+            }
+        }
+        let floats = self.float_ranges();
+        for (at, name) in program.parameter_names(id).enumerate() {
+            if let Some((format, magnitude)) = floats.parameter(id, at)
+                && magnitude != Magnitude::any(format)
+            {
+                let magnitude = magnitude.describe(format);
+                lines.push(format!("parameter {name}: {format} {magnitude}"));
             }
         }
         if let Some(range) = interval(facts.result_bounds(id)) {

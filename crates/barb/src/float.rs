@@ -133,12 +133,18 @@ impl Float {
     }
 }
 
+impl std::fmt::Display for Format {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Binary32 => "binary32",
+            Self::Binary64 => "binary64",
+        })
+    }
+}
+
 impl std::fmt::Display for Float {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let format = match self.format {
-            Format::Binary32 => "binary32",
-            Format::Binary64 => "binary64",
-        };
+        let format = self.format;
         let operation = match self.operation {
             Operation::Add => "add",
             Operation::Sub => "sub",
