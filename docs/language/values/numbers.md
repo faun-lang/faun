@@ -145,9 +145,10 @@ it: `3.checked_sub(5)` is `Err(Negative)`. Where the sign matters, use
 ### Why are the words rings that wrap?
 
 The programs that use fixed widths need modular arithmetic. Hashes,
-checksums, random generators and ciphers are written in it. `md5.fn` adds
-four `U32`s and rotates in one line, and the standard library's hasher
-multiplies a `U64` by a prime.
+checksums, random generators and ciphers are written in it. The
+[md5](https://github.com/faun-lang/md5) library adds four `U32`s and
+rotates in one line, and the standard library's hasher multiplies a `U64`
+by a prime.
 
 Wrapping is the definition, not a failure, so there is nothing to detect,
 and every word has an additive inverse: `U8.of_nat(0) - 1` is `255`. Rust

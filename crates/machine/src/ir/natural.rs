@@ -298,6 +298,20 @@ impl Counting {
         });
     }
 
+    /// [`Self::give`] for a leaf a list or cell held, which may be a value
+    /// laid out before the program runs, as the `Bottom` a swap leaves is:
+    /// its count, the immortal one, is left as it is without a call.
+    pub(super) fn give_held(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
+        self.count_through(b, object.at, object.count, Claim::Give, |b| {
+            let refs = b.load(Width::Word, object.at, object.count);
+            let immortal = number(b, self.immortal);
+            let held = eq(b, refs, immortal);
+            b.unless(held, |b| {
+                b.call(last, &[object.passed]);
+            });
+        });
+    }
+
     /// The fallback handles invalid, immortal, and last references.
     fn count_through(
         self,

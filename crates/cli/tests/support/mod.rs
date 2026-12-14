@@ -23,9 +23,39 @@ use num_bigint::BigUint;
 pub(crate) mod emitted;
 pub(crate) mod step_cost;
 
+// The command's own fetching, so a program compiled in the test's process
+// reads its URL dependencies from the cache `faun build` reads them from.
+#[allow(
+    dead_code,
+    reason = "the count of what it downloaded is for the command to print"
+)]
+#[path = "../../src/fetch.rs"]
+mod fetch;
+
+/// The packages `entry` depends on, any it depends on by URL downloaded into
+/// the compiler's cache first, as `faun build` does.
+pub(crate) fn packages(entry: &std::path::Path) -> faun_frontend::packages::Packages {
+    // The built-in standard library is not on disk, and depends on nothing.
+    if entry == faun_frontend::standard_path() {
+        return faun_frontend::packages::Packages::default();
+    }
+    fetch::Fetcher::new()
+        .and_then(|mut fetcher| fetcher.resolve(entry))
+        .unwrap_or_else(|error| panic!("{}: {}", entry.display(), error.message))
+}
+
+/// The program at `entry`, lowered for `target` as `faun build` lowers it.
+pub(crate) fn lower_to_barb(
+    entry: &std::path::Path,
+    target: &dyn Target,
+) -> Result<barb::Program, faun_frontend::diagnostic::Diagnostic> {
+    faun_frontend::lower_to_barb_using(entry, &faun_driver::platform(target), packages(entry))
+        .map(|lowered| lowered.output)
+}
+
 pub(crate) fn storage_report(entry: &std::path::Path) -> faun_machine::ir::Report {
     faun_standard::load();
-    let barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64_LINUX)).unwrap();
+    let barb = lower_to_barb(entry, &X86_64_LINUX).unwrap();
     let mut report = faun_machine::ir::Report::default();
     faun_driver::report(barb, &X86_64_LINUX, &mut report).unwrap();
     report
@@ -473,7 +503,7 @@ fn evaluate_expectations(
     } = faun_frontend::lower_tests_to_barb_using(
         entry,
         &faun_driver::platform(&X86_64_LINUX),
-        faun_frontend::packages::Packages::default(),
+        packages(entry),
         reporting,
     )
     .unwrap_or_else(|error| panic!("{}", error.message));
@@ -587,8 +617,8 @@ pub(crate) struct Executable {
 impl Executable {
     pub(crate) fn load(entry: &std::path::Path) -> Self {
         faun_standard::load();
-        let barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64_LINUX))
-            .unwrap_or_else(|error| panic!("{}", error.message));
+        let barb =
+            lower_to_barb(entry, &X86_64_LINUX).unwrap_or_else(|error| panic!("{}", error.message));
         Self::prepare(barb)
     }
 
