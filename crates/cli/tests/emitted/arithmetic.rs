@@ -6,7 +6,7 @@
 
 use crate::support;
 use crate::support::emitted::{Emitted, Pattern, Stage};
-use faun_machine::ir::{Binary, Relation};
+use faun_machine::ir::{Binary, Class, Relation};
 
 /// `cells` splits each position of a list by a `width` nothing bounds.
 fn split_by_width(split: &str) -> Emitted {
@@ -697,4 +697,39 @@ fn a_replaced_buffer_cannot_use_the_initial_extent() {
     );
     assert_eq!(grid.count(Pattern::Yield(246)), 1);
     assert_eq!(grid.count(Pattern::Yield(247)), 1);
+}
+
+/// `mixed` folds over `count` numbers, each a remainder by `n`: whether
+/// the walk takes `n` as at least one.
+fn divides_past_nought(count: &str) -> bool {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        &format!(
+            "
+            mixed : (Nat, Nat) -> Nat
+            mixed(n, m) -> List.range({count}).fold(0, |sum, at| (sum + at * 31 % n) % 65521)
+
+            main!(host) -> host.exit!(U8.wrap(mixed(host.args.len() % 50, host.args.len() % 40)))
+            "
+        ),
+    );
+    let walk = emitted.function("range_from.forward+List.fold.counted.asked");
+    let positive = Class::Bounded(barb::Bounds {
+        low: 1,
+        high: Some(49),
+    });
+    walk.params().contains(&positive)
+}
+
+/// A walk over `n * 8` numbers is entered only where `n` is past nought,
+/// so a remainder by `n` is below it.
+#[test]
+fn walk_over_multiple_of_divisor_divides_past_nought() {
+    assert!(divides_past_nought("n * 8"));
+}
+
+/// A walk over `m` numbers may run where `n` is nought.
+#[test]
+fn walk_over_count_apart_from_divisor_may_divide_by_nought() {
+    assert!(!divides_past_nought("m"));
 }
