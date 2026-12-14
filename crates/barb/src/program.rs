@@ -69,6 +69,8 @@ pub struct Program {
     /// Equivalent body rewrites preserve recognition results.
     recognised: Derived<Recognised>,
     floats_walked: bool,
+    /// See [`super::Target::fused`].
+    unfused: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -690,6 +692,17 @@ impl Program {
 
     pub(super) const fn floats_walked(&self) -> bool {
         self.floats_walked
+    }
+
+    /// Leaves the operations a fused multiply-add makes fast unrecognized,
+    /// for a target without one.
+    pub(super) fn leave_unfused(&mut self) {
+        self.redefined();
+        self.unfused = true;
+    }
+
+    pub(super) const fn unfused(&self) -> bool {
+        self.unfused
     }
 
     /// Several typed declarations may refer to the same external symbol.

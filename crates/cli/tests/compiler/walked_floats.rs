@@ -108,6 +108,11 @@ fn build_image(source: &Path, backend: Backend, floats: Floats) -> Vec<u8> {
         Backend::X86 => &X86_64_LINUX,
         Backend::Wasm => &Wasm32Wasi,
     };
+    build_for(source, target, floats)
+}
+
+fn build_for(source: &Path, target: &dyn Target, floats: Floats) -> Vec<u8> {
+    let backend = target.name();
     let mut program = faun_frontend::lower_to_barb(source, &faun_driver::platform(target))
         .unwrap_or_else(|error| panic!("{}: {}", source.display(), error.message));
     if floats == Floats::Walked {
@@ -116,7 +121,7 @@ fn build_image(source: &Path, backend: Backend, floats: Floats) -> Vec<u8> {
     let program = faun_driver::optimize(program, target);
     let built = faun_machine::lower_to_machine_ir(&program, &target.routines())
         .and_then(|ir| target.compile_machine_ir_with(&ir, SymbolTable::Omitted));
-    built.unwrap_or_else(|error| panic!("{} on {backend:?}: {error}", source.display()))
+    built.unwrap_or_else(|error| panic!("{} on {backend}: {error}", source.display()))
 }
 
 #[derive(PartialEq, Eq)]
@@ -283,7 +288,8 @@ const FUSED: &str = "
       z = if t % 2 == 0 then (x * y).neg() + operand(t) * F64.epsilon else operand(t)
       r = x.fma(y, z).to_bits()
       narrow = F32.of_bits(U32.wrap(r)).fma(F32.of_bits(U32.wrap(t)), F32.of_bits(U32.wrap(s)))
-      sum(step(t), n - 1, (total * 31) ^ r ^ U64.wrap(narrow.to_bits()))
+      e = x.product_error(if t % 3 == 0 then operand(t) else y).to_bits()
+      sum(step(t), n - 1, (total * 31) ^ r ^ U64.wrap(narrow.to_bits()) ^ (e * 7))
     )
 
     main!(host) -> (
@@ -292,22 +298,74 @@ const FUSED: &str = "
     )
 ";
 
-/// The two ways an x86-64 image computes `fma`, the instruction and the
-/// definition, and the definition walked, all answer alike. The image takes
-/// the definition where its start writes zero for whether the processor
-/// has FMA3, so a copy is patched to write zero.
+/// The ways an image computes `fma` and `product_error` all answer alike:
+/// on x86-64 the instruction, the definition, and the definition walked;
+/// from x86-64-v3 the instruction with no question, where this processor
+/// has it; and on wasm32 the definition inlined. An x86-64-v1 image takes
+/// the definition where its start writes zero for whether the processor has
+/// FMA3, so a copy is patched to write zero.
 #[test]
-fn fma_paths_agree_on_x86_64() {
+fn fused_paths_agree() {
     let package = crate::support::Package::new("fused-paths", FUSED);
-    let recognized = build_image(&package.entry(), Backend::X86, Floats::Recognized);
+    let (recognized, others) = fused_images(&package.entry());
+    let scratch = std::env::temp_dir().join(format!("faun-fused-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let instruction = run(
+        &recognized,
+        Backend::X86,
+        Input::Nothing,
+        &scratch.join("fused"),
+    );
+    let answers: Vec<_> = others
+        .iter()
+        .enumerate()
+        .map(|(at, (name, backend, image))| {
+            let path = scratch.join(format!("{at}.wasm"));
+            (name, run(image, *backend, Input::Nothing, &path))
+        })
+        .collect();
+    std::fs::remove_dir_all(&scratch).unwrap();
+    assert_eq!(instruction.status, 0);
+    assert!(!instruction.output.is_empty());
+    for (name, answer) in answers {
+        assert!(answer == instruction, "{name} answers otherwise");
+    }
+}
+
+/// An image to run, by what it shows.
+type Named = (&'static str, Backend, Vec<u8>);
+
+/// The x86-64 image that `faun build` makes of `source`, and each other
+/// way to compute it.
+fn fused_images(source: &Path) -> (Vec<u8>, Vec<Named>) {
+    let recognized = build_image(source, Backend::X86, Floats::Recognized);
     let fused = [0xC4, 0xE2, 0xF9, 0xB9];
     assert!(
         recognized.windows(4).any(|bytes| bytes == fused),
         "no vfmadd231sd"
     );
+    let walked = build_image(source, Backend::X86, Floats::Walked);
+    let wasm = build_image(source, Backend::Wasm, Floats::Recognized);
+    let mut others = vec![
+        ("the definition", Backend::X86, without_fma(&recognized)),
+        ("the walked definition", Backend::X86, walked),
+        ("wasm32", Backend::Wasm, wasm),
+    ];
+    let v3 = X86_64_LINUX.levels()[2];
+    assert_eq!(v3.level(), Some("x86-64-v3"));
+    if std::arch::is_x86_feature_detected!("fma") {
+        let leveled = build_for(source, v3, Floats::Recognized);
+        others.push(("x86-64-v3", Backend::X86, leveled));
+    }
+    (recognized, others)
+}
+
+/// `image` with its start patched to write zero for whether the processor
+/// has FMA3, so that it takes each definition.
+fn without_fma(image: &[u8]) -> Vec<u8> {
     // `mov eax, 1` and the byte store of `al` that records FMA3.
     let found = [0xB8, 1, 0, 0, 0, 0x48, 0x88, 0x01];
-    let at: Vec<_> = recognized
+    let at: Vec<_> = image
         .windows(found.len())
         .enumerate()
         .filter(|(_, bytes)| *bytes == found)
@@ -316,26 +374,7 @@ fn fma_paths_agree_on_x86_64() {
     let [at] = at[..] else {
         panic!("the start records FMA3 once, at {at:?}");
     };
-    let mut software = recognized.clone();
+    let mut software = image.to_vec();
     software[at + 1] = 0;
-    let walked = build_image(&package.entry(), Backend::X86, Floats::Walked);
-    let scratch = std::env::temp_dir().join(format!("faun-fused-{}", std::process::id()));
-    std::fs::create_dir_all(&scratch).unwrap();
-    let [instruction, definition, walked] = [
-        (&recognized, "instruction"),
-        (&software, "definition"),
-        (&walked, "walked"),
-    ]
-    .map(|(image, name)| run(image, Backend::X86, Input::Nothing, &scratch.join(name)));
-    std::fs::remove_dir_all(&scratch).unwrap();
-    assert_eq!(instruction.status, 0);
-    assert!(!instruction.output.is_empty());
-    assert!(
-        instruction == definition,
-        "the definition answers otherwise"
-    );
-    assert!(
-        instruction == walked,
-        "the walked definition answers otherwise"
-    );
+    software
 }

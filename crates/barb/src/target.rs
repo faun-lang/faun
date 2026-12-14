@@ -13,6 +13,10 @@ pub struct Target {
     pub longest: u64,
     /// Results of routines absent from this table are unconstrained.
     pub routines: Vec<RoutineBounds>,
+    /// Whether the target has a fused multiply-add. Where it has none, an
+    /// operation only it makes fast is not recognized, and its definition
+    /// is inlined like any other.
+    pub fused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
