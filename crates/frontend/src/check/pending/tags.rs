@@ -85,12 +85,24 @@ impl Checker<'_> {
         pass: Pass,
         generic: &HashSet<u32>,
     ) -> Result<(), PassError> {
+        // An update waits for its copied value's type only while waiting
+        // is all that happens. Before anything is chosen, what is known
+        // is settled, and an update still waiting copies a record.
+        if pass != Pass::Waiting
+            && self.work.pending_updates[marks.updates..]
+                .iter()
+                .any(|pending| !pending.resolved)
+        {
+            self.settle_by(marks, Pass::Waiting, generic)?;
+            self.settle_updates(marks.updates, true)?;
+        }
         loop {
             self.settle_methods(marks.methods, pass, generic)?;
+            let updates = self.settle_updates(marks.updates, false)?;
             let tags = self.settle_tags(marks.tags)?;
             let joins_changed =
                 self.resolve_join_inputs(marks, crate::check::joins::JoinResolution::Known)?;
-            if !tags && !joins_changed {
+            if !updates && !tags && !joins_changed {
                 return Ok(());
             }
         }
