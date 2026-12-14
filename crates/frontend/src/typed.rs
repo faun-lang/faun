@@ -168,6 +168,9 @@ impl Expr {
             ExprKind::Construct(_, list) | ExprKind::Tuple(list) | ExprKind::Method(_, list) => {
                 list.iter().for_each(visit);
             }
+            ExprKind::List(elements, rest) => {
+                elements.iter().chain(rest.as_deref()).for_each(visit);
+            }
             ExprKind::Record(fields) => {
                 for (_, value) in fields {
                     visit(value);
@@ -241,6 +244,10 @@ pub enum ExprKind {
     Function(Symbol),
     Constructor(Symbol),
     Construct(Symbol, Vec<Expr>),
+    /// A list literal, its elements and then the list they are put in front
+    /// of, or `[]`. It stays one node so that no pass recurses once per
+    /// element, as it would down a chain of `Cons`.
+    List(Vec<Expr>, Option<Box<Expr>>),
     Literal(LiteralExpr),
     Numeral(Numeral),
     Record(Vec<(Symbol, Expr)>),

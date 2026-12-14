@@ -466,7 +466,15 @@ impl<'a> Callbacks<'a> {
             ExprKind::Local(local) => d::ExprKind::Local(*local),
             ExprKind::Natural(magnitude) => d::ExprKind::Natural(magnitude.clone()),
             ExprKind::Bytes(bytes) => d::ExprKind::Bytes(bytes.clone()),
-            ExprKind::Construct(..) => return self.constructed(frame, expression),
+            ExprKind::Construct(constructor, fields) => {
+                d::ExprKind::Construct(*constructor, self.exprs(frame, fields)?)
+            }
+            ExprKind::List(elements, rest) => d::ExprKind::List(
+                self.exprs(frame, elements)?,
+                rest.as_deref()
+                    .map(|rest| self.expr(frame, rest).map(Box::new))
+                    .transpose()?,
+            ),
             ExprKind::Record(fields) => d::ExprKind::Record(
                 fields
                     .iter()
@@ -549,38 +557,6 @@ impl<'a> Callbacks<'a> {
             ty: expression.ty,
             kind,
         })
-    }
-
-    /// A list literal nests one `Cons` per element, so the spine of last
-    /// fields is walked in a loop, not with a frame per element.
-    fn constructed(&mut self, frame: &mut Frame, expression: &Expr) -> Result<d::Expr, PassError> {
-        let mut spine = Vec::new();
-        let mut at = expression;
-        while let ExprKind::Construct(constructor, fields) = &at.kind
-            && let Some((last, init)) = fields.split_last()
-        {
-            spine.push((at, *constructor, self.exprs(frame, init)?));
-            at = last;
-        }
-        let mut built = match &at.kind {
-            ExprKind::Construct(constructor, _) => d::Expr {
-                module: at.module,
-                span: at.span,
-                ty: at.ty,
-                kind: d::ExprKind::Construct(*constructor, Vec::new()),
-            },
-            _ => self.expr(frame, at)?,
-        };
-        for (outer, constructor, mut fields) in spine.into_iter().rev() {
-            fields.push(built);
-            built = d::Expr {
-                module: outer.module,
-                span: outer.span,
-                ty: outer.ty,
-                kind: d::ExprKind::Construct(constructor, fields),
-            };
-        }
-        Ok(built)
     }
 
     fn call(
