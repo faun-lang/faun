@@ -12,10 +12,13 @@
 //! reverse(acc)                                take(start, taken)
 //! ```
 //!
+//! A forward walk appends the same elements and returns the accumulator
+//! directly. Both walks stop at exactly the same point as before.
+//!
 //! A sequence is a buffer and a part of one shares it, so nothing is copied.
 //! Enter through [`slices`]. Nothing is recognized by name.
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
@@ -52,8 +55,12 @@ pub(crate) fn slices(program: &mut Program) -> Vec<FnId> {
             .filter(|&caller| caller != walk.id && caller != counted.function)
             .filter_map(|caller| {
                 let body = program.function(caller).body()?;
-                super::walk::calls(program, body, walk.id)
-                    .then(|| FunctionBody::new(caller, counted.caller_body(program, &walk, caller)))
+                super::walk::calls(program, body, walk.id).then(|| {
+                    FunctionBody::new(
+                        caller,
+                        counted.caller_body(program, &recognised, &walk, caller),
+                    )
+                })
             })
             .collect();
         program.replace_bodies(callers);
@@ -71,7 +78,7 @@ enum Change {
     /// A call of itself passing an empty accumulator starts a run at the
     /// list it passes as the source.
     Restart,
-    /// The accumulator reversed is the run.
+    /// The accumulator in source order is the run.
     Run,
     /// A match on the accumulator that reads no field matches the run.
     Emptiness,
@@ -84,6 +91,7 @@ struct Walk {
     source: usize,
     accumulator: usize,
     list: TypeId,
+    order: Order,
     changes: HashMap<ExprId, Change>,
 }
 
@@ -98,7 +106,9 @@ impl Walk {
             })
             .find_map(|(source, accumulator)| {
                 let shape = super::sequence::sequence(program, params[source])?;
+                let order = Order::of(program, body, accumulator);
                 let mut reader = Reader {
+                    order,
                     program,
                     recognised,
                     id,
@@ -123,13 +133,33 @@ impl Walk {
                     source,
                     accumulator,
                     list: params[source],
+                    order,
                     changes: reader.changes,
                 })
             })
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    Reverse,
+    Forward,
+}
+
+impl Order {
+    fn of(program: &Program, body: Body, accumulator: usize) -> Self {
+        if super::walk::within(program, body)
+            .any(|expr| matches!(program.expr(expr), Expr::Atom(a) if a.0.index() == accumulator))
+        {
+            Self::Forward
+        } else {
+            Self::Reverse
+        }
+    }
+}
+
 struct Reader<'a> {
+    order: Order,
     program: &'a Program,
     recognised: &'a Recognised,
     id: FnId,
@@ -160,14 +190,24 @@ impl Reader<'_> {
         let Origin::Binding(wrote) = origins[atom.0.index()] else {
             return None;
         };
-        let Expr::Con(ctor, fields) = self.program.expr(wrote) else {
-            return None;
-        };
-        let &[a, b] = self.program.atoms(fields) else {
-            return None;
-        };
+        self.push(wrote, origins)
+    }
+
+    fn push(&self, wrote: ExprId, origins: &[Origin]) -> Option<usize> {
         let recursive = self.shape.recursive;
-        let (element, onto) = if recursive == 0 { (b, a) } else { (a, b) };
+        let (fields, at) = match (self.order, self.program.expr(wrote)) {
+            (Order::Reverse, Expr::Con(ctor, fields)) if ctor == self.shape.push => {
+                (fields, recursive)
+            }
+            (Order::Forward, Expr::Call(callee, args))
+                if self.recognised.sequences[callee.index()] == Some(SequenceOperation::Append) =>
+            {
+                (args, 0)
+            }
+            _ => return None,
+        };
+        let fields = self.program.atoms(fields);
+        let (onto, element) = (fields[at], fields[1 - at]);
         let Origin::Field {
             matched,
             ctor: taken,
@@ -179,8 +219,7 @@ impl Reader<'_> {
         let Expr::Match(on, _) = self.program.expr(matched) else {
             return None;
         };
-        let pushes_head = ctor == self.shape.push
-            && taken == self.shape.push
+        let pushes_head = taken == self.shape.push
             && at == 1 - recursive
             && on.0.index() == self.source
             && onto.0.index() == self.accumulator;
@@ -193,9 +232,10 @@ impl Reader<'_> {
     fn change(&self, expr: ExprId, origins: &[Origin]) -> Option<Change> {
         let is_accumulator = |atom: Atom| atom.0.index() == self.accumulator;
         match self.program.expr(expr) {
-            Expr::Con(..) => self
-                .pushed(Atom(Local::at(origins.len())), &with(origins, expr))
-                .map(|_| Change::Count),
+            Expr::Atom(atom) if self.order == Order::Forward && is_accumulator(atom) => {
+                Some(Change::Run)
+            }
+            _ if self.push(expr, origins).is_some() => Some(Change::Count),
             Expr::Call(callee, args) if callee == self.id => {
                 let args = self.program.atoms(args);
                 let passed = args[self.accumulator];
@@ -212,8 +252,9 @@ impl Reader<'_> {
                 }
             }
             Expr::Call(callee, args) => {
-                let reverses = self.recognised.sequences[callee.index()]
-                    == Some(SequenceOperation::ReverseOnto);
+                let reverses = self.order == Order::Reverse
+                    && self.recognised.sequences[callee.index()]
+                        == Some(SequenceOperation::ReverseOnto);
                 let &[from, onto] = self.program.atoms(args) else {
                     return None;
                 };
@@ -224,15 +265,42 @@ impl Reader<'_> {
                 (!scoped::reads_field(self.program, arms, origins.len()))
                     .then_some(Change::Emptiness)
             }
-            Expr::Atom(_) | Expr::Static(_) | Expr::Match(..) => None,
+            Expr::Con(..) | Expr::Atom(_) | Expr::Static(_) | Expr::Match(..) => None,
         }
     }
 }
 
-fn with(origins: &[Origin], binding: ExprId) -> Vec<Origin> {
-    let mut origins = origins.to_vec();
-    origins.push(Origin::Binding(binding));
-    origins
+/// Sharing a short prefix can keep an entire input alive. Prefer it where
+/// the caller splits the input at the end of the prefix and uses both parts.
+fn split_prefix(
+    program: &Program,
+    recognised: &Recognised,
+    walk: &Walk,
+    expr: ExprId,
+    origins: &[Origin],
+) -> Option<ExprId> {
+    let operation = |expr, wanted| {
+        let Expr::Call(id, args) = program.expr(expr) else {
+            return None;
+        };
+        (recognised.sequences.get(id.index()) == Some(&Some(wanted))).then(|| program.atoms(args))
+    };
+    let &[source, count] = operation(expr, SequenceOperation::Drop)? else {
+        return None;
+    };
+    let Origin::Binding(length) = origins[count.0.index()] else {
+        return None;
+    };
+    let &[prefix] = operation(length, SequenceOperation::Length)? else {
+        return None;
+    };
+    let Origin::Binding(call) = origins[prefix.0.index()] else {
+        return None;
+    };
+    let Expr::Call(id, args) = program.expr(call) else {
+        return None;
+    };
+    (id == walk.id && program.atoms(args)[walk.source] == source).then_some(call)
 }
 
 /// A match being copied: what it matches where it is copied to, and its
@@ -330,6 +398,10 @@ impl Counted {
         let arity = program.params(walk.id).len();
         let start = Atom(Local::at(walk.accumulator));
         let taken = Atom(Local::at(arity));
+        if matches!(walk.changes.get(&expr), Some(Change::Run)) {
+            let run = self.run(program, start, taken);
+            return copy::push(program, scope, run);
+        }
         if let Expr::Match(on, arms) = program.expr(expr) {
             let on = if matches!(walk.changes.get(&expr), Some(Change::Emptiness)) {
                 let run = self.run(program, start, taken);
@@ -355,22 +427,46 @@ impl Counted {
             (Some(Change::Restart), Expr::Call(_, args)) => {
                 self.started(program, scope, walk, program.atoms(args).to_vec())
             }
-            (Some(Change::Run), _) => self.run(program, start, taken),
             (_, copied) => copied,
         };
         copy::expr(program, expr, locals, scope, Some(&mut edit))
     }
 
-    fn caller_body(&self, program: &mut Program, walk: &Walk, caller: FnId) -> Body {
+    fn caller_body(
+        &self,
+        program: &mut Program,
+        recognised: &Recognised,
+        walk: &Walk,
+        caller: FnId,
+    ) -> Body {
         let arity = program.params(caller).len();
         let body = program
             .function(caller)
             .body()
             .expect("a caller has a body");
         let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
+        let mut splits = HashSet::default();
+        if walk.order == Order::Forward {
+            scoped::visit(
+                program,
+                body,
+                &mut scoped::parameters(program, caller),
+                &mut |expr, origins| {
+                    if let Some(call) = split_prefix(program, recognised, walk, expr, origins) {
+                        splits.insert(call);
+                    }
+                },
+            );
+            if splits.is_empty() {
+                return body;
+            }
+        }
         let mut edit =
-            |program: &mut Program, scope: &mut Scope, _: ExprId, copied: Expr| match copied {
-                Expr::Call(function, args) if function == walk.id => {
+            |program: &mut Program, scope: &mut Scope, id: ExprId, copied: Expr| match copied {
+                Expr::Call(function, args)
+                    if function == walk.id
+                        && (walk.order == Order::Reverse || splits.contains(&id)) =>
+                {
                     self.started(program, scope, walk, program.atoms(args).to_vec())
                 }
                 other => other,

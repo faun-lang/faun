@@ -936,6 +936,49 @@ fn split_skips_empty_fields_only_when_the_filter_is_its_only_reader() {
     assert_eq!(run(&both, b" ab  c def  "), "7\n3\nab|c|def\n");
 }
 
+const PREFIX: &str = r#"
+    prefix : (List(U8), List(U8)) -> List(U8)
+    prefix([head, *rest], built) if head != '!' then prefix(rest, built.append(head))
+    prefix(_, built) -> built
+
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      text = read.ok_or([])
+      part = prefix(text, [])
+      rest = text.drop(part.len())
+      host.println!(Str.from_ascii(part).ok_or(""))
+      host.println!(Str.from_ascii(rest).ok_or(""))
+      host.exit!(0)
+    )
+    "#;
+
+#[test]
+fn splitting_at_a_forward_prefix_shares_the_input() {
+    let library = PREFIX.replace("prefix(text, [])", "text.take_while(|x| x != '!')");
+    for source in [PREFIX, &library] {
+        let package = support::Package::new("prefix", source);
+        for (input, expected) in [
+            ("", "\n\n"),
+            ("!a", "\n!a\n"),
+            ("ab", "ab\n\n"),
+            ("ab!c!", "ab\n!c!\n"),
+        ] {
+            let result = support::run_file(&package.entry(), input.as_bytes());
+            assert_eq!(result.status, 0);
+            assert_eq!(result.written, expected);
+        }
+    }
+    let changed = PREFIX.replace("built.append(head)", "built.append(42)");
+    let offset = PREFIX.replace("drop(part.len())", "drop(part.len() + 1)");
+    for target in ["mos6502-sim65", "wasm32-wasi", "x86_64-linux"] {
+        let appends = |s| Emitted::of_target(Stage::Claims, target, s).count(Pattern::BufferAppend);
+        let shared = appends(PREFIX);
+        assert_eq!(appends(&library), shared, "{target}");
+        assert_eq!(appends(&changed), shared + 1, "{target}");
+        assert_eq!(appends(&offset), shared + 1, "{target}");
+    }
+}
+
 const JOIN_SLICES: &str = r#"
     main!(host) -> (
       read = host.stdin.read_to_end!()
