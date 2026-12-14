@@ -623,6 +623,22 @@ impl PendingTag {
     }
 }
 
+/// A record update whose copied value's type is not known yet, as a
+/// lambda's parameter is until the call it is passed to is checked. It
+/// waits, since a record wrapper is updated through the record it holds.
+#[derive(Clone, Debug)]
+struct PendingUpdate {
+    at: ModuleSite,
+    /// The copied value as written, with the type it has.
+    base: TypedSpan,
+    fields: Vec<(Symbol, h::Expr)>,
+    /// An open record of the fields as they are written.
+    shape: Ty,
+    /// The record the update builds.
+    result: Ty,
+    resolved: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PendingBare {
     module: ModuleId,
@@ -667,6 +683,7 @@ struct Marks {
     methods: usize,
     numerals: usize,
     tags: usize,
+    updates: usize,
     closings: usize,
     function_inputs: usize,
     join_inputs: usize,
@@ -742,6 +759,7 @@ struct InferenceWork<'a> {
     resolving_requirement: Option<usize>,
     pending_numerals: Vec<PendingNumeral>,
     pending_tags: Vec<PendingTag>,
+    pending_updates: Vec<PendingUpdate>,
     pending_bare: Vec<PendingBare>,
     suspect_tags: Vec<SuspectTag>,
     pending_closings: Vec<PendingClosing>,
