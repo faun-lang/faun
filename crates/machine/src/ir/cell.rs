@@ -703,12 +703,39 @@ impl Claims {
         }
     }
 
+    /// [`Self::release`] for an element a list gives up where it is
+    /// replaced, which may be a value laid out before the program runs, as
+    /// the `Bottom` a swap leaves is: that is left as it is without a call.
+    pub(super) fn release_replaced(
+        self,
+        b: &mut Builder<'_>,
+        kind: u64,
+        value: ValueId,
+        last: Last,
+    ) {
+        let Some(counting) = self.counting else {
+            return self.release(b, kind, value, last);
+        };
+        match kind {
+            CELL => {
+                let value = b.convert(A, value);
+                let to_block = last.routine == self.naturals;
+                let object = self.header.counted(b, value, last.code, to_block);
+                counting.give_held(b, object, last.routine);
+            }
+            BUFFER => {
+                let value = b.convert(A, value);
+                counting.give_held(b, Counted::block(value), last.routine);
+            }
+            _ => self.release(b, kind, value, last),
+        }
+    }
+
     /// Give up a claim to `object`, which `last` gives up where it may be
-    /// the last. A leaf may hold a value laid out before the program runs,
-    /// which is left as it is without a call.
+    /// the last.
     fn give(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
         match self.counting {
-            Some(counting) => counting.give_held(b, object, last),
+            Some(counting) => counting.give(b, object, last),
             None => {
                 b.call(last, &[object.passed]);
             }
