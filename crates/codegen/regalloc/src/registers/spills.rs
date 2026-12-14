@@ -17,8 +17,8 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{
-    Allocator, BlockId, BlockPoints, Flow, Location, Predecessor, Register, Transition, VReg,
-    edges, function_count, successors,
+    Allocator, BlockId, Flow, Location, Predecessor, Register, Transition, VReg, edges,
+    function_count, successors,
 };
 
 type Predecessors = [Vec<Predecessor>];
@@ -106,7 +106,6 @@ struct SpillWrite {
 
 impl<R: Register> Allocator<'_, R> {
     pub(super) fn place_spills(&mut self, flow: &Flow) -> Spills {
-        let predecessors = &flow.incoming;
         let definition_blocks = &flow.definitions;
         let at_definition = self.stored_at_definition(definition_blocks);
         // Numbers are per function, so a block's set is only as wide as the
@@ -126,8 +125,8 @@ impl<R: Register> Allocator<'_, R> {
         let count = |block: BlockId| counts[self.code.blocks[block].owner.index()];
         let starts = self.starting_in_memory(&spill_numbers, &count);
         let writes = self.writes_by_block(&spill_numbers);
-        let written = self.written_at_ends(predecessors, &count, &starts, &writes);
-        let redundant = self.redundant_writes(predecessors, &count, &starts, &writes, &written);
+        let written = self.written_at_ends(flow, &count, &starts, &writes);
+        let redundant = self.redundant_writes(&flow.incoming, &starts, &writes, &written);
         let mut at = 0;
         self.transitions.retain(|_| {
             at += 1;
@@ -157,16 +156,18 @@ impl<R: Register> Allocator<'_, R> {
     fn redundant_writes(
         &self,
         predecessors: &Predecessors,
-        count: &impl Fn(BlockId) -> usize,
         starts: &[Vec<usize>],
         writes: &Writes,
         written: &[Words],
     ) -> Vec<bool> {
         let mut redundant = vec![false; self.transitions.len()];
+        let mut stored = Words::empty(0);
         for layout in &self.liveness.blocks {
             let block = layout.block.index();
-            let mut stored =
-                written_at_entry(predecessors, layout.block, count(layout.block), written);
+            if writes[block].is_empty() {
+                continue;
+            }
+            stored.read_entry(predecessors, layout.block, written);
             for &at in &starts[block] {
                 stored.add(at);
             }
@@ -349,7 +350,7 @@ impl<R: Register> Allocator<'_, R> {
     /// contains what both its entry and the path around the loop have written.
     fn written_at_ends(
         &self,
-        predecessors: &Predecessors,
+        flow: &Flow,
         count: &impl Fn(BlockId) -> usize,
         starts: &[Vec<usize>],
         writes: &Writes,
@@ -360,73 +361,50 @@ impl<R: Register> Allocator<'_, R> {
             .ids()
             .map(|block| Words::full(count(block)))
             .collect();
-        // The blocks of one function are consecutive.
-        let blocks = &self.liveness.blocks;
-        let mut first = 0;
-        while first < blocks.len() {
-            let owner = self.code.blocks[blocks[first].block].owner;
-            let end = blocks[first..]
-                .iter()
-                .position(|layout| self.code.blocks[layout.block].owner != owner)
-                .map_or(blocks.len(), |run| first + run);
-            if count(blocks[first].block) > 0 {
-                Self::settle(
-                    &blocks[first..end],
-                    predecessors,
-                    count,
-                    starts,
-                    writes,
-                    &mut written,
-                );
+        // Reverse finish order visits each predecessor first except on back edges.
+        let mut pending = flow.traversal.finished.clone();
+        let mut queued = vec![true; written.len()];
+        let mut stored = Words::empty(0);
+        while let Some(id) = pending.pop() {
+            let block = id.index();
+            queued[block] = false;
+            if written[block].0.is_empty() {
+                continue;
             }
-            first = end;
+            stored.read_entry(&flow.incoming, id, &written);
+            for &at in &starts[block] {
+                stored.add(at);
+            }
+            for number in writes[block].iter().filter_map(|write| write.number) {
+                stored.add(number);
+            }
+            if stored != written[block] {
+                std::mem::swap(&mut stored, &mut written[block]);
+                for next in successors(self.code.blocks[id].terminator)
+                    .into_iter()
+                    .flatten()
+                {
+                    if !queued[next.index()] {
+                        pending.push(next);
+                        queued[next.index()] = true;
+                    }
+                }
+            }
         }
         written
     }
-
-    fn settle(
-        function: &[BlockPoints],
-        predecessors: &Predecessors,
-        count: &impl Fn(BlockId) -> usize,
-        starts: &[Vec<usize>],
-        writes: &Writes,
-        written: &mut [Words],
-    ) {
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for layout in function {
-                let block = layout.block.index();
-                let mut stored =
-                    written_at_entry(predecessors, layout.block, count(layout.block), written);
-                for &at in &starts[block] {
-                    stored.add(at);
-                }
-                for number in writes[block].iter().filter_map(|write| write.number) {
-                    stored.add(number);
-                }
-                if stored != written[block] {
-                    written[block] = stored;
-                    changed = true;
-                }
-            }
-        }
-    }
 }
 
-fn written_at_entry(
-    predecessors: &Predecessors,
-    block: BlockId,
-    count: usize,
-    written: &[Words],
-) -> Words {
-    let mut common: Option<Words> = None;
-    for predecessor in &predecessors[block.index()] {
-        let from = &written[predecessor.from.index()];
-        match &mut common {
-            None => common = Some(from.clone()),
-            Some(common) => common.meet(from),
+impl Words {
+    fn read_entry(&mut self, predecessors: &Predecessors, block: BlockId, written: &[Self]) {
+        let Some((first, rest)) = predecessors[block.index()].split_first() else {
+            self.0.clear();
+            self.0.resize(written[block.index()].0.len(), 0);
+            return;
+        };
+        self.0.clone_from(&written[first.from.index()].0);
+        for edge in rest {
+            self.meet(&written[edge.from.index()]);
         }
     }
-    common.unwrap_or_else(|| Words::empty(count))
 }
