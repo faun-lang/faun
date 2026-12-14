@@ -32,6 +32,6 @@ accumulating bespoke tooling is not.
 The ratchet in [`eval/`](eval/RATCHET.md) is the one way to measure the
 compiler here. Comparisons with other languages and showcase programs belong
 in [faun-lang/examples](https://github.com/faun-lang/examples), and
-performance work compares against its results there. Its benchmarks game
-programs are not copied here: the ratchet reads them from the flake's
-`examples` input.
+performance work compares against its results there. Benchmarks are not
+copied here: the ratchet and the tests read them from the flake's `examples`
+input.

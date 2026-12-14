@@ -64,7 +64,7 @@ impl Counted {
 #[ignore = "prints a table to read, and compiles a hundred programs"]
 fn prints_counts_for_suite_and_probes() {
     let mut suite = programs_in("eval/workloads");
-    suite.extend(GAME.map(|name| crate::support::ratchet_program(name).join("main.fn")));
+    suite.extend(BENCHMARKS.map(|name| crate::support::ratchet_program(name).join("main.fn")));
     for (group, programs) in [("suite", suite), ("probes", programs_in("eval/probes"))] {
         let mut passes: Vec<&'static str> = Vec::new();
         let mut totals: Vec<[usize; 16]> = Vec::new();
@@ -89,12 +89,17 @@ fn prints_counts_for_suite_and_probes() {
     }
 }
 
-/// The benchmarks game programs the ratchet reads from faun-lang/examples.
-const GAME: [&str; 5] = [
+/// The benchmarks the ratchet reads from faun-lang/examples.
+const BENCHMARKS: [&str; 10] = [
     "binary-trees",
     "fannkuch-redux",
+    "fasta",
     "k-nucleotide",
+    "mandelbrot",
+    "md5",
     "n-body",
+    "pidigits",
+    "sha256",
     "spectral-norm",
 ];
 

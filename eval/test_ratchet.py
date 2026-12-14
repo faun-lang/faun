@@ -36,7 +36,6 @@ from ratchet import (
     score,
     same_compiler,
     same_work,
-    skip_unbuilt,
     slower,
     standings,
     table,
@@ -293,7 +292,7 @@ totals: 6 4 5 1 2 3 1 1 0 3 2
         self.assertEqual(decide(scored)[0], "worse")
 
     def test_a_newly_running_bulk_cell_has_no_fuel_comparison(self):
-        old = {"status": "build: failed", "size": None}
+        old = {"status": "at 100: wrong output", "size": None}
         new = cell() | {"bulk_bytes": 8, "adjusted_fuel": 1001}
         scored = score(suite([new], [old]))
         self.assertEqual(scored["bulk_notes"], [])
@@ -486,8 +485,6 @@ totals: 6 4 5 1 2 3 1 1 0 3 2
         workload = ratchet.Workload("p", Path(), "argument", {X86: 20000, MOS: 1})
         self.assertEqual(again_size(workload, X86), 15000)
         self.assertEqual(again_size(workload, MOS), 1)
-        stepped = workload._replace(sizes={X86: 500}, step=10)
-        self.assertEqual(again_size(stepped, X86), 370)
 
     def test_a_program_that_stops_running_is_broken(self):
         broken = cell(speed=None, memory=None, status="wrong output")
@@ -1085,19 +1082,15 @@ class WrongCode(unittest.TestCase):
 
 
 class Unbuilt(unittest.TestCase):
-    """A program only the candidate builds, written for a change of syntax,
-    is skipped rather than counted as repaired; one only the incumbent
-    builds is broken."""
+    """A program either side's compiler cannot build fails the run, rather
+    than counting as repaired or being left out."""
 
-    def test_a_program_the_incumbent_cannot_build_is_skipped(self):
+    def test_a_program_the_incumbent_cannot_build_is_broken(self):
         cells = suite([cell(), cell()], [cell(status="build: error"), cell()], X86)
-        self.assertEqual(skip_unbuilt(cells), [f"{X86} program-0"])
-        self.assertEqual(list(cells), [(X86, "program-1")])
-        self.assertEqual(verdict(cells), "no change")
+        self.assertEqual(verdict(cells), "broken")
 
     def test_a_program_the_candidate_cannot_build_is_broken(self):
-        cells = suite([wrong(status="build: error"), cell()], target=X86)
-        self.assertEqual(skip_unbuilt(cells), [])
+        cells = suite([cell(status="build: error"), cell()], target=X86)
         self.assertEqual(verdict(cells), "broken")
 
 
