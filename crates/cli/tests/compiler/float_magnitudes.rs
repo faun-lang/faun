@@ -129,3 +129,54 @@ main!(host) -> (
         "{stdout}"
     );
 }
+
+/// The lines of `emit barb --facts` computing a product's error, of a
+/// program whose `main!` prints `computed(x)` for a float it reads.
+fn product_errors(name: &str, computed: &str) -> Vec<String> {
+    let rest = format!(
+        "\
+computed : F64 -> F64
+computed(x) -> {computed}
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
+  host.println!(computed(F64.of_nat(n) * 0.37).to_str())
+  host.exit!(0)
+)
+"
+    );
+    facts(name, &rest)
+        .lines()
+        .filter(|line| line.contains("F64.product_error(v") && !line.contains(": F64"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Both factors are normal and their exponents sum to within Dekker's
+/// range, so lowering needs no test.
+#[test]
+fn proves_a_split_exact_where_both_factors_are_in_range() {
+    let found = product_errors(
+        "split-in-range",
+        "if field(x) < 1100 then (if field(x) < 900 then 0.0 else x.product_error(3.0)) else 0.0",
+    );
+    assert!(
+        !found.is_empty() && found.iter().all(|line| line.ends_with("# exact split")),
+        "{found:?}"
+    );
+}
+
+/// A factor up to `2^1024` can overflow Veltkamp's split, so the split is
+/// left to lowering's test.
+#[test]
+fn leaves_a_split_whose_factor_can_be_too_large() {
+    let found = product_errors(
+        "split-past-range",
+        "if field(x) < 900 then 0.0 else x.product_error(3.0)",
+    );
+    assert!(
+        !found.is_empty() && !found.iter().any(|line| line.contains("exact split")),
+        "{found:?}"
+    );
+}

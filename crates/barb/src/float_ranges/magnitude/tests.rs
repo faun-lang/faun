@@ -97,6 +97,8 @@ fn bounds_every_operation_by_the_hosts_arithmetic() {
         Operation::Div,
         Operation::Sqrt,
         Operation::Fma,
+        Operation::MulSub,
+        Operation::ProductError,
     ];
     for format in [Format::Binary32, Format::Binary64] {
         for operation in operations {
@@ -222,4 +224,60 @@ fn bounds_every_pattern_between_two() {
             }
         }
     }
+}
+
+/// Dekker's product, as lowering computes it without a fused instruction:
+/// each step rounded on its own, which is the point.
+#[expect(clippy::suboptimal_flops, reason = "Dekker's product rounds each step")]
+fn dekker(x: f64, y: f64) -> f64 {
+    let split = |a: f64| {
+        let c = 134_217_729.0 * a;
+        let high = c - (c - a);
+        (high, a - high)
+    };
+    let product = x * y;
+    let ((xh, xl), (yh, yl)) = (split(x), split(y));
+    (((xh * yh - product) + xh * yl) + xl * yh) + xl * yl
+}
+
+/// Wherever two magnitudes split exactly, Dekker's product of any floats
+/// of them is the fused one, bit for bit.
+#[test]
+fn splits_exactly_only_where_dekkers_product_is_exact() {
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let format = Format::Binary64;
+    let mut proven = 0;
+    for _ in 0..200_000 {
+        let (x, y) = (random.magnitude(format), random.magnitude(format));
+        if !x.splits_exactly(y) {
+            continue;
+        }
+        proven += 1;
+        for _ in 0..8 {
+            let (Some(a), Some(b)) = (random.pattern(format, x), random.pattern(format, y)) else {
+                break;
+            };
+            let (a, b) = (f64::from_bits(a), f64::from_bits(b));
+            let fused = a.mul_add(b, -(a * b));
+            assert_eq!(
+                dekker(a, b).to_bits(),
+                fused.to_bits(),
+                "{a:e} * {b:e} from {x:?} and {y:?}"
+            );
+        }
+    }
+    assert!(proven > 1000, "only {proven} pairs split exactly");
+}
+
+#[test]
+fn declines_a_split_past_the_range() {
+    let format = Format::Binary64;
+    let of = |value: f64| Magnitude::of_pattern(format, value.to_bits());
+    assert!(of(3.0).splits_exactly(of(1e-3).join(Magnitude::ZERO)));
+    assert!(Magnitude::ZERO.splits_exactly(of(1e200)));
+    assert!(!Magnitude::ZERO.splits_exactly(of(1e300)));
+    assert!(!of(1e300).splits_exactly(of(2.0)));
+    assert!(!of(1e-300).splits_exactly(of(1e-20)));
+    assert!(!of(3.0).splits_exactly(of(f64::MIN_POSITIVE / 4.0)));
+    assert!(!of(3.0).splits_exactly(of(2.0).join(Magnitude::NONFINITE)));
 }

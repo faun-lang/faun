@@ -28,6 +28,15 @@ pub(super) struct WideRoutines {
     pub(super) mul: FunctionId,
 }
 
+/// Whether Barb proved a product's factors in the range where Dekker's
+/// product is exact, with the product where the program computed it, or
+/// lowering tests them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Split {
+    Proven { product: Option<ValueId> },
+    Tested,
+}
+
 /// `float` on `args`: the instruction where the processor has it, and
 /// otherwise `fallback`'s way.
 pub(super) fn fused(
@@ -35,10 +44,14 @@ pub(super) fn fused(
     float: Float,
     args: &[ValueId],
     fallback: Fallback,
+    split: Split,
 ) -> ValueId {
     let class = Class::fixed(float.format.bits());
-    let Some(available) = fallback.available else {
-        return without(b, float, args, fallback);
+    let operands = Operands::new(b, args);
+    // Asking the processor costs a load, a test and a branch, more than
+    // Dekker's product saves over a fused multiply-subtract.
+    let Some(available) = fallback.available.filter(|_| split == Split::Tested) else {
+        return without(b, float, &operands, fallback, split);
     };
     let available = b.call(available, &[])[0];
     b.if_(
@@ -49,7 +62,7 @@ pub(super) fn fused(
             b.yield_(&[fused]);
         },
         |b| {
-            let answer = without(b, float, args, fallback);
+            let answer = without(b, float, &operands, fallback, split);
             b.yield_(&[answer]);
         },
     )[0]
@@ -57,10 +70,20 @@ pub(super) fn fused(
 
 /// `float` without the instruction: a product's error is Dekker's product
 /// where that is exact, and anything else is its definition.
-fn without(b: &mut Builder, float: Float, args: &[ValueId], fallback: Fallback) -> ValueId {
+fn without(
+    b: &mut Builder,
+    float: Float,
+    operands: &Operands,
+    fallback: Fallback,
+    split: Split,
+) -> ValueId {
+    let args = &operands.values[..];
     let (Operation::ProductError, &[x, y]) = (float.operation, args) else {
         return called(b, float, args, fallback.body);
     };
+    if let Split::Proven { product } = split {
+        return dekker(b, float, operands, product, fallback.wide);
+    }
     let class = Class::fixed(float.format.bits());
     let outside = outside_dekker(b, x, y);
     b.if_(
@@ -71,11 +94,37 @@ fn without(b: &mut Builder, float: Float, args: &[ValueId], fallback: Fallback) 
             b.yield_(&[answer]);
         },
         |b| {
-            let answer = dekker(b, float, x, y, fallback.wide);
+            let answer = dekker(b, float, operands, None, fallback.wide);
             b.yield_(&[answer]);
         },
     )[0]
 }
+
+/// A call's operands, and the patterns of those that are constants, which
+/// are read where the call is: a branch sees only its own constants.
+struct Operands {
+    values: Vec<ValueId>,
+    patterns: Vec<Option<u64>>,
+}
+
+impl Operands {
+    fn new(b: &Builder, args: &[ValueId]) -> Self {
+        Self {
+            values: args.to_vec(),
+            patterns: args.iter().map(|&arg| b.known_number(arg)).collect(),
+        }
+    }
+}
+
+/// Veltkamp's split of a binary64 `a` into halves whose products are exact.
+fn veltkamp(a: f64) -> (f64, f64) {
+    let c = f64::from_bits(SPLITTER) * a;
+    let high = c - (c - a);
+    (high, a - high)
+}
+
+/// `2^27 + 1`.
+const SPLITTER: u64 = 0x41a0_0000_0200_0000;
 
 fn called(b: &mut Builder, float: Float, args: &[ValueId], body: FunctionId) -> ValueId {
     let class = Class::fixed(float.format.bits());
@@ -126,10 +175,13 @@ fn outside_dekker(b: &mut Builder, x: ValueId, y: ValueId) -> ValueId {
 fn dekker(
     b: &mut Builder,
     float: Float,
-    x: ValueId,
-    y: ValueId,
+    operands: &Operands,
+    product: Option<ValueId>,
     wide: Option<WideRoutines>,
 ) -> ValueId {
+    let (&[x, y], &[x_pattern, y_pattern]) = (&operands.values[..], &operands.patterns[..]) else {
+        panic!("a product's error has two operands");
+    };
     let op = |b: &mut Builder, operation, left, right| match wide {
         Some(routines) => {
             let routine = match operation {
@@ -141,16 +193,24 @@ fn dekker(
         }
         None => b.float(Float { operation, ..float }, &[left, right]),
     };
-    let splitter = b.constant(Class::fixed(64), 0x41a0_0000_0200_0000);
-    let split = |b: &mut Builder, value| {
+    let class = Class::fixed(64);
+    let split = |b: &mut Builder, value, pattern: Option<u64>| {
+        if let Some(pattern) = pattern {
+            let (high, low) = veltkamp(f64::from_bits(pattern));
+            return (
+                b.constant(class, high.to_bits()),
+                b.constant(class, low.to_bits()),
+            );
+        }
+        let splitter = b.constant(class, SPLITTER);
         let c = op(b, Operation::Mul, splitter, value);
         let gap = op(b, Operation::Sub, c, value);
         let high = op(b, Operation::Sub, c, gap);
         (high, op(b, Operation::Sub, value, high))
     };
-    let product = op(b, Operation::Mul, x, y);
-    let (xh, xl) = split(b, x);
-    let (yh, yl) = split(b, y);
+    let product = product.unwrap_or_else(|| op(b, Operation::Mul, x, y));
+    let (xh, xl) = split(b, x, x_pattern);
+    let (yh, yl) = split(b, y, y_pattern);
     let high = op(b, Operation::Mul, xh, yh);
     let error = op(b, Operation::Sub, high, product);
     let cross = op(b, Operation::Mul, xh, yl);
