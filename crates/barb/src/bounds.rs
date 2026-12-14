@@ -176,7 +176,7 @@ impl Bounds {
         if self.is_nothing() || other.is_nothing() {
             return Self::NOTHING;
         }
-        if other.high == Some(0) {
+        if other.high == Some(0) || self.high.is_some_and(|high| high < other.low) {
             return self;
         }
         let high = if other.low == 0 {
