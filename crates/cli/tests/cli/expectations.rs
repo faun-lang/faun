@@ -683,7 +683,7 @@ fn reads_float_from_stdin() {
 #[ignore = "longer than the rest of the suite; run with --run-ignored only"]
 fn floats_follow_ieee() {
     let floats = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/floats");
-    for (entry, count) in [("f32.fn", 105), ("f64.fn", 75)] {
+    for (entry, count) in [("f32.fn", 105), ("f64.fn", 88)] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .arg("test")
             .arg(floats.join(entry))
