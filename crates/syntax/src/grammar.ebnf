@@ -142,7 +142,9 @@ argument          = "|" operands "|" expr
    which stops before an operator. The lexer reads a `.` spaced before it
    as one only after a call's `(` or a `,`. *)
 section           = "." ( NAME | EFFECT | TYPE ) { postfix } ;
-operands          = operand [ "," [ operands ] ] ;
+(* A lambda's parameters: each may name the whole and destructure it, `f is
+   Finder(s)`, as a clause's parameter may. *)
+operands          = operand [ "is" operand ] [ "," [ operands ] ] ;
 
 primary           = TYPE
                   | ( NUMBER | CHAR ) [ ".." range-end ]

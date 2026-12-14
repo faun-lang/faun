@@ -416,7 +416,12 @@ module.exports = grammar({
       field('body', $._expression),
     ),
 
-    lambda_parameters: $ => seq('|', commaSep1($._operand), '|'),
+    // A parameter may name the whole and destructure it: `|f is Finder(s)|`.
+    lambda_parameters: $ => seq(
+      '|',
+      commaSep1(seq($._operand, optional(seq('is', $._operand)))),
+      '|',
+    ),
 
     field_expression: $ => seq(
       field('value', $._postfix),

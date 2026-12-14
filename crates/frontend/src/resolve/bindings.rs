@@ -350,7 +350,7 @@ impl ClauseResolver<'_> {
             self.shadowing = Some(HashSet::default());
             self.binding_context = BindingContext::Binding;
             let pattern = match pattern {
-                Some(pattern) => self.total_pattern(pattern),
+                Some(pattern) => self.binding_pattern(pattern),
                 None if tree.is_unit_valued(value) => self.pattern_written(&s::Pattern::Record {
                     span: tree[value].span,
                     fields: s::Run::empty(),

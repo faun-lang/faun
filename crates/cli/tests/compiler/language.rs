@@ -11,6 +11,27 @@ struct Program {
 
 const RUNNING: &[Program] = &[
     Program {
+        name: "a lambda's parameters unpack wrappers as a clause's do",
+        source: "Box : [Box(Nat)]
+         Point : {x: Nat, y: Nat}
+         Pair : [Pair(Box, Point)]
+         Finder : [Finder(Str)].(
+           width : Finder -> Nat
+           width(Finder(text)) -> text.len() * 10
+         )
+
+         main! : Host => []
+         main!(host) -> (
+           n = host.args.len()
+           boxes = [Box(n), Box(2)].map(|Box(m)| m + 1).sum()
+           points = [Point({x: n, y: 3})].map(|Point({x, y})| x + y).sum()
+           nested = [(Pair(Box(4), Point({x: 5, y: 0})), n)].map(|(Pair(Box(a), Point({x, *})), b)| a + x + b).sum()
+           named = [Finder(\"ab\")].fold(0, |total, finder is Finder(text)| total + text.len() + finder.width())
+           host.exit!(U8.of_nat(boxes + points * 10 + nested + named))
+         )",
+        expected: 77,
+    },
+    Program {
         name: "an unsigned definition needs a method through a bound that uses the definition",
         source: "Tree : [Leaf(Nat), Node(List(Tree))].(
            cmp(a, b) -> value(a).cmp(value(b))
