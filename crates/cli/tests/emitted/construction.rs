@@ -285,10 +285,16 @@ fn interpolation_reserves_one_buffer() {
 #[test]
 fn only_unbounded_byte_sums_check_for_wrap() {
     let x86 = Emitted::of(Stage::Target, INTERPOLATION);
-    assert_eq!(x86.function("seq.concat_bytes").calls("nat.fail"), 0);
+    let writer = x86.function("seq.concat_bytes");
+    assert_eq!(writer.calls("nat.fail"), 0);
+    assert_eq!(writer.params().len(), 3);
+    assert_eq!(writer.count(Pattern::Loop), 1);
+    assert_eq!(writer.calls("seq.move"), 0);
     let long = INTERPOLATION.replace("[${a} and ${b}]", "[${a} and ${b} then ${a} then ${b}]");
     let wasm = Emitted::of_target(Stage::Target, "wasm32-wasi", &long);
-    assert!(wasm.function("seq.concat_bytes").calls("nat.fail") > 0);
+    let checked = wasm.function("seq.concat_bytes");
+    assert!(checked.calls("nat.fail") > 0);
+    assert_eq!(checked.params().len(), 2);
 }
 
 #[test]
