@@ -55,6 +55,18 @@ past it. So a block's size alone says whether it is mapped, and the
 release of a small block runs no new instruction. A program with no
 sequence never asks for a block that large, and maps nothing.
 
+Two buffers read and written together can run slowly when their bytes
+have the same offsets within a page. On odd 4 KiB pages the allocator
+skips the first 64 bytes if page rounding left that much room. Adjacent
+mappings an odd number of pages long then start their data one cache
+line apart within the page. There is no counter or extra page.
+
+The header gives the usable size. The low 12 bits of the block address
+give the skipped bytes. Release and growth recover the whole mapping
+from the two, and the census counts it in full. Growth keeps the offset
+when it fits. If growth needs that last line, it slides the block to the
+start of the mapping once.
+
 ## Rationale
 
 ### Why map a large block alone?

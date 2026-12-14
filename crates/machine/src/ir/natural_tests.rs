@@ -1790,6 +1790,80 @@ fn large_block_is_mapped_grown_and_unmapped() {
     assert!(evaluation.mappings.is_empty());
 }
 
+/// The evaluator leaves a guard page after each mapping. A run of 32
+/// pages puts the next allocation on an odd page.
+fn on_odd_page(b: &mut Builder<'_>, allocate: FunctionId, lib: &Library, bytes: u64) -> ValueId {
+    let first = block_of(b, allocate, natural::LARGE_BYTES / 8, 8);
+    b.call(lib.release, &[first]);
+    block_of(b, allocate, bytes / 8, 8)
+}
+
+#[test]
+fn mapped_prefix_must_fit_in_page_rounding() {
+    let whole = natural::LARGE_BYTES + natural::PAGE;
+    for (request, usable) in [
+        (whole - 64, whole - 64),
+        (whole - 56, whole),
+        (whole, whole),
+        (natural::LARGE_BYTES - 32, natural::LARGE_BYTES),
+    ] {
+        let (mut p, lib, allocate) = allocating(mapped_heap());
+        let check = p.declare("check", &[], &[WORD]);
+        p.define(check, |b, _| {
+            let block = on_odd_page(b, allocate, &lib, request);
+            let size = word_0(b, block);
+            b.call(lib.release, &[block]);
+            b.ret(&[size]);
+        });
+        let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), [BigUint::from(usable)]);
+        assert!(evaluation.mappings.is_empty());
+    }
+}
+
+#[test]
+fn a_live_mapping_is_counted_after_its_prefix() {
+    let (mut p, lib, allocate) = allocating(mapped_heap());
+    let check = p.declare("check", &[], &[WORD]);
+    p.define(check, |b, _| {
+        let block = on_odd_page(b, allocate, &lib, natural::LARGE_BYTES + 8);
+        let size = word_0(b, block);
+        b.ret(&[size]);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
+    assert_eq!(natural::live_objects(&p, &evaluation), Some(1));
+}
+
+#[test]
+fn growth_reclaims_the_prefix_only_when_needed() {
+    let whole = natural::LARGE_BYTES + natural::PAGE;
+    for (bytes, prefix) in [(whole, 0), (whole + 8, 64), (whole + natural::PAGE, 0)] {
+        let (mut p, lib, allocate) = allocating(mapped_heap());
+        let extend = lib.define_extend(&mut p).unwrap();
+        let check = p.declare("check", &[], &[WORD, WORD]);
+        p.define(check, |b, _| {
+            let block = on_odd_page(b, allocate, &lib, whole - 64);
+            let seven = b.constant(WORD, 7);
+            b.store(super::Width::Word, block, super::Offset::Words(3), seven);
+            let more = b.constant(WORD, bytes - 24);
+            let grown = b.call_one(extend, &[block, more]);
+            let moved = b.convert(ADDRESS, grown);
+            let kept = b.load(super::Width::Word, moved, super::Offset::Words(3));
+            let size = word_0(b, moved);
+            b.call(lib.release, &[moved]);
+            b.ret(&[kept, size]);
+        });
+        let ObservedRun { evaluation, .. } = run(&p, check, &[], 64);
+        let usable = bytes.next_multiple_of(natural::PAGE) - prefix;
+        assert_eq!(
+            evaluation.returned().unwrap(),
+            [BigUint::from(7u8), BigUint::from(usable)]
+        );
+        assert_eq!(evaluation.counts.copies, u64::from(prefix == 0));
+        assert!(evaluation.mappings.is_empty());
+    }
+}
+
 /// A block a page short of a mapping's least size lies in the heap.
 #[test]
 fn block_below_a_mapping_lies_in_the_heap() {

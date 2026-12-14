@@ -8,16 +8,18 @@
 
 use super::heap::{SMALLEST_BLOCK, SizeWord};
 use super::{
-    A, Builder, FunctionId, Offset, Program, ValueId, W, Width, add, declare, lt, number,
-    set_length,
+    A, Binary, Builder, FunctionId, Offset, Program, ValueId, W, Width, add, address, declare, lt,
+    number, set_length, sub,
 };
-use crate::ir::Returns;
+use crate::ir::block::{Block, BlockKind, Overlap};
+use crate::ir::{Direction, Returns};
 
 /// The least size of a mapped block. Below it a block stays in the heap.
 pub(in crate::ir) const LARGE_BYTES: u64 = 128 * 1024;
 /// A mapping's size is a whole number of these. A system with larger pages
 /// maps and unmaps whole pages of its own.
-const PAGE: u64 = 4096;
+pub(in crate::ir) const PAGE: u64 = 4096;
+pub(super) const LINE: u64 = 64;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Mapped {
@@ -50,7 +52,10 @@ impl Mapped {
             let at = b.call_one(map, &[bytes]);
             let failed = mapped.failed(b, at);
             b.fail_if(failed, fail);
-            b.store(Width::Word, at, Offset::Words(0), bytes);
+            let skip = prefix(b, at, bytes, requested);
+            let at = address(b, at, skip);
+            let usable = sub(b, bytes, skip);
+            b.store(Width::Word, at, Offset::Words(0), usable);
             let one = number(b, 1);
             b.store(Width::Word, at, Offset::Words(1), one);
             set_length(b, at, cap);
@@ -76,7 +81,8 @@ impl Mapped {
     pub(super) fn give(self, b: &mut Builder<'_>, block: ValueId, size: ValueId) {
         let mapped = is_mapped(b, size);
         b.exit_if(mapped, |b| {
-            b.call(self.unmap, &[block, size]);
+            let Mapping { base, bytes, .. } = mapping(b, block, size);
+            b.call(self.unmap, &[base, bytes]);
             b.ret(&[]);
         });
     }
@@ -103,22 +109,25 @@ impl Mapped {
         let nil = number(b, 0);
         let mapped = is_mapped(b, size);
         b.exit_if(mapped, |b| {
-            let bytes = pages(b, requested);
-            // Its last page may have room enough already.
-            let fits = lt(b, size, bytes);
-            b.exit_unless(fits, |b| {
+            let more = lt(b, size, requested);
+            b.exit_unless(more, |b| {
                 let named = b.convert(W, block);
                 b.ret(&[named]);
             });
-            let moved = b.call_one(self.remap, &[block, size, bytes]);
-            let failed = self.failed(b, moved);
-            b.exit_if(failed, |b| {
-                let nil = number(b, 0);
-                b.ret(&[nil]);
+            let mapping = mapping(b, block, size);
+            let skip = mapping.skip;
+            let bytes = pages(b, requested);
+            let base = mapping.grow(b, self, bytes);
+            let at = address(b, base, skip);
+            let usable = sub(b, bytes, skip);
+            // Reclaim the prefix if growth needs the end of the last page.
+            let short = lt(b, usable, requested);
+            b.exit_if(short, |b| {
+                let copy = Block::new(BlockKind::Copy(Overlap::Downward));
+                b.block(copy, &[at, base, size]);
+                finish(b, base, bytes);
             });
-            b.store(Width::Word, moved, Offset::Words(0), bytes);
-            let named = b.convert(W, moved);
-            b.ret(&[named]);
+            finish(b, at, usable);
         });
         let least = number(b, self.least_requested());
         let small = lt(b, requested, least);
@@ -149,5 +158,65 @@ fn pages(b: &mut Builder<'_>, bytes: ValueId) -> ValueId {
     let less = number(b, PAGE - 1);
     let up = add(b, bytes, less);
     let whole = number(b, !(PAGE - 1));
-    b.binary(super::Binary::And, up, whole)
+    b.binary(Binary::And, up, whole)
+}
+
+/// Adjacent runs of an odd number of pages start on opposite page
+/// parities. Separate their streams by a cache line to avoid 4 KiB
+/// aliasing, but only where page rounding already paid for it.
+fn prefix(b: &mut Builder<'_>, base: ValueId, bytes: ValueId, requested: ValueId) -> ValueId {
+    let at = b.convert(W, base);
+    let shift = u16::try_from(PAGE.ilog2() - LINE.ilog2()).expect("word shift");
+    let page = b.shift(W, Direction::Down, at, shift);
+    let line = number(b, LINE);
+    let skip = b.binary(Binary::And, page, line);
+    let spare = sub(b, bytes, requested);
+    let short = lt(b, spare, skip);
+    let zero = number(b, 0);
+    b.if_(short, &[W], |b| b.yield_(&[zero]), |b| b.yield_(&[skip]))[0]
+}
+
+struct Mapping {
+    base: ValueId,
+    bytes: ValueId,
+    skip: ValueId,
+}
+
+fn mapping(b: &mut Builder<'_>, block: ValueId, size: ValueId) -> Mapping {
+    let at = b.convert(W, block);
+    let mask = number(b, PAGE - 1);
+    let skip = b.binary(Binary::And, at, mask);
+    let bytes = add(b, size, skip);
+    let base = sub(b, at, skip);
+    Mapping {
+        base: b.convert(A, base),
+        bytes,
+        skip,
+    }
+}
+
+fn finish(b: &mut Builder<'_>, at: ValueId, size: ValueId) {
+    b.store(Width::Word, at, Offset::Words(0), size);
+    let named = b.convert(W, at);
+    b.ret(&[named]);
+}
+
+impl Mapping {
+    fn grow(self, b: &mut Builder<'_>, mapped: Mapped, bytes: ValueId) -> ValueId {
+        let grow = lt(b, self.bytes, bytes);
+        b.if_(
+            grow,
+            &[A],
+            |b| {
+                let moved = b.call_one(mapped.remap, &[self.base, self.bytes, bytes]);
+                let failed = mapped.failed(b, moved);
+                b.exit_if(failed, |b| {
+                    let nil = number(b, 0);
+                    b.ret(&[nil]);
+                });
+                b.yield_(&[moved]);
+            },
+            |b| b.yield_(&[self.base]),
+        )[0]
+    }
 }
