@@ -7,6 +7,7 @@ pub struct Platform {
     name: String,
     debug: DebugMode,
     source_locations: bool,
+    longest_list: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +34,7 @@ impl Platform {
             name: name.into(),
             debug: DebugMode::Disabled,
             source_locations: false,
+            longest_list: None,
         }
     }
 
@@ -48,6 +50,18 @@ impl Platform {
     pub const fn with_source_locations(mut self) -> Self {
         self.source_locations = true;
         self
+    }
+
+    /// A list literal with more elements than the target's longest list is
+    /// refused where it is written.
+    #[must_use]
+    pub const fn with_longest_list(mut self, longest: Option<u64>) -> Self {
+        self.longest_list = longest;
+        self
+    }
+
+    pub(crate) const fn longest_list(&self) -> Option<u64> {
+        self.longest_list
     }
 
     pub(crate) const fn source_locations(&self) -> bool {

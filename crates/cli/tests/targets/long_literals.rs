@@ -51,6 +51,27 @@ fn long_list_literal_compiles_on_a_test_thread_for_every_target() {
     assert_eq!(long.run(), u32::try_from(expected(ELEMENTS)).unwrap());
 }
 
+/// No list on the 6502 is this long, so building it could only fail as the
+/// program ran. It is refused where it is written, on every target that
+/// shares the limit and on no other.
+#[test]
+fn list_literal_longer_than_any_list_is_refused_at_the_literal() {
+    let package = long_literal(70_000);
+    faun_standard::load();
+    let error =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&Mos6502Sim65))
+            .expect_err("a 70,000-element list cannot be built on the 6502");
+    assert_eq!(
+        error.message,
+        "this list has 70000 elements, but a list on mos6502-sim65 holds at most 65534"
+    );
+    let location = error.location().expect("the error points at the literal");
+    assert!(location.text.starts_with("table = ["), "{}", location.text);
+    assert_eq!(location.column, 9);
+    faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
+        .expect("x86-64 holds a list of 70,000 elements");
+}
+
 #[test]
 fn long_list_literal_runs_on_every_machine() {
     let runs = [
