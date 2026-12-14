@@ -124,7 +124,7 @@ mod tests {
         let nat = types.push(Type {
             name: Symbol::at(0),
             display: crate::model::TypeDisplay::Declaration,
-            definition: TypeDefinition::Defined(Range::of(0, 2)),
+            definition: TypeDefinition::Declared,
         });
         let mut ctors = Pool::default();
         // Successor first, empty constructor last. Names are opaque to the codec.
@@ -137,6 +137,8 @@ mod tests {
             });
         }
         let fields = [nat];
+        types[nat].definition =
+            TypeInfo::new(&types, &ctors, &fields).definition(nat, Range::of(0, 2));
         let types = TypeInfo::new(&types, &ctors, &fields);
         let mut pool = ConstantPool::default();
         let zero = pool.number(types, nat, 0).unwrap();
