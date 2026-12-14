@@ -5,11 +5,13 @@ use crate::types::peeled;
 use num_bigint::BigUint;
 use num_traits::One;
 
+use std::sync::{Arc, OnceLock};
+
 use super::{
-    ConstructionError, OwnedConstant, Shape, checked, header_bytes, read_natural, read_u64, shape,
-    write_natural,
+    ConstructionError, Encoding, Held, OwnedConstant, Shape, checked, header_bytes, number_len,
+    read_natural, read_u64, shape, write_natural, write_number,
 };
-use crate::budget::{Budget, LimitExceeded};
+use crate::budget::{Budget, LimitExceeded, SHARED_ABOVE};
 use crate::types::TypeInfo;
 use crate::{CtorId, TypeId};
 
@@ -270,10 +272,7 @@ impl<'a> Constant<'a> {
 
     pub(crate) fn to_owned(self, budget: &mut Budget) -> Result<OwnedConstant, LimitExceeded> {
         budget.bytes(self.bytes.len())?;
-        Ok(OwnedConstant {
-            owner: self.owner,
-            bytes: self.bytes.to_vec(),
-        })
+        Ok(OwnedConstant::copied(self.owner, self.bytes))
     }
 
     fn head(self) -> Head {
@@ -329,10 +328,7 @@ impl<'a> Constant<'a> {
         for (index, &owner) in self.types.fields(ctor).iter().enumerate() {
             if tail != Some(index) {
                 let took = field_extent(self.types, owner, &self.bytes[at..], budget)?;
-                fields.push(OwnedConstant {
-                    owner,
-                    bytes: self.bytes[at..at + took].to_vec(),
-                });
+                fields.push(OwnedConstant::copied(owner, &self.bytes[at..at + took]));
                 at += took;
             }
         }
@@ -343,13 +339,7 @@ impl<'a> Constant<'a> {
             let mut bytes = Vec::new();
             write_natural(&count, &mut bytes);
             bytes.extend_from_slice(&self.bytes[at..]);
-            fields.insert(
-                recursive,
-                OwnedConstant {
-                    owner: self.owner,
-                    bytes,
-                },
-            );
+            fields.insert(recursive, OwnedConstant::new(self.owner, bytes));
         }
         Ok(DecodedConstructor { ctor, fields })
     }
@@ -380,8 +370,180 @@ struct Head {
 }
 
 impl OwnedConstant {
+    /// Split it as [`Constant::parts`] does, except that a list's rest is
+    /// shared with the list: matching a list costs its first element, not
+    /// what follows it.
+    pub(crate) fn parts(
+        &self,
+        types: TypeInfo<'_>,
+        budget: &mut Budget,
+    ) -> Result<DecodedConstructor, LimitExceeded> {
+        let Shape::Spine {
+            nil,
+            cons,
+            recursive,
+        } = shape(types, self.owner)
+        else {
+            return self.as_constant(types).parts(budget);
+        };
+        budget.share(self.encoded_len())?;
+        if let Held::Shared(encoding) = &self.bytes
+            && let Encoding::Linked { head, rest, .. } = &**encoding
+        {
+            let fields = Self::fields_of(types, cons, recursive, head, 0, budget)?.0;
+            let rest = Self::shared(self.owner, rest.clone());
+            return Ok(Self::element(cons, fields, recursive, rest));
+        }
+        let (count, list, start) = self.elements_from();
+        // A count past a word, as a large `Nat` has, is taken apart whole.
+        let Some(count) = count else {
+            return self.as_constant(types).parts(budget);
+        };
+        if count == 0 {
+            return Ok(DecodedConstructor {
+                ctor: nil,
+                fields: Vec::new(),
+            });
+        }
+        let bytes = list.map_or_else(|| self.encoded(), |list| list.encoded());
+        let (fields, at) = Self::fields_of(types, cons, recursive, bytes, start, budget)?;
+        let rest = self.rest(list, count - 1, at, budget)?;
+        Ok(Self::element(cons, fields, recursive, rest))
+    }
+
+    /// A spine's count, where a word holds it; the whole encoding its
+    /// elements are read from, unless it is this value's own; and where in
+    /// that they start. Not for a linked spine.
+    fn elements_from(&self) -> (Option<u64>, Option<&Arc<Encoding>>, usize) {
+        match &self.bytes {
+            Held::Shared(encoding) => match &**encoding {
+                Encoding::Rest {
+                    count, list, at, ..
+                } => (Some(*count), Some(list), *at),
+                Encoding::Whole(_) | Encoding::Linked { .. } => {
+                    let (count, took) = read_u64(encoding.encoded());
+                    (count, Some(encoding), took)
+                }
+            },
+            Held::Inline(..) | Held::Short(_) => {
+                let (count, took) = read_u64(self.encoded());
+                (count, None, took)
+            }
+        }
+    }
+
+    /// The last `count` elements of this spine, which start at byte `at` of
+    /// `list`, or of this value's own encoding where `list` is `None`:
+    /// shared where they are long and copied where they are short.
+    fn rest(
+        &self,
+        list: Option<&Arc<Encoding>>,
+        count: u64,
+        at: usize,
+        budget: &mut Budget,
+    ) -> Result<Self, LimitExceeded> {
+        let bytes = list.map_or_else(|| self.encoded(), |list| list.encoded());
+        if let Some(list) = list
+            && bytes.len() - at > SHARED_ABOVE
+        {
+            budget.share(bytes.len() - at)?;
+            let rest = Encoding::Rest {
+                count,
+                list: list.clone(),
+                at,
+                whole: OnceLock::new(),
+            };
+            return Ok(Self::shared(self.owner, Arc::new(rest)));
+        }
+        let mut rest = Vec::new();
+        write_number(count, &mut rest);
+        rest.extend_from_slice(&bytes[at..]);
+        budget.bytes(rest.len())?;
+        Ok(Self::new(self.owner, rest))
+    }
+
+    /// A spine's element: its `fields` but the rest, and then `rest`.
+    fn element(
+        cons: CtorId,
+        mut fields: Vec<Self>,
+        recursive: usize,
+        rest: Self,
+    ) -> DecodedConstructor {
+        fields.insert(recursive, rest);
+        DecodedConstructor { ctor: cons, fields }
+    }
+
+    /// The fields but the rest of a spine's element encoded in `bytes`
+    /// from `at`, and where they end.
+    fn fields_of(
+        types: TypeInfo<'_>,
+        cons: CtorId,
+        recursive: usize,
+        bytes: &[u8],
+        mut at: usize,
+        budget: &mut Budget,
+    ) -> Result<(Vec<Self>, usize), LimitExceeded> {
+        let owners = types.fields(cons);
+        budget.spend(u64::try_from(owners.len()).map_err(|_| LimitExceeded::Work)?)?;
+        let mut fields = Vec::new();
+        for (index, &owner) in owners.iter().enumerate() {
+            if index != recursive {
+                let took = field_extent(types, owner, &bytes[at..], budget)?;
+                budget.bytes(took)?;
+                fields.push(Self::copied(owner, &bytes[at..at + took]));
+                at += took;
+            }
+        }
+        Ok((fields, at))
+    }
+
+    /// A spine's element on a rest long enough to share: the element's
+    /// fields are written, and the rest is held rather than copied.
+    fn linked(
+        types: TypeInfo<'_>,
+        ctor: CtorId,
+        fields: &[Self],
+        budget: &mut Budget,
+    ) -> Result<Option<Self>, LimitExceeded> {
+        let owner = types.ctor(ctor).owner;
+        let Shape::Spine {
+            cons, recursive, ..
+        } = shape(types, owner)
+        else {
+            return Ok(None);
+        };
+        if ctor != cons {
+            return Ok(None);
+        }
+        let Held::Shared(rest) = &fields[recursive].bytes else {
+            return Ok(None);
+        };
+        let mut head = Vec::new();
+        for (at, field) in fields.iter().enumerate() {
+            if at != recursive {
+                head.extend_from_slice(field.encoded());
+            }
+        }
+        let Some(count) = rest.count().and_then(|count| count.checked_add(1)) else {
+            return Ok(None);
+        };
+        let header = number_len(count);
+        budget.bytes(header + head.len())?;
+        let len = header + head.len() + rest.len() - number_len(count - 1);
+        let linked = Encoding::Linked {
+            count,
+            head: head.into(),
+            rest: rest.clone(),
+            len,
+            whole: OnceLock::new(),
+        };
+        Ok(Some(Self::shared(owner, Arc::new(linked))))
+    }
+}
+
+impl OwnedConstant {
     pub(crate) fn as_constant<'a>(&'a self, types: TypeInfo<'a>) -> Constant<'a> {
-        Constant::new(types, self.owner, &self.bytes)
+        Constant::new(types, self.owner, self.encoded())
     }
 
     // Arithmetic recognition establishes this precondition. Public numeric
@@ -390,7 +552,7 @@ impl OwnedConstant {
         checked::natural(types, owner).expect("a proven natural type");
         let mut bytes = Vec::new();
         write_natural(n, &mut bytes);
-        Self { owner, bytes }
+        Self::new(owner, bytes)
     }
 
     pub(crate) fn build(
@@ -405,6 +567,9 @@ impl OwnedConstant {
             fields.len(),
             fields.iter().map(|value| Ok(value.owner())),
         )?;
+        if let Some(linked) = Self::linked(types, ctor, fields, budget)? {
+            return Ok(linked);
+        }
         Ok(Self::assemble(
             types,
             ctor,
@@ -442,22 +607,28 @@ impl OwnedConstant {
                 .checked_add(overhead)
                 .ok_or(LimitExceeded::ValueSize)?,
         )?;
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(payload + overhead);
         match shape {
             Shape::Spine { nil, recursive, .. } => {
                 if ctor == nil {
-                    return Ok(Self {
-                        owner,
-                        bytes: vec![0],
-                    });
+                    return Ok(Self::new(owner, vec![0]));
                 }
                 let tail = fields
                     .clone()
                     .nth(recursive)
                     .expect("validated constructor arity")
                     .encoded();
-                let (count, took) = read_natural(tail);
-                write_natural(&(count + BigUint::one()), &mut bytes);
+                let took = match read_u64(tail) {
+                    (Some(count), took) if count < u64::MAX => {
+                        write_number(count + 1, &mut bytes);
+                        took
+                    }
+                    _ => {
+                        let (count, took) = read_natural(tail);
+                        write_natural(&(count + BigUint::one()), &mut bytes);
+                        took
+                    }
+                };
                 for (at, field) in fields.enumerate() {
                     if at != recursive {
                         bytes.extend_from_slice(field.bytes);
@@ -467,14 +638,14 @@ impl OwnedConstant {
             }
             Shape::Tagged => {
                 if types.ctors(owner).len() > 1 {
-                    write_natural(&BigUint::from(types.tag(ctor)), &mut bytes);
+                    write_number(u64::from(types.tag(ctor)), &mut bytes);
                 }
                 for field in fields {
                     bytes.extend_from_slice(field.bytes);
                 }
             }
         }
-        Ok(Self { owner, bytes })
+        Ok(Self::new(owner, bytes))
     }
 }
 

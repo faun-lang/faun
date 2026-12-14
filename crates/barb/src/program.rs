@@ -758,6 +758,24 @@ impl Program {
         self.constants.intern_owned(value)
     }
 
+    /// About how many bytes `body` takes: its constants, and a word for
+    /// each other expression.
+    pub(super) fn code_size(&self, body: Body) -> usize {
+        /// What an expression other than a constant counts for.
+        const EXPR_BYTES: usize = 4;
+        super::walk::within(self, body)
+            .map(|expr| match self.expr(expr) {
+                Expr::Static(value) => self.constant(value).encoded_len(),
+                _ => EXPR_BYTES,
+            })
+            .sum()
+    }
+
+    /// A value's id when the program already holds it.
+    pub(super) fn find_owned(&self, value: &OwnedConstant) -> Option<ConstId> {
+        self.constants.find_owned(value)
+    }
+
     /// A target can give the copied type its own representation.
     pub(super) fn copy_type(
         &mut self,

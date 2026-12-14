@@ -46,9 +46,10 @@ impl Evaluator<'_> {
     ) -> Result<Vec<OwnedConstant>, CannotFold> {
         let atoms = self.program.atoms(range);
         budget.spend(u64::try_from(atoms.len()).map_err(|_| LimitExceeded::Work)?)?;
-        // Charge before allocating the argument vector or cloning values.
+        // Charge before allocating the argument vector. A value's encoding
+        // is shared, so passing it copies nothing.
         for a in atoms {
-            budget.bytes(env[a.0.index()].as_ref().map_err(|e| *e)?.encoded().len())?;
+            budget.share(env[a.0.index()].as_ref().map_err(|e| *e)?.encoded_len())?;
         }
         atoms.iter().map(|a| env[a.0.index()].clone()).collect()
     }
@@ -57,7 +58,7 @@ impl Evaluator<'_> {
         match self.program.expr(id) {
             Expr::Atom(a) => {
                 let value = env[a.0.index()].as_ref().map_err(|e| *e)?;
-                budget.bytes(value.encoded().len())?;
+                budget.share(value.encoded_len())?;
                 Ok(value.clone())
             }
             Expr::Static(value) => Ok(self.program.constant(value).to_owned(budget)?),
@@ -146,9 +147,8 @@ impl Evaluator<'_> {
     ) -> Result<Body, CannotFold> {
         budget.spend(1)?;
         let scrutinee = env[value.0.index()].as_ref().map_err(|e| *e)?;
-        let super::constant::DecodedConstructor { ctor, fields } = scrutinee
-            .as_constant(self.program.type_info())
-            .parts(budget)?;
+        let super::constant::DecodedConstructor { ctor, fields } =
+            scrutinee.parts(self.program.type_info(), budget)?;
         let arm = self
             .program
             .arms(arms)
