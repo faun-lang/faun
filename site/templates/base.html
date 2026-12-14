@@ -1,0 +1,27 @@
+{% set data = load_data(path="data.json") -%}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}{% if page.title %}{{ page.title }} · {% elif section.title %}{{ section.title }} · {% endif %}{{ config.title }}{% endblock %}</title>
+    <meta name="description" content="{{ config.description }}">
+    <link rel="icon" href="{{ get_url(path='favicon.svg') }}" type="image/svg+xml">
+    <link rel="stylesheet" href="{{ get_url(path='site.css') }}">
+    {% block head %}{% endblock %}
+  </head>
+  <body>
+    <header class="masthead">
+      <a class="name" href="{{ get_url(path='@/_index.md') }}">faun</a>
+      <nav>
+        <a href="{{ get_url(path='@/overview.md') }}">overview</a>
+        <a href="{{ get_url(path='@/guide/_index.md') }}">guide</a>
+        <a href="{{ get_url(path='std/index.html') }}">std</a>
+        <a href="{{ get_url(path='@/examples.md') }}">examples</a>
+        <a href="{{ get_url(path='@/history.md') }}">history</a>
+        <a href="{{ data.repository }}">github</a>
+      </nav>
+    </header>
+    {% block content %}{% endblock %}
+  </body>
+</html>

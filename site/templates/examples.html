@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block content %}
+<main class="text">
+  <h1>Examples</h1>
+  <p>
+    Small programs of the everyday kind, grouped by topic. Each is also written in C, Rust
+    and Go and measured beside them in <a href="{{ data.benchmarks }}/">the benchmarks</a>,
+    where it is kept.
+  </p>
+  <nav class="contents" aria-label="Examples">
+    {% for topic in data.examples %}
+    <p><strong>{{ topic.name }}:</strong>
+      {% for example in topic.programs %}<a href="#{{ example.id }}">{{ example.title }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+    {% endfor %}
+  </nav>
+  {% for topic in data.examples %}
+  <section id="{{ topic.id }}">
+    <h2 class="topic">{{ topic.name }}</h2>
+    {% for example in topic.programs %}
+    <article id="{{ example.id }}">
+      <h3><a href="#{{ example.id }}">{{ example.title }}</a></h3>
+      {{ example.readme | markdown | safe }}
+      <pre class="faun" tabindex="0" aria-label="{{ example.title }} in Faun"><code>{{ example.html | safe }}</code></pre>
+      <p class="muted">
+        {{ example.lines }} lines of code.
+        <a href="{{ example.compare }}">The same in C, Rust and Go, and what each takes to run</a>.
+      </p>
+    </article>
+    {% endfor %}
+  </section>
+  {% endfor %}
+</main>
+{% endblock %}
