@@ -1,0 +1,7 @@
+middle : List(Nat) -> List(Nat)
+middle([_, *inner, _]) -> inner
+middle(_) -> []
+
+split : List(Nat) -> Nat
+split([*front, 0, *back]) -> front.len()
+split(_) -> 0
