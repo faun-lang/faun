@@ -17,6 +17,8 @@ The [grammar](../../../crates/syntax/src/grammar.ebnf) states the forms.
   forms build nothing: a range `0..9`, `==name`, and `name is pattern`. A
   list's end `[*init, last]` matches the last elements, and builds a list by
   appending them: `[*init, last]` is `init.append(last)`.
+- **A list pattern has one `*`.** A built list may copy several, `[*xs,
+  0, *ys]`, but a pattern with two could split a list more than one way.
 - **A name always binds,** and a pattern binds each name once. Alternatives,
   `A(n) | B(n)`, bind the same names at the same types.
 - **`==name` compares a part** with a name already bound, outside the
@@ -449,7 +451,9 @@ the pattern that matches it.
 The exceptions are the tests, which build nothing: ranges, `==name` and
 `name is pattern`. A list's end, `[*init, last]`, builds the list it
 matches, as `init.append(last)` does, at the same cost: a list nothing else
-reads is appended in place.
+reads is appended in place. A built list may also copy several lists,
+`[*xs, *ys]` as `xs.concat(ys)`, which a pattern cannot match: where one
+list ends and the other begins would be ambiguous.
 
 ### Why does `=` bind again, as a shadow?
 

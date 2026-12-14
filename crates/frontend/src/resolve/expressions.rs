@@ -28,38 +28,61 @@ impl ClauseResolver<'_> {
         self.written(&tree[expression])
     }
 
-    /// Lower `[a, *front, b, c]` to `[a, *front.concat([b, c])]`, and one
-    /// element after the rest to `front.append(b)`.
+    /// Lower `[a, *front, b, *back, c]` to
+    /// `[a, *front.append(b).concat(back).append(c)]`: a run of elements is
+    /// appended, one element by `append`, and each list copied is joined.
     fn list_rest(&mut self, rest: s::ExprId) -> Result<h::Expr, PassError> {
         let tree = self.tree;
         let s::ExprKind::Ending(front, last) = tree[rest].kind else {
             return self.expr(rest);
         };
-        let front_span = tree[front].span;
-        let front = self.expr(front)?;
-        // `[*front]` checks `front` as a list before its method is chosen.
-        let front = self.sites.expr(
-            front_span,
-            h::ExprKind::List(Vec::new(), Some(Box::new(front))),
-        );
-        let mut last = tree[last]
-            .iter()
-            .map(|&element| self.expr(element))
-            .collect::<Result<Vec<_>, _>>()?;
-        let after = last[0].span.through(last[last.len() - 1].span);
-        let (method, argument) = if last.len() == 1 {
-            ("append", last.remove(0))
-        } else {
-            (
-                "concat",
-                self.sites.expr(after, h::ExprKind::List(last, None)),
-            )
-        };
+        let mut built = self.copied(front)?;
+        let mut run = Vec::new();
+        for &element in &tree[last] {
+            match tree[element].kind {
+                s::ExprKind::Spread(copied) => {
+                    built = self.appended(built, std::mem::take(&mut run));
+                    let copied = self.copied(copied)?;
+                    built = self.joined(built, "concat", copied);
+                }
+                _ => run.push(self.expr(element)?),
+            }
+        }
+        Ok(self.appended(built, run))
+    }
+
+    /// `[*list]`, so `list` is checked as a list before a method is chosen
+    /// by its type.
+    fn copied(&mut self, list: s::ExprId) -> Result<h::Expr, PassError> {
+        let span = self.tree[list].span;
+        let list = self.expr(list)?;
+        Ok(self
+            .sites
+            .expr(span, h::ExprKind::List(Vec::new(), Some(Box::new(list)))))
+    }
+
+    fn appended(&mut self, built: h::Expr, mut run: Vec<h::Expr>) -> h::Expr {
+        match run.len() {
+            0 => built,
+            1 => {
+                let element = run.remove(0);
+                self.joined(built, "append", element)
+            }
+            _ => {
+                let span = run[0].span.through(run[run.len() - 1].span);
+                let list = self.sites.expr(span, h::ExprKind::List(run, None));
+                self.joined(built, "concat", list)
+            }
+        }
+    }
+
+    fn joined(&mut self, built: h::Expr, method: &str, argument: h::Expr) -> h::Expr {
+        let span = built.span.through(argument.span);
         let method = self.symbols.intern(method);
-        Ok(self.sites.expr(
-            tree[rest].span,
-            h::ExprKind::Method(Box::new(front), method, after, vec![argument]),
-        ))
+        self.sites.expr(
+            span,
+            h::ExprKind::Method(Box::new(built), method, argument.span, vec![argument]),
+        )
     }
 
     /// See [`Self::expr`].
@@ -343,7 +366,7 @@ impl ClauseResolver<'_> {
             s::ExprKind::Wild | s::ExprKind::Equal(_) | s::ExprKind::Range { .. } => {
                 unreachable!("pattern syntax must appear only in a pattern")
             }
-            s::ExprKind::Ending(..) => {
+            s::ExprKind::Ending(..) | s::ExprKind::Spread(_) => {
                 unreachable!("a list's end appears only as the list's rest")
             }
             s::ExprKind::Tuple(members) => h::ExprKind::Tuple(

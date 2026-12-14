@@ -1,7 +1,0 @@
-error: this list cannot contain a second `*`
- --> a_list_has_one_rest_even_with_elements_after_it.fn:1:28
-  |
-1 | joined(xs, ys) -> [*xs, 0, *ys]
-  |                            ^
-  |
-  = help: join two lists with `concat`: `front.concat(back)`

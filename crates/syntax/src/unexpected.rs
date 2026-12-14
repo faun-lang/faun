@@ -79,10 +79,6 @@ impl Unexpected<'_> {
             Kind::Apart => self.apart(token),
             Kind::Nested => nested(token.span(), token.text(self.source)),
             Kind::Bar if self.expects("an expression") => self.misplaced_lambda(token),
-            Kind::Star if self.is_second_rest() => {
-                SyntaxError::new(token.span(), "this list cannot contain a second `*`")
-                    .help("join two lists with `concat`: `front.concat(back)`")
-            }
             Kind::RParen if self.is_unopened() => unopened(token, ")", "("),
             Kind::RBracket if self.is_unopened() => unopened(token, "]", "["),
             Kind::RBrace if self.is_unopened() => unopened(token, "}", "{"),
@@ -315,22 +311,6 @@ impl Unexpected<'_> {
         } else {
             error
         }
-    }
-
-    fn is_second_rest(&self) -> bool {
-        let Some(open) = self.opener() else {
-            return false;
-        };
-        let mut depth = 0_u32;
-        self.tokens[open].kind == Kind::LBracket
-            && self.tokens[open + 1..self.at].iter().any(|token| {
-                if token.kind.is_opening() {
-                    depth += 1;
-                } else if token.kind.is_closing() {
-                    depth = depth.saturating_sub(1);
-                }
-                depth == 0 && token.kind == Kind::Star
-            })
     }
 
     /// The index of the innermost bracket open before this token, within its
