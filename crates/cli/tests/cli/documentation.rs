@@ -46,6 +46,8 @@ fn documents_standard_library() {
     assert!(list.contains("<summary>Source</summary>"));
     assert!(read(&site.join("combinatorics/index.html")).contains(r#"href="../style.css""#));
     assert!(read(&site.join("search-index.js")).contains(r#"["List.map","List.html#map","#));
+    assert!(list.contains(r#"aria-controls="navigation""#));
+    assert!(read(&site.join("menu.js")).contains("aria-expanded"));
 }
 
 const BOXES: &str = "# Boxes.\n\nexport {Box, wrap}\n\nBox : [Box(Nat)].(\n  \
