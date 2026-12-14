@@ -704,10 +704,11 @@ impl Claims {
     }
 
     /// Give up a claim to `object`, which `last` gives up where it may be
-    /// the last.
+    /// the last. A leaf may hold a value laid out before the program runs,
+    /// which is left as it is without a call.
     fn give(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
         match self.counting {
-            Some(counting) => counting.give(b, object, last),
+            Some(counting) => counting.give_held(b, object, last),
             None => {
                 b.call(last, &[object.passed]);
             }
