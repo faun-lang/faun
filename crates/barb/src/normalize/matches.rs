@@ -2,7 +2,7 @@
 
 use crate::Operation::{Equals, LessThan};
 use crate::rules::{self, Rule, Step::Done};
-use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, Local, Range};
+use crate::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, Local, Range};
 
 use super::{BinaryCall, MatchStep, Matching, Rewrite, Scope, rebuilt};
 
@@ -25,12 +25,15 @@ type MatchRule<'a, 'l> = Rule<Rewrite<'a>, Scope, Matching<'l>, Atom>;
 /// scrutinee takes, the value a known sequence comes to, then one match
 /// where two turn tags into tags. Composing is left to a walk reading what
 /// is recognized, which may first ask the questions as one comparison.
-fn match_rules<'a, 'l>() -> [MatchRule<'a, 'l>; 4] {
+fn match_rules<'a, 'l>() -> [MatchRule<'a, 'l>; 5] {
     const fn always(_: &Rewrite<'_>) -> bool {
         true
     }
     const fn evaluates(rewrite: &Rewrite<'_>) -> bool {
         rewrite.rules.evaluates()
+    }
+    const fn reads_through(rewrite: &Rewrite<'_>) -> bool {
+        rewrite.rules.reads_through()
     }
     const fn recognises(rewrite: &Rewrite<'_>) -> bool {
         !matches!(rewrite.rules, super::Rules::Recognition)
@@ -40,6 +43,7 @@ fn match_rules<'a, 'l>() -> [MatchRule<'a, 'l>; 4] {
         Rule::new(evaluates, Rewrite::evaluated_match),
         Rule::new(recognises, Rewrite::composed),
         Rule::new(recognises, Rewrite::composed_within),
+        Rule::new(reads_through, Rewrite::through_built),
     ]
 }
 
@@ -335,6 +339,138 @@ impl Rewrite<'_> {
         self.written.truncate(scope.level);
         let arms = self.program.terms.store_arms(&found);
         Some(Done(self.push(Expr::Match(on, arms), scope)))
+    }
+
+    /// A match on a local another match wrote, each of whose arms only
+    /// builds a constructor, no two the same one, asks the other match's
+    /// question: each of its arms goes on to this match's arm for what it
+    /// built. So `get(i).ok_or(fallback)` reads the element or the fallback
+    /// without building the `Result`, which, read twice as `update` reads
+    /// it, would otherwise be built, and where too wide, in a cell. Nothing
+    /// is evaluated twice, and each arm of this match is written once.
+    fn through_built<'l>(
+        &mut self,
+        scope: &mut Scope,
+        site: &Matching<'l>,
+    ) -> Option<MatchStep<'l>> {
+        let level = site.scrutinee.0.index();
+        let Expr::Match(on, inner) = self.written_as(site.scrutinee)? else {
+            return None;
+        };
+        // A slice asked about again after a list is written would hold its
+        // buffer across the write, which then copies it.
+        if (level + 1..scope.level).any(|at| self.writes_sequence(Atom(Local::at(at)))) {
+            return None;
+        }
+        let inner = self.program.arms(inner).to_vec();
+        let outer = self.program.arms(site.arms).to_vec();
+        let mut known = self.built_once(&inner, &outer)?.into_iter();
+        let mut found = vec![];
+        for arm in &inner {
+            let fields = self.program.fields(arm.ctor).len();
+            // The arm's fields were bound at the level its match was
+            // written at, and are bound here at this one.
+            let mut locals: Vec<_> = (0..level).map(|at| Atom(Local::at(at))).collect();
+            locals.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
+            self.written.truncate(scope.level);
+            let body = self.body_with(scope.level + fields, |rewrite, arm_scope| {
+                for at in arm.body.bindings.range() {
+                    let binding = rewrite.program.terms.binding(at);
+                    let value = rewrite.expr(binding, &locals, arm_scope);
+                    locals.push(value);
+                }
+                let (ctor, built) = rewrite.built(arm.body.tail, &locals, &mut known, arm_scope);
+                let next = outer
+                    .iter()
+                    .find(|arm| arm.ctor == ctor)
+                    .expect("every constructor built has an arm");
+                rewrite.into(next.body, [site.locals, &built].concat(), arm_scope)
+            });
+            found.push(Arm {
+                ctor: arm.ctor,
+                body,
+            });
+        }
+        self.written.truncate(scope.level);
+        let arms = self.program.terms.store_arms(&found);
+        Some(Done(self.push(Expr::Match(on, arms), scope)))
+    }
+
+    /// The constructor `tail` builds and its fields, written here: a known
+    /// value's fields are the next of `known`.
+    fn built(
+        &mut self,
+        tail: ExprId,
+        locals: &[Atom],
+        known: &mut impl Iterator<Item = Vec<ConstId>>,
+        scope: &mut Scope,
+    ) -> (CtorId, Vec<Atom>) {
+        match self.program.expr(tail) {
+            Expr::Con(ctor, built) => (ctor, self.args(built, locals)),
+            Expr::Static(value) => {
+                let fields = known.next().expect("each known value was opened");
+                let built = fields
+                    .into_iter()
+                    .map(|field| self.push(Expr::Static(field), scope))
+                    .collect();
+                (self.program.constant(value).constructor(), built)
+            }
+            _ => unreachable!("every arm was seen to build a constructor"),
+        }
+    }
+
+    /// The fields of each known value `inner`'s arms answer with, where
+    /// every arm builds, without evaluating anything, a constructor `outer`
+    /// takes, no two the same one.
+    fn built_once(&mut self, inner: &[Arm], outer: &[Arm]) -> Option<Vec<Vec<ConstId>>> {
+        let mut taken = vec![false; outer.len()];
+        let mut known = vec![];
+        for arm in inner {
+            if !self
+                .program
+                .bindings(arm.body.bindings)
+                .iter()
+                .all(|&binding| self.nothing_built(binding))
+            {
+                return None;
+            }
+            let ctor = match self.program.expr(arm.body.tail) {
+                Expr::Con(ctor, _) => ctor,
+                Expr::Static(value) => {
+                    let (ctor, fields) = self.known_fields(value)?;
+                    known.push(fields);
+                    ctor
+                }
+                Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => return None,
+            };
+            let at = outer.iter().position(|arm| arm.ctor == ctor)?;
+            if std::mem::replace(&mut taken[at], true) {
+                return None;
+            }
+        }
+        Some(known)
+    }
+
+    /// Whether `atom` was written as a call that may write a list in place.
+    fn writes_sequence(&self, atom: Atom) -> bool {
+        use crate::SequenceOperation::{Append, Prepend, Replace, ReverseOnto};
+        matches!(
+            self.written_as(atom),
+            Some(Expr::Call(called, _)) if matches!(
+                self.recognised.sequences[called.index()],
+                Some(Append | Prepend | Replace | ReverseOnto)
+            )
+        )
+    }
+
+    /// Whether `expr` is a known value or a constructor without fields,
+    /// which allocate nothing however often they are written.
+    fn nothing_built(&self, expr: ExprId) -> bool {
+        match self.program.expr(expr) {
+            Expr::Static(_) => true,
+            Expr::Con(_, fields) => fields.is_empty(),
+            Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => false,
+        }
     }
 
     /// Whether `a` is below `b`, and if not whether it is `b`, is three

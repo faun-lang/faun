@@ -35,4 +35,4 @@ events
   result can be built in the region of parameter 2
 
 Destination calls
-start main! calling events at line 21 of sum.fn: result may build in a region owned here, reset after generated expression 25
+start main! calling events at line 21 of sum.fn: result may build in a region owned here, reset after generated expression 167
