@@ -60,6 +60,21 @@ pub(super) fn prefix(
         .then_some((Before::Wrapped(before, arm.ctor), built))
 }
 
+// The second operand can already be unwrapped, as for a literal.
+pub(super) fn extension(
+    program: &Program,
+    recognised: &Recognised,
+    id: ExprId,
+    level: usize,
+) -> Option<[usize; 2]> {
+    let (left, arm) = unwrap(program, id)?;
+    if let Some([first, second]) = concat(program, recognised, arm, level + 1) {
+        return (first.0.index() == level && second.0.index() < level)
+            .then_some([left.0.index(), second.0.index()]);
+    }
+    append(program, recognised, id, level, arm.ctor)
+}
+
 fn append(
     p: &Program,
     r: &Recognised,

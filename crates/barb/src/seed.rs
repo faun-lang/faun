@@ -32,26 +32,23 @@ use rustc_hash::FxHashMap as Map;
 /// building it.
 pub(crate) fn seed(program: &mut Program) {
     let recognised = program.recognised().clone();
-    let builders = Builders::of(program, &recognised);
+    let builders = Builders::of(program, &recognised, ResultKind::List);
     apply(program, &recognised, &builders, &Map::default());
 }
 
-/// Seed joins while their first and later steps are still visible, before fusion.
+/// Seed wrapped builders before fusion hides a join's first step.
 pub(crate) fn prefixes(program: &mut Program) {
     let recognised = program.recognised().clone();
     let joins: Map<_, _> = program
         .function_ids()
         .filter_map(|id| joins::Join::of(program, &recognised, id).map(|j| (id, j)))
         .collect();
-    if joins.is_empty() {
-        return;
+    let mut builders = Builders::of(program, &recognised, ResultKind::Wrapped);
+    // Only direct callers can use a join's seeded variant. It cannot
+    // justify a builder proof about an unchanged call in another body.
+    for (&id, join) in &joins {
+        builders.seeds[id.index()] = Some(join.acc);
     }
-    let builders = Builders {
-        seeds: program
-            .function_ids()
-            .map(|id| joins.get(&id).map(|j| j.acc))
-            .collect(),
-    };
     apply(program, &recognised, &builders, &joins);
 }
 
@@ -100,11 +97,17 @@ struct Builders {
     seeds: Vec<Option<usize>>,
 }
 
+#[derive(Clone, Copy)]
+enum ResultKind {
+    List,
+    Wrapped,
+}
+
 impl Builders {
-    fn of(program: &Program, recognised: &Recognised) -> Self {
+    fn of(program: &Program, recognised: &Recognised, kind: ResultKind) -> Self {
         let mut candidates: Vec<Vec<usize>> = program
             .function_ids()
-            .map(|id| candidates(program, recognised, id))
+            .map(|id| candidates(program, recognised, id, kind))
             .collect();
         // A definition is checked assuming every candidate left builds onto
         // its parameter, and one that does not is dropped, until all hold.
@@ -143,11 +146,25 @@ impl Builders {
 }
 
 /// The parameters of `id` holding a sequence of the type it returns.
-fn candidates(program: &Program, recognised: &Recognised, id: FnId) -> Vec<usize> {
+fn candidates(
+    program: &Program,
+    recognised: &Recognised,
+    id: FnId,
+    kind: ResultKind,
+) -> Vec<usize> {
     let function = program.function(id);
+    let list = match kind {
+        ResultKind::List => function.result,
+        ResultKind::Wrapped => {
+            let Some(wrapper) = super::single_field(program, function.result) else {
+                return Vec::new();
+            };
+            wrapper.field
+        }
+    };
     if function.body().is_none()
         || recognised.is_recognised(id)
-        || super::sequence::sequence(program, function.result).is_none()
+        || super::sequence::sequence(program, list).is_none()
     {
         return Vec::new();
     }
@@ -186,7 +203,7 @@ impl Check<'_> {
         let bindings = self.program.bindings(body.bindings);
         let mut holds = true;
         for (at, &binding) in bindings.iter().enumerate() {
-            match self.reading(binding, built) {
+            match self.reading(binding, built, base + at) {
                 Reading::Unread => {}
                 Reading::Extended => built.push(base + at),
                 Reading::Otherwise => {
@@ -204,13 +221,13 @@ impl Check<'_> {
                         self.returns_built(arm.body, level + fields, built)
                     })
                 }
-                _ => self.reading(body.tail, built) == Reading::Extended,
+                _ => self.reading(body.tail, built, base + bindings.len()) == Reading::Extended,
             };
         built.truncate(outer);
         holds
     }
 
-    fn reading(&self, expr: ExprId, built: &[usize]) -> Reading {
+    fn reading(&self, expr: ExprId, built: &[usize], level: usize) -> Reading {
         let is_built = |atom: &Atom| built.contains(&atom.0.index());
         match self.program.expr(expr) {
             Expr::Atom(atom) if is_built(&atom) => Reading::Extended,
@@ -221,6 +238,12 @@ impl Check<'_> {
                 match (read, onto) {
                     (0, _) => Reading::Unread,
                     (1, Some(onto)) if is_built(&args[onto]) => Reading::Extended,
+                    _ => Reading::Otherwise,
+                }
+            }
+            Expr::Match(on, _) if is_built(&on) => {
+                match joins::extension(self.program, self.recognised, expr, level) {
+                    Some([_, right]) if !built.contains(&right) => Reading::Extended,
                     _ => Reading::Otherwise,
                 }
             }
@@ -354,10 +377,12 @@ impl Seeding<'_> {
         let mut target = callee;
         args[seed] = match before {
             Before::Wrapped(prefix, ctor) => {
-                target = *self
-                    .variants
-                    .entry(callee)
-                    .or_insert_with(|| self.joins[&callee].variant(self.program, callee));
+                if let Some(join) = self.joins.get(&callee) {
+                    target = *self
+                        .variants
+                        .entry(callee)
+                        .or_insert_with(|| join.variant(self.program, callee));
+                }
                 self.wrap(prefix, ctor, locals, remaining, scope)
             }
             Before::List(list) => locals[list.0.index()],
@@ -421,7 +446,7 @@ impl Seeding<'_> {
     /// What `expr` puts before a list, and that list, where it is a join or
     /// a push.
     fn put_after(&self, expr: ExprId, level: usize) -> Option<(Before, Atom)> {
-        if !self.joins.is_empty() {
+        if matches!(self.program.expr(expr), Expr::Match(..)) {
             return joins::prefix(self.program, self.recognised, expr, level);
         }
         match self.program.expr(expr) {
@@ -462,42 +487,48 @@ impl Seeding<'_> {
         let Some(seed) = self.builders.seed(callee) else {
             return false;
         };
-        let bound = |atom: Atom| {
+        let definition = |atom: Atom| {
             let level = atom.0.index();
             level
                 .checked_sub(base)
                 .map_or_else(|| self.written[level], |at| Some(bindings[at]))
+                .map(|id| self.program.expr(id))
         };
-        let wrote = bound(self.program.atoms(args)[seed]);
+        let args = self.program.atoms(args);
+        let mut list = self.program.params(callee)[seed];
+        let mut value = definition(args[seed]);
         if let Before::Wrapped(_, ctor) = before {
-            let join = self.joins[&callee];
-            let definition = |atom| bound(atom).map(|id| self.program.expr(id));
-            // Limit seeding to direct producers. A join over existing
-            // pieces (including split views) can return a lone piece
-            // unchanged and let its caller concatenate both ends at once.
-            let input = definition(self.program.atoms(args)[join.input]);
-            if !matches!(input, Some(Expr::Call(..))) {
-                return false;
+            if let Some(join) = self.joins.get(&callee) {
+                // A split view can pass through a join unchanged.
+                let input = definition(args[join.input]);
+                let flag = definition(args[join.flag]);
+                if !matches!(input, Some(Expr::Call(..)))
+                    || join.wrapper != ctor
+                    || !matches!(flag, Some(Expr::Con(c, _)) if c == join.first)
+                {
+                    return false;
+                }
             }
-            let flag = definition(self.program.atoms(args)[join.flag]);
-            if join.wrapper != ctor || !matches!(flag, Some(Expr::Con(c, _)) if c == join.first) {
-                return false;
-            }
-            let Some(Expr::Con(_, fields)) = wrote.map(|id| self.program.expr(id)) else {
+            let Some(Expr::Con(wrapper, fields)) = value else {
                 return false;
             };
-            let list = definition(self.program.atoms(fields)[0]);
-            return matches!(list, Some(Expr::Con(_, args)) if args.is_empty());
+            if wrapper != ctor {
+                return false;
+            }
+            list = self.program.fields(ctor)[0];
+            value = definition(self.program.atoms(fields)[0]);
         }
-        let Some(shape) =
-            super::sequence::sequence(self.program, self.program.params(callee)[seed])
-        else {
+        self.is_empty_list(list, value)
+    }
+
+    fn is_empty_list(&self, list: super::TypeId, value: Option<Expr>) -> bool {
+        let Some(shape) = super::sequence::sequence(self.program, list) else {
             return false;
         };
-        wrote.is_some_and(|wrote| match self.program.expr(wrote) {
-            Expr::Con(ctor, _) => ctor == shape.empty,
-            Expr::Static(value) => self.program.constant(value).constructor() == shape.empty,
-            Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => false,
-        })
+        match value {
+            Some(Expr::Con(ctor, _)) => ctor == shape.empty,
+            Some(Expr::Static(id)) => self.program.constant(id).constructor() == shape.empty,
+            _ => false,
+        }
     }
 }
