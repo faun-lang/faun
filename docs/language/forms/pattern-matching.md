@@ -12,10 +12,20 @@ The [grammar](../../../crates/syntax/src/grammar.ebnf) states the forms.
 - **Where a pattern stands:** a clause's parameters, a test `value is
   pattern`, an arm of `value is ( … )`, a binding, and a lambda's
   parameters. A binding and a lambda's parameters cannot fail, so their
-  pattern must match every value it is passed.
-- **A pattern is spelled as the expression that builds its value.** Four
-  forms build nothing: a range `0..9`, `==name`, `name is pattern`, and a
-  list's end `[*init, last]`.
+  pattern must match every value it is passed: a name, a tuple, a wrapper
+  with one constructor, such as `|Box(n)|` or `|Point({x, y})|`, and any
+  nesting of those. A pattern that can fail, `|Ok(v)|` or one constructor of
+  several, is rejected; name the argument and test it on a line of the
+  body, `value is Ok(v) else return …`.
+- **A lambda's parameter may name the whole and destructure it,**
+  `|f is Finder(s)|`, as a clause's parameter may. A binding cannot, as in
+  `whole is P = value`, since a line of its own names the whole.
+- **A pattern is spelled as the expression that builds its value.** Three
+  forms build nothing: a range `0..9`, `==name`, and `name is pattern`. A
+  list's end `[*init, last]` matches the last elements, and builds a list by
+  appending them: `[*init, last]` is `init.append(last)`.
+- **A list pattern has one `*`.** A built list may copy several, `[*xs,
+  0, *ys]`, but a pattern with two could split a list more than one way.
 - **A name always binds,** and a pattern binds each name once. Alternatives,
   `A(n) | B(n)`, bind the same names at the same types.
 - **`==name` compares a part** with a name already bound, outside the
@@ -89,7 +99,16 @@ It may stand wherever an expression may.
 
 - **`condition else return value`** continues where the condition is true,
   with its names in scope below, and returns from the clause where it is
-  false.
+  false. To do something before leaving, return a block: its effect
+  lines run, and its last value is returned:
+
+  ```text
+  x is Ok(v) else return (
+    host.println!("bad")
+    host.exit!(2)
+  )
+  ```
+
 - **`if condition return value`** returns where the condition is true. The
   names the condition binds are in scope in the returned value only.
 
@@ -445,9 +464,12 @@ One spelling to learn, and a pattern is a picture of the value it matches:
 result. A value written by `to_str`, `Invalid(3)` or `[1, 2, 3]`, is also
 the pattern that matches it.
 
-The exceptions are the tests, which build nothing: ranges, `==name`, `name
-is pattern`, and a list's end, `[*init, last]`. That one is rejected where
-a list is built, with help to write `init.append(last)`.
+The exceptions are the tests, which build nothing: ranges, `==name` and
+`name is pattern`. A list's end, `[*init, last]`, builds the list it
+matches, as `init.append(last)` does, at the same cost: a list nothing else
+reads is appended in place. A built list may also copy several lists,
+`[*xs, *ys]` as `xs.concat(ys)`, which a pattern cannot match: where one
+list ends and the other begins would be ambiguous.
 
 ### Why does `=` bind again, as a shadow?
 

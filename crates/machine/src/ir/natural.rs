@@ -566,6 +566,40 @@ impl Library {
         )[0]
     }
 
+    /// Two immediates below the square root of half a word multiply to an
+    /// immediate, so only larger or named operands call the helper.
+    pub(super) fn product(&self, b: &mut Builder<'_>, a: ValueId, c: ValueId) -> ValueId {
+        let helper = self.require(Helper::Mul);
+        if self.small_paths == SmallPaths::Call {
+            return b.call_one(helper, &[a, c]);
+        }
+        let root = 1u64 << (self.half.trailing_zeros() / 2);
+        let x = b.convert(W, a);
+        let y = b.convert(W, c);
+        // A named operand sets the low bit of both together, and a large one
+        // puts them past twice the root.
+        let both = b.binary(Binary::Or, x, y);
+        let most = number(b, 2 * root - 1);
+        let over = lt(b, most, both);
+        let named = is_object(b, both);
+        let named = b.convert(W, named);
+        let slow = add(b, named, over);
+        b.if_(
+            slow,
+            &[A],
+            |b| {
+                let out = b.call_one(helper, &[a, c]);
+                b.yield_(&[out]);
+            },
+            |b| {
+                let half_x = b.shift(W, Direction::Down, x, 1);
+                let product = b.binary(Binary::Mul, half_x, y);
+                let encoded = b.convert(A, product);
+                b.yield_(&[encoded]);
+            },
+        )[0]
+    }
+
     /// Comparing immediates directly leaves a single comparison for a target
     /// branch.
     pub(super) fn compare(

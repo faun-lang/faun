@@ -67,7 +67,13 @@ impl Simplify<'_> {
             if b.class(left).fits(class, self.word) && b.class(right).fits(class, self.word) {
                 b.binary_at(class, Binary::Sub, left, right)
             } else {
-                let wide = self.word.widest(b.class(left), b.class(right));
+                // The difference is below the left operand, but may be below
+                // what either operand can be: `3109 - e` for `e` in
+                // `2151..4196` is under `958`.
+                let wide = self
+                    .word
+                    .widest(b.class(left), b.class(right))
+                    .down_to_zero();
                 let difference = b.binary_at(wide, Binary::Sub, left, right);
                 b.convert(class, difference)
             };

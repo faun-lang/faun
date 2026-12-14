@@ -449,7 +449,7 @@ fn managed_runtime(
 
 /// The one byte concatenation routine checks sums if any caller lacks a
 /// bound that fits the target word.
-fn concat_check(source: &Program, word_bits: u16) -> ByteConcat {
+fn concat_check(source: &Program, word_bits: u16) -> Option<ByteConcat> {
     let mut found = false;
     let mut checked = false;
     let mut decimal = false;
@@ -470,12 +470,14 @@ fn concat_check(source: &Program, word_bits: u16) -> ByteConcat {
                     .any(|&value| source.class(value).is_number());
         }
     }
-    match (found, decimal, checked) {
-        (false, _, _) => ByteConcat::Unused,
-        (true, true, checked) => ByteConcat::Decimal { checked, signed },
-        (true, false, true) => ByteConcat::Checked,
-        (true, false, false) => ByteConcat::Bounded,
-    }
+    found.then(|| ByteConcat {
+        checked,
+        decimal: decimal.then_some(if signed {
+            sequence::DECIMAL_FLAGS
+        } else {
+            sequence::DECIMAL_TAG
+        }),
+    })
 }
 
 /// Whether any value or signature in `source` is held at a class `is`
