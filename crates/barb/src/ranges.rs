@@ -76,7 +76,7 @@ fn numeric(
 ) -> super::numeric::Numeric {
     let mut numeric = super::numeric::extract(program, recognised, assumed);
     if !matches!(RELATIONAL_DOMAIN, RelationalDomain::Octagons) {
-        numeric.limit_sequence_results(program);
+        numeric.limit_sequences(program);
         numeric.read_external_records(program, assumed);
         numeric.slices = super::pieces::analyze(program, &|id| recognised.sequences[id.index()]);
         // The 16-bit emitter spent more cycles on the additional conversions.

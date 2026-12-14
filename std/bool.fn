@@ -5,32 +5,39 @@ import hasher {Hasher}
 export {Bool.*}
 
 Bool : [False, True].(
+  # `True` for `False`, and `False` for `True`.
   not : Bool -> Bool
   not(False) -> True
   not(True) -> False
   expect True.not() == False
 
+  # Whether both are `True`.
   and : (Bool, Bool) -> Bool
   and(True, True) -> True
   and(_, _) -> False
   expect True.and(False) == False
 
+  # Whether either is `True`.
   or : (Bool, Bool) -> Bool
   or(False, False) -> False
   or(_, _) -> True
   expect False.or(True) == True
 
+  # Whether exactly one is `True`.
   xor : (Bool, Bool) -> Bool
   xor(True, False) -> True
   xor(False, True) -> True
   xor(_, _) -> False
   expect True.xor(True) == False
 
+  # `yes` where `True`, `no` where `False`. Both are evaluated, as any
+  # arguments are.
   select : (Bool, a, a) -> a
   select(True, yes, _) -> yes
   select(False, _, no) -> no
   expect True.select("yes", "no") == "yes"
 
+  # 1 for `True`, 0 for `False`.
   to_nat : Bool -> Nat
   to_nat(False) -> 0
   to_nat(True) -> 1
@@ -39,6 +46,7 @@ Bool : [False, True].(
   # False before True.
   cmp : (Bool, Bool) -> Order
 
+  # `"True"` or `"False"`.
   to_str : Bool -> Str
 
   # `hasher` with `a` fed: as 0 or 1, its place.
