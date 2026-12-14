@@ -59,6 +59,8 @@ not needed.
 
 - [Concurrency](design/concurrency.md)
 - [Specializing by ownership](design/ownership-specialization.md)
+- [Lookups that cannot miss](design/lookups-that-cannot-miss.md): which
+  bindings the compiler proves cannot fail, and why only by type
 - [Faun and AI](design/ai-future.md)
 - [Tutorial plan](design/tutorial-plan.md): the chapters to write, in what
   format, and why
