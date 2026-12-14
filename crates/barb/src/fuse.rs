@@ -4,6 +4,8 @@
 //! Fusion can skip part of the producer when the consumer stops early, so both
 //! definitions must reach no bodyless calls.
 
+mod together;
+
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
@@ -33,6 +35,7 @@ fn apply(program: &mut Program, runs: Option<&[FnId]>) {
         producers: HashMap::default(),
         consumers: HashMap::default(),
         fused: HashMap::default(),
+        paired: HashMap::default(),
         prepends: HashMap::default(),
         as_lengths: HashMap::default(),
         within: FnId::at(0),
@@ -50,6 +53,12 @@ fn apply(program: &mut Program, runs: Option<&[FnId]>) {
         }
     }
     fusion.program.replace_bodies(bodies);
+    revisit(&mut fusion, count);
+    fusion.reading.dedup();
+    super::normalize::reinline(fusion.program, &fusion.reading);
+}
+
+fn revisit(fusion: &mut Fusion<'_>, count: usize) {
     // Visit newly fused definitions because their steps can contain further
     // producer and consumer calls.
     let mut read = count;
@@ -65,9 +74,6 @@ fn apply(program: &mut Program, runs: Option<&[FnId]>) {
             fusion.consumers.remove(&id);
         }
     }
-    // Inlining can restore a match extracted as a temporary consumer.
-    fusion.reading.dedup();
-    super::normalize::reinline(fusion.program, &fusion.reading);
 }
 
 /// Where revisiting stops in a program that had `count` definitions: a
@@ -188,6 +194,7 @@ struct Fusion<'a> {
     producers: HashMap<FnId, Option<Producer>>,
     consumers: HashMap<FnId, Option<Consumer>>,
     fused: HashMap<(FnId, FnId), FnId>,
+    paired: HashMap<(FnId, FnId), FnId>,
     prepends: HashMap<TypeId, FnId>,
     as_lengths: HashMap<TypeId, FnId>,
     within: FnId,
@@ -972,7 +979,7 @@ impl Fusion<'_> {
             types,
         };
         let result = self.rewrite_into(body, locals, &mut scope);
-        copy::close(self.program, scope, result.atom)
+        self.close(scope, result.atom)
     }
 
     #[expect(
@@ -1076,7 +1083,7 @@ impl Fusion<'_> {
                     result_type = Some(result.ty);
                     rebuilt.push(Arm {
                         ctor: arm.ctor,
-                        body: copy::close(self.program, arm_scope, result.atom),
+                        body: self.close(arm_scope, result.atom),
                     });
                 }
                 let arms = self.program.terms.store_arms(&rebuilt);

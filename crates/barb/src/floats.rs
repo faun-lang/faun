@@ -38,7 +38,7 @@ pub(super) fn wrapped(program: &Program, mut ty: TypeId) -> Option<(Vec<CtorId>,
 /// Record, on each definition whose code is a reference float routine,
 /// the IEEE 754 operation it computes.
 ///
-/// A candidate takes one or two values of the type it answers, a natural in
+/// A candidate takes one to three values of the type it answers, a natural in
 /// one or more one-field wrappers. Its [`fingerprint`] -- its code and all
 /// the code it reaches, as canonicalizing left it -- is looked up among the
 /// standard's own routines. A match is that routine, so it computes that
@@ -68,13 +68,13 @@ pub(super) fn recognise(program: &mut Program) {
     }
 }
 
-/// Whether `id` has the shape of a float operation: a body, taking one or
-/// two of the type it answers, which is a natural in one-field wrappers.
+/// Whether `id` has the shape of a float operation: a body, taking one to
+/// three of the type it answers, which is a natural in one-field wrappers.
 fn candidate(program: &Program, id: FnId) -> bool {
     let function = program.function(id);
     let params = program.params(id);
     function.body().is_some()
-        && (1..=2).contains(&params.len())
+        && (1..=3).contains(&params.len())
         && params.iter().all(|&ty| ty == function.result)
         && wrapped(program, function.result).is_some_and(|(wrappers, _)| !wrappers.is_empty())
 }
