@@ -304,6 +304,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
             self.record(term.expr, stored);
             return false;
         }
+        if !self.checked_length(term) {
+            self.record(term.expr, Bounds::NOTHING);
+            return false;
+        }
         let implied = self.result_implications.take();
         let record = self.result_record.take();
         let exact = match term.kind {
@@ -324,6 +328,19 @@ impl<D: Domain> FunctionWalk<'_, D> {
             self.relate(level, term);
         }
         self.record(term.expr, self.state.values[level]);
+        true
+    }
+
+    /// A checked length constrains the input only after the call returns.
+    /// Keep the original bound on the expression that computed it.
+    fn checked_length(&mut self, term: &Term) -> bool {
+        if let Kind::Call(call) = &term.kind
+            && let Evaluation::Capped(cap) = self.numeric.functions[call.callee].evaluation
+            && cap.high.is_some()
+        {
+            self.state.narrowed.clear();
+            return self.narrow(call.args[0], cap) && self.backward();
+        }
         true
     }
 
@@ -1656,6 +1673,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 let stored = self.state.values[at];
                 let holds = match self.defined[at] {
                     Some(Defined::Copy(from)) => self.narrow(from, stored),
+                    Some(Defined::Operation(Operation::Mul, a, b)) if a == b => {
+                        self.narrow(a, crate::backward::square_root(stored))
+                    }
                     Some(Defined::Operation(op, a, b)) => crate::backward::operands(
                         op,
                         stored,
