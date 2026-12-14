@@ -29,7 +29,7 @@ fn census_keeps_stdout_and_balances_a_growing_list() {
     );
     assert_eq!(
         output.stdout,
-        format!("500000 {}\n", 499999 % 251).as_bytes()
+        format!("500000 {}\n", 499_999 % 251).as_bytes()
     );
     let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert!(report["peak_live"]["mapped"].as_u64().unwrap() > 0);
