@@ -1481,3 +1481,31 @@ fn keeps_the_order_of_globals_all_written() {
     );
     assert_eq!(packed.globals(), p.globals());
 }
+
+#[test]
+fn dropping_a_call_result_removes_the_store_only_that_result_reads() {
+    use super::{Offset, Width};
+    let (mut p, main) = Program::new("main");
+    let pair = p.declare("pair", &[], &[Class::Word; 2]);
+    let globals = [p.global(&[0; 8]), p.global(&[0; 8])];
+    p.define(pair, |b, _| {
+        let words = globals.map(|data| {
+            let at = b.address_of(data);
+            b.load(Width::Word, at, Offset::Words(0))
+        });
+        b.ret(&words);
+    });
+    p.define(main, |b, _| {
+        for (data, value) in globals.into_iter().zip([17, 42]) {
+            let at = b.address_of(data);
+            let word = b.constant(Class::Word, value);
+            b.store(Width::Word, at, Offset::Words(0), word);
+        }
+        let words = b.call(pair, &[]);
+        b.ret(&words[1..]);
+    });
+    let swept = super::prune::prune(&p);
+    assert_eq!(returns(&swept), BigUint::from(42_u8));
+    assert_eq!(count(&swept, |op| matches!(op, Op::Store { .. })), 1);
+    assert_eq!(swept.globals().len(), 8);
+}

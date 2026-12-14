@@ -175,7 +175,7 @@ impl Program {
             (None, Some(_)) => out.push('\n'),
         }
         if let Some(analysis) = notes {
-            analysis.write_facts(id, "  # ", out);
+            analysis.write_facts(id, out);
         }
         if let (None, Some(body)) = (operation, body) {
             let locals = self.parameter_names(id).map(str::to_owned).collect();

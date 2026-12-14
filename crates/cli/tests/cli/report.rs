@@ -137,6 +137,16 @@ fn shows_host_calls_on_request() {
 fn distinguishes_proven_in_place_updates_from_runtime_checks() {
     let unique = report("x86_64-linux", "unique");
     let shared = report("x86_64-linux", "shared");
+    assert!(
+        unique.contains("Mutation: in place on unique buffer"),
+        "{unique}"
+    );
+    assert!(
+        unique.contains("Buffer copies: if shared on loop entry"),
+        "{unique}"
+    );
+    assert!(shared.contains("Mutation: in place if unique"), "{shared}");
+    assert!(shared.contains("Buffer copies: if shared,"), "{shared}");
     let proved = "replace in place (unique buffer proved)";
     let checked = "replace in place if unique, copy if shared";
     assert!(
@@ -147,4 +157,120 @@ fn distinguishes_proven_in_place_updates_from_runtime_checks() {
         shared.contains(checked) && !shared.contains(proved),
         "{shared}"
     );
+}
+
+#[test]
+fn distinguishes_local_storage_from_callee_and_host_effects() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/reuse.fn");
+    let only = |name| report_file("x86_64-linux", &source, &["--only", name]);
+    let main = only("main!");
+    assert!(
+        main.contains("Faun heap allocation: possible via build"),
+        "{main}"
+    );
+    assert!(
+        main.contains("Mutation: reuse cell if unshared via bump"),
+        "{main}"
+    );
+    assert!(
+        main.contains("Host effects: unknown via argument_count"),
+        "{main}"
+    );
+    assert!(!main.contains("Storage:"), "{main}");
+
+    let bump = only("bump");
+    assert!(bump.contains("Faun heap allocation: possible\n"), "{bump}");
+    assert!(
+        bump.contains("Mutation: reuse cell if unshared\n"),
+        "{bump}"
+    );
+    let total = only("total");
+    assert!(total.contains("Faun heap allocation: none"), "{total}");
+    assert!(total.contains("Mutation: none"), "{total}");
+    assert!(!total.contains("Host effects:"), "{total}");
+}
+
+#[test]
+fn selects_one_layout_or_contract_and_its_call_sites() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
+    let query = |flags: &[&str]| report_file("x86_64-linux", &source, flags);
+    assert_eq!(
+        query(&["--only", "main!"]),
+        query(&["--only", "start main!"])
+    );
+    let layout = query(&["--only", "Tree"]);
+    assert!(layout.contains("Tree: cell, 8 bytes"), "{layout}");
+    assert!(
+        layout.contains("region constructor 1 holds 16 bytes"),
+        "{layout}"
+    );
+    assert!(
+        !layout.contains("Functions") && !layout.contains("U8: scalar"),
+        "{layout}"
+    );
+    let function = query(&["--only", "tree"]);
+    assert!(function.contains("Functions\ntree\n"), "{function}");
+    assert!(
+        function.contains("Storage: allocate node in region"),
+        "{function}"
+    );
+    assert!(function.contains("calling tree at"), "{function}");
+    assert!(
+        !function.contains("Types") && !function.contains("tree reader"),
+        "{function}"
+    );
+    let host = query(&["--runtime", "--only", "argument_count"]);
+    assert!(
+        host.contains("argument_count\n") && host.contains("by the host"),
+        "{host}"
+    );
+}
+
+#[test]
+fn rejects_retired_facts_views_and_missing_definitions() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
+    for (flags, expected) in [
+        (&["facts"][..], "facts"),
+        (&["report", "--facts"], "--facts"),
+        (&["report", "--only", "missing"], "missing"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_faun"))
+            .args(flags)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{result:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(expected),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn reporting_preserves_machine_contracts_and_operations() {
+    use faun_machine::targets::Target;
+    use faun_x86_64_linux::X86_64Linux;
+    let routines = X86_64Linux.routines();
+    for name in ["returned-pieces", "tree", "family"] {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/report/{name}.fn"));
+        let program =
+            faun_frontend::lower_to_barb(&source, &faun_driver::platform(&X86_64Linux)).unwrap();
+        let optimized = faun_driver::optimize(program, &X86_64Linux);
+        let ordinary = faun_machine::lower_to_machine_ir(&optimized, &routines).unwrap();
+        let reported = faun_machine::lower_to_machine_ir_reported(
+            &optimized,
+            &routines,
+            &mut faun_machine::ir::Report::default(),
+        )
+        .unwrap();
+        assert_eq!(ordinary.render(), reported.render(), "{name}");
+        assert_eq!(ordinary.functions().len(), reported.functions().len());
+        for (left, right) in ordinary.functions().iter().zip(reported.functions()) {
+            assert_eq!(left.contract, right.contract, "{name}");
+        }
+    }
 }

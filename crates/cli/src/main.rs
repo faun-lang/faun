@@ -84,11 +84,6 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
         Command::Time { source, target } => timing::time(&source, target, reports)?,
         Command::ListPasses => emit::list_passes(),
         Command::Emit(command) => emit::emit(&command)?,
-        Command::Facts {
-            target,
-            source,
-            only,
-        } => emit::facts(&source, target, only.as_deref())?,
         Command::Report(command) => return report::report(command, reports),
         Command::Bundle {
             target,

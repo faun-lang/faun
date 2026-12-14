@@ -1,6 +1,6 @@
 //! Recognize the decimal recurrence before sequence operations are lowered.
 
-use barb::{Atom, Body, CtorId, Expr, ExprId, Facts, FnId, Operation, Program, TypeShape};
+use crate::{Atom, Body, CtorId, Expr, ExprId, Facts, FnId, Operation, Program, TypeShape};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Value {
@@ -15,13 +15,21 @@ enum Value {
     Piece,
 }
 
-pub(super) fn prepends_decimal(program: &Program, facts: &Facts, function: FnId) -> bool {
+impl Facts {
+    /// Whether this definition prepends the decimal digits of its first argument.
+    #[must_use]
+    pub fn prepends_decimal(&self, program: &Program, function: FnId) -> bool {
+        prepends_decimal(program, self, function)
+    }
+}
+
+fn prepends_decimal(program: &Program, facts: &Facts, function: FnId) -> bool {
     let [number, seed] = program.params(function) else {
         return false;
     };
     if *seed != program.function(function).result
         || !matches!(
-            barb::type_shape(program, *number),
+            crate::type_shape(program, *number),
             TypeShape::Natural { .. }
         )
     {
@@ -32,14 +40,14 @@ pub(super) fn prepends_decimal(program: &Program, facts: &Facts, function: FnId)
         element,
         recursive,
         ..
-    } = barb::type_shape(program, *seed)
+    } = crate::type_shape(program, *seed)
     else {
         return false;
     };
-    let Some(barb::SingleField {
+    let Some(crate::SingleField {
         constructor: byte,
         field,
-    }) = barb::single_field(program, element)
+    }) = crate::single_field(program, element)
     else {
         return false;
     };
@@ -161,7 +169,7 @@ impl Decimal<'_> {
         let Expr::Static(id) = self.program.expr(expr) else {
             return None;
         };
-        let barb::ConstantView::Natural(number) = self.program.constant(id).view() else {
+        let crate::ConstantView::Natural(number) = self.program.constant(id).view() else {
             return None;
         };
         number.try_u64().ok()

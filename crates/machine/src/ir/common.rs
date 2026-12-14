@@ -12,12 +12,10 @@ use rustc_hash::FxHashMap as HashMap;
 
 use barb::float::Float;
 
-use super::{
-    Binary, Builder, Class, DataId, Direction, Op, Program, RegionId, Relation, ValueId, rewrite,
-};
+use super::{Binary, Class, DataId, Direction, Op, Program, RegionId, Relation, ValueId, rewrite};
 
 /// Bound the temporary table even in a very large straight-line region.
-const MAX_EXPRESSIONS: usize = 1024;
+pub(super) const MAX_EXPRESSIONS: usize = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Expression {
@@ -30,67 +28,25 @@ enum Expression {
     Count(barb::BitCount, ValueId),
 }
 
-pub(super) fn common(source: &Program) -> Program {
-    let mut regions = vec![RegionId::at(0); source.values_count()];
-    for (id, _) in source.regions.iter_enumerated() {
-        for (_, results) in source.walk(id) {
-            for &value in results {
-                regions[value.index()] = id;
-            }
-        }
+pub(super) fn common(mut program: Program) -> Program {
+    let mut pass = Common {
+        canonical: (0..program.values_count()).map(ValueId::at).collect(),
+        replacements: rewrite::Replacements::default(),
+        constants: HashMap::default(),
+        naturals: HashMap::default(),
+        nearby: HashMap::default(),
+        last: None,
+        lasting: HashMap::default(),
+        added: Vec::new(),
+    };
+    for body in program.bodies() {
+        pass.region(&program, body);
     }
-    rewrite::rebuild(
-        source,
-        &mut Common {
-            regions,
-            nesting: Nesting::of(source),
-            open: Vec::new(),
-            canonical: (0..source.values_count()).map(ValueId::at).collect(),
-            constants: HashMap::default(),
-            naturals: HashMap::default(),
-            nearby: HashMap::default(),
-            lasting: HashMap::default(),
-            added: Vec::new(),
-        },
-    )
+    pass.replacements.apply(&mut program);
+    program
 }
 
 type Key = (Class, Expression);
-
-/// Which region each region is written in.
-struct Nesting {
-    parents: Vec<Option<RegionId>>,
-}
-
-impl Nesting {
-    fn of(source: &Program) -> Self {
-        let mut parents = vec![None; source.regions.len()];
-        for (parent, _) in source.regions.iter_enumerated() {
-            for (op, _) in source.walk(parent) {
-                let children = match *op {
-                    Op::If {
-                        then_region,
-                        else_region,
-                        ..
-                    } => [Some(then_region), Some(else_region)],
-                    Op::Loop { body, .. } => [Some(body), None],
-                    _ => [None, None],
-                };
-                for child in children.into_iter().flatten() {
-                    parents[child.index()] = Some(parent);
-                }
-            }
-        }
-        Self { parents }
-    }
-
-    fn is_around(&self, outer: RegionId, inner: RegionId) -> bool {
-        std::iter::successors(self.parents[inner.index()], |&region| {
-            self.parents[region.index()]
-        })
-        .any(|region| region == outer)
-    }
-}
 
 /// How far a calculation is shared.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -106,8 +62,8 @@ impl Reach {
     /// across a branch: a call or a branch once legalized, or a slow
     /// instruction. Sharing every comparison, sum and renaming conversion
     /// that far made x86-64 images 1.3% larger, the largest functions 10%.
-    fn of(rebuild: &rewrite::Rebuild<'_>, op: Op) -> Self {
-        let is_natural = |value: ValueId| rebuild.source().class(value) == Class::Natural;
+    fn of(source: &Program, op: Op) -> Self {
+        let is_natural = |value: ValueId| source.class(value) == Class::Natural;
         let costly = match op {
             Op::Binary { op, .. } => matches!(
                 op,
@@ -122,17 +78,9 @@ impl Reach {
     }
 }
 
-/// A region being rewritten, and where in `added` its expressions begin.
-struct Open {
-    region: RegionId,
-    added_from: usize,
-}
-
 struct Common {
-    regions: Vec<RegionId>,
-    nesting: Nesting,
-    /// The region being rewritten, last, and those around it.
-    open: Vec<Open>,
+    replacements: rewrite::Replacements,
+    last: Option<RegionId>,
     /// Source IDs used only as expression keys, never as replacement code.
     canonical: Vec<ValueId>,
     constants: HashMap<(Class, u64), ValueId>,
@@ -144,33 +92,35 @@ struct Common {
     /// than a register.
     lasting: HashMap<Key, ValueId>,
     /// The keys of `lasting`, in the order they were added.
-    added: Vec<Key>,
+    added: Vec<(RegionId, Key)>,
 }
 
 impl Common {
-    /// Forget what the regions left since the last instruction calculated.
-    fn enter(&mut self, region: RegionId) {
-        if self.open.last().is_some_and(|last| last.region == region) {
-            return;
+    fn region(&mut self, source: &Program, id: RegionId) {
+        for (&op, results) in source.walk(id) {
+            match op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    self.region(source, then_region);
+                    self.region(source, else_region);
+                }
+                Op::Loop { body, .. } => self.region(source, body),
+                _ => {
+                    if let &[result] = results {
+                        self.consider(source, id, op, result);
+                    }
+                }
+            }
         }
-        self.nearby.clear();
-        while let Some(last) = self.open.last() {
-            if last.region == region {
-                return;
-            }
-            if self.nesting.is_around(last.region, region) {
-                break;
-            }
-            let from = last.added_from.min(self.added.len());
-            for key in self.added.drain(from..) {
-                self.lasting.remove(&key);
-            }
-            self.open.pop();
+        // Tag entries by their owner rather than saving a stack length:
+        // reaching the size limit can clear the table inside a nested arm.
+        while self.added.last().is_some_and(|&(owner, _)| owner == id) {
+            let (_, key) = self.added.pop().expect("entry in this region");
+            self.lasting.remove(&key);
         }
-        self.open.push(Open {
-            region,
-            added_from: self.added.len(),
-        });
     }
 
     const fn table(&mut self, reach: Reach) -> &mut HashMap<Key, ValueId> {
@@ -179,25 +129,16 @@ impl Common {
             Reach::Nearby => &mut self.nearby,
         }
     }
-}
 
-impl rewrite::Pass for Common {
     #[expect(
         clippy::too_many_lines,
         reason = "one exhaustive key construction and region-local lookup"
     )]
-    fn op(
-        &mut self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        op: Op,
-        results: &[ValueId],
-    ) -> bool {
-        let [result] = *results else { return false };
-        let class = rebuild.source().class(result);
+    fn consider(&mut self, source: &Program, region: RegionId, op: Op, result: ValueId) {
+        let class = source.class(result);
         if let Op::NaturalConstant(data) = op {
             self.canonical[result.index()] = *self.naturals.entry(data).or_insert(result);
-            return false;
+            return;
         }
         if let Op::Constant { value } = op {
             // Equal constants identify equal expressions, but keep each
@@ -208,10 +149,10 @@ impl rewrite::Pass for Common {
             }
             self.canonical[result.index()] =
                 *self.constants.entry((class, value)).or_insert(result);
-            return false;
+            return;
         }
         if !matches!(class, Class::Bounded(_) | Class::Word | Class::Address) {
-            return false;
+            return;
         }
         let value = |value: ValueId| self.canonical[value.index()];
         let expression = match op {
@@ -229,7 +170,7 @@ impl rewrite::Pass for Common {
                 by,
             } => Expression::Shift(direction, value(from), by),
             Op::Float { float, operands } => {
-                let operands = rebuild.source().values(operands);
+                let operands = source.values(operands);
                 Expression::Float(
                     float,
                     value(operands[0]),
@@ -238,16 +179,18 @@ impl rewrite::Pass for Common {
             }
             Op::Count { count, value: from } => Expression::Count(count, value(from)),
             // Loads, allocations and calls are deliberately not candidates.
-            _ => return false,
+            _ => return,
         };
-        self.enter(self.regions[result.index()]);
+        if self.last != Some(region) {
+            self.nearby.clear();
+            self.last = Some(region);
+        }
         let key = (class, expression);
-        let reach = Reach::of(rebuild, op);
+        let reach = Reach::of(source, op);
         if let Some(&previous) = self.table(reach).get(&key) {
             self.canonical[result.index()] = self.canonical[previous.index()];
-            rebuild.stands_for(result, rebuild.value(previous));
+            self.replacements.record(result, previous);
         } else {
-            rebuild.copy(b, op, results, self);
             if self.table(reach).len() == MAX_EXPRESSIONS {
                 self.table(reach).clear();
                 if reach == Reach::Lasting {
@@ -256,9 +199,8 @@ impl rewrite::Pass for Common {
             }
             self.table(reach).insert(key, result);
             if reach == Reach::Lasting {
-                self.added.push(key);
+                self.added.push((region, key));
             }
         }
-        true
     }
 }

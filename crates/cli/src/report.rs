@@ -12,6 +12,7 @@ pub(crate) fn report(command: ReportCommand, reports: Reports) -> Result<ExitCod
         target,
         source,
         runtime,
+        only,
     } = command;
     let checked = faun_frontend::lower_to_barb_using(
         &source,
@@ -24,7 +25,15 @@ pub(crate) fn report(command: ReportCommand, reports: Reports) -> Result<ExitCod
         report.include_runtime();
     }
     faun_driver::report(barb, target, &mut report)?;
+    if let Some(name) = only.as_deref() {
+        report = report.only(name).ok_or_else(|| missing(name))?;
+    }
     println!("Target {}", target.name());
     print!("{report}");
     Ok(ExitCode::SUCCESS)
+}
+
+fn missing(name: &str) -> Diagnostic {
+    Diagnostic::new(format!("no type or function named `{name}` in this report"))
+        .help("run faun report without --only to list all names")
 }

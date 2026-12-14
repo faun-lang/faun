@@ -14,10 +14,11 @@ pub(super) use list::{CAPACITY, Header, element_at};
 pub(super) use stored::StoredLists;
 mod switches;
 
-pub use report::Report;
 pub(super) use report::describe_values;
+pub use report::{FunctionReport, MemoryEffect, Report, StorageSite};
 pub(super) use switches::TAG_IN_ADDRESS;
 
+use barb::peeled;
 use std::collections::BTreeSet;
 
 use super::cell;
@@ -474,14 +475,4 @@ fn summed(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> {
         );
     }
     Some(sum)
-}
-
-pub(super) fn peeled(program: &barb::Program, mut id: barb::TypeId) -> Option<barb::TypeId> {
-    for _ in 0..=program.types().len() {
-        match barb::type_shape(program, id) {
-            barb::TypeShape::Wrapper { field, .. } => id = field,
-            _ => return Some(id),
-        }
-    }
-    None
 }

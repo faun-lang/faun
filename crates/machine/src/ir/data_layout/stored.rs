@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use barb::{CtorId, Facts, Program, TypeId, TypeShape};
 
-use super::families::{self, SiteLabel, StoredBounds};
 use super::{Storage, StoredList, switches};
 use crate::ir::lower::byte_stored;
+use barb::list_flow::{self, SiteLabel, StoredBounds};
 
 #[derive(Default)]
 pub(in crate::ir) struct StoredLists {
@@ -43,7 +43,7 @@ impl StoredLists {
         if !enabled && report.is_none() {
             return Self::default();
         }
-        let stores = families::evidence(program, facts, length_limit);
+        let stores = list_flow::evidence(program, facts, length_limit);
         if let Some(report) = report {
             report.trace_families(program, stores.families);
         }

@@ -187,26 +187,22 @@ fn time_reports_one_compilation_in_order() {
 }
 
 #[test]
-fn inspect_tree_facts_with_or_without_the_definition() {
+fn annotates_types_and_functions_in_optimized_barb() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
     let query = |args: &[&str]| {
         let result = faun(args, &path, &[], b"");
         assert_eq!(result.status, Some(0), "{}", result.stderr);
         result.stdout
     };
-    let facts = query(&["facts", "--only", "tree"]);
-    assert!(facts.contains("fn tree\n  pure\n  tree builder"), "{facts}");
-    assert!(!facts.contains("fn size"), "{facts}");
-    let ty = query(&["facts", "--only", "Tree"]);
-    assert!(ty.contains("Node field 1 (Tree): tag 0..1"), "{ty}");
-    assert!(!ty.contains("fn tree"), "{ty}");
+    let all = query(&["emit", "barb", "--facts"]);
+    assert!(all.contains("# Node field 1 (Tree): tag 0..1"), "{all}");
     let annotated = query(&["emit", "barb", "--only", "tree", "--facts"]);
-    for fact in facts.lines().skip(2) {
-        assert!(
-            annotated.contains(&format!("# {}", fact.trim())),
-            "{annotated}"
-        );
-    }
+    assert!(
+        annotated.contains("# pure\n  # tree builder"),
+        "{annotated}"
+    );
+    assert!(annotated.contains("# result: tag 0..1"), "{annotated}");
+    assert!(!annotated.contains("tree reader"), "{annotated}");
     assert!(annotated.contains("Leaf  # tag 0"), "{annotated}");
     assert!(annotated.contains("Nat.div(v0, 2)"), "{annotated}");
 }
@@ -225,10 +221,10 @@ fn avoids_applying_facts_to_another_program() {
                 .contains("--facts requires final optimized Barb")
         );
     }
-    let result = inspect(&["facts", "--only", "cubes"]);
+    let result = inspect(&["emit", "barb", "--facts", "--only", "cubes"]);
     assert_ne!(result.status, Some(0));
     assert!(
-        result.stderr.contains("no type or function named `cubes`"),
+        result.stderr.contains("no definition named `cubes`"),
         "{}",
         result.stderr
     );

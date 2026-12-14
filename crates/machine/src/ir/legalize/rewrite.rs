@@ -5,6 +5,7 @@ use super::{
     natural, region, representation, sequence, word,
 };
 use crate::ir::cell::{Built, CodeTag, Families, Family};
+use crate::ir::data_layout::StorageSite as Storage;
 use crate::ir::model::Comparison;
 use crate::ir::reserved::{Counted, End};
 use crate::ir::reuse::{Reuse, Site};
@@ -60,6 +61,8 @@ enum BufferOwnership {
 }
 
 pub(super) struct Pass<'a> {
+    // Collect the selected operations for one function only when reporting.
+    pub(super) sites: Option<RefCell<Vec<Storage>>>,
     pub(super) byte_borrows: crate::ir::data_layout::ByteBorrows,
     pub(super) checked_words: crate::ir::bounds::CheckedWords,
     pub(super) read_room: Option<InputStorage>,
@@ -223,7 +226,18 @@ impl Pass<'_> {
     }
 
     /// Rebuild every function body into `output`.
-    pub(super) fn define_bodies(&self, output: &mut Program) {
+    fn record(&self, site: Storage) {
+        if let Some(sites) = &self.sites {
+            sites.borrow_mut().push(site);
+        }
+    }
+
+    pub(super) fn define_bodies(
+        &mut self,
+        output: &mut Program,
+        mut report: Option<&mut crate::ir::Report>,
+    ) {
+        self.sites = report.as_ref().map(|_| RefCell::default());
         for (id, function) in self.source.functions.iter_enumerated() {
             let Some(body) = function.body() else {
                 continue;
@@ -245,11 +259,17 @@ impl Pass<'_> {
                     forest.handle.set(handle);
                 }
                 if let Some(map) = self.reusable_map(id, body) {
+                    self.record(Storage::Map);
                     self.map(b, body, params, map);
                 } else {
                     self.region(b, body, params);
                 }
             });
+            if let (Some(report), Some(sites)) = (&mut report, &mut self.sites) {
+                for site in sites.get_mut().drain(..) {
+                    report.site(id, site);
+                }
+            }
         }
     }
 
@@ -457,13 +477,17 @@ impl Pass<'_> {
                 return self.shapes.header.tagged(b, block, tag, 0);
             }
             CellForm::Region => {
+                self.record(Storage::Region);
                 let bytes = region::node_bytes(packed, self.shapes.header);
                 let bytes = b.constant(Class::Word, bytes);
                 let node = b.call_one(self.chunks.expect("region constructor").allocate, &[bytes]);
                 self.store_header(b, node, constructor);
                 node
             }
-            CellForm::Counted => self.new_cell(b, constructor),
+            CellForm::Counted => {
+                self.record(Storage::Counted);
+                self.new_cell(b, constructor)
+            }
         };
         let fields = self.fields_at();
         Self::store_leaves(b, Payload::new(object, fields), packed, claimed);
@@ -605,6 +629,7 @@ impl Pass<'_> {
         if fields.is_empty() {
             return b.constant(Class::Address, 0);
         }
+        self.record(Storage::Region);
         let packed = self.shapes.packed(shape);
         // Even fields requiring zero bits must yield a non-null pointer.
         let size = packed.size.max(1).next_multiple_of(self.word_bytes);
@@ -777,6 +802,7 @@ impl Pass<'_> {
         let forest = self.forest.as_ref()?;
         let buffers = forest.runtime.buffers?;
         (self.source.class(old) == Class::Buffer(forest.plan.buffer)).then(|| {
+            self.record(Storage::Regional);
             buffers
                 .append_cell(b, forest.address(), sequence, claimed[0])
                 .to_vec()
@@ -799,8 +825,10 @@ impl Pass<'_> {
             .as_ref()
             .expect("buffer helpers were requested");
         let [room, start, element] = if matches!(ownership, BufferOwnership::Unique) {
+            self.record(Storage::AppendUnique);
             sequences.after_unique(b, element, sequence)
         } else {
+            self.record(Storage::Extend);
             sequences.after(b, element, sequence)
         };
         Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
@@ -830,11 +858,13 @@ impl Pass<'_> {
             .expect("buffer helpers were requested");
         let Some(unchanged) = self.unique.replaced.get(&result) else {
             let typed = self.element(operands[0], shape);
+            self.record(Storage::Replace);
             let [owned, front, element] = sequences.replace(b, typed, sequence, index);
             Self::store_leaves(b, Payload::new(element, 0), packed, &claimed);
             return [owned, front];
         };
         let typed = self.element(operands[0], shape);
+        self.record(Storage::ReplaceUnique);
         let [owned, front, element] = sequences.replace_unique(b, typed, sequence, index);
         if packed.has_stored() {
             Self::store_leaves(b, Payload::new(element, 0), packed, &claimed);
@@ -891,6 +921,7 @@ impl Pass<'_> {
             let element = self.element(params[at.buffer], shape);
             let (start, len) = (word(b, initial[at.start]), word(b, initial[at.len]));
             let sequence = BufferSlice::new(initial[at.buffer], start, len);
+            self.record(Storage::LoopCopy);
             let [owned, front] = match by {
                 Rewrite::Replacing => sequences.own(b, element, sequence),
                 Rewrite::Appending => sequences.own_to_append(b, element, sequence),
@@ -934,6 +965,7 @@ impl Pass<'_> {
         let sequence = BufferSlice::new(initial[at], start, len);
         let params = self.source.values(self.source.region(body).params);
         let element = self.element(params[at], shape);
+        self.record(Storage::Reserve);
         let [room, front] = sequences.reserved(b, element, sequence, count, end);
         initial[at] = room;
         initial[at + 1] = if b.class(initial[at + 1]) == Class::Word {
@@ -980,6 +1012,7 @@ impl Pass<'_> {
         claimed: &[ValueId],
     ) -> Vec<ValueId> {
         let packed = self.shapes.packed(shape);
+        self.record(Storage::ReservedWrite);
         let (front, at) = match end {
             End::Front => {
                 let one = b.constant(Class::Word, 1);
@@ -1632,7 +1665,10 @@ impl Pass<'_> {
             Op::Constant { value } => b.constant(self.source.class(results[0]), value),
             Op::NaturalConstant(data) => b.natural_constant_at(data),
             Op::AddressOf(data) => b.address_of(data),
-            Op::Frame { bytes, align } => b.frame(bytes, align),
+            Op::Frame { bytes, align } => {
+                self.record(Storage::Frame);
+                b.frame(bytes, align)
+            }
             Op::Select {
                 condition,
                 then,
@@ -1648,11 +1684,13 @@ impl Pass<'_> {
                     && self.source.class(results[0]) == Class::Cell(forest.plan.cell)
                     && !fields.is_empty() =>
             {
+                self.record(Storage::Destination);
                 self.forest_cell(b, forest, results[0], tag, shape, fields)
             }
             Op::Cell { tag, fields, shape }
                 if let Some(site) = self.reuse.built.get(&results[0]) =>
             {
+                self.record(Storage::ReuseCell);
                 let block = self.blocks.borrow()[site];
                 let constructor = self.constructor(results[0], tag, shape);
                 self.construct_in(b, block, constructor, self.source.values(fields))
@@ -1682,12 +1720,14 @@ impl Pass<'_> {
                 .destination_empty(b, results[0])
                 .unwrap_or_else(|| self.shapes.statics.address(b, id)),
             Op::BufferRepeat { operands, shape } => {
+                self.record(Storage::Repeat);
                 let operands = self.source.values(operands);
                 let count = word(b, v(operands[0]));
                 let fields: Vec<_> = operands[1..].iter().map(|&field| v(field)).collect();
                 self.repeat(b, count, &fields, (shape, self.list_form(results[0])))
             }
             Op::BufferRoom { count, shape } => {
+                self.record(Storage::Room);
                 let allocate = self
                     .cells
                     .as_ref()
@@ -1780,6 +1820,7 @@ impl Pass<'_> {
                     );
                 }
                 let element = self.element(operands[0], shape);
+                self.record(Storage::Extend);
                 return self
                     .push(b, BufferSlice::new(buffer, start, len), element, &claimed)
                     .to_vec();
@@ -1827,6 +1868,7 @@ impl Pass<'_> {
                 return self.replace(b, operands, shape, results[0]).to_vec();
             }
             Op::BufferMove { operands, shape } => {
+                self.record(Storage::Move);
                 let operands = self.source.values(operands);
                 let buffer = v(operands[0]);
                 let [start, len, from, count, to] =
@@ -1844,6 +1886,7 @@ impl Pass<'_> {
                     .to_vec();
             }
             Op::BufferReserve { operands, shape } => {
+                self.record(Storage::Reserve);
                 let operands = self.source.values(operands);
                 let buffer = v(operands[0]);
                 let [start, len, count] = [1, 2, 3].map(|at| word(b, v(operands[at])));
@@ -1861,6 +1904,7 @@ impl Pass<'_> {
                     .to_vec();
             }
             Op::BufferPrepend { operands, shape } => {
+                self.record(Storage::Join);
                 let operands = self.source.values(operands);
                 let [buffer, from] = [v(operands[0]), v(operands[3])];
                 let [start, len, from_start, count] =
@@ -1884,9 +1928,11 @@ impl Pass<'_> {
                 format,
                 ..
             } => {
+                self.record(Storage::Concat);
                 return vec![self.concat(b, operands, shape, format.dynamic())];
             }
             Op::BufferExtend { operands, shape } => {
+                self.record(Storage::Join);
                 let operands = self.source.values(operands);
                 let [first, then] = [v(operands[0]), v(operands[3])];
                 let [first_start, first_len, then_start, then_len] =

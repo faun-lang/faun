@@ -459,7 +459,7 @@ impl Program {
     }
 
     pub fn every(&self, region: RegionId) -> impl Iterator<Item = &Op> {
-        self.walk_within(region).map(|(op, _)| op)
+        self.nested(region).map(|(_, op)| op)
     }
 
     /// Visits operations and their results in nested regions.
@@ -467,34 +467,43 @@ impl Program {
     /// # Panics
     /// Panics if `region` is outside the program.
     pub fn walk_within(&self, region: RegionId) -> impl Iterator<Item = (&Op, &[ValueId])> {
-        let mut stack = vec![(region, 0usize)];
+        self.nested(region)
+            .map(|(at, op)| (op, &self.operands[self.results[at].range()]))
+    }
+
+    // Keep the current run in the cursor. Straight-line functions never
+    // allocate a stack. Visit else before then, as in the original walk.
+    fn nested(&self, region: RegionId) -> impl Iterator<Item = (usize, &Op)> {
+        let mut current = self.regions[region].ops.range();
+        let mut pending = Vec::new();
         std::iter::from_fn(move || {
             loop {
-                let (region, at) = *stack.last()?;
-                let ops = self.regions[region].ops;
-                let Some(op) = self.ops(region).get(at) else {
-                    stack.pop();
+                let Some(at) = current.next() else {
+                    current = pending.pop()?;
                     continue;
                 };
-                stack.last_mut().expect("the region just read").1 = at + 1;
+                let op = &self.ops[at];
                 match *op {
                     Op::If {
                         then_region,
                         else_region,
                         ..
                     } => {
-                        stack.push((then_region, 0));
-                        stack.push((else_region, 0));
+                        if !current.is_empty() {
+                            pending.push(current.clone());
+                        }
+                        pending.push(self.regions[then_region].ops.range());
+                        current = self.regions[else_region].ops.range();
                     }
-                    Op::Loop { body, .. } => stack.push((body, 0)),
+                    Op::Loop { body, .. } => {
+                        if !current.is_empty() {
+                            pending.push(current.clone());
+                        }
+                        current = self.regions[body].ops.range();
+                    }
                     _ => {}
                 }
-                return Some((
-                    op,
-                    &self.operands[self.results
-                        [usize::try_from(ops.start()).expect("an index that fits") + at]
-                        .range()],
-                ));
+                return Some((at, op));
             }
         })
     }

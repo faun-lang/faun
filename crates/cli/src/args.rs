@@ -16,6 +16,7 @@ pub(crate) struct ReportCommand {
     pub target: &'static dyn Target,
     pub source: PathBuf,
     pub runtime: bool,
+    pub only: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -69,11 +70,6 @@ pub(crate) enum Command {
     },
     ListPasses,
     Emit(EmitCommand),
-    Facts {
-        target: &'static dyn Target,
-        source: PathBuf,
-        only: Option<String>,
-    },
     Report(ReportCommand),
     Bundle {
         target: &'static dyn Target,
@@ -187,7 +183,6 @@ fn parser() -> OptionParser<Invocation> {
         census().boxed(),
         test().boxed(),
         emit().boxed(),
-        facts().boxed(),
         diff().boxed(),
         time().boxed(),
         report().boxed(),
@@ -282,10 +277,9 @@ fn describe_missing_argument(
 
 fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
-        (
-            "check" | "build" | "run" | "test" | "emit" | "facts" | "diff" | "time" | "report",
-            "PATH",
-        ) => Some("a source file"),
+        ("check" | "build" | "run" | "test" | "emit" | "diff" | "time" | "report", "PATH") => {
+            Some("a source file")
+        }
         ("bundle" | "fetch" | "uses", "PATH") => Some("a package's root module"),
         ("emit", "STAGE") => Some("a stage to print: barb, machine, claims or target"),
         _ => None,
@@ -413,23 +407,6 @@ fn emit() -> impl Parser<Invocation> {
         .command("emit")
 }
 
-fn facts() -> impl Parser<Invocation> {
-    let target = target();
-    let source = positional::<PathBuf>("PATH").help("The source file to compile");
-    let only = long("only")
-        .help("Select a type or function by name")
-        .argument::<String>("NAME")
-        .optional();
-    with_color(construct!(Command::Facts {
-        target,
-        only,
-        source
-    }))
-    .to_options()
-    .descr("Inspect the facts inferred for optimized Barb")
-    .command("facts")
-}
-
 fn definition() -> impl Parser<Option<String>> {
     long("only")
         .help("Print one definition, by name, in place of the whole program")
@@ -472,17 +449,22 @@ fn report() -> impl Parser<Invocation> {
     let runtime = long("runtime")
         .help("Include compiler and host routines and machine field offsets")
         .switch();
+    let only = long("only")
+        .help("Select a type or function by name")
+        .argument::<String>("NAME")
+        .optional();
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
     with_color(
         construct!(ReportCommand {
             target,
             runtime,
+            only,
             source
         })
         .map(Command::Report),
     )
     .to_options()
-    .descr("Report data layouts and function contracts")
+    .descr("Show data layouts, function contracts and memory decisions")
     .command("report")
 }
 

@@ -1,6 +1,7 @@
 //! Semantic views of validated constants. Views borrow only declaration metadata
 //! and an exact encoded value, never the whole program or mutable pool storage.
 
+use crate::types::peeled;
 use num_bigint::BigUint;
 use num_traits::One;
 
@@ -357,18 +358,6 @@ impl<'a> Constant<'a> {
 pub(crate) struct DecodedConstructor {
     pub(crate) ctor: CtorId,
     pub(crate) fields: Vec<OwnedConstant>,
-}
-
-/// Read through one-field products, which add nothing to an encoding.
-/// Bounded by the number of declared types, so a cycle ends the walk.
-pub(super) fn peeled(types: TypeInfo<'_>, mut id: TypeId) -> Option<TypeId> {
-    for _ in 0..=types.count() {
-        match types.shape(id) {
-            crate::TypeShape::Wrapper { field, .. } => id = field,
-            _ => return Some(id),
-        }
-    }
-    None
 }
 
 /// Locate a field's end before creating a view of exactly one value.
