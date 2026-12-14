@@ -1,8 +1,8 @@
 use crate::diagnostic::ModuleSite;
 
 use super::{
-    Alternatives, BindingContext, ClauseResolver, HashMap, HashSet, ModuleSyntax, PassError,
-    PatternAlternatives, PatternContext, ResolveError, Symbol, UnusedBinding, Warning,
+    Alternatives, BindingContext, BoundLambda, ClauseResolver, HashMap, HashSet, ModuleSyntax,
+    PassError, PatternAlternatives, PatternContext, ResolveError, Symbol, UnusedBinding, Warning,
     WrittenBinding, equalities, error, h, names_bound, prepend_equalities, s,
 };
 
@@ -262,7 +262,7 @@ impl ClauseResolver<'_> {
         let mut read = Ok(());
         for part in parts {
             let mark = self.tested.len();
-            match self.expr(part) {
+            match self.argument(part) {
                 Ok(part) => resolved.push(part),
                 Err(error) => {
                     read = Err(error);
@@ -345,7 +345,12 @@ impl ClauseResolver<'_> {
                     unreachable!("the lines before the first leaving one")
                 }
             };
+            let scope = self.locals.clone();
             let resolved = self.expr(value)?;
+            let lambda = matches!(tree[value].kind, s::ExprKind::Lambda(..));
+            if lambda && let Some(pattern) = pattern {
+                self.no_effects(pattern, value)?;
+            }
             let pattern_span = pattern.map_or(tree[value].span, |pattern| tree[pattern].span());
             self.shadowing = Some(HashSet::default());
             self.binding_context = BindingContext::Binding;
@@ -361,6 +366,14 @@ impl ClauseResolver<'_> {
             self.binding_context = BindingContext::Outside;
             self.shadowing = None;
             if let Ok(h::Pattern::Bind(local)) = pattern {
+                if lambda {
+                    let lambda = BoundLambda {
+                        lambda: value,
+                        scope,
+                    };
+                    self.lambdas.insert(local, lambda);
+                    continue;
+                }
                 self.bound_whole(local, value);
                 self.warn_of_self_binding(local, value);
             }
@@ -567,6 +580,110 @@ impl ClauseResolver<'_> {
                 bound: shown(inner),
                 alternatives,
             },
+        ))
+    }
+
+    /// The lambda bound to the name `part` is, resolved where it was bound.
+    fn argument(&mut self, part: s::ExprId) -> Result<h::Expr, PassError> {
+        let Some(local) = self.bound_lambda(part) else {
+            return self.expr(part);
+        };
+        self.read.insert(local);
+        let lambda = &self.lambdas[&local];
+        let (written, scope) = (lambda.lambda, lambda.scope.clone());
+        let outer = std::mem::replace(&mut self.locals, scope);
+        let mut resolved = self.expr(written);
+        self.locals = outer;
+        if let Ok(resolved) = &mut resolved {
+            resolved.span = self.tree[part].span;
+        }
+        resolved
+    }
+
+    /// `f(a, b)`, where `f` is bound to `|x, y| body`, is the block
+    /// `(x = a; y = b; body)`, its body resolved where `f` was bound.
+    pub(super) fn bound_lambda_call(
+        &mut self,
+        local: h::LocalId,
+        head: s::ExprId,
+        arguments: s::Run<s::ExprId>,
+    ) -> Result<h::ExprKind, PassError> {
+        let tree = self.tree;
+        self.read.insert(local);
+        let lambda = &self.lambdas[&local];
+        let (written, scope) = (lambda.lambda, lambda.scope.clone());
+        let s::ExprKind::Lambda(parameters, body) = tree[written].kind else {
+            unreachable!("a bound lambda is a lambda")
+        };
+        if parameters.len() != arguments.len() {
+            return Err(error(
+                self.module,
+                tree[head].span,
+                ResolveError::LambdaArity {
+                    name: tree[head].span.text(self.source).to_owned(),
+                    parameters: parameters.len(),
+                    arguments: arguments.len(),
+                },
+            ));
+        }
+        let values = self.parts(tree[arguments].iter().copied())?;
+        let outer = std::mem::replace(&mut self.locals, scope);
+        let resolved = tree[parameters]
+            .iter()
+            .map(|&parameter| self.total_pattern(parameter))
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|patterns| Ok((patterns, self.expr(body)?)));
+        self.locals = outer;
+        let (patterns, result) = resolved?;
+        let bindings = patterns
+            .into_iter()
+            .zip(&tree[parameters])
+            .zip(values)
+            .map(|((pattern, &parameter), value)| h::Binding {
+                pattern,
+                pattern_span: tree[parameter].span(),
+                value,
+            })
+            .collect();
+        Ok(h::ExprKind::Block(Box::new(h::Body { bindings, result })))
+    }
+
+    /// The local a bare name reads, where a lambda is bound to it.
+    pub(super) fn bound_lambda(&self, expression: s::ExprId) -> Option<h::LocalId> {
+        let s::ExprKind::Name(name) = self.tree[self.tree.bare(expression)].kind else {
+            return None;
+        };
+        let spelling = self.symbols.find(name.text(self.source))?;
+        let local = *self.locals.get(&spelling)?;
+        self.lambdas.contains_key(&local).then_some(local)
+    }
+
+    /// A call of a name without `!` runs no effect, so neither may the lambda
+    /// bound to it.
+    fn no_effects(&self, pattern: s::PatternId, lambda: s::ExprId) -> Result<(), PassError> {
+        let tree = self.tree;
+        let mut effectful = false;
+        let mut pending = vec![lambda];
+        while let Some(expression) = pending.pop() {
+            effectful |= match tree[expression].kind {
+                s::ExprKind::Name(name) | s::ExprKind::Method { name, .. } => {
+                    name.text(self.source).ends_with('!')
+                }
+                _ => false,
+            };
+            let _ = tree.try_for_each_child(expression, |child| {
+                pending.push(child);
+                Ok::<(), ()>(())
+            });
+        }
+        if !effectful {
+            return Ok(());
+        }
+        let name = tree[pattern].span().text(self.source).to_owned();
+        Err(error(
+            self.module,
+            tree[pattern].span(),
+            ResolveError::EffectfulBoundLambda { name },
         ))
     }
 }
