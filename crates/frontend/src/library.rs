@@ -218,8 +218,8 @@ mod tests {
     fn preserves_checked_library() {
         let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
         let checked = library.types.typed.clone();
-        let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/benchmarks-game/n-body/main.fn");
+        let entry =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/benchmarks-game/n-body/main.fn");
         let LoadedWithLibrary {
             loaded,
             names,
