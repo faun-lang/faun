@@ -407,7 +407,9 @@ fn guarded(
     let down = counted_down(program, id, body, &calls);
     let roles = roles(program, id, down, &calls);
     let function = FunctionBody::new(id, body);
-    let fallback = if roles.contains(&Some(Role::Up)) {
+    let reads_left = reads_count(program, id, body, down, calls.len())
+        && !grows_a_list(program, recognised, id, body);
+    let fallback = if roles.contains(&Some(Role::Up)) || reads_left {
         Fallback::Original
     } else if counts_a_growing_list(program, recognised, function, down, &calls) {
         Fallback::OutOfMemory
@@ -441,6 +443,25 @@ fn guarded_positions(
         guarded.dedup();
     }
     Some(guarded)
+}
+
+/// Whether the walk counts down and reads what is left of its count other
+/// than to count on, so that every number it works out from that count is
+/// no larger than where it started: a walk building no list may then be
+/// guarded as one counting up is.
+fn reads_count(program: &Program, id: FnId, body: Body, down: Option<usize>, calls: usize) -> bool {
+    let arity = program.params(id).len();
+    let Some(walk::TopMatch { subject, arms }) = walk::top_match(program, body) else {
+        return false;
+    };
+    // The arm taking the count apart binds what is left at `arity`.
+    let reads: usize = program
+        .arms(arms)
+        .iter()
+        .filter(|arm| !program.fields(arm.ctor).is_empty())
+        .map(|arm| walk::reads(program, walk::within(program, arm.body), arity))
+        .sum();
+    down == Some(subject) && reads > calls
 }
 
 fn counts_a_growing_list(
