@@ -2,12 +2,12 @@
 
 On x86-64 Linux, run the application with the same input as `faun run`.
 For example, with a checkout of
-[faun-lang/examples](https://github.com/faun-lang/examples) beside this
+[faun-lang/benchmarks](https://github.com/faun-lang/benchmarks) beside this
 one, measure its
-[graph benchmark](https://github.com/faun-lang/examples/tree/main/suites/goose/graph):
+[graph benchmark](https://github.com/faun-lang/benchmarks/tree/main/suites/goose/graph):
 
 ```sh
-faun census -o graph.json ../examples/suites/goose/graph/main.fn -- 500000
+faun census -o graph.json ../benchmarks/suites/goose/graph/main.fn -- 500000
 ```
 
 The application keeps its standard streams. Without `-o`, the report goes

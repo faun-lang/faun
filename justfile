@@ -1,5 +1,6 @@
 mod editor 'editors/justfile'
 mod eval 'eval/justfile'
+mod site 'site/justfile'
 
 # List everyday recipes
 [private]
