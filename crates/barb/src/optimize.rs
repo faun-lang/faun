@@ -166,6 +166,7 @@ const CLEANUP: &[Pass] = &[
     ("resweep", super::sweep::sweep),
     ("slices", slices),
     ("unreverse", super::reversed::unreversed),
+    ("products", super::unpack::products),
     ("cleanup", super::cleanup::cleanup),
 ];
 
