@@ -274,25 +274,13 @@ impl Elaborator<'_> {
                     }
                     return joined;
                 }
-                h::ExprKind::List(elements, rest) => {
-                    let mut tail = match rest {
-                        Some(rest) => self.expr(*rest),
-                        None => self.generated(
-                            span,
-                            ty,
-                            t::ExprKind::Construct(self.prelude.list_nil, Vec::new()),
-                        ),
-                    };
-                    for element in elements.into_iter().rev() {
-                        let head = self.expr(element);
-                        tail = self.generated(
-                            span,
-                            ty,
-                            t::ExprKind::Construct(self.prelude.list_cons, vec![head, tail]),
-                        );
-                    }
-                    return tail;
+                h::ExprKind::List(elements, Some(rest)) if elements.is_empty() => {
+                    return self.expr(*rest);
                 }
+                h::ExprKind::List(elements, rest) => t::ExprKind::List(
+                    elements.into_iter().map(|e| self.expr(e)).collect(),
+                    rest.map(|rest| Box::new(self.expr(*rest))),
+                ),
                 h::ExprKind::Record(fields) => t::ExprKind::Record(
                     fields
                         .into_iter()

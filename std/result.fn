@@ -5,30 +5,50 @@ import bounds {Equatable, Printable}
 export {Result.*}
 
 Result(a, e) : [Ok(a), Err(e)].(
+  # Applies a function to the value of an `Ok`, leaving an `Err` unchanged.
+  #
+  # See also `map_err`, which changes the error, and `and_then`, for a function
+  # that may itself fail.
   map_ok : (Result(a, e), a -> b) -> Result(b, e)
   map_ok(Ok(value), f) -> Ok(f(value))
   map_ok(Err(error), _) -> Err(error)
   expect Nat.from_str("3").map_ok(|n| n + 1) == Ok(4)
   expect Err(Missing).map_ok(|n| n + 1) == Err(Missing)
 
+  # Applies a function to the error of an `Err`, leaving an `Ok` unchanged.
+  #
+  # See also `err_as`, which replaces every error with one value.
   map_err : (Result(a, e), e -> f) -> Result(a, f)
   map_err(Ok(value), _) -> Ok(value)
   map_err(Err(error), f) -> Err(f(error))
   expect Nat.from_str("x").map_err(|_| Gone) == Err(Gone)
+  expect Nat.from_str("5").map_err(|_| Gone) == Ok(5)
 
+  # Returns the result with any error replaced by the given one.
+  #
+  # An `Ok` comes back unchanged. It names a failure for a caller that does not
+  # need the cause. See also `map_err`.
   err_as : (Result(a, e), f) -> Result(a, f)
   err_as(Ok(value), _) -> Ok(value)
   err_as(Err(_), error) -> Err(error)
   expect Ok(1).err_as(Missing) == Ok(1)
   expect Nat.from_str("x").err_as(Missing) == Err(Missing)
 
+  # Applies a function that may fail to the value of an `Ok`, leaving an `Err`
+  # unchanged.
+  #
+  # It chains steps that may each fail: the first `Err` ends the chain.
+  # Within a block, `?` after a result does the same.
   and_then : (Result(a, e), a -> Result(b, e)) -> Result(b, e)
   and_then(Ok(value), f) -> f(value)
   and_then(Err(error), _) -> Err(error)
   expect Ok("4").and_then(Nat.from_str) == Ok(4)
+  expect Ok("x").and_then(Nat.from_str) == Err(Malformed)
 
-  # The value, or where there is none, what `alternative` makes of the
-  # error: the next thing to try, which is tried only where this failed.
+  # Returns an `Ok` unchanged, or what a function returns for the error.
+  #
+  # The function is the next thing to try, and it is called only for an `Err`.
+  # See also `or`, which evaluates both.
   or_else : (Result(a, e), e -> Result(a, f)) -> Result(a, f)
   or_else(Ok(value), _) -> Ok(value)
   or_else(Err(error), alternative) -> alternative(error)
@@ -36,10 +56,11 @@ Result(a, e) : [Ok(a), Err(e)].(
   expect Nat.from_str("x").or_else(|_| Nat.from_str("7")) == Ok(7)
   expect Nat.from_str("x").or_else(|Malformed| Err(Gone)) == Err(Gone)
 
-  # The first that is `Ok`: this one, or else `other`, so `a | b | c`
-  # tries each in turn. Both are evaluated before either is asked; where
-  # the next try costs something, `or_else` makes it only after this one
-  # fails.
+  # Returns the first result when it is `Ok`, and the second otherwise.
+  #
+  # Written `|`, so a chain of them gives the first `Ok`, or the last error.
+  # Both are evaluated, as any arguments are. When the second costs something,
+  # `or_else` computes it only for an `Err`.
   or : (Result(a, e), Result(a, e)) -> Result(a, e)
   or(Ok(value), _) -> Ok(value)
   or(Err(_), other) -> other
@@ -47,40 +68,57 @@ Result(a, e) : [Ok(a), Err(e)].(
   expect (Nat.from_str("x") | Nat.from_str("7")) == Ok(7)
   expect (Nat.from_str("x") | Nat.from_str("y")) == Err(Malformed)
 
+  # Applies a function to the values of two `Ok`s, or returns the first error.
+  #
+  # When both fail, the error is the first one's.
   map2 : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
   map2(Ok(a), Ok(b), f) -> Ok(f(a, b))
   map2(Err(error), _, _) -> Err(error)
   map2(_, Err(error), _) -> Err(error)
   expect Nat.from_str("2").map2(Nat.from_str("3"), |a, b| a * b) == Ok(6)
   expect Nat.from_str("2").map2(Nat.from_str("x"), |a, b| a * b) == Err(Malformed)
+  expect Nat.from_str("x").map2(Err(Second), |a, b| a * b) == Err(Malformed)
 
+  # Returns whether the result is an `Ok`.
   is_ok : Result(a, e) -> Bool
   is_ok(Ok(_)) -> True
   is_ok(Err(_)) -> False
   expect Nat.from_str("1").is_ok() & !Nat.from_str("x").is_ok()
 
+  # Returns whether the result is an `Err`.
   is_err : Result(a, e) -> Bool
   is_err(value) -> is_ok(value).not()
-  expect Nat.from_str("x").is_err()
+  expect Nat.from_str("x").is_err() & !Nat.from_str("1").is_err()
 
+  # Returns the value of an `Ok`, or the fallback for an `Err`.
+  #
+  # The error is dropped. The fallback is evaluated either way, as any
+  # argument is.
   ok_or : (Result(a, e), a) -> a
   ok_or(Ok(value), _) -> value
   ok_or(Err(_), fallback) -> fallback
   expect Nat.from_str("x").ok_or(0) == 0
+  expect Nat.from_str("7").ok_or(0) == 7
 
+  # Returns the error of an `Err`, or the fallback for an `Ok`.
   err_or : (Result(a, e), e) -> e
   err_or(Ok(_), fallback) -> fallback
   err_or(Err(error), _) -> error
   expect Nat.from_str("x").err_or(Gone) == Malformed
+  expect Nat.from_str("7").err_or(Gone) == Gone
 
-  # `Ok(value)` or `Err(error)`, each by its own type's `to_str`, as a tag
-  # is written: which it was is the first thing it says.
+  # Returns the result as text, written as the tag: `Ok(…)` or `Err(…)`.
+  #
+  # The value or error inside is written by its own type's `to_str`.
   to_str : Result(a, e) -> Str where
     Printable(a),
     Printable(e)
 
-  # Both `Ok` with equal values, or both `Err` with equal errors, each by
-  # its own type's `equals`. A tag row's is structural.
+  # Returns whether both are `Ok` with equal values, or both `Err` with equal
+  # errors.
+  #
+  # Each part is compared by its own type's `equals`. A tag row's equality is
+  # structural.
   equals : (Result(a, e), Result(a, e)) -> Bool where
     Equatable(a),
     Equatable(e)

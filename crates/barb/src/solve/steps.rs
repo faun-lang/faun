@@ -57,8 +57,20 @@ struct Step {
 /// A parameter every call to itself moves down, by at least `by`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Counter {
+    limit: Option<u64>,
     param: usize,
     by: Bound,
+}
+
+impl Counter {
+    fn decreasing(param: usize, moves: &[Moved]) -> Option<Self> {
+        let most = moves.iter().map(|moved| moved.by).max()?;
+        (most < 0).then_some(Self {
+            param,
+            by: -most,
+            limit: None,
+        })
+    }
 }
 
 /// The greatest lengths building and appending give.
@@ -96,7 +108,19 @@ pub(super) fn stepped(
         calls: Vec::new(),
     };
     scan.block(body);
-    Loop::new(&scan.calls, params, caps, direct.is_some())
+    let mut info = Loop::new(&scan.calls, params, caps, direct.is_some())?;
+    if let Some(numeric) = direct {
+        for counter in &mut info.counters {
+            if numeric
+                .sequence_params
+                .binary_search(&(at, counter.param))
+                .is_ok()
+            {
+                counter.limit = caps.length.and_then(|b| b.high);
+            }
+        }
+    }
+    Some(info)
 }
 
 impl Loop {
@@ -108,10 +132,7 @@ impl Loop {
                 .collect()
         };
         let counters: Vec<Counter> = (0..params)
-            .filter_map(|param| {
-                let most = moves(param)?.iter().map(|moved| moved.by).max()?;
-                (most < 0).then_some(Counter { param, by: -most })
-            })
+            .filter_map(|param| Counter::decreasing(param, &moves(param)?))
             .collect();
         let stepped: Vec<Option<Step>> = (0..params)
             .map(|param| Step::of(&moves(param)?, caps))
@@ -173,7 +194,12 @@ impl Loop {
                 if passed.is_nothing() {
                     return Some(0);
                 }
-                passed.high.map(|high| Bound::from(high) / counter.by)
+                passed
+                    .high
+                    .into_iter()
+                    .chain(counter.limit)
+                    .min()
+                    .map(|high| Bound::from(high) / counter.by)
             })
             .min()
     }

@@ -13,7 +13,7 @@ const C: Class = Class::Cell(CELLS);
 #[test]
 fn nested_loops_reuse_tiny_heap() {
     for exit in [fixture::NestedExit::Break, fixture::NestedExit::EarlyReturn] {
-        fixture::check(&crate::X86_64Linux, None, exit);
+        fixture::check(&crate::X86_64_LINUX, None, exit);
     }
 }
 

@@ -10,98 +10,130 @@ import bounds {Equatable, Ordered, Printable}
 export {SortedSet}
 
 SortedSet(k) : SortedMap(k, Bool).(
-  # The empty set.
+  # Returns the empty set.
   empty : SortedSet(k)
   empty = SortedSet(SortedMap.empty)
   expect SortedSet.empty.is_empty()
 
-  # The set whose only member is `key`.
+  # Returns the set whose only member is the given value.
   singleton : k -> SortedSet(k) where Ordered(k)
   singleton(key) -> SortedSet(SortedMap.empty.insert(key, True))
   expect SortedSet.singleton(1).to_list() == [1]
+  expect SortedSet.singleton(1).contains(1)
 
-  # Whether `set` has no members.
+  # Returns whether the set has no members.
   is_empty : SortedSet(k) -> Bool
   is_empty(SortedSet(members)) -> SortedMap.is_empty(members)
   expect !SortedSet.of_list([1]).is_empty()
 
-  # `set` with `key` as a member; membership is idempotent.
+  # Returns the set with the value as a member.
+  #
+  # A value already a member leaves the set as it was.
+  # Takes time proportional to the logarithm of the number of members.
   insert : (SortedSet(k), k) -> SortedSet(k) where Ordered(k)
   insert(SortedSet(members), key) -> SortedSet(SortedMap.insert(members, key, True))
   expect SortedSet.of_list([2]).insert(1).insert(2).to_list() == [1, 2]
+  expect SortedSet.empty.insert(1).len() == 1
 
-  # `set` without `key`; unchanged when `key` is not a member.
+  # Returns the set without the value.
+  #
+  # When the value is not a member, the set comes back unchanged.
+  # Takes time proportional to the logarithm of the number of members.
   remove : (SortedSet(k), k) -> SortedSet(k) where Ordered(k)
   remove(SortedSet(members), key) -> SortedSet(SortedMap.remove(members, key))
   expect SortedSet.of_list([1, 2]).remove(1).to_list() == [2]
   expect SortedSet.of_list([1]).remove(2).to_list() == [1]
 
-  # The members of either set. Union is commutative, associative, and
-  # idempotent, and `empty` is its identity.
+  # Returns the set of members of either set.
+  #
+  # Union is commutative, associative and idempotent, and `empty` is its
+  # identity. See also `intersection` and `difference`.
   union : (SortedSet(k), SortedSet(k)) -> SortedSet(k) where Ordered(k)
   union(set, other) -> fold(other, set, insert)
   expect SortedSet.of_list([3, 1]).union(SortedSet.of_list([2, 3])).to_list() == [1, 2, 3]
+  expect SortedSet.of_list([1]).union(SortedSet.empty) == SortedSet.of_list([1])
 
-  # The members of both sets.
+  # Returns the set of members of both sets.
   intersection : (SortedSet(k), SortedSet(k)) -> SortedSet(k) where Ordered(k)
   intersection(set, other) -> of_list(to_list(set).filter(|key| contains(other, key)))
   expect SortedSet.of_list([1, 2, 3]).intersection(SortedSet.of_list([3, 2, 4])).to_list() == [2, 3]
+  expect SortedSet.of_list([1]).intersection(SortedSet.of_list([2])).is_empty()
 
-  # The members of `set` that are not members of `other`. With
-  # `intersection` it partitions `set` without loss:
-  # `set.difference(other).union(set.intersection(other))` is `set`.
+  # Returns the set of members of the first set that are not in the second.
+  #
+  # With `intersection` it splits a set without loss: the union of the two
+  # parts is the first set.
   difference : (SortedSet(k), SortedSet(k)) -> SortedSet(k) where Ordered(k)
   difference(set, other) -> fold(other, set, remove)
   expect SortedSet.of_list([1, 2, 3]).difference(SortedSet.of_list([2, 4])).to_list() == [1, 3]
+  expect (
+    whole = SortedSet.of_list([1, 2, 3])
+    other = SortedSet.of_list([2, 4])
+    whole.difference(other).union(whole.intersection(other)) == whole
+  )
 
-  # Whether `key` is a member of `set`.
+  # Returns whether the value is a member.
+  #
+  # Takes time proportional to the logarithm of the number of members.
   contains : (SortedSet(k), k) -> Bool where Ordered(k)
   contains(SortedSet(members), key) -> SortedMap.contains(members, key)
   expect SortedSet.of_list([1, 2]).contains(2)
   expect !SortedSet.of_list([1, 2]).contains(3)
 
-  # The number of members of `set`.
+  # Returns the number of members.
+  #
+  # Takes time proportional to the number of members. See also `is_empty`.
   len : SortedSet(k) -> Nat
   len(SortedSet(members)) -> SortedMap.len(members)
   expect SortedSet.of_list([3, 1, 3]).len() == 2
 
-  # The result of combining the members of `set` in ascending order, beginning
-  # with `initial`.
+  # Combines the members in ascending order, starting from an initial value.
+  #
+  # The function takes the accumulator and a member and returns the next
+  # accumulator. An empty set gives the initial value.
   fold : (SortedSet(k), a, (a, k) -> a) -> a
   fold(set, initial, combine) -> to_list(set).fold(initial, combine)
   expect SortedSet.of_list(["b", "a"]).fold("", |text, key| text.concat(key)) == "ab"
+  expect SortedSet.empty.fold(7, |total, n| total + n) == 7
 
-  # The members at least `low`, in ascending order.
+  # Returns the members that are at least the given value, in ascending order.
+  #
+  # See also `range`.
   from : (SortedSet(k), k) -> List(k) where Ordered(k)
   from(SortedSet(members), low) -> SortedMap.from(members, low).map(|(key, _)| key)
   expect SortedSet.of_list([5, 1, 9, 3, 7]).from(4) == [5, 7, 9]
   expect SortedSet.of_list([1, 2]).from(3) == []
 
-  # The members at least `low` and below `high`, in ascending order.
+  # Returns the members that are at least the lower bound and below the upper
+  # bound, in ascending order.
+  #
+  # The range is half open: the upper bound itself is left out. See also `from`.
   range : (SortedSet(k), k, k) -> List(k) where Ordered(k)
   range(SortedSet(members), low, high) -> SortedMap.range(members, low, high).map(|(key, _)| key)
   expect SortedSet.of_list([5, 1, 9, 3, 7]).range(3, 8) == [3, 5, 7]
   expect SortedSet.of_list([5]).range(6, 9) == []
+  expect SortedSet.of_list([3, 5]).range(3, 5) == [3]
 
-  # The members of `set` in ascending order — the set's one observable shape.
+  # Returns the set's members in ascending order.
   to_list : SortedSet(k) -> List(k)
   to_list(SortedSet(members)) -> SortedMap.keys(members)
   expect SortedSet.of_list([3, 1, 2]).to_list() == [1, 2, 3]
 
-  # The set as the call building it is written, its members in ascending
-  # order: `SortedSet.of_list([1, 2, 3])`.
+  # Returns the `SortedSet.of_list` call that builds the set, with its members
+  # in ascending order.
   to_str : SortedSet(k) -> Str where Printable(k)
   to_str(set) -> "SortedSet.of_list(${to_list(set)})"
   expect SortedSet.of_list(["b", "a", "b"]).to_str() == "SortedSet.of_list([\"a\", \"b\"])"
 
-  # The set whose members are the items of `list`, later duplicates winning as
-  # repeated `insert` calls would.
+  # Returns the set whose members are the list's elements.
+  #
+  # Duplicates collapse into one member.
   of_list : List(k) -> SortedSet(k) where Ordered(k)
   of_list(items) -> items.fold(empty, insert)
   expect SortedSet.of_list([2, 1, 2]).to_list() == [1, 2]
 
-  # Whether `set` and `other` hold the same members: their ascending lists
-  # agree, however either was built.
+  # Returns whether the two sets hold the same members, however either was
+  # built.
   equals : (SortedSet(k), SortedSet(k)) -> Bool where Equatable(k)
   equals(set, other) -> to_list(set) == to_list(other)
   expect SortedSet.of_list([3, 1, 2]) == SortedSet.of_list([1, 2, 3, 1])
