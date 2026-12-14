@@ -1044,6 +1044,21 @@ const RUNNING: &[Program] = &[
         expected: 7,
     },
     Program {
+        name: "a binding takes apart the one constructor whose others hold the empty row",
+        source: "pair : Nat -> Result((Nat, Nat), [])
+         pair(n) -> Ok((n, n + 1))
+
+         main! : Host => []
+         main!(host) -> (
+           Ok((low, high)) = pair(host.args.len())
+           (Ok(i), _) = (Int.from_nat(4), 0)
+           Ok(_) = pair(0)
+           whole = pair(2) is (Ok((a, b)) then a + b)
+           host.exit!(U8.of_nat(low + high + i.abs() + whole))
+         )",
+        expected: 12,
+    },
+    Program {
         name: "a binding takes apart a type's one constructor",
         source: "Memo : List(Nat)
          Pair : [Pair(Nat, Nat)]
