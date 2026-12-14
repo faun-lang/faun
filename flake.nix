@@ -1,8 +1,18 @@
 {
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
+  # The benchmarks game programs the ratchet measures and the tests build,
+  # with their C twins: `nix flake update examples` moves to the newest.
+  inputs.examples = {
+    url = "github:faun-lang/examples";
+    flake = false;
+  };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      examples,
+    }:
     let
       supportedSystems = [
         "x86_64-linux"
@@ -44,6 +54,7 @@
             # another thread still held a fresh image open to write it, and
             # the program be refused as busy.
             useNextest = true;
+            FAUN_EXAMPLES = examples;
             cargoTestFlags = [
               "--workspace"
               "--no-fail-fast"
@@ -110,6 +121,7 @@
         {
           default = pkgs.mkShell {
             packages = tools ++ [ pkgs.python3 ];
+            FAUN_EXAMPLES = examples;
           };
           test = pkgs.mkShell {
             packages =
@@ -121,6 +133,7 @@
                 pkgs.nodejs
                 pkgs.fd
               ];
+            FAUN_EXAMPLES = examples;
           };
           # What `just eval::compare` measures with, as RATCHET.md says: kept out of
           # the default shell so that everyday work and CI need not fetch a
@@ -130,7 +143,6 @@
               tools
               ++ testTools pkgs
               ++ [
-                pkgs.gmp
                 pkgs.zlib
                 pkgs.wasm-tools
                 (pkgs.python3.withPackages (python: [ python.wasmtime ]))
@@ -139,6 +151,7 @@
             # would become the shell's `CC`, and this sim65 is not the tests'.
             WASI_CC = wasiCc;
             SIM65 = "${sim65}/bin/sim65";
+            FAUN_EXAMPLES = examples;
           };
           # What a cartridge is run in, by the tests that play one and by
           # `faun run --target mos6502-nes`: Mesen, a

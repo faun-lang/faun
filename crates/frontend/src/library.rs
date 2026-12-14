@@ -220,7 +220,7 @@ mod tests {
         let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
         let checked = library.types.typed.clone();
         let entry =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/benchmarks-game/n-body/main.fn");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/nbody-untyped/main.fn");
         let LoadedWithLibrary {
             loaded,
             names,
