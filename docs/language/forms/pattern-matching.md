@@ -15,7 +15,7 @@ The [grammar](../../../crates/syntax/src/grammar.ebnf) states the forms.
   pattern must match every value it is passed: a name, a tuple, a wrapper
   with one constructor, such as `|Box(n)|` or `|Point({x, y})|`, and any
   nesting of those. A pattern that can fail, `|Ok(v)|` or one constructor of
-  several, is rejected; name the argument and test it on a line of the
+  several whose others can be built ([coverage](#coverage)), is rejected; name the argument and test it on a line of the
   body, `value is Ok(v) else return …`.
 - **A lambda's parameter may name the whole and destructure it,**
   `|f is Finder(s)|`, as a clause's parameter may. A binding cannot, as in
@@ -128,6 +128,10 @@ value it does.
   `Nat` or `Int`, and `==name`.
 - **A numeral on `Nat` is one of its constructors,** so `0` and an imported
   `Succ(n)` cover a `Nat`, and numerals alone never do.
+- **A tag row with no tags, `[]`, has no values,** so a case of it is never
+  missing. `Ok(v) = r` is a binding where `r` is a `Result(a, [])`, since
+  its `Err` cannot be built. Whether a lookup can miss is never proved from
+  values ([lookups that cannot miss](../../design/lookups-that-cannot-miss.md)).
 - **Clauses or arms that destructure a tag row with no catch-all close the
   row,** so a caller cannot pass a tag that nothing matches
   ([tags](../values/tags.md)). An `if … is … then … else` closes nothing,
