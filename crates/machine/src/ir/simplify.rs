@@ -196,11 +196,10 @@ impl rewrite::Pass for Simplify<'_> {
                 rebuild.stands_for(results[0], b.float(add, &[value, value]));
                 true
             }
-            Op::BufferPrepend { operands, shape } => {
-                self.prepend_elements(rebuild, b, operands, shape, results)
-            }
+            Op::BufferPrepend { .. } => self.join_elements(rebuild, b, op, results),
             Op::BufferExtend { operands, shape } => {
                 self.append_piece(rebuild, b, operands, shape, results)
+                    || self.join_elements(rebuild, b, op, results)
             }
             Op::CellField { cell, index, shape } => {
                 let Some(Op::Cell {

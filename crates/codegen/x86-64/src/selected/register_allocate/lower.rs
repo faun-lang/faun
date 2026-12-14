@@ -182,6 +182,9 @@ impl<'a> Lowering<'a> {
             self.frame(self.selected.blocks[layout.block].owner) == 0
         });
         let uses = self.program_uses();
+        if let Some(slot) = self.system.fma_slot() {
+            crate::features::detect_fma(&mut self.out, slot);
+        }
         self.system.start(uses, &mut self.out);
         let mut starts = vec![None; self.selected.blocks.len()];
         for function in self.selected.functions.iter().rev() {
@@ -620,6 +623,16 @@ impl<'a> Lowering<'a> {
             (Opcode::DataAddress, Immediate::Data(data)) => {
                 self.out.load_data_address(result()?, data);
             }
+            (Opcode::Target(Extra::FmaAvailable), Immediate::None) => {
+                let slot = self
+                    .system
+                    .fma_slot()
+                    .ok_or("a program asking for FMA3 has no slot for the answer")?;
+                let dst = result()?;
+                self.out.load_data_address(dst, slot);
+                self.out.asm.load(MemoryWidth::Byte, dst, dst, 0);
+                self.out.forget(dst);
+            }
             (Opcode::Target(Extra::FloatConstant), Immediate::Integer(value)) => {
                 self.out.materialize(COPY_SCRATCH, value);
                 self.out
@@ -755,7 +768,7 @@ impl<'a> Lowering<'a> {
                 }
             }
             (Opcode::Float, Immediate::Float(float)) => {
-                let right = if float.operation.arity() == 2 {
+                let right = if float.operation.arity() >= 2 {
                     Some(reg(1)?)
                 } else {
                     None

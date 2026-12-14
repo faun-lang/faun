@@ -201,7 +201,7 @@ impl Unbuilt<'_> {
     ) {
         let depth = known.len();
         let bindings = self.program.bindings(body.bindings);
-        let reads = self.live_reads(body, depth);
+        let reads = super::walk::live_reads(self.program, body, depth);
         for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
             let construction = match self.program.expr(expr) {
                 Expr::Con(ctor, fields) if reads.get(at) == Some(&1) => Some(Construction {
@@ -247,35 +247,6 @@ impl Unbuilt<'_> {
                 BodyOrigin::Specialized => ConstructionSource::Built,
             },
         })
-    }
-
-    /// A dead construction does not count as reading its fields.
-    fn live_reads(&self, body: Body, base: usize) -> Vec<usize> {
-        let bindings = self.program.bindings(body.bindings);
-        let mut reads = vec![0; bindings.len()];
-        for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
-            for inner in super::walk::nested(self.program, [expr]) {
-                for atom in super::walk::operands(self.program, inner) {
-                    let level = atom.0.index();
-                    if (base..base + at).contains(&level) {
-                        reads[level - base] += 1;
-                    }
-                }
-            }
-        }
-        for at in (0..bindings.len()).rev() {
-            if reads[at] == 0
-                && let Expr::Con(_, fields) = self.program.expr(bindings[at])
-            {
-                for atom in self.program.atoms(fields) {
-                    let level = atom.0.index();
-                    if (base..base + at).contains(&level) {
-                        reads[level - base] -= 1;
-                    }
-                }
-            }
-        }
-        reads
     }
 
     fn key(&self, site: &Site) -> Option<Key> {

@@ -14,22 +14,29 @@ import hasher {Hasher}
 export {Duration}
 
 Duration : [Duration(Int)].(
+  # Shorter before longer, so a negative length is before zero.
   cmp : (Duration, Duration) -> Order
 
+  # `hasher` with the length fed: its nanoseconds.
   hash_into : (Duration, h) -> h where Hasher(h)
 
+  # No time at all.
   zero : Duration
   zero = Duration(Int.zero)
 
+  # `count` nanoseconds.
   of_nanos : Int -> Duration
   of_nanos(count) -> Duration(count)
 
+  # `count` microseconds.
   of_micros : Int -> Duration
   of_micros(count) -> Duration(count * 1000)
 
+  # `count` milliseconds.
   of_millis : Int -> Duration
   of_millis(count) -> Duration(count * 1000000)
 
+  # `count` seconds.
   of_secs : Int -> Duration
   of_secs(count) -> Duration(count * 1000000000)
   expect Duration.of_secs(2) == Duration.of_millis(2000)
@@ -40,8 +47,9 @@ Duration : [Duration(Int)].(
   to_nanos(Duration(count)) -> count
   expect Duration.of_millis(3).to_nanos() == 3000000
 
-  # How many seconds, as the nearest `F64`: what a rate divides by. The
-  # nanoseconds are scaled exactly and rounded once, so neither a count
+  # How many seconds, as the nearest `F64`: what a rate divides by.
+  #
+  # The nanoseconds are scaled exactly and rounded once, so neither a count
   # past 2^53, about 104 days, nor one too large for an `F64` is rounded
   # before it is divided.
   to_secs : Duration -> F64
@@ -53,19 +61,24 @@ Duration : [Duration(Int)].(
   expect Duration.of_nanos(9007199254740995).to_secs() == 9007199.254740994
   expect Duration.of_secs(Int.of_nat(10.pow(300))).to_secs() == 1.0e300
 
+  # The two lengths together.
   add : (Duration, Duration) -> Duration
   add(Duration(a), Duration(b)) -> Duration(a + b)
 
+  # `a - b`, negative where `b` is the longer.
   sub : (Duration, Duration) -> Duration
   sub(Duration(a), Duration(b)) -> Duration(a - b)
   expect Duration.of_secs(1) - Duration.of_millis(1500) == Duration.of_millis(-500)
 
+  # The same length, its sign turned over.
   neg : Duration -> Duration
   neg(Duration(count)) -> Duration(count.neg())
 
+  # The same length, never negative.
   abs : Duration -> Duration
   abs(Duration(count)) -> Duration(Int.of_nat(count.abs()))
 
+  # Whether it is less than zero.
   is_negative : Duration -> Bool
   is_negative(Duration(count)) -> count.is_negative()
 
