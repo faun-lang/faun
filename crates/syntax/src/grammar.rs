@@ -2080,10 +2080,16 @@ impl Parser<'_> {
         Ok(Some(rest))
     }
 
-    /// `*front, a, b` is a list that ends in `a` and `b`.
+    /// `*front, a, b` is a list that ends in `a` and `b`, which may copy
+    /// more lists, `*front, a, *back`.
     fn ending(&mut self, front: ExprId) -> Parsed<ExprId> {
         let last = self
-            .exprs(Empty::Allowed, can_begin_expr, "an expression", Self::expr)?
+            .exprs(
+                Empty::Allowed,
+                |kind| kind == Kind::Star || can_begin_expr(kind),
+                "an expression",
+                Self::ending_element,
+            )?
             .items;
         if last.is_empty() {
             return Ok(front);
@@ -2091,6 +2097,17 @@ impl Parser<'_> {
         let end = self.tree.get(last, last.len() - 1);
         let span = self.tree[front].span.through(self.tree[end].span);
         Ok(self.add(span, ExprKind::Ending(front, last)))
+    }
+
+    fn ending_element(&mut self) -> Parsed<ExprId> {
+        let start = self.current.span();
+        match self.rest()? {
+            Some(copied) => {
+                let span = start.through(self.tree[copied].span);
+                Ok(self.add(span, ExprKind::Spread(copied)))
+            }
+            None => self.expr(),
+        }
     }
 
     fn named_type(&mut self, token: Token, arguments: Run<TypeId>, end: Span) -> TypeId {

@@ -1976,6 +1976,7 @@ impl Pass<'_> {
                     self.library
                         .scaled(b, v(left), v(right), v(scaled.other), scaled.factor)
                 }
+                Binary::Mul => self.library.product(b, v(left), v(right)),
                 Binary::ShiftUp | Binary::ShiftDown => {
                     let function = self.library.require(helper_for(op, right, &self.divisors));
                     // A distance read as a natural here is this call's own,

@@ -1,7 +1,10 @@
 # Allocation census
 
 On x86-64 Linux, run the application with the same input as `faun run`.
-For example, with the examples repository beside this checkout, run
+For example, with a checkout of
+[faun-lang/examples](https://github.com/faun-lang/examples) beside this
+one, measure its
+[graph benchmark](https://github.com/faun-lang/examples/tree/main/benchmarks/graph):
 
 ```sh
 faun census -o graph.json ../examples/benchmarks/graph/main.fn -- 500000
