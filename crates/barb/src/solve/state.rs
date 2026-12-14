@@ -4,9 +4,56 @@ use std::rc::Rc;
 
 use crate::Bounds;
 use crate::octagon::{Constraint, Domain, Sign, node};
-use crate::packs::PackPosition;
+use crate::packs::{Layout, PackPosition};
 
 use super::{Thresholds, settle};
+
+/// Slots in a pack follow binding order. Sibling arms can reuse the
+/// slots they release, but cannot change the places of enclosing values.
+#[derive(Clone)]
+pub(super) struct Scope {
+    places: Vec<Option<PackPosition>>,
+    members: Vec<Vec<usize>>,
+}
+
+impl Scope {
+    pub(super) fn new(layout: &Layout, params: usize) -> Self {
+        let mut scope = Self {
+            places: Vec::with_capacity(params),
+            members: layout
+                .sizes
+                .iter()
+                .map(|&size| Vec::with_capacity(size))
+                .collect(),
+        };
+        for at in 0..params {
+            scope.push(layout.place(at));
+        }
+        scope
+    }
+
+    pub(super) fn push(&mut self, place: Option<PackPosition>) {
+        if let Some(PackPosition { pack, slot }) = place {
+            debug_assert_eq!(self.members[pack].len(), slot);
+            self.members[pack].push(self.places.len());
+        }
+        self.places.push(place);
+    }
+
+    pub(super) fn truncate(&mut self, level: usize) {
+        for position in self.places.drain(level..).rev().flatten() {
+            self.members[position.pack].pop();
+        }
+    }
+
+    pub(super) fn place(&self, level: usize) -> Option<PackPosition> {
+        self.places[level]
+    }
+
+    pub(super) fn members(&self, pack: usize) -> &[usize] {
+        &self.members[pack]
+    }
+}
 
 /// What holds of every value in scope: each one's bounds, and each pack's
 /// domain, kept closed and agreeing with the bounds of the values in it. A
@@ -15,11 +62,7 @@ use super::{Thresholds, settle};
 #[derive(Debug)]
 pub(super) struct State<D> {
     pub(super) values: Vec<Bounds>,
-    /// Where each value is in a pack, where it is in one.
-    pub(super) places: Vec<Option<PackPosition>>,
     pub(super) packs: Vec<Rc<D>>,
-    /// Which value each place of each pack is, where one in scope is.
-    pub(super) members: Vec<Vec<usize>>,
     /// Whether each value is related to nothing yet, but by its bounds.
     pub(super) fresh: Vec<bool>,
     /// The values narrowed since this was last emptied, which what they
@@ -33,9 +76,7 @@ impl<D> Clone for State<D> {
     fn clone(&self) -> Self {
         Self {
             values: self.values.clone(),
-            places: self.places.clone(),
             packs: self.packs.clone(),
-            members: self.members.clone(),
             fresh: self.fresh.clone(),
             narrowed: self.narrowed.clone(),
             shifts: self.shifts.clone(),
@@ -45,9 +86,7 @@ impl<D> Clone for State<D> {
     /// A match restores the state before each arm, so this keeps the buffers.
     fn clone_from(&mut self, source: &Self) {
         self.values.clone_from(&source.values);
-        self.places.clone_from(&source.places);
         self.packs.clone_from(&source.packs);
-        self.members.clone_from(&source.members);
         self.fresh.clone_from(&source.fresh);
         self.narrowed.clone_from(&source.narrowed);
         self.shifts.clone_from(&source.shifts);
@@ -57,13 +96,10 @@ impl<D> Clone for State<D> {
 impl<D: Domain> State<D> {
     /// Narrow each value of `pack` in scope to what its domain says of it.
     /// Answers whether every one can still be something.
-    pub(super) fn sync(&mut self, pack: usize) -> bool {
-        for at in 0..self.members[pack].len() {
-            let level = self.members[pack][at];
-            let Some(&stored) = self.values.get(level) else {
-                continue;
-            };
-            if self.places[level] != Some(PackPosition { pack, slot: at }) || stored.is_nothing() {
+    pub(super) fn sync(&mut self, pack: usize, scope: &Scope) -> bool {
+        for (at, &level) in scope.members(pack).iter().enumerate() {
+            let stored = self.values[level];
+            if stored.is_nothing() {
                 continue;
             }
             let narrowed = stored.and(self.packs[pack].bounds(at));
@@ -91,7 +127,6 @@ impl<D: Domain> State<D> {
 
     pub(super) fn truncate(&mut self, level: usize) {
         self.values.truncate(level);
-        self.places.truncate(level);
         self.fresh.truncate(level);
         self.shifts.retain(|shift| {
             let (x, y) = shift.variables();
@@ -317,38 +352,38 @@ fn widen_elements(
     bounds
 }
 
-/// What every arm a match reaches answers was built as, while each says.
+/// A match keeps a constructor fact only if every returning arm supplies one.
 pub(super) struct Joined {
+    pub(super) bounds: Bounds,
     record: Option<Rc<Record>>,
-    seen: bool,
 }
 
 impl Default for Joined {
     fn default() -> Self {
         Self {
+            bounds: Bounds::NOTHING,
             record: None,
-            seen: true,
         }
     }
 }
 
 impl Joined {
-    /// One more arm, answering what was built as `record`, where it says.
-    pub(super) fn take(&mut self, record: Option<Rc<Record>>) {
-        match (record, &mut self.record) {
-            (Some(built), Some(stored)) => *stored = Rc::new(stored.join(&built)),
-            (Some(built), None) if self.seen => self.record = Some(built),
-            _ => {
-                self.seen = false;
-                self.record = None;
-            }
+    pub(super) fn take(&mut self, bounds: Bounds, record: Option<Rc<Record>>) {
+        if !bounds.is_nothing() {
+            self.record = if self.bounds.is_nothing() {
+                record
+            } else {
+                self.record
+                    .as_ref()
+                    .zip(record)
+                    .map(|(stored, built)| Rc::new(stored.join(&built)))
+            };
         }
+        self.bounds = self.bounds.or(bounds);
     }
 
-    /// What the match answers was built as, given what it answers: nothing
-    /// built where no arm is reached.
-    pub(super) fn result_shape(self, computed: Option<Bounds>) -> Option<Rc<Record>> {
-        if computed.is_none_or(Bounds::is_nothing) {
+    pub(super) fn result_shape(self) -> Option<Rc<Record>> {
+        if self.bounds.is_nothing() {
             Some(Rc::new(Record::empty()))
         } else {
             self.record
