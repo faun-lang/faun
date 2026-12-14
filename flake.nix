@@ -143,7 +143,6 @@
               tools
               ++ testTools pkgs
               ++ [
-                pkgs.gmp
                 pkgs.zlib
                 pkgs.wasm-tools
                 (pkgs.python3.withPackages (python: [ python.wasmtime ]))
