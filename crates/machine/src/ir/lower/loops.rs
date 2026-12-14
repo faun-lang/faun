@@ -1,4 +1,5 @@
-use super::{Demand, Routines, uninhabited};
+use super::{Demand, Routines};
+use barb::flow::{calls_of, outside_calls, tail_calls, tail_recursive, tails};
 
 /// Inline a loop only if it has one call site outside its own loop nest.
 /// Tail calls from within the nest become continues in the enclosing loop.
@@ -45,9 +46,7 @@ pub(super) fn written_where_called(demand: &Demand<'_>, entry: barb::FnId) -> Ve
 }
 
 fn needs_decimal_call(demand: &Demand<'_>, host: barb::FnId, formatter: barb::FnId) -> bool {
-    if demand.routines.word() != 64
-        || !super::decimal::prepends_decimal(demand.program, demand.facts, formatter)
-    {
+    if demand.routines.word() != 64 || !demand.facts.prepends_decimal(demand.program, formatter) {
         return false;
     }
     let program = demand.program;
@@ -145,54 +144,9 @@ fn loops(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
                 && facts.operation(id).is_none()
                 && float_here(facts, demand.routines, id).is_none()
                 && facts.sequence_operation(id).is_none()
-                && is_recursive_or_diverging(program, id)
+                && tail_recursive(program, id)
         })
         .collect()
-}
-
-/// A loop must have an exit and every recursive call must be in tail position.
-fn is_recursive_or_diverging(program: &barb::Program, id: barb::FnId) -> bool {
-    let Some(body) = program.function(id).body() else {
-        return false;
-    };
-    if uninhabited(program, program.function(id).result) {
-        return false;
-    }
-    let tails = tail_calls(program, id, body);
-    !tails.is_empty()
-        && leaves(program, id, body)
-        && calls_of(program, body, id)
-            .iter()
-            .all(|expr| tails.contains(expr))
-}
-
-/// Every call of each definition from a function reached other than
-/// itself, and where, by the definition called: one walk of the program.
-fn outside_calls(
-    program: &barb::Program,
-    reached: &[bool],
-) -> Vec<Vec<(barb::FnId, barb::ExprId)>> {
-    let mut found = vec![Vec::new(); program.functions().len()];
-    for (caller, &reached) in program.function_ids().zip(reached) {
-        let Some(body) = program.function(caller).body().filter(|_| reached) else {
-            continue;
-        };
-        let mut waiting = vec![body];
-        while let Some(body) = waiting.pop() {
-            for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
-                match program.expr(expr) {
-                    barb::Expr::Call(callee, _) if callee != caller => {
-                        found[callee.index()].push((caller, expr));
-                    }
-                    barb::Expr::Match(_, arms) => {
-                        waiting.extend(program.arms(arms).iter().map(|arm| arm.body));
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    found
 }
 
 /// Whether the loop `lowered`, written where it is called, is written where
@@ -233,130 +187,4 @@ fn can_nest_loop(
         }
     }
     false
-}
-
-/// Every call of `id` in `body`.
-pub(super) fn calls_of(
-    program: &barb::Program,
-    body: barb::Body,
-    id: barb::FnId,
-) -> Vec<barb::ExprId> {
-    let mut found = Vec::new();
-    let mut waiting = vec![body];
-    while let Some(body) = waiting.pop() {
-        for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
-            match program.expr(expr) {
-                barb::Expr::Call(callee, _) if callee == id => found.push(expr),
-                barb::Expr::Match(_, arms) => {
-                    waiting.extend(program.arms(arms).iter().map(|arm| arm.body));
-                }
-                _ => {}
-            }
-        }
-    }
-    found
-}
-
-/// The definitions calling `callee` with an argument no bound was found
-/// for, by name and in the order they are declared: where a routine is
-/// rejected a number it may not hold, the calls to look at. Each local is
-/// bounded as the facts bound it: a parameter by what its definition is
-/// passed, a binding by what it answers, and an arm's field by the field.
-pub(super) fn unbounded_callers(
-    program: &barb::Program,
-    facts: &barb::Facts,
-    callee: barb::FnId,
-) -> Vec<String> {
-    let mut callers = Vec::new();
-    for (id, function) in program.function_ids().zip(program.functions()) {
-        let Some(body) = function.body() else {
-            continue;
-        };
-        let locals = facts.parameter_bounds(id).to_vec();
-        if passes_unbounded_value(program, facts, callee, body, locals) {
-            callers.push(format!("`{}`", program.name(function.name)));
-        }
-    }
-    callers
-}
-
-/// Whether `body`, its locals bounded by `locals`, calls `callee` with an
-/// argument that has no greatest bound.
-fn passes_unbounded_value(
-    program: &barb::Program,
-    facts: &barb::Facts,
-    callee: barb::FnId,
-    body: barb::Body,
-    mut locals: Vec<barb::Bounds>,
-) -> bool {
-    let unbounded = |locals: &[barb::Bounds], args| {
-        program.atoms(args).iter().any(|atom| {
-            locals
-                .get(atom.0.index())
-                .is_none_or(|bounds| bounds.high.is_none())
-        })
-    };
-    for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
-        match program.expr(expr) {
-            barb::Expr::Call(id, args) if id == callee && unbounded(&locals, args) => return true,
-            barb::Expr::Match(_, arms) => {
-                for arm in program.arms(arms) {
-                    let mut inner = locals.clone();
-                    inner.extend(
-                        (0..program.ctor(arm.ctor).fields.len())
-                            .map(|field| facts.field_bounds(program, arm.ctor, field)),
-                    );
-                    if passes_unbounded_value(program, facts, callee, arm.body, inner) {
-                        return true;
-                    }
-                }
-            }
-            _ => {}
-        }
-        locals.push(facts.expression_bounds(expr));
-    }
-    false
-}
-
-/// Whether some path through `body` answers without calling `id` again.
-fn leaves(program: &barb::Program, id: barb::FnId, body: barb::Body) -> bool {
-    let mut waiting = vec![body];
-    while let Some(body) = waiting.pop() {
-        match program.expr(body.tail) {
-            barb::Expr::Call(callee, _) if callee == id => {}
-            barb::Expr::Match(_, arms) => {
-                waiting.extend(program.arms(arms).iter().map(|arm| arm.body));
-            }
-            _ => return true,
-        }
-    }
-    false
-}
-
-/// The calls of `id` in `body` that are what it answers.
-pub(super) fn tail_calls(
-    program: &barb::Program,
-    id: barb::FnId,
-    body: barb::Body,
-) -> Vec<barb::ExprId> {
-    tails(program, body)
-        .into_iter()
-        .filter(|&expr| matches!(program.expr(expr), barb::Expr::Call(callee, _) if callee == id))
-        .collect()
-}
-
-/// What `body` answers: its tail, and the tails of each arm of a match
-/// there.
-pub(super) fn tails(program: &barb::Program, body: barb::Body) -> Vec<barb::ExprId> {
-    let mut found = Vec::new();
-    let mut waiting = vec![body];
-    while let Some(body) = waiting.pop() {
-        match program.expr(body.tail) {
-            barb::Expr::Match(_, arms) => {
-                waiting.extend(program.arms(arms).iter().map(|arm| arm.body));
-            }
-            _ => found.push(body.tail),
-        }
-    }
-    found
 }

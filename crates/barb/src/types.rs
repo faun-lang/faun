@@ -174,3 +174,15 @@ impl<'a> TypeInfo<'a> {
         })
     }
 }
+
+/// Read through one-field products, which add nothing to an encoding.
+/// Bounded by the number of declared types, so a cycle ends the walk.
+pub(super) fn peeled(types: TypeInfo<'_>, mut id: TypeId) -> Option<TypeId> {
+    for _ in 0..=types.count() {
+        match types.shape(id) {
+            TypeShape::Wrapper { field, .. } => id = field,
+            _ => return Some(id),
+        }
+    }
+    None
+}

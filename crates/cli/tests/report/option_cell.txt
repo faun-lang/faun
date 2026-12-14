@@ -34,12 +34,19 @@ U8: scalar
 Functions
 main!
   result 1: word (copied at program entry), by value
+  Faun heap allocation: possible
+  Mutation: reuse buffer if unique with room
+  Buffer copies: if shared, possible on growth
+  Host effects: unknown via argument_count
   Storage: extend buffer, may reuse storage or allocate (1 site)
 tree
   parameter v0: natural (borrowed in registers), small value or reference
   result 1: Tree (owned in registers), by reference
   Barb: pure, tree builder, result: tag 0..1
   result can be built in the caller's region
+  Faun heap allocation: possible
+  Mutation: none
+  Buffer copies: none
   Storage: allocate counted cell (1 site)
 choices
   Barb: pure, parameter v1: length 0..140737488355327, result: length 1..140737488355327

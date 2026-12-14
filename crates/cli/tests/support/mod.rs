@@ -23,6 +23,14 @@ use num_bigint::BigUint;
 pub(crate) mod emitted;
 pub(crate) mod step_cost;
 
+pub(crate) fn storage_report(entry: &std::path::Path) -> faun_machine::ir::Report {
+    faun_standard::load();
+    let barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux)).unwrap();
+    let mut report = faun_machine::ir::Report::default();
+    faun_driver::report(barb, &X86_64Linux, &mut report).unwrap();
+    report
+}
+
 const SEALED: &str = "export {Failure, accept, Sized}
 
 Failure : [NotFound, SomethingElse]

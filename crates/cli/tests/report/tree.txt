@@ -18,16 +18,26 @@ U8: scalar
 Functions
 main!
   result 1: word (copied at program entry), by value
+  Faun heap allocation: possible via tree
+  Mutation: none
+  Buffer copies: none
+  Host effects: unknown via argument_count
 tree
   parameter v0: word (copied in registers), by value
   result 1: Tree (owned in registers), by reference
   Barb: pure, tree builder, parameter v0: 0..18446744073709551615, result: tag 0..1
   result can be built in the caller's region
+  Faun heap allocation: possible
+  Mutation: none
+  Buffer copies: none
   Storage: allocate node in region (1 site)
 size
   parameter v0: Tree (borrowed in registers), by reference
   result 1: natural (owned in registers), small value or reference
   Barb: pure, tree reader, parameter v0: tag 0..1, result: 1..
+  Faun heap allocation: possible
+  Mutation: none
+  Buffer copies: none
 
 Destination calls
 start main! calling tree at line 11 of tree.fn: result may build in a region owned here, reset after line 11 of tree.fn

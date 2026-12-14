@@ -8,7 +8,8 @@
 use std::collections::VecDeque;
 
 use super::{
-    BlockId, Code, Flow, Liveness, Point, Register, VReg, successors, visit_terminator_values,
+    BlockId, BlockPoints, Code, Flow, Liveness, Point, Register, VReg, successors,
+    visit_terminator_values,
 };
 
 pub(super) const LOOP_EXIT_COST: u32 = 1 << 16;
@@ -16,39 +17,15 @@ pub(super) const LOOP_EXIT_COST: u32 = 1 << 16;
 pub(super) const NEVER: u32 = u32::MAX;
 
 pub(super) struct Distances {
-    blocks: Vec<BlockDistances>,
-    reads: Vec<Read>,
+    /// Distances beyond each terminator, in live-value order.
+    starts: Vec<usize>,
     out: Vec<u32>,
     loop_depths: Vec<u32>,
-}
-
-struct BlockDistances {
-    reads: std::ops::Range<usize>,
-    /// Offset into out, in the order values are live at the terminator.
-    out: usize,
-}
-
-/// Reads sort by value first, then by point.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Read {
-    value: VReg,
-    at: u32,
-}
-
-/// Look up nondecreasing values in a sorted slice. Keep the first match,
-/// since a value may have several reads and we want the earliest one.
-fn sorted_lookup<T>(items: &[T], key: impl Fn(&T) -> VReg) -> impl FnMut(VReg) -> Option<usize> {
-    let mut index = 0;
-    move |value| {
-        while let Some(item) = items.get(index) {
-            match key(item).cmp(&value) {
-                std::cmp::Ordering::Less => index += 1,
-                std::cmp::Ordering::Equal => return Some(index),
-                std::cmp::Ordering::Greater => break,
-            }
-        }
-        None
-    }
+    /// Absolute next read in the current block, or a point beyond its end.
+    /// A point plus a loop penalty can exceed u32 even for a valid distance.
+    reads: Vec<u64>,
+    /// Later reads hidden by the current instruction and those still ahead.
+    later: Vec<u64>,
 }
 
 impl Distances {
@@ -56,125 +33,104 @@ impl Distances {
         self.loop_depth(block) > 0
     }
 
-    /// How many loops contain `block`. The loops come from the edges that
-    /// branch back, since a block laid out between a loop's head and its
-    /// end may be outside the loop.
     pub(super) fn loop_depth(&self, block: BlockId) -> u32 {
         self.loop_depths[block.index()]
     }
 
     pub(super) fn new<R: Register>(code: &Code<R>, liveness: &Liveness, flow: &Flow) -> Self {
-        let mut blocks = Vec::with_capacity(code.blocks.len());
-        let mut reads = Vec::with_capacity(code.operands.len());
+        let mut starts = Vec::with_capacity(code.blocks.len());
         let mut slots = 0;
         for layout in &liveness.blocks {
-            let block = code.blocks[layout.block];
-            let first = reads.len();
-            for points in &layout.instructions {
-                let inst = code.instructions[points.instruction];
-                for &operand in &code.operands[inst.operands.range()] {
-                    reads.push(Read {
-                        value: operand,
-                        at: points.early.0,
-                    });
-                }
-            }
-            visit_terminator_values(code, block.terminator, |value| {
-                reads.push(Read {
-                    value,
-                    at: layout.terminator.0,
-                });
-            });
-            reads[first..].sort_unstable();
-            blocks.push(BlockDistances {
-                reads: first..reads.len(),
-                out: slots,
-            });
+            starts.push(slots);
             slots += liveness.live(layout.terminator).len();
         }
         let exits = exit_costs(code, flow);
         let mut distances = Self {
-            reads,
-            blocks,
+            starts,
             out: vec![NEVER; slots],
             loop_depths: exits.loop_depths,
+            reads: vec![u64::MAX; code.values],
+            later: Vec::new(),
         };
         distances.solve(code, liveness, &exits.costs, flow);
         distances
     }
 
-    /// Blocks go in the order the traversal finished them, so a block is
-    /// usually propagated once its successors are resolved. In any other
-    /// order, a distance shortened late passes again through every block.
+    /// Push each block's entry distances back to its predecessors. In DFS
+    /// finish order only cycles need to revisit a block.
     fn solve<R: Register>(
         &mut self,
         code: &Code<R>,
         liveness: &Liveness,
-        exit_costs: &[[u32; 2]],
+        costs: &[[u32; 2]],
         flow: &Flow,
     ) {
         let mut pending = VecDeque::from(flow.traversal.finished.clone());
         let mut queued = vec![true; code.blocks.len()];
         while let Some(id) = pending.pop_front() {
-            let at = id.index();
-            queued[at] = false;
-            let mut changed = false;
-            for (edge, target) in successors(code.blocks[id].terminator)
-                .into_iter()
-                .enumerate()
-            {
-                if let Some(target) = target {
-                    changed |= self.relax(code, liveness, id, target, exit_costs[at][edge]);
+            queued[id.index()] = false;
+            let incoming = &flow.incoming[id.index()];
+            if incoming.is_empty() {
+                continue;
+            }
+            let layout = &liveness.blocks[id.index()];
+            self.entry_reads(code, liveness, layout);
+            for edge in incoming {
+                let from = edge.from;
+                let at = from.index();
+                let targets = successors(code.blocks[from].terminator);
+                let side = usize::from(targets[0] != Some(id));
+                let cost = costs[at][side].saturating_add(1);
+                if self.relax(liveness, from, layout.entry, cost) && !queued[at] {
+                    queued[at] = true;
+                    pending.push_back(from);
                 }
             }
-            if changed {
-                for edge in &flow.incoming[at] {
-                    let from = edge.from;
-                    if !queued[from.index()] {
-                        queued[from.index()] = true;
-                        pending.push_back(from);
-                    }
-                }
-            }
+            self.clear(liveness, layout.entry);
         }
     }
 
-    fn relax<R: Register>(
+    fn seed<R: Register>(&mut self, code: &Code<R>, liveness: &Liveness, layout: &BlockPoints) {
+        let end = layout.terminator;
+        let out = &self.out[self.starts[layout.block.index()]..];
+        for (value, &distance) in liveness.live(end).iter().zip(out) {
+            self.reads[value.index()] = u64::from(end.0) + u64::from(distance);
+        }
+        visit_terminator_values(code, code.blocks[layout.block].terminator, |value| {
+            self.reads[value.index()] = u64::from(end.0);
+        });
+    }
+
+    /// A definition cuts off a read from preceding blocks. This leaves just
+    /// the live inputs in the table, even when an edge passes arguments.
+    fn entry_reads<R: Register>(
         &mut self,
         code: &Code<R>,
         liveness: &Liveness,
-        from: BlockId,
-        target: BlockId,
-        exit_cost: u32,
-    ) -> bool {
-        let at = from.index();
-        let end = liveness.live(liveness.blocks[at].terminator);
-        let layout = &liveness.blocks[target.index()];
-        let block = &self.blocks[target.index()];
-        let reads = &self.reads[block.reads.clone()];
-        // Entry values arrive in order, so each of these lists needs one scan.
-        let mut source = sorted_lookup(end.0, |&v| v);
-        let mut first_read = sorted_lookup(reads, |read| read.value);
-        let mut outgoing = sorted_lookup(liveness.live(layout.terminator).0, |&v| v);
-        let params = &code.block_params[code.blocks[target].params.range()];
-        let mut changed = false;
-        for value in liveness.live(layout.entry).iter() {
-            if params.contains(&value) {
-                continue;
+        layout: &BlockPoints,
+    ) {
+        self.seed(code, liveness, layout);
+        for points in layout.instructions.iter().rev() {
+            let inst = code.instructions[points.instruction];
+            if let Some(result) = inst.result {
+                self.reads[result.index()] = u64::MAX;
             }
-            let Some(position) = source(value) else {
-                continue;
-            };
-            let next = if let Some(index) = first_read(value) {
-                reads[index].at - layout.entry.0
-            } else if let Some(slot) = outgoing(value) {
-                self.out[block.out + slot].saturating_add(layout.terminator.0 - layout.entry.0)
-            } else {
-                NEVER
-            };
-            debug_assert_eq!(next, self.next(liveness, target, layout.entry, value));
-            let far = next.saturating_add(exit_cost).saturating_add(1);
-            let current = &mut self.out[self.blocks[at].out + position];
+            for value in &code.operands[inst.operands.range()] {
+                self.reads[value.index()] = u64::from(points.early.0);
+            }
+        }
+        for param in &code.block_params[code.blocks[layout.block].params.range()] {
+            self.reads[param.index()] = u64::MAX;
+        }
+    }
+
+    fn relax(&mut self, liveness: &Liveness, from: BlockId, entry: Point, cost: u32) -> bool {
+        let at = from.index();
+        let end = liveness.blocks[at].terminator;
+        let mut changed = false;
+        for (i, value) in liveness.live(end).iter().enumerate() {
+            let far = self.next(entry, value).saturating_add(cost);
+            let current = &mut self.out[self.starts[at] + i];
             if far < *current {
                 *current = far;
                 changed = true;
@@ -183,31 +139,40 @@ impl Distances {
         changed
     }
 
-    pub(super) fn next(
-        &self,
+    /// Allocation visits instructions in order. Walk backwards once to save
+    /// the next read after each operand, then undo these writes as we go.
+    pub(super) fn enter<R: Register>(
+        &mut self,
+        code: &Code<R>,
         liveness: &Liveness,
-        block: BlockId,
-        point: Point,
-        value: VReg,
-    ) -> u32 {
-        let at = block.index();
-        let reads = &self.reads[self.blocks[at].reads.clone()];
-        let ahead = reads.partition_point(|&read| read < Read { value, at: point.0 });
-        if let Some(&Read {
-            value: read,
-            at: read_at,
-        }) = reads.get(ahead)
-            && read == value
-        {
-            return read_at - point.0;
+        layout: &BlockPoints,
+    ) {
+        debug_assert!(self.later.is_empty());
+        self.seed(code, liveness, layout);
+        for points in layout.instructions.iter().rev() {
+            let inst = code.instructions[points.instruction];
+            for value in code.operands[inst.operands.range()].iter().rev() {
+                let next = &mut self.reads[value.index()];
+                self.later.push(*next);
+                *next = u64::from(points.early.0);
+            }
         }
-        let end = liveness.blocks[at].terminator;
-        liveness
-            .live(end)
-            .position(value)
-            .map_or(NEVER, |position| {
-                self.out[self.blocks[at].out + position].saturating_add(end.0 - point.0)
-            })
+    }
+
+    pub(super) fn consumed(&mut self, operands: &[VReg]) {
+        for value in operands {
+            self.reads[value.index()] = self.later.pop().expect("one saved read per operand");
+        }
+    }
+
+    pub(super) fn clear(&mut self, liveness: &Liveness, point: Point) {
+        for value in liveness.live(point).iter() {
+            self.reads[value.index()] = u64::MAX;
+        }
+    }
+
+    pub(super) fn next(&self, point: Point, value: VReg) -> u32 {
+        u32::try_from(self.reads[value.index()] - u64::from(point.0)).unwrap_or(NEVER)
     }
 }
 

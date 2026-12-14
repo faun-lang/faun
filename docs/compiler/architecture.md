@@ -116,20 +116,21 @@ affects which functions survive optimization.
 
 ```sh
 file=crates/cli/tests/report/tree.fn
-faun facts "$file" --target x86_64-linux --only Tree
+faun report "$file" --target x86_64-linux --only Tree
 faun emit barb "$file" --target x86_64-linux --facts --only tree
+faun report "$file" --target x86_64-linux --only tree
 faun report "$file" --target x86_64-linux
 faun report "$file" --target mos6502-sim65
 ```
 
-1. **What can the value be?** `facts` lists the final Barb types and
-   functions, including definitions that machine lowering may inline.
-   `--only` matches a type or function name. Bounds are inclusive, so
-   `0..255` fits a byte and `1..` has no known upper limit. A tag bounds
-   the constructor index. For `Tree`, tag 0 is `Leaf` and 1 is `Node`.
+1. **What can the value be?** `emit barb --facts` annotates optimized
+   types, functions and expressions. Use `--only tree` to isolate the
+   builder or `report --only Tree` to inspect the type and its layout.
+   Bounds are inclusive. `0..255` fits a byte and `1..` has no known
+   upper limit. A tag bounds the constructor index.
+   For `Tree`, tag 0 is `Leaf` and 1 is `Node`.
    Both children can hold either tag. This says nothing about tree depth.
-   Missing bounds give no useful restriction. `emit barb --facts` puts
-   the same evidence next to the code. Earlier snapshots have different
+   Missing bounds give no useful restriction. Earlier snapshots have different
    expressions, so only final Barb accepts annotations.
 2. **What fits?** Machine lowering uses the demanded types, field bounds,
    recursion and target limits. The report shows why a recursive `Tree`
@@ -148,12 +149,41 @@ faun report "$file" --target mos6502-sim65
    region allocation alone does not imply an extra parameter. Read
    `may build` as eligibility and `built` as a selected call site.
 
-Storage counts refer to direct machine operations before expansion into
-runtime helpers. A loop can execute one site many times. A unique buffer
-can be updated in place, though establishing uniqueness on loop entry can
-require a copy and growing a buffer can allocate. An absent storage line
-does not prove allocation freedom. Callees, host operations and large
-naturals can allocate. Purity describes observable effects in Faun.
+Use `report --only NAME` to read one type layout or function contract.
+A function report includes destination calls involving that function.
+The full report also includes the program-wide list families and storage
+choices. Add `--runtime` to inspect a host routine by name. Use
+`emit barb --facts` for the earlier view before machine lowering.
+
+#### Does this function allocate or update in place?
+
+```sh
+file=crates/cli/tests/report/reuse.fn
+faun report "$file" --target x86_64-linux --only 'main!'
+faun report "$file" --target x86_64-linux --only bump
+faun report "$file" --target x86_64-linux --only total
+```
+
+Read the summary as possible behavior across all branches and calls,
+including recursive calls. When an effect comes only from callees, `via`
+names one immediate callee to inspect. Here `main!` can allocate via
+`build` and reuse cells via `bump`. Inside `bump`, an unshared cell can be
+reused. A shared cell needs a fresh allocation. The `U32` reader `total`
+does neither.
+
+- **Faun heap allocation** follows calls to the allocator after legalization,
+  including generated helpers. For example, `size` in `tree.fn` uses
+  arbitrary-precision addition and can allocate even though it is pure.
+  Stack frames are separate. Host routines have unknown effects, reported
+  separately even when Faun heap allocation is `none`.
+- **Mutation** describes buffer updates and cell reuse. A reference parameter
+  alone says nothing about uniqueness. Initializing fresh storage and
+  updating reference counts are outside this summary.
+- **Buffer copies** distinguishes copying a shared buffer on loop entry
+  from checking each update. An in-place update can still follow a copy
+  or require more capacity.
+- **Storage** counts direct sites before expansion into runtime helpers.
+  A loop can execute one site many times.
 
 #### Where the evidence lives
 
@@ -164,14 +194,29 @@ naturals can allocate. Purity describes observable effects in Faun.
   results after a rewrite could attach them to the wrong definitions.
 - `barb/src/optimize.rs` keeps those facts with the final program and
   computes returned pieces and destinations together on first use.
-  The printers read these tables. The facts command stops before
-  machine lowering.
-- `machine/src/ir/lower.rs` discovers demand. The stored-list chooser
-  shares its field and call flow analysis with the report. Normal builds
-  skip this traversal when bounded text is disabled or unavailable.
+  Both `emit barb --facts` and `report` read these tables.
+- `barb/src/flow.rs` identifies reachable match arms and recursive
+  calls in tail position. Barb also recognizes decimal builders and
+  proves when a builder preserves ASCII. Machine lowering decides
+  whether a target can use these results.
+- `barb/src/list_flow.rs` traces list origins, lengths and joins through
+  calls and stored fields. Machine lowering requests this evidence when
+  choosing bounded text layouts or explaining choices in a report.
+  Machine layout assessment combines it with physical strides and buffer
+  uses. Normal builds skip this traversal when bounded text is unavailable.
+- `machine/src/ir/lower.rs` discovers demand and builds each machine
+  contract once. Reporting reads result paths directly from optimized
+  Barb without changing the contracts.
 - `machine/src/ir/legalize.rs` reads the fitted contracts after claims
-  placement. The report uses the region, cell reuse and buffer uniqueness
-  plans from this pass. See [memory](memory.md) for the runtime checks.
+  placement. Legalization records storage choices as it emits operations.
+  The report follows the resulting calls to summarize effects. See
+  [memory](memory.md) for the runtime checks.
+
+To test an optimization, use `support::storage_report` as in
+[`compiler/storage.rs`](../../crates/cli/tests/compiler/storage.rs).
+Look up the surviving function with `report.function(name)`. Use
+`site_count` for direct operations, `has_effect` for behavior across calls
+and `borrows_parameter` for a zero-based machine parameter.
 
 ## Rationale
 

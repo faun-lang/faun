@@ -19,20 +19,6 @@ pub(super) fn interval(bounds: Bounds) -> Option<String> {
     })
 }
 
-const fn shape(ty: TypeShape) -> &'static str {
-    match ty {
-        TypeShape::Unit { .. } => "unit",
-        TypeShape::Uninhabited => "uninhabited",
-        TypeShape::Wrapper { .. } => "wrapper",
-        TypeShape::Product { .. } => "product",
-        TypeShape::Natural { .. } => "natural",
-        TypeShape::Sequence { .. } => "sequence",
-        TypeShape::Spine { .. } => "recursive sequence",
-        TypeShape::Enumeration => "enumeration",
-        TypeShape::Sum => "sum",
-    }
-}
-
 pub(super) fn measure(program: &Program, ty: TypeId) -> &'static str {
     match type_shape(program, ty) {
         TypeShape::Sum | TypeShape::Enumeration | TypeShape::Product { .. } => "tag ",
@@ -73,40 +59,6 @@ impl Optimized {
         self.program().rendered(Some(self.facts()), Some(self))
     }
 
-    /// Inspect final facts by exact definition or type name. An empty string
-    /// means the requested name is absent.
-    #[must_use]
-    pub fn render_facts(&self, only: Option<&str>) -> String {
-        let program = self.program();
-        let mut out = String::new();
-        for (at, ty) in program.types().iter().enumerate() {
-            let name = program.name(ty.name);
-            if only.is_some_and(|wanted| name != wanted) {
-                continue;
-            }
-            let id = TypeId::at(at);
-            let _ = writeln!(out, "type {name}: {}", shape(type_shape(program, id)));
-            for line in self.facts().field_summary(program, id) {
-                let _ = writeln!(out, "  {line}");
-            }
-        }
-        for id in program.function_ids() {
-            let name = program.name(program.function(id).name);
-            if only
-                .is_some_and(|wanted| name != wanted && name.strip_prefix("start ") != Some(wanted))
-            {
-                continue;
-            }
-            let _ = writeln!(out, "fn {name}");
-            let start = out.len();
-            self.write_facts(id, "  ", &mut out);
-            if start == out.len() {
-                out.push_str("  no additional facts\n");
-            }
-        }
-        out
-    }
-
     /// Facts about a Barb function before the machine tier fits its signature.
     #[must_use]
     pub fn function_summary(&self, id: FnId) -> Vec<String> {
@@ -142,14 +94,14 @@ impl Optimized {
         lines
     }
 
-    pub(super) fn write_facts(&self, id: FnId, prefix: &str, out: &mut String) {
+    pub(super) fn write_facts(&self, id: FnId, out: &mut String) {
         for fact in self.function_summary(id) {
-            let _ = writeln!(out, "{prefix}{fact}");
+            let _ = writeln!(out, "  # {fact}");
         }
-        self.write_storage(id, prefix, out);
+        self.write_storage(id, out);
     }
 
-    fn write_storage(&self, id: FnId, prefix: &str, out: &mut String) {
+    fn write_storage(&self, id: FnId, out: &mut String) {
         for piece in self.returned_pieces(id) {
             let path = result_path(self.program(), &piece.fields);
             let what = if piece.whole {
@@ -159,7 +111,7 @@ impl Optimized {
             };
             let _ = writeln!(
                 out,
-                "{prefix}{path}: {what} of parameter {}",
+                "  # {path}: {what} of parameter {}",
                 piece.parameter + 1
             );
         }
@@ -173,7 +125,7 @@ impl Optimized {
                 Containment::Borrows(at) => format!("borrows parameter {}", at + 1),
                 Containment::Unknown => "no destination proved".to_owned(),
             };
-            let _ = writeln!(out, "{prefix}{path}: {storage}");
+            let _ = writeln!(out, "  # {path}: {storage}");
         }
     }
 }

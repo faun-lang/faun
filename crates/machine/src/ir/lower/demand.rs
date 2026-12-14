@@ -1,4 +1,5 @@
 use crate::ir::data_layout::{Aggregate, Cause, aggregate, by_value_sum, flat_product, represent};
+use barb::flow::reachable;
 
 use super::tagged_text::{DenseTag, DenseTags, Fields, TextSlot, ordered_leaves};
 use super::typing::{Declared, Typing};
@@ -663,37 +664,6 @@ fn mark_parameter(atom: barb::Atom, found: &mut [bool]) {
     if let Some(used) = found.get_mut(atom.0.index()) {
         *used = true;
     }
-}
-
-/// Demand, result analysis, and emission must agree about refined types.
-pub(in crate::ir) fn reachable(
-    program: &barb::Program,
-    arms: barb::Range,
-    bounds: barb::Bounds,
-) -> impl Iterator<Item = barb::Arm> + '_ {
-    program.arms(arms).iter().copied().filter(move |arm| {
-        match barb::type_shape(program, program.ctor(arm.ctor).owner) {
-            // Numeric bounds constrain values. Sequence bounds constrain
-            // length.
-            barb::TypeShape::Natural { empty, .. } | barb::TypeShape::Sequence { empty, .. }
-                if arm.ctor == empty =>
-            {
-                bounds.low == 0
-            }
-            barb::TypeShape::Natural { .. } | barb::TypeShape::Sequence { .. } => {
-                bounds.high != Some(0)
-            }
-            barb::TypeShape::Enumeration | barb::TypeShape::Sum => {
-                let tag = u64::from(program.tag(arm.ctor));
-                tag >= bounds.low && bounds.high.is_none_or(|high| tag <= high)
-            }
-            barb::TypeShape::Uninhabited
-            | barb::TypeShape::Unit { .. }
-            | barb::TypeShape::Wrapper { .. }
-            | barb::TypeShape::Product { .. }
-            | barb::TypeShape::Spine { .. } => true,
-        }
-    })
 }
 
 pub(super) fn field_carried(

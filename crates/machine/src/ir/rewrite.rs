@@ -1,9 +1,9 @@
-//! Rebuilding a program, which is how a pass over machine IR changes one.
+//! Rewriting machine IR.
 //!
-//! Values, instructions and regions live in arenas addressed by position, so
-//! nothing can be taken out of one where it stands: removing an instruction
-//! would renumber every value after it, and every operand naming one. A pass
-//! therefore reads one program and writes another.
+//! [`Replacements`] redirects uses of redundant instructions and compacts
+//! their storage in place. Surviving values and regions retain their IDs.
+//! Passes changing the shape of the program use [`Rebuild`] to write a
+//! fresh program with dense IDs.
 //!
 //! What every pass would otherwise write for itself is the walk between the
 //! two -- the exhaustive descent past `If` and `Loop`, and the map from a
@@ -631,5 +631,144 @@ impl<'a> Rebuild<'a> {
     /// How a region leaves, with what it carries renamed.
     fn exit(&self, b: &mut Builder, terminator: Terminator) {
         b.leave(terminator.exit, &self.args(terminator.values));
+    }
+}
+
+/// Remove pure single-result instructions in favor of an existing value
+/// of the same class. Replacements must name surviving definitions.
+#[derive(Default)]
+pub(super) struct Replacements(Vec<(ValueId, ValueId)>);
+
+impl Replacements {
+    pub(super) fn record(&mut self, old: ValueId, kept: ValueId) {
+        self.0.push((old, kept));
+    }
+
+    pub(super) fn apply(self, program: &mut Program) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut names: Vec<_> = (0..program.values_count()).map(ValueId::at).collect();
+        for (old, kept) in self.0 {
+            debug_assert_eq!(program.class(old), program.class(kept));
+            names[old.index()] = kept;
+        }
+        compact(program, &names);
+        // The pool contains arguments (including terminators), parameters
+        // and results. Only the removed instructions defined renamed values.
+        for value in &mut program.operands {
+            *value = names[value.index()];
+        }
+        for entry in &mut program.convertible {
+            if let Some(super::program::Convertible::Converted(value)) = entry {
+                *value = names[value.index()];
+            }
+        }
+        program
+            .fitted
+            .retain(|value| names[value.index()] == *value);
+    }
+}
+
+/// Region IDs need not be in storage order. Translate both ends of each
+/// instruction run using the number of survivors before each old position.
+fn compact(program: &mut Program, names: &[ValueId]) {
+    let mut starts = Vec::with_capacity(program.ops.len() + 1);
+    let mut write = 0;
+    for read in 0..program.ops.len() {
+        starts.push(write);
+        let results = program.results[read];
+        if let &[value] = program.values(results)
+            && names[value.index()] != value
+        {
+            continue;
+        }
+        let mut op = program.ops[read];
+        rename_inline(&mut op, names);
+        program.ops[write] = op;
+        program.results[write] = results;
+        write += 1;
+    }
+    starts.push(write);
+    program.ops.truncate(write);
+    program.results.truncate(write);
+    for region in &mut program.regions {
+        let old = region.ops.range();
+        let start = starts[old.start];
+        region.ops = Range::of(start, starts[old.end] - start);
+    }
+}
+
+/// Operand runs are renamed together in the program's flat pool.
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive over inline and pooled operands"
+)]
+fn rename_inline(op: &mut Op, names: &[ValueId]) {
+    let rename = |v: &mut ValueId| *v = names[v.index()];
+    match op {
+        Op::CellTag { cell: value }
+        | Op::CellField { cell: value, .. }
+        | Op::BufferRoom { count: value, .. }
+        | Op::Keep { value }
+        | Op::Claim { value }
+        | Op::Release { value }
+        | Op::Load { address: value, .. }
+        | Op::Convert { value }
+        | Op::Shift { value, .. }
+        | Op::Count { value, .. }
+        | Op::If {
+            condition: value, ..
+        } => rename(value),
+        Op::Binary { left, right, .. }
+        | Op::Compare { left, right, .. }
+        | Op::BufferField {
+            buffer: left,
+            start: right,
+            ..
+        }
+        | Op::BufferAt {
+            buffer: left,
+            start: right,
+            ..
+        }
+        | Op::Store {
+            address: left,
+            value: right,
+            ..
+        } => {
+            rename(left);
+            rename(right);
+        }
+        Op::Select {
+            condition,
+            then,
+            otherwise,
+        } => {
+            rename(condition);
+            rename(then);
+            rename(otherwise);
+        }
+        Op::Constant { .. }
+        | Op::NaturalConstant(_)
+        | Op::AddressOf(_)
+        | Op::Frame { .. }
+        | Op::BufferEmpty { .. }
+        | Op::Known(_)
+        | Op::Cell { .. }
+        | Op::BufferPush { .. }
+        | Op::BufferAppend { .. }
+        | Op::BufferReplace { .. }
+        | Op::BufferMove { .. }
+        | Op::BufferPrepend { .. }
+        | Op::BufferExtend { .. }
+        | Op::BufferConcat { .. }
+        | Op::BufferReserve { .. }
+        | Op::BufferDifference { .. }
+        | Op::BufferRepeat { .. }
+        | Op::Call { .. }
+        | Op::Block { .. }
+        | Op::Float { .. }
+        | Op::Loop { .. } => {}
     }
 }

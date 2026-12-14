@@ -61,7 +61,7 @@ pub(crate) fn optimize_lowering(
     } else {
         simplified
     };
-    let shared = common::common(&simplified);
+    let shared = common::common(simplified);
     watch("common", &shared);
     let pruned = prune(&shared);
     watch("prune", &pruned);
@@ -83,7 +83,7 @@ pub(crate) fn optimize_runtime(
     watch("final-fronts", &fronted);
     let simplified = simplify::simplify(&fronted, optimization);
     watch("final-simplify", &simplified);
-    let shared = common::common(&simplified);
+    let shared = common::common(simplified);
     watch("final-common", &shared);
     // Legalization can test the same natural's tag to compute a sum and
     // again to release its operands. Merge before pruning the dead tests.

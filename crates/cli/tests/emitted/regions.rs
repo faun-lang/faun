@@ -545,6 +545,18 @@ fn forest_with_an_existing_accumulator_remains_counted() {
 }
 
 #[test]
+fn only_a_fresh_forest_builds_into_the_callers_destination() {
+    use faun_machine::ir::StorageSite;
+    let existing = FOREST_MAIN.replace("forest(text, [])", "forest(text, [Number(5)])");
+    for (body, expected) in [(FOREST_MAIN, true), (existing.as_str(), false)] {
+        let package = forest_program(body);
+        let report = support::storage_report(&package.entry());
+        let inside = report.function("inside").unwrap();
+        assert_eq!(inside.site_count(StorageSite::Destination) > 0, expected);
+    }
+}
+
+#[test]
 fn report_marks_the_allocated_forest_and_its_layout() {
     let package = forest_program(FOREST_MAIN);
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))

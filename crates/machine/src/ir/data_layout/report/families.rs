@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use super::{ObjectLayout, Report, ValueLayout};
-use crate::ir::data_layout::families::{self, BufferFacts, Family, ShownFamily, SiteLabel};
+use crate::ir::data_layout::families::{self, BufferFacts, ShownFamily};
 use crate::ir::{Class, Holds, Op, Program, TypeId, ValueId};
+use barb::list_flow::{Family, SiteLabel};
 
 #[derive(Debug, Default)]
 pub(super) struct ReportFamilies {
@@ -13,19 +14,26 @@ pub(super) struct ReportFamilies {
 }
 
 impl Report {
-    pub(in crate::ir) fn stored_accesses(&mut self, program: &Program) {
+    pub(in crate::ir) fn stored_accesses(
+        &mut self,
+        program: &Program,
+        borrows: &crate::ir::data_layout::ByteBorrows,
+    ) {
         if program.stored_lists.is_empty() {
             return;
         }
-        let borrows = crate::ir::data_layout::ByteBorrows::of(program);
         self.stored_accesses = program
             .functions()
             .iter()
-            .filter_map(|function| {
+            .zip(&mut self.functions)
+            .filter_map(|(function, contract)| {
                 let body = function.body()?;
                 let mut counts = Accesses::default();
                 for (op, results) in program.walk_within(body) {
-                    counts.note(program, *op, results, &borrows);
+                    counts.note(program, *op, results, borrows);
+                }
+                if counts.owned > 0 {
+                    contract.summary.note(super::effects::Effect::CopyText);
                 }
                 counts.report(program.name(function.name))
             })
@@ -105,7 +113,7 @@ impl Accesses {
         }
     }
 
-    fn report(&self, function: &str) -> Option<String> {
+    fn report(&self, function: &str) -> Option<(String, String)> {
         let Self {
             addresses,
             lengths,
@@ -113,9 +121,12 @@ impl Accesses {
             borrowed,
         } = self;
         (addresses + lengths + owned + borrowed != 0).then(|| {
-            format!(
-                "{function}: {addresses} view addresses, {lengths} lengths, \
+            (
+                function.to_owned(),
+                format!(
+                    "{addresses} view addresses, {lengths} lengths, \
              {borrowed} borrowed calls, {owned} owned copies",
+                ),
             )
         })
     }

@@ -26,6 +26,10 @@ U8: scalar
 Functions
 main!
   result 1: word (copied at program entry), by value
+  Faun heap allocation: possible
+  Mutation: in place on unique buffer
+  Buffer copies: possible on growth
+  Host effects: unknown via argument_count
   Storage: append to unique buffer, may grow (1 site)
 points
   Barb: pure, parameter v1: length 0..140737488355327, result: length 1..140737488355327

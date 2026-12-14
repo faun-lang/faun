@@ -23,7 +23,7 @@ pub(crate) fn prune(source: &Program) -> Program {
 
 pub(super) fn plan(source: &Program) -> (Declarations, impl rewrite::Pass) {
     let read = Read::of(source);
-    let declared = declarations(source, &read.returned);
+    let declared = declarations(source, &read.usage.returned);
     let pass = Prune {
         read,
         function: FunctionId::at(0),
@@ -78,14 +78,10 @@ pub(super) fn pack(program: &mut Program) {
 /// Which data an instruction addresses.
 fn named(program: &Program) -> Vec<bool> {
     let mut named = vec![false; program.spans.len()];
-    for function in program.functions() {
-        let Some(body) = function.body() else {
-            continue;
-        };
-        for op in program.every(body) {
-            if let Op::AddressOf(data) | Op::NaturalConstant(data) = *op {
-                named[data.index()] = true;
-            }
+    // Packing follows a rebuild, so every stored operation is reachable.
+    for op in &program.ops {
+        if let Op::AddressOf(data) | Op::NaturalConstant(data) = *op {
+            named[data.index()] = true;
         }
     }
     // cell.sweep walks the whole table by stride from its first slot.
@@ -187,7 +183,7 @@ impl rewrite::Pass for Prune {
         terminator: Terminator,
     ) -> bool {
         let kept = match terminator.exit {
-            Exit::Return => &self.read.returned[self.function.index()],
+            Exit::Return => &self.read.usage.returned[self.function.index()],
             Exit::Yield => self.yields.last().expect("a yield within an if"),
             Exit::Break => self.breaks.last().expect("a break within a loop"),
             Exit::Continue | Exit::TailCall(_) => return false,
@@ -268,7 +264,7 @@ impl Prune {
         let Op::Call { function, args } = op else {
             return false;
         };
-        let kept = &self.read.returned[function.index()];
+        let kept = &self.read.usage.returned[function.index()];
         if kept.iter().all(|&kept| kept) {
             return false;
         }
@@ -290,105 +286,64 @@ struct RegionResults<'a> {
 struct Read {
     values: Vec<bool>,
     regions: Vec<bool>,
-    unread: Unread,
-    /// Entry and external results remain live regardless of internal uses.
+    address_of: Vec<Option<DataId>>,
+    usage: Usage,
+}
+
+/// Facts that cross function boundaries. A round reads the previous facts
+/// and collects their replacements while marking instructions live.
+#[derive(Clone, PartialEq, Eq)]
+struct Usage {
+    globals: Vec<bool>,
     returned: Vec<Vec<bool>>,
 }
 
+impl Usage {
+    fn reset(&mut self, source: &Program) {
+        self.globals.fill(false);
+        for (id, function) in source.functions.iter_enumerated() {
+            self.returned[id.index()].fill(id == source.entry() || function.body().is_none());
+        }
+    }
+}
+
 impl Read {
-    /// Deleting a read or result can make more instructions dead. The set of
-    /// reads only shrinks, so iteration terminates.
+    /// Begin with every result and addressed global live. Removing a use can
+    /// make more instructions dead, but the sets of uses only shrink.
     fn of(source: &Program) -> Self {
-        let every = source
+        let mut address_of = vec![None; source.values_count()];
+        let mut globals = vec![false; source.spans.len()];
+        for (op, &results) in source.ops.iter().zip(&source.results) {
+            if let Op::AddressOf(data) = *op {
+                address_of[source.values(results)[0].index()] = Some(data);
+                globals[data.index()] = true;
+            }
+        }
+        let returned = source
             .functions()
             .iter()
             .map(|function| vec![true; source.signature(function.returns.classes()).len()])
             .collect();
-        let mut read = Self::with(source, Unread::of(source, None), every);
-        loop {
-            let unread = Unread::of(source, Some(&read));
-            let returned = read.called(source);
-            if unread.read == read.unread.read && returned == read.returned {
-                return read;
-            }
-            read = Self::with(source, unread, returned);
-        }
-    }
-
-    fn with(source: &Program, unread: Unread, returned: Vec<Vec<bool>>) -> Self {
-        let mut live = Self {
+        let mut read = Self {
             values: vec![false; source.values_count()],
             regions: vec![false; source.regions.len()],
-            unread,
-            returned,
+            address_of,
+            usage: Usage { globals, returned },
         };
-        for (id, function) in source.functions().iter().enumerate() {
-            if let Some(body) = function.body() {
-                live.region(source, FunctionId::at(id), body, RegionResults::default());
-            }
-        }
-        live
-    }
-
-    fn called(&self, source: &Program) -> Vec<Vec<bool>> {
-        let mut returned: Vec<Vec<bool>> = source
-            .functions()
-            .iter()
-            .enumerate()
-            .map(|(id, function)| {
-                let kept = id == 0 || function.body().is_none();
-                vec![kept; self.returned[id].len()]
-            })
-            .collect();
-        for (id, function) in source.functions.iter_enumerated() {
-            if let Some(body) = function.body() {
-                self.calls(source, id, body, &mut returned);
-            }
-        }
-        returned
-    }
-
-    /// A tail call's callee returns what its caller does, so the two keep
-    /// the same results.
-    fn calls(
-        &self,
-        source: &Program,
-        caller: FunctionId,
-        region: RegionId,
-        returned: &mut [Vec<bool>],
-    ) {
-        if let Some(Terminator {
-            exit: Exit::TailCall(callee),
-            ..
-        }) = source.region(region).terminator
-        {
-            for at in 0..returned[callee.index()].len() {
-                returned[callee.index()][at] |= self.returned[caller.index()][at];
-                returned[caller.index()][at] |= self.returned[callee.index()][at];
-            }
-        }
-        for (op, results) in source.walk(region) {
-            if !self.is_needed(source, op, results) {
-                continue;
-            }
-            match *op {
-                Op::Call { function, .. } => {
-                    let kept = &mut returned[function.index()];
-                    for (at, value) in results.iter().enumerate() {
-                        kept[at] |= self.values[value.index()];
-                    }
+        let mut next = read.usage.clone();
+        loop {
+            next.reset(source);
+            for (id, function) in source.functions.iter_enumerated() {
+                if let Some(body) = function.body() {
+                    read.region(source, id, body, RegionResults::default(), &mut next);
                 }
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.calls(source, caller, then_region, returned);
-                    self.calls(source, caller, else_region, returned);
-                }
-                Op::Loop { body, .. } => self.calls(source, caller, body, returned),
-                _ => {}
             }
+            if next == read.usage {
+                return read;
+            }
+            std::mem::swap(&mut read.usage, &mut next);
+            read.values.fill(false);
+            read.regions.fill(false);
         }
     }
 
@@ -399,7 +354,7 @@ impl Read {
             {
                 results.iter().any(|value| self.values[value.index()])
             }
-            Op::Store { address, .. } => !self.unread.written_through(address),
+            Op::Store { address, .. } => !self.unread(address),
             Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
             Op::Block { block, .. } if block.writes() => true,
             Op::If { then_region, .. } => self.regions[then_region.index()],
@@ -416,43 +371,58 @@ impl Read {
         function: FunctionId,
         region: RegionId,
         region_results: RegionResults<'_>,
+        next: &mut Usage,
     ) {
         self.regions[region.index()] = true;
         if let Some(terminator) = source.region(region).terminator {
-            self.leaves(source, function, terminator, region_results);
+            self.leaves(source, function, terminator, region_results, next);
         }
-        for (op, results) in source
-            .walk(region)
-            .map(|(op, results)| (*op, results))
-            .rev()
-        {
-            if !self.needed(source, &op, results) {
+        for (op, results) in source.walk(region).rev() {
+            if !self.needed(source, op, results) {
                 continue;
             }
-            match op {
+            match *op {
                 Op::If {
                     condition,
                     then_region,
                     else_region,
                 } => {
-                    self.reads(&[condition]);
+                    self.read(condition, next);
                     let arms = RegionResults {
                         yields: results,
                         breaks: region_results.breaks,
                     };
-                    self.region(source, function, then_region, arms);
-                    self.region(source, function, else_region, arms);
+                    self.region(source, function, then_region, arms, next);
+                    self.region(source, function, else_region, arms, next);
                 }
                 Op::Loop { initial, body } => {
-                    self.reads(source.values(initial));
-                    let loop_results = RegionResults {
+                    for &value in source.values(initial) {
+                        self.read(value, next);
+                    }
+                    let state = RegionResults {
                         yields: &[],
                         breaks: results,
                     };
-                    self.region(source, function, body, loop_results);
+                    self.region(source, function, body, state, next);
                 }
-                _ => source.operands(&op).for_each(|value| self.reads(&[value])),
+                Op::Store { address, value, .. } => {
+                    // A direct store needs its address but does not read the global.
+                    self.values[address.index()] = true;
+                    self.read(value, next);
+                }
+                _ => self.instruction(source, op, results, next),
             }
+        }
+    }
+
+    fn instruction(&mut self, source: &Program, op: &Op, results: &[ValueId], next: &mut Usage) {
+        if let Op::Call { function, .. } = *op {
+            for (kept, result) in next.returned[function.index()].iter_mut().zip(results) {
+                *kept |= self.values[result.index()];
+            }
+        }
+        for value in source.operands(op) {
+            self.read(value, next);
         }
     }
 
@@ -462,16 +432,24 @@ impl Read {
         function: FunctionId,
         terminator: Terminator,
         region_results: RegionResults<'_>,
+        next: &mut Usage,
     ) {
-        let values = source.values(terminator.values);
-        let kept: Vec<_> = match terminator.exit {
-            Exit::Return => self.returned[function.index()].clone(),
-            Exit::Yield => self.read_of(region_results.yields),
-            Exit::Break => self.read_of(region_results.breaks),
-            Exit::Continue | Exit::TailCall(_) => vec![true; values.len()],
-        };
-        for (&value, kept) in values.iter().zip(kept) {
+        // A tail call and its caller must keep the same result positions.
+        if let Exit::TailCall(callee) = terminator.exit {
+            for at in 0..next.returned[callee.index()].len() {
+                next.returned[callee.index()][at] |= self.usage.returned[function.index()][at];
+                next.returned[function.index()][at] |= self.usage.returned[callee.index()][at];
+            }
+        }
+        for (at, &value) in source.values(terminator.values).iter().enumerate() {
+            let kept = match terminator.exit {
+                Exit::Return => self.usage.returned[function.index()][at],
+                Exit::Yield => self.values[region_results.yields[at].index()],
+                Exit::Break => self.values[region_results.breaks[at].index()],
+                Exit::Continue | Exit::TailCall(_) => true,
+            };
             self.values[value.index()] |= kept;
+            self.escape(value, next);
         }
     }
 
@@ -492,7 +470,7 @@ impl Read {
             {
                 returned()
             }
-            Op::Store { address, .. } => !self.unread.written_through(address),
+            Op::Store { address, .. } => !self.unread(address),
             Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
             Op::Block { block, .. } if block.writes() => true,
             Op::If {
@@ -520,86 +498,27 @@ impl Read {
 
     fn acts(&self, source: &Program, region: RegionId) -> bool {
         source.every(region).any(|op| match *op {
-            Op::Store { address, .. } => !self.unread.written_through(address),
+            Op::Store { address, .. } => !self.unread(address),
             Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
             Op::Block { block, .. } if block.writes() => true,
             _ => false,
         })
     }
 
-    fn reads(&mut self, values: &[ValueId]) {
-        for value in values {
-            self.values[value.index()] = true;
-        }
-    }
-}
-
-/// Treat a global as read whenever its address escapes a direct store, since it
-/// could be dereferenced later.
-struct Unread {
-    address_of: Vec<Option<DataId>>,
-    read: Vec<bool>,
-}
-
-impl Unread {
-    fn of(source: &Program, kept: Option<&Read>) -> Self {
-        let mut unread = Self {
-            address_of: vec![None; source.values_count()],
-            read: Vec::new(),
-        };
-        let bodies = || source.functions().iter().filter_map(super::Function::body);
-        for body in bodies() {
-            for (op, results) in source.walk_within(body) {
-                if let Op::AddressOf(data) = *op {
-                    unread.address_of[results[0].index()] = Some(data);
-                    if unread.read.len() <= data.index() {
-                        unread.read.resize(data.index() + 1, false);
-                    }
-                }
-            }
-        }
-        for body in bodies() {
-            unread.uses(source, body, kept);
-        }
-        unread
+    fn read(&mut self, value: ValueId, next: &mut Usage) {
+        self.values[value.index()] = true;
+        self.escape(value, next);
     }
 
-    fn uses(&mut self, source: &Program, region: RegionId, kept: Option<&Read>) {
-        self.reads(source.outgoing(region));
-        for (op, results) in source.walk(region) {
-            if kept.is_some_and(|read| !read.is_needed(source, op, results)) {
-                continue;
-            }
-            match *op {
-                Op::Store { value, .. } => self.reads(&[value]),
-                Op::If {
-                    condition,
-                    then_region,
-                    else_region,
-                } => {
-                    self.reads(&[condition]);
-                    self.uses(source, then_region, kept);
-                    self.uses(source, else_region, kept);
-                }
-                Op::Loop { initial, body } => {
-                    self.reads(source.values(initial));
-                    self.uses(source, body, kept);
-                }
-                _ => source.operands(op).for_each(|value| self.reads(&[value])),
-            }
+    /// Treat a global as read whenever its address escapes a direct store.
+    fn escape(&self, value: ValueId, next: &mut Usage) {
+        if let Some(data) = self.address_of[value.index()] {
+            next.globals[data.index()] = true;
         }
     }
 
-    fn reads(&mut self, values: &[ValueId]) {
-        for value in values {
-            if let Some(data) = self.address_of[value.index()] {
-                self.read[data.index()] = true;
-            }
-        }
-    }
-
-    fn written_through(&self, address: ValueId) -> bool {
-        self.address_of[address.index()].is_some_and(|data| !self.read[data.index()])
+    fn unread(&self, address: ValueId) -> bool {
+        self.address_of[address.index()].is_some_and(|data| !self.usage.globals[data.index()])
     }
 }
 
