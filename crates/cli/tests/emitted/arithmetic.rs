@@ -734,6 +734,43 @@ fn walk_over_count_apart_from_divisor_may_divide_by_nought() {
     assert!(!divides_past_nought("m"));
 }
 
+/// `mixed` folds over `count` numbers on the 6502, each a remainder by `n`.
+fn narrow_walk(count: &str) -> Emitted {
+    Emitted::of_target(
+        Stage::Claims,
+        "mos6502-sim65",
+        &format!(
+            "
+            mixed : Nat -> Nat
+            mixed(n) -> List.range({count}).fold(0, |sum, at| (sum + at * 31 % n) % 65521)
+
+            main!(host) -> host.exit!(U8.wrap(mixed(Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(10))))
+            "
+        ),
+    )
+}
+
+/// The count of a walk standing for a list is checked against the longest
+/// list, so on a 16-bit machine `n * 8` bounds `n` to a word.
+#[test]
+fn checked_count_bounds_its_factor_on_a_narrow_machine() {
+    let emitted = narrow_walk("n * 8");
+    let bounded = Class::Bounded(barb::Bounds {
+        low: 1,
+        high: Some(8191),
+    });
+    let walk = emitted.function("range_from.forward+List.fold.counted.asked");
+    assert!(walk.params().contains(&bounded), "{walk:?}");
+    assert!(emitted.calls("seq.too_long") > 0);
+}
+
+/// A count already within the longest list is not checked.
+#[test]
+fn count_within_longest_list_is_not_checked() {
+    let emitted = narrow_walk("n % 12");
+    assert_eq!(emitted.calls("seq.too_long"), 0);
+}
+
 /// `spelled` makes a word of `length` letters on the 6502, each `letter`
 /// of a seed that may take two words and a position that takes one.
 fn spelled(stage: Stage, letter: &str) -> Emitted {
