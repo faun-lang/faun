@@ -917,6 +917,17 @@ pub(crate) fn pattern(
             }
         }
         ExprKind::Ending(front, last) => {
+            if let Some(&second) = tree[last]
+                .iter()
+                .find(|&&element| matches!(tree[element].kind, ExprKind::Spread(_)))
+            {
+                return Err(SyntaxError::late(
+                    LateCheck::ValueAsPattern,
+                    tree[second].span,
+                    "this list pattern cannot contain a second `*`",
+                )
+                .note("which elements each `*` matches would be ambiguous"));
+            }
             let front = pattern(tree, front, source)?;
             let last = patterns(tree, last, source)?;
             Pattern::Ending { span, front, last }
@@ -1124,11 +1135,12 @@ fn expression(
             span,
             format!("`{}` is a pattern, not a value", span.text(source)),
         )),
-        ExprKind::Ending(front, last) => Err(values_after_rest(tree, front, last, source)),
-        ExprKind::List(_, Some(rest)) if matches!(tree[rest].kind, ExprKind::Wild) => {
+        ExprKind::List(_, Some(copied)) | ExprKind::Spread(copied)
+            if matches!(tree[front(tree, copied)].kind, ExprKind::Wild) =>
+        {
             Err(SyntaxError::late(
                 LateCheck::PatternAsValue,
-                tree[rest].span,
+                tree[front(tree, copied)].span,
                 "this `*` needs a list after it",
             )
             .help("write the list to copy: `[x, *list]`"))
@@ -1213,28 +1225,12 @@ fn expression(
     }
 }
 
-fn values_after_rest(tree: &Tree, front: ExprId, last: Run<ExprId>, source: &str) -> SyntaxError {
-    let first = tree[tree.get(last, 0)].span;
-    let after = first.through(tree[tree.get(last, last.len() - 1)].span);
-    let text = after.text(source);
-    let built = match tree[front].kind {
-        ExprKind::Name(name) if !text.contains('\n') => {
-            let copied = name.text(source);
-            if last.len() == 1 {
-                format!("{copied}.append({text})")
-            } else {
-                format!("{copied}.concat([{text}])")
-            }
-        }
-        _ => "list.append(x)".to_owned(),
-    };
-    SyntaxError::late(
-        LateCheck::PatternAsValue,
-        after,
-        "this list cannot have elements after its `*`",
-    )
-    .note("only a pattern can have elements after `*`")
-    .help(format!("add them to the end: `{built}`"))
+/// The list a rest copies, before any elements written after it.
+fn front(tree: &Tree, rest: ExprId) -> ExprId {
+    match tree[rest].kind {
+        ExprKind::Ending(front, _) => front,
+        _ => rest,
+    }
 }
 
 fn ungrouped_alternative(tree: &Tree, test: ExprId, tag: ExprId, source: &str) -> SyntaxError {

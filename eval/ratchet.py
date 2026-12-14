@@ -106,7 +106,7 @@ MEMORY = 256 << 20
 FUEL = 200_000_000_000
 CYCLES = 4_000_000_000
 
-GAME = ROOT / "examples/benchmarks-game"
+GAME = ROOT / "eval/benchmarks-game"
 KERNELS = ROOT / "eval/workloads"
 # Read probes from the evaluator's export so a candidate cannot score itself.
 PROBES = ROOT / "eval/probes"

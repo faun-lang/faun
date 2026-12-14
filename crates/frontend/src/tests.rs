@@ -1043,7 +1043,7 @@ fn rejects_statements_in_value_positions() {
 }
 
 /// A lambda stands only as an argument, with a parameter or more, and a
-/// list holds one rest; each refusal says what to write instead.
+/// list pattern holds one rest; each refusal says what to write instead.
 #[test]
 fn validates_lambdas_and_list_rests() {
     let error = parse("f(n) -> (|x| x + 1)(n)\n").unwrap_err();
@@ -1055,8 +1055,9 @@ fn validates_lambdas_and_list_rests() {
     assert!(error.message.contains("needs a parameter"), "{error}");
     let error = parse("f(a, b) -> a | | b\n").unwrap_err();
     assert!(error.message.contains("expected"), "{error}");
-    let error = parse("f(xs) -> [*xs, *xs]\n").unwrap_err();
+    let error = parse("f([*xs, *ys]) -> xs\n").unwrap_err();
     assert!(error.message.contains("a second `*`"), "{error}");
+    assert!(parse("f(xs) -> [*xs, 1, *xs]\n").is_ok());
     assert!(parse("f(xs) -> [[*xs], *xs]\n").is_ok());
 }
 

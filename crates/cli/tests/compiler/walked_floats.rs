@@ -36,7 +36,7 @@ struct Program {
 /// routines walked.
 #[expect(clippy::too_many_lines, reason = "one list of every program")]
 fn collect_programs() -> Vec<Program> {
-    let game = repository().join("examples/benchmarks-game");
+    let game = repository().join("eval/benchmarks-game");
     let kernels = repository().join("eval/workloads");
     let examples = repository().join("examples");
     let mut programs: Vec<Program> = [
@@ -184,7 +184,7 @@ fn input_bytes(input: Input) -> Vec<u8> {
     match input {
         Input::Argument(_) | Input::Nothing => Vec::new(),
         Input::Fasta => {
-            std::fs::read(repository().join("examples/benchmarks-game/fasta/1000.out")).unwrap()
+            std::fs::read(repository().join("eval/benchmarks-game/fasta/1000.out")).unwrap()
         }
         // The walk is fixed and reaches every byte value.
         Input::Bytes(count) => (0..count)

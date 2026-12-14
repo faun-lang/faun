@@ -116,7 +116,7 @@ the error back to the definition.
 
 A signature should be written for a reader, not for the compiler. The
 n-body benchmark is in the repository twice,
-`examples/benchmarks-game/n-body` with signatures and
+`eval/benchmarks-game/n-body` with signatures and
 `examples/nbody-untyped` with none. Both compile to identical x86-64 code.
 
 Most signatures restate what inference finds. Some choose: `s : U8` above
