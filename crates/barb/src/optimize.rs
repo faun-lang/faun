@@ -152,6 +152,7 @@ const SIMPLIFICATION: &[Pass] = &[
     ("heads", super::head::heads),
     ("in-place", super::inplace::in_place),
     ("sink", super::sink::sink),
+    ("entered", super::entered::entered),
     ("simplify", super::normalize::simplify),
 ];
 
