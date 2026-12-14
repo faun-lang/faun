@@ -407,9 +407,22 @@ impl Specializer<'_> {
                     ExprKind::Construct(*name, Vec::new())
                 }
             }
-            t::ExprKind::Construct(..) => {
-                return self.constructed(module, expression, substitution);
-            }
+            t::ExprKind::Construct(name, fields) => ExprKind::Construct(
+                *name,
+                fields
+                    .iter()
+                    .map(|e| self.expr(module, e, substitution))
+                    .collect::<Result<_, _>>()?,
+            ),
+            t::ExprKind::List(elements, rest) => ExprKind::List(
+                elements
+                    .iter()
+                    .map(|e| self.expr(module, e, substitution))
+                    .collect::<Result<_, _>>()?,
+                rest.as_deref()
+                    .map(|rest| self.expr(module, rest, substitution).map(Box::new))
+                    .transpose()?,
+            ),
             t::ExprKind::Literal(literal) => return Ok(self.literal(module, span, literal, ty)?),
             t::ExprKind::Numeral(numeral) => return Ok(self.numeral(module, span, numeral, ty)?),
             t::ExprKind::Record(fields) => ExprKind::Record(
@@ -596,47 +609,5 @@ impl Specializer<'_> {
             ty,
             kind,
         })
-    }
-
-    /// A list literal nests one `Cons` per element, so the spine of last
-    /// fields is walked in a loop: recursion would take a frame per element,
-    /// and a table of 512 overflowed a test thread's stack.
-    fn constructed(
-        &mut self,
-        module: ModuleId,
-        expression: &t::Expr,
-        substitution: &HashMap<TypeVariable, Type>,
-    ) -> Result<Expr, StepError> {
-        let mut spine = Vec::new();
-        let mut at = expression;
-        while let t::ExprKind::Construct(name, fields) = &at.kind
-            && let Some((last, init)) = fields.split_last()
-        {
-            let init = init
-                .iter()
-                .map(|e| self.expr(module, e, substitution))
-                .collect::<Result<Vec<_>, _>>()?;
-            spine.push((at, *name, init));
-            at = last;
-        }
-        let mut built = match &at.kind {
-            t::ExprKind::Construct(name, _) => Expr {
-                module,
-                span: at.span,
-                ty: self.site_type(&at.ty, substitution)?,
-                kind: ExprKind::Construct(*name, Vec::new()),
-            },
-            _ => self.expr(module, at, substitution)?,
-        };
-        for (outer, name, mut fields) in spine.into_iter().rev() {
-            fields.push(built);
-            built = Expr {
-                module,
-                span: outer.span,
-                ty: self.site_type(&outer.ty, substitution)?,
-                kind: ExprKind::Construct(name, fields),
-            };
-        }
-        Ok(built)
     }
 }
