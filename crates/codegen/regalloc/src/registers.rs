@@ -277,7 +277,6 @@ pub struct Allocation<R> {
     pub conditions: Vec<Option<Location<R>>>,
     /// The transitions are ordered by point.
     pub transitions: Vec<Transition<R>>,
-    pub operand_moves: Vec<Vec<CopyMove<R>>>,
     pub edge_moves: Vec<EdgeMoves<R>>,
     pub edge_cost: TransitionCost,
     pub edges: u32,
@@ -556,6 +555,7 @@ struct NumberedPoints {
 }
 
 fn number_points<R: Register>(code: &Code<R>) -> Result<NumberedPoints, String> {
+    let mut seen = vec![false; code.instructions.len()];
     let mut cursor = 0;
     let mut blocks = Vec::with_capacity(code.blocks.len());
     for (id, block) in code.blocks.iter_enumerated() {
@@ -563,6 +563,7 @@ fn number_points<R: Register>(code: &Code<R>) -> Result<NumberedPoints, String> 
         cursor += 1;
         let mut instructions = Vec::with_capacity(block.instructions.len());
         for &instruction in &code.order[block.instructions.range()] {
+            seen[instruction.index()] = true;
             let early = Point::at(cursor)?;
             let late = Point::at(cursor + 1)?;
             cursor += 2;
@@ -580,6 +581,9 @@ fn number_points<R: Register>(code: &Code<R>) -> Result<NumberedPoints, String> 
             instructions,
             terminator,
         });
+    }
+    if let Some(at) = seen.iter().position(|&present| !present) {
+        return Err(format!("instruction i{at} belongs to no block"));
     }
     Ok(NumberedPoints {
         blocks,
@@ -717,6 +721,22 @@ struct OperandScratch<R> {
     protected: Vec<VReg>,
 }
 
+#[derive(Clone, Default)]
+struct SpillFrame {
+    /// In original slot order, starting at one. Zero breaks copy cycles.
+    values: Vec<VReg>,
+    /// Only these incoming operands can change when slots are renumbered.
+    sources: Vec<usize>,
+    /// One entry per frame read or write, including cycle saves.
+    accesses: Vec<FrameSlot>,
+}
+
+impl SpillFrame {
+    const fn slots(&self) -> usize {
+        self.values.len() + 1
+    }
+}
+
 struct Allocator<'a, R: 'static> {
     code: &'a Code<R>,
     liveness: &'a Liveness,
@@ -733,7 +753,6 @@ struct Allocator<'a, R: 'static> {
     placed: Placed<R>,
     transitions: Vec<Transition<R>>,
     occupancy: Vec<Occupancy>,
-    operand_moves: Vec<Option<Vec<CopyMove<R>>>>,
     edge_moves: Vec<EdgeMoves<R>>,
     edge_cost: TransitionCost,
     edges: u32,
@@ -741,7 +760,7 @@ struct Allocator<'a, R: 'static> {
     owner: FunctionId,
     /// Slots are numbered within a function, so its frame contains only the
     /// values it spills.
-    next_spill: Vec<u32>,
+    frames: Vec<SpillFrame>,
     busy: RegSet,
     /// A register outside a value's set can hold the value without a move.
     hazards: Vec<RegSet>,
@@ -840,15 +859,13 @@ impl<'a, R: Register> Allocator<'a, R> {
             placed: Placed::new(code),
             transitions: Vec::new(),
             occupancy: vec![Occupancy::default(); liveness.points()],
-            operand_moves: vec![None; code.instructions.len()],
             edge_moves: Vec::new(),
             edge_cost: TransitionCost::default(),
             edges: 0,
             value_spills: vec![None; code.values],
             // Set as each block is allocated.
             owner: FunctionId::at(0),
-            // Slot zero is reserved for breaking parallel-copy cycles.
-            next_spill: vec![1; function_count(code)],
+            frames: vec![SpillFrame::default(); function_count(code)],
             busy: RegSet::EMPTY,
             hazards: hazards(code, liveness),
             distances: Distances::new(code, liveness, flow),
@@ -872,9 +889,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         let mut stores = self.stores(&spills)?;
         let slot_uses = self.order_slots(&mut stores);
         self.place_boundaries()?;
-        let operand_moves =
-            collect_instruction_data(std::mem::take(&mut self.operand_moves), "operand move plan")?;
-        let spill_slots = self.frame_sizes(&stores, &operand_moves)?;
+        let spill_slots = self.frame_sizes(&stores)?;
         let mut allocation = Allocation {
             index: Index::default(),
             operands: self.placed.operands,
@@ -884,7 +899,6 @@ impl<'a, R: Register> Allocator<'a, R> {
             conditions: self.placed.conditions,
             transitions: self.transitions,
             occupancy: self.occupancy,
-            operand_moves,
             edge_moves: self.edge_moves,
             edge_cost: self.edge_cost,
             edges: self.edges,
@@ -899,17 +913,13 @@ impl<'a, R: Register> Allocator<'a, R> {
         })
     }
 
-    fn frame_sizes(
-        &self,
-        stores: &[Store<R>],
-        operand_moves: &[Vec<CopyMove<R>>],
-    ) -> Result<Vec<u32>, String> {
+    fn frame_sizes(&self, stores: &[Store<R>]) -> Result<Vec<u32>, String> {
         let mut spill_slots = function_spill_slots(
             self.code,
             self.liveness,
             &self.states,
             &self.transitions,
-            operand_moves,
+            &self.frames,
             &self.edge_moves,
         )?;
         widen_for_stores(self.code, self.liveness, stores, &mut spill_slots)?;
@@ -1647,7 +1657,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             self.placed.operands[at] =
                 location.ok_or_else(|| "use has no allocated location".to_owned())?;
         }
-        self.plan_operand_moves(points.instruction, inst.operands)?;
+        self.plan_operand_moves(inst.operands)?;
         self.evict_reserved(inst.scratch, protected)?;
         self.record(points.early);
         self.distances.consumed(operands);
@@ -1938,11 +1948,12 @@ impl<'a, R: Register> Allocator<'a, R> {
         let slot = if let Some(slot) = self.value_spills[value.index()] {
             slot
         } else {
-            let next = &mut self.next_spill[self.owner.index()];
-            let slot = SpillSlot(*next);
-            *next = next
-                .checked_add(1)
-                .ok_or_else(|| "allocation has over 4G spill slots".to_owned())?;
+            let frame = &mut self.frames[self.owner.index()];
+            let slot = SpillSlot(
+                u32::try_from(frame.slots())
+                    .map_err(|_| "allocation has over 4G spill slots".to_owned())?,
+            );
+            frame.values.push(value);
             self.value_spills[value.index()] = Some(slot);
             slot
         };
@@ -2081,23 +2092,33 @@ impl<'a, R: Register> Allocator<'a, R> {
         self.states.at(self.liveness, point.index())
     }
 
-    fn plan_operand_moves(&mut self, instruction: InstId, range: Range) -> Result<(), String> {
+    fn plan_operand_moves(&mut self, range: Range) -> Result<(), String> {
         let before = &self.placed.sources[range.range()];
         let assigned = &self.placed.operands[range.range()];
         if before == assigned {
-            self.operand_moves[instruction.index()] = Some(Vec::new());
             return Ok(());
         }
         let mut copies = Vec::new();
         let mut distinct = parallel_copy::Distinct::default();
-        for (&source, &destination) in before.iter().zip(assigned) {
+        let frame = &mut self.frames[self.owner.index()];
+        for (at, (&source, &destination)) in range.range().zip(before.iter().zip(assigned)) {
+            if matches!(source, Location::Spill(_)) {
+                frame.sources.push(at);
+            }
             let copy = ParallelCopy::between(place(source), place(destination));
             if distinct.new_copy(&copies, copy) {
                 copies.push(copy);
             }
         }
         let plan = parallel_copy::plan(&copies, Some(self.code.temporary(&copies)))?;
-        self.operand_moves[instruction.index()] = Some(plan.into_moves());
+        for movement in plan.moves() {
+            let CopySource::Place(source) = movement.source();
+            for place in [source, movement.destination()] {
+                if let Place::Frame(slot) = place {
+                    frame.accesses.push(slot);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -2733,21 +2754,15 @@ fn function_spill_slots<R: Register>(
     liveness: &Liveness,
     states: &States<R>,
     transitions: &[Transition<R>],
-    operand_moves: &[Vec<CopyMove<R>>],
+    frames: &[SpillFrame],
     edge_moves: &[EdgeMoves<R>],
 ) -> Result<Vec<u32>, String> {
     let mut frame = vec![None; function_count(code)];
     note_points(code, liveness, states, &mut frame);
     note_transitions(code, liveness, transitions, &mut frame)?;
-    for layout in &liveness.blocks {
-        let owner = code.blocks[layout.block].owner;
-        for points in &layout.instructions {
-            note_moves(
-                &mut frame,
-                owner,
-                &operand_moves[points.instruction.index()],
-            );
-        }
+    for (last, spills) in frame.iter_mut().zip(frames) {
+        let operand = spills.accesses.iter().map(|slot| slot.number()).max();
+        *last = (*last).max(operand);
     }
     for edge in edge_moves {
         note_moves(&mut frame, code.blocks[edge.from].owner, &edge.moves);
@@ -2860,16 +2875,6 @@ fn frame_note<R: Copy>(frame: &mut [Option<u32>], owner: FunctionId, place: Plac
         let last = &mut frame[owner.index()];
         *last = (*last).max(Some(slot.number()));
     }
-}
-
-fn collect_instruction_data<T>(
-    data: Vec<Option<Vec<T>>>,
-    what: &str,
-) -> Result<Vec<Vec<T>>, String> {
-    data.into_iter()
-        .enumerate()
-        .map(|(at, entry)| entry.ok_or_else(|| format!("instruction i{at} has no {what}")))
-        .collect()
 }
 
 fn verify_constraint<R: Register>(
@@ -3233,7 +3238,6 @@ impl<R: Register> Allocation<R> {
     fn verify(&self, code: &Code<R>, liveness: &Liveness) -> Result<(), String> {
         if [self.operands.len(), self.sources.len()] != [code.operands.len(); 2]
             || self.results.len() != code.instructions.len()
-            || self.operand_moves.len() != code.instructions.len()
             || self.params.len() != code.block_params.len()
             || self.conditions.len() != code.blocks.len()
             || self.occupancy.len() != liveness.points()
@@ -3478,6 +3482,35 @@ mod tests {
             terminator: Terminator::Halt,
         });
         code
+    }
+
+    #[test]
+    fn every_instruction_needs_a_block() {
+        let mut code = defines_then_reads(1, &[0]);
+        code.blocks[BlockId::at(0)].instructions = Range::of(0, 1);
+        assert!(
+            allocate(&code)
+                .unwrap_err()
+                .contains("i1 belongs to no block")
+        );
+    }
+
+    #[test]
+    fn operand_cycle_uses_the_temporary_slot() {
+        let code = defines_then_reads(2, &[0, 1]);
+        let flow = Flow::new(&code);
+        let live = Liveness::build(&code, &flow).unwrap();
+        let homes = preferred_sets(&code);
+        let mut allocator = Allocator::new(&code, &live, &homes, &flow).unwrap();
+        let a = Location::Register(Two::A);
+        let b = Location::Register(Two::B);
+        allocator.placed.sources.copy_from_slice(&[a, b]);
+        allocator.placed.operands.copy_from_slice(&[a, b]);
+        allocator.plan_operand_moves(Range::of(0, 2)).unwrap();
+        assert!(allocator.frames[0].accesses.is_empty());
+        allocator.placed.operands.swap(0, 1);
+        allocator.plan_operand_moves(Range::of(0, 2)).unwrap();
+        assert_eq!(allocator.frames[0].accesses, [FrameSlot::at(0); 2]);
     }
 
     #[test]
