@@ -16,6 +16,7 @@ pub const RELEASE: u64 = 2;
 pub const EXTEND: u64 = 3;
 pub const ARENA: u64 = 4;
 pub const MAPPED: u64 = super::natural::LARGE_BYTES;
+pub const PAGE: u64 = super::natural::PAGE;
 const BUFFER: u64 = 4000;
 
 /// Prepare an x86-64 Linux program and its table of physical request sites.

@@ -52,6 +52,12 @@ parameters of their own, before ranges are read
 - The argument reader uses `i < count` to prove `i + 1 <= count`. A subtraction
   can also read a chain of additions by constants back to its source, so
   a later guard on the source bounds the earlier shifted operand.
+- A successful length check bounds the expression it checked. Barb follows
+  that bound back to the operands, just as it does after a comparison.
+  If `width * width` fits a list, `width` is at most the integer square root
+  of the target's length limit. The multiplication still uses its original
+  bounds so an oversized request fails at the check. For `width * height`,
+  a height of zero leaves the width unrestricted.
 
 ## Rationale
 
