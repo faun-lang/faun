@@ -101,6 +101,41 @@ fn a_mapped_piece_of_unproven_length_stays_materialized() {
     assert_eq!(emitted.function("main!").count(Pattern::BufferExtend), 2);
 }
 
+const MAPPED_SLICES: &str = r#"
+    main!(host) -> (
+      bytes = host.stdin.read_to_end!()
+      input = bytes.ok_or([])
+      output = input.map(|byte| input.drop(byte.to_nat()).concat("!".to_utf8())).join([])
+      host.stdout.write_all!(output)
+      host.exit!(0)
+    )
+    "#;
+
+#[test]
+fn a_join_appends_both_slices_after_the_first_piece() {
+    let code = Emitted::of(Stage::Claims, MAPPED_SLICES);
+    // One extension in the first arm, two straight into the accumulator in the other.
+    assert_eq!(code.function("main!").count(Pattern::BufferExtend), 3);
+    let program = support::Package::new("slices", MAPPED_SLICES);
+    let compiled = program.compile();
+    for bytes in [b"".as_slice(), b"a", b"\x01ab", b"\x02\x00cd"] {
+        let expected = bytes
+            .iter()
+            .flat_map(|&n| bytes.iter().skip(usize::from(n)).copied().chain([b'!']))
+            .collect::<Vec<_>>();
+        let run = compiled.run(bytes);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written.as_bytes(), expected);
+    }
+}
+
+#[test]
+fn a_join_keeps_a_shortened_piece() {
+    let source = MAPPED_SLICES.replace(")).join", ").take(2)).join");
+    let code = Emitted::of(Stage::Claims, &source);
+    assert_eq!(code.function("main!").count(Pattern::BufferExtend), 2);
+}
+
 #[test]
 fn bounded_decimals_are_written_in_the_join() {
     let emitted = Emitted::of(Stage::Target, DECIMAL);
