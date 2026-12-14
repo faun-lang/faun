@@ -110,13 +110,8 @@ fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
             .filter(|&reg| !(frame_pointers == FramePointers::Kept && reg == Reg::Rbp))
             .collect(),
         copy_scratch: Some(COPY_SCRATCH),
-        rare: selected.rare_blocks(),
+        deferred: selected.call_blocks(),
         rounds: selected.rounds.clone(),
-        calls: Some(registers::Calls {
-            sites: selected.call_sites(),
-            unsaved: Opcode::Call.clobbers(),
-            always: codegen::RegSet::of(&[COPY_SCRATCH]),
-        }),
     }
 }
 
@@ -268,8 +263,8 @@ mod tests {
     }
 
     #[test]
-    fn calls_split_only_values_in_registers_the_callee_destroys() {
-        for (recursive, spills) in [(true, true), (false, false)] {
+    fn values_under_pressure_spill_across_leaf_and_recursive_calls() {
+        for recursive in [true, false] {
             let selected = select(&values_across_call(recursive), &NoSystem).unwrap();
             let (_, allocation) =
                 registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
@@ -277,7 +272,7 @@ mod tests {
                 matches!(transition.from, Location::Register(_))
                     && matches!(transition.to, Location::Spill(_))
             });
-            assert_eq!(spilled, spills, "recursive {recursive}");
+            assert!(spilled, "recursive {recursive}");
         }
     }
 
@@ -553,12 +548,10 @@ mod tests {
         allocated.instructions().to_vec()
     }
 
-    /// Across a call that may write every register a call may, the argument
-    /// stays in a register `helper` saves on entry and restores before `ret`.
-    /// Across one to a leaf, it stays in a register the leaf does not write,
-    /// and nothing is saved.
+    /// With one value live across either kind of call, saving a register
+    /// on entry suffices. The argument itself need not spill.
     #[test]
-    fn value_across_call_stays_where_the_callee_leaves_it() {
+    fn argument_survives_leaf_and_recursive_calls_in_a_callee_saved_register() {
         let stored = |instructions: &[crate::machine::Inst], saved: bool| {
             instructions.iter().any(|inst| {
                 matches!(
@@ -568,11 +561,10 @@ mod tests {
                 )
             })
         };
-        let recursive = argument_across_call(true);
-        assert!(!stored(&recursive, false));
-        assert!(stored(&recursive, true));
-        let leaf = argument_across_call(false);
-        assert!(!stored(&leaf, false));
-        assert!(!stored(&leaf, true));
+        for recursive in [true, false] {
+            let instructions = argument_across_call(recursive);
+            assert!(!stored(&instructions, false), "recursive {recursive}");
+            assert!(stored(&instructions, true), "recursive {recursive}");
+        }
     }
 }
