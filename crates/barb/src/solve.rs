@@ -1593,6 +1593,22 @@ impl<D: Domain> Propagation<D> {
 
     fn start(numeric: &Numeric, plan: &Plan<D>, terms: usize) -> Self {
         let count = numeric.functions.len();
+        let grown = Growth {
+            entries: vec![Grown::NEVER; count],
+            results: vec![Grown::NEVER; count],
+            fields: vec![Grown::NEVER; numeric.slots],
+            sweep: 0,
+            walks: 0,
+            patience: usize::MAX,
+            widen: WIDEN,
+            round: None,
+            rounds: 0,
+        };
+        Self::with_growth(numeric, plan, terms, grown)
+    }
+
+    fn with_growth(numeric: &Numeric, plan: &Plan<D>, terms: usize, grown: Growth) -> Self {
+        let count = numeric.functions.len();
         let entries = (0..count)
             .map(|at| Self::entry(numeric, plan, at))
             .collect();
@@ -1607,17 +1623,7 @@ impl<D: Domain> Propagation<D> {
             terms: vec![Bounds::NOTHING; terms],
             matched: vec![Bounds::NOTHING; terms],
             fields,
-            grown: Growth {
-                entries: vec![Grown::NEVER; count],
-                results: vec![Grown::NEVER; count],
-                fields: vec![Grown::NEVER; numeric.slots],
-                sweep: 0,
-                walks: 0,
-                patience: usize::MAX,
-                widen: WIDEN,
-                round: None,
-                rounds: 0,
-            },
+            grown,
             phase: Phase::Widening,
             marker: std::marker::PhantomData,
         }
@@ -1683,45 +1689,44 @@ impl<D: Domain> Propagation<D> {
             })
     }
 
-    /// Take in what one walk found, answering which definitions to walk
-    /// again for what grew. `widen` says whether a value growing again may
-    /// be widened, which narrowing never does.
-    fn learn(&mut self, plan: &Plan<D>, found: &Found<D>, phase: Phase) -> Vec<usize> {
+    /// Only climbing schedules readers and counts growth. Narrowing reads
+    /// the previous pass and rebuilds all entries without widening them.
+    fn learn(&mut self, plan: &Plan<D>, found: &Found<D>) -> Vec<usize> {
+        let climbing = self.phase == Phase::Widening;
         let mut again = Vec::new();
         for &SlotBounds { slot, bounds } in &found.built {
-            let wide = (phase == Phase::Widening && self.grown.wide(GrowthKey::Field(slot)))
-                .then_some(&plan.thresholds);
-            if settle(&mut self.fields[slot], bounds, wide) {
+            let wide =
+                (climbing && self.grown.wide(GrowthKey::Field(slot))).then_some(&plan.thresholds);
+            let grew = settle(&mut self.fields[slot], bounds, wide);
+            if climbing && grew {
                 self.grown.grew(plan, GrowthKey::Field(slot));
                 again.extend_from_slice(&plan.readers[slot]);
             }
         }
         for &SlotBounds { slot, bounds } in &found.resets {
             // Replacing a wider bound could alternate with what widens it.
-            let bounds = if self.grown.widens_all() {
+            let bounds = if climbing && self.grown.widens_all() {
                 self.fields[slot].map_or(bounds, |stored| stored.or(bounds))
             } else {
                 bounds
             };
-            if self.fields[slot] != Some(bounds) {
-                self.fields[slot] = Some(bounds);
+            let previous = self.fields[slot].replace(bounds);
+            if climbing && previous != Some(bounds) {
                 again.extend_from_slice(&plan.readers[slot]);
             }
         }
-        for &PendingCall {
-            callee: called,
-            ref inputs,
-        } in &found.calls
-        {
-            let wide = (phase == Phase::Widening && self.grown.wide(GrowthKey::Entry(called)))
-                .then_some(&plan.thresholds);
+        for call in &found.calls {
+            let called = call.callee;
+            let wide =
+                (climbing && self.grown.wide(GrowthKey::Entry(called))).then_some(&plan.thresholds);
             let stops = plan.thresholds.tested(called);
-            if self.entries[called].merge_inputs_with_limits(
-                inputs,
+            let grew = self.entries[called].merge_inputs_with_limits(
+                &call.inputs,
                 wide,
                 stops,
                 plan.loops[called].as_ref(),
-            ) {
+            );
+            if climbing && grew {
                 self.grown.grew(plan, GrowthKey::Entry(called));
                 again.push(called);
             }
@@ -1731,12 +1736,12 @@ impl<D: Domain> Propagation<D> {
 
     fn learn_walk(&mut self, plan: &Plan<D>, at: usize, found: &Found<D>) -> Vec<usize> {
         if found.increment.is_nothing() {
-            return self.learn(plan, found, Phase::Widening);
+            return self.learn(plan, found);
         }
         let key = GrowthKey::Entry(at);
         let wide = self.grown.wide(key).then_some(&plan.thresholds);
         let grew = self.entries[at].merge_increment(found.increment, wide);
-        let mut again = self.learn(plan, found, Phase::Widening);
+        let mut again = self.learn(plan, found);
         if grew {
             self.grown.grew(plan, key);
             again.push(at);
@@ -1800,7 +1805,7 @@ fn narrowed<D: Domain>(
     plan: &Plan<D>,
     stored: &Propagation<D>,
 ) -> Propagation<D> {
-    let mut next = Propagation::start(numeric, plan, numeric.terms);
+    let mut next = Propagation::with_growth(numeric, plan, numeric.terms, stored.grown.clone());
     next.phase = stored.phase;
     for at in 0..numeric.functions.len() {
         let Some(last) = walk_narrowing(numeric, plan, stored, at) else {
@@ -1814,10 +1819,8 @@ fn narrowed<D: Domain>(
             next.result_shape[at].take(found.result_shape.as_ref(), None);
         }
         next.entries[at].merge_increment(found.increment, None);
-        next.learn(plan, found, stored.phase);
+        next.learn(plan, found);
     }
-    // Narrowing widens nothing, so how often anything grew is as it was.
-    next.grown = stored.grown.clone();
     next
 }
 
