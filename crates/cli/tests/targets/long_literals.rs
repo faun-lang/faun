@@ -5,8 +5,8 @@ use faun_armv6m_mkr1010::Armv6mMkr1010;
 use faun_machine::targets::{SymbolTable, Target};
 use faun_mos6502::Mos6502Sim65;
 use faun_wasm32_wasi::Wasm32Wasi;
-use faun_x86_64_linux::X86_64Linux;
-use faun_x86_64_windows::X86_64Windows;
+use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64_windows::X86_64_WINDOWS;
 
 use crate::support::{Package, Ran, faun};
 
@@ -34,10 +34,10 @@ fn long_list_literal_compiles_on_a_test_thread_for_every_target() {
     let long = long_literal(ELEMENTS);
     let shorter = long_literal(ELEMENTS_6502);
     let targets: [(&dyn Target, &Package); 5] = [
-        (&X86_64Linux, &long),
+        (&X86_64_LINUX, &long),
         (&Wasm32Wasi, &long),
         (&Armv6mMkr1010, &long),
-        (&X86_64Windows, &long),
+        (&X86_64_WINDOWS, &long),
         (&Mos6502Sim65, &shorter),
     ];
     for (target, package) in targets {
