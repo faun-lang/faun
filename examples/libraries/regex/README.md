@@ -100,15 +100,6 @@ loops read the table alone and never change it.
 
 ## Performance
 
-[`bench/run.py`](bench/run.py) times the library beside Rust's `regex`
-crate and Python's `re`, each on one thread, after checking that every
-program prints the same:
-
-```sh
-python3 bench/run.py --cpu 3 --n 1000000
-```
-
-Faun reads every byte through the automaton, at the same cost for any
-pattern. Rust skips to where a literal that the match must contain lies,
-which is most of its lead on literals and alternations. This library has
-no such prefilter yet.
+A search reads every byte through the automaton, at the same cost for any
+pattern. There is no prefilter yet that skips to a literal the match must
+contain.

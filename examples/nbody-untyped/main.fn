@@ -11,7 +11,7 @@
 # system's energy before and after stepping, to nine decimal places; the game
 # accepts a result within 1.0e-8 of its reference.
 #
-# `benchmarks-game/n-body/main.fn` with every signature taken away, each type inferred.
+# `eval/benchmarks-game/n-body/main.fn` with every signature taken away, each type inferred.
 
 
 Vec3 : {x: F64, y: F64, z: F64}.(
