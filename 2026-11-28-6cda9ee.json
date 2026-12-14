@@ -1,0 +1,167 @@
+{
+  "commit": "6cda9eedad75873b1d0fd9aa211f2dd748ad6dad",
+  "date": "2026-11-28T23:39:45Z",
+  "machine": "nixos 26.05, Linux 6.12, 32 threads",
+  "programs": {
+    "everyday/fizzbuzz": {
+      "fingerprint": "e641f73475fbf9ab",
+      "instructions": 204853948,
+      "memory": 3407872,
+      "binary": 13547,
+      "compile_instructions": 137637791,
+      "compile_memory": 19177472
+    },
+    "everyday/shapes": {
+      "fingerprint": "7664956678e54dfd",
+      "instructions": 2042110159,
+      "memory": 92291072,
+      "binary": 21595,
+      "compile_instructions": 244809510,
+      "compile_memory": 21012480
+    },
+    "everyday/quicksort": {
+      "fingerprint": "e9ae13c0a824338a",
+      "instructions": 2309374108,
+      "memory": 85614592,
+      "binary": 22435,
+      "compile_instructions": 239638790,
+      "compile_memory": 21012480
+    },
+    "everyday/shopping-cart": {
+      "fingerprint": "7cbf47999f692fe5",
+      "instructions": 1493943833,
+      "memory": 84127744,
+      "binary": 26819,
+      "compile_instructions": 291217225,
+      "compile_memory": 22585344
+    },
+    "everyday/support-ticket": {
+      "fingerprint": "a21e1ba0a75a1b25",
+      "instructions": 1834387880,
+      "memory": 128434176,
+      "binary": 37811,
+      "compile_instructions": 475501254,
+      "compile_memory": 25993216
+    },
+    "everyday/group-by": {
+      "fingerprint": "dd95caa2331919f9",
+      "instructions": 1923873081,
+      "memory": 21164032,
+      "binary": 60307,
+      "compile_instructions": 679036365,
+      "compile_memory": 28614656
+    },
+    "everyday/expression-problem": {
+      "fingerprint": "56bc77667759c97a",
+      "instructions": 130407455,
+      "memory": 16760832,
+      "binary": 16955,
+      "compile_instructions": 167673172,
+      "compile_memory": 19701760
+    },
+    "everyday/binary-search-tree": {
+      "fingerprint": "86f52fa319e38dd5",
+      "instructions": 2269533827,
+      "memory": 86171648,
+      "binary": 20259,
+      "compile_instructions": 223943391,
+      "compile_memory": 21274624
+    },
+    "benchmarks-game/binary-trees": {
+      "fingerprint": "5298d56e0b6d5016",
+      "instructions": 5701682735,
+      "memory": 16760832,
+      "binary": 19443,
+      "compile_instructions": 178595031,
+      "compile_memory": 20226048
+    },
+    "benchmarks-game/fannkuch-redux": {
+      "fingerprint": "a4bcaac43c9d1eaf",
+      "instructions": 2460208112,
+      "memory": 126976,
+      "binary": 27811,
+      "compile_instructions": 257884118,
+      "compile_memory": 21798912
+    },
+    "everyday/shortest-path": {
+      "fingerprint": "8b046baf51a59ed1",
+      "instructions": 179719655,
+      "memory": 675840,
+      "binary": 16083,
+      "compile_instructions": 171949792,
+      "compile_memory": 19701760
+    },
+    "everyday/run-length": {
+      "fingerprint": "7f78dc9d3b584ab2",
+      "instructions": 1759178892,
+      "memory": 45780992,
+      "binary": 12414,
+      "compile_instructions": 174538103,
+      "compile_memory": 19963904
+    },
+    "everyday/edit-distance": {
+      "fingerprint": "443a1c8f24acda85",
+      "instructions": 6938642488,
+      "memory": 21143552,
+      "binary": 23643,
+      "compile_instructions": 294427306,
+      "compile_memory": 22061056
+    },
+    "everyday/access-log": {
+      "fingerprint": "866a6fc47478dbd3",
+      "instructions": 3072251453,
+      "memory": 94806016,
+      "binary": 43155,
+      "compile_instructions": 593025064,
+      "compile_memory": 27566080
+    },
+    "everyday/primes": {
+      "fingerprint": "392206ff0cbddd2d",
+      "instructions": 97761699,
+      "memory": 2129920,
+      "binary": 14195,
+      "compile_instructions": 143029957,
+      "compile_memory": 19701760
+    },
+    "everyday/sudoku": {
+      "fingerprint": "b7fdacbeb22dad30",
+      "instructions": 2153041022,
+      "memory": 290816,
+      "binary": 19739,
+      "compile_instructions": 241784536,
+      "compile_memory": 21536768
+    },
+    "benchmarks-game/n-body": {
+      "fingerprint": "77b89bb024909a4e",
+      "instructions": 691011243,
+      "memory": 53248,
+      "binary": 18947,
+      "compile_instructions": 721040513,
+      "compile_memory": 24158208
+    },
+    "benchmarks-game/spectral-norm": {
+      "fingerprint": "56dc4947daad4978",
+      "instructions": 3003245678,
+      "memory": 118784,
+      "binary": 24619,
+      "compile_instructions": 658617064,
+      "compile_memory": 24944640
+    },
+    "everyday/game-of-life": {
+      "fingerprint": "85f1c9ef69f4a8b7",
+      "instructions": 3746261824,
+      "memory": 126976,
+      "binary": 21475,
+      "compile_instructions": 248329089,
+      "compile_memory": 21012480
+    }
+  },
+  "failed": {
+    "everyday/error-handling": "error: expected one of `)`, an expression, found `.`",
+    "everyday/dynamic-dispatch": "error: type `U64` has no method `from_str`",
+    "benchmarks-game/k-nucleotide": "error: expected one of `)`, an expression, found `.`",
+    "everyday/word-frequency": "error: expected one of `)`, an expression, found `.`",
+    "everyday/calculator": "error: expected one of `)`, an expression, found `.`",
+    "everyday/interpreter": "error: type `U64` has no method `from_str`"
+  }
+}

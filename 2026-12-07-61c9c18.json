@@ -1,0 +1,208 @@
+{
+  "commit": "61c9c183bf0aa7bc6143abb398973c1cfad0dc44",
+  "date": "2026-12-07T02:17:05Z",
+  "machine": "ubuntu 26.04, Linux 7.0, 4 threads",
+  "programs": {
+    "everyday/fizzbuzz": {
+      "fingerprint": "e641f73475fbf9ab",
+      "instructions": 133925288,
+      "memory": 3399680,
+      "binary": 8849,
+      "compile_instructions": 177527672,
+      "compile_memory": 22552576
+    },
+    "everyday/shapes": {
+      "fingerprint": "7664956678e54dfd",
+      "instructions": 1122518800,
+      "memory": 39862272,
+      "binary": 17873,
+      "compile_instructions": 305653212,
+      "compile_memory": 27156480
+    },
+    "everyday/quicksort": {
+      "fingerprint": "e9ae13c0a824338a",
+      "instructions": 1612657627,
+      "memory": 42532864,
+      "binary": 18577,
+      "compile_instructions": 323557879,
+      "compile_memory": 26804224
+    },
+    "everyday/error-handling": {
+      "fingerprint": "b9ee864ed245bf24",
+      "instructions": 936073991,
+      "memory": 56614912,
+      "binary": 23505,
+      "compile_instructions": 398562214,
+      "compile_memory": 29646848
+    },
+    "everyday/shopping-cart": {
+      "fingerprint": "7cbf47999f692fe5",
+      "instructions": 862488771,
+      "memory": 40595456,
+      "binary": 21617,
+      "compile_instructions": 356606290,
+      "compile_memory": 27811840
+    },
+    "everyday/support-ticket": {
+      "fingerprint": "a21e1ba0a75a1b25",
+      "instructions": 935493035,
+      "memory": 41590784,
+      "binary": 28121,
+      "compile_instructions": 541492403,
+      "compile_memory": 30449664
+    },
+    "everyday/group-by": {
+      "fingerprint": "dd95caa2331919f9",
+      "instructions": 1050469364,
+      "memory": 10641408,
+      "binary": 44473,
+      "compile_instructions": 720175471,
+      "compile_memory": 35545088
+    },
+    "everyday/dynamic-dispatch": {
+      "fingerprint": "bdd6f18ac294c31c",
+      "instructions": 332028992,
+      "memory": 53248,
+      "binary": 18105,
+      "compile_instructions": 338738718,
+      "compile_memory": 27811840
+    },
+    "everyday/expression-problem": {
+      "fingerprint": "56bc77667759c97a",
+      "instructions": 96310826,
+      "memory": 12263424,
+      "binary": 14329,
+      "compile_instructions": 217744045,
+      "compile_memory": 24272896
+    },
+    "everyday/binary-search-tree": {
+      "fingerprint": "86f52fa319e38dd5",
+      "instructions": 1402486645,
+      "memory": 38535168,
+      "binary": 17825,
+      "compile_instructions": 304533337,
+      "compile_memory": 26763264
+    },
+    "benchmarks-game/binary-trees": {
+      "fingerprint": "5298d56e0b6d5016",
+      "instructions": 2345658765,
+      "memory": 6340608,
+      "binary": 16248,
+      "compile_instructions": 226874443,
+      "compile_memory": 24272896
+    },
+    "benchmarks-game/k-nucleotide": {
+      "fingerprint": "125bd7602909e4c8",
+      "instructions": 478613813,
+      "memory": 28143616,
+      "binary": 33059,
+      "compile_instructions": 1030906489,
+      "compile_memory": 35020800
+    },
+    "benchmarks-game/fannkuch-redux": {
+      "fingerprint": "a4bcaac43c9d1eaf",
+      "instructions": 403427541,
+      "memory": 53248,
+      "binary": 21161,
+      "compile_instructions": 348228212,
+      "compile_memory": 27197440
+    },
+    "everyday/shortest-path": {
+      "fingerprint": "8b046baf51a59ed1",
+      "instructions": 122054570,
+      "memory": 667648,
+      "binary": 13545,
+      "compile_instructions": 231294288,
+      "compile_memory": 24928256
+    },
+    "everyday/run-length": {
+      "fingerprint": "7f78dc9d3b584ab2",
+      "instructions": 1135069533,
+      "memory": 18022400,
+      "binary": 11000,
+      "compile_instructions": 233850303,
+      "compile_memory": 24535040
+    },
+    "everyday/edit-distance": {
+      "fingerprint": "443a1c8f24acda85",
+      "instructions": 4672531171,
+      "memory": 10248192,
+      "binary": 18153,
+      "compile_instructions": 380572276,
+      "compile_memory": 27418624
+    },
+    "everyday/word-frequency": {
+      "fingerprint": "ce3f0302f1f99bac",
+      "instructions": 1283118565,
+      "memory": 23343104,
+      "binary": 23865,
+      "compile_instructions": 481817849,
+      "compile_memory": 29163520
+    },
+    "everyday/calculator": {
+      "fingerprint": "f2416da14c67a905",
+      "instructions": 2401758828,
+      "memory": 93319168,
+      "binary": 40073,
+      "compile_instructions": 739491913,
+      "compile_memory": 34627584
+    },
+    "everyday/access-log": {
+      "fingerprint": "866a6fc47478dbd3",
+      "instructions": 1572392772,
+      "memory": 42184704,
+      "binary": 32609,
+      "compile_instructions": 653128026,
+      "compile_memory": 33447936
+    },
+    "everyday/interpreter": {
+      "fingerprint": "86ad8cb410bc1344",
+      "instructions": 791869601,
+      "memory": 221184,
+      "binary": 35658,
+      "compile_instructions": 511917456,
+      "compile_memory": 32268288
+    },
+    "everyday/primes": {
+      "fingerprint": "392206ff0cbddd2d",
+      "instructions": 34794152,
+      "memory": 2121728,
+      "binary": 10977,
+      "compile_instructions": 188074601,
+      "compile_memory": 23355392
+    },
+    "everyday/sudoku": {
+      "fingerprint": "b7fdacbeb22dad30",
+      "instructions": 1219164976,
+      "memory": 196608,
+      "binary": 16249,
+      "compile_instructions": 302367329,
+      "compile_memory": 26517504
+    },
+    "benchmarks-game/n-body": {
+      "fingerprint": "77b89bb024909a4e",
+      "instructions": 536507265,
+      "memory": 45056,
+      "binary": 15225,
+      "compile_instructions": 783993519,
+      "compile_memory": 28598272
+    },
+    "benchmarks-game/spectral-norm": {
+      "fingerprint": "56dc4947daad4978",
+      "instructions": 1641754749,
+      "memory": 114688,
+      "binary": 20833,
+      "compile_instructions": 743565604,
+      "compile_memory": 30302208
+    },
+    "everyday/game-of-life": {
+      "fingerprint": "85f1c9ef69f4a8b7",
+      "instructions": 1865075430,
+      "memory": 118784,
+      "binary": 17329,
+      "compile_instructions": 305614505,
+      "compile_memory": 27025408
+    }
+  },
+  "failed": {}
+}
