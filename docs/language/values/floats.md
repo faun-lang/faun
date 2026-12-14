@@ -73,15 +73,23 @@ once. `fma` is the exception: it computes on 64-bit words as musl's `fma`
 does, with the exact product in two words and a sticky bit for what an
 alignment drops, and rounds once.
 
-Barb recognizes `add`, `sub`, `mul`, `div` and `sqrt` at each float's type
-by a fingerprint of their code, checked against a table that `just bless`
-writes. `of_nat` below `2^52` (`2^23` for `F32`) is recognized too. x86-64,
-AArch64 and wasm32 emit the machine's instruction for a recognized call,
-and constant folding uses the compiler's host arithmetic. ARMv6-M and the
-6502 run the definitions, as does every unrecognized operation: `of_decimal`, the other
-conversions and the text, each of which costs thousands of instructions,
-and `fma`, which costs about 260 instructions on x86-64 and 600 units of
-wasm32 fuel.
+Barb recognizes `add`, `sub`, `mul`, `div`, `sqrt` and `fma` at each
+float's type by a fingerprint of their code, checked against a table that
+`just bless` writes. `of_nat` below `2^52` (`2^23` for `F32`) is recognized
+too. x86-64, AArch64 and wasm32 emit the machine's instruction for a
+recognized call, and constant folding uses the compiler's host arithmetic.
+ARMv6-M and the 6502 run the definitions, as does every unrecognized
+operation: `of_decimal`, the other conversions and the text. Each of those
+costs thousands of instructions.
+
+`fma` has an instruction on fewer machines. AArch64 emits `fmadd`. FMA3 is
+not in x86-64's baseline, so an x86-64 program that calls `fma` asks the
+processor once as it starts, as Go's `math.FMA` does, and each call
+branches between `vfmadd231sd` and the definition. Both return the same
+bits, so the branch cannot be observed. A call costs about 6 instructions
+with FMA3 and 360 without. Core wasm has no fused multiply-add, and relaxed
+SIMD's may round twice, so wasm32 runs the definition, at about 700 units
+of fuel.
 
 `sin` and `cos` in `std/float/trig.fn` are ordinary source, built on the
 recognized operations and `U64` arithmetic, so no target has an instruction
@@ -147,10 +155,10 @@ records what earlier ones did. A pure function can have neither. The cost
 is that inexactness and underflow cannot be detected afterwards, and
 interval arithmetic would need directed operations, which do not exist.
 
-### Why are floats software-defined, with five operations recognized by their code?
+### Why are floats software-defined, with six operations recognized by their code?
 
 The definition is then the specification, and it runs. Written over
-unbounded naturals, each operation is its exact result and one rounding,
+unbounded naturals or words, each operation is its exact result and one rounding,
 with the standard's special cases as clauses. It returns the same bits on
 every target, including those with no float unit, and in the compiler's own
 folding. Ori's oracle harness compared these definitions with the host FPU
@@ -160,8 +168,8 @@ instruction is a checked optimization, not the semantics.
 Barb recognizes `Nat`'s addition by checking its equations by induction,
 but no such check shows that a file of unpacking and rounding is IEEE 754
 addition. So Barb recognizes the standard's routines by their exact code,
-for five operations at two types. The frontend once named these five by
-hand. Matching the code means a frontend bug cannot make Barb treat
+for six operations at two types. The frontend once named the first five
+by hand. Matching the code means a frontend bug cannot make Barb treat
 anything else as a float operation.
 
 The cost is speed wherever recognition does not reach: an unrecognized
@@ -187,8 +195,8 @@ against CORE-MATH over its worst cases. CORE-MATH's exact products use
 It changes the result. `0.1 * 10.0 - 1.0` is `0.0`, and
 `0.1.fma(10.0, -1.0)` is about `5.55e-17`. A compiler that fused when the
 machine allowed it would return different results on different machines.
-`fma` requests one rounding. It runs in software today, on words, since
-it is not recognized.
+`fma` requests one rounding, with an instruction where the machine has one
+and the definition elsewhere.
 
 ## Related
 

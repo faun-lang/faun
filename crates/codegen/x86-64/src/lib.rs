@@ -13,6 +13,7 @@
 mod blocks;
 mod emitter;
 mod encode;
+mod features;
 mod jumps;
 mod machine;
 mod parallel_copy;
@@ -27,6 +28,7 @@ use faun_machine::targets::{Instructions, Tuning};
 
 pub use emitter::Emitter;
 pub use encode::encode;
+pub use features::fma_slot;
 pub use machine::{
     Address, Allocated, Alu, Assembler, Condition, IndexedAddress, Inst, MemoryWidth, Reg,
     RegisterWidth, ScanDirection, ShiftDirection,
@@ -36,12 +38,16 @@ pub use system::{Operation, ProgramUses, System};
 
 /// Both x86-64 hosts have SSE2, `cmov`, double-width `mul` and carry flags.
 /// Each host decides how to handle block moves.
+///
+/// FMA3 is past the baseline, so a program asks the processor once as it
+/// starts, as Go's `math.FMA` does.
 pub const INSTRUCTIONS: Instructions = Instructions {
     shifts: RegisterShifts::Supported,
     wide_product: true,
     digit_runs: true,
     select: true,
     floats: true,
+    fused: faun_machine::platform::Fused::Detected,
     counts: counts(),
     blocks: block::Native::Nothing,
 };
