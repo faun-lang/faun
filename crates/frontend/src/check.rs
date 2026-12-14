@@ -619,13 +619,12 @@ impl PendingTag {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct PendingBare {
     module: ModuleId,
     span: super::ast::Span,
     label: Symbol,
     ty: Ty,
-    resolved: bool,
 }
 
 #[derive(Clone, Debug)]

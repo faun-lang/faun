@@ -387,7 +387,6 @@ impl Checker<'_> {
                     span,
                     label: *label,
                     ty,
-                    resolved: false,
                 });
                 Ok(ty)
             }
