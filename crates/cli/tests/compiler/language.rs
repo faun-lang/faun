@@ -1064,6 +1064,21 @@ const RUNNING: &[Program] = &[
         expected: 7,
     },
     Program {
+        name: "a binding takes apart the one constructor whose others hold the empty row",
+        source: "pair : Nat -> Result((Nat, Nat), [])
+         pair(n) -> Ok((n, n + 1))
+
+         main! : Host => []
+         main!(host) -> (
+           Ok((low, high)) = pair(host.args.len())
+           (Ok(i), _) = (Int.from_nat(4), 0)
+           Ok(_) = pair(0)
+           whole = pair(2) is (Ok((a, b)) then a + b)
+           host.exit!(U8.of_nat(low + high + i.abs() + whole))
+         )",
+        expected: 12,
+    },
+    Program {
         name: "a binding takes apart a type's one constructor",
         source: "Memo : List(Nat)
          Pair : [Pair(Nat, Nat)]
@@ -1902,6 +1917,19 @@ fn programs_return_expected() {
     {
         assert_eq!(Package::new(name, source).run(), *expected, "{name}");
     }
+}
+
+/// A list literal nests one `Cons` per element, and a table of 512 once
+/// overflowed a test thread's stack on its way through the frontend.
+#[test]
+fn long_list_literal_compiles_on_a_test_thread() {
+    let elements: Vec<String> = (0..1024).map(|n| (n % 7).to_string()).collect();
+    let source = format!(
+        "table : List(Nat)\ntable = [{}]\n\nmain! : Host => []\nmain!(host) -> host.exit!(U8.wrap(table.sum()))",
+        elements.join(", ")
+    );
+    let status = Package::new("long-list-literal", &source).run();
+    assert_eq!(status, (0..1024u32).map(|n| n % 7).sum::<u32>() % 256);
 }
 
 #[test]

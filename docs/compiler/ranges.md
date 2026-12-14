@@ -150,6 +150,10 @@ and 2^16 on the 6502. With that bound, a position compared with
 `input.len() * 8` is a word. A probe that reads by position ran 19.5
 million instructions where it ran 57.7.
 
+The bound holds for a list that fusion never builds, since the fused walk
+checks the length the list would have had and exits with status 2 where it
+is too long ([computation](../language/computation.md#why-strict-rather-than-lazy)).
+
 ### Why copy a counted walk?
 
 A walk that counts one number down while it counts another up bounds the
