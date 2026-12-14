@@ -168,6 +168,15 @@ fn defined_by(term: &Term) -> Option<Defined> {
     }
 }
 
+fn reaches(stored: Bounds, test: Test) -> bool {
+    match test {
+        Test::Wrapper => true,
+        Test::Empty => stored.low == 0,
+        Test::Step(_) => stored.high != Some(0),
+        Test::Tag(tag) => stored.low <= tag && stored.high.is_none_or(|high| tag <= high),
+    }
+}
+
 struct PackPair {
     pack: usize,
     first: usize,
@@ -178,6 +187,12 @@ struct Destructured {
     scrutinee: Var,
     ctor: usize,
     fields: Vec<Var>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Continuation {
+    Return,
+    Resume,
 }
 
 struct FunctionWalk<'a, D> {
@@ -215,7 +230,7 @@ struct FunctionWalk<'a, D> {
 impl<D: Domain> FunctionWalk<'_, D> {
     fn finish(mut self, body: &Block) -> WalkResult<D> {
         let computed = if !D::DIRECT_FACTS || self.induction(true) {
-            self.block(body)
+            self.block(body, Continuation::Return)
         } else {
             Bounds::NOTHING
         };
@@ -262,13 +277,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
         &self.layouts[self.id]
     }
 
-    fn block(&mut self, block: &Block) -> Bounds {
+    fn block(&mut self, block: &Block, after: Continuation) -> Bounds {
         for statement in &block.statements {
             if !self.statement(statement) {
                 return Bounds::NOTHING;
             }
         }
-        let stored = self.term(&block.tail);
+        let stored = self.term(&block.tail, after);
         self.record(block.tail.expr, stored);
         stored
     }
@@ -276,7 +291,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     fn statement(&mut self, statement: &Statement) -> bool {
         let term = &statement.term;
         let sum = self.sum_step(statement);
-        let stored = sum.unwrap_or_else(|| self.term(term));
+        let stored = sum.unwrap_or_else(|| self.term(term, Continuation::Resume));
         if matches!(
             term.kind,
             Kind::Call(Call {
@@ -671,7 +686,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of term")]
-    fn term(&mut self, term: &Term) -> Bounds {
+    fn term(&mut self, term: &Term, after: Continuation) -> Bounds {
         self.result_implications = None;
         self.result_record = None;
         if D::DIRECT_FACTS
@@ -705,7 +720,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
         match &term.kind {
             Kind::Copy(from) => {
-                self.result_implications.clone_from(&self.implied[*from]);
+                if after == Continuation::Resume {
+                    self.result_implications.clone_from(&self.implied[*from]);
+                }
                 self.result_record = self.record_of(*from);
                 self.state.values[*from]
             }
@@ -754,7 +771,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             }
             Kind::Call(call) => {
                 self.site = term.expr;
-                self.call(call)
+                self.call(call, after)
             }
             Kind::Match {
                 on,
@@ -767,7 +784,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                         bounds: self.state.values[*on],
                     });
                 }
-                self.branch(*on, arms, *implications)
+                self.branch(*on, arms, *implications, after)
             }
         }
     }
@@ -776,7 +793,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         clippy::too_many_lines,
         reason = "an operation, a sequence operation, a call walked apart and one that is not, each short"
     )]
-    fn call(&mut self, call: &Call) -> Bounds {
+    fn call(&mut self, call: &Call, after: Continuation) -> Bounds {
         let callee = call.callee;
         let args = &call.args;
         let float = call.float.as_ref();
@@ -872,10 +889,11 @@ impl<D: Domain> FunctionWalk<'_, D> {
             }
             computed = computed.or(*pattern);
         }
-        if let Some(ArithmeticRecognition {
-            operation: compare @ (Operation::Equals { .. } | Operation::LessThan { .. }),
-            tags,
-        }) = arithmetic
+        if after == Continuation::Resume
+            && let Some(ArithmeticRecognition {
+                operation: compare @ (Operation::Equals { .. } | Operation::LessThan { .. }),
+                tags,
+            }) = arithmetic
         {
             self.result_implications = Some(Rc::new(self.comparison(compare, tags, args)));
         }
@@ -1433,16 +1451,66 @@ impl<D: Domain> FunctionWalk<'_, D> {
         counted.and(length)
     }
 
-    fn branch(&mut self, on: Var, arms: &[Arm], mode: MatchImplications) -> Bounds {
-        let mut computed = None;
-        let mut built = Joined::default();
+    fn branch(
+        &mut self,
+        on: Var,
+        arms: &[Arm],
+        mode: MatchImplications,
+        after: Continuation,
+    ) -> Bounds {
+        let stored = self.state.values[on];
+        let arms = arms.iter().filter(|arm| reaches(stored, arm.test));
+        let mut joined = Joined::default();
+        match after {
+            Continuation::Return => self.returning_arms(on, arms, &mut joined),
+            Continuation::Resume => {
+                let implications = self.binding_arms(on, arms, mode, &mut joined);
+                self.result_implications =
+                    (!implications.is_empty()).then(|| Rc::new(implications));
+            }
+        }
+        let bounds = joined.bounds;
+        self.result_record = joined.result_shape();
+        bounds
+    }
+
+    /// Returning arms need the enclosing state only for their siblings.
+    fn returning_arms<'a>(
+        &mut self,
+        on: Var,
+        arms: impl Iterator<Item = &'a Arm>,
+        joined: &mut Joined,
+    ) {
+        let mut arms = arms.peekable();
+        let level = self.state.values.len();
+        let mut outer = None;
+        while let Some(arm) = arms.next() {
+            if let Some(saved) = &outer {
+                self.state.clone_from(saved);
+                self.truncate(level);
+            } else if arms.peek().is_some() {
+                outer = Some(self.state.clone());
+            }
+            if self.enter(on, arm) {
+                let found = self.block(&arm.body, Continuation::Return);
+                joined.take(found, self.result_record.take());
+            }
+        }
+    }
+
+    fn binding_arms<'a>(
+        &mut self,
+        on: Var,
+        arms: impl Iterator<Item = &'a Arm>,
+        mode: MatchImplications,
+        joined: &mut Joined,
+    ) -> Implications {
         let outer = self.state.clone();
         let level = outer.values.len();
         let mut surviving: Option<State<D>> = None;
-        let mut implications: Implications = Vec::new();
-        for (index, arm) in arms.iter().enumerate() {
-            // Restore the enclosing constraints before each arm because sibling
-            // arms can refine them differently.
+        let mut implications = Vec::new();
+        let mut arms = arms.enumerate().peekable();
+        while let Some((index, arm)) = arms.next() {
             if index != 0 {
                 self.state.clone_from(&outer);
                 self.truncate(level);
@@ -1450,14 +1518,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
             if !self.enter(on, arm) {
                 continue;
             }
-            let found = self.block(&arm.body);
+            let found = self.block(&arm.body, Continuation::Resume);
+            joined.take(found, self.result_record.take());
             let result_shape = self.result_implications.take();
-            let record = self.result_record.take();
-            computed = Some(computed.map_or(found, |stored: Bounds| stored.or(found)));
             if found.is_nothing() {
                 continue;
             }
-            built.take(record);
             if matches!(mode, MatchImplications::Track) {
                 self.gather(&mut implications, found, result_shape, &outer, level);
                 if let Some((_, said)) = implications.last_mut() {
@@ -1467,15 +1533,16 @@ impl<D: Domain> FunctionWalk<'_, D> {
             self.state.truncate(level);
             if let Some(surviving) = &mut surviving {
                 surviving.join(&self.state);
-            } else {
+            } else if arms.peek().is_some() {
                 surviving = Some(self.state.clone());
+            } else {
+                self.truncate(level);
+                return implications;
             }
         }
         self.state = surviving.unwrap_or(outer);
         self.truncate(level);
-        self.result_implications = (!implications.is_empty()).then(|| Rc::new(implications));
-        self.result_record = built.result_shape(computed);
-        computed.unwrap_or(Bounds::NOTHING)
+        implications
     }
 
     fn truncate(&mut self, level: usize) {
@@ -1607,21 +1674,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
         true
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm for each test a constructor makes"
-    )]
     fn entered(&mut self, on: Var, arm: &Arm) -> bool {
         let stored = self.state.values[on];
-        let reached = match arm.test {
-            Test::Wrapper => true,
-            Test::Empty => stored.low == 0,
-            Test::Step(_) => stored.high != Some(0),
-            Test::Tag(tag) => stored.low <= tag && stored.high.is_none_or(|high| tag <= high),
-        };
-        if !reached {
-            return false;
-        }
         let level = self.state.values.len();
         match arm.test {
             Test::Wrapper => {

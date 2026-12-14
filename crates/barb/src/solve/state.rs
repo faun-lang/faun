@@ -317,38 +317,38 @@ fn widen_elements(
     bounds
 }
 
-/// What every arm a match reaches answers was built as, while each says.
+/// A match keeps a constructor fact only if every returning arm supplies one.
 pub(super) struct Joined {
+    pub(super) bounds: Bounds,
     record: Option<Rc<Record>>,
-    seen: bool,
 }
 
 impl Default for Joined {
     fn default() -> Self {
         Self {
+            bounds: Bounds::NOTHING,
             record: None,
-            seen: true,
         }
     }
 }
 
 impl Joined {
-    /// One more arm, answering what was built as `record`, where it says.
-    pub(super) fn take(&mut self, record: Option<Rc<Record>>) {
-        match (record, &mut self.record) {
-            (Some(built), Some(stored)) => *stored = Rc::new(stored.join(&built)),
-            (Some(built), None) if self.seen => self.record = Some(built),
-            _ => {
-                self.seen = false;
-                self.record = None;
-            }
+    pub(super) fn take(&mut self, bounds: Bounds, record: Option<Rc<Record>>) {
+        if !bounds.is_nothing() {
+            self.record = if self.bounds.is_nothing() {
+                record
+            } else {
+                self.record
+                    .as_ref()
+                    .zip(record)
+                    .map(|(stored, built)| Rc::new(stored.join(&built)))
+            };
         }
+        self.bounds = self.bounds.or(bounds);
     }
 
-    /// What the match answers was built as, given what it answers: nothing
-    /// built where no arm is reached.
-    pub(super) fn result_shape(self, computed: Option<Bounds>) -> Option<Rc<Record>> {
-        if computed.is_none_or(Bounds::is_nothing) {
+    pub(super) fn result_shape(self) -> Option<Rc<Record>> {
+        if self.bounds.is_nothing() {
             Some(Rc::new(Record::empty()))
         } else {
             self.record
