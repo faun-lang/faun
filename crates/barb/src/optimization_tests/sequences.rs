@@ -457,24 +457,33 @@ fn forwards_unbuilt_list_length() {
     assert_eq!(names, [crate::split::AS_LENGTH, "upto+total"]);
 }
 
-/// A list read twice is built once and read twice: fusing it into one
-/// reader would leave the other nothing to read.
 #[test]
-fn materializes_list_read_twice() {
+fn two_sums_share_a_walk_unless_the_second_needs_the_first() {
     let (mut p, w) = walks();
-    let twice = p.declare("twice", &[w.list], w.nat);
-    p.define(twice, |b, args| {
-        let empty = b.con(w.nil, &[]);
-        let bumped = b.call(w.bump, &[args[0], empty]);
-        let zero = b.con(w.zero, &[]);
-        let first = b.call(w.total, &[bumped, zero]);
-        let second = b.call(w.total, &[bumped, zero]);
-        b.call(w.add, &[first, second])
-    });
-    crate::fixture::enter(&mut p, &[twice]);
+    let mut cases = Vec::new();
+    for dependent in [false, true] {
+        let twice = p.declare("twice", &[w.list], w.nat);
+        p.define(twice, |b, args| {
+            let empty = b.con(w.nil, &[]);
+            let bumped = b.call(w.bump, &[args[0], empty]);
+            let zero = b.con(w.zero, &[]);
+            let first = b.call(w.total, &[bumped, zero]);
+            let seed = if dependent { first } else { zero };
+            let second = b.call(w.total, &[bumped, seed]);
+            b.call(w.add, &[first, second])
+        });
+        cases.push(twice);
+    }
+    crate::fixture::enter(&mut p, &cases);
+    let original = p.clone();
     crate::fuse::fuse(&mut p);
     validate(&p).unwrap();
-    assert!(callees(&p, twice).contains(&w.bump));
+    for (id, dependent) in cases.into_iter().zip([false, true]) {
+        assert_eq!(callees(&p, id).contains(&w.bump), dependent);
+        let args = vec![w.list_of(&original, &[1, 3, 5])];
+        let expected = run(&original, id, args.clone(), &mut vec![]);
+        assert_eq!(run(&p, id, args, &mut vec![]), expected);
+    }
 }
 
 /// A walk reaching something outside may do something while it walks, so
