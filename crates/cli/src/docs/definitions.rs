@@ -12,6 +12,16 @@ pub(crate) struct Definition {
     pub signature: Option<String>,
     pub source: String,
     pub examples: Vec<String>,
+    pub lines: Lines,
+    /// Where the source is read online, when that is known.
+    pub link: Option<String>,
+}
+
+/// The first and last lines of a definition, counted from one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Lines {
+    pub first: usize,
+    pub last: usize,
 }
 
 /// A type, with its methods.
@@ -197,6 +207,10 @@ fn start(source: &str, name: Span, span: Span) -> Open {
 fn close(open: Open, source: &str) -> Definition {
     Definition {
         source: lines_of(source, open.span),
+        lines: Lines {
+            first: line_number(source, open.span.start),
+            last: line_number(source, open.span.end),
+        },
         ..open.definition
     }
 }
@@ -243,6 +257,10 @@ fn comment_text(lines: &[&str]) -> String {
     text.join("\n")
 }
 
+fn line_number(source: &str, at: u32) -> usize {
+    source[..offset(at)].matches('\n').count() + 1
+}
+
 fn line_start(source: &str, at: usize) -> usize {
     source[..at].rfind('\n').map_or(0, |newline| newline + 1)
 }
@@ -275,6 +293,8 @@ mod tests {
                     "expect double(2) == 4".to_owned(),
                     "expect double(0) == 0".to_owned()
                 ],
+                lines: Lines { first: 2, last: 3 },
+                link: None,
             }]
         );
     }

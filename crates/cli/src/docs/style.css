@@ -130,6 +130,8 @@ pre {
 
 .definition { position: relative; margin: 28px 0; }
 .definition .signature { margin: 0; padding: 8px 12px; font-weight: 600; border-left: 3px solid var(--accent); }
+.source-link { position: absolute; right: 12px; top: 8px; font: 13px ui-monospace, monospace; color: var(--quiet); }
+.definition:has(.source-link) .signature { padding-right: 160px; }
 .anchor { position: absolute; left: -20px; top: 8px; color: var(--quiet); opacity: 0; }
 .definition:hover .anchor, .anchor:focus { opacity: 1; }
 :target .signature { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }

@@ -7,10 +7,11 @@ use std::process::Command;
 
 use crate::support::Package;
 
-fn document(entry: &Path, output: &Path) {
+fn document(entry: &Path, output: &Path, options: &[&str]) {
     let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std");
     let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
         .arg("docs")
+        .args(options)
         .arg(entry)
         .arg("-o")
         .arg(output)
@@ -33,7 +34,7 @@ fn documents_standard_library() {
     let scratch = Package::empty("standard-docs");
     let site = scratch.root().join("site");
     let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std");
-    document(&standard.join("std.fn"), &site);
+    document(&standard.join("std.fn"), &site, &[]);
     assert!(read(&site.join("index.html")).contains(r#"href="List.html""#));
     let list = read(&site.join("List.html"));
     assert!(list.contains(r#"id="map""#));
@@ -43,18 +44,18 @@ fn documents_standard_library() {
     assert!(read(&site.join("search-index.js")).contains(r#"["List.map","List.html#map","#));
 }
 
+const BOXES: &str = "# Boxes.\n\nexport {Box, wrap}\n\nBox : [Box(Nat)].(\n  \
+     # The number inside.\n  get : Box -> Nat\n  get(Box(n)) -> n\n  \
+     expect wrap(3).get() == 3\n\n  # Twice what `get` returns.\n  twice : Box -> Nat\n  \
+     twice(box) -> box.get() * 2\n)\n\n# A box around `n`.\nwrap : Nat -> Box\n\
+     wrap(n) -> Box(helper(n))\n\nhelper : Nat -> Nat\nhelper(n) -> n\n";
+
 #[test]
 fn shows_only_what_the_package_exports() {
     let scratch = Package::empty("sealed-docs");
-    let entry = scratch.write(
-        "boxes.fn",
-        "# Boxes.\n\nexport {Box, wrap}\n\nBox : [Box(Nat)].(\n  \
-         # The number inside.\n  get : Box -> Nat\n  get(Box(n)) -> n\n  \
-         expect wrap(3).get() == 3\n)\n\n# A box around `n`.\nwrap : Nat -> Box\n\
-         wrap(n) -> Box(helper(n))\n\nhelper : Nat -> Nat\nhelper(n) -> n\n",
-    );
+    let entry = scratch.write("boxes.fn", BOXES);
     let site = scratch.root().join("site");
-    document(&entry, &site);
+    document(&entry, &site, &[]);
     let index = read(&site.join("index.html"));
     assert!(index.contains(r#"id="wrap""#));
     assert!(!index.contains(r#"id="helper""#));
@@ -64,4 +65,21 @@ fn shows_only_what_the_package_exports() {
         !page.contains("Box(Nat)"),
         "a sealed type hides its constructors"
     );
+    assert!(page.contains(r#"<a href="Box.html#get"><code>get</code></a>"#));
+    assert!(
+        !page.contains("source-link"),
+        "outside a repository, no link"
+    );
+}
+
+#[test]
+fn links_each_definition_to_its_lines() {
+    let scratch = Package::empty("linked-docs");
+    let entry = scratch.write("boxes.fn", BOXES);
+    let site = scratch.root().join("site");
+    let url = "https://example.com/boxes/blob/v1.0.0/";
+    document(&entry, &site, &["--source-url", url]);
+    let page = read(&site.join("Box.html"));
+    assert!(page.contains(r#"href="https://example.com/boxes/blob/v1.0.0/boxes.fn#L7-L8""#));
+    assert!(read(&site.join("index.html")).contains("boxes.fn#L17-L18"));
 }
