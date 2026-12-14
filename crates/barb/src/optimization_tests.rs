@@ -1399,3 +1399,66 @@ fn specializes_both_constructor_shapes_in_one_round() {
         );
     }
 }
+
+/// `walk(n, (i, s))` stepping `(i + 1, i)` down `n`, and `pass(n, p)`,
+/// which carries its pair round without reading it.
+fn pair_walks() -> (Program, TypeId, [FnId; 2]) {
+    let library = super::fixture::Library::new();
+    let (nat, succ) = (library.nat, library.succ);
+    let mut p = library.program;
+    let pair = p.declare_type("Pair");
+    p.define_type(pair, &[constructor("Pair", &[nat, nat])]);
+    let built = p.ctor_at(pair, 0);
+    let walk = p.declare("walk", &[nat, pair], nat);
+    p.define(walk, |b, args| {
+        let (count, state) = (args[0], args[1]);
+        b.match_(count, nat, |b, ctor, fields| {
+            b.match_(state, pair, |b, _, pair_fields| {
+                if ctor == succ {
+                    let next = b.con(succ, &[pair_fields[0]]);
+                    let state = b.con(built, &[next, pair_fields[0]]);
+                    b.call(walk, &[fields[0], state])
+                } else {
+                    pair_fields[1]
+                }
+            })
+        })
+    });
+    let pass = p.declare("pass", &[nat, pair], pair);
+    p.define(pass, |b, args| {
+        b.match_(args[0], nat, |b, ctor, fields| {
+            if ctor == succ {
+                b.call(pass, &[fields[0], args[1]])
+            } else {
+                args[1]
+            }
+        })
+    });
+    (p, pair, [walk, pass])
+}
+
+#[test]
+fn passes_a_recursion_the_fields_of_its_pair() {
+    let (mut p, _, [walk, pass]) = pair_walks();
+    let nat = p.params(walk)[0];
+    super::fixture::enter(&mut p, &[walk, pass]);
+    validate(&p).unwrap();
+    super::unpack::products(&mut p);
+    validate(&p).unwrap();
+    let walk = named(&p, "walk");
+    assert_eq!(p.params(walk).len(), 3, "{}", p.render());
+    assert_eq!(calls_to(&p, walk, walk), 1);
+    let [three, zero] = [3, 0].map(|n| super::tests::nat(&p, nat, n));
+    assert_eq!(
+        run(&p, walk, vec![three, zero.clone(), zero], &mut vec![]),
+        super::tests::nat(&p, nat, 2)
+    );
+}
+
+#[test]
+fn keeps_a_pair_a_recursion_only_passes_on() {
+    let (mut p, _, [walk, pass]) = pair_walks();
+    super::fixture::enter(&mut p, &[walk, pass]);
+    super::unpack::products(&mut p);
+    assert_eq!(p.params(named(&p, "pass")).len(), 2, "{}", p.render());
+}
