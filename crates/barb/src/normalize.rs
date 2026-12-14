@@ -35,7 +35,8 @@ enum Rules {
     #[cfg(any(test, feature = "test-support"))]
     Fold,
     Simplify,
-    /// [`Self::Simplify`], also reading through matches that only build.
+    /// Only reading through matches that only build, once the rest is
+    /// simplified.
     Reread,
 }
 
@@ -44,7 +45,7 @@ impl Rules {
         match self {
             #[cfg(test)]
             Self::Identities => true,
-            Self::Inline | Self::Simplify | Self::Reread => true,
+            Self::Inline | Self::Simplify => true,
             _ => false,
         }
     }
@@ -53,19 +54,19 @@ impl Rules {
         match self {
             #[cfg(any(test, feature = "test-support"))]
             Self::Fold => true,
-            Self::Simplify | Self::Reread => true,
+            Self::Simplify => true,
             _ => false,
         }
     }
 
     const fn shares_calls(self) -> bool {
-        matches!(self, Self::Inline | Self::Simplify | Self::Reread)
+        matches!(self, Self::Inline | Self::Simplify)
     }
 
     /// Share constructions, matches and pure calls only after fusion, because a
     /// second reader prevents fusion.
     const fn simplifies(self) -> bool {
-        matches!(self, Self::Simplify | Self::Reread)
+        matches!(self, Self::Simplify)
     }
 
     /// Read a match on a value another match only built through that
