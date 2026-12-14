@@ -1899,6 +1899,19 @@ fn programs_return_expected() {
     }
 }
 
+/// A list literal nests one `Cons` per element, and a table of 512 once
+/// overflowed a test thread's stack on its way through the frontend.
+#[test]
+fn long_list_literal_compiles_on_a_test_thread() {
+    let elements: Vec<String> = (0..1024).map(|n| (n % 7).to_string()).collect();
+    let source = format!(
+        "table : List(Nat)\ntable = [{}]\n\nmain! : Host => []\nmain!(host) -> host.exit!(U8.wrap(table.sum()))",
+        elements.join(", ")
+    );
+    let status = Package::new("long-list-literal", &source).run();
+    assert_eq!(status, (0..1024u32).map(|n| n % 7).sum::<u32>() % 256);
+}
+
 #[test]
 fn drop_past_end_is_empty() {
     let package = Package::new(
