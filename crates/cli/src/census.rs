@@ -171,8 +171,8 @@ impl Collector {
     }
 
     fn put(&mut self, ptr: u64, block: Block) -> io::Result<()> {
-        if ptr == 0 || block.size < block.requested {
-            return Err(invalid("invalid allocation size or address"));
+        if ptr == 0 {
+            return Err(invalid("invalid allocation address"));
         }
         self.now.live += block.size;
         self.now.requested += block.requested;
@@ -246,6 +246,16 @@ impl Collector {
         )
     }
     fn record(&mut self, [kind, key, ptr, requested, size]: [u64; 5]) -> io::Result<()> {
+        if size < requested && ptr != 0 {
+            return Err(invalid("allocation smaller than requested"));
+        }
+        // A mapped block may begin after a cache line of padding.
+        let size = if size >= MAPPED {
+            size.checked_next_multiple_of(census::PAGE)
+                .ok_or_else(|| invalid("invalid mapping size"))?
+        } else {
+            size
+        };
         self.now.event += 1;
         match kind {
             ARENA => self.report.arena_bytes += ptr,
@@ -322,7 +332,24 @@ mod tests {
     }
 
     #[test]
+    fn the_mapping_includes_its_prefix() {
+        let size = MAPPED + census::PAGE;
+        let r = replay(&[
+            [ACQUIRE, 0, 4160, MAPPED, size - 64],
+            [EXTEND, 4160, 4096, size, size],
+            [RELEASE, 4096, 0, 0, 0],
+            [END; 5],
+        ])
+        .unwrap();
+        assert_eq!(r.peak_extent.mapped, size);
+        assert_eq!(r.extension_bytes, 0);
+        assert_eq!(r.end.live, 0);
+    }
+
+    #[test]
     fn reject_incomplete_or_inconsistent_events() {
+        let short = [ACQUIRE, 0, 4160, MAPPED + 16, MAPPED + 8];
+        assert!(replay(&[short, [END; 5]]).is_err());
         let take = [ACQUIRE, 0, 8192, MAPPED, MAPPED];
         assert!(replay(&[take]).is_err());
         assert!(replay(&[[END; 5], take]).is_err());

@@ -133,14 +133,6 @@ expect F32.to_precision(F32.largest, 4) == "3.403e38"
 # NaN or an infinity has no sine or cosine.
 expect trig_cases.all(|(x, s, _)| f64(x).sin().to_bits() == s)
 expect trig_cases.all(|(x, _, c)| f64(x).cos().to_bits() == c)
-expect 1.0.sin() == 0.8414709848078965
-expect F64.pi.sin() == 1.2246467991473532e-16
-expect 1.0e22.sin() == -0.8522008497671888
-expect F64.largest.sin() == 0.004961954789184062
-expect 1.0.cos() == 0.5403023058681398
-expect F64.pi.cos() == -1.0
-expect 1.0e22.cos() == 0.523214785395139
-expect F64.largest.cos() == -0.9999876894265599
 expect (-0.0).sin().to_bits() == 0x8000000000000000
 expect F64.infinity.sin().to_bits() == 0x7ff8000000000000
 expect F64.infinity.neg().cos().to_bits() == 0x7ff8000000000000

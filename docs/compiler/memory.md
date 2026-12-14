@@ -113,6 +113,11 @@ chosen:
   Nothing is retained only to be released.
 - A parameter that its function neither keeps nor rebuilds is borrowed. The
   caller keeps its claim, and passing the value costs nothing.
+- An element a list gives up where it is replaced may be a value laid out
+  before the program runs, such as the `Bottom` a swap leaves. Its count,
+  the greatest a word holds, is left as it is without a call. Other
+  releases still call out for it, since checking at each grows every
+  image.
 - A value laid out before the program runs, such as the empty buffer, counts
   no claims. A constructor of a tagged union fills the slots it does not use with such
   values. So a match that knows the tag, as `?` does on a `Result` a call
@@ -137,7 +142,8 @@ A program that runs out of memory exits with status 2. A program whose
 calls go deeper than its stack exits with status 3, and writes `stack
 overflow` to standard error where there is one. A program without recursion
 whose calls could go that deep on the 6502 or the MKR WiFi 1010 is rejected
-when it is built.
+when it is built. So is a list literal with more elements than any list on
+the target holds, 65,534 on the 6502, and the error points at the literal.
 
 ## Writing in place
 

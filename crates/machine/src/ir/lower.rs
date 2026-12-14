@@ -306,6 +306,25 @@ enum Formed {
     },
 }
 
+/// A list literal of many elements is a long chain of pushes. Dropping it a
+/// link at a time keeps the stack flat, where the drop Rust writes would
+/// take a frame per element.
+impl Drop for Formed {
+    fn drop(&mut self) {
+        let unlinked = || Rc::new(Self::Leaves(Rc::from([])));
+        let Self::Pushed { rest, .. } = self else {
+            return;
+        };
+        let mut rest = std::mem::replace(rest, unlinked());
+        while let Some(mut formed) = Rc::into_inner(rest) {
+            let Self::Pushed { rest: next, .. } = &mut formed else {
+                return;
+            };
+            rest = std::mem::replace(next, unlinked());
+        }
+    }
+}
+
 /// Keep one entry per source function without inventing IDs for intrinsics.
 #[derive(Clone)]
 enum Callee {
@@ -475,7 +494,9 @@ fn declare(
                     continue;
                 }
                 if outside == barb::AS_LENGTH {
-                    let checked = forwarded_length_bound(routines)
+                    let checked = routines
+                        .length()
+                        .high
                         .map(|most| (most, *too_long.get_or_insert_with(|| out_of_room(machine))));
                     callees.push(Callee::AsLength(checked));
                     continue;
@@ -538,15 +559,6 @@ fn declare(
         });
     }
     Ok(callees)
-}
-
-/// Require 16 spare bits before forwarding a list length bound.
-/// Otherwise products can require multiword arithmetic for small values.
-fn forwarded_length_bound(routines: &Routines) -> Option<u64> {
-    let word = routines.word();
-    let most = routines.length().high?;
-    let bits = u16::try_from(u64::BITS - most.leading_zeros()).ok()?;
-    (bits + 16 <= word).then_some(most)
 }
 
 /// Use the same exit status as an oversized allocation.

@@ -12,65 +12,90 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   zero = Pos(0)
   expect Int.zero == 0
 
-  # The natural as an integer, which always fits.
+  # Converts a natural to an integer, which always fits.
+  #
+  # See also `Nat.from_int`, which converts back and can fail.
   of_nat : Nat -> Int
   of_nat(n) -> Pos(n)
   expect Int.of_nat(3) == 3
 
-  # Every natural is an integer: what a numeral of a generic type asks,
-  # which a type taking only some numbers returns `Err` for the rest.
+  # Returns the natural as an integer in an `Ok`; it never fails.
+  #
+  # It is what a numeral of a generic type asks for: a type that holds only some
+  # numbers returns `Err` for the rest, and every natural is an integer. See
+  # also `of_nat`, which returns the integer itself.
   from_nat : Nat -> Result(Int, [])
   from_nat(n) -> Ok(Pos(n))
   expect Int.from_nat(3) == Ok(3)
 
-  # The distance from zero, as a natural: 5 for -5.
+  # Returns the distance from zero, as a natural.
+  #
+  # See also `Nat.from_int`, which fails below zero instead of dropping the
+  # sign.
   abs : Int -> Nat
   abs(Pos(n)) -> n
   abs(NegSucc(n)) -> n + 1
   expect (-5).abs() == 5
+  expect Int.of_nat(5).abs() == 5
 
-  # Whether it is below zero.
+  # Returns whether the integer is below zero.
+  #
+  # Zero is not negative.
   is_negative : Int -> Bool
   is_negative(Pos(_)) -> False
   is_negative(NegSucc(_)) -> True
   expect (-1).is_negative() & !Int.zero.is_negative()
 
-  # `-a`: as far from zero, on the other side.
+  # Negates the integer.
+  #
+  # Written `-`, as `-a`. The negation of zero is zero.
   neg : Int -> Int
   neg(Pos(0)) -> Pos(0)
   neg(Pos(Succ(n))) -> NegSucc(n)
   neg(NegSucc(n)) -> Pos(n + 1)
   expect (-5).neg() == 5
+  expect Int.zero.neg() == 0
 
-  # `a + b`, which never overflows.
+  # Adds two integers.
+  #
+  # Written `+`. An integer has no fixed width, so the sum never overflows.
   add : (Int, Int) -> Int
   add(Pos(a), Pos(b)) -> Pos(a + b)
   add(NegSucc(a), NegSucc(b)) -> NegSucc(a + b + 1)
   add(Pos(a), NegSucc(b)) -> difference(a, Succ(b))
   add(NegSucc(a), Pos(b)) -> difference(b, Succ(a))
   expect -3 + 5 == 2
+  expect -3 + -4 == -7
 
-  # `a - b`, which never overflows.
+  # Subtracts the second integer from the first.
+  #
+  # Written `-`. It never overflows, and unlike `Nat.sub`, a larger second
+  # integer gives a negative result.
   sub : (Int, Int) -> Int
   sub(a, b) -> a + neg(b)
   expect -2 - 3 == -5
+  expect Int.of_nat(2) - 5 == -3
 
-  # `a * b`, which never overflows.
+  # Multiplies two integers.
+  #
+  # Written `*`. An integer has no fixed width, so the product never overflows.
   mul : (Int, Int) -> Int
   mul(Pos(a), Pos(b)) -> Pos(a * b)
   mul(Pos(a), NegSucc(b)) -> neg(of_nat(a * (b + 1)))
   mul(NegSucc(a), Pos(b)) -> neg(of_nat((a + 1) * b))
   mul(NegSucc(a), NegSucc(b)) -> Pos((a + 1) * (b + 1))
   expect -2 * 3 == -6
+  expect -2 * -3 == 6
 
-  # `a` divided by `b`, Euclidean, so the remainder is never negative.
+  # Divides, rounding so the remainder is never negative. Dividing by zero gives
+  # zero.
   #
-  # So `0 <= a % b < |b|` whatever the signs, and `a = (a / b) * b + a % b`
-  # holds throughout. That is the choice that makes `%` usable as an index;
-  # truncating division would give `-7 % 3 = -1`, which indexes nothing. A
-  # negative dividend rounds away from zero, since rounding toward it would
-  # leave a negative remainder. At a zero divisor, `a / 0` is 0 and `a % 0`
-  # is `a`, as for `Nat`, which keeps the identity there too.
+  # Written `/`. The division is Euclidean: `0 <= a % b < |b|` whatever the
+  # signs, and `a == (a / b) * b + a % b` holds throughout. That makes `%`
+  # usable as an index; truncating division would give `-7 % 3 == -1`, which
+  # indexes nothing. So a negative dividend rounds away from zero where the
+  # division is not exact. At a zero divisor, `a / 0` is 0 and `a % 0` is `a`,
+  # as for `Nat`, which keeps the identity there too.
   div : (Int, Int) -> Int
   div(_, Pos(0)) -> Pos(0)
   div(Pos(a), Pos(b)) -> Pos(a / b)
@@ -79,12 +104,15 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   div(NegSucc(a), NegSucc(b)) -> of_nat(rounded_away((a + 1) / (b + 1), (a + 1) % (b + 1)))
   expect -7 / 3 == -3
   expect 7 / -3 == -2
+  expect -7 / 0 == 0
 
-  # `a` modulo `b`, Euclidean: never negative.
+  # Returns the remainder after dividing the first integer by the second, which
+  # is never negative.
   #
-  # It is the one `r` in `0 <= r < |b|` with `a = q * b + r`. The divisor's
-  # sign does not reach the remainder; a negative dividend's is folded up
-  # into `[0, |b|)`.
+  # Written `%`. It is the one `r` with `0 <= r < |b|` and `a == q * b + r`,
+  # where `q` is `a / b`. The divisor's sign does not reach the remainder, and a
+  # negative dividend's is folded up into that range. Dividing by zero gives the
+  # first integer. See `div` for why.
   mod : (Int, Int) -> Int
   mod(a, Pos(0)) -> a
   mod(Pos(a), Pos(b)) -> Pos(a % b)
@@ -93,41 +121,59 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   mod(NegSucc(a), NegSucc(b)) -> folded_up((a + 1) % (b + 1), b + 1)
   expect -7 % 3 == 2
   expect 7 % -3 == 1
+  expect -7 % 0 == -7
 
-  # Every negative before every natural; among negatives, the larger
-  # predecessor is further below.
+  # Compares two integers in the order of the number line.
+  #
+  # Every negative is before zero and every positive.
   cmp : (Int, Int) -> Order
   cmp(Pos(a), Pos(b)) -> a.cmp(b)
   cmp(NegSucc(a), NegSucc(b)) -> b.cmp(a)
   cmp(Pos(_), NegSucc(_)) -> Gt
   cmp(NegSucc(_), Pos(_)) -> Lt
   expect (-2).cmp(1) == Lt
+  expect (-3).cmp(-2) == Lt
 
-  # The smaller of the two.
+  # Returns the smaller of two integers.
+  #
+  # See also `max`.
   min : (Int, Int) -> Int
   min(a, b) -> (a <= b).select(a, b)
   expect (-2).min(1) == -2
 
-  # The larger of the two.
+  # Returns the larger of two integers.
+  #
+  # See also `min`.
   max : (Int, Int) -> Int
   max(a, b) -> (a <= b).select(b, a)
   expect (-2).max(1) == 1
 
-  # The decimal text, with a `-` before a negative one.
+  # Returns the integer as decimal text, with a `-` before a negative one.
+  #
+  # A positive one has no sign, and zero is `"0"`.
   to_str : Int -> Str
   to_str(Pos(n)) -> n.to_str()
   to_str(NegSucc(n)) -> "-".concat((n + 1).to_str())
   expect (-12).to_str() == "-12"
+  expect Int.of_nat(12).to_str() == "12"
 
-  # `Ok` of the number `text` writes in decimal, a `-` before it for a
-  # negative one, as `Nat.from_utf8` reads the digits.
+  # Parses decimal text with an optional `-`, or returns `Err(Malformed)` when
+  # the text writes no integer.
+  #
+  # One `-` before the digits makes it negative, and `-0` is 0. The digits are
+  # read as `Nat.from_str` reads them: ASCII only, at least one, with no `+`,
+  # space or other text. See also `from_utf8`.
   from_str : Str -> Result(Int, [Malformed])
   from_str(text) -> from_utf8(text.to_utf8())
   expect Int.from_str("-42") == Ok(-42)
   expect Int.from_str("--1") == Err(Malformed)
+  expect Int.from_str("+1") == Err(Malformed)
+  expect Int.from_str("-0") == Ok(0)
 
-  # `Ok` of the number the bytes write in decimal, as `from_str` reads
-  # a text.
+  # Parses decimal digits with an optional `-`, or returns `Err(Malformed)` when
+  # the bytes write no integer.
+  #
+  # It reads as `from_str` does, without first making a text.
   from_utf8 : List(U8) -> Result(Int, [Malformed])
   from_utf8(['-', *digits]) -> Nat.from_utf8(digits).map_ok(|n| Int.of_nat(n).neg())
   from_utf8(digits) -> Nat.from_utf8(digits).map_ok(Int.of_nat)
@@ -136,14 +182,19 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect Int.from_utf8([45]) == Err(Malformed)
   expect Int.from_utf8([45, 255]) == Err(Malformed)
 
-  # `base` raised to the `exponent`-th power. A negative exponent would
-  # need a rational answer, so it is not this operation's.
+  # Raises the integer to a power.
+  #
+  # The exponent is a natural, since a negative one would need a rational
+  # answer. Any integer to the power 0 is 1. It takes as many multiplications as
+  # the exponent, where `Nat.pow` squares as the exponent halves.
   pow : (Int, Nat) -> Int
   pow(_, 0) -> of_nat(1)
   pow(base, Succ(rest)) -> base * pow(base, rest)
   expect (-3).pow(3) == -27
+  expect (-3).pow(0) == 1
 
-  # `hasher` with `a` fed: its sign, then its magnitude.
+  # Feeds the integer's sign, then its distance from zero, to the hasher, and
+  # returns the hasher.
   hash_into : (Int, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(U64.of_nat(is_negative(a).to_nat())).write_u64(U64.of_nat(abs(a)))
 )

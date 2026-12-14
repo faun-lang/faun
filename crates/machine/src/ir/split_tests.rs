@@ -380,6 +380,25 @@ fn divides_low_words_where_high_words_are_zero() {
     }
 }
 
+/// By a divisor of a word or less, a dividend of several words whose high
+/// words are clear is divided as its low word alone: one division of a
+/// word where short division takes one for each half word.
+#[test]
+fn divides_low_word_alone_by_a_word_where_high_words_are_clear() {
+    let a = Class::fixed(32);
+    for divisor in [8, 16].map(Class::fixed) {
+        for op in [Binary::Div, Binary::Mod] {
+            let (p, test) = program(&[a, divisor], &[a], |b, args| {
+                vec![b.binary_at(a, op, args[0], args[1])]
+            });
+            let split = split(&p, 16, 16);
+            let body = split.function(test).body().unwrap();
+            let alone = split.every(body).any(|op| matches!(op, Op::If { .. }));
+            assert!(alone, "{divisor:?} {op:?}");
+        }
+    }
+}
+
 /// A divisor known to set a word above its lowest never takes the low
 /// words' division.
 #[test]

@@ -38,6 +38,14 @@ pub(crate) struct DiffCommand {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct DocsCommand {
+    pub target: &'static dyn Target,
+    pub source: PathBuf,
+    pub output: PathBuf,
+    pub source_url: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum Command {
     Check {
         target: &'static dyn Target,
@@ -76,6 +84,7 @@ pub(crate) enum Command {
         source: PathBuf,
         output: PathBuf,
     },
+    Docs(DocsCommand),
     Fetch {
         source: PathBuf,
     },
@@ -187,6 +196,7 @@ fn parser() -> OptionParser<Invocation> {
         time().boxed(),
         report().boxed(),
         bundle().boxed(),
+        docs().boxed(),
         fetch().boxed(),
         uses().boxed(),
     ])
@@ -485,6 +495,33 @@ fn bundle() -> impl Parser<Invocation> {
     .to_options()
     .descr("Write a package as a hash-named bundle for URL dependencies")
     .command("bundle")
+}
+
+fn docs() -> impl Parser<Invocation> {
+    let target = target();
+    let output = short('o')
+        .long("output")
+        .help("The directory to write the website into")
+        .argument::<PathBuf>("DIR")
+        .fallback(PathBuf::from("site"))
+        .debug_fallback();
+    let source_url = long("source-url")
+        .help("The package's directory online, to link each definition to its source; by default its GitHub repository at the checked-out tag")
+        .argument::<String>("URL")
+        .optional();
+    let source = positional::<PathBuf>("PATH").help("The root module of the package to document");
+    with_reports(
+        construct!(DocsCommand {
+            target,
+            output,
+            source_url,
+            source,
+        })
+        .map(Command::Docs),
+    )
+    .to_options()
+    .descr("Write a package's documentation as a static website")
+    .command("docs")
 }
 
 fn fetch() -> impl Parser<Invocation> {

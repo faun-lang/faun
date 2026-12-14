@@ -1,0 +1,217 @@
+:root {
+  --text: #1f2328;
+  --quiet: #59636e;
+  --background: #ffffff;
+  --panel: #f6f8fa;
+  --line: #d1d9e0;
+  --accent: #0b6e4f;
+  --keyword: #8a3ffc;
+  --type: #0b6e4f;
+  --string: #a0522d;
+  --number: #0550ae;
+  --comment: #6e7781;
+  --effect: #b42318;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e6edf3;
+    --quiet: #9198a1;
+    --background: #12161b;
+    --panel: #1b2128;
+    --line: #2f3741;
+    --accent: #5fd3a5;
+    --keyword: #c29bff;
+    --type: #5fd3a5;
+    --string: #f0a070;
+    --number: #79b8ff;
+    --comment: #8b949e;
+    --effect: #ff8a80;
+  }
+}
+
+* { box-sizing: border-box; }
+
+/* Keeps a linked definition below the sticky header. */
+html { scroll-padding-top: 76px; }
+
+body {
+  margin: 0;
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--background);
+}
+
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+code, pre { font: 14px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-ligatures: none; }
+
+header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 10px 24px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.package { font-weight: 700; font-size: 18px; color: var(--text); }
+
+.search { position: relative; flex: 1; max-width: 560px; }
+
+#search {
+  width: 100%;
+  padding: 7px 12px;
+  font: inherit;
+  color: inherit;
+  background: var(--background);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+#results {
+  position: absolute;
+  left: 0;
+  right: 0;
+  margin: 4px 0 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--background);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.15);
+}
+
+#results a {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  color: var(--text);
+}
+
+#results code { color: var(--quiet); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#results .chosen a, #results a:hover { background: var(--panel); text-decoration: none; }
+
+.layout { display: flex; max-width: 1200px; margin: 0 auto; }
+
+nav {
+  position: sticky;
+  top: 56px;
+  align-self: flex-start;
+  width: 220px;
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
+  padding: 24px;
+  font-size: 16px;
+}
+
+nav h2 { margin: 16px 0 4px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--quiet); }
+nav ul { margin: 0; padding: 0; list-style: none; }
+nav a { color: var(--text); }
+nav a[aria-current] { color: var(--accent); font-weight: 600; }
+
+main { flex: 1; min-width: 0; padding: 24px 32px 96px; }
+
+.kind { margin: 0; color: var(--quiet); font-size: 14px; }
+h1 { margin: 0 0 16px; font-size: 32px; }
+h2 { margin: 40px 0 12px; padding-bottom: 6px; font-size: 22px; border-bottom: 1px solid var(--line); }
+
+pre {
+  margin: 12px 0;
+  padding: 12px 16px;
+  overflow-x: auto;
+  background: var(--panel);
+  border-radius: 6px;
+}
+
+.definition { margin: 32px 0; }
+.definition .prose p:first-child { margin-top: 0; }
+.definition .signature { margin: 0; padding: 8px 12px; font-weight: 600; border-left: 3px solid var(--accent); }
+/* Each sits on the signature's first line: its top padding, then a line as tall as the signature's. */
+.source-link { position: absolute; right: 12px; top: 8px; font: 13px/21px ui-monospace, monospace; color: var(--quiet); }
+.code { position: relative; }
+.code:has(.source-link) .signature { padding-right: 160px; }
+.anchor { position: absolute; left: -20px; top: 8px; line-height: 21px; color: var(--quiet); opacity: 0; }
+.code:hover .anchor, .anchor:focus { opacity: 1; }
+:target .signature { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+
+
+.detail { color: var(--quiet); font-size: 15px; }
+.detail .prose p:first-child { margin-top: 8px; }
+
+details summary { cursor: pointer; color: var(--quiet); font-size: 14px; }
+details[open] summary { color: var(--text); }
+
+.prose p { margin: 8px 0; }
+.prose code { padding: 1px 4px; background: var(--panel); border-radius: 4px; }
+
+.children dt { margin-top: 12px; font: 600 15px ui-monospace, monospace; }
+.children dd { margin: 0 0 0 16px; }
+.children dd .prose p { margin: 2px 0; }
+
+.keyword { color: var(--keyword); }
+.type { color: var(--type); }
+.string { color: var(--string); }
+.number { color: var(--number); }
+.comment { color: var(--comment); font-style: italic; }
+.effect { color: var(--effect); }
+
+.menu, .backdrop { display: none; }
+
+/* A narrow screen keeps the navigation in a panel that the menu button opens. */
+@media (max-width: 900px) {
+  header { z-index: 3; padding-left: 12px; gap: 12px; }
+  .menu {
+    display: block;
+    flex: none;
+    width: 40px;
+    height: 36px;
+    padding: 0;
+    color: var(--text);
+    background: none;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  /* Three bars: the span and its two shadows. */
+  .menu span {
+    display: block;
+    width: 18px;
+    height: 2px;
+    margin: auto;
+    background: currentColor;
+    box-shadow: 0 -6px currentColor, 0 6px currentColor;
+  }
+  nav {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 2;
+    width: min(300px, 85vw);
+    align-self: stretch;
+    max-height: none;
+    padding-top: 80px;
+    background: var(--background);
+    border-right: 1px solid var(--line);
+    visibility: hidden;
+    transform: translateX(-100%);
+    transition: transform 0.2s, visibility 0.2s;
+  }
+  nav.open { visibility: visible; transform: none; }
+  .backdrop { display: block; position: fixed; inset: 0; z-index: 1; background: rgb(0 0 0 / 0.35); }
+  .backdrop[hidden] { display: none; }
+  main { padding: 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  nav { transition: none; }
+}
+.definition + .definition { padding-top: 28px; border-top: 1px solid var(--line); }

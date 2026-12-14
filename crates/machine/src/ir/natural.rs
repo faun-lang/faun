@@ -26,7 +26,7 @@ use heap::{
 pub(super) use heap::{
     CellBlocks, KeptHeap, KeptRuns, RunsHeap, SizeWord, block_bytes, most_block_bytes,
 };
-pub(super) use large::LARGE_BYTES;
+pub(super) use large::{LARGE_BYTES, PAGE};
 mod owned;
 use owned::allocator;
 mod operations;
@@ -295,6 +295,20 @@ impl Counting {
     fn count(self, b: &mut Builder<'_>, object: Counted, claim: Claim, otherwise: FunctionId) {
         self.count_through(b, object.at, object.count, claim, |b| {
             b.call(otherwise, &[object.passed]);
+        });
+    }
+
+    /// [`Self::give`] for a leaf a list or cell held, which may be a value
+    /// laid out before the program runs, as the `Bottom` a swap leaves is:
+    /// its count, the immortal one, is left as it is without a call.
+    pub(super) fn give_held(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
+        self.count_through(b, object.at, object.count, Claim::Give, |b| {
+            let refs = b.load(Width::Word, object.at, object.count);
+            let immortal = number(b, self.immortal);
+            let held = eq(b, refs, immortal);
+            b.unless(held, |b| {
+                b.call(last, &[object.passed]);
+            });
         });
     }
 

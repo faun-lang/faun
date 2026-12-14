@@ -1,0 +1,139 @@
+//! `faun docs`: the standard library's website, and what a package's
+//! exports keep off its pages.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use crate::support::Package;
+
+fn faun_docs(entry: &Path, output: &Path, options: &[&str]) -> Output {
+    let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    Command::new(env!("CARGO_BIN_EXE_faun"))
+        .arg("docs")
+        .args(options)
+        .arg(entry)
+        .arg("-o")
+        .arg(output)
+        .env("FAUN_STD", &standard)
+        .output()
+        .unwrap()
+}
+
+fn document(entry: &Path, output: &Path, options: &[&str]) {
+    let ran = faun_docs(entry, output, options);
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[test]
+fn documents_standard_library() {
+    let scratch = Package::empty("standard-docs");
+    let site = scratch.root().join("site");
+    let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    document(&standard.join("std.fn"), &site, &["--deny-warnings"]);
+    assert!(read(&site.join("index.html")).contains(r#"href="List.html""#));
+    let list = read(&site.join("List.html"));
+    assert!(list.contains(r#"id="map""#));
+    assert!(list.contains(r#"<pre class="examples">"#));
+    assert!(list.contains("<summary>Source</summary>"));
+    assert!(read(&site.join("combinatorics/index.html")).contains(r#"href="../style.css""#));
+    assert!(read(&site.join("search-index.js")).contains(r#"["List.map","List.html#map","#));
+    assert!(list.contains(r#"aria-controls="navigation""#));
+    assert!(read(&site.join("menu.js")).contains("aria-expanded"));
+}
+
+const BOXES: &str = "# Boxes.\n\nexport {Box, wrap}\n\nBox : [Box(Nat)].(\n  \
+     # The number inside.\n  get : Box -> Nat\n  get(Box(n)) -> n\n  \
+     expect wrap(3).get() == 3\n\n  # Twice what `get` returns.\n  twice : Box -> Nat\n  \
+     twice(box) -> box.get() * 2\n)\n\n# A box around `n`.\nwrap : Nat -> Box\n\
+     wrap(n) -> Box(helper(n))\n\nhelper : Nat -> Nat\nhelper(n) -> n\n";
+
+#[test]
+fn shows_only_what_the_package_exports() {
+    let scratch = Package::empty("sealed-docs");
+    let entry = scratch.write("boxes.fn", BOXES);
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let index = read(&site.join("index.html"));
+    assert!(index.contains(r#"id="wrap""#));
+    assert!(!index.contains(r#"id="helper""#));
+    let page = read(&site.join("Box.html"));
+    assert!(page.contains(r#"id="get""#));
+    assert!(
+        !page.contains("Box(Nat)"),
+        "a sealed type hides its constructors"
+    );
+    assert!(page.contains(r#"<a href="Box.html#get"><code>get</code></a>"#));
+    assert!(
+        !page.contains("source-link"),
+        "outside a repository, no link"
+    );
+}
+
+#[test]
+fn links_each_definition_to_its_lines() {
+    let scratch = Package::empty("linked-docs");
+    let entry = scratch.write("boxes.fn", BOXES);
+    let site = scratch.root().join("site");
+    let url = "https://example.com/boxes/blob/v1.0.0/";
+    document(&entry, &site, &["--source-url", url]);
+    let page = read(&site.join("Box.html"));
+    assert!(page.contains(r#"href="https://example.com/boxes/blob/v1.0.0/boxes.fn#L7-L8""#));
+    assert!(read(&site.join("index.html")).contains("boxes.fn#L17-L18"));
+}
+
+#[test]
+fn warns_of_public_definitions_without_comments() {
+    let scratch = Package::empty("bare-docs");
+    let entry = scratch.write(
+        "bare.fn",
+        "export {one}\n\none : Nat\none = helper\n\nhelper : Nat\nhelper = 1\n",
+    );
+    let site = scratch.root().join("site");
+    let warned = faun_docs(&entry, &site, &[]);
+    let stderr = String::from_utf8_lossy(&warned.stderr);
+    assert!(warned.status.success(), "{stderr}");
+    assert!(stderr.contains("`one` has no comment"), "{stderr}");
+    assert!(
+        !stderr.contains("`helper`"),
+        "a private definition needs none"
+    );
+    let denied = faun_docs(&entry, &site, &["--deny-warnings"]);
+    assert!(!denied.status.success());
+}
+
+#[test]
+fn shows_the_inferred_type_of_a_definition_without_a_signature() {
+    let scratch = Package::empty("inferred-docs");
+    let entry = scratch.write(
+        "inferred.fn",
+        "export {twice, largest, one}\n\n# Applies a function twice.\n\
+         twice(f, x) -> f(f(x))\n\n# Returns the larger.\n\
+         largest(a, b) -> if a.cmp(b).gt() then a else b\n\n# One.\none = Nat.add(0, 1)\n",
+    );
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let index = read(&site.join("index.html"));
+    assert!(
+        index.contains("<code>twice : (a -&gt; a, a) -&gt; a</code>"),
+        "{index}"
+    );
+    assert!(
+        index.contains(
+            r#"largest : (a, a) -&gt; a <span class="keyword">where</span> a.cmp : (a, a) -&gt; <span class="type">Order</span>"#
+        ),
+        "{index}"
+    );
+    assert!(
+        index.contains(r#"<code>one : <span class="type">Nat</span></code>"#),
+        "a value's type is its result's: {index}"
+    );
+}
