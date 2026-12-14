@@ -6,10 +6,9 @@
 //! round. So each constant that does any work is settled here, before
 //! inlining can copy it into the walks that name it:
 //!
-//! - **Folded,** where it can be worked out now within the folding budget
-//!   and is not much larger than the code working it out: its body becomes
-//!   the value, and a tier below lays it out before the program runs, as
-//!   it does a literal.
+//! - **Folded,** where it can be worked out now within the folding budget:
+//!   its body becomes the value, and a tier below lays it out before the
+//!   program runs, as it does a literal.
 //! - **Left alone,** where it runs at most once anyway: named at one call,
 //!   in a definition itself made at most once, so in no walk. Inlining may
 //!   then copy it where it is read and fuse it with what reads it, as
@@ -42,7 +41,7 @@ use super::program::FunctionBody;
 use crate::parameter;
 use std::collections::BTreeSet;
 
-use super::budget::{Budget, FoldLimits, outgrows};
+use super::budget::{Budget, FoldLimits};
 use super::copy::{self, Scope};
 use super::evaluate::Evaluator;
 use super::{Atom, Expr, ExprId, FnId, Local, Program};
@@ -137,14 +136,14 @@ fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
         let result = evaluator.body(body, Vec::new(), &mut budget);
         remaining -= allowance - budget.remaining;
         match result {
-            Ok(constant) if !outgrows(constant.encoded_len(), 0, program.code_size(body)) => {
+            Ok(constant) => {
                 let value = program.intern_owned(&constant);
                 let mut scope = Scope::at(0);
                 let result = copy::push(program, &mut scope, Expr::Static(value));
                 let body = copy::close(program, scope, result);
                 program.replace_body(id, body);
             }
-            Ok(_) | Err(_) => left.push(id),
+            Err(_) => left.push(id),
         }
     }
     left
