@@ -36,4 +36,4 @@ points
   result can be built in the region of parameter 2
 
 Destination calls
-start main! calling points at line 9 of record.fn: result may build in a region owned here, reset on exit edges of generated expression 140
+start main! calling points at line 9 of record.fn: result may build in a region owned here, reset on exit edges of generated expression 115
