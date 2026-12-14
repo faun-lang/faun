@@ -611,12 +611,16 @@ const NO_NATIVE: &str = "this machine is not a target, so `--target` is needed";
 
 #[derive(Clone, Debug)]
 pub(crate) struct CensusCommand {
+    pub code: bool,
     pub source: PathBuf,
     pub output: Option<PathBuf>,
     pub args: Vec<OsString>,
 }
 
 fn census() -> impl Parser<Invocation> {
+    let code = long("code")
+        .help("Count executed target IR instructions instead of heap events")
+        .switch();
     let source = positional::<PathBuf>("PATH").help("The source file to compile and run");
     let output = short('o')
         .long("output")
@@ -626,6 +630,7 @@ fn census() -> impl Parser<Invocation> {
     let args = positional::<OsString>("ARGS").many();
     with_reports(
         construct!(CensusCommand {
+            code,
             output,
             source,
             args
@@ -633,6 +638,6 @@ fn census() -> impl Parser<Invocation> {
         .map(Command::Census),
     )
     .to_options()
-    .descr("Count physical heap allocations and lifetimes on x86-64 Linux")
+    .descr("Count allocations and lifetimes or executed code on x86-64 Linux")
     .command("census")
 }

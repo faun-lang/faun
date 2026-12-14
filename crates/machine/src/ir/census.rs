@@ -1,6 +1,8 @@
 //! Trace physical blocks. Releases include direct returns from regions and
 //! cell runs. Record acquisitions at the caller so fast and slow paths agree.
 
+pub mod code;
+
 use super::natural::SizeWord;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{
