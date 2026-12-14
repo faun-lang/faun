@@ -1,0 +1,21 @@
+# Each of a list of `n` naturals paired with its position, Cantor's way,
+# the pairs added up modulo 1000003: the position a natural that only the
+# list's length bounds, so the pairing's product can pass a word.
+package {}
+
+import std.host {Host}
+
+paired : (List(Nat), Nat, Nat) -> Nat
+paired([], _, total) -> total
+paired([x, *xs], i, total) -> (
+  diagonal = i + x
+  paired(xs, i + 1, (total + diagonal * (diagonal + 1) / 2 + i) % 1000003)
+)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
+  input = List.range(n).map(|i| i * 7919 % 251)
+  host.println!("${paired(input, 0, 0)}")
+  host.exit!(0)
+)
