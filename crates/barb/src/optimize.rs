@@ -98,8 +98,8 @@ pub fn optimize_watched(
     watch: &mut dyn FnMut(&'static str, &Program),
 ) -> Optimized {
     checked(&program);
-    if !target.fused {
-        program.leave_unfused();
+    if !target.floats {
+        program.leave_without_floats();
     }
     run(&mut program, watch);
     lowered(program, target)

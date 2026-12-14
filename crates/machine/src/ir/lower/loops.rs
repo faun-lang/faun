@@ -130,16 +130,22 @@ pub(super) fn float_here(
 }
 
 /// A recognized operation that needs a fused multiply-add, which runs the
-/// instruction where the processor has it and its body elsewhere.
+/// instruction where the processor has it and its body elsewhere; and, on
+/// a target with floats but no fused multiply-add, a product's error, which
+/// machine lowering writes as Dekker's product.
 pub(super) fn float_detected(
     facts: &barb::Facts,
     routines: &Routines,
     id: barb::FnId,
 ) -> Option<barb::float::Float> {
+    use crate::platform::Fused;
     facts.float(id).filter(|float| {
         routines.floats()
-            && float.operation.is_fused()
-            && routines.fused() == crate::platform::Fused::Detected
+            && match routines.fused() {
+                Fused::Detected => float.operation.is_fused(),
+                Fused::Software => float.operation == barb::float::Operation::ProductError,
+                Fused::Native => false,
+            }
     })
 }
 

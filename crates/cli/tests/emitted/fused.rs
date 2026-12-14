@@ -82,7 +82,8 @@ fn product_error_is_two_instructions_with_fma() {
 }
 
 /// Below x86-64-v3 a product's error asks what the start found, as `fma`
-/// does, and keeps its definition for a processor without FMA3.
+/// does. Without FMA3 it is Dekker's product, inline, and the definition
+/// runs only past Dekker's range.
 #[test]
 fn product_error_asks_the_processor_on_x86_64() {
     let emitted = Emitted::of(Stage::Target, PRODUCT_ERROR);
@@ -92,11 +93,14 @@ fn product_error_asks_the_processor_on_x86_64() {
     assert_eq!(main.calls("F64.product_error"), 1, "{main:?}");
 }
 
-/// wasm32 has no fused multiply-add, so `product_error` is not recognized
-/// and its definition, Dekker's product, is compiled as any code is.
+/// wasm32 has no fused multiply-add, so a product's error is Dekker's
+/// product, inline, and the definition runs only past Dekker's range.
 #[test]
 fn product_error_is_dekker_on_wasm32() {
     let emitted = Emitted::of_target(Stage::Target, "wasm32-wasi", PRODUCT_ERROR);
-    assert_eq!(emitted.count(Pattern::Float(Operation::MulSub)), 0);
-    assert_eq!(emitted.calls("fma_available"), 0);
+    let main = emitted.function("main!");
+    assert_eq!(main.count(Pattern::Float(Operation::MulSub)), 0, "{main:?}");
+    assert_eq!(main.calls("fma_available"), 0, "{main:?}");
+    assert_eq!(main.calls("F64.product_error"), 1, "{main:?}");
+    assert!(main.calls("f64.mul") >= 5, "{main:?}");
 }
