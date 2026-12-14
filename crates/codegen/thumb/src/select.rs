@@ -209,24 +209,6 @@ fn push_block(code: &mut registers::Code<Reg>, draft: &BlockDraft) {
     });
 }
 
-/// Each call of a function of the program, and what calls destroy.
-fn calls(instructions: &Pool<InstId, Inst>) -> registers::Calls {
-    let sites = (instructions.iter().enumerate())
-        .filter_map(|(at, inst)| match inst.operation {
-            Operation::Call(callee) => Some(registers::CallSite {
-                instruction: InstId::at(at),
-                callee: owner_of(callee),
-            }),
-            _ => None,
-        })
-        .collect();
-    registers::Calls {
-        sites,
-        unsaved: RegSet::of(&CALL_REGISTERS),
-        always: RegSet::of(&[crate::assembler::SCRATCH]),
-    }
-}
-
 pub(crate) fn owner_of(function: FunctionId) -> Owner {
     Owner::at(function.index())
 }
@@ -762,11 +744,16 @@ impl Selector<'_> {
             functions: self.functions,
             registers: ALLOCATABLE.to_vec(),
             copy_scratch: Some(crate::assembler::SCRATCH),
-            rare: vec![false; self.blocks.len()],
+            deferred: Vec::with_capacity(self.blocks.len()),
             rounds: Vec::new(),
-            calls: Some(calls(&self.instructions)),
         };
         for draft in self.blocks {
+            code.deferred.push(
+                draft
+                    .instructions
+                    .iter()
+                    .any(|&id| matches!(self.instructions[id].operation, Operation::Call(_))),
+            );
             push_block(&mut code, &draft);
         }
         Selected {
