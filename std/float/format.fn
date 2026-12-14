@@ -13,7 +13,8 @@
 # Arithmetic is the standard's *specification* written down rather than a
 # port of a machine algorithm: unpack the operands into sign, mantissa, and
 # exponent, perform the operation exactly on unbounded naturals, and round
-# the exact result once, to nearest with ties to even. Every operation is
+# the exact result once, to nearest with ties to even. `fused` alone works on
+# words, since a product and a sum fit in two of them. Every operation is
 # total; the standard's default results stand in for the exceptions it would
 # raise: invalid operations answer NaN, and overflow returns an infinity.
 #
@@ -30,9 +31,9 @@ import nat {Succ}
 
 export {
   add_unpacked, binary32, binary64, bits, div_unpacked, even, exponent, fixed,
-  fma_unpacked, from_decimal, integer, is_eq, mul_unpacked, normal, observe,
-  overflow, parse_sign, precision, rank, root, round_pack, rounded, Rounding.*,
-  sqrt_unpacked, text, unpack, Unpacked.*,
+  fused, from_decimal, integer, is_eq, mul_unpacked, normal, observe,
+  overflow, parse_sign, precision, rank, root, round_pack, rounded,
+  Rounding.*, sqrt_unpacked, text, unpack, Unpacked.*,
 }
 
 # A binary format, by the numbers the core reads: the precision in bits
@@ -129,30 +130,145 @@ mul_unpacked(fmt, Finite(s, _, _), Inf(t)) -> inf_bits(fmt, s.xor(t))
 mul_unpacked(fmt, Finite(s, ma, ea), Finite(t, mb, eb)) ->
   round_pack(fmt, s.xor(t), ma * mb, ea + eb + fmt.scale - fmt.offset * 2)
 
-# `x * y + z` on unpacked operands. The product's special cases are `mul`'s,
-# and once it is an infinity the sum's are `add`'s. Two finite factors have an
-# exact product, which is summed exactly with the addend before the single
-# rounding: the whole point of a fused operation.
-fma_unpacked : (Format, Unpacked, Unpacked, Unpacked) -> Nat
-fma_unpacked(fmt, NaN, _, _) -> nan_bits(fmt)
-fma_unpacked(fmt, _, NaN, _) -> nan_bits(fmt)
-fma_unpacked(fmt, _, _, NaN) -> nan_bits(fmt)
-fma_unpacked(fmt, Inf(_), Finite(_, 0, _), _) -> nan_bits(fmt)
-fma_unpacked(fmt, Finite(_, 0, _), Inf(_), _) -> nan_bits(fmt)
-fma_unpacked(fmt, Inf(s), Inf(t), z) -> add_unpacked(fmt, Inf(s.xor(t)), z)
-fma_unpacked(fmt, Inf(s), Finite(t, _, _), z) -> add_unpacked(fmt, Inf(s.xor(t)), z)
-fma_unpacked(fmt, Finite(s, _, _), Inf(t), z) -> add_unpacked(fmt, Inf(s.xor(t)), z)
-fma_unpacked(fmt, Finite(_, _, _), Finite(_, _, _), Inf(u)) -> inf_bits(fmt, u)
-fma_unpacked(fmt, Finite(s, ma, ea), Finite(t, mb, eb), Finite(u, mz, ez)) ->
-  add_exact(
-    fmt,
-    s.xor(t),
-    ma * mb,
-    ea + eb + fmt.scale - fmt.offset * 2,
-    u,
-    mz,
-    ez + fmt.scale - fmt.offset,
+# `x * y + z` on patterns of finite nonzero `x`, `y` and `z`, as a pattern:
+# the exact result rounded once, as musl's `fma` computes it on words. Each
+# significand is lifted to `precision + 1` bits with a clear lowest bit, so
+# their product, at most `2 * precision + 2` bits in two words, has two clear
+# low bits. The addend is aligned to it, and whichever operand is shifted
+# down keeps a sticky bit for what it loses. The sticky bit makes the
+# shifted operand odd and the other is even, so no sum lands on a rounding
+# boundary that the exact one is beside. The sum is normalized to 63 bits,
+# its lowest sticky, and rounded once to the format.
+#
+# An exponent `e` here is a natural: a lifted significand `m` is
+# `m * 2^(e - lift(fmt))`, and a two-word sum `r` is `r * 2^(e - 2 lift(fmt))`.
+fused : (Format, U64, U64, U64) -> U64
+fused(fmt, x, y, z) -> (
+  (sx, mx, ex) = lifted(fmt, x)
+  (sy, my, ey) = lifted(fmt, y)
+  (sz, mz, ez) = lifted(fmt, z)
+  (sum, e) = aligned(product(mx, my), ex + ey, mz, ez + lift(fmt), sx != sy, sz)
+  (negative, magnitude) = sum
+  rounded_words(fmt, negative, magnitude, e)
+)
+
+# `offset + 1` for the lift and 128 more to keep every exponent natural.
+lift : Format -> Nat
+lift(fmt) -> fmt.offset + 129
+
+# The sign, the significand shifted to `precision + 1` bits, and its
+# exponent; a subnormal's significand is normalized.
+lifted : (Format, U64) -> (Bool, U64, Nat)
+lifted(fmt, w) -> (
+  hidden = U64.of_nat(fmt.hidden)
+  field = ((w >> (fmt.precision - 1)) & U64.of_nat(fmt.field_max)).to_nat()
+  fraction = w & (hidden - 1)
+  negative = w >= U64.of_nat(fmt.sign)
+  if field == 0 then (
+    shift = fraction.leading_zeros() - (63 - fmt.precision)
+    (negative, fraction << shift, 130 - shift)
   )
+  else (negative, (fraction | hidden) << 1, field + 128)
+)
+
+# The product `p` at exponent `e` and the addend `mz` at `ez`, both in the
+# product's units, summed exactly but for a sticky bit: the sign of the sum,
+# its magnitude, and its exponent.
+aligned : (Wide, Nat, U64, Nat, Bool, Bool) -> ((Bool, Wide), Nat)
+aligned(p, e, mz, ez, sp, sz)
+  if ez > e & ez - e < 64 then (signed_sum(p, sp, (mz >> (64 - (ez - e)), mz << (ez - e)), sz), e)
+  if ez > e then (signed_sum(sticky_down(p, (ez - e) - 64), sp, (mz, 0), sz), ez - 64)
+  else (signed_sum(p, sp, (0, sticky_word(mz, e - ez)), sz), e)
+
+signed_sum : (Wide, Bool, Wide, Bool) -> (Bool, Wide)
+signed_sum(a, sa, b, sb)
+  if sa == sb then (sa, add(a, b))
+  if less(a, b) then (sb, sub(b, a))
+  else (sa, sub(a, b))
+
+# `w` shifted down by `n`, its lowest bit set if any bit shifted out was.
+sticky_word : (U64, Nat) -> U64
+sticky_word(w, 0) -> w
+sticky_word(w, n) -> if n < 64 then (w >> n) | nonzero(w << (64 - n)) else nonzero(w)
+
+sticky_down : (Wide, Nat) -> Wide
+sticky_down(w, 0) -> w
+sticky_down((high, low), n)
+  if n < 64 then (high >> n, (high << (64 - n)) | (low >> n) | nonzero(low << (64 - n)))
+  else (0, nonzero(high | low))
+
+nonzero : U64 -> U64
+nonzero(w) -> if w == 0 then 0 else 1
+
+# The sum `r * 2^(e - 2 lift)` rounded once to the format, with the sign
+# `negative`. An exact zero is `+0`, as round to nearest makes it.
+rounded_words : (Format, Bool, Wide, Nat) -> U64
+rounded_words(_, _, (0, 0), _) -> 0
+rounded_words(fmt, negative, (0, low), e)
+  if low >= 0x8000000000000000 then rounded_top(fmt, negative, (low >> 1) | (low & 1), e + 1)
+  else (
+    shift = low.leading_zeros() - 1
+    rounded_top(fmt, negative, low << shift, e - shift)
+  )
+rounded_words(fmt, negative, (high, low), e) -> (
+  shift = high.leading_zeros() - 1
+  top = (high << shift) | (low >> (64 - shift)) | nonzero(low << shift)
+  rounded_top(fmt, negative, top, (e + 64) - shift)
+)
+
+# `r * 2^(e - 2 lift)` for `2^62 <= r < 2^63`, whose lowest bit is sticky,
+# rounded to nearest, ties to even. The value's biased exponent field is
+# `e + 63 + offset - precision - 2 lift`; at the maximum or past it the
+# result is infinite, and below one it is subnormal and rounds lower.
+rounded_top : (Format, Bool, U64, Nat) -> U64
+rounded_top(fmt, negative, r, e) -> (
+  sign = if negative then U64.of_nat(fmt.sign) else 0
+  biased = e + 63 + fmt.offset - fmt.precision
+  floor = 2 * lift(fmt)
+  drop = 63 - fmt.precision
+  if biased >= floor + fmt.field_max then sign | U64.of_nat(fmt.field_max * fmt.hidden)
+  if biased > floor then
+    sign | ((U64.of_nat(biased - floor - 1) << (fmt.precision - 1)) + (r >> drop) + round_up(r, drop))
+  if drop + floor + 1 - biased < 64 then
+    sign | ((r >> (drop + floor + 1 - biased)) + round_up(r, drop + floor + 1 - biased))
+  else sign
+)
+
+# Whether `r` with its low `n` bits dropped rounds up, ties to even.
+round_up : (U64, Nat) -> U64
+round_up(r, n) -> (
+  half = 1 << (n - 1)
+  dropped = r & ((half << 1) - 1)
+  if dropped > half | (dropped == half & ((r >> n) & 1) == 1) then 1 else 0
+)
+
+# A 128-bit word as its high and low halves. Arithmetic on it wraps.
+Wide = (U64, U64)
+
+add : (Wide, Wide) -> Wide
+add((ah, al), (bh, bl)) -> (
+  low = al + bl
+  (ah + bh + (if low < al then 1 else 0), low)
+)
+
+sub : (Wide, Wide) -> Wide
+sub((ah, al), (bh, bl)) -> (ah - bh - (if al < bl then 1 else 0), al - bl)
+
+less : (Wide, Wide) -> Bool
+less((ah, al), (bh, bl)) -> (ah < bh) | ((ah == bh) & (al < bl))
+
+# The full product of two words, from their 32-bit halves.
+product : (U64, U64) -> Wide
+product(a, b) -> (
+  a0 = a & 0xffffffff
+  a1 = a >> 32
+  b0 = b & 0xffffffff
+  b1 = b >> 32
+  p01 = a0 * b1
+  p10 = a1 * b0
+  middle = ((a0 * b0) >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+  (a1 * b1 + (p01 >> 32) + (p10 >> 32) + (middle >> 32), (middle << 32) | ((a0 * b0) & 0xffffffff))
+)
 
 # The quotient of two unpacked operands, as a pattern. Two infinities or two
 # zeros have no quotient; an infinity over a finite is infinite, a finite over
