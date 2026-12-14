@@ -95,6 +95,12 @@ impl ConstantPool {
         self.intern_with(value.owner(), |out| out.extend_from_slice(value.encoded()))
     }
 
+    /// The value's id when it is already in the pool.
+    pub(crate) fn find_owned(&self, value: &OwnedConstant) -> Option<ConstId> {
+        let key = (value.owner(), Box::from(value.encoded()));
+        self.interned.get(&key).copied()
+    }
+
     fn intern_with(&mut self, owner: TypeId, write: impl FnOnce(&mut Vec<u8>)) -> ConstId {
         let start = self.bytes.len();
         write(&mut self.bytes);

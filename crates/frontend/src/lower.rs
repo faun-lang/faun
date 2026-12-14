@@ -3,7 +3,7 @@
 
 use crate::context::Context;
 use crate::diagnostic::PassError;
-use crate::{CheckedProgram, Diagnostic, Package, WithWarnings};
+use crate::{CheckedProgram, Diagnostic, Package, Platform, WithWarnings};
 use crate::{
     Symbol, barb_lower, callbacks, host, ignored_results, linearity, pattern_compile, second_class,
     specialize, typed,
@@ -14,12 +14,18 @@ pub(crate) struct Prepared {
     context: Context,
 }
 
-pub(crate) fn prepare(checked: CheckedProgram) -> Result<Prepared, Diagnostic> {
+pub(crate) fn prepare(
+    checked: CheckedProgram,
+    platform: &Platform,
+) -> Result<Prepared, Diagnostic> {
     let CheckedProgram {
         program: mut typed,
         mut context,
         main,
     } = checked;
+    if let Some(longest) = platform.longest_list() {
+        context.report(literals_fit(&typed, longest, platform.name()))?;
+    }
     let entry = main
         .as_ref()
         .map(|main| host::start(&mut typed, &mut context, main))
@@ -27,6 +33,38 @@ pub(crate) fn prepare(checked: CheckedProgram) -> Result<Prepared, Diagnostic> {
     let decisions = compile_patterns(typed, entry, &mut context);
     let program = context.report(decisions)?;
     Ok(Prepared { program, context })
+}
+
+/// A list literal longer than any list the target holds could never be
+/// built, so it is refused where it is written rather than left to fail
+/// as the program runs.
+fn literals_fit(program: &typed::Program, longest: u64, target: &str) -> Result<(), PassError> {
+    for function in &program.functions {
+        let typed::Definition::Body(clauses) = &function.definition else {
+            continue;
+        };
+        let mut found = None;
+        for expression in clauses.iter().flat_map(typed::Clause::exprs) {
+            expression.for_each_within(&mut |inner| {
+                if let typed::ExprKind::List(elements, _) = &inner.kind
+                    && found.is_none()
+                    && u64::try_from(elements.len()).is_ok_and(|count| count > longest)
+                {
+                    found = Some((inner.span, elements.len()));
+                }
+            });
+        }
+        if let Some((span, count)) = found {
+            return Err(PassError::at(
+                function.module,
+                span,
+                format!(
+                    "this list has {count} elements, but a list on {target} holds at most {longest}"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn compile_patterns(

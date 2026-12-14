@@ -266,6 +266,7 @@ pub(super) fn tested(expression: Expr, prelude: &PreludeIds, symbols: &Symbols) 
         }
         kind @ (ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_)) => kind,
         ExprKind::Construct(constructor, fields) => ExprKind::Construct(constructor, each(fields)),
+        ExprKind::List(elements, rest) => ExprKind::List(each(elements), rest.map(one)),
         ExprKind::Record(fields) => ExprKind::Record(
             fields
                 .into_iter()
@@ -561,6 +562,10 @@ fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> 
         }
         ExprKind::Construct(constructor, fields) => {
             ExprKind::Construct(constructor, fields.into_iter().map(&mut extract).collect())
+        }
+        ExprKind::List(elements, rest) => {
+            let elements = elements.into_iter().map(&mut extract).collect();
+            ExprKind::List(elements, rest.map(|rest| Box::new(extract(*rest))))
         }
         ExprKind::Record(fields) => ExprKind::Record(
             fields
