@@ -295,29 +295,6 @@ impl<I: Id> BitSet<I> {
         }
     }
 
-    /// Remove the least member in this half-open range, leaving all others pending.
-    pub(crate) fn take_first(&mut self, range: std::ops::Range<usize>) -> Option<I> {
-        if range.is_empty() {
-            return None;
-        }
-        let mut word = range.start / 64;
-        let mut bits = self.words[word] & (u64::MAX << (range.start % 64));
-        while bits == 0 {
-            word += 1;
-            if word * 64 >= range.end {
-                return None;
-            }
-            bits = self.words[word];
-        }
-        let bit = bits.trailing_zeros();
-        let at = word * 64 + usize::try_from(bit).expect("a bit within a word");
-        if at >= range.end {
-            return None;
-        }
-        self.words[word] &= !(1 << bit);
-        Some(I::at(at))
-    }
-
     /// Members in ascending order.
     ///
     /// # Panics
@@ -490,21 +467,6 @@ mod tests {
     use super::{BitSet, index};
 
     index!(Probe);
-
-    #[test]
-    fn takes_only_waiting_members_in_range() {
-        let mut set = BitSet::new(192);
-        for at in [0, 63, 64, 64, 129] {
-            set.insert(Probe::at(at));
-        }
-        assert_eq!(set.take_first(1..63), None);
-        assert_eq!(set.take_first(1..65), Some(Probe::at(63)));
-        assert_eq!(set.take_first(1..65), Some(Probe::at(64)));
-        assert_eq!(set.take_first(1..129), None);
-        assert_eq!(set.take_first(64..192), Some(Probe::at(129)));
-        assert_eq!(set.take_first(192..192), None);
-        assert_eq!(set.take_first(0..192), Some(Probe::at(0)));
-    }
 
     #[test]
     fn iterates_set_bits_in_order() {
