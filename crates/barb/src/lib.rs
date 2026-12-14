@@ -9,6 +9,7 @@
 //! Barb does not prove termination.
 //! The machine tier chooses representations.
 
+mod absorbing;
 mod affine;
 mod arithmetic;
 mod ascii;

@@ -75,3 +75,41 @@ fn code_counts_bulk_bytes_and_skips_the_continuation_on_early_exit() {
         }
     }
 }
+
+#[test]
+fn a_fold_stops_at_the_first_decisive_element() {
+    let package = Package::new(
+        "search",
+        r"
+        scan : List(U8) -> Result(Nat, U8)
+        scan(xs) -> xs.fold(Ok(0), |state, x| state is (
+          Err(e) then Err(e)
+          Ok(n) then (if x == '!' then Err(x) else Ok(n + 1))
+        ))
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          bytes = read.ok_or([])
+          found = bytes.fold(False, |seen, x| seen | x == '!')
+          host.println!(found.to_str())
+          host.println!(scan(bytes) is (
+            Err(e) then e.to_str()
+            Ok(n) then n.to_str()
+          ))
+          host.exit!(0)
+        )",
+    );
+    let branches = |input: &[u8], expected| {
+        let result = crate::support::faun(&["census", "--code"], &package.entry(), &[], input);
+        assert_eq!(result.status, Some(0));
+        assert_eq!(result.stdout, expected);
+        let report: serde_json::Value = serde_json::from_str(&result.stderr).unwrap();
+        report["operations"]["branch"].as_u64().unwrap()
+    };
+    let mut bytes = vec![b'x'; 8192];
+    let miss = branches(&bytes, "False\n8192\n");
+    bytes[0] = b'!';
+    let first = branches(&bytes, "True\n33\n");
+    bytes.reverse();
+    let last = branches(&bytes, "True\n33\n");
+    assert!(first * 10 < miss.min(last));
+}
