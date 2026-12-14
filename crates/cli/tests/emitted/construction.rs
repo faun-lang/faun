@@ -1108,3 +1108,47 @@ fn formatting_pairs_does_not_build_a_list_for_each_piece() {
     assert_eq!(run.status, 0);
     assert_eq!(run.written, "[[0, 0], [2, 2], [0, 0]]\n");
 }
+
+#[test]
+fn grouping_does_not_materialize_temporary_strings() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_ascii(read.ok_or([])).ok_or("")
+      host.print!(EXPRESSION)
+      host.exit!(0)
+    )
+    "#;
+    for expression in [
+        r#"x.concat(":").concat(x).concat("!")"#,
+        r#"x.concat(":".concat(x.concat("!")))"#,
+        r#"x.concat(":").concat(x.concat("!"))"#,
+        r#""${x}:${x}!""#,
+    ] {
+        let text = source.replace("EXPRESSION", expression);
+        let code = Emitted::of(Stage::Claims, &text);
+        assert_eq!(code.count(Pattern::BufferConcat), 1, "{expression}");
+        assert_eq!(code.count(Pattern::BufferExtend), 0, "{expression}");
+        let package = support::Package::new("grouping", &text);
+        for input in ["", "abc"] {
+            let run = support::run_file(&package.entry(), input.as_bytes());
+            assert_eq!(run.status, 0);
+            assert_eq!(run.written, format!("{input}:{input}!"));
+        }
+    }
+}
+
+#[test]
+fn an_unshared_string_can_still_grow_in_place() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_ascii(read.ok_or([])).ok_or("")
+      host.print!(x.concat("a").concat("b").concat("c"))
+      host.exit!(0)
+    )
+    "#;
+    let code = Emitted::of(Stage::Claims, source);
+    assert_eq!(code.count(Pattern::BufferConcat), 0);
+    assert!(code.count(Pattern::BufferExtend) > 0);
+}
