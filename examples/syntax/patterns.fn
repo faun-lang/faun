@@ -44,6 +44,13 @@ tail_len([]) -> 0
 
 expect tail_len([1, 2, 3]) == 2 & tail_len([]) == 0
 
+# A list's end, matched and built the same way.
+rotated : List(Nat) -> List(Nat)
+rotated([first, *rest]) -> [*rest, first]
+rotated([]) -> []
+
+expect rotated([1, 2, 3]) == [2, 3, 1] & [0, *[1, 2], 3, *[4]] == [0, 1, 2, 3, 4]
+
 # Records: fields by name, renamed, and left open.
 Point : {x: Nat, y: Nat}
 

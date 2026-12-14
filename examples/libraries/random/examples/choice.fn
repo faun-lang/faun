@@ -18,7 +18,7 @@ import random {Pcg32}
 
 app : {args: List(List(U8))} -> Result(Str, [Empty, Malformed, OutOfBounds, TooBig])
 app(input) -> (
-  seed = U64.from_nat(Nat.from_utf8(input.args.get(0)?)?)?
+  seed = U64.from_utf8(input.args.get(0)?)?
   (winner, _) = Pcg32.seed(seed).choice(input.args.drop(1))?
   Str.from_utf8(winner).err_as(Malformed)
 )

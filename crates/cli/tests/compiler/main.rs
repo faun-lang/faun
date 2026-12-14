@@ -9,6 +9,7 @@ mod common_prefixes;
 mod constants;
 mod counted_room;
 mod element_layout;
+mod erased_wrappers;
 mod filled_repeats;
 mod grown_lists;
 mod hoisted;
