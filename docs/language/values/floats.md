@@ -69,15 +69,19 @@ equal values hash alike.
 
 `F32` and `F64` are Faun source under `std/float/`. Each operation unpacks
 its operands, computes the exact result on unbounded naturals, and rounds
-once.
+once. `fma` is the exception: it computes on 64-bit words as musl's `fma`
+does, with the exact product in two words and a sticky bit for what an
+alignment drops, and rounds once.
 
 Barb recognizes `add`, `sub`, `mul`, `div` and `sqrt` at each float's type
 by a fingerprint of their code, checked against a table that `just bless`
 writes. `of_nat` below `2^52` (`2^23` for `F32`) is recognized too. x86-64,
 AArch64 and wasm32 emit the machine's instruction for a recognized call,
 and constant folding uses the compiler's host arithmetic. ARMv6-M and the
-6502 run the definitions, as does every unrecognized operation: `fma`, `of_decimal`, the other
-conversions and the text. Each of those costs thousands of instructions.
+6502 run the definitions, as does every unrecognized operation: `of_decimal`, the other
+conversions and the text, each of which costs thousands of instructions,
+and `fma`, which costs about 260 instructions on x86-64 and 600 units of
+wasm32 fuel.
 
 `sin` and `cos` in `std/float/trig.fn` are ordinary source, built on the
 recognized operations and `U64` arithmetic, so no target has an instruction
@@ -183,8 +187,8 @@ against CORE-MATH over its worst cases. CORE-MATH's exact products use
 It changes the result. `0.1 * 10.0 - 1.0` is `0.0`, and
 `0.1.fma(10.0, -1.0)` is about `5.55e-17`. A compiler that fused when the
 machine allowed it would return different results on different machines.
-`fma` requests one rounding. It runs in software today, since it is not
-recognized.
+`fma` requests one rounding. It runs in software today, on words, since
+it is not recognized.
 
 ## Related
 

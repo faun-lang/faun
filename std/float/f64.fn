@@ -7,7 +7,7 @@
 import int {Pos, NegSucc}
 import float.format {
   add_unpacked, binary64, div_unpacked, exponent, fixed,
-  fma_unpacked, from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
+  fused, from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
   precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, unpack,
   Unpacked.*,
 }
@@ -251,9 +251,15 @@ F64 : U64.(
   mul(x, y) -> wrap64(mul_unpacked(binary64, unpack64(x), unpack64(y)))
   expect 1.5 * 2.0 == 3.0
 
-  # `x * y + z` with one rounding of the exact result.
+  # `x * y + z` with one rounding of the exact result. Where a factor is
+  # zero or not finite the product is exact, and so is `x * y` where the
+  # addend is zero; otherwise the sum is computed on words.
   fma : (F64, F64, F64) -> F64
-  fma(x, y, z) -> wrap64(fma_unpacked(binary64, unpack64(x), unpack64(y), unpack64(z)))
+  fma(x, y, z)
+    if is_zero(x) | is_zero(y) | !is_finite(x) | !is_finite(y) then x * y + z
+    if is_zero(z) then x * y
+    if !is_finite(z) then z
+    else fused64(x, y, z)
   expect 1.5.fma(2.0, 0.5) == 3.5
 
   # `x / y`, correctly rounded.
@@ -588,6 +594,9 @@ cosine_accurate(x) -> (
 # This is the smallest magnitude with unit spacing.
 two_to_52 : F64
 two_to_52 = F64(0x4330000000000000)
+
+fused64 : (F64, F64, F64) -> F64
+fused64(F64(x), F64(y), F64(z)) -> F64(fused(binary64, x, y, z))
 
 wrap64 : Nat -> F64
 wrap64(pattern) -> F64(U64.of_nat(pattern))
