@@ -219,11 +219,23 @@ U8 : Nat.(
   expect U8.from_nat(255) == Ok(255)
   expect U8.from_nat(256) == Err(TooBig)
 
-  # The number `text` writes in decimal, when it fits: the checked parse,
+  # The number `bytes` write in decimal, when it fits: the checked parse,
   # as `from_nat` is the checked narrowing, so a number too large is
   # rejected rather than wrapped.
+  from_utf8 : List(U8) -> Result(U8, [Malformed, TooBig])
+  from_utf8(bytes) -> Nat.from_utf8(bytes).map_err(|_| Malformed).and_then(|n| from_nat(n).map_err(|_| TooBig))
+  expect U8.from_utf8("255".to_utf8()) == Ok(255)
+  expect U8.from_utf8("256".to_utf8()) == Err(TooBig)
+  expect U8.from_utf8([]) == Err(Malformed)
+  expect U8.from_utf8("1x".to_utf8()) == Err(Malformed)
+
+  # The number `text` writes in decimal, when it fits, as `from_utf8`
+  # reads it.
   from_str : Str -> Result(U8, [Malformed, TooBig])
-  from_str(text) -> Nat.from_str(text).map_err(|_| Malformed).and_then(|n| from_nat(n).map_err(|_| TooBig))
+  from_str(text) -> from_utf8(text.to_utf8())
+  expect U8.from_str("255") == Ok(255)
+  expect U8.from_str("256") == Err(TooBig)
+  expect U8.from_str("-1") == Err(Malformed)
 
   # `base` raised to the `exponent`-th power, modulo 256,
   # reducing after each multiplication.

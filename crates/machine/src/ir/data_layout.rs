@@ -34,7 +34,7 @@ use super::{Class, FunctionId, Op, Program, ShapeId, TypeId};
 /// A step of a machine emulator returning its state, its ports and what
 /// happened is some twenty leaves: held flat, rather than as a cell made and
 /// freed every step, it runs two and a half times as fast, and no benchmark
-/// of `just bench` changes by an instruction or a byte.
+/// changed by an instruction or a byte.
 pub(super) const FLAT_LEAVES: usize = 32;
 
 /// The most leaves a sum holds by value, its tag among them. Every
