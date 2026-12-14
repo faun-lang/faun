@@ -758,6 +758,11 @@ impl Program {
         self.constants.intern_owned(value)
     }
 
+    /// A value's id when the program already holds it.
+    pub(super) fn find_owned(&self, value: &OwnedConstant) -> Option<ConstId> {
+        self.constants.find_owned(value)
+    }
+
     /// A target can give the copied type its own representation.
     pub(super) fn copy_type(
         &mut self,

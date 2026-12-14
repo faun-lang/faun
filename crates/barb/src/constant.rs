@@ -41,7 +41,7 @@ pub(super) struct OwnedConstant {
 /// A short value is copied whole, which costs no more than sharing it.
 #[derive(Clone, Debug)]
 enum Held {
-    Short(Box<[u8]>),
+    Short(Arc<[u8]>),
     Shared(Arc<Encoding>),
 }
 

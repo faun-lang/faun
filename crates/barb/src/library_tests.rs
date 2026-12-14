@@ -635,3 +635,100 @@ fn builds_a_list_in_steps_of_its_length() {
     let (short, _) = spent(&lists, lists.count_down, &[lists.natural(3), nil], limits).unwrap();
     same(&short, &lists.counted(3));
 }
+
+/// For each of `calls`, a definition taking nothing that calls the named
+/// function on known values; whether each became a value once folded
+/// within `limits`.
+fn folded(
+    lists: &mut Lists,
+    calls: &[(String, FnId, Vec<OwnedConstant>)],
+    limits: FoldLimits,
+) -> Vec<bool> {
+    let ids: Vec<_> = calls
+        .iter()
+        .map(|(name, function, args)| {
+            let result = lists.program.function(*function).result;
+            let id = lists.program.declare(name, &[], result);
+            let args: Vec<_> = args
+                .iter()
+                .map(|value| lists.program.intern_owned(value))
+                .collect();
+            lists.program.define(id, |b, _| {
+                let args: Vec<_> = args.iter().map(|&value| b.known(value)).collect();
+                b.call(*function, &args)
+            });
+            id
+        })
+        .collect();
+    normalize::fold_with_limits(&mut lists.program, limits);
+    ids.iter()
+        .map(|&id| {
+            let body = lists.program.function(id).body().unwrap();
+            matches!(lists.program.expr(body.tail), Expr::Static(..))
+        })
+        .collect()
+}
+
+impl Lists {
+    fn nil(&self) -> OwnedConstant {
+        OwnedConstant::build(
+            self.program.type_info(),
+            self.program.ctor_at(self.list, 0),
+            &[],
+            &mut Budget::unlimited(),
+        )
+        .unwrap()
+    }
+}
+
+/// A list built from a few small values, such as a table filled in by a
+/// loop, is left to be built: as a value it would be larger than the code
+/// that makes it. A short one, or an element read from a long one, folds.
+#[test]
+fn leaves_a_large_built_value_to_be_computed() {
+    let mut lists = Lists::new();
+    let long = lists.counted(250);
+    let calls = [
+        (
+            "short",
+            lists.count_down,
+            vec![lists.natural(3), lists.nil()],
+        ),
+        (
+            "long",
+            lists.count_down,
+            vec![lists.natural(300), lists.nil()],
+        ),
+        ("read", lists.nth, vec![long, lists.natural(200)]),
+    ]
+    .map(|(name, function, args)| (name.to_owned(), function, args));
+    assert_eq!(
+        folded(&mut lists, &calls, FoldLimits::default()),
+        [true, false, true]
+    );
+}
+
+/// A call declined for want of work is not tried again by the next
+/// definition making it with no more to spend, so the pass has work left
+/// for what does fold.
+#[test]
+fn remembers_a_declined_call() {
+    let mut lists = Lists::new();
+    let long = lists.counted(250);
+    let mut calls: Vec<_> = (0..10)
+        .map(|at| {
+            let args = vec![long.clone(), lists.natural(249)];
+            (format!("far_{at}"), lists.nth, args)
+        })
+        .collect();
+    calls.push(("near".to_owned(), lists.nth, vec![long, lists.natural(2)]));
+    let per_function = 2000;
+    let limits = FoldLimits {
+        work: per_function * 3,
+        work_per_function: per_function,
+        ..FoldLimits::default()
+    };
+    let folded = folded(&mut lists, &calls, limits);
+    assert_eq!(folded[..10], [false; 10]);
+    assert!(folded[10], "the pass kept work for the last");
+}
