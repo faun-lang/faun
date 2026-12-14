@@ -139,14 +139,7 @@ impl<I> Code<I> {
             "an instruction to replace"
         );
         let (moved, grown) = Self::moved_by(self.insts.len(), &runs);
-        for position in self
-            .labels
-            .iter_mut()
-            .chain([&mut self.last_bound])
-            .flatten()
-        {
-            *position = moved[*position];
-        }
+        self.move_labels(&moved);
         let old = std::mem::take(&mut self.insts);
         let mut runs = runs.into_iter().peekable();
         let mut insts = Vec::with_capacity(old.len() + grown);
@@ -177,11 +170,62 @@ impl<I> Code<I> {
         (moved, added.saturating_sub(removed))
     }
 
+    /// Replace instructions with slices of the original code, in layout order.
+    /// Copy unchanged stretches in bulk. A label at a replaced instruction
+    /// still names the start of its replacement.
+    ///
+    /// # Panics
+    /// If positions are not strictly increasing or a position or range is invalid.
+    pub fn copy_runs(&mut self, runs: &[(usize, std::ops::Range<usize>)])
+    where
+        I: Copy,
+    {
+        if runs.is_empty() {
+            return;
+        }
+        let size =
+            self.insts.len() - runs.len() + runs.iter().map(|(_, run)| run.len()).sum::<usize>();
+        let mut result = Vec::with_capacity(size);
+        let mut moved = Vec::with_capacity(self.insts.len() + 1);
+        let mut start = 0;
+        for &(at, ref run) in runs {
+            let unchanged = &self.insts[start..at];
+            moved.extend(result.len()..=result.len() + unchanged.len());
+            result.extend_from_slice(unchanged);
+            result.extend_from_slice(&self.insts[run.clone()]);
+            start = at + 1;
+        }
+        moved.extend(result.len()..=size);
+        result.extend_from_slice(&self.insts[start..]);
+        self.move_labels(&moved);
+        self.insts = result;
+    }
+
+    fn move_labels(&mut self, moved: &[usize]) {
+        for position in self
+            .labels
+            .iter_mut()
+            .chain([&mut self.last_bound])
+            .flatten()
+        {
+            *position = moved[*position];
+        }
+    }
+
     /// Keep selected instructions and move their labels.
     ///
     /// # Panics
     /// If `kept` does not have one entry per instruction.
     pub fn keep(&mut self, kept: &[bool]) {
+        self.keep_indexed(kept, &mut Vec::new());
+    }
+
+    /// Keep selected instructions and update a list of instruction positions
+    /// alongside their labels. Removed instructions leave the list as well.
+    ///
+    /// # Panics
+    /// If a position is invalid or the mask has the wrong length.
+    pub fn keep_indexed(&mut self, kept: &[bool], positions: &mut Vec<usize>) {
         assert_eq!(kept.len(), self.insts.len(), "a keep for every instruction");
         if kept.iter().all(|&retain| retain) {
             return;
@@ -193,14 +237,12 @@ impl<I> Code<I> {
             at += usize::from(retain);
         }
         moved.push(at);
-        for position in self
-            .labels
-            .iter_mut()
-            .chain([&mut self.last_bound])
-            .flatten()
-        {
-            *position = moved[*position];
-        }
+        self.move_labels(&moved);
+        positions.retain_mut(|at| {
+            let keep = kept[*at];
+            *at = moved[*at];
+            keep
+        });
         let mut remaining = kept.iter();
         self.insts
             .retain(|_| *remaining.next().expect("a keep for every instruction"));
@@ -306,6 +348,44 @@ mod tests {
         assert_eq!(code.position(middle), Some(0));
         assert_eq!(code.position(end), Some(1));
         assert!(code.labelled_from(1) && !code.labelled_from(2));
+    }
+
+    #[test]
+    fn positions_follow_surviving_instructions_while_labels_follow_gaps() {
+        let mut code = Code::default();
+        let label = code.label();
+        code.push('a');
+        code.bind(label);
+        code.push('b');
+        code.push('c');
+        code.push('d');
+        let mut sites = vec![0, 1, 3];
+        code.keep_indexed(&[true, false, false, true], &mut sites);
+        assert_eq!(code.insts(), ['a', 'd']);
+        assert_eq!(code.position(label), Some(1));
+        assert_eq!(sites, [0, 1]);
+        code.keep_indexed(&[false, true], &mut sites);
+        assert_eq!(sites, [0]);
+        assert_eq!(code.position(label), Some(0));
+    }
+
+    #[test]
+    fn overlapping_copies_read_the_original_and_move_every_label_once() {
+        let mut code = Code::default();
+        for inst in ['a', 'b', 'c', 'd', 'e'] {
+            let label = code.label();
+            code.bind(label);
+            code.push(inst);
+        }
+        let end = code.label();
+        code.bind(end);
+        let mut expected = code.clone();
+        let runs = [(0, 1..4), (1, 0..2), (3, 2..2), (4, 1..3)];
+        for (at, run) in runs.iter().rev() {
+            expected.replace(*at, code.insts()[run.clone()].to_vec());
+        }
+        code.copy_runs(&runs);
+        assert_eq!(code, expected);
     }
 
     /// The order of replacements does not change label placement.
