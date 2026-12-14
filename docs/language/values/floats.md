@@ -24,9 +24,13 @@ Every exported operation keeps these rules. `examples/floats/` checks each
 of them at both widths, with expected values from the host FPU.
 
 - **Correctly rounded.** `add`, `sub`, `mul`, `div`, `sqrt`, `fma` and
-  `F64.product_error` compute the exact result and round it once, to nearest, ties to even, as
-  the standard specifies. So do the conversions and the roundings to an
-  integer value (`trunc`, `floor`, `ceil`, `round`, `round_even`).
+  `F64.product_error` compute the exact result and round it once, to
+  nearest, ties to even, as the standard specifies. So do the conversions.
+  The operations that round to an integer value each have their own rule:
+  `trunc` rounds toward zero, `floor` toward negative infinity, and `ceil`
+  toward positive infinity. `round` and `round_even` round to the nearest
+  integer value, but `round(2.5)` is `3.0` (ties away from zero) and
+  `round_even(2.5)` is `2.0` (ties to even).
   `integer_part` returns the integer exactly, or `Err(NotFinite)` for a NaN
   or an infinity.
 - **One rounding, always.** There is no rounding mode, no status flag and no
