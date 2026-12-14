@@ -1,16 +1,5 @@
 set working-directory := '..'
 
-# Compare the benchmarks game programs with their C counterparts
-[positional-arguments]
-benchmarks-game *args:
-    cargo build --locked --release -q
-    nix develop .#eval --command python3 examples/benchmarks-game/run.py "$@"
-
-# Verify and compare x86 compilers and sources; run from the trusted prep tree
-[positional-arguments]
-codegen-lab *args:
-    nix develop .#eval --command python3 -B examples/benchmarks-game/lab.py "$@"
-
 # Compare compilers across targets (see eval/RATCHET.md)
 [positional-arguments]
 compare *args:

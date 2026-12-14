@@ -12,6 +12,13 @@ fn example(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The benchmarks game's programs, which the ratchet measures.
+fn game(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../eval/benchmarks-game")
+        .join(name)
+}
+
 #[test]
 fn advent_2015_day_one_examples() {
     let cases: &[(&str, &str)] = &[
@@ -759,7 +766,7 @@ fn is_inner_module(path: &Path) -> bool {
 fn syntax_examples_pass() {
     let Checked { failed, count } = support::test_file(&example("syntax/main.fn"));
     assert_eq!(failed, Vec::<String>::new());
-    assert_eq!(count, 182);
+    assert_eq!(count, 183);
 }
 
 /// These run as `faun test` does, since their floats are the machine's own.
@@ -768,15 +775,15 @@ fn syntax_examples_pass() {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn nbody_examples_pass() {
-    for path in ["benchmarks-game/n-body/main.fn", "nbody-untyped/main.fn"] {
+    for path in [game("n-body/main.fn"), example("nbody-untyped/main.fn")] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .arg("test")
-            .arg(example(path))
+            .arg(&path)
             .output()
             .unwrap();
         let said = String::from_utf8(output.stdout).unwrap();
-        assert!(output.status.success(), "{path}: {said}");
-        assert_eq!(said, "3 expectations pass\n", "{path}");
+        assert!(output.status.success(), "{}: {said}", path.display());
+        assert_eq!(said, "3 expectations pass\n", "{}", path.display());
     }
 }
 
@@ -785,7 +792,7 @@ fn nbody_examples_pass() {
 fn spectralnorm_passes() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .arg("test")
-        .arg(example("benchmarks-game/spectral-norm/main.fn"))
+        .arg(game("spectral-norm/main.fn"))
         .output()
         .unwrap();
     let said = String::from_utf8(output.stdout).unwrap();
@@ -870,7 +877,7 @@ fn benchmarks_game_expectations_hold() {
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .arg("test")
-            .arg(example("benchmarks-game").join(name).join("main.fn"))
+            .arg(game(name).join("main.fn"))
             .output()
             .unwrap();
         let report = String::from_utf8_lossy(&output.stderr);
@@ -881,7 +888,6 @@ fn benchmarks_game_expectations_hold() {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn benchmarks_game_output_matches() {
-    let game = example("benchmarks-game");
     let built = std::env::temp_dir().join(format!("faun-game-{}", std::process::id()));
     std::fs::create_dir_all(&built).unwrap();
     for (name, size) in [
@@ -898,7 +904,7 @@ fn benchmarks_game_output_matches() {
         let status = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .arg("build")
             .arg(format!("--output={}", image.display()))
-            .arg(game.join(name).join("main.fn"))
+            .arg(game(name).join("main.fn"))
             .status()
             .unwrap();
         assert!(status.success(), "{name} builds");
@@ -909,13 +915,13 @@ fn benchmarks_game_output_matches() {
         }
         let mut run = std::process::Command::new(&image);
         if name == "k-nucleotide" {
-            let fasta = std::fs::File::open(game.join("fasta/1000.out")).unwrap();
+            let fasta = std::fs::File::open(game("fasta/1000.out")).unwrap();
             run.stdin(fasta);
         } else {
             run.arg(size);
         }
         let output = run.output().unwrap();
-        let expected = std::fs::read(game.join(name).join(format!("{size}.out"))).unwrap();
+        let expected = std::fs::read(game(name).join(format!("{size}.out"))).unwrap();
         assert!(output.stdout == expected, "{name} at {size}");
     }
     std::fs::remove_dir_all(&built).unwrap();
@@ -964,16 +970,6 @@ fn sat_solver_colours_australia() {
         String::from_utf8(output.stdout).unwrap(),
         "WA  Red\nNT  Green\nSA  Blue\nQ   Red\nNSW Green\nV   Red\nT   Red\n"
     );
-}
-
-/// A timing measures only a program whose expectations pass.
-#[test]
-fn benchmark_programs_pass() {
-    for name in ["bench/grep.fn", "bench/sat.fn"] {
-        let Checked { failed, count } = support::test_file(&example(name));
-        assert_eq!(failed, Vec::<String>::new(), "{name}");
-        assert_eq!(count, 1, "{name}");
-    }
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]

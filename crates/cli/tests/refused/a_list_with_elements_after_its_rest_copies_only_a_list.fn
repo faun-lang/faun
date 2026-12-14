@@ -1,0 +1,4 @@
+f : Str -> List(Nat)
+f(s) -> [*s, 1, 2]
+g : (List(Nat), Str) -> List(Nat)
+g(xs, s) -> [*xs, 1, *s]
