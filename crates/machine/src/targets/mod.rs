@@ -131,6 +131,18 @@ pub trait Target: fmt::Debug {
         Instructions::default()
     }
 
+    /// The name of the instruction set level the target is built for, where
+    /// it has levels.
+    fn level(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The target at each level it can be built for, lowest first, or none.
+    /// A level changes how fast a program runs, never what it computes.
+    fn levels(&self) -> &'static [&'static dyn Target] {
+        &[]
+    }
+
     fn tuning(&self) -> Tuning {
         Tuning::default()
     }

@@ -6,6 +6,7 @@ import hasher {Hasher}
 export {Nat.*}
 
 Nat : [Zero, Succ(Nat)].(
+  # The natural 0.
   zero : Nat
   zero = 0
   expect Nat.zero == 0
@@ -21,11 +22,14 @@ Nat : [Zero, Succ(Nat)].(
   to_nat(n) -> n
   expect Nat.to_nat(3) == 3
 
+  # `a + b`, which never overflows.
   add : (Nat, Nat) -> Nat
   add(0, y) -> y
   add(Succ(n), y) -> Succ(n + y)
   expect 2 + 3 == 5
 
+  # `a - b`, or 0 where `b` is the larger, since a natural stops at zero.
+  # `checked_sub` reports that case instead.
   sub : (Nat, Nat) -> Nat
   sub(0, _) -> 0
   sub(m, 0) -> m
@@ -41,11 +45,13 @@ Nat : [Zero, Succ(Nat)].(
   expect 5.checked_sub(5) == Ok(0)
   expect 3.checked_sub(5) == Err(Negative)
 
+  # `a * b`, which never overflows.
   mul : (Nat, Nat) -> Nat
   mul(0, _) -> 0
   mul(Succ(m), y) -> y + m * y
   expect 4 * 3 == 12
 
+  # `a` divided by `b`, rounded down, and 0 where `b` is 0.
   div : (Nat, Nat) -> Nat
   div(_, 0) -> 0
   div(0, Succ(_)) -> 0
@@ -56,6 +62,7 @@ Nat : [Zero, Succ(Nat)].(
   expect 7 / 2 == 3
   expect 7 / 0 == 0
 
+  # The remainder of `a / b`, and `a` where `b` is 0.
   mod : (Nat, Nat) -> Nat
   mod(a, 0) -> a
   mod(0, Succ(_)) -> 0
@@ -66,21 +73,26 @@ Nat : [Zero, Succ(Nat)].(
   expect 7 % 3 == 1
   expect 7 % 0 == 7
 
-  # `base` to the `exponent`, squaring the base as the exponent halves: as
-  # many steps as the exponent has bits, each iterating again. The
-  # compiler recognizes the walk. With `base.pow(exponent) % modulus`, a
-  # power used only by the remainder in the same block can be reduced
-  # after every multiplication, without constructing the full power.
+  # `base` to the `exponent`.
+  #
+  # Squaring the base as the exponent halves: as many steps as the exponent
+  # has bits, each iterating again. The compiler recognizes the walk. With
+  # `base.pow(exponent) % modulus`, a power used only by the remainder in
+  # the same block can be reduced after every multiplication, without
+  # constructing the full power.
   pow : (Nat, Nat) -> Nat
   pow(base, exponent) -> pow_into(base, exponent, 1)
   expect 2.pow(10) == 1024
   expect 0.pow(0) == 1
 
+  # `value` passed through `f` as many times as the count.
   times : (Nat, a, a -> a) -> a
   times(0, value, _) -> value
   times(Succ(count), value, f) -> times(count, f(value), f)
   expect 3.times(1, |n| n * 2) == 8
 
+  # Which natural is the larger, in one comparison.
+  #
   # One comparison each way, which the compiler recognizes as instructions,
   # rather than a walk down both counts. `equals` is its `Eq`, which the
   # compiler returns as the one comparison again.
@@ -88,26 +100,32 @@ Nat : [Zero, Succ(Nat)].(
   cmp(a, b) -> nat_order(nat_below(a, b), nat_same(a, b))
   expect 3.cmp(5) == Lt
 
+  # The smaller of the two.
   min : (Nat, Nat) -> Nat
   min(a, b) -> (a <= b).select(a, b)
   expect 3.min(5) == 3
 
+  # The larger of the two.
   max : (Nat, Nat) -> Nat
   max(a, b) -> (a <= b).select(b, a)
   expect 3.max(5) == 5
 
+  # `a & b`: a bit for each place where both have one.
+  #
   # Bitwise, a bit of the result for each place either has one: `a & b`,
   # `a | b` and `a ^ b`. Each walk continues only while both have bits left.
-  # The compiler recognizes these walks, and returns each as one
-  # instruction on a word, or a digit at a time past one.
+  # The compiler recognizes these walks, and returns each as one instruction
+  # on a word, or a digit at a time past one.
   and : (Nat, Nat) -> Nat
   and(a, b) -> and_bits(a, b, 1, 0)
   expect (12 & 10) == 8
 
+  # `a | b`: a bit for each place where either has one.
   or : (Nat, Nat) -> Nat
   or(a, b) -> or_bits(a, b, 1, 0)
   expect (12 | 10) == 14
 
+  # `a ^ b`: a bit for each place where exactly one has one.
   xor : (Nat, Nat) -> Nat
   xor(a, b) -> xor_bits(a, b, 1, 0)
   expect (12 ^ 10) == 6
@@ -136,6 +154,8 @@ Nat : [Zero, Succ(Nat)].(
   expect Nat.from_str("007") == Ok(7)
   expect Nat.from_str("-1") == Err(Malformed)
 
+  # `Ok` of the number the bytes write in decimal, as `from_str` reads
+  # a text.
   from_utf8 : List(U8) -> Result(Nat, [Malformed])
   from_utf8([]) -> Err(Malformed)
   from_utf8(bytes) -> nat_digits(bytes, 0)
@@ -144,18 +164,20 @@ Nat : [Zero, Succ(Nat)].(
   expect Nat.from_utf8([49, 255]) == Err(Malformed)
   expect Nat.from_utf8("１２".to_utf8()) == Err(Malformed)
 
-  # `Ok(n)` when `i` is the natural `n`; otherwise `Err(Negative)`: the
-  # fallible narrowing `Int.of_nat` widens from, where `Int.abs` drops the
-  # sign instead.
+  # `Ok(n)` when `i` is the natural `n`, and otherwise `Err(Negative)`.
+  #
+  # It is the fallible narrowing `Int.of_nat` widens from, where `Int.abs`
+  # drops the sign instead.
   from_int : Int -> Result(Nat, [Negative])
   from_int(n) -> if n.is_negative() then Err(Negative) else Ok(n.abs())
   expect Nat.from_int(4) == Ok(4)
   expect Nat.from_int(-2) == Err(Negative)
 
-  # The greatest common divisor: the largest natural dividing both, so
-  # `gcd(n, 0)` is `n`, and zero only for `gcd(0, 0)`. Euclid's, each step
-  # one remainder, which is one instruction where both fit a word and a
-  # digit at a time past one.
+  # The greatest common divisor.
+  #
+  # The largest natural dividing both, so `gcd(n, 0)` is `n`, and zero only
+  # for `gcd(0, 0)`. Euclid's, each step one remainder, which is one
+  # instruction where both fit a word and a digit at a time past one.
   gcd : (Nat, Nat) -> Nat
   gcd(a, 0) -> a
   gcd(a, b) -> gcd(b, a % b)

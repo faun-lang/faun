@@ -8,31 +8,37 @@ import hasher {Hasher}
 export {Order.*}
 
 Order : [Lt, Eq, Gt].(
+  # Whether the comparison found less: `a.cmp(b).lt()` is `a < b`.
   lt : Order -> Bool
   lt(Lt) -> True
   lt(_) -> False
   expect Lt.lt() & !Eq.lt()
 
+  # Whether the comparison found less or equal: anything but `Gt`.
   le : Order -> Bool
   le(Gt) -> False
   le(_) -> True
   expect Eq.le() & !Gt.le()
 
+  # Whether the comparison found greater: `a.cmp(b).gt()` is `a > b`.
   gt : Order -> Bool
   gt(Gt) -> True
   gt(_) -> False
   expect Gt.gt() & !Eq.gt()
 
+  # Whether the comparison found greater or equal: anything but `Lt`.
   ge : Order -> Bool
   ge(Lt) -> False
   ge(_) -> True
   expect Eq.ge() & !Lt.ge()
 
+  # Whether the comparison found equal.
   eq : Order -> Bool
   eq(Eq) -> True
   eq(_) -> False
   expect Eq.eq() & !Lt.eq()
 
+  # Whether the comparison found anything but equal.
   ne : Order -> Bool
   ne(Eq) -> False
   ne(_) -> True
@@ -46,10 +52,13 @@ Order : [Lt, Eq, Gt].(
   expect Eq.or(Gt) == Gt
   expect (1.cmp(2) | 5.cmp(3)) == Lt
 
+  # Whether the two are the same order.
   equals : (Order, Order) -> Bool
 
+  # `"Lt"`, `"Eq"` or `"Gt"`.
   to_str : Order -> Str
 
+  # `hasher` with the order fed: which of the three it is.
   hash_into : (Order, h) -> h where Hasher(h)
 )
 

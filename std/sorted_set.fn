@@ -47,8 +47,9 @@ SortedSet(k) : SortedMap(k, Bool).(
   intersection(set, other) -> of_list(to_list(set).filter(|key| contains(other, key)))
   expect SortedSet.of_list([1, 2, 3]).intersection(SortedSet.of_list([3, 2, 4])).to_list() == [2, 3]
 
-  # The members of `set` that are not members of `other`. With
-  # `intersection` it partitions `set` without loss:
+  # The members of `set` that are not members of `other`.
+  #
+  # With `intersection` it partitions `set` without loss:
   # `set.difference(other).union(set.intersection(other))` is `set`.
   difference : (SortedSet(k), SortedSet(k)) -> SortedSet(k) where Ordered(k)
   difference(set, other) -> fold(other, set, remove)
