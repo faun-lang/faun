@@ -1392,6 +1392,7 @@ fn external_record(known: Option<Bounds>) -> Numeric {
 fn field_layout_agrees_with_recording_every_term() {
     for program in [
         rebuilding_nothing(),
+        counting_three_and_never_five().program,
         external_record(Some(Bounds::at(42))),
         external_record(None),
     ] {
@@ -1635,4 +1636,17 @@ fn narrowing_propagates_calls_without_scheduling_another_walk() {
     assert!(stored.learn(&plan, &last.result.found).is_empty());
     assert_eq!(stored.entries[1].values[1], Some(Bounds::at(5)));
     assert!(stored.grown == before);
+}
+
+#[test]
+fn failed_checks_leave_the_bounds_for_climbing_again() {
+    use super::{LastWalk, Phase, Plan, Propagation, finished};
+
+    let program = remainder_check(Bounds::at(5));
+    let plan = Plan::<Octagon>::new(&program);
+    let mut stored = Propagation::start(&program, &plan, program.terms);
+    stored.phase = Phase::Narrowing;
+    let before = stored.clone();
+    assert!(finished(&program, &plan, &mut stored, LastWalk::Checked).is_none());
+    assert!(stored == before);
 }
