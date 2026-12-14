@@ -494,7 +494,9 @@ fn declare(
                     continue;
                 }
                 if outside == barb::AS_LENGTH {
-                    let checked = forwarded_length_bound(routines)
+                    let checked = routines
+                        .length()
+                        .high
                         .map(|most| (most, *too_long.get_or_insert_with(|| out_of_room(machine))));
                     callees.push(Callee::AsLength(checked));
                     continue;
@@ -557,15 +559,6 @@ fn declare(
         });
     }
     Ok(callees)
-}
-
-/// Require 16 spare bits before forwarding a list length bound.
-/// Otherwise products can require multiword arithmetic for small values.
-fn forwarded_length_bound(routines: &Routines) -> Option<u64> {
-    let word = routines.word();
-    let most = routines.length().high?;
-    let bits = u16::try_from(u64::BITS - most.leading_zeros()).ok()?;
-    (bits + 16 <= word).then_some(most)
 }
 
 /// Use the same exit status as an oversized allocation.
