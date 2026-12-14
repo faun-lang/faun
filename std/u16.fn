@@ -7,6 +7,7 @@ import hasher {Hasher}
 export {U16}
 
 U16 : Nat.(
+  # The U16 0.
   zero : U16
   zero = U16(0)
   expect U16.zero == 0
@@ -22,46 +23,57 @@ U16 : Nat.(
   wrap(value) -> U16(value.to_nat() % 65536)
   expect U16.wrap(65536) == 0
 
+  # The value as a natural.
   to_nat : U16 -> Nat
   to_nat(U16(value)) -> value
   expect U16.of_nat(1000).to_nat() == 1000
 
+  # `a + b`, wrapping round modulo 2^16.
   add : (U16, U16) -> U16
   add(U16(a), U16(b)) -> U16((a + b) % 65536)
   expect U16.of_nat(65535) + 1 == 0
 
+  # `a - b`, wrapping round below 0 modulo 2^16.
   sub : (U16, U16) -> U16
   sub(U16(a), U16(b)) -> U16((a + 65536 - b) % 65536)
   expect U16.of_nat(0) - 1 == 65535
 
+  # `a * b`, wrapping round modulo 2^16.
   mul : (U16, U16) -> U16
   mul(U16(a), U16(b)) -> U16((a * b) % 65536)
   expect U16.of_nat(256) * 256 == 0
 
+  # `a` divided by `b`, rounded down, and 0 where `b` is 0.
   div : (U16, U16) -> U16
   div(U16(a), U16(b)) -> U16(a / b)
   expect U16.of_nat(7) / 2 == 3
 
+  # The remainder of `a / b`, and `a` where `b` is 0.
   mod : (U16, U16) -> U16
   mod(U16(a), U16(b)) -> U16(a % b)
   expect U16.of_nat(7) % 2 == 1
 
+  # The smaller first.
   cmp : (U16, U16) -> Order
 
+  # The decimal text.
   to_str : U16 -> Str
 
-  # Bitwise, as `Nat`'s: `a & b`, `a | b` and `a ^ b`. Two words' bits
-  # make a word, so the remainder changes nothing and costs nothing; it
-  # says the result is one even where a word's range is still being
-  # evaluated round a loop.
+  # Bitwise, as `Nat`'s: `a & b`, `a | b` and `a ^ b`.
+  #
+  # Two words' bits make a word, so the remainder changes nothing and costs
+  # nothing; it says the result is one even where a word's range is still
+  # being evaluated round a loop.
   and : (U16, U16) -> U16
   and(U16(a), U16(b)) -> U16((a & b) % 65536)
   expect (U16.of_nat(0xff00) & 0x0ff0) == 0x0f00
 
+  # `a | b`: a bit for each place where either has one.
   or : (U16, U16) -> U16
   or(U16(a), U16(b)) -> U16((a | b) % 65536)
   expect (U16.of_nat(0xff00) | 0x00ff) == 0xffff
 
+  # `a ^ b`: a bit for each place where exactly one has one.
   xor : (U16, U16) -> U16
   xor(U16(a), U16(b)) -> U16((a ^ b) % 65536)
   expect (U16.of_nat(0xff00) ^ 0x0ff0) == 0xf0f0
@@ -94,13 +106,17 @@ U16 : Nat.(
   )
   expect U16.of_nat(0x8001).rotate_left(1) == 3
 
+  # The bits moved down by `amount`, those past the bottom coming round
+  # to the top.
   rotate_right : (U16, Nat) -> U16
   rotate_right(word, amount) -> rotate_left(word, 16 - amount % 16)
   expect U16.of_nat(0x8001).rotate_right(1) == 0xc000
 
-  # How many of the word's bits are set, counted in place a pair, then a
-  # nibble, then a byte at a time, and the bytes summed by one
-  # multiplication: Hacker's Delight's count, with no loop.
+  # How many of the word's bits are set.
+  #
+  # They are counted in place a pair, then a nibble, then a byte at a time,
+  # and the bytes summed by one multiplication: Hacker's Delight's count,
+  # with no loop.
   count_ones : U16 -> Nat
   count_ones(word) -> (
     pairs = word - (word.shift_right(1) & 0x5555)
@@ -114,6 +130,7 @@ U16 : Nat.(
   expect U16.of_nat(0x0580).count_ones() == 3
 
   # How many bits are clear below the lowest set one, which is its index.
+  #
   # Zero has none set, so all 16 are clear: the width. Taking one borrows
   # from the lowest set bit, setting every bit below it, and those are the
   # ones `word` has clear.
@@ -125,9 +142,10 @@ U16 : Nat.(
   expect U16.of_nat(0xffff).trailing_zeros() == 0
   expect U16.of_nat(0x0580).trailing_zeros() == 7
 
-  # How many bits are clear above the highest set one. Zero has none set,
-  # so all 16 are clear: the width. The highest set bit is copied into
-  # every place below it, and the ones then counted.
+  # How many bits are clear above the highest set one.
+  #
+  # Zero has none set, so all 16 are clear: the width. The highest set bit
+  # is copied into every place below it, and the ones then counted.
   leading_zeros : U16 -> Nat
   leading_zeros(word) -> (
     pairs = word | word.shift_right(1)
@@ -167,17 +185,19 @@ U16 : Nat.(
   expect U16.of_nat(0xffff).trailing_ones() == 16
   expect U16.of_nat(0x1fff).trailing_ones() == 13
 
-  # `n` as a word when it fits, and an error when it does not: the
-  # checked narrowing. A numeral is what this returns for the number
-  # written, evaluated where it is compiled.
+  # `n` as a word when it fits, and an error when it does not.
+  #
+  # It is the checked narrowing. A numeral is what this returns for the
+  # number written, evaluated where it is compiled.
   from_nat : Nat -> Result(U16, [TooBig])
   from_nat(n) -> if n <= 0xffff then Ok(U16(n)) else Err(TooBig)
   expect U16.from_nat(65535) == Ok(65535)
   expect U16.from_nat(65536) == Err(TooBig)
 
-  # The number `bytes` write in decimal, when it fits: the checked parse,
-  # as `from_nat` is the checked narrowing, so a number too large is
-  # rejected rather than wrapped.
+  # The number `bytes` write in decimal, when it fits.
+  #
+  # It is the checked parse, as `from_nat` is the checked narrowing, so a
+  # number too large is rejected rather than wrapped.
   from_utf8 : List(U8) -> Result(U16, [Malformed, TooBig])
   from_utf8(bytes) -> Nat.from_utf8(bytes).map_err(|_| Malformed).and_then(|n| from_nat(n).map_err(|_| TooBig))
   expect U16.from_utf8("65535".to_utf8()) == Ok(65535)
