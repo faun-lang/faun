@@ -19,20 +19,26 @@ import duration {Duration}
 export {Timestamp}
 
 Timestamp : [Timestamp(Int)].(
+  # The earlier moment first.
   cmp : (Timestamp, Timestamp) -> Order
 
+  # `hasher` with the moment fed: its nanoseconds from the epoch.
   hash_into : (Timestamp, h) -> h where Hasher(h)
 
   # 1970-01-01 00:00:00 UTC.
   unix_epoch : Timestamp
   unix_epoch = Timestamp(Int.zero)
 
+  # The moment `count` nanoseconds after the Unix epoch, or before it
+  # where `count` is negative.
   of_unix_nanos : Int -> Timestamp
   of_unix_nanos(count) -> Timestamp(count)
 
+  # The moment `count` milliseconds after the Unix epoch.
   of_unix_millis : Int -> Timestamp
   of_unix_millis(count) -> Timestamp(count * 1000000)
 
+  # The moment `count` seconds after the Unix epoch.
   of_unix_secs : Int -> Timestamp
   of_unix_secs(count) -> Timestamp(count * 1000000000)
   expect Timestamp.of_unix_secs(2) == Timestamp.of_unix_millis(2000)
