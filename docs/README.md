@@ -58,6 +58,8 @@ not needed.
 ### Design explorations
 
 - [Concurrency](design/concurrency.md)
+- [Documentation websites](design/documentation.md): `faun docs`, what a
+  page shows, and how a library publishes one
 - [Specializing by ownership](design/ownership-specialization.md)
 - [Faun and AI](design/ai-future.md)
 - [Tutorial plan](design/tutorial-plan.md): the chapters to write, in what

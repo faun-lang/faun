@@ -1,0 +1,130 @@
+# Documentation websites
+
+This note owns `faun docs`: how a package's public surface becomes a
+static website, what a page shows, and how a library publishes one. The
+first version is built. What is still open is at the end.
+
+## What others do
+
+| Tool              | Run as             | A definition shows                        | Hosted                    |
+| ----------------- | ------------------ | ----------------------------------------- | ------------------------- |
+| Rust's rustdoc    | `cargo doc`        | signature, comment, examples, source link | docs.rs builds each crate |
+| Roc               | `roc docs`         | signature, comment                        | the package's own site    |
+| Gleam             | `gleam docs build` | signature, comment                        | HexDocs, on publish       |
+| Elm               | `elm make --docs`  | signature, comment                        | package.elm-lang.org      |
+| Haskell's Haddock | `cabal haddock`    | signature, comment, source link           | Hackage, on upload        |
+| Go                | `go doc`, pkgsite  | signature, comment, runnable `Example`s   | pkg.go.dev, on fetch      |
+| DevDocs           | a separate scraper | other tools' pages, searched as one       | devdocs.io                |
+
+Every language tool is a command of the compiler or its build tool, reads
+the compiler's own parse, and writes static files. Each takes the
+documentation from comments beside the definition, and the type from the
+signature or the checker. Go and Rust show examples that the test runner
+checks. rustdoc, Haddock and DevDocs search on the page, from an index
+loaded with it, with no server. rustdoc and Haddock link to the source;
+none shows it in place.
+
+## The command
+
+`faun docs PATH -o DIR` checks the package at `PATH` and writes its website
+into `DIR`, `site` by default. A package that does not check has no
+website, so a page never shows code that fails to compile.
+
+It is its own command and not part of `faun bundle`. A bundle is the same
+bytes every time and contains source only; a website is for readers and
+changes with the compiler that writes it. A release runs both.
+
+## What a page shows
+
+The pages follow the root module's export list, in its order:
+
+- **The package's page** shows the root module's comment, the types and
+  modules it exports, and its functions.
+- **A type's page** shows its declaration, with its constructors where it
+  is exported as `T.*` and its name alone where they are private, then its
+  methods.
+- **An exported module** gets a directory with pages of its own.
+
+Each definition shows:
+
+- **Its signature, as written,** with each documented type linked to its
+  page.
+- **The comment directly above it,** with no blank line between. Code in
+  backquotes links to the definition it names.
+- **Its examples,** the `expect` lines directly beneath it, as `faun test`
+  finds them ([modules](../language/forms/modules.md#examples)). They are
+  the examples worth showing because they are run.
+- **Its source,** folded under the definition. Faun definitions are short,
+  so the source often says more than a comment could.
+
+Code is coloured by the compiler's lexer, so the colours follow the
+language as it changes. Nothing private appears: a helper the module does
+not export is reached only by reading a definition's source.
+
+A type's page takes the type's own comment, or else its module's, since a
+module mainly contains one type.
+
+## Comments
+
+No documentation syntax is added. A comment directly above a definition is
+its documentation, and the comment at the top of a module, set apart by a
+blank line, is the module's. That is how the standard library is already
+written, and it is the rule examples follow. The text is read as
+paragraphs, `-` lists and backquoted code, the parts of Markdown the
+library's comments use.
+
+## Search
+
+Each site writes `search-index.js`, a list of every name with its page and
+type. The search box filters it as the reader types: `/` focuses it, the
+arrow keys choose and Enter opens. The index is a script and not JSON, so
+the site works from files on disk, with no server.
+
+## Files
+
+The site is HTML, one stylesheet and one script. The compiler writes all of
+it, so building documentation needs nothing but `faun`: no Node, no
+templates, no theme. The style follows the reader's light or dark setting.
+
+## Publishing
+
+A library publishes its website to GitHub Pages from its release workflow,
+in a second job beside the bundle:
+
+```yaml
+docs:
+  runs-on: ubuntu-latest
+  permissions:
+    pages: write
+    id-token: write
+  environment:
+    name: github-pages
+    url: ${{ steps.deploy.outputs.page_url }}
+  steps:
+    - uses: actions/checkout@v7
+    - uses: ./.github/actions/faun
+    - run: faun docs src/base64.fn -o site
+    - uses: actions/upload-pages-artifact@v4
+      with:
+        path: site
+    - id: deploy
+      uses: actions/deploy-pages@v4
+```
+
+It builds with the library's pinned compiler, the one its tests and
+bundle use, so the job is copied rather than called from a shared
+workflow, which would need a compiler pin of its own. The site shows the
+latest release, as docs.rs shows a crate's latest by default.
+
+The repository's Pages source must be set to GitHub Actions, once, in its
+settings.
+
+## Open questions
+
+- **Types without a signature.** A definition written without one shows its
+  name alone. The checker infers its type, and the page could print it as
+  an error message prints a type.
+- **One site for every package,** as DevDocs and pkg.go.dev are, searching
+  the standard library and every library together.
+- **A page per version,** kept beside the latest, as docs.rs keeps them.
+- **Links into the source** on GitHub, beside the folded source.
