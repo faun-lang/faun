@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} · {package}</title>
+<link rel="stylesheet" href="{root}style.css">
+<script src="{root}search-index.js" defer></script>
+<script src="{root}search.js" defer></script>
+</head>
+<body data-root="{root}">
+<header>
+<a class="package" href="{root}index.html">{package}</a>
+<div class="search">
+<input id="search" type="search" placeholder="Search {package}  /" autocomplete="off" spellcheck="false" aria-label="Search">
+<ol id="results" hidden></ol>
+</div>
+</header>
+<div class="layout">
+<nav>{navigation}</nav>
+<main>{main}</main>
+</div>
+</body>
+</html>

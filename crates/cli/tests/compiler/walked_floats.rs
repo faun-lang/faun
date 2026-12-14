@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 
 use faun_machine::targets::{SymbolTable, Target};
 use faun_wasm32_wasi::Wasm32Wasi;
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 
 fn repository() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -105,7 +105,7 @@ enum Floats {
 
 fn build_image(source: &Path, backend: Backend, floats: Floats) -> Vec<u8> {
     let target: &dyn Target = match backend {
-        Backend::X86 => &X86_64Linux,
+        Backend::X86 => &X86_64_LINUX,
         Backend::Wasm => &Wasm32Wasi,
     };
     let mut program = faun_frontend::lower_to_barb(source, &faun_driver::platform(target))
