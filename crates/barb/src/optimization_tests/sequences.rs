@@ -1283,3 +1283,44 @@ fn short_reversal_preserves_sharing_and_effects() {
         assert_eq!(after, vec![first, second, observe]);
     }
 }
+
+#[test]
+fn two_readers_share_a_filter_only_when_both_finish_it() {
+    let (mut p, w) = walks();
+    let kept = filter_at_least(&mut p, &w);
+    let length = crate::sequence::write_length(&mut p, w.list, w.nat);
+    let two = p.intern_number(w.nat, 2).unwrap();
+    let mut cases = Vec::new();
+    for reader in [length, w.total, w.index_over] {
+        let id = p.declare("summary", &[w.list], w.nat);
+        p.define(id, |b, args| {
+            let nil = b.con(w.nil, &[]);
+            let zero = b.con(w.zero, &[]);
+            let limit = b.known(two);
+            let xs = b.call(kept, &[args[0], limit, nil]);
+            let sum = b.call(w.total, &[xs, zero]);
+            let other = if reader == length {
+                b.call(length, &[xs])
+            } else if reader == w.total {
+                b.call(reader, &[xs, limit])
+            } else {
+                b.call(reader, &[xs, limit, zero])
+            };
+            b.call(w.add, &[sum, other])
+        });
+        cases.push(id);
+    }
+    crate::fixture::enter(&mut p, &cases);
+    validate(&p).unwrap();
+    let original = p.clone();
+    crate::fuse::fuse(&mut p);
+    validate(&p).unwrap();
+    for (id, retained) in cases.into_iter().zip([false, false, true]) {
+        assert_eq!(callees(&p, id).contains(&kept), retained);
+        for values in [&[][..], &[1], &[2], &[4, 0, 9, 1]] {
+            let args = vec![w.list_of(&original, values)];
+            let expected = run(&original, id, args.clone(), &mut vec![]);
+            assert_eq!(run(&p, id, args, &mut vec![]), expected, "{values:?}");
+        }
+    }
+}
