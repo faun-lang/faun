@@ -5,7 +5,7 @@
 
 use crate::support::{Exited, Package};
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 
 struct Case {
     name: &'static str,
@@ -267,10 +267,11 @@ fn take_is_view() {
             "{input}"
         );
     }
-    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-        .unwrap();
-    let barb = faun_driver::optimize(barb, &X86_64Linux);
-    let machine = faun_machine::lower_to_machine_ir(&barb, &X86_64Linux.routines()).unwrap();
+    let barb =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
+            .unwrap();
+    let barb = faun_driver::optimize(barb, &X86_64_LINUX);
+    let machine = faun_machine::lower_to_machine_ir(&barb, &X86_64_LINUX.routines()).unwrap();
     assert!(!machine.render().contains("take_into"));
 }
 
@@ -300,9 +301,10 @@ fn join_builds_no_list() {
             "{input:?}"
         );
     }
-    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-        .unwrap();
-    let barb = faun_driver::optimize(barb, &X86_64Linux);
+    let barb =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
+            .unwrap();
+    let barb = faun_driver::optimize(barb, &X86_64_LINUX);
     let rendered = barb.program().render();
     assert!(!rendered.contains("-> List<Str>"), "{rendered}");
 }
@@ -344,9 +346,10 @@ fn head_and_fold_build_no_list() {
             "{input:?}"
         );
     }
-    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-        .unwrap();
-    let barb = faun_driver::optimize(barb, &X86_64Linux);
+    let barb =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
+            .unwrap();
+    let barb = faun_driver::optimize(barb, &X86_64_LINUX);
     let rendered = barb.program().render();
     assert!(!rendered.contains("-> List<Nat>"), "{rendered}");
 }

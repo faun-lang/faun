@@ -9,8 +9,10 @@ import bounds {Ordered, Printable}
 export {Reverse.*}
 
 Reverse(a) : [Reverse(a)].(
+  # `Reverse` and the value's own text: `"Reverse(2)"`.
   to_str : Reverse(a) -> Str where Printable(a)
 
+  # The values' order turned around: the larger first.
   cmp : (Reverse(a), Reverse(a)) -> Order where Ordered(a)
   cmp(Reverse(left), Reverse(right)) -> right.cmp(left)
   expect Reverse(2) < Reverse(1) & Reverse("b") < Reverse("a")

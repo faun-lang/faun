@@ -17,6 +17,8 @@ pub(super) struct TypeNames<'a> {
     pub(super) symbols: &'a Symbols,
     /// The type variables of the signature that is being checked.
     pub(super) variables: HashMap<Symbol, Ty>,
+    /// Unnamed variables to call `a`, `b`, … in this order, rather than `_`.
+    pub(super) letters: Vec<Ty>,
 }
 
 impl<'a> TypeNames<'a> {
@@ -24,7 +26,14 @@ impl<'a> TypeNames<'a> {
         Self {
             symbols,
             variables: HashMap::default(),
+            letters: Vec::new(),
         }
+    }
+
+    fn letter(&self, variable: Ty) -> Option<String> {
+        let at = self.letters.iter().position(|letter| *letter == variable)?;
+        let letter = u8::try_from(at).ok().filter(|at| *at < 26);
+        Some(letter.map_or_else(|| format!("t{at}"), |at| char::from(b'a' + at).to_string()))
     }
 
     pub(super) fn variable(&self, variable: Ty) -> Option<&'a str> {
@@ -204,8 +213,11 @@ impl Printer<'_> {
         let other = other.map(Ty::view);
         match ty.view() {
             // A flexible variable has no source-level identity.
-            View::Var(_) => "_".to_owned(),
-            View::Rigid(_) => self.names.variable(ty).unwrap_or("_").to_owned(),
+            View::Var(_) => self.names.letter(ty).unwrap_or_else(|| "_".to_owned()),
+            View::Rigid(_) => self.names.variable(ty).map_or_else(
+                || self.names.letter(ty).unwrap_or_else(|| "_".to_owned()),
+                str::to_owned,
+            ),
             View::Named(name, []) => self.names.symbols.spelling(name).to_owned(),
             View::Named(name, arguments) => {
                 let others = match other {

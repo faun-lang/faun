@@ -411,7 +411,7 @@ impl Library {
                     let bytes = number(b, offset);
                     let leaf = byte_offset(b, place, bytes);
                     let known = b.load(Width::Word, leaf, Offset::Words(0));
-                    self.claims.release(b, kind, known, last);
+                    self.claims.release_replaced(b, kind, known, last);
                 }
                 b.yield_(&[buffer]);
             },
