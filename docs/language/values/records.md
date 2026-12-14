@@ -37,7 +37,10 @@ builders.
   fields through the wrapper, as `r.queued` does, and is a plain record.
   The program wraps it again, `Scheduler({queued: q + 1, *r})`, which costs
   what `Scheduler(fields) = r` and an update of `fields` cost: a wrapper
-  nothing else reads is rebuilt in place.
+  nothing else reads is rebuilt in place. A name whose type is not known
+  where the update is written, such as a lambda's parameter in
+  `xs.fold(r, |r, x| Scheduler({queued: r.queued + x, *r}))`, waits for
+  the call to say what it is, and is a record if nothing does.
 - **An update's field may be a path.** `{a.b: e, *r}` is
   `{a: {b: e, *r.a}, *r}`, with `r` evaluated once. One update replaces a
   field whole or in part, never both. Paths are for updates only.
