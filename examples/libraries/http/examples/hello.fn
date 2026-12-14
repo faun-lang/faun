@@ -14,7 +14,7 @@ import std.host {Host, Ip}
 
 main! : Host => []
 main!(host) -> (
-  port = Nat.from_utf8(host.args.get(1).ok_or("8080".to_utf8())).and_then(|n| U16.from_nat(n))
+  port = U16.from_utf8(host.args.get(1).ok_or("8080".to_utf8()))
   status = started!(host, port)
   host.exit!(status)
 )
