@@ -1,0 +1,19 @@
+# The elements of a list of `n` naturals, each times its position, added up
+# modulo 1000003: a fold carrying the position beside the sum in a pair.
+package {}
+
+import std.host {Host}
+
+weighted : List(Nat) -> Nat
+weighted(input) -> (
+  (_, total) = input.fold((0, 0), |(i, total), x| (i + 1, (total + i * x) % 1000003))
+  total
+)
+
+main! : Host => []
+main!(host) -> (
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
+  input = List.range(n).map(|i| i * 7919 % 251)
+  host.println!("${weighted(input)}")
+  host.exit!(0)
+)

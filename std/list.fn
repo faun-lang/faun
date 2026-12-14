@@ -235,13 +235,18 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # The list with the element at `index` replaced by `change` applied to
   # it; unchanged where there is none, as `put` leaves it and as
-  # `Map.update` leaves a missing key. The element is read with `get` and
-  # written back with `put`, so `values.update(i, |x| x + 1)` is the one
-  # step a caller would otherwise spell as both.
+  # `Map.update` leaves a missing key. Writing the element back before
+  # changing it changes nothing, and lets the compiler leave the list
+  # without it while `change` runs, so an element nothing else holds is
+  # changed where it lies, as `swap` and `put` would.
   update : (List(a), Nat, a -> a) -> List(a)
-  update(values, index, change) -> updated(values, index, change, get(values, index))
+  update(values, index, change) -> drop(values, index) is (
+    [found, *_] then put(values, index, found).put(index, change(found))
+    [] then values
+  )
   expect [1, 2, 3].update(0, |n| n * 10) == [10, 2, 3]
   expect [1, 2, 3].update(3, |n| n + 1) == [1, 2, 3]
+  expect [[1], [2]].update(1, .append(3)) == [[1], [2, 3]]
 
   # `put`, where a miss is `Err(OutOfBounds)` rather than the list unchanged.
   set : (List(a), Nat, a) -> Result(List(a), [OutOfBounds])
@@ -443,11 +448,6 @@ join_into : (List(a), a, a, Bool) -> a where
 join_into([], joined, _, _) -> joined
 join_into([piece, *rest], joined, separator, True) -> join_into(rest, joined.concat(separator).concat(piece), separator, True)
 join_into([piece, *rest], _, separator, False) -> join_into(rest, piece, separator, True)
-
-# An update reuses its existing lookup.
-updated : (List(a), Nat, a -> a, Result(a, [OutOfBounds])) -> List(a)
-updated(values, index, change, Ok(value)) -> List.put(values, index, change(value))
-updated(values, _, _, _) -> values
 
 reverse_into : (List(a), List(a)) -> List(a)
 reverse_into([], output) -> output
