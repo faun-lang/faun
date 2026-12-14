@@ -82,7 +82,10 @@ pub(super) enum TypeDisplay {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TypeDefinition {
     Declared,
-    Defined(Range),
+    Defined {
+        constructors: Range,
+        shape: crate::TypeShape,
+    },
 }
 
 impl Type {
@@ -99,7 +102,7 @@ impl Type {
     #[must_use]
     pub fn constructors(&self) -> Range {
         match self.definition {
-            TypeDefinition::Defined(ctors) => ctors,
+            TypeDefinition::Defined { constructors, .. } => constructors,
             TypeDefinition::Declared => panic!("a type must be defined before use"),
         }
     }

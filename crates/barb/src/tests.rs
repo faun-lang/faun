@@ -145,6 +145,39 @@ fn distinguishes_runtime_type_shapes() {
 }
 
 #[test]
+fn sequence_shape_follows_specialized_fields() {
+    let (original, nat, byte, list) = types();
+    let mut specialized = original.clone();
+    let push = specialized.ctor_at(list, 1);
+    specialized.retype_field(push, 0, nat);
+    assert!(matches!(
+        type_shape(&specialized, list),
+        TypeShape::Sequence { element, .. } if element == nat
+    ));
+    assert!(matches!(
+        type_shape(&original, list),
+        TypeShape::Sequence { element, .. } if element == byte
+    ));
+}
+
+#[test]
+fn a_forward_reference_is_not_a_recursive_field() {
+    let mut program = Program::default();
+    let first = program.declare_type("First");
+    let second = program.declare_type("Second");
+    program.define_type(
+        first,
+        &[constructor("Stop", &[]), constructor("Next", &[second])],
+    );
+    program.define_type(second, &[constructor("Back", &[first])]);
+    assert_eq!(type_shape(&program, first), TypeShape::Sum);
+    assert!(matches!(
+        type_shape(&program, second),
+        TypeShape::Wrapper { field, .. } if field == first
+    ));
+}
+
+#[test]
 fn recognizes_only_valid_addition() {
     // 2 + 2.
     let mut library = fixture::Library::new();
