@@ -36,8 +36,6 @@ struct Program {
 /// routines walked.
 #[expect(clippy::too_many_lines, reason = "one list of every program")]
 fn collect_programs() -> Vec<Program> {
-    let game = repository().join("eval/benchmarks-game");
-    let kernels = repository().join("eval/workloads");
     let examples = repository().join("examples");
     let mut programs: Vec<Program> = [
         ("binary-trees", Input::Argument("10")),
@@ -49,33 +47,24 @@ fn collect_programs() -> Vec<Program> {
         ("n-body", Input::Argument("50")),
         ("pidigits", Input::Argument("27")),
         ("spectral-norm", Input::Argument("6")),
+        ("checksum", Input::Bytes(1024)),
+        ("collatz", Input::Argument("100")),
+        ("crc32", Input::Bytes(16)),
+        ("gzip", Input::Bytes(256)),
+        ("inflate", Input::Argument("200")),
+        ("png", Input::Argument("8")),
+        ("perft", Input::Argument("2")),
+        ("queens", Input::Argument("6")),
+        ("sha256", Input::Bytes(1000)),
+        ("sieve", Input::Argument("1000")),
+        ("sort", Input::Argument("24")),
     ]
     .into_iter()
     .map(|(name, input)| Program {
-        source: game.join(name).join("main.fn"),
+        source: crate::support::ratchet_program(name).join("main.fn"),
         input,
     })
     .collect();
-    programs.extend(
-        [
-            ("checksum", Input::Bytes(1024)),
-            ("collatz", Input::Argument("100")),
-            ("crc32", Input::Bytes(16)),
-            ("gzip", Input::Bytes(256)),
-            ("inflate", Input::Argument("200")),
-            ("png", Input::Argument("8")),
-            ("perft", Input::Argument("2")),
-            ("queens", Input::Argument("6")),
-            ("sha256", Input::Bytes(1000)),
-            ("sieve", Input::Argument("1000")),
-            ("sort", Input::Argument("24")),
-        ]
-        .into_iter()
-        .map(|(name, input)| Program {
-            source: kernels.join(name).join("main.fn"),
-            input,
-        }),
-    );
     let mut probes: Vec<_> = std::fs::read_dir(repository().join("eval/probes"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -184,7 +173,7 @@ fn input_bytes(input: Input) -> Vec<u8> {
     match input {
         Input::Argument(_) | Input::Nothing => Vec::new(),
         Input::Fasta => {
-            std::fs::read(repository().join("eval/benchmarks-game/fasta/1000.out")).unwrap()
+            std::fs::read(crate::support::ratchet_program("fasta").join("expected.out")).unwrap()
         }
         // The walk is fixed and reaches every byte value.
         Input::Bytes(count) => (0..count)
