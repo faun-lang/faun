@@ -108,7 +108,7 @@ fn build_image(source: &Path, backend: Backend, floats: Floats) -> Vec<u8> {
         Backend::X86 => &X86_64Linux,
         Backend::Wasm => &Wasm32Wasi,
     };
-    let mut program = faun_frontend::lower_to_barb(source, &faun_driver::platform(target))
+    let mut program = crate::support::lower_to_barb(source, target)
         .unwrap_or_else(|error| panic!("{}: {}", source.display(), error.message));
     if floats == Floats::Walked {
         barb::test_support::walk_floats(&mut program);
