@@ -1150,17 +1150,19 @@ impl Lowering<'_> {
                 offset,
                 value,
             } => self.store_at(*width, *address, *offset, *value),
+            // A result held as an `f64` for the float routines that read it
+            // is narrowed as the `i64` it is the bits of.
             Op::Convert { value } => {
-                let to = self.type_of(results[0]);
-                self.push_as(*value, to);
+                let at = self.widest(&results[..1]);
+                self.push_as(*value, at);
                 let kept = bits(self.program.class(results[0]));
                 if kept < self.stored_bits[value.index()]
                     && !self.is_bounded[results[0].index()]
                     && self.bits_read[results[0].index()] > kept
                 {
-                    self.narrow(to, kept);
+                    self.narrow(at, kept);
                 }
-                self.set(results[0]);
+                self.set_from(at, results[0]);
             }
             Op::Call { function, args } => {
                 if let Some(symbol) = program.function(*function).external() {

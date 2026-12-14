@@ -134,7 +134,7 @@ postfix           = call
                   | "." ( NAME | EFFECT | TYPE ) ;
 call              = CALL_PAREN [ arguments ] ")" ;
 arguments         = argument [ "," [ arguments ] ] ;
-argument          = "|" operands "|" expr
+argument          = lambda
                   | section
                   | expr ;
 (* `.trim().len()`, a lambda of one parameter it does not write,
@@ -142,7 +142,10 @@ argument          = "|" operands "|" expr
    which stops before an operator. The lexer reads a `.` spaced before it
    as one only after a call's `(` or a `,`. *)
 section           = "." ( NAME | EFFECT | TYPE ) { postfix } ;
-operands          = operand [ "," [ operands ] ] ;
+(* A lambda's parameters: each may name the whole and destructure it, `f is
+   Finder(s)`, as a clause's parameter may. *)
+operands          = operand [ "is" operand ] [ "," [ operands ] ] ;
+lambda            = "|" operands "|" expr ;
 
 primary           = TYPE
                   | ( NUMBER | CHAR ) [ ".." range-end ]
@@ -178,8 +181,9 @@ lines             = block-line { NEWLINE block-line } ;
 block-line        = condition ( leave | "then" plain [ guards ] otherwise )
                   | plain [ line-tail ] ;
 (* A binding, or a line going on where its condition holds and leaving by
-   its `else` where it fails. *)
-line-tail         = "=" expr | "else" leave ;
+   its `else` where it fails. A lambda is bound to a name alone,
+   `f = |x| x + 1`. *)
+line-tail         = "=" ( lambda | expr ) | "else" leave ;
 (* The only ways a body leaves: `return`'s value is any expression, a
    block among them. *)
 leave             = "return" plain ;

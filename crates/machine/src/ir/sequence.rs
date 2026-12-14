@@ -121,31 +121,56 @@ pub(super) enum Growth {
     Join,
 }
 
-pub(super) enum ByteConcat {
-    Unused,
-    Bounded,
-    Checked,
-    Decimal { checked: bool, signed: bool },
+#[derive(Clone, Copy)]
+pub(super) struct ByteConcat {
+    pub(super) checked: bool,
+    pub(super) decimal: Option<u64>,
 }
 
-impl ByteConcat {
+struct Writer {
+    function: FunctionId,
+    format: ByteConcat,
+}
+
+impl Writer {
     fn define(
-        self,
         program: &mut Program,
         runtime: Runtime,
         fail: FunctionId,
-    ) -> Option<FunctionId> {
-        match self {
-            Self::Unused => None,
-            Self::Bounded => Some(define_concat(program, runtime, None, None)),
-            Self::Checked => Some(define_concat(program, runtime, Some(fail), None)),
-            Self::Decimal { checked, signed } => Some(define_concat(
-                program,
-                runtime,
-                checked.then_some(fail),
-                Some(if signed { DECIMAL_FLAGS } else { DECIMAL_TAG }),
-            )),
+        format: ByteConcat,
+    ) -> Self {
+        let function = define_concat(
+            program,
+            runtime,
+            format.checked.then_some(fail),
+            format.decimal,
+        );
+        Self { function, format }
+    }
+
+    fn call(
+        &self,
+        b: &mut Builder,
+        descriptors: ValueId,
+        bytes: ValueId,
+        parts: &[BufferSlice],
+        dynamic: u32,
+    ) -> ValueId {
+        if self.format.checked {
+            return b.call_one(self.function, &[descriptors, bytes]);
         }
+        // The sum fits a word. Expose it to constant folding and reuse
+        // instead of loading the lengths back from the descriptor table.
+        let mut total = number(b, 0);
+        for (at, part) in parts.iter().enumerate() {
+            let len = if dynamic & (1 << at) == 0 {
+                part.len
+            } else {
+                runtime::unmarked(b, part.len, self.format.decimal)
+            };
+            total = b.binary(Binary::Add, total, len);
+        }
+        b.call_one(self.function, &[descriptors, bytes, total])
     }
 }
 
@@ -155,7 +180,7 @@ pub(super) struct Library {
     routines: BTreeMap<(Growth, Key), FunctionId>,
     /// `seq.grow.n(object, start, len, total)` for each layout and placement.
     grows: BTreeMap<(Placed, Key), FunctionId>,
-    concat: Option<FunctionId>,
+    concat: Option<Writer>,
     copies: Option<Copies>,
     moving: Mover,
     word_bits: u16,
@@ -800,10 +825,10 @@ impl Library {
             b.store(Width::Word, descriptors, Offset::Words(at + 1), len);
         }
         let bytes = number(b, u64::from(words * word_bytes));
-        b.call_one(
-            self.concat.expect("byte concatenation was requested"),
-            &[descriptors, bytes],
-        )
+        self.concat
+            .as_ref()
+            .expect("byte concatenation was requested")
+            .call(b, descriptors, bytes, parts, dynamic)
     }
 
     /// [`Library::extend`] written out, `joining` saying how two sequences
@@ -1487,7 +1512,7 @@ pub(super) fn append(
     objects: Objects<'_>,
     needed: &[(Growth, Family, ShapeId)],
     config: super::natural::Config,
-    concat: ByteConcat,
+    concat: Option<ByteConcat>,
 ) -> Library {
     let word_bits = config.word_bits;
     let runtime = Runtime {
@@ -1512,7 +1537,7 @@ pub(super) fn append(
         held: BTreeMap::new(),
         walkers,
         copies: copies_needed(program, runtime, &growths.routines),
-        concat: concat.define(program, runtime, naturals.fail),
+        concat: concat.map(|format| Writer::define(program, runtime, naturals.fail, format)),
         routines: growths.routines,
         grows: growths.grows,
         moving: runtime.moving,

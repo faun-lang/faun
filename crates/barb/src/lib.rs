@@ -81,7 +81,9 @@ mod terms;
 mod tree;
 mod types;
 mod unbuilt;
+mod unpack;
 mod unread;
+mod vacate;
 mod validate;
 mod walk;
 

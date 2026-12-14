@@ -364,6 +364,10 @@ enum Second {
     BitOfSum,
     /// `y` itself, the first branch testing the sum of `x` and `y`.
     WordOfSum,
+    /// The low bit of `y`, the first branch testing whether it is zero.
+    BitIsZero,
+    /// The low bit of `y`, the first branch testing whether it is one.
+    BitIsOne,
 }
 
 /// A branch answering a number, then one answering nothing that stores 1
@@ -390,7 +394,9 @@ fn tag_tested_twice(second: Second, x: u64, y: u64, otherwise: Option<u64>) -> P
             |b| b.yield_(&[twenty]),
         );
         let again = match second {
-            Second::SameBit | Second::BitOfSum => b.convert(Class::fixed(1), y),
+            Second::SameBit | Second::BitOfSum | Second::BitIsZero | Second::BitIsOne => {
+                b.convert(Class::fixed(1), y)
+            }
             Second::WordOfSum => y,
         };
         b.if_(
@@ -429,6 +435,11 @@ fn first_test(b: &mut Builder, second: Second, x: ValueId, y: ValueId) -> ValueI
             b.binary(Binary::Add, x_bit, y_bit)
         }
         Second::WordOfSum => b.binary(Binary::Add, x, y),
+        Second::BitIsZero | Second::BitIsOne => {
+            let compared = u64::from(matches!(second, Second::BitIsOne));
+            let compared = b.constant(bit, compared);
+            b.compare(Relation::Equal, y_bit, compared)
+        }
     }
 }
 
@@ -478,6 +489,25 @@ fn keeps_branch_on_a_part_of_a_sum_that_can_wrap() {
 #[test]
 fn keeps_branch_on_a_part_whose_second_arm_does_something() {
     for merged in merged_alike(Second::BitOfSum, Some(2)) {
+        assert_eq!(outer_branches(&merged), 2);
+    }
+}
+
+/// A division of a natural tests that its tag is zero, and the release
+/// after it that the tag is one: the second branch's arms go the other
+/// way round in the merged branch.
+#[test]
+fn merges_branch_on_the_opposite_of_the_condition() {
+    for merged in merged_alike(Second::BitIsZero, Some(2)) {
+        assert_eq!(outer_branches(&merged), 1);
+        assert_eq!(branches(&merged), 1);
+    }
+}
+
+/// A comparison with one is not the opposite of the bit compared.
+#[test]
+fn keeps_branch_on_a_comparison_with_another_number() {
+    for merged in merged_alike(Second::BitIsOne, Some(2)) {
         assert_eq!(outer_branches(&merged), 2);
     }
 }
