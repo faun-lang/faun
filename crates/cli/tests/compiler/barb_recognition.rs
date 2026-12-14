@@ -350,6 +350,18 @@ const OPERATIONS: [Spelling; 6] = [
     spelled("sqrt", "Sqrt"),
     spelled("fma", "Fma"),
 ];
+/// What only `F64` has, as `sin` and `cos` need it.
+const WIDE_OPERATIONS: [Spelling; 1] = [spelled("product_error", "ProductError")];
+
+/// The operations of the float spelled `float`.
+fn operations(float: &str) -> impl Iterator<Item = Spelling> {
+    let wide: &[Spelling] = if float == "F64" {
+        &WIDE_OPERATIONS
+    } else {
+        &[]
+    };
+    OPERATIONS.into_iter().chain(wide.iter().copied())
+}
 
 struct Recognized {
     operation: &'static str,
@@ -365,6 +377,7 @@ fn every_float_operation() -> Package {
           wide = F64.of_nat(n)
           narrow = F32.of_nat(n)
           host.print!((wide + wide - wide * wide / wide).sqrt().fma(wide, wide).to_str())
+          host.print!(wide.product_error(wide).to_str())
           host.print!((narrow + narrow - narrow * narrow / narrow).sqrt().fma(narrow, narrow).to_str())
           host.exit!(0)
         )
@@ -393,7 +406,7 @@ fn reference_fingerprints() -> BTreeMap<u128, Recognized> {
             for Spelling {
                 faun: method,
                 barb: operation,
-            } in OPERATIONS
+            } in operations(float)
             {
                 let name = format!("{float}.{method}");
                 let id = program
@@ -459,6 +472,8 @@ fn program_calling(float: &str, method: &str) -> Package {
         "x.sqrt()".to_owned()
     } else if method == "fma" {
         "x.fma(x, x)".to_owned()
+    } else if method == "product_error" {
+        "x.product_error(x)".to_owned()
     } else {
         let symbol = match method {
             "add" => "+",
@@ -495,7 +510,7 @@ fn recognizes_every_float_operation() {
         for Spelling {
             faun: method,
             barb: operation,
-        } in OPERATIONS
+        } in operations(float)
         {
             let name = format!("{float}.{method}");
             let optimized = optimize_package(&program_calling(float, method));

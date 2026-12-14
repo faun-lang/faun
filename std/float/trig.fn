@@ -6,7 +6,7 @@
 # `src/binary64/cos/cos.c`); the tables, constants and the order of every
 # operation are theirs, which is what their error bounds are proved for.
 # Their 128-bit words are pairs of `U64` halves here, wrapping where C's
-# `u128` would, and their `fma` products are Dekker's exact products.
+# `u128` would.
 #
 # Copyright (c) 2026 Paul Zimmermann and Alexei Sibidanov
 #

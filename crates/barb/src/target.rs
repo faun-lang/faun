@@ -13,6 +13,11 @@ pub struct Target {
     pub longest: u64,
     /// Results of routines absent from this table are unconstrained.
     pub routines: Vec<RoutineBounds>,
+    /// Whether the target has float instructions. Where it has none,
+    /// `product_error` is not recognized and its definition, Dekker's
+    /// product on the other float operations, is compiled as any code is;
+    /// elsewhere machine lowering writes the same product inline.
+    pub floats: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

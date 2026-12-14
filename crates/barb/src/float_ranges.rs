@@ -5,7 +5,9 @@
 //! join of what every call passes it, as with integer ranges. Constants, a
 //! constant list's elements and the result of each recognized operation
 //! have known magnitudes, and a test of a float's exponent field narrows
-//! the float in each arm. See docs/compiler/ranges.md#floats.
+//! the float in each arm. Lowering reads them to compute a product's
+//! error by Dekker's product, with no test, where both factors are proven
+//! to be in its range. See docs/compiler/ranges.md#floats.
 
 mod magnitude;
 
@@ -14,20 +16,35 @@ use std::collections::{HashMap, VecDeque};
 pub(crate) use magnitude::Magnitude;
 
 use super::facts::{Operation, Recognised, SequenceOperation};
-use super::model::{Arm, Body, ConstId, Expr, ExprId, FnId, Range, TypeId};
+use super::model::{Arm, Body, ConstId, Expr, ExprId, FnId, Local, Range, TypeId};
 use super::program::Program;
 use super::{Bounds, ConstantView, TypeShape};
-use crate::float::Format;
+use crate::float::{Float, Format, Operation as FloatOp};
 
-/// What is known of floats: what each float operation returns and what
-/// each definition is passed.
+/// What is known of floats: what each float operation returns, what each
+/// definition is passed, and which products' errors split exactly.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct FloatRanges {
+pub struct FloatRanges {
     results: Vec<Option<(Format, Magnitude)>>,
     parameters: Vec<Vec<Option<(Format, Magnitude)>>>,
+    splits: Vec<Option<ExactSplit>>,
+}
+
+/// A product's error whose factors are proven to be where Dekker's product
+/// computes it exactly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExactSplit {
+    /// A local in scope holding the product, rounded.
+    pub product: Option<Local>,
 }
 
 impl FloatRanges {
+    /// Whether the product's error `id` computes splits exactly.
+    #[must_use]
+    pub fn exact_split(&self, id: ExprId) -> Option<ExactSplit> {
+        self.splits.get(id.index()).copied().flatten()
+    }
+
     /// What the float operation `id` calls returns, and its format.
     pub(crate) fn result(&self, id: ExprId) -> Option<(Format, Magnitude)> {
         self.results.get(id.index()).copied().flatten()
@@ -53,18 +70,29 @@ pub(crate) fn analyze(
     analysis.settle();
     // An expression can stand in more than one place, and holds for all.
     let mut results: Vec<Option<(Format, Magnitude)>> = vec![None; program.exprs_count()];
+    let mut splits: Vec<Option<Option<ExactSplit>>> = vec![None; program.exprs_count()];
     for id in program.function_ids() {
-        for (expr, format, magnitude) in analysis.walk(id).results {
+        let walked = analysis.walk(id);
+        for (expr, format, magnitude) in walked.results {
             let result = &mut results[expr.index()];
             *result = Some((
                 format,
                 result.map_or(magnitude, |(_, earlier)| earlier.join(magnitude)),
             ));
         }
+        for (expr, split) in walked.splits {
+            let verdict = &mut splits[expr.index()];
+            *verdict = Some(verdict.map_or(split, |earlier| {
+                earlier.zip(split).map(|(a, b)| ExactSplit {
+                    product: a.product.filter(|&product| b.product == Some(product)),
+                })
+            }));
+        }
     }
     FloatRanges {
         results,
         parameters: parameters(program, recognised, &analysis.parameters),
+        splits: splits.into_iter().map(Option::flatten).collect(),
     }
 }
 
@@ -347,6 +375,8 @@ enum Value {
     List(ConstId),
     /// What is left of a constant list after dropping some of its elements.
     Dropped(ConstId),
+    /// The rounded product of two values, as a format.
+    Product(Format, usize, usize),
     Other,
 }
 
@@ -355,6 +385,7 @@ struct Walked {
     calls: Vec<(FnId, Vec<Magnitudes>)>,
     result: Option<Magnitudes>,
     results: Vec<(ExprId, Format, Magnitude)>,
+    splits: Vec<(ExprId, Option<ExactSplit>)>,
 }
 
 struct Walk<'a, 'b> {
@@ -475,13 +506,7 @@ impl<'a> Walk<'a, '_> {
             .collect();
         let recognised = self.analysis.recognised;
         if let Some(float) = recognised.floats[callee.index()] {
-            let operands: Vec<_> = args
-                .iter()
-                .map(|&arg| self.magnitudes[arg].of(float.format))
-                .collect();
-            let result = magnitude::after(float.operation, float.format, &operands);
-            self.walked.results.push((id, float.format, result));
-            return self.add(Value::Other, Magnitudes::only(float.format, result));
+            return self.float(id, float, &args, scope);
         }
         if let (Some(operation), &[a, b]) = (recognised.operations[callee.index()], &args[..]) {
             let value = self.add(Value::Natural(operation, a, b), Magnitudes::ANY);
@@ -503,6 +528,38 @@ impl<'a> Walk<'a, '_> {
         }
         let result = self.analysis.results[callee.index()].magnitudes;
         self.add(Value::Other, result)
+    }
+
+    fn float(&mut self, id: ExprId, float: Float, args: &[usize], scope: &[usize]) -> usize {
+        let operands: Vec<_> = args
+            .iter()
+            .map(|&arg| self.magnitudes[arg].of(float.format))
+            .collect();
+        if float.operation == FloatOp::ProductError {
+            let split = (float.format == Format::Binary64
+                && operands[0].splits_exactly(operands[1]))
+            .then(|| ExactSplit {
+                product: self.product(float.format, args, scope),
+            });
+            self.walked.splits.push((id, split));
+        }
+        let result = magnitude::after(float.operation, float.format, &operands);
+        self.walked.results.push((id, float.format, result));
+        let value = match (float.operation, args) {
+            (FloatOp::Mul, &[a, b]) => Value::Product(float.format, a, b),
+            _ => Value::Other,
+        };
+        self.add(value, Magnitudes::only(float.format, result))
+    }
+
+    /// The local in scope holding the product of `factors`.
+    fn product(&self, format: Format, factors: &[usize], scope: &[usize]) -> Option<Local> {
+        let &[x, y] = factors else { return None };
+        let at = scope.iter().position(|&value| {
+            matches!(self.values[value], Value::Product(product, a, b)
+                if product == format && ((a, b) == (x, y) || (a, b) == (y, x)))
+        })?;
+        Some(Local::at(at))
     }
 
     /// The result of a small definition walked where it is called, on the
@@ -739,25 +796,32 @@ impl<'a> Walk<'a, '_> {
     /// The pattern narrowed, and each it was computed from that has the
     /// same exponent field there: one it keeps the bits of, or the one a
     /// choice returns where its other arms are constants outside the
-    /// fields.
+    /// fields, or outside what is already known of the choice.
     fn chain(&self, narrowing: &Narrowing) -> Vec<usize> {
         let format = narrowing.format;
-        let outside = |pattern: u128| {
-            let field = u64::try_from(pattern)
+        let outside = |pattern: u128, choice: usize| {
+            let Some(pattern) = u64::try_from(pattern)
                 .ok()
                 .filter(|&pattern| pattern <= format.greatest())
-                .map(|pattern| Magnitude::field_of(format, pattern));
-            field.is_some_and(|field| field < narrowing.least || field > narrowing.most)
+            else {
+                return false;
+            };
+            let field = Magnitude::field_of(format, pattern);
+            let known = self.magnitudes[choice].of(format);
+            field < narrowing.least
+                || field > narrowing.most
+                || known.meet(Magnitude::of_pattern(format, pattern)) == Magnitude::NOTHING
         };
         let mut chain = vec![narrowing.pattern];
         let mut pattern = narrowing.pattern;
         loop {
             let next = match self.values[pattern] {
                 Value::Choice(choice) => {
-                    let mut returned = self.choices[choice]
-                        .iter()
-                        .copied()
-                        .filter(|&arm| !self.number(arm).is_some_and(outside));
+                    let mut returned = self.choices[choice].iter().copied().filter(|&arm| {
+                        !self
+                            .number(arm)
+                            .is_some_and(|number| outside(number, pattern))
+                    });
                     match (returned.next(), returned.next()) {
                         (Some(arm), None) if self.number(arm).is_none() => Some(arm),
                         _ => None,

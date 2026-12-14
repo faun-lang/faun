@@ -60,7 +60,10 @@ pub(super) fn recognise(program: &mut Program) {
         .filter_map(|id| {
             let print = fingerprint(program, id)?;
             let &(_, float) = known::KNOWN.iter().find(|(known, _)| *known == print)?;
-            (float.operation.arity() == program.params(id).len()).then_some((id, float))
+            (float.operation.arity() == program.params(id).len()
+                && !(program.without_floats()
+                    && float.operation == crate::float::Operation::ProductError))
+                .then_some((id, float))
         })
         .collect();
     for (id, float) in found {

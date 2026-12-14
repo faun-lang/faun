@@ -117,7 +117,7 @@ fn extends_literal_join(
 }
 
 /// A target without native floating-point instructions uses the routine body,
-/// as does one without `fma` for it.
+/// as does one without a fused multiply-add for an operation that needs it.
 pub(super) fn float_here(
     facts: &barb::Facts,
     routines: &Routines,
@@ -125,22 +125,27 @@ pub(super) fn float_here(
 ) -> Option<barb::float::Float> {
     facts.float(id).filter(|float| {
         routines.floats()
-            && (float.operation != barb::float::Operation::Fma
-                || routines.fused() == crate::platform::Fused::Native)
+            && (!float.operation.is_fused() || routines.fused() == crate::platform::Fused::Native)
     })
 }
 
-/// A recognized `fma` that runs the instruction where the processor has
-/// it and its body elsewhere.
+/// A recognized operation that needs a fused multiply-add, which runs the
+/// instruction where the processor has it and its body elsewhere; and, on
+/// a target with floats but no fused multiply-add, a product's error, which
+/// machine lowering writes as Dekker's product.
 pub(super) fn float_detected(
     facts: &barb::Facts,
     routines: &Routines,
     id: barb::FnId,
 ) -> Option<barb::float::Float> {
+    use crate::platform::Fused;
     facts.float(id).filter(|float| {
         routines.floats()
-            && float.operation == barb::float::Operation::Fma
-            && routines.fused() == crate::platform::Fused::Detected
+            && match routines.fused() {
+                Fused::Detected => float.operation.is_fused(),
+                Fused::Software => float.operation == barb::float::Operation::ProductError,
+                Fused::Native => false,
+            }
     })
 }
 

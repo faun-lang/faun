@@ -371,7 +371,8 @@ Floats are recognized by their code instead. `F32` and `F64` are IEEE 754
 formats written in Faun over `U32` and `U64` patterns, and no equation says
 that a definition is IEEE 754's addition: recognizing correct rounding from
 a body is beyond any recognizer. So Barb knows the standard's `add`, `sub`,
-`mul`, `div`, `sqrt` and `fma` at each float's own type by fingerprint, a hash of
+`mul`, `div`, `sqrt` and `fma` at each float's own type, and
+`F64.product_error`, by fingerprint, a hash of
 their code and all the code they reach after canonicalizing. Nothing is
 taken from a name, and the frontend says nothing. The definitions stay and
 run wherever nothing faster does, on a target without float instructions
@@ -381,6 +382,11 @@ target have an instruction, as x86-64's FMA3, machine lowering keeps the
 body and branches on what the target's start found, unless the target is
 built for a level that has it (`--level x86-64-v3`). A level is a target of
 its own, from `Target::levels`, that differs only in `instructions`.
+Machine lowering writes a recognized `product_error` as the product and a
+fused multiply-subtract of it, and without one as its definition's test of
+the exponents and Dekker's product inline, calling the body only past
+Dekker's range. A target without float instructions leaves it
+unrecognized.
 
 ## Related
 

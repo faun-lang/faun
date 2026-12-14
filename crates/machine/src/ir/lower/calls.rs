@@ -185,33 +185,22 @@ impl Lowering<'_> {
                 let args = self.call_arguments(function, arguments, locals);
                 return ReturnValue::Value(LoweredValue::One(b.float(*float, &args)));
             }
-            &Callee::Detected {
-                float,
-                function: body,
-                available,
-            } => {
+            &Callee::Detected { float, fallback } => {
                 let args = self.call_arguments(function, arguments, locals);
-                let required = b.parameter_classes(body).to_vec();
-                let class = Class::fixed(float.format.bits());
-                let available = b.call(available, &[])[0];
-                let result = b.if_(
-                    available,
-                    &[class],
-                    |b| {
-                        let fused = b.float(float, &args);
-                        b.yield_(&[fused]);
-                    },
-                    |b| {
-                        let args: Vec<_> = args
-                            .iter()
-                            .zip(&required)
-                            .map(|(&arg, &required)| met(b, arg, required))
-                            .collect();
-                        let called = b.call(body, &args)[0];
-                        let called = met(b, called, class);
-                        b.yield_(&[called]);
-                    },
-                )[0];
+                let split =
+                    self.splits
+                        .exact_split(expr)
+                        .map_or(super::fused::Split::Tested, |split| {
+                            super::fused::Split::Proven {
+                                product: split.product.and_then(|local| {
+                                    match locals[local.index()].as_ref()?.values() {
+                                        &[product] => Some(product),
+                                        _ => None,
+                                    }
+                                }),
+                            }
+                        });
+                let result = super::fused::fused(b, float, &args, fallback, split);
                 return ReturnValue::Value(LoweredValue::One(result));
             }
             &Callee::WideFloat(routine) => {
