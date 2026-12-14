@@ -5,7 +5,7 @@ error: mismatched types
    |              --- ^ expected `Nat`, found `Str`
    |              |
    |              this method needs another type
-  ::: std/nat.fn:26:3
+  ::: std/nat.fn:32:3
    |
-26 |   add : (Nat, Nat) -> Nat
+32 |   add : (Nat, Nat) -> Nat
    |   ----------------------- method defined here

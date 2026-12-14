@@ -34,34 +34,41 @@ Slot(k, v) : [Filled(k, v), Removed].(
 # removed entries are compacted away when it does. The map carries the seed
 # every key's hashing starts from, which is the one thing `seeded` changes.
 Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
-  # The empty map.
+  # Returns the empty map.
+  #
+  # The same as `seeded(0)`.
   empty : Map(k, v)
   empty = seeded(0)
   expect Map.empty.is_empty()
 
-  # The empty map whose hashing begins from `seed`.
+  # Returns the empty map whose hashing begins from the seed.
   #
-  # Two maps with different seeds file the same keys under different digests
-  # and behave alike in every way a program can see; a seed drawn from the
-  # host as an effect is what makes a table's collisions unforeseeable to
-  # whoever chose its keys.
+  # Two maps with different seeds file the same keys under different digests,
+  # and behave alike in every way a program can see. A seed drawn from the host
+  # as an effect makes a table's collisions unforeseeable to whoever chose its
+  # keys.
   seeded : U64 -> Map(k, v)
   seeded(seed) -> Map({seed: seed, slots: [], index: List.repeat(0, 16), size: 0})
   expect Map.seeded(7).insert("a", 1) == Map.empty.insert("a", 1)
 
-  # Whether `map` has no entries.
+  # Returns whether the map has no entries.
   is_empty : Map(k, v) -> Bool
   is_empty(map) -> len(map) == 0
   expect !Map.of_list([("a", 1)]).is_empty()
   expect Map.of_list([("a", 1)]).remove("a").is_empty()
 
-  # The number of entries in `map`.
+  # Returns the number of entries.
+  #
+  # Each key counts once, however many times it was inserted. Takes constant
+  # time.
   len : Map(k, v) -> Nat
   len(Map({size, *})) -> size
   expect Map.of_list([("a", 1), ("b", 2), ("a", 3)]).len() == 2
 
-  # The value bound to `key` in `map`: `Ok(value)` when `key` is present;
-  # otherwise `Err(Missing)`.
+  # Returns the value bound to the key, or `Err(Missing)` when the key is not
+  # bound.
+  #
+  # Takes constant expected time. See also `contains`.
   get : (Map(k, v), k) -> Result(v, [Missing]) where Hashable(k)
   get(Map({seed, slots, index, *}), key) -> (
     position = slot_of(seed, index, slots, key)?
@@ -70,24 +77,32 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   expect Map.of_list([("a", 1)]).get("a") == Ok(1)
   expect Map.of_list([("a", 1)]).get("b") == Err(Missing)
 
-  # Whether `key` is bound in `map`.
+  # Returns whether the key is bound.
+  #
+  # Takes constant expected time. See also `get`.
   contains : (Map(k, v), k) -> Bool where Hashable(k)
   contains(Map({seed, slots, index, *}), key) -> slot_of(seed, index, slots, key).is_ok()
   expect Map.of_list([("a", 1)]).contains("a")
   expect !Map.of_list([("a", 1)]).contains("b")
 
-  # `map` with `value` bound to `key`, replacing any existing binding. An
-  # existing key keeps its place in insertion order and takes the new value.
+  # Returns the map with the key bound to the value, replacing any earlier
+  # value.
+  #
+  # A key already bound keeps its place in insertion order. A key not yet
+  # bound goes at the end. Takes constant expected time, with the index
+  # doubling now and then as the map grows. See also `update` and `update_or`.
   insert : (Map(k, v), k, v) -> Map(k, v) where Hashable(k)
   insert(Map({seed, slots, index, size}), key, value) ->
     replaced(slot_of(seed, index, slots, key), seed, slots, index, size, key, value)
   expect Map.empty.insert("a", 1).insert("b", 2).insert("a", 3).to_list() == [("a", 3), ("b", 2)]
+  expect Map.empty.insert("a", 1).get("a") == Ok(1)
 
-  # `map` with `change` applied to `key`'s value.
+  # Returns the map with a function applied to the value bound to the key.
   #
-  # The map is unchanged when `key` is absent, as `remove` leaves it. Reading, changing, and writing
-  # back is the common shape of a keyed edit, and doing it in one step means
-  # no caller has to name a value for a key that is not there.
+  # When the key is not bound, the map comes back unchanged. The value is
+  # read, changed and written back in one step, so a list there grows without
+  # being copied, and a map kept from before still holds the earlier value.
+  # See also `update_or`, which also binds a missing key.
   update : (Map(k, v), k, v -> v) -> Map(k, v) where Hashable(k)
   update(map, key, change) -> (
     Map({seed, slots, index, size}) = map
@@ -102,10 +117,11 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     before.get("a") == Ok([1]) & after.get("a") == Ok([1, 2])
   )
 
-  # `map` with `change` applied to `key`'s value, or to `missing`.
+  # Returns the map with a function applied to the value bound to the key, or
+  # to the default when the key is not bound.
   #
-  # It updates as Python's `defaultdict` does:
-  # `counts.update_or(word, 0, |count| count + 1)`.
+  # It counts and gathers as Python's `defaultdict` does. A key not yet bound
+  # goes at the end of insertion order. See also `update`.
   update_or : (Map(k, v), k, v, v -> v) -> Map(k, v) where Hashable(k)
   update_or(Map({seed, slots, index, size}), key, missing, change) -> slot_of(seed, index, slots, key) is (
     Ok(position) then Map({seed: seed, slots: edited(slots, position, key, change), index: index, size: size})
@@ -118,7 +134,12 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     before.to_list() == [("a", [1])] & after.to_list() == [("a", [1, 2]), ("b", [3])]
   )
 
-  # `map` without any binding for `key`; unchanged when `key` is absent.
+  # Returns the map without the key and its value.
+  #
+  # When the key is not bound, the map comes back unchanged. The other entries
+  # keep their order. A map that keys come into and go out of stays the size of
+  # what it holds, not of everything it ever held. Takes constant expected
+  # time.
   remove : (Map(k, v), k) -> Map(k, v) where Hashable(k)
   remove(map, key) -> (
     Map({seed, slots, index, size}) = map
@@ -132,13 +153,13 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   expect room(List.range(100).fold(Map.empty, |map, n| map.insert(n, n).remove(n))) == 16
 
 
-  # The entries of `map` in insertion order.
+  # Returns the map's entries as key and value pairs, in insertion order.
   to_list : Map(k, v) -> List((k, v))
   to_list(Map({slots, *})) -> slots.flat_map(filled)
   expect Map.of_list([("b", 2), ("a", 1)]).to_list() == [("b", 2), ("a", 1)]
 
-  # The map as the call building it is written, its entries in insertion
-  # order: `Map.of_list([("a", 1), ("b", 2)])`.
+  # Returns the `Map.of_list` call that builds the map, with its entries in
+  # insertion order.
   to_str : Map(k, v) -> Str where
     Printable(k),
     Printable(v)
@@ -146,72 +167,75 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   expect Map.of_list([("b", [1]), ("a", [])]).to_str() == "Map.of_list([(\"b\", [1]), (\"a\", [])])"
   expect Map.counted([0].drop(1)).to_str() == "Map.of_list([])"
 
-  # The keys of `map` in insertion order.
+  # Returns the map's keys, in insertion order.
   keys : Map(k, v) -> List(k)
   keys(map) -> to_list(map).map(|(key, _)| key)
   expect Map.of_list([("b", 2), ("a", 1)]).keys() == ["b", "a"]
 
-  # The values of `map` in insertion order.
+  # Returns the map's values, in the insertion order of their keys.
   values : Map(k, v) -> List(v)
   values(map) -> to_list(map).map(|(_, value)| value)
   expect Map.of_list([("b", 2), ("a", 1)]).values() == [2, 1]
 
-  # `map` with `change` applied to every value: the same keys, bound in the
-  # same order, read through a function rather than only read.
+  # Applies a function to every value, keeping the keys and their order.
   #
-  # `map.map_values(change).values()` is `map.values().map(change)`, and the
-  # keys come back unchanged. Nothing is rehashed — changing a value cannot
-  # move a key — so the index the lookup reads is carried over untouched.
+  # Nothing is rehashed, since a value cannot move a key. Takes time
+  # proportional to the number of entries.
   map_values : (Map(k, v), v -> w) -> Map(k, w)
   map_values(Map({seed, slots, index, size}), change) ->
     Map({seed: seed, slots: slots.map(|slot| value_changed(slot, change)), index: index, size: size})
   expect Map.of_list([("a", 1), ("b", 2)]).map_values(|n| n * 10).to_list() == [("a", 10), ("b", 20)]
+  expect Map.of_list([("a", 1)]).map_values(|n| n.to_str()).get("a") == Ok("1")
 
-  # The result of combining the entries of `map` in insertion order,
-  # beginning with `initial`, each entry as its key and value.
+  # Combines the entries in insertion order, starting from an initial value.
+  #
+  # The function takes the accumulator, a key and its value, and returns the
+  # next accumulator. An empty map gives the initial value. Takes time
+  # proportional to the number of entries.
   fold : (Map(k, v), a, (a, k, v) -> a) -> a
   fold(Map({slots, *}), initial, combine) -> fold_slots(slots, initial, combine)
   expect Map.of_list([("b", 2), ("a", 1)]).fold("", |text, key, _| text.concat(key)) == "ba"
   expect Map.of_list([("a", 1), ("b", 2)]).fold(0, |total, _, n| total + n) == 3
+  expect Map.empty.fold(7, |total, _, n| total + n) == 7
 
-  # The map binding each entry of `entries`, later entries winning as
-  # repeated `insert` calls would.
+  # Returns a map of the list's key and value pairs.
+  #
+  # When a key repeats, the later value wins, as with repeated `insert`, and
+  # the key keeps the place of its first appearance.
   of_list : List((k, v)) -> Map(k, v) where Hashable(k)
   of_list(entries) -> entries.fold(empty, |built, (key, value)| insert(built, key, value))
   expect Map.of_list([("a", 1), ("b", 2), ("a", 3)]).to_list() == [("a", 3), ("b", 2)]
+  expect Map.of_list([("b", 1), ("a", 2), ("b", 3)]).keys() == ["b", "a"]
 
-  # The elements of `values` gathered by `key`: each element in the group
-  # its key names, the groups in the order their keys first appear, and the
-  # elements within a group in the order they are read. The map's insertion
-  # order is what makes both of those statable rather than incidental.
+  # Groups the list's elements by a key function.
   #
-  # Nothing is lost and nothing is duplicated: `Map.grouped(values, key)
-  # .values().flatten()` is `values` reordered by where each key first
-  # appears and stable within a group, and its `len()` is how many distinct
-  # keys there are. Each group is built by prepending and turned round at
-  # the end, so gathering does no work proportional to what a group already
-  # holds.
+  # Each key is bound to the elements that give it, in the order of the list,
+  # and the keys are in the order they first appear. Each element lands in
+  # exactly one group, so the map's length is the number of distinct keys.
+  # Takes time proportional to the list's length. See also `counted`.
   grouped : (List(v), v -> k) -> Map(k, List(v)) where Hashable(k)
   grouped(values, key) -> (
     gathered = values.fold(empty, |table, value| update_or(table, key(value), [], |group| [value, *group]))
     map_values(gathered, .reverse())
   )
   expect Map.grouped([1, 2, 3, 4, 5], |n| n % 2).to_list() == [(1, [1, 3, 5]), (0, [2, 4])]
+  expect Map.grouped(["apple", "bean", "avocado"], |word| word.len() > 4).get(True) == Ok(["apple", "avocado"])
 
-  # How many times each of `values` occurs.
+  # Counts how many times each element of the list occurs.
   #
-  # As Python's `Counter` counts, each value is a key, in the order it first
-  # appears, bound to its count. A value that never occurs is missing, so
-  # `get(value).ok_or(0)` reads it.
+  # The keys are in the order each element first appears, as with Python's
+  # `Counter`. An element that never occurs is not bound, so `get` with
+  # `ok_or(0)` reads its count. See also `grouped`.
   counted : List(k) -> Map(k, Nat) where Hashable(k)
   counted(values) -> values.fold(empty, |tally, value| update_or(tally, value, 0, |count| count + 1))
   expect Map.counted(["a", "b", "a"]).to_list() == [("a", 2), ("b", 1)]
   expect Map.counted([0].drop(1)).is_empty()
+  expect Map.counted(["a"]).get("z").ok_or(0) == 0
 
-  # Whether `map` and `other` bind the same keys to equal values.
+  # Returns whether the two maps bind the same keys to equal values.
   #
-  # The order either was built in does not matter: every entry of one is
-  # found in the other, and the sizes agree. Linear in the size.
+  # Insertion order does not matter. Takes time proportional to the number of
+  # entries.
   equals : (Map(k, v), Map(k, v)) -> Bool where
     Hashable(k),
     Equatable(v)
