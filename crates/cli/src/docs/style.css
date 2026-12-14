@@ -134,13 +134,17 @@ pre {
 .definition { margin: 32px 0; }
 .definition .prose p:first-child { margin-top: 0; }
 .definition .signature { margin: 0; padding: 8px 12px; font-weight: 600; border-left: 3px solid var(--accent); }
-.source-link { position: absolute; right: 12px; top: 8px; font: 13px ui-monospace, monospace; color: var(--quiet); }
+/* Each sits on the signature's first line: its top padding, then a line as tall as the signature's. */
+.source-link { position: absolute; right: 12px; top: 8px; font: 13px/21px ui-monospace, monospace; color: var(--quiet); }
 .code { position: relative; }
 .code:has(.source-link) .signature { padding-right: 160px; }
-.anchor { position: absolute; left: -20px; top: 8px; color: var(--quiet); opacity: 0; }
+.anchor { position: absolute; left: -20px; top: 8px; line-height: 21px; color: var(--quiet); opacity: 0; }
 .code:hover .anchor, .anchor:focus { opacity: 1; }
 :target .signature { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
 
+
+.detail { color: var(--quiet); font-size: 15px; }
+.detail .prose p:first-child { margin-top: 8px; }
 
 details summary { cursor: pointer; color: var(--quiet); font-size: 14px; }
 details[open] summary { color: var(--text); }

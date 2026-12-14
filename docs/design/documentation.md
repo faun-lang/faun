@@ -45,14 +45,16 @@ The pages follow the root module's export list, in its order:
   methods.
 - **An exported module** gets a directory with pages of its own.
 
-Each definition is shown in the order its source writes it:
+Each definition is shown in this order:
 
-- **The comment directly above it,** with no blank line between. Code in
-  backquotes links to the definition it names, and on a type's page a bare
-  name finds the type's method first.
+- **The first paragraph of the comment directly above it,** with no blank
+  line between: a one-sentence summary of what it returns or does.
 - **Its signature, as written,** with each documented type linked to its
   page, and its whole source folded beneath. Faun definitions are short, so
   the source often says more than a comment could.
+- **The rest of the comment,** in quieter text: edge cases, cost and
+  related definitions. The summary stays beside the signature, and the
+  detail is there for whoever reads on.
 - **Its examples,** the `expect` lines directly beneath it, as `faun test`
   finds them ([modules](../language/forms/modules.md#examples)). They are
   shown as written, with no heading: `expect` already says what they are.
@@ -63,6 +65,9 @@ Each definition is shown in the order its source writes it:
   environment or from the git remote and a tag on the checked-out commit.
   A site built from no tag links to none, so a link never shows code other
   than the release's.
+
+Code in backquotes links to the definition it names, and on a type's page a
+bare name finds the type's method first.
 
 A public definition with no comment is a warning, so `--deny-warnings`
 keeps a package fully documented. A long comment begins with one sentence
