@@ -430,7 +430,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [3, 1, 2].sort() == [1, 2, 3]
   expect ["b", "B", "a"].sort() == ["B", "a", "b"]
 
-  # The elements in order of `key`, stable as `sort` is.
+  # The elements in order of `key`, stable as `sort` is. A key wrapped in
+  # `Descending` sorts greatest first.
   sort_on : (List(a), a -> k) -> List(a) where Ordered(k)
   sort_on(values, key) -> merge_sort(values, key)
   expect ["kiwi", "fig", "banana"].sort_on(.len()) == ["fig", "kiwi", "banana"]
