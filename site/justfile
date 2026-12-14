@@ -25,7 +25,7 @@ pages base_url: counts
     home="{{ base_url }}"
     : "${home:=$(sed -n 's/^base_url = "\(.*\)"/\1/p' site/config.toml)}"
     home="${home%/}"
-    python3 -B site/build.py "$commit"
+    python3 -B site/build.py
     cargo build --locked --release -q -p faun
     rm -rf site/static/std
     FAUN_STD=std "${CARGO_TARGET_DIR:-target}/release/faun" docs std/std.fn -o site/static/std \

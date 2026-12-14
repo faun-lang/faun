@@ -19,6 +19,5 @@ fuzz-findings/
 /site/*.html
 /site/*.js
 /site/*.css
-/site/content/
 /site/data.json
 /site/static/std/

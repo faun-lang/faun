@@ -8,18 +8,16 @@
     <meta name="description" content="{{ config.description }}">
     <link rel="icon" href="{{ get_url(path='std/favicon.svg') }}" type="image/svg+xml">
     <link rel="stylesheet" href="{{ get_url(path='site.css') }}">
-    {% block head %}{% endblock %}
   </head>
   <body>
-    <header class="masthead">
-      <a class="name" href="{{ get_url(path='@/_index.md') }}">faun</a>
+    <header>
+      <a class="name" href="{{ get_url(path='@/_index.md') }}">Faun</a>
       <nav>
-        <a href="{{ get_url(path='@/overview.md') }}">overview</a>
-        <a href="{{ get_url(path='@/guide/_index.md') }}">guide</a>
-        <a href="{{ get_url(path='std/index.html') }}">std</a>
-        <a href="{{ get_url(path='@/examples.md') }}">examples</a>
-        <a href="{{ get_url(path='@/history.md') }}">history</a>
-        <a href="{{ data.repository }}">github</a>
+        <a href="{{ get_url(path='@/guide.md') }}">Guide</a>
+        <a href="{{ get_url(path='@/examples.md') }}">Examples</a>
+        <a href="{{ get_url(path='std/index.html') }}">Standard library</a>
+        <a href="{{ get_url(path='@/history.md') }}">History</a>
+        <a href="{{ data.repository }}">GitHub</a>
       </nav>
     </header>
     {% block content %}{% endblock %}
