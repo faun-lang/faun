@@ -455,6 +455,7 @@ fn run_forest(body: &str, input: &[u8]) -> support::Called {
 fn forest_shares_only_unchanged_prefixes() {
     use support::emitted::{Emitted, Pattern, Stage};
 
+    // Consume a delimiter so Barb leaves the prefix for the forest pass.
     let text = FOREST
         .replace("Number(Nat)", "Text(List(U8))")
         .replace(
@@ -462,7 +463,7 @@ fn forest_shares_only_unchanged_prefixes() {
             "form([' ', *rest]) -> form(rest)
              form(text) -> (
                name = text.take_while(|byte| byte != ' ' & byte != '(' & byte != ')')
-               Ok((Text(name), text.drop(name.len())))
+               Ok((Text(name), text.drop(name.len() + 1)))
              )",
         )
         .replace(
@@ -480,7 +481,8 @@ fn forest_shares_only_unchanged_prefixes() {
     assert!(appends(&changed) > 1);
     for (program, expected) in [(&source, "1036"), (&changed, "1046")] {
         let package = support::Package::new("prefix", program);
-        let run = support::run_counting_calls(&package.entry(), b"(aa bb cc dd ee ff gg hh ii jj)");
+        let run =
+            support::run_counting_calls(&package.entry(), b"(aa bb cc dd ee ff gg hh ii jj )");
         assert_eq!(run.status, 0);
         assert_eq!(run.written.trim(), expected);
     }
@@ -631,7 +633,7 @@ const DIGIT_FORM: &str = "
     form(text is [first, *_]) if first.is_digit() then (
       digits = text.take_while(.is_digit())
       value = digits.fold(0, |n, digit| n * 10 + (digit - '0').to_nat())
-      Ok((Number(value), text.drop(digits.len())))
+      Ok((Number(value), text.drop(digits.len() + 1)))
     )
     form([_, *rest]) -> form(rest)
 ";
@@ -650,13 +652,20 @@ fn run_digit_forest(form: &str, input: &[u8]) -> support::Called {
 
 #[test]
 fn digit_scans_reuse_a_workspace_and_can_outgrow_it() {
-    let called = run_digit_forest(DIGIT_FORM, b"1 1111111111111111111111111111111111111111 2");
+    let input = b"1 1111111111111111111111111111111111111111 2";
+    let called = run_digit_forest(DIGIT_FORM, input);
     assert_eq!(called.status, 0);
     assert_eq!(
         called.written.trim(),
         "1111111111111111111111111111111111111114"
     );
     assert_eq!(called.calls_to("destination.scratch"), 3, "{called:?}");
+
+    let split = DIGIT_FORM.replace("digits.len() + 1", "digits.len()");
+    let shared = run_digit_forest(&split, input);
+    assert_eq!(shared.status, 0);
+    assert_eq!(shared.written, called.written);
+    assert_eq!(shared.calls_to("destination.scratch"), 0, "{shared:?}");
 }
 
 #[test]
