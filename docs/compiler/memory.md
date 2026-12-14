@@ -142,7 +142,8 @@ A program that runs out of memory exits with status 2. A program whose
 calls go deeper than its stack exits with status 3, and writes `stack
 overflow` to standard error where there is one. A program without recursion
 whose calls could go that deep on the 6502 or the MKR WiFi 1010 is rejected
-when it is built.
+when it is built. So is a list literal with more elements than any list on
+the target holds, 65,534 on the 6502, and the error points at the literal.
 
 ## Writing in place
 
