@@ -180,7 +180,8 @@ impl Library {
     /// Serializing a checked library to memory cannot fail.
     fn write(mut self) -> Vec<u8> {
         self.types.environment.close();
-        postcard::to_allocvec(&self).expect("a library is written to memory")
+        check::Ty::in_snapshot(|| postcard::to_allocvec(&self))
+            .expect("a library is written to memory")
     }
 
     /// Reads snapshots created by [`Self::write`].
@@ -188,7 +189,7 @@ impl Library {
     /// # Errors
     /// Reports an unreadable snapshot.
     fn read(snapshot: &[u8]) -> Result<Self, Diagnostic> {
-        postcard::from_bytes(snapshot).map_err(|error| {
+        check::Ty::in_snapshot(|| postcard::from_bytes(snapshot)).map_err(|error| {
             Diagnostic::new(format!(
                 "the standard library's snapshot is unreadable: {error}"
             ))
@@ -219,7 +220,7 @@ mod tests {
         let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
         let checked = library.types.typed.clone();
         let entry =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/benchmarks-game/n-body/main.fn");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/nbody-untyped/main.fn");
         let LoadedWithLibrary {
             loaded,
             names,

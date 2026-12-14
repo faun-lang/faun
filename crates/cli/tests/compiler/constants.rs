@@ -47,6 +47,18 @@ struct Found {
     taken: bool,
 }
 
+/// The parameter a field passed on its own was a field of: `map.closed`
+/// for `map.closed.2`.
+fn unpacked(name: &str) -> &str {
+    let mut name = name;
+    while let Some((owner, field)) = name.rsplit_once('.')
+        && field.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        name = owner;
+    }
+    name
+}
+
 fn find_name(program: &barb::Program, name: &str) -> Found {
     let defined = program
         .function_ids()
@@ -54,7 +66,7 @@ fn find_name(program: &barb::Program, name: &str) -> Found {
     let taken = program.function_ids().any(|id| {
         program
             .parameter_names(id)
-            .any(|parameter| parameter == name)
+            .any(|parameter| unpacked(parameter) == name)
     });
     Found { defined, taken }
 }
@@ -274,6 +286,7 @@ fn merges_identical_closed_calls() {
     let constants: std::collections::BTreeSet<&str> = program
         .function_ids()
         .flat_map(|id| program.parameter_names(id))
+        .map(unpacked)
         .filter(|name| name.ends_with(".closed"))
         .collect();
     assert_eq!(constants.len(), 1, "{constants:?}");

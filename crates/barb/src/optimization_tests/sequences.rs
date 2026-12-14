@@ -789,6 +789,123 @@ fn keeps_reversal_of_run_after_or_onto_a_list() {
     }
 }
 
+/// Declare `update(xs, i)`: the element at `i` written back where it was
+/// read, then written again with `change` of it.
+fn update(
+    p: &mut Program,
+    list: TypeId,
+    nat: TypeId,
+    change: impl Fn(&mut Builder, Atom) -> Atom,
+) -> FnId {
+    let drop = crate::sequence::write_drop(p, list, nat);
+    let replace = crate::sequence::write_replace(p, list, nat);
+    let nil = p.ctor_at(list, 0);
+    let update = p.declare("update", &[list, nat], list);
+    p.define(update, |b, args| {
+        let (xs, at) = (args[0], args[1]);
+        let rest = b.call(drop, &[xs, at]);
+        b.match_(rest, list, |b, ctor, fields| {
+            if ctor == nil {
+                return xs;
+            }
+            let kept = b.call(replace, &[xs, at, fields[0]]);
+            let changed = change(b, fields[0]);
+            b.call(replace, &[kept, at, changed])
+        })
+    });
+    update
+}
+
+fn named_calls(p: &Program, id: FnId, name: &str) -> usize {
+    callees(p, id)
+        .into_iter()
+        .filter(|&called| p.name(p.function(called).name) == name)
+        .count()
+}
+
+/// An element of a list of lists, written back before it is changed, is
+/// taken out: a constant is left in its place.
+#[test]
+fn leaves_constant_where_element_was_read() {
+    let (mut p, w) = walks();
+    let rows = p.declare_type("Rows");
+    p.define_type(
+        rows,
+        &[
+            constructor("Nil", &[]),
+            constructor("Cons", &[w.list, rows]),
+        ],
+    );
+    let update = update(&mut p, rows, w.nat, |b, row| {
+        let zero = b.con(w.zero, &[]);
+        b.con(w.cons, &[zero, row])
+    });
+    crate::fixture::enter(&mut p, &[update]);
+    validate(&p).unwrap();
+    let original = p.clone();
+    crate::vacate::vacated(&mut p);
+    validate(&p).unwrap();
+    assert_eq!(named_calls(&p, update, "vacate"), 1, "{}", p.render());
+    let (nil, cons) = (p.ctor_at(rows, 0), p.ctor_at(rows, 1));
+    let table = |values: &[&[u64]]| {
+        values.iter().rev().fold(Value(nil, vec![]), |rest, row| {
+            Value(cons, vec![w.list_of(&original, row), rest])
+        })
+    };
+    for (values, index) in [
+        (&[][..], 0),
+        (&[&[4][..]][..], 0),
+        (&[&[4][..], &[5, 6][..]][..], 1),
+        (&[&[4][..], &[5, 6][..]][..], 2),
+    ] {
+        let args = vec![table(values), crate::tests::nat(&original, w.nat, index)];
+        let expected = run(&original, update, args.clone(), &mut vec![]);
+        assert_eq!(run(&p, update, args, &mut vec![]), expected);
+    }
+}
+
+/// A list of numbers has nothing to take out, so the write back is dropped;
+/// a write of something other than the element read stays.
+#[test]
+fn drops_write_back_of_a_number_and_keeps_other_writes() {
+    let (mut p, w) = walks();
+    let update = update(&mut p, w.list, w.nat, |b, n| b.con(w.succ, &[n]));
+    let other = update_other(&mut p, &w);
+    crate::fixture::enter(&mut p, &[update, other]);
+    let original = p.clone();
+    crate::vacate::vacated(&mut p);
+    validate(&p).unwrap();
+    assert_eq!(named_calls(&p, update, "vacate"), 0);
+    assert_eq!(named_calls(&p, update, "replace"), 1, "{}", p.render());
+    assert_eq!(named_calls(&p, other, "replace"), 2);
+    let args = vec![
+        w.list_of(&original, &[4, 5]),
+        crate::tests::nat(&original, w.nat, 1),
+    ];
+    let expected = run(&original, update, args.clone(), &mut vec![]);
+    assert_eq!(run(&p, update, args, &mut vec![]), expected);
+}
+
+/// Writes the element read at `i` to `i + 1`: not where it was read.
+fn update_other(p: &mut Program, w: &Walks) -> FnId {
+    let drop = crate::sequence::write_drop(p, w.list, w.nat);
+    let replace = crate::sequence::write_replace(p, w.list, w.nat);
+    let other = p.declare("other", &[w.list, w.nat], w.list);
+    p.define(other, |b, args| {
+        let (xs, at) = (args[0], args[1]);
+        let rest = b.call(drop, &[xs, at]);
+        b.match_(rest, w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return xs;
+            }
+            let next = b.con(w.succ, &[at]);
+            let kept = b.call(replace, &[xs, next, fields[0]]);
+            b.call(replace, &[kept, at, fields[0]])
+        })
+    });
+    other
+}
+
 /// A list reversed onto nothing and read once, by a reversal onto another,
 /// is never built: the two are one prepend in order.
 #[test]

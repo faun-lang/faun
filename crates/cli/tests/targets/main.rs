@@ -1,6 +1,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod float_signs;
 mod found;
 mod host_surface;
 mod loops_6502;

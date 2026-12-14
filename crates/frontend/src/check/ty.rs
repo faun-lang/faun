@@ -21,7 +21,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::{LazyLock, Mutex};
 
 use rustc_hash::FxHashMap as HashMap;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
+
+mod snapshot;
 
 use crate::Symbol;
 
@@ -298,54 +300,5 @@ impl Hash for Ty {
 impl fmt::Debug for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.view().fmt(f)
-    }
-}
-
-/// A type as a snapshot writes it: its whole structure, which reading it
-/// back makes again, or finds made.
-#[derive(Serialize, Deserialize)]
-enum Wire {
-    Var(u32),
-    Rigid(u32),
-    Named(Symbol, Vec<Ty>),
-    Function(Vec<Ty>, Arrow, Ty),
-    Variants(Vec<(Symbol, Vec<Ty>)>, Option<Ty>),
-    Record(Vec<(Symbol, Ty)>, Option<Ty>),
-    Tuple(Vec<Ty>),
-}
-
-impl Serialize for Ty {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let wire = match self.view() {
-            View::Var(index) => Wire::Var(index),
-            View::Rigid(index) => Wire::Rigid(index),
-            View::Named(name, arguments) => Wire::Named(name, arguments.to_vec()),
-            View::Function(parameters, result) => {
-                Wire::Function(parameters.to_vec(), self.arrow(), result)
-            }
-            View::Variants(tags, tail) => Wire::Variants(
-                tags.iter()
-                    .map(|(name, fields)| (*name, fields.to_vec()))
-                    .collect(),
-                tail,
-            ),
-            View::Record(fields, tail) => Wire::Record(fields.to_vec(), tail),
-            View::Tuple(members) => Wire::Tuple(members.to_vec()),
-        };
-        wire.serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for Ty {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(match Wire::deserialize(deserializer)? {
-            Wire::Var(index) => Self::var(index),
-            Wire::Rigid(index) => Self::rigid(index),
-            Wire::Named(name, arguments) => Self::named(name, arguments),
-            Wire::Function(parameters, arrow, result) => Self::function(parameters, arrow, result),
-            Wire::Variants(tags, tail) => Self::variants(tags, tail),
-            Wire::Record(fields, tail) => Self::record(fields, tail),
-            Wire::Tuple(members) => Self::tuple(members),
-        })
     }
 }

@@ -132,6 +132,21 @@ impl Checker<'_> {
 
     /// Point at the field whose value has another type, or at a copied value
     /// that is not a record.
+    /// The record a record wrapper holds, which `{x: 1, *wrapped}` copies.
+    /// The update is a plain record; the program wraps it again itself.
+    fn record_in_wrapper(&mut self, ty: Ty) -> Option<Ty> {
+        let View::Named(owner, _) = self.env.infer.resolve(ty).view() else {
+            return None;
+        };
+        let constructor = self.env.record_wrappers.get(&owner)?;
+        let scheme = self.env.constructors.get(constructor)?.clone();
+        let View::Function([record], built) = self.env.infer.instantiate(&scheme).view() else {
+            return None;
+        };
+        self.env.infer.unify(built, ty).ok()?;
+        Some(*record)
+    }
+
     fn update_mismatch(
         &self,
         ModuleSite { module, span }: ModuleSite,
@@ -387,7 +402,6 @@ impl Checker<'_> {
                     span,
                     label: *label,
                     ty,
-                    resolved: false,
                 });
                 Ok(ty)
             }
@@ -500,7 +514,8 @@ impl Checker<'_> {
             }
             // An update must preserve the record's field names and field types.
             h::ExprKind::Update(base, fields) => {
-                let updated = self.expr(module, base, locals)?;
+                let base_ty = self.expr(module, base, locals)?;
+                let updated = self.record_in_wrapper(base_ty).unwrap_or(base_ty);
                 let copied = TypedSpan {
                     span: base.span,
                     ty: updated,
@@ -536,7 +551,7 @@ impl Checker<'_> {
                     let message = format!("this lambda's parameter cannot test a {test}");
                     return Err(PassError::at(module, expression.span, message)
                         .note("a test can fail, and a lambda has no other clause")
-                        .help("name the argument and match it: `|value| value is (… then …)`"));
+                        .help("name the argument and test it on a line of its body: `value is P else return …`, or match it: `value is (… then …)`"));
                 }
                 let parameters: Vec<_> = patterns.iter().map(|_| self.env.infer.fresh()).collect();
                 let mut bound = Vec::new();

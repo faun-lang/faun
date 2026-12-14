@@ -60,9 +60,7 @@ choice open, use SHA-256.
 
 The library is written as FIPS 180-4 teaches the algorithm: each block
 split into 16 words, grown to 64, and mixed by 64 rounds into eight words
-of state. The [ratchet](../../../eval/RATCHET.md) measures it against a
-plain C twin, in
-[`eval/workloads/sha256`](../../../eval/workloads/sha256).
+of state.
 
 ## Examples
 

@@ -106,7 +106,12 @@ MEMORY = 256 << 20
 FUEL = 200_000_000_000
 CYCLES = 4_000_000_000
 
-GAME = ROOT / "eval/benchmarks-game"
+# A checkout of faun-lang/examples, the flake's `examples` input, which the
+# eval shell names. Its benchmarks are measured from there, so that each is
+# written once; these are the suites they sit in.
+EXAMPLES = Path(os.environ.get("FAUN_EXAMPLES", ROOT.parent / "examples"))
+GAME = EXAMPLES / "suites/benchmarks-game"
+FORMATS = EXAMPLES / "suites/formats"
 KERNELS = ROOT / "eval/workloads"
 # Read probes from the evaluator's export so a candidate cannot score itself.
 PROBES = ROOT / "eval/probes"
@@ -133,7 +138,6 @@ class Workload(NamedTuple):
     folder: Path
     input: str
     sizes: dict
-    step: int = 1
     libraries: tuple = ()
 
     @property
@@ -156,10 +160,9 @@ WORKLOADS = [
     Workload("fasta", GAME, "argument", sizes(100_000, 100_000, 50)),
     Workload("k-nucleotide", GAME, "fasta", sizes(2500, 1000, 100)),
     Workload("mandelbrot", GAME, "argument", sizes(400, 12, 4)),
-    Workload("md5", GAME, "bytes", sizes(1 << 20, 1 << 18, 256)),
+    Workload("md5", FORMATS, "bytes", sizes(1 << 20, 1 << 18, 256)),
     Workload("n-body", GAME, "argument", sizes(200_000, 50, 2)),
-    # The C twin leaves out a last line of fewer than ten digits.
-    Workload("pidigits", GAME, "argument", sizes(500, 300, 20), 10, ("-lgmp",)),
+    Workload("pidigits", GAME, "argument", sizes(500, 300, 20)),
     Workload("spectral-norm", GAME, "argument", sizes(300, 6, 2)),
     Workload("checksum", KERNELS, "bytes", sizes(1 << 22, 1 << 20, 1024)),
     # Its table is a top-level constant, which the compiler works out again
@@ -167,17 +170,17 @@ WORKLOADS = [
     # sizes keep that to a fraction of a second, and a fix shows as a gain.
     Workload("crc32", KERNELS, "bytes", sizes(1 << 13, 1 << 11, 16)),
     Workload("collatz", KERNELS, "argument", sizes(20_000, 10_000, 100)),
-    # The sha256 library's one-shot digest, read whole: hashing in pieces as
-    # it is read, md5's way, makes an image too large for the 6502.
-    Workload("sha256", KERNELS, "bytes", sizes(1 << 20, 1 << 18, 256)),
+    # SHA-256's one-shot digest, read whole: hashing in pieces as it is
+    # read, md5's way, makes an image too large for the 6502.
+    Workload("sha256", FORMATS, "bytes", sizes(1 << 20, 1 << 18, 256)),
     Workload("inflate", KERNELS, "argument", sizes(100_000, 30_000, 200)),
     # The png library through a round trip; its twin compresses with zlib,
     # which only the x86-64 twin links, and its image is far past the 6502's
     # 64 KiB, so there it counts by where its image would end.
-    Workload("png", KERNELS, "argument", sizes(256, 128, 8), 1, ("-lz",)),
+    Workload("png", KERNELS, "argument", sizes(256, 128, 8), ("-lz",)),
     # The gzip library's round trip; the C twin is zlib's, which there is
     # none of beyond x86-64.
-    Workload("gzip", KERNELS, "bytes", sizes(1 << 19, 1 << 17, 256), 1, ("-lz",)),
+    Workload("gzip", KERNELS, "bytes", sizes(1 << 19, 1 << 17, 256), ("-lz",)),
     # Through the chess library; its image is too large for the 6502 today,
     # so there it counts by where its image would end.
     Workload("perft", KERNELS, "argument", sizes(3, 3, 1)),
@@ -472,7 +475,9 @@ def c_build(target, workload, directory, reference):
     directory.mkdir(parents=True, exist_ok=True)
     # cl65 leaves its object files beside the source, so compile a copy.
     copy = directory / f"{workload.name}-source"
-    shutil.copytree(workload.home, copy)
+    # Writable, as a program from the Nix store is not.
+    shutil.copytree(workload.home, copy, copy_function=shutil.copyfile)
+    copy.chmod(0o755)
     command, image = c_command(
         target, workload, copy / "main.c", directory / workload.name
     )
@@ -733,10 +738,9 @@ def same_work(incumbent, candidate):
 
 
 def again_size(workload, target):
-    """The size a cell's memory is measured at again: AGAIN of its own, in
-    the workload's steps, and at least one."""
-    step = workload.step
-    return max(step, int(workload.sizes[target] * AGAIN) // step * step)
+    """The size a cell's memory is measured at again: AGAIN of its own, and
+    at least one."""
+    return max(1, int(workload.sizes[target] * AGAIN))
 
 
 def measure_again(cells, oracle, workloads, jobs):
@@ -826,6 +830,17 @@ def is_disputed(cell):
 def cell_changes(cells, estimates):
     changes, broken = [], []
     for (target, name), sides in sorted(cells.items()):
+        # A program either side's compiler cannot build fails the run: the
+        # programs are updated for a change of syntax before it merges.
+        unbuilt = [
+            f"{label} {sides[label]['status']}"
+            for label in ("incumbent", "candidate")
+            if sides[label]["status"].startswith("build")
+        ]
+        if unbuilt:
+            where = {"target": target, "workload": name, "metric": "build"}
+            broken.append(where | {"status": ", ".join(unbuilt)})
+            continue
         for metric in METRICS:
             change = ratio(target, metric, sides["incumbent"], sides["candidate"])
             where = {"target": target, "workload": name, "metric": metric}
@@ -1278,9 +1293,9 @@ def measure(sides, seed, jobs, only, work):
     for workload in chosen:
         for target in workload.sizes:
             # A different size from the one measured, fresh with each seed.
-            most = workload.sizes[target] // workload.step
+            most = workload.sizes[target]
             drawn = random.Random(f"{seed}:{workload.name}:{target}")
-            checks[workload.name, target] = workload.step * drawn.randint(
+            checks[workload.name, target] = drawn.randint(
                 max(1, most // 3), max(1, most - 1)
             )
 
@@ -1631,6 +1646,7 @@ def evaluate(args):
             "candidate": candidate.describe(),
             "incumbent": incumbent.describe(),
             "machine": machine(),
+            "examples": str(EXAMPLES.resolve()),
             "tools": tools(work),
             "seed": seed,
             "rules": {

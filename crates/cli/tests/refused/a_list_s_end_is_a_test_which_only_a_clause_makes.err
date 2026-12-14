@@ -5,4 +5,4 @@ error: this lambda's parameter cannot test a list's end
   |                                                  ^^^^^^^^^^^
   |
   = note: a test can fail, and a lambda has no other clause
-  = help: name the argument and match it: `|value| value is (… then …)`
+  = help: name the argument and test it on a line of its body: `value is P else return …`, or match it: `value is (… then …)`

@@ -11,6 +11,70 @@ struct Program {
 
 const RUNNING: &[Program] = &[
     Program {
+        name: "an update copies a wrapped record's fields and is wrapped again",
+        source: "Scheduler : {queued: Nat, held: Nat}
+         Boxed(a) : {value: a, count: Nat}
+
+         bumped : Scheduler -> Scheduler
+         bumped(scheduler) -> Scheduler({queued: scheduler.queued + 1, *scheduler})
+
+         main! : Host => []
+         main!(host) -> (
+           s = bumped(bumped(Scheduler({queued: host.args.len(), held: 40})))
+           plain = {held: 2, *s}
+           boxed = Boxed({value: \"ab\", count: 1})
+           again = Boxed({count: boxed.count + 1, *boxed})
+           host.exit!(U8.of_nat(s.queued + s.held + plain.held * 40 + again.count * 10 + again.value.len()))
+         )",
+        expected: 145,
+    },
+    Program {
+        name: "a lambda bound to a name may name a parameter's whole and unpack it",
+        source: "Box : [Box(Nat)]
+         Pair : [Pair(Box, Nat)]
+
+         main! : Host => []
+         main!(host) -> (
+           open = |(b is Box(k), p is Pair(c is Box(j), n)), m| k + [b].map(|Box(z)| z).sum() + j * 10 + n + m + [p].map(|Pair(_, x)| x).sum() + [c].map(|Box(y)| y).sum()
+           host.exit!(U8.of_nat(open((Box(1), Pair(Box(2), 3)), host.args.len() + 4)))
+         )",
+        expected: 35,
+    },
+    Program {
+        name: "a lambda's parameters unpack wrappers as a clause's do",
+        source: "Box : [Box(Nat)]
+         Point : {x: Nat, y: Nat}
+         Pair : [Pair(Box, Point)]
+         Finder : [Finder(Str)].(
+           width : Finder -> Nat
+           width(Finder(text)) -> text.len() * 10
+         )
+
+         main! : Host => []
+         main!(host) -> (
+           n = host.args.len()
+           boxes = [Box(n), Box(2)].map(|Box(m)| m + 1).sum()
+           points = [Point({x: n, y: 3})].map(|Point({x, y})| x + y).sum()
+           nested = [(Pair(Box(4), Point({x: 5, y: 0})), n)].map(|(Pair(Box(a), Point({x, *})), b)| a + x + b).sum()
+           named = [Finder(\"ab\")].fold(0, |total, finder is Finder(text)| total + text.len() + finder.width())
+           host.exit!(U8.of_nat(boxes + points * 10 + nested + named))
+         )",
+        expected: 77,
+    },
+    Program {
+        name: "a lambda bound to a name is called and passed where it is used",
+        source: "main! : Host => []
+         main!(host) -> (
+           k = host.args.len() + 9
+           scaled = |v| v * 2 + k
+           k = 0
+           pair = |(a, b), c| a * b + c
+           mapped = [1, 2].map(scaled)
+           host.exit!(U8.of_nat(mapped.sum() + scaled(3) + pair((2, 3), k) + [(1, 1)].map(|p| pair(p, 4)).sum()))
+         )",
+        expected: 53,
+    },
+    Program {
         name: "a list built with elements and lists after its rest joins them in order",
         source: "main! : Host => []
          main!(host) -> (

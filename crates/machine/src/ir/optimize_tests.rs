@@ -709,6 +709,99 @@ fn compares_operands_for_zero_difference() {
     }
 }
 
+/// `3109 ∸ e`, for `e` known only to be in `2151..4196`, with the monus
+/// under `e < 3109` or not.
+fn exponent_difference(e: u64, guarded: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let exponent = Class::Bounded(Bounds {
+            low: 2151,
+            high: Some(4196),
+        });
+        let difference = Class::Bounded(Bounds {
+            low: 0,
+            high: Some(958),
+        });
+        let e = unknown(b, exponent, e);
+        let top = b.constant(
+            Class::Bounded(Bounds {
+                low: 3109,
+                high: Some(3109),
+            }),
+            3109,
+        );
+        let answer = if guarded {
+            let below = b.compare(Relation::Less, e, top);
+            b.if_(
+                below,
+                &[Class::Word],
+                |b| {
+                    let held = b.binary_at(difference, Binary::Monus, top, e);
+                    let held = b.convert(Class::Word, held);
+                    b.yield_(&[held]);
+                },
+                |b| {
+                    let none = b.constant(Class::Word, 0);
+                    b.yield_(&[none]);
+                },
+            )[0]
+        } else {
+            let held = b.binary_at(difference, Binary::Monus, top, e);
+            b.convert(Class::Word, held)
+        };
+        b.ret(&[answer]);
+    });
+    p
+}
+
+/// A guarded monus becomes a subtraction. Its operands do not fit the
+/// difference's class, so it is computed wider and converted, in a class
+/// that holds the difference: `0..4196`, not the operands' `2151..4196`.
+#[test]
+fn subtracts_guarded_difference_below_its_operands() {
+    for e in [2151, 2152, 3000, 3108, 3109, 4196] {
+        let held = settled(&exponent_difference(e, true));
+        let monus = |op: &Op| {
+            matches!(
+                *op,
+                Op::Binary {
+                    op: Binary::Monus,
+                    ..
+                }
+            )
+        };
+        assert_eq!(count(&held, monus), 0, "{e}");
+        assert_eq!(
+            returns(&held),
+            BigUint::from(3109u64.saturating_sub(e)),
+            "{e}"
+        );
+    }
+}
+
+/// Without the guard the monus may stop at zero, so it stays one.
+#[test]
+fn keeps_unguarded_difference_a_monus() {
+    for e in [2151, 3108, 3109, 4196] {
+        let held = settled(&exponent_difference(e, false));
+        let monus = |op: &Op| {
+            matches!(
+                *op,
+                Op::Binary {
+                    op: Binary::Monus,
+                    ..
+                }
+            )
+        };
+        assert_eq!(count(&held, monus), 1, "{e}");
+        assert_eq!(
+            returns(&held),
+            BigUint::from(3109u64.saturating_sub(e)),
+            "{e}"
+        );
+    }
+}
+
 #[test]
 fn removes_lossless_conversion() {
     let (mut p, main) = test_support::program("main");
