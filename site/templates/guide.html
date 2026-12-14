@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<main class="text">
+  <h1>{{ section.title }}</h1>
+  {{ section.content | safe }}
+  {% for part in data.guide %}
+  <h2>{{ part.heading }}</h2>
+  <ul>
+    {% for note in part.notes %}<li><a href="{{ get_url(path='@/' ~ note.page) }}">{{ note.title }}</a></li>
+    {% endfor %}
+  </ul>
+  {% endfor %}
+</main>
+{% endblock %}

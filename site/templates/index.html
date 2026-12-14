@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}{{ config.title }}{% endblock %}
+{% block content %}
+{% set first = data.examples | first %}
+{% set example = first.programs | slice(start=1, end=2) | first %}
+<main class="text">
+  <h1>Faun</h1>
+  <p class="lead">{{ data.summary }}</p>
+  <ul class="tiles">
+    <li><a href="{{ get_url(path='@/overview.md') }}">Overview</a>: what stands out, what doesn't fit yet, and how to try it.</li>
+    <li><a href="{{ get_url(path='@/guide/_index.md') }}">Guide</a>: what Faun programs mean, and why the language is shaped as it is.</li>
+    <li><a href="{{ get_url(path='std/index.html') }}">Standard library</a>: every type and function, with its examples.</li>
+    <li><a href="{{ get_url(path='@/examples.md') }}">Examples</a>: small everyday programs, each measured against C, Rust and Go.</li>
+    <li><a href="{{ get_url(path='@/history.md') }}">History</a>: what each compiler does with them, commit by commit.</li>
+  </ul>
+  {% if example %}
+  <h2>{{ example.title }}</h2>
+  {{ example.readme | split(pat="\n\n") | first | markdown | safe }}
+  <pre class="faun"><code>{{ example.html | safe }}</code></pre>
+  <p class="muted"><a href="{{ get_url(path='@/examples.md') }}#{{ example.id }}">More examples</a></p>
+  {% endif %}
+</main>
+{% endblock %}
