@@ -99,7 +99,16 @@ It may stand wherever an expression may.
 
 - **`condition else return value`** continues where the condition is true,
   with its names in scope below, and returns from the clause where it is
-  false.
+  false. To do something before leaving, return a block: its effect
+  lines run, and its last value is returned:
+
+  ```text
+  x is Ok(v) else return (
+    host.println!("bad")
+    host.exit!(2)
+  )
+  ```
+
 - **`if condition return value`** returns where the condition is true. The
   names the condition binds are in scope in the returned value only.
 

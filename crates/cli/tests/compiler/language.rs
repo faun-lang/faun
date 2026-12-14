@@ -11,6 +11,18 @@ struct Program {
 
 const RUNNING: &[Program] = &[
     Program {
+        name: "a lambda bound to a name may name a parameter's whole and unpack it",
+        source: "Box : [Box(Nat)]
+         Pair : [Pair(Box, Nat)]
+
+         main! : Host => []
+         main!(host) -> (
+           open = |(b is Box(k), p is Pair(c is Box(j), n)), m| k + [b].map(|Box(z)| z).sum() + j * 10 + n + m + [p].map(|Pair(_, x)| x).sum() + [c].map(|Box(y)| y).sum()
+           host.exit!(U8.of_nat(open((Box(1), Pair(Box(2), 3)), host.args.len() + 4)))
+         )",
+        expected: 35,
+    },
+    Program {
         name: "a lambda's parameters unpack wrappers as a clause's do",
         source: "Box : [Box(Nat)]
          Point : {x: Nat, y: Nat}
@@ -30,6 +42,19 @@ const RUNNING: &[Program] = &[
            host.exit!(U8.of_nat(boxes + points * 10 + nested + named))
          )",
         expected: 77,
+    },
+    Program {
+        name: "a lambda bound to a name is called and passed where it is used",
+        source: "main! : Host => []
+         main!(host) -> (
+           k = host.args.len() + 9
+           scaled = |v| v * 2 + k
+           k = 0
+           pair = |(a, b), c| a * b + c
+           mapped = [1, 2].map(scaled)
+           host.exit!(U8.of_nat(mapped.sum() + scaled(3) + pair((2, 3), k) + [(1, 1)].map(|p| pair(p, 4)).sum()))
+         )",
+        expected: 53,
     },
     Program {
         name: "a list built with elements and lists after its rest joins them in order",

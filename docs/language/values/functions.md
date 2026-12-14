@@ -17,12 +17,18 @@ functions to [methods](../forms/methods.md).
   used by its name alone, at the top level, in a type's block or in a
   `where` bound, `a.zero : a`. A function needs a parameter: `zero() -> 0`
   is rejected, and so is the call `zero()` of a value.
-- **A lambda** is `|patterns| body`, written only as a call's argument. It
-  takes one parameter or more, and each is a pattern that matches every
-  value it can be passed, such as `|(a, b)|`, `|Box(n)|` or
-  `|f is Finder(s)|` ([pattern matching](../forms/pattern-matching.md)). It
-  reads the names around it and assigns none of them. `?` inside a lambda
-  returns from the lambda.
+- **A lambda** is `|patterns| body`, written as a call's argument or bound
+  to a name in a body. It takes one parameter or more, and each is a
+  pattern that matches every value it can be passed, such as `|(a, b)|`,
+  `|Box(n)|` or `|f is Finder(s)|`
+  ([pattern matching](../forms/pattern-matching.md)). It reads the names
+  around it and assigns none of them. `?` inside a lambda returns from the
+  lambda.
+- **A lambda bound to a name,** `scaled = |v| v * 2 + k`, is called,
+  `scaled(3)`, or passed, `xs.map(scaled)`, and used nowhere else. Each use
+  is the lambda written in its place, reading the names it read where it was
+  bound, so it costs what writing it there costs. It cannot call itself, and
+  it calls no effect, since a call of a name without `!` runs none.
 - **A lambda calls effects** only where the parameter it is passed for has
   a `=>` type ([effects](../forms/effects.md)).
 
@@ -41,7 +47,8 @@ tuple's position ([tuples](tuples.md)).
 A parameter may have a function type, and a call passes a named function, a
 constructor or a lambda there. Functions are second-class: a function is
 passed directly into a call and used nowhere else. A function cannot be
-bound to a name, stored in a list or a constructor, or returned.
+stored in a list or a constructor, or returned. A lambda bound to a name is
+not a function value: each use is the lambda written there.
 
 A function parameter whose type has `=>` is an effectful callback. Its
 rules, and why they stop short of effect polymorphism, are in
@@ -101,6 +108,22 @@ exhaustively. Each set of callbacks also costs a copy of the definition
 that takes it, so code grows with the number of distinct callbacks a
 program passes.
 
+### Why may a lambda be bound to a name, but not a function?
+
+A lambda used twice, or too long for an argument, reads better named. Its
+name is not a value: resolution writes the lambda in place of each call and
+each argument that names it, reading the locals that were in scope where it
+was bound, so a name bound again later does not change it. `faun emit`
+shows the same program as the lambda written at each use. So no closure
+exists, and every rule for a lambda passed in place applies to it.
+
+The limits keep that true. A name bound to a lambda cannot be stored,
+returned, read as a member or bound to another name, since that would be a
+function value. Its body cannot name itself, which would need a recursive
+closure. It cannot call an effect, because `f(x)` has no `!` to show one.
+A lambda bound at the top level would be a value that is a function, which
+stays rejected.
+
 ### Why reject a callback wrapped again in each recursive call?
 
 The compiler builds one definition for each set of callbacks, and the
@@ -142,8 +165,9 @@ values, the corpus had 178 constants and `zero`s written `name() -> …` and
 used with `()` at every use. An effect cannot hide behind the notation,
 since a value's name takes no `!`.
 
-The cost is that a value cannot be a function: `f = |x| x` does not parse,
-and `f = g` is rejected.
+The cost is that a value cannot be a function: `f = |x| x` does not parse
+at the top level, and `f = g` is rejected. Inside a body, `f = |x| x` names a
+lambda, which is written in place of each use.
 
 ### Why not keep `name()`, or allow both?
 
