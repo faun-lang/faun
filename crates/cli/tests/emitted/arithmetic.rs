@@ -766,3 +766,12 @@ fn term_of_a_wide_sum_is_held_at_its_own_width() {
     let emitted = spelled(Stage::Claims, DIVIDED);
     assert!(emitted.count(Pattern::Bounded(Binary::Mul, 187)) > 0);
 }
+
+/// A loop whose letters are remainders of two words, divided a word at a
+/// time where the high word is clear, makes room for every letter before
+/// it starts, as one writing the same letter each time does.
+#[test]
+fn loop_dividing_two_words_makes_room_before_it() {
+    let grown = |letter| spelled(Stage::Target, letter).count(Pattern::CallPrefix("seq.after"));
+    assert_eq!(grown(DIVIDED), grown("'a'"));
+}
