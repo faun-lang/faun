@@ -108,7 +108,8 @@ pub(crate) fn lower_reporting(
         report.stored_lists = stored.describe(program);
     }
 
-    let lowering = lowering(demand, routines, callees, &mut machine, &stored);
+    let splits = optimized.float_ranges();
+    let lowering = lowering(demand, splits, routines, callees, &mut machine, &stored);
     for (id, callee) in program.function_ids().zip(&lowering.callees) {
         if callee.lowered_body().is_some() && program.function(id).body().is_some() {
             lowering.function(&mut machine, id)?;
@@ -177,6 +178,7 @@ fn describe_functions(
 
 fn lowering<'a>(
     demand: Demand<'a>,
+    splits: &'a barb::FloatRanges,
     routines: &Routines,
     callees: Vec<Callee>,
     machine: &mut Program,
@@ -191,6 +193,7 @@ fn lowering<'a>(
         word_bytes: u64::from(routines.word() / 8),
         barb: demand.program,
         facts: demand.facts,
+        splits,
         carries: demand.carries,
         leaves: demand.leaves,
         sequences: demand.sequences.into_values().collect(),
@@ -1004,6 +1007,9 @@ struct Lowering<'a> {
     word_bytes: u64,
     barb: &'a barb::Program,
     facts: &'a barb::Facts,
+    /// Which products' errors split exactly, read from Barb's magnitudes
+    /// of floats.
+    splits: &'a barb::FloatRanges,
     carries: Vec<Storage>,
     leaves: Vec<Class>,
     /// The leaves of every sequence held, a run for each type of buffer.

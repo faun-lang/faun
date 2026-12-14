@@ -335,10 +335,16 @@ impl BodyPrinter<'_> {
                 self.out.push_str("  # exact subtraction");
             }
         }
-        if let Some((format, magnitude)) = self.floats.and_then(|floats| floats.result(id))
+        let Some(floats) = self.floats else {
+            return;
+        };
+        if let Some((format, magnitude)) = floats.result(id)
             && magnitude != super::float_ranges::Magnitude::any(format)
         {
             let _ = write!(self.out, "  # {format} {}", magnitude.describe(format));
+        }
+        if floats.exact_split(id).is_some() {
+            self.out.push_str("  # exact split");
         }
     }
 

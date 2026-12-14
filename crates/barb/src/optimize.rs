@@ -64,9 +64,10 @@ impl Optimized {
             .get_or_init(|| super::pieces::result_storage(&self.program, &self.facts))
     }
 
-    /// The magnitudes of floats, which only the facts printed of the
-    /// program read.
-    pub(crate) fn float_ranges(&self) -> &super::float_ranges::FloatRanges {
+    /// The magnitudes of floats, and which products' errors split
+    /// exactly.
+    #[must_use]
+    pub fn float_ranges(&self) -> &super::float_ranges::FloatRanges {
         self.floats.get_or_init(|| {
             let bounds = |id| self.facts.expression_bounds(id);
             super::float_ranges::analyze(&self.program, self.facts.recognised(), &bounds)

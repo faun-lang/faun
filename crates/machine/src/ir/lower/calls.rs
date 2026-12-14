@@ -187,7 +187,20 @@ impl Lowering<'_> {
             }
             &Callee::Detected { float, fallback } => {
                 let args = self.call_arguments(function, arguments, locals);
-                let result = super::fused::fused(b, float, &args, fallback);
+                let split =
+                    self.splits
+                        .exact_split(expr)
+                        .map_or(super::fused::Split::Tested, |split| {
+                            super::fused::Split::Proven {
+                                product: split.product.and_then(|local| {
+                                    match locals[local.index()].as_ref()?.values() {
+                                        &[product] => Some(product),
+                                        _ => None,
+                                    }
+                                }),
+                            }
+                        });
+                let result = super::fused::fused(b, float, &args, fallback, split);
                 return ReturnValue::Value(LoweredValue::One(result));
             }
             &Callee::WideFloat(routine) => {
