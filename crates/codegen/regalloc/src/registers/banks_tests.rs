@@ -49,9 +49,8 @@ fn code(values: usize) -> Code<Reg> {
         }],
         registers: vec![Reg::G0, Reg::G1, Reg::F0, Reg::F1],
         copy_scratch: Some(Reg::Copy),
-        rare: Vec::new(),
+        deferred: Vec::new(),
         rounds: Vec::new(),
-        calls: None,
     }
 }
 
@@ -557,7 +556,7 @@ fn loop_calling_on_rare_arm(bank: RegSet) -> Code<Reg> {
         RegSet::EMPTY,
     );
     block(&mut code, &[], 3, 4, Terminator::Halt);
-    code.rare = vec![false, false, true, false, false, false];
+    code.deferred = vec![false, false, true, false, false, false];
     code
 }
 

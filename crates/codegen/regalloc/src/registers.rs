@@ -11,7 +11,6 @@
 
 #[cfg(test)]
 mod banks_tests;
-mod destroyed;
 mod distance;
 #[cfg(test)]
 mod random_tests;
@@ -21,7 +20,6 @@ mod written;
 
 use std::collections::VecDeque;
 
-pub use destroyed::{CallSite, Calls};
 use distance::Distances;
 
 use super::parallel_copy::{
@@ -68,6 +66,7 @@ pub struct Inst {
     pub result: Option<VReg>,
     pub specs: Range,
     pub scratch: RegSet,
+    /// Registers overwritten by the instruction, including caller-saved registers for calls.
     pub clobbers: RegSet,
 }
 
@@ -127,13 +126,12 @@ pub struct Code<R: 'static> {
     /// complete scalar bit pattern between any allocatable register, this
     /// scratch register, and a frame slot.
     pub copy_scratch: Option<R>,
-    /// This list is indexed by block.
-    pub rare: Vec<bool>,
+    /// Blocks to allocate later, including direct calls even on targets
+    /// where calls overwrite at most half the registers.
+    pub deferred: Vec<bool>,
     /// This list is indexed by block and read at loop heads. A block past
     /// its end heads a loop expected to run few rounds.
     pub rounds: Vec<Rounds>,
-    /// Without it, each call destroys what its instruction's clobbers say.
-    pub calls: Option<Calls>,
 }
 
 /// How many rounds a loop is expected to run each time it is entered.
@@ -186,27 +184,7 @@ fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String
     verify_register_sets(code)?;
     let liveness = Liveness::build(code)?;
     let homes = preferred_sets(code);
-    if let Some(calls) = &code.calls {
-        let files = destroyed::narrow(code, &liveness, calls, &homes);
-        let placed = Allocator::allocate(code, &liveness, &files, &homes)?;
-        placed.allocation.verify(code, &liveness)?;
-        let kept = files.check(
-            &liveness,
-            |point| placed.allocation.occupied(point),
-            |block| code.blocks[block].owner,
-        );
-        debug_assert!(kept, "a function held a value outside its file");
-        if kept {
-            return Ok(Recorded {
-                liveness,
-                allocation: placed.allocation,
-                states: placed.states,
-            });
-        }
-    }
-    let whole = destroyed::Files::whole();
-    let PlacedAllocation { allocation, states } =
-        Allocator::allocate(code, &liveness, &whole, &homes)?;
+    let PlacedAllocation { allocation, states } = Allocator::allocate(code, &liveness, &homes)?;
     allocation.verify(code, &liveness)?;
     Ok(Recorded {
         liveness,
@@ -887,7 +865,6 @@ struct OperandScratch<R> {
 struct Allocator<'a, R: 'static> {
     code: &'a Code<R>,
     liveness: &'a Liveness,
-    files: &'a destroyed::Files,
     states: States<R>,
     placement: Placement<R>,
     /// A value has one only when every fixed use of it agrees on one
@@ -916,9 +893,6 @@ struct Allocator<'a, R: 'static> {
     distances: Distances,
     now: Position,
     pressure: Vec<usize>,
-    /// Whether each block is rare or makes a call that overwrites most
-    /// registers. A move placed there costs little beside the call, and the
-    /// values live across the call are in memory there anyway.
     heavy: Vec<bool>,
     /// Every entry is zero between loops.
     value_banks: Vec<u64>,
@@ -999,17 +973,15 @@ impl<'a, R: Register> Allocator<'a, R> {
     fn allocate(
         code: &'a Code<R>,
         liveness: &'a Liveness,
-        files: &'a destroyed::Files,
         homes: &'a [RegSet],
     ) -> Result<PlacedAllocation<R>, String> {
         let flow = Flow::new(code, liveness);
-        Self::new(code, liveness, files, homes, &flow)?.run(flow)
+        Self::new(code, liveness, homes, &flow)?.run(flow)
     }
 
     fn new(
         code: &'a Code<R>,
         liveness: &'a Liveness,
-        files: &'a destroyed::Files,
         homes: &'a [RegSet],
         flow: &Flow,
     ) -> Result<Self, String> {
@@ -1019,7 +991,6 @@ impl<'a, R: Register> Allocator<'a, R> {
         Ok(Self {
             code,
             liveness,
-            files,
             states: States::new(liveness),
             placement: Placement::new(code.values),
             preferred: preferred_registers(code),
@@ -1039,7 +1010,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             // Slot zero is reserved for breaking parallel-copy cycles.
             next_spill: vec![1; function_count(code)],
             busy: RegSet::EMPTY,
-            hazards: hazards(code, liveness, files),
+            hazards: hazards(code, liveness),
             distances: Distances::new(code, liveness, flow),
             now: Position::START,
             pressure: pressures(liveness),
@@ -1422,7 +1393,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .iter()
             .take_while(|inner| inner.block.index() <= last);
         for points in inner.flat_map(|inner| &inner.instructions) {
-            let inst = self.files.instruction(self.code, points.instruction);
+            let inst = self.code.instructions[points.instruction];
             disturbed = disturbed.union(inst.clobbers).union(inst.scratch);
             let offset = usize::from(inst.result.is_some());
             if inst.result.is_some()
@@ -1719,11 +1690,10 @@ impl<'a, R: Register> Allocator<'a, R> {
         points: &InstPoints,
         scratch: &mut OperandScratch<R>,
     ) -> Result<(), String> {
-        let inst = self.files.instruction(self.code, points.instruction);
+        let inst = self.code.instructions[points.instruction];
         // A value that waits in a register the instruction clobbers would
         // only wait there to be moved again.
-        let requirements = inst;
-        self.busy = RegSet(requirements.scratch.0 | requirements.clobbers.0);
+        self.busy = RegSet(inst.scratch.0 | inst.clobbers.0);
         self.now = Position {
             block,
             point: points.early,
@@ -1851,15 +1821,14 @@ impl<'a, R: Register> Allocator<'a, R> {
             point: points.late,
         };
         self.expire(operands, points.late);
-        let requirements = inst;
         let result = inst.result;
         let result_register = match self.code.spec(&inst, 0).map(|spec| spec.constraint) {
             Some(Constraint::Fixed(reg)) if result.is_some() => Some(reg),
             _ => tied,
         };
         let written = RegSet(
-            read | requirements.clobbers.0
-                | requirements.scratch.0
+            read | inst.clobbers.0
+                | inst.scratch.0
                 | result_register.map_or(0, |reg| RegSet::of(&[reg]).0),
         );
         self.busy = written;
@@ -1885,7 +1854,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                         // A preferred register is worth taking if it is
                         // free, but not worth evicting another value for.
                         if let Some(reg) = self.preferred_register(value)
-                            && !requirements.scratch.contains(reg)
+                            && !inst.scratch.contains(reg)
                             && spec.allowed.contains(reg)
                             && self.register_occupant(reg).is_none()
                         {
@@ -1894,7 +1863,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                             self.put_in_some_register(
                                 value,
                                 &[],
-                                RegSet(requirements.scratch.0 | !spec.allowed.0),
+                                RegSet(inst.scratch.0 | !spec.allowed.0),
                             )?;
                         }
                     }
@@ -2074,13 +2043,12 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn furthest(&self, protected: &[VReg], reserved: RegSet) -> Option<R> {
-        let outside = RegSet(reserved.0 | !self.files.of(self.owner).0);
         self.code
             .registers
             .iter()
             .copied()
             .filter(|&candidate| {
-                !outside.contains(candidate)
+                !reserved.contains(candidate)
                     && self
                         .register_occupant(candidate)
                         .is_none_or(|occupant| !protected.contains(&occupant))
@@ -2193,7 +2161,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn free_register(&self, reserved: RegSet) -> Option<R> {
-        let outside = RegSet(reserved.0 | !self.files.of(self.owner).0 | self.placement.occupied.0);
+        let outside = reserved.union(self.placement.occupied);
         self.code
             .registers
             .iter()
@@ -2416,7 +2384,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 }
             }
             for points in &layout.instructions {
-                let inst = self.files.instruction(self.code, points.instruction);
+                let inst = self.code.instructions[points.instruction];
                 let def_offset = usize::from(inst.result.is_some());
                 let allocated = &self.placed.operands[inst.operands.range()];
                 let mut tied = None;
@@ -2432,7 +2400,6 @@ impl<'a, R: Register> Allocator<'a, R> {
                         tied = Some(location);
                     }
                 }
-                let requirements = inst;
                 let occupied =
                     occupied_registers(self.state(points.early).expect("point state").locations);
                 let operand_registers =
@@ -2442,14 +2409,14 @@ impl<'a, R: Register> Allocator<'a, R> {
                             Location::Register(reg) => registers.union(RegSet::of(&[reg])),
                             Location::Spill(_) => registers,
                         });
-                if requirements.scratch.0 & (operand_registers.0 | occupied.0) != 0 {
+                if inst.scratch.0 & (operand_registers.0 | occupied.0) != 0 {
                     for &reg in &self.code.registers {
-                        if requirements.scratch.contains(reg) && operand_registers.contains(reg) {
+                        if inst.scratch.contains(reg) && operand_registers.contains(reg) {
                             return Err(format!(
                                 "scratch register {reg:?} is an instruction operand"
                             ));
                         }
-                        if requirements.scratch.contains(reg) && occupied.contains(reg) {
+                        if inst.scratch.contains(reg) && occupied.contains(reg) {
                             return Err(format!(
                                 "scratch register {reg:?} is occupied at p{}",
                                 points.early.index()
@@ -2477,7 +2444,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 }
                 for (value, location) in self.state(points.late).expect("point state").values() {
                     if Some(value) != inst.result
-                        && matches!(location, Location::Register(reg) if requirements.clobbers.contains(reg))
+                        && matches!(location, Location::Register(reg) if inst.clobbers.contains(reg))
                     {
                         return Err(format!(
                             "value v{} survives a clobber in a register",
@@ -2531,22 +2498,16 @@ fn pressures(liveness: &Liveness) -> Vec<usize> {
     liveness.blocks.iter().map(most_live).collect()
 }
 
-/// A call is heavy whatever its callee destroys, as it was when every call
-/// destroyed most registers: moving a spill next to one still costs little.
 fn heavy_blocks<R: Register>(code: &Code<R>) -> Vec<bool> {
     let file = RegSet::of(&code.registers);
     let half = file.0.count_ones() / 2;
-    let mut calls: BitSet<InstId> = BitSet::new(code.instructions.len());
-    for site in code.calls.iter().flat_map(|calls| &calls.sites) {
-        calls.insert(site.instruction);
-    }
     let overwrites_most = |id: &InstId| {
         let clobbers = code.instructions[*id].clobbers;
-        calls.contains(*id) || (clobbers.0 & file.0).count_ones() > half
+        (clobbers.0 & file.0).count_ones() > half
     };
     (code.blocks.iter_enumerated())
         .map(|(id, block)| {
-            code.rare.get(id.index()).copied().unwrap_or(false)
+            code.deferred.get(id.index()).copied().unwrap_or(false)
                 || code.order[block.instructions.range()]
                     .iter()
                     .any(overwrites_most)
@@ -2769,17 +2730,12 @@ fn preferred_registers<R: Register>(code: &Code<R>) -> Vec<Option<R>> {
     preferred
 }
 
-fn hazards<R: Register>(
-    code: &Code<R>,
-    liveness: &Liveness,
-    files: &destroyed::Files,
-) -> Vec<RegSet> {
+fn hazards<R: Register>(code: &Code<R>, liveness: &Liveness) -> Vec<RegSet> {
     let mut hazards = vec![RegSet::EMPTY; code.values];
     for layout in &liveness.blocks {
         for points in &layout.instructions {
-            let inst = files.instruction(code, points.instruction);
-            let requirements = inst;
-            let mut disturbed = requirements.clobbers.0 | requirements.scratch.0;
+            let inst = code.instructions[points.instruction];
+            let mut disturbed = inst.clobbers.0 | inst.scratch.0;
             let count = usize::from(inst.result.is_some()) + inst.operands.range().len();
             for at in 0..count {
                 if let Some(Constraint::Fixed(reg)) =
@@ -3604,9 +3560,8 @@ mod tests {
             }],
             registers: vec![Two::A, Two::B],
             copy_scratch: None,
-            rare: Vec::new(),
+            deferred: Vec::new(),
             rounds: Vec::new(),
-            calls: None,
         };
         let push_instruction = |code: &mut Code<Two>, operands: &[VReg], result: Option<VReg>| {
             let start = code.operands.len();
@@ -4243,7 +4198,7 @@ mod tests {
         let end = code.order.len();
         append(&mut code, &[VReg::at(0), VReg::at(1)], None);
         close(&mut code, end, Terminator::Halt);
-        code.rare = (0..code.blocks.len())
+        code.deferred = (0..code.blocks.len())
             .map(|block| rare.contains(&block))
             .collect();
         code
@@ -4328,10 +4283,9 @@ mod tests {
     fn slot_read_without_its_store_is_rejected() {
         let code = two_calls_on_arms(&[], true);
         let liveness = Liveness::build(&code).unwrap();
-        let whole = destroyed::Files::whole();
         let flow = Flow::new(&code, &liveness);
         let homes = preferred_sets(&code);
-        let mut allocator = Allocator::new(&code, &liveness, &whole, &homes, &flow).unwrap();
+        let mut allocator = Allocator::new(&code, &liveness, &homes, &flow).unwrap();
         allocator.allocate_blocks(&flow).unwrap();
         let spills = allocator.place_spills(&flow.incoming);
         allocator.plan_edges(&spills).unwrap();
@@ -4376,7 +4330,7 @@ mod tests {
     fn exit_before_loop_allocated_after_predecessor() {
         let code = exit_laid_out_first();
         let liveness = Liveness::build(&code).unwrap();
-        let order = allocation_order(&liveness, &Flow::new(&code, &liveness), &code.rare);
+        let order = allocation_order(&liveness, &Flow::new(&code, &liveness), &code.deferred);
         assert_eq!(order, [0, 2, 3, 1]);
         let Recorded { allocation, .. } = allocate_recording(&code).unwrap();
         let out = allocation
@@ -4415,7 +4369,7 @@ mod tests {
         let end = code.order.len();
         append(&mut code, &[VReg::at(0), VReg::at(1)], None);
         close(&mut code, end, Terminator::Halt);
-        code.rare = vec![false, false, true, false, false, false];
+        code.deferred = vec![false, false, true, false, false, false];
         code
     }
 
@@ -4443,12 +4397,13 @@ mod tests {
         for shape in [Shape::Straight, Shape::Loop] {
             let code = rare_arm_first(shape);
             let liveness = Liveness::build(&code).unwrap();
-            let order = allocation_order(&liveness, &Flow::new(&code, &liveness), &code.rare);
+            let order = allocation_order(&liveness, &Flow::new(&code, &liveness), &code.deferred);
             assert_eq!(order, [0, 1, 2, 4, 3, 5], "{shape:?}");
             let mut common = code.clone();
-            common.rare = Vec::new();
+            common.deferred = Vec::new();
             let liveness = Liveness::build(&common).unwrap();
-            let order = allocation_order(&liveness, &Flow::new(&common, &liveness), &common.rare);
+            let order =
+                allocation_order(&liveness, &Flow::new(&common, &liveness), &common.deferred);
             assert_eq!(order, [0, 1, 2, 3, 4, 5], "{shape:?}");
             allocate_recording(&code).unwrap();
         }

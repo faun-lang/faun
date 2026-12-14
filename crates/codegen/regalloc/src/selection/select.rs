@@ -5,7 +5,6 @@
 //! forms an address.
 
 use barb::index::{Pool, Range};
-use faun_machine::ir::Frequency;
 use faun_machine::ir::natural::Run;
 use faun_machine::ir::{
     Binary, Class, Direction, Exit, FrameLayout, FunctionId, Offset, Op as SourceOp, Program,
@@ -146,30 +145,9 @@ pub struct Selected<X, R: 'static> {
 }
 
 impl<X: Copy + Eq, R> Selected<X, R> {
-    /// Each call of a function of the program.
+    /// Blocks containing a direct call to a function in the program.
     #[must_use]
-    pub fn call_sites(&self) -> Vec<crate::registers::CallSite> {
-        self.instructions
-            .iter_enumerated()
-            .filter_map(|(id, inst)| match (inst.opcode, inst.immediate) {
-                (Opcode::Call, Immediate::Function(callee)) => Some(crate::registers::CallSite {
-                    instruction: id,
-                    callee: owner_of(callee.function),
-                }),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Whether each block calls a function whose `cold` flag is set.
-    #[must_use]
-    pub fn rare_blocks(&self) -> Vec<bool> {
-        let cold: Vec<Owner> = self
-            .functions
-            .iter()
-            .filter(|function| function.cold)
-            .map(|function| function.source)
-            .collect();
+    pub fn call_blocks(&self) -> Vec<bool> {
         self.blocks
             .iter()
             .map(|block| {
@@ -177,7 +155,7 @@ impl<X: Copy + Eq, R> Selected<X, R> {
                     let inst = self.instructions[id];
                     matches!(
                         (inst.opcode, inst.immediate),
-                        (Opcode::Call, Immediate::Function(callee)) if cold.contains(&owner_of(callee.function))
+                        (Opcode::Call, Immediate::Function(_))
                     )
                 })
             })
@@ -645,7 +623,6 @@ pub fn select<M: Machine>(source: &Program, machine: M) -> Result<Selection<M>, 
             stack_results: (function.returns.classes().len())
                 .saturating_sub(result_registers.len()),
             locals: selector.locals.bytes(),
-            cold: function.contract.frequency == Frequency::Rare,
         });
         selector.region(owner_of(source_id), body, first, Flow::default())?;
     }
