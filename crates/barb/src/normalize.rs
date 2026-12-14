@@ -12,7 +12,7 @@ use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::Operation::{Add, And, Div, Equals, LessThan, Mod, Monus, Mul, Or, Pow, Xor};
-use super::budget::{Budget, FOLDED_GROWTH, FoldLimits};
+use super::budget::{Budget, FoldLimits, outgrows};
 use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
 use super::facts::Recognised;
@@ -23,9 +23,6 @@ use super::{
 };
 
 const LONG_REST: usize = 1024;
-
-/// What an expression other than a constant counts for in a body's size.
-const EXPR_BYTES: usize = 4;
 
 #[derive(Clone, Copy)]
 enum Rules {
@@ -1055,7 +1052,7 @@ impl Rewrite<'_> {
     }
 
     /// The value of `evaluate` on `known` values, unless it is out of
-    /// reach or larger than what it saves (see [`FOLDED_GROWTH`]).
+    /// reach or larger than the code it would replace (see [`outgrows`]).
     fn evaluate_known(
         &mut self,
         called: Option<FnId>,
@@ -1080,10 +1077,13 @@ impl Rewrite<'_> {
             });
         match evaluation {
             Ok(value)
-                if value.encoded_len()
-                    > given_bytes
-                        .saturating_add(called.map_or(0, |called| self.code_size(called)))
-                        .saturating_add(FOLDED_GROWTH) =>
+                if outgrows(
+                    value.encoded_len(),
+                    given_bytes,
+                    called
+                        .and_then(|called| self.program.function(called).body())
+                        .map_or(0, |body| self.program.code_size(body)),
+                ) =>
             {
                 // One the program holds already costs it nothing more.
                 self.program
@@ -1096,19 +1096,6 @@ impl Rewrite<'_> {
                 Evaluated::Declined(u64::MAX)
             }
         }
-    }
-
-    /// About how many bytes `called`'s own body takes: its constants, and a
-    /// word for each other expression.
-    fn code_size(&self, called: FnId) -> usize {
-        self.program.function(called).body().map_or(0, |body| {
-            super::walk::within(self.program, body)
-                .map(|expr| match self.program.expr(expr) {
-                    Expr::Static(value) => self.program.constant(value).encoded_len(),
-                    _ => EXPR_BYTES,
-                })
-                .sum()
-        })
     }
 
     /// Evaluate a match on a known sequence as a whole to avoid copying all but

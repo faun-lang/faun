@@ -38,12 +38,17 @@ pub(super) struct OwnedConstant {
     bytes: Held,
 }
 
-/// A short value is copied whole, which costs no more than sharing it.
+/// A short value is copied whole, which costs no more than sharing it,
+/// and the shortest, such as most numbers, are held in place.
 #[derive(Clone, Debug)]
 enum Held {
+    Inline(u8, [u8; INLINE]),
     Short(Arc<[u8]>),
     Shared(Arc<Encoding>),
 }
+
+/// The longest value held in place rather than allocated.
+const INLINE: usize = 22;
 
 #[derive(Debug)]
 enum Encoding {
@@ -51,7 +56,7 @@ enum Encoding {
     /// The last `count` elements of the spine `list`, whose encoding is
     /// whole, starting at its byte `at`.
     Rest {
-        count: BigUint,
+        count: u64,
         list: Arc<Self>,
         at: usize,
         whole: OnceLock<Box<[u8]>>,
@@ -59,7 +64,7 @@ enum Encoding {
     /// A spine of `count` elements: one whose fields but the rest are
     /// encoded in `head`, then the spine `rest`.
     Linked {
-        count: BigUint,
+        count: u64,
         head: Box<[u8]>,
         rest: Arc<Self>,
         len: usize,
@@ -74,7 +79,7 @@ impl Encoding {
             Self::Rest { count, whole, .. } | Self::Linked { count, whole, .. } => whole
                 .get_or_init(|| {
                     let mut bytes = Vec::with_capacity(self.len());
-                    write_natural(count, &mut bytes);
+                    leb128(*count, &mut bytes);
                     self.write_elements(&mut bytes);
                     bytes.into()
                 }),
@@ -86,16 +91,17 @@ impl Encoding {
             Self::Whole(bytes) => bytes.len(),
             Self::Rest {
                 count, list, at, ..
-            } => natural_len(count) + list.encoded().len() - at,
+            } => number_len(*count) + list.encoded().len() - at,
             Self::Linked { len, .. } => *len,
         }
     }
 
-    /// A spine's count, read from its header or kept beside it.
-    fn count(&self) -> BigUint {
+    /// A spine's count, read from its header or kept beside it, where a
+    /// word holds it.
+    fn count(&self) -> Option<u64> {
         match self {
-            Self::Whole(bytes) => read_natural(bytes).0,
-            Self::Rest { count, .. } | Self::Linked { count, .. } => count.clone(),
+            Self::Whole(bytes) => read_u64(bytes).0,
+            Self::Rest { count, .. } | Self::Linked { count, .. } => Some(*count),
         }
     }
 
@@ -139,12 +145,31 @@ impl Drop for Encoding {
 
 impl OwnedConstant {
     pub(super) fn new(owner: TypeId, bytes: Vec<u8>) -> Self {
+        if bytes.len() <= INLINE {
+            return Self::copied(owner, &bytes);
+        }
         let bytes = if bytes.len() > SHARED_ABOVE {
             Held::Shared(Arc::new(Encoding::Whole(bytes.into())))
         } else {
             Held::Short(bytes.into())
         };
         Self { owner, bytes }
+    }
+
+    /// A value encoded in `bytes`, copied.
+    pub(super) fn copied(owner: TypeId, bytes: &[u8]) -> Self {
+        let Ok(len) = u8::try_from(bytes.len()) else {
+            return Self::new(owner, bytes.to_vec());
+        };
+        if bytes.len() > INLINE {
+            return Self::new(owner, bytes.to_vec());
+        }
+        let mut held = [0; INLINE];
+        held[..bytes.len()].copy_from_slice(bytes);
+        Self {
+            owner,
+            bytes: Held::Inline(len, held),
+        }
     }
 
     const fn shared(owner: TypeId, encoding: Arc<Encoding>) -> Self {
@@ -160,6 +185,7 @@ impl OwnedConstant {
 
     pub(super) fn encoded(&self) -> &[u8] {
         match &self.bytes {
+            Held::Inline(len, bytes) => &bytes[..usize::from(*len)],
             Held::Short(bytes) => bytes,
             Held::Shared(encoding) => encoding.encoded(),
         }
@@ -168,6 +194,7 @@ impl OwnedConstant {
     /// How many bytes it is encoded in, without writing it out.
     pub(super) fn encoded_len(&self) -> usize {
         match &self.bytes {
+            Held::Inline(len, _) => usize::from(*len),
             Held::Short(bytes) => bytes.len(),
             Held::Shared(encoding) => encoding.len(),
         }
@@ -175,8 +202,8 @@ impl OwnedConstant {
 }
 
 /// How many bytes `value` is written in.
-fn natural_len(value: &BigUint) -> usize {
-    usize::try_from(value.bits().div_ceil(7).max(1)).expect("a count in memory")
+fn number_len(value: u64) -> usize {
+    usize::try_from((u64::BITS - value.leading_zeros()).div_ceil(7).max(1)).expect("ten at most")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
