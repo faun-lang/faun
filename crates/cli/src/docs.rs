@@ -77,6 +77,7 @@ pub(crate) fn write(
     write_file(&directory.join("search-index.js"), &site.search_index())?;
     write_file(&directory.join("style.css"), html::STYLE)?;
     write_file(&directory.join("search.js"), html::SEARCH)?;
+    write_file(&directory.join("menu.js"), html::MENU)?;
     Ok(builder.warnings.into_inner())
 }
 
