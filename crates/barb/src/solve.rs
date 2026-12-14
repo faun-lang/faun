@@ -100,7 +100,7 @@ const fn walk_limit(numeric: &Numeric) -> usize {
 /// Field layout needs only the slots built during climbing. It never reads
 /// term bounds or call arguments, so skip recording them and the final walk.
 pub(super) fn solve_fields<D: Domain>(numeric: &Numeric) -> Vec<Option<Bounds>> {
-    let plan = Plan::<D>::new(numeric);
+    let plan = Plan::<D>::build(numeric, Purpose::Fields);
     climb_fields(numeric, &plan, 0).fields
 }
 
@@ -119,27 +119,22 @@ struct NotSettled;
 /// stopping [`WIDENED_WALKS`] times as many after that.
 fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, NotSettled> {
     let plan = Plan::<D>::new(numeric);
-    let mut stored = Propagation::<D>::start(numeric, &plan, numeric.terms);
-    stored.grown.patience = walks;
-    climb(numeric, &plan, &mut stored)?;
+    let mut climbed = Propagation::<D>::start(numeric, &plan, numeric.terms);
+    climbed.grown.patience = walks;
+    climb(numeric, &plan, &mut climbed)?;
 
     // Narrowing can recover bounds lost to widening, such as a divisor's
-    // upper bound on the remainder.
-    stored.phase = Phase::Narrowing;
-    let climbed = stored.clone();
-    for _ in 0..NARROWINGS {
-        let next = narrowed(numeric, &plan, &stored);
-        if next == stored {
-            break;
-        }
-        stored = next;
-    }
-    if let Some(specialized) = specialized(numeric, &plan, &stored)
-        && let Some(solution) = finished(numeric, &plan, specialized, LastWalk::Checked)
+    // upper bound on the remainder. Keep the climb itself for fallback.
+    climbed.phase = Phase::Narrowing;
+    let (mut stored, _) = narrow(numeric, &plan, &climbed, NARROWINGS);
+    stored.phase = Phase::Specializing;
+    if let Some(mut specialized) = specialized(numeric, &plan, &stored)
+        && let Some(solution) = finished(numeric, &plan, &mut specialized, LastWalk::Checked)
     {
         return Ok(solution);
     }
-    if let Some(solution) = finished(numeric, &plan, stored.clone(), LastWalk::Checked) {
+    stored.phase = Phase::Narrowing;
+    if let Some(solution) = finished(numeric, &plan, &mut stored, LastWalk::Checked) {
         return Ok(solution);
     }
     // Narrowing that has not settled can hold less than a call passes.
@@ -149,8 +144,8 @@ fn solve_within<D: Domain>(numeric: &Numeric, walks: usize) -> Result<Solution, 
     Ok(trusted(numeric, &plan, resumed))
 }
 
-fn trusted<D: Domain>(numeric: &Numeric, plan: &Plan<D>, stored: Propagation<D>) -> Solution {
-    finished(numeric, plan, stored, LastWalk::Trusted).expect("a trusted walk is kept")
+fn trusted<D: Domain>(numeric: &Numeric, plan: &Plan<D>, mut stored: Propagation<D>) -> Solution {
+    finished(numeric, plan, &mut stored, LastWalk::Trusted).expect("a trusted walk is kept")
 }
 
 /// Whether [`finished`] checks the last walk against what it read.
@@ -159,6 +154,29 @@ enum LastWalk {
     Checked,
     /// Climbing stops only where a walk finds nothing more.
     Trusted,
+}
+
+/// Each pass reads its predecessor and builds fresh bounds. Borrow the
+/// initial bounds so the caller still has them if the checks fail.
+fn narrow<D: Domain>(
+    numeric: &Numeric,
+    plan: &Plan<D>,
+    start: &Propagation<D>,
+    passes: usize,
+) -> (Propagation<D>, bool) {
+    let mut previous = start;
+    let mut current;
+    let mut pass = 0;
+    loop {
+        pass += 1;
+        let next = narrowed(numeric, plan, previous);
+        let settled = next == *previous;
+        if settled || pass >= passes {
+            return (next, settled);
+        }
+        current = next;
+        previous = &current;
+    }
 }
 
 /// `general` made tighter by walking small counted calls apart, where that
@@ -172,14 +190,9 @@ fn specialized<D: Domain>(
 ) -> Option<Propagation<D>> {
     // Specialization starts from stable bounds because its tighter results
     // can take many passes to propagate.
-    let mut stored = general.clone();
-    stored.phase = Phase::Specializing;
-    for _ in 0..SPECIALIZATION_PASSES {
-        let next = narrowed(numeric, plan, &stored);
-        if next == stored {
-            return Some(stored);
-        }
-        stored = next;
+    let (mut stored, settled) = narrow(numeric, plan, general, SPECIALIZATION_PASSES);
+    if settled {
+        return Some(stored);
     }
     for _ in 0..JOINED_PASSES {
         let next = narrowed(numeric, plan, &stored);
@@ -192,10 +205,11 @@ fn specialized<D: Domain>(
 
 /// Collect the final arguments and differences. A checked solution must
 /// still hold everything the walks pass, build and return.
+/// Take the solution from the stored bounds only after every check passes.
 fn finished<D: Domain>(
     numeric: &Numeric,
     plan: &Plan<D>,
-    stored: Propagation<D>,
+    stored: &mut Propagation<D>,
     last: LastWalk,
 ) -> Option<Solution> {
     let mut arguments = vec![Vec::new(); numeric.terms];
@@ -203,7 +217,7 @@ fn finished<D: Domain>(
     let mut differences = vec![None; numeric.terms];
     let mut fresh = Vec::new();
     for at in 0..numeric.functions.len() {
-        let cached = plan.final_walk(at, &stored, last);
+        let cached = plan.final_walk(at, stored, last);
         let walked;
         let result = if let Some(cached) = &cached {
             record_arguments(&mut arguments, &cached.arguments);
@@ -211,7 +225,7 @@ fn finished<D: Domain>(
         } else {
             fresh.clear();
             let Some(WalkResult { computed, found }) =
-                walk(numeric, plan, &stored, at, Some(&mut fresh))
+                walk(numeric, plan, stored, at, Some(&mut fresh))
             else {
                 continue;
             };
@@ -226,14 +240,14 @@ fn finished<D: Domain>(
         }
         record_differences(&mut differences, &result.found.written);
     }
-    let (parameter_bounds, result_bounds) = summaries(plan, &stored, apart);
+    let (parameter_bounds, result_bounds) = summaries(plan, stored, apart);
     Some(Solution {
-        terms: stored.terms,
-        matched: stored.matched,
+        terms: std::mem::take(&mut stored.terms),
+        matched: std::mem::take(&mut stored.matched),
         arguments,
         parameter_bounds,
         result_bounds,
-        slots: stored.fields,
+        slots: std::mem::take(&mut stored.fields),
         exact_differences: exact_differences(differences),
         #[cfg(test)]
         walks: plan.walks.take(),
@@ -441,6 +455,12 @@ impl<D> WalkResult<D> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Fields,
+    Bounds,
+}
+
 struct Plan<D> {
     layouts: Vec<Layout>,
     rank: Vec<usize>,
@@ -485,11 +505,15 @@ impl<D: Domain> Plan<D> {
         }
     }
 
+    fn new(numeric: &Numeric) -> Self {
+        Self::build(numeric, Purpose::Bounds)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "the call graph, its rounds, the readers of each slot and each definition's packs, in one pass"
     )]
-    fn new(numeric: &Numeric) -> Self {
+    fn build(numeric: &Numeric, purpose: Purpose) -> Self {
         let relates = D::RELATES;
         let count = numeric.functions.len();
         let joins = if D::DIRECT_FACTS && numeric.text_lengths {
@@ -520,55 +544,35 @@ impl<D: Domain> Plan<D> {
                 }
             }
         }
-        // Widening does not walk call contexts. Only their later cache keys
-        // need the dependencies inherited from callees.
-        let direct = D::DIRECT_QUEUE.then(|| (callers.clone(), readers.clone()));
-        // Specialization inherits the callee's dependencies transitively.
-        for at in 0..count {
-            if counts_down[at].is_empty() {
-                continue;
-            }
-            let mut apart: Vec<usize> = Vec::new();
-            let mut next: Vec<usize> = vec![at];
-            while let Some(walked) = next.pop() {
-                for &caller in &callers[walked] {
-                    if caller != at && !apart.contains(&caller) {
-                        apart.push(caller);
-                        if !counts_down[caller].is_empty() {
-                            next.push(caller);
-                        }
-                    }
-                }
-            }
-            for id in &calls[at] {
-                if id.index() != at {
-                    callers[id.index()].extend_from_slice(&apart);
-                }
-            }
-            for each in &mut readers {
-                if each.contains(&at) {
-                    each.extend_from_slice(&apart);
-                }
-            }
+        // Widening never specializes a call. With a direct queue, field
+        // layout needs neither inherited edges nor cache keys.
+        let bounds = purpose == Purpose::Bounds;
+        let direct = (bounds && D::DIRECT_QUEUE).then(|| (callers.clone(), readers.clone()));
+        if bounds || !D::DIRECT_QUEUE {
+            inherit(&calls, &counts_down, &mut callers, &mut readers);
         }
         for each in &mut readers {
             each.sort_unstable();
             each.dedup();
         }
-        let mut slots_read = vec![Vec::new(); count];
-        for (slot, each) in readers.iter().enumerate() {
-            for &reader in each {
-                slots_read[reader].push(slot);
+        let reads = if bounds {
+            let mut slots_read = vec![Vec::new(); count];
+            for (slot, each) in readers.iter().enumerate() {
+                for &reader in each {
+                    slots_read[reader].push(slot);
+                }
             }
-        }
-        let dependencies = DependencyGraph {
-            result_dependencies: &result_dependencies,
-            slots_read: &slots_read,
-            counts_down: &counts_down,
+            let dependencies = DependencyGraph {
+                result_dependencies: &result_dependencies,
+                slots_read: &slots_read,
+                counts_down: &counts_down,
+            };
+            (0..count)
+                .map(|at| Reads::of(numeric, at, &dependencies))
+                .collect()
+        } else {
+            Vec::new()
         };
-        let reads = (0..count)
-            .map(|at| Reads::of(numeric, at, &dependencies))
-            .collect();
         if let Some((direct_callers, direct_readers)) = direct {
             callers = direct_callers;
             readers = direct_readers;
@@ -775,6 +779,42 @@ impl CountScan {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// A specialized call can depend on everything its callee reads.
+fn inherit(
+    calls: &[Vec<super::FnId>],
+    counts_down: &[Vec<usize>],
+    callers: &mut [Vec<usize>],
+    readers: &mut [Vec<usize>],
+) {
+    for at in 0..calls.len() {
+        if counts_down[at].is_empty() {
+            continue;
+        }
+        let mut apart: Vec<usize> = Vec::new();
+        let mut next: Vec<usize> = vec![at];
+        while let Some(walked) = next.pop() {
+            for &caller in &callers[walked] {
+                if caller != at && !apart.contains(&caller) {
+                    apart.push(caller);
+                    if !counts_down[caller].is_empty() {
+                        next.push(caller);
+                    }
+                }
+            }
+        }
+        for id in &calls[at] {
+            if id.index() != at {
+                callers[id.index()].extend_from_slice(&apart);
+            }
+        }
+        for each in &mut *readers {
+            if each.contains(&at) {
+                each.extend_from_slice(&apart);
+            }
         }
     }
 }
