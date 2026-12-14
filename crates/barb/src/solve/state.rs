@@ -179,6 +179,7 @@ impl Shape {
             (Self::Unknown, _) => return false,
             (_, None) => Self::Unknown,
             (Self::Unseen, Some(found)) => Self::Seen(Rc::clone(found)),
+            (Self::Seen(stored), Some(found)) if stored == found => return false,
             (Self::Seen(stored), Some(found)) => Self::Seen(Rc::new(stored.widened(found, widen))),
         };
         let grew = next != *self;
