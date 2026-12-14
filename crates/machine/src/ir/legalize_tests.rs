@@ -326,6 +326,41 @@ fn guards_immediate_natural_decoding() {
     }
 }
 
+/// Two immediates below the square root of half a word multiply in place,
+/// and the helper takes any larger operand.
+#[test]
+fn multiplies_small_immediates_without_the_helper() {
+    for bits in [16u16, 32, 64] {
+        let half = natural::half(bits);
+        let root = 1u64 << (half.trailing_zeros() / 2);
+        let (mut p, main) =
+            test_support::program_with_params("main", &[("x", Class::Word), ("y", Class::Word)]);
+        p.define(main, |b, args| {
+            let x = b.convert(Class::Natural, args[0]);
+            let y = b.convert(Class::Natural, args[1]);
+            let product = b.binary(Binary::Mul, x, y);
+            let below = b.compare(Relation::Less, product, x);
+            b.ret(&[below]);
+        });
+        let config = fixed_heap(bits, 512);
+        let scalar = legalize(&p, config).unwrap();
+        let values = [0, 1, 3, root - 1, root, half - 1, half];
+        for x in values {
+            for y in values {
+                let args = [BigUint::from(x), BigUint::from(y)];
+                let actual = run(&scalar, main, &args, bits);
+                assert_eq!(actual.outcome, run(&p, main, &args, bits).outcome);
+                assert_eq!(
+                    actual.counts.calls_to(&scalar, "nat.mul"),
+                    u64::from(x >= root || y >= root),
+                    "{bits} {x} {y}"
+                );
+                no_live_objects(&scalar, &actual, config);
+            }
+        }
+    }
+}
+
 /// A call that does not come back ends its region, so nothing follows it,
 /// and the function it calls owns the cell it reads: the caller's release
 /// after the call would never run, and the cell would still be claimed when
