@@ -620,6 +620,13 @@ impl Program {
         self.classes[value]
     }
 
+    pub(super) fn constant_value(&self, value: ValueId) -> Option<u64> {
+        match self.convertible[value] {
+            Some(Convertible::Constant(number)) => Some(number),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub const fn values_count(&self) -> usize {
         self.classes.len()
