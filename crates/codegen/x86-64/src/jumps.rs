@@ -168,59 +168,220 @@ fn control_sites(code: &Code<Inst>) -> Vec<usize> {
 fn simplify(code: &mut Code<Inst>) -> (Vec<usize>, Vec<usize>) {
     let mut sites = control_sites(code);
     loop {
-        let mut incoming = vec![0; code.insts().len() + 1];
-        if !simplify_round(code, &mut incoming, &mut sites) {
-            return (incoming, sites);
+        let mut folds = Folds::new(code.insts().len());
+        let pending = folds.count_edges(code, &sites);
+        folds.drop_unreachable(code, pending);
+        folds.fold_jumps(code, &sites);
+        let count = code.insts().len();
+        code.keep_indexed(&folds.kept, &mut sites);
+        if folds.retry {
+            continue;
+        }
+        if code.insts().len() != count {
+            // The final count belongs to labels past the last instruction.
+            let mut mask = folds.kept.into_iter();
+            folds.incoming.retain(|_| mask.next().unwrap_or(true));
+        }
+        return (folds.incoming, sites);
+    }
+}
+
+struct Removal {
+    at: usize,
+    next: usize,
+}
+
+struct Folds {
+    incoming: Vec<usize>,
+    kept: Vec<bool>,
+    gaps: Vec<usize>,
+    removed: Vec<Removal>,
+    retry: bool,
+}
+
+impl Folds {
+    fn new(count: usize) -> Self {
+        Self {
+            incoming: vec![0; count + 1],
+            kept: vec![true; count],
+            gaps: Vec::new(),
+            removed: Vec::new(),
+            retry: false,
+        }
+    }
+
+    // Labels bound together share a count. Defer retargeting so every
+    // chain sees the same instructions.
+    fn count_edges(&mut self, code: &mut Code<Inst>, sites: &[usize]) -> Vec<usize> {
+        let mut landed = vec![None; code.labels().len()];
+        let mut changes = Vec::new();
+        let mut pending = Vec::new();
+        for &at in sites {
+            let target = match code.insts()[at] {
+                Inst::Jump { condition, target } => {
+                    if condition.is_none() {
+                        pending.push(at + 1);
+                    }
+                    let end = follow_jumps(code, target, &mut landed);
+                    if end.label != target {
+                        self.retry |= end.cyclic;
+                        changes.push((at, condition, end.label));
+                    }
+                    end.label
+                }
+                Inst::Call { target } => target,
+                Inst::Return => {
+                    pending.push(at + 1);
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Some(position) = code.position(target) {
+                self.incoming[position] += 1;
+            }
+        }
+        for (at, condition, target) in changes {
+            code.insts_mut()[at] = Inst::Jump { condition, target };
+        }
+        pending
+    }
+
+    // Losing a call can remove the last path to an earlier run.
+    fn drop_unreachable(&mut self, code: &Code<Inst>, mut pending: Vec<usize>) {
+        while let Some(at) = pending.pop() {
+            if at == 0 || at == self.kept.len() || !self.kept[at] || self.incoming[at] != 0 {
+                continue;
+            }
+            if self.kept[at - 1] && has_fallthrough_into(code, at) {
+                continue;
+            }
+            if self.kept[at - 1] {
+                self.gaps.push(at);
+            }
+            self.kept[at] = false;
+            pending.push(at + 1);
+            if let Inst::Jump { target, .. } | Inst::Call { target } = code.insts()[at]
+                && let Some(to) = code.position(target)
+            {
+                self.incoming[to] -= 1;
+                if self.incoming[to] == 0 {
+                    pending.push(to);
+                }
+            }
+        }
+    }
+
+    // Each fold replaces a taken edge with fallthrough, preserving reachability.
+    // Only the two preceding instructions can see a new fold across a gap.
+    fn fold_jumps(&mut self, code: &mut Code<Inst>, sites: &[usize]) {
+        self.fold_round(code, sites, Layout::Original);
+        let mut pending = Vec::new();
+        while !self.gaps.is_empty() || !self.removed.is_empty() {
+            pending.clear();
+            for at in self.gaps.drain(..).chain(self.removed.iter().map(|r| r.at)) {
+                pending.extend((0..at).rev().filter(|&i| self.kept[i]).take(2));
+            }
+            self.apply(code);
+            if self.retry {
+                return;
+            }
+            pending.sort_unstable();
+            pending.dedup();
+            self.fold_round(code, &pending, Layout::Surviving);
+        }
+    }
+
+    // Consecutive removals must transfer their labels from left to right.
+    fn apply(&mut self, code: &Code<Inst>) {
+        for Removal { at, next } in self.removed.drain(..) {
+            self.kept[at] = false;
+            // A label can become an alias for the head of a jump cycle.
+            // Thread it again to preserve the choice of label.
+            if self.incoming[at] != 0
+                && matches!(
+                    code.insts().get(next),
+                    Some(Inst::Jump {
+                        condition: None,
+                        ..
+                    })
+                )
+            {
+                self.retry = true;
+            }
+            self.incoming[next] += self.incoming[at];
+        }
+    }
+
+    fn fold_round(&mut self, code: &mut Code<Inst>, sites: &[usize], layout: Layout) {
+        for &at in sites {
+            if !self.kept[at] || self.removed.last().is_some_and(|r| r.at == at) {
+                continue;
+            }
+            let Inst::Jump { condition, target } = code.insts()[at] else {
+                continue;
+            };
+            let Some(to) = code.position(target).filter(|&to| to > at) else {
+                continue;
+            };
+            let next = layout.following(&self.kept, at);
+            // A label in the gap lands on the next surviving instruction.
+            if to <= next {
+                self.incoming[next] -= 1;
+                self.removed.push(Removal { at, next });
+            } else if let Some(condition) = condition
+                && let Some(&Inst::Jump {
+                    condition: None,
+                    target: over,
+                }) = code.insts().get(next)
+                && self.incoming[next] == 0
+            {
+                let after = layout.following(&self.kept, next);
+                if to > after {
+                    continue;
+                }
+                code.insts_mut()[at] = Inst::Jump {
+                    condition: Some(condition.inverse()),
+                    target: over,
+                };
+                self.incoming[after] -= 1;
+                self.removed.push(Removal {
+                    at: next,
+                    next: after,
+                });
+            }
         }
     }
 }
 
-/// Count direct edges by position so that labels bound together share
-/// a count. Defer retargeting so every chain sees the same instructions.
-fn simplify_round(code: &mut Code<Inst>, incoming: &mut [usize], sites: &mut Vec<usize>) -> bool {
-    let mut landed = vec![None; code.labels().len()];
-    let mut changes = Vec::new();
-    let mut pending = Vec::new();
-    for &at in sites.iter() {
-        let target = match code.insts()[at] {
-            Inst::Jump { condition, target } => {
-                if condition.is_none() {
-                    pending.push(at + 1);
-                }
-                let end = follow_jumps(code, target, &mut landed);
-                if end != target {
-                    changes.push((at, condition, end));
-                }
-                end
+#[derive(Clone, Copy)]
+enum Layout {
+    Original,
+    Surviving,
+}
+
+impl Layout {
+    fn following(self, kept: &[bool], at: usize) -> usize {
+        let mut next = at + 1;
+        if matches!(self, Self::Surviving) {
+            while kept.get(next) == Some(&false) {
+                next += 1;
             }
-            Inst::Call { target } => target,
-            Inst::Return => {
-                pending.push(at + 1);
-                continue;
-            }
-            _ => continue,
-        };
-        if let Some(position) = code.position(target) {
-            incoming[position] += 1;
         }
+        next
     }
-    let moved = !changes.is_empty();
-    for (at, condition, target) in changes {
-        code.insts_mut()[at] = Inst::Jump { condition, target };
-    }
-    let mut kept = vec![true; code.insts().len()];
-    drop_unreachable(code, incoming, &mut kept, pending);
-    fold_jumps(code, incoming, &mut kept, sites);
-    code.keep_indexed(&kept, sites);
-    moved || code.insts().len() != kept.len()
+}
+
+struct Destination {
+    label: Label,
+    cyclic: bool,
 }
 
 /// Labels passed on a chain that ends are cached in `landed`, so a chain
 /// that many jumps land in is followed once rather than once for each.
-fn follow_jumps(code: &Code<Inst>, mut label: Label, landed: &mut [Option<Label>]) -> Label {
+fn follow_jumps(code: &Code<Inst>, mut label: Label, landed: &mut [Option<Label>]) -> Destination {
     let mut seen = Vec::new();
     let mut passed = HashSet::default();
-    let mut ended = true;
+    let mut cyclic = false;
     while let Some(at) = code.position(label)
         && let Some(&Inst::Jump {
             condition: None,
@@ -232,75 +393,19 @@ fn follow_jumps(code: &Code<Inst>, mut label: Label, landed: &mut [Option<Label>
             break;
         }
         if passed.contains(&target.index()) {
-            ended = false;
+            cyclic = true;
             break;
         }
         passed.insert(label.index());
         seen.push(label);
         label = target;
     }
-    if ended {
+    if !cyclic {
         for passed in seen {
             landed[passed.index()] = Some(label);
         }
     }
-    label
-}
-
-/// Start just after each return and unconditional jump. Losing a jump
-/// or call can remove the last way into another run, even one earlier in
-/// the layout. Revisit both successors as their incoming edges disappear.
-fn drop_unreachable(
-    code: &Code<Inst>,
-    incoming: &mut [usize],
-    kept: &mut [bool],
-    mut pending: Vec<usize>,
-) {
-    while let Some(at) = pending.pop() {
-        if at == 0 || at == kept.len() || !kept[at] || incoming[at] != 0 {
-            continue;
-        }
-        if kept[at - 1] && has_fallthrough_into(code, at) {
-            continue;
-        }
-        kept[at] = false;
-        pending.push(at + 1);
-        if let Inst::Jump { target, .. } | Inst::Call { target } = code.insts()[at]
-            && let Some(to) = code.position(target)
-        {
-            incoming[to] -= 1;
-            if incoming[to] == 0 {
-                pending.push(to);
-            }
-        }
-    }
-}
-
-fn fold_jumps(code: &mut Code<Inst>, incoming: &[usize], kept: &mut [bool], sites: &[usize]) {
-    for &at in sites {
-        if !kept[at] {
-            continue;
-        }
-        let Inst::Jump { condition, target } = code.insts()[at] else {
-            continue;
-        };
-        if code.position(target) == Some(at + 1) {
-            kept[at] = false;
-        } else if let Some(condition) = condition
-            && let Some(&Inst::Jump {
-                condition: None,
-                target: over,
-            }) = code.insts().get(at + 1)
-            && incoming[at + 1] == 0
-            && code.position(target) == Some(at + 2)
-        {
-            code.insts_mut()[at] = Inst::Jump {
-                condition: Some(condition.inverse()),
-                target: over,
-            };
-            kept[at + 1] = false;
-        }
-    }
+    Destination { label, cyclic }
 }
 
 struct Comparison {
@@ -509,6 +614,57 @@ mod tests {
     }
 
     #[test]
+    fn folds_across_successive_gaps() {
+        let mut code = Code::default();
+        let end = code.label();
+        for _ in 0..64 {
+            code.push(jump(Some(Condition::Equal), end));
+        }
+        code.bind(end);
+        code.push(Inst::Return);
+        let (incoming, sites) = simplify(&mut code);
+        assert_eq!(code.insts(), [Inst::Return]);
+        assert_eq!(sites, [0]);
+        assert_eq!(incoming, [0, 0]);
+    }
+
+    #[test]
+    fn rethreads_a_label_that_becomes_a_loop_entry() {
+        let mut code = Code::default();
+        let (alias, entry) = (code.label(), code.label());
+        code.push(jump(Some(Condition::Below), alias));
+        code.push(Inst::Return);
+        code.bind(alias);
+        code.push(jump(Some(Condition::Equal), entry));
+        code.bind(entry);
+        code.push(jump(None, entry));
+        let (incoming, _) = simplify(&mut code);
+        assert_eq!(code.position(alias), code.position(entry));
+        assert_eq!(code.insts()[0], jump(Some(Condition::Below), entry));
+        assert_eq!(incoming[2], 2);
+    }
+
+    #[test]
+    fn a_call_prevents_inversion_across_a_gap() {
+        let mut code = Code::default();
+        let (called, over, away) = (code.label(), code.label(), code.label());
+        code.push(Inst::Call { target: called });
+        code.push(jump(Some(Condition::Equal), over));
+        code.bind(called);
+        code.push(jump(None, away));
+        code.push(Inst::PushImmediate(1));
+        code.bind(over);
+        code.push(Inst::PushImmediate(2));
+        code.bind(away);
+        code.push(Inst::Return);
+        let (incoming, _) = simplify(&mut code);
+        assert_eq!(code.position(over), Some(3));
+        assert_eq!(code.insts()[1], jump(Some(Condition::Equal), over));
+        assert_eq!(code.insts()[2], jump(None, away));
+        assert_eq!(incoming[2], 1);
+    }
+
+    #[test]
     fn losing_the_last_call_removes_a_backward_chain_in_one_round() {
         let mut code = Code::default();
         code.push(Inst::Return);
@@ -522,10 +678,12 @@ mod tests {
             code.push(Inst::Return);
             previous = next;
         }
-        let mut incoming = vec![0; code.insts().len() + 1];
-        let mut sites = control_sites(&code);
-        assert!(simplify_round(&mut code, &mut incoming, &mut sites));
-        assert_eq!(code.insts(), [Inst::Return]);
+        let mut folds = Folds::new(code.insts().len());
+        let sites = control_sites(&code);
+        let pending = folds.count_edges(&mut code, &sites);
+        folds.drop_unreachable(&code, pending);
+        assert!(folds.kept[0]);
+        assert!(!folds.kept[1..].contains(&true));
     }
 
     #[test]
