@@ -340,6 +340,10 @@
           {
             "type": "constraints",
             "named": true
+          },
+          {
+            "type": "lambda",
+            "named": true
           }
         ]
       }

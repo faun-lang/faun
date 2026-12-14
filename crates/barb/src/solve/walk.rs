@@ -14,11 +14,11 @@ use crate::octagon::{Bound, Constraint, Domain, INFINITE, SIGNS, Sign, node};
 use crate::packs::{Layout, PackPosition};
 
 use super::state::{Joined, Record, Scope, Shape, State};
+use super::{Argument, PendingCall, RecordedBounds};
 use super::{
     COUNTED, CachedStart, CallInputs, Entry, Found, InitialState, Kept, Known, Phase, Plan,
     Propagation, SPECIALIZATION_BUDGET, WalkResult, started,
 };
-use super::{PendingCall, RecordedBounds};
 
 mod grid;
 mod list_elements;
@@ -33,7 +33,7 @@ pub(super) fn walk<D: Domain>(
     plan: &Plan<D>,
     stored: &Propagation<D>,
     at: usize,
-    arguments: Option<&mut [Vec<Bounds>]>,
+    arguments: Option<&mut Vec<Argument>>,
 ) -> Option<WalkResult<D>> {
     let layout = &plan.layouts[at];
     let entry = &stored.entries[at];
@@ -226,7 +226,7 @@ struct FunctionWalk<'a, D> {
     result_implications: Option<Rc<Implications>>,
     exact: Vec<Option<u128>>,
     record_terms: bool,
-    arguments: Option<&'a mut [Vec<Bounds>]>,
+    arguments: Option<&'a mut Vec<Argument>>,
 }
 
 impl<D: Domain> FunctionWalk<'_, D> {
@@ -507,10 +507,11 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 // Past climbing, an operand that holds nothing is never
                 // reached and has no bounds to relate by. Climbing keeps
                 // relating it, since that moves where bounds are widened.
-                if self.phase != Phase::Widening
-                    && args.iter().any(|&arg| self.state.values[arg].is_nothing())
-                {
-                    return;
+                if args.iter().any(|&arg| self.state.values[arg].is_nothing()) {
+                    if self.phase != Phase::Widening {
+                        return;
+                    }
+                    self.found.widening_only = true;
                 }
                 let stored = |at: usize| self.state.values[args[at]];
                 let operation = recognition
@@ -695,22 +696,19 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
         // A term passed a value that holds nothing is never evaluated, so
         // it is passed nothing: what its other arguments hold says nothing.
-        if self.arguments.is_some()
-            && let Kind::Call(Call { args, .. }) | Kind::Build { args, .. } = &term.kind
-            && args.iter().all(|&arg| !self.state.values[arg].is_nothing())
+        if let Kind::Call(Call { args, .. }) | Kind::Build { args, .. } = &term.kind
+            && let Some(arguments) = self.arguments.take()
         {
-            let passed: Vec<Bounds> = args
-                .iter()
-                .enumerate()
-                .map(|(param, &arg)| self.passed(&term.kind, param, self.state.values[arg]))
-                .collect();
-            if let Some(arguments) = &mut self.arguments {
-                let found = &mut arguments[term.expr];
-                found.resize(args.len(), Bounds::NOTHING);
-                for (bound, passed) in found.iter_mut().zip(passed) {
-                    *bound = bound.or(passed);
+            if args.iter().all(|&arg| !self.state.values[arg].is_nothing()) {
+                for (param, &arg) in args.iter().enumerate() {
+                    arguments.push(Argument {
+                        expr: term.expr,
+                        param,
+                        bounds: self.passed(&term.kind, param, self.state.values[arg]),
+                    });
                 }
             }
+            self.arguments = Some(arguments);
         }
         match &term.kind {
             Kind::Copy(from) => {
@@ -1165,7 +1163,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
         } else {
             (None, Vec::new())
         };
-        let records = atoms.iter().map(|&atom| self.record_of(atom)).collect();
+        let mut records = Vec::new();
+        for (at, &atom) in atoms.iter().enumerate() {
+            if let Some(record) = self.record_of(atom) {
+                records.resize(at, None);
+                records.push(Some(record));
+            }
+        }
         CallInputs {
             values,
             records,
@@ -1423,7 +1427,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         domain
     }
 
-    fn sequence(&self, op: SequenceOperation, stored: &[Bounds]) -> Bounds {
+    fn sequence(&mut self, op: SequenceOperation, stored: &[Bounds]) -> Bounds {
         let counted = match op {
             SequenceOperation::Length | SequenceOperation::Replace => stored[0],
             SequenceOperation::Append => stored[0].up(),
@@ -1438,6 +1442,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         // widening, so delay the maximum length until widening ends.
         if counted.is_nothing() {
             return if self.phase == Phase::Widening {
+                self.found.widening_only = true;
                 counted
             } else {
                 length

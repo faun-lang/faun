@@ -6,7 +6,7 @@ The ratchet is a benchmark suite for the compiler: the frontend, Barb, the backe
 
 ## What is measured
 
-**The suite** is the programs `WORKLOADS` in [`eval/ratchet.py`](ratchet.py) names, each a `main.fn` beside a C twin `main.c`. The benchmarks game's and MD5 are in [`examples/benchmarks-game`](../examples/benchmarks-game/README.md); the kernels are in [`eval/workloads`](workloads), written without floats where they can be, so that cc65 can build their twins and the programs can fit the 6502. Every program is plain Faun, written as one would teach the algorithm, and every twin is C as plain.
+**The suite** is the programs `WORKLOADS` in [`eval/ratchet.py`](ratchet.py) names, each a `main.fn` beside a C twin `main.c`. The benchmarks game's and MD5 are in [`eval/benchmarks-game`](benchmarks-game/README.md); the kernels are in [`eval/workloads`](workloads), written without floats where they can be, so that cc65 can build their twins and the programs can fit the 6502. Every program is plain Faun, written as one would teach the algorithm, and every twin is C as plain.
 
 **The probes** are in [`probes`](probes). Each shows one behaviour of the compiler: `main.fn` is a short program written the natural way, and `twin.fn` the workaround a library once used in its place, also in Faun, printing the same. Each takes its size as its one argument and prints a checksum of what it built, and `sizes` gives the size on each target it runs on, a line each, such as `x86_64-linux 100000`. The natural spelling is what is measured; the twin says how far the compiler has to go.
 

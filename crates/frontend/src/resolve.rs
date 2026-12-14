@@ -1127,6 +1127,7 @@ fn resolve_branch(
         nested: 0,
         bound: Vec::new(),
         read: HashSet::default(),
+        lambdas: HashMap::default(),
         unknown: HashSet::default(),
         effects: Vec::new(),
         errors: PassErrors::default(),
@@ -1233,6 +1234,13 @@ struct Compared {
     span: s::Span,
 }
 
+/// A lambda bound to a name, with the locals it reads, so each use resolves
+/// it afresh as if it were written there.
+struct BoundLambda {
+    lambda: s::ExprId,
+    scope: HashMap<Symbol, h::LocalId>,
+}
+
 struct WrittenBinding {
     local: h::LocalId,
     span: s::Span,
@@ -1298,6 +1306,8 @@ struct ClauseResolver<'a> {
     /// The names that lines bind, with `=`.
     bound: Vec<WrittenBinding>,
     read: HashSet<h::LocalId>,
+    /// Lambdas bound to names, written in place of each use.
+    lambdas: HashMap<h::LocalId, BoundLambda>,
     /// Each unknown name is reported at its first use in the clause.
     unknown: HashSet<Symbol>,
     /// The parameters named with a `!`, of the clause and of its lambdas.

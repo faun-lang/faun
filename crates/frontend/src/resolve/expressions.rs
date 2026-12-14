@@ -28,6 +28,63 @@ impl ClauseResolver<'_> {
         self.written(&tree[expression])
     }
 
+    /// Lower `[a, *front, b, *back, c]` to
+    /// `[a, *front.append(b).concat(back).append(c)]`: a run of elements is
+    /// appended, one element by `append`, and each list copied is joined.
+    fn list_rest(&mut self, rest: s::ExprId) -> Result<h::Expr, PassError> {
+        let tree = self.tree;
+        let s::ExprKind::Ending(front, last) = tree[rest].kind else {
+            return self.expr(rest);
+        };
+        let mut built = self.copied(front)?;
+        let mut run = Vec::new();
+        for &element in &tree[last] {
+            match tree[element].kind {
+                s::ExprKind::Spread(copied) => {
+                    built = self.appended(built, std::mem::take(&mut run));
+                    let copied = self.copied(copied)?;
+                    built = self.joined(built, "concat", copied);
+                }
+                _ => run.push(self.expr(element)?),
+            }
+        }
+        Ok(self.appended(built, run))
+    }
+
+    /// `[*list]`, so `list` is checked as a list before a method is chosen
+    /// by its type.
+    fn copied(&mut self, list: s::ExprId) -> Result<h::Expr, PassError> {
+        let span = self.tree[list].span;
+        let list = self.expr(list)?;
+        Ok(self
+            .sites
+            .expr(span, h::ExprKind::List(Vec::new(), Some(Box::new(list)))))
+    }
+
+    fn appended(&mut self, built: h::Expr, mut run: Vec<h::Expr>) -> h::Expr {
+        match run.len() {
+            0 => built,
+            1 => {
+                let element = run.remove(0);
+                self.joined(built, "append", element)
+            }
+            _ => {
+                let span = run[0].span.through(run[run.len() - 1].span);
+                let list = self.sites.expr(span, h::ExprKind::List(run, None));
+                self.joined(built, "concat", list)
+            }
+        }
+    }
+
+    fn joined(&mut self, built: h::Expr, method: &str, argument: h::Expr) -> h::Expr {
+        let span = built.span.through(argument.span);
+        let method = self.symbols.intern(method);
+        self.sites.expr(
+            span,
+            h::ExprKind::Method(Box::new(built), method, argument.span, vec![argument]),
+        )
+    }
+
     /// See [`Self::expr`].
     #[expect(
         clippy::too_many_lines,
@@ -111,7 +168,8 @@ impl ClauseResolver<'_> {
                     .iter()
                     .map(|&element| self.expr(element))
                     .collect::<Result<_, _>>()?,
-                rest.map(|rest| self.expr(rest).map(Box::new)).transpose()?,
+                rest.map(|rest| self.list_rest(rest).map(Box::new))
+                    .transpose()?,
             ),
             s::ExprKind::Record(fields) => {
                 let fields = tree[fields]
@@ -189,14 +247,18 @@ impl ClauseResolver<'_> {
             }
             s::ExprKind::Paren(_) => unreachable!("a value in parentheses is read as the value"),
             s::ExprKind::Call(head, arguments) => {
-                let applied = self.expr(head)?;
-                if matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
-                    && self.is_value_reference(&applied.kind)
-                {
-                    return Err(self.called_value(tree[head].span));
+                if let Some(local) = self.bound_lambda(head) {
+                    self.bound_lambda_call(local, head, arguments)?
+                } else {
+                    let applied = self.expr(head)?;
+                    if matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
+                        && self.is_value_reference(&applied.kind)
+                    {
+                        return Err(self.called_value(tree[head].span));
+                    }
+                    let arguments = self.parts(tree[arguments].iter().copied())?;
+                    h::ExprKind::Call(Box::new(applied), arguments)
                 }
-                let arguments = self.parts(tree[arguments].iter().copied())?;
-                h::ExprKind::Call(Box::new(applied), arguments)
             }
             s::ExprKind::Member(head, member) => {
                 self.reject_module_head(head, member, "use")?;
@@ -243,6 +305,9 @@ impl ClauseResolver<'_> {
                         arguments,
                     )
                 } else {
+                    if self.bound_lambda(head).is_some() {
+                        self.expr(head)?;
+                    }
                     // Resolve the receiver first to preserve evaluation order.
                     let mut parts =
                         self.parts(std::iter::once(head).chain(tree[arguments].iter().copied()))?;
@@ -305,11 +370,11 @@ impl ClauseResolver<'_> {
                 let (left, right) = both?;
                 h::ExprKind::Binary(s::BinaryOp::And, Box::new(left), Box::new(right))
             }
-            s::ExprKind::Wild
-            | s::ExprKind::Equal(_)
-            | s::ExprKind::Range { .. }
-            | s::ExprKind::Ending(..) => {
+            s::ExprKind::Wild | s::ExprKind::Equal(_) | s::ExprKind::Range { .. } => {
                 unreachable!("pattern syntax must appear only in a pattern")
+            }
+            s::ExprKind::Ending(..) | s::ExprKind::Spread(_) => {
+                unreachable!("a list's end appears only as the list's rest")
             }
             s::ExprKind::Tuple(members) => h::ExprKind::Tuple(
                 tree[members]
@@ -340,6 +405,15 @@ impl ClauseResolver<'_> {
     pub(super) fn name(&mut self, name: s::Name) -> Result<h::ExprKind, PassError> {
         let spelling = self.symbols.intern(name.text(self.source));
         if let Some(&local) = self.locals.get(&spelling) {
+            if self.lambdas.contains_key(&local) {
+                self.read.insert(local);
+                let written = name.text(self.source).to_owned();
+                return Err(error(
+                    self.module,
+                    name.0,
+                    ResolveError::StoredLambda { name: written },
+                ));
+            }
             self.read.insert(local);
             return Ok(h::ExprKind::Local(local));
         }

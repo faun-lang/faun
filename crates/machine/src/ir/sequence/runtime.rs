@@ -289,21 +289,19 @@ pub(super) fn define_concat(
     decimal: Option<u64>,
 ) -> FunctionId {
     let frame = Class::Frame(Slot::Borrowed);
-    let id = program.declare("seq.concat_bytes", &[frame, W], &[A]);
+    let params = [frame, W, W];
+    let arity = if fail.is_some() { 2 } else { 3 };
+    let id = program.declare("seq.concat_bytes", &params[..arity], &[A]);
     program.define(id, |b, args| {
         let (first, bytes) = (args[0], args[1]);
         let word_bytes = u64::from(runtime.word_bits / 8);
         let stride = number(b, 2 * word_bytes);
-        let total = concat_length(
-            b,
-            Table {
-                first,
-                bytes,
-                stride,
-            },
-            fail,
-            decimal,
-        );
+        let table = Table {
+            first,
+            bytes,
+            stride,
+        };
+        let total = fail.map_or_else(|| args[2], |fail| concat_length(b, table, fail, decimal));
         let fresh = runtime.byte_destination(b, total);
         let header = number(b, Header::Scalar.words() * word_bytes);
         let start = byte_offset(b, fresh, header);
@@ -340,6 +338,12 @@ fn write_piece(
     };
     let copy = |b: &mut Builder<'_>| {
         let address = b.convert(A, data);
+        // The writer is itself shared. Emit one native copy here
+        // instead of calling another routine for each piece.
+        let mover = match mover {
+            Mover::Shared { .. } => Mover::Block,
+            other => other,
+        };
         mover.copy(b, BufferMove::new(address, len, cursor), Overlap::Disjoint);
     };
     if decimal.is_some() {
@@ -403,7 +407,7 @@ fn write_decimal(b: &mut Builder<'_>, cursor: ValueId, len: ValueId, value: Valu
     });
 }
 
-fn unmarked(b: &mut Builder<'_>, len: ValueId, tag: Option<u64>) -> ValueId {
+pub(super) fn unmarked(b: &mut Builder<'_>, len: ValueId, tag: Option<u64>) -> ValueId {
     tag.map_or(len, |tag| {
         let mask = number(b, !tag);
         b.binary(Binary::And, len, mask)
@@ -423,7 +427,7 @@ fn concat_length(
         bytes,
         stride,
     }: Table,
-    fail: Option<FunctionId>,
+    fail: FunctionId,
     decimal: Option<u64>,
 ) -> ValueId {
     let zero = number(b, 0);
@@ -432,10 +436,8 @@ fn concat_length(
         let raw = b.load(Width::Word, piece, Offset::Words(1));
         let len = unmarked(b, raw, decimal);
         let sum = b.binary(Binary::Add, total, len);
-        if let Some(fail) = fail {
-            let wrapped = b.compare(Relation::Less, sum, total);
-            b.fail_if(wrapped, fail);
-        }
+        let wrapped = b.compare(Relation::Less, sum, total);
+        b.fail_if(wrapped, fail);
         let left = b.binary(Binary::Sub, left, stride);
         let done = b.compare(Relation::Equal, left, zero);
         b.exit_if(done, |b| b.break_(&[sum]));

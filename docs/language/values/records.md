@@ -30,8 +30,14 @@ builders.
   A signature cannot yet write a bound on a field alone
   ([types](../types.md)).
 - **An update `{x: e, *r}`** is `r` with `x` replaced. It adds no field
-  and changes no field's type. It requires a record, not a declared type,
-  since it would build the type without its constructor.
+  and changes no field's type. It builds a record, never a declared type,
+  since that would build the type without its constructor.
+- **An update may copy a wrapped record.** Where `r` is a
+  `Scheduler : {queued: Nat, held: Nat}`, `{queued: q + 1, *r}` reads the
+  fields through the wrapper, as `r.queued` does, and is a plain record.
+  The program wraps it again, `Scheduler({queued: q + 1, *r})`, which costs
+  what `Scheduler(fields) = r` and an update of `fields` cost: a wrapper
+  nothing else reads is rebuilt in place.
 - **An update's field may be a path.** `{a.b: e, *r}` is
   `{a: {b: e, *r.a}, *r}`, with `r` evaluated once. One update replaces a
   field whole or in part, never both. Paths are for updates only.

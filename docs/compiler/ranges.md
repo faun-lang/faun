@@ -21,7 +21,10 @@ call passes its callee the intervals of its arguments and their order.
 A definition starts from the join of what every call passes it.
 
 A constructor's field has one interval, which covers every value built into
-it. Fields are global and relate to nothing.
+it. Fields are global and relate to nothing. So a definition calling itself
+with a tuple or record it destructures is passed the fields instead, as
+parameters of their own, before ranges are read
+([why](#why-pass-a-recursion-the-fields-of-its-tuples)).
 
 ### Bounds derived from the program
 
@@ -169,6 +172,22 @@ x86-64 and run 4.7. On the 6502 they ran 9.05 million cycles and run 2.86.
 The cost is code size. On the 6502 narrow arithmetic is inline code where a
 natural's is a call, and a copy can be a tenth of a small program. So the
 6502 copies only a walk of numbers alone.
+
+### Why pass a recursion the fields of its tuples?
+
+A fold carrying a position beside its sum, `xs.fold((0, 0), |(i, sum), x|
+(i + 1, ...))`, steps `i` inside a pair. The pair's first field covers every
+pair of that type built anywhere, so `i` had no bound, and the probe
+`weighted-fold` ran 7.1 million instructions on x86-64 where its twin,
+passing `i` as a parameter, ran 2.7. Passed its fields, the walk's position
+is a parameter related to the list it walks, and the probe runs 2.7.
+
+Relating fields in the solver would have kept a slot per value rather than
+per type. Machine IR already passes a tuple as its fields, so the copy
+taking them costs nothing below Barb. A definition that only passes its
+tuple on is not copied, since no bound comes of it, and neither is one
+whose tuple holds no natural: SHA-256's eight words ran 2.4% slower
+unpacked.
 
 ### Why are there two other analyses of numbers?
 

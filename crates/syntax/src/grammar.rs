@@ -807,7 +807,12 @@ impl Parser<'_> {
 
     fn statement_after(&mut self, value: ExprId) -> Parsed<Written> {
         if self.eat(Kind::Eq).is_some() {
-            let bound = self.expr()?;
+            let bound =
+                if self.peek() == Kind::Bar && matches!(self.tree[value].kind, ExprKind::Name(_)) {
+                    self.lambda()?
+                } else {
+                    self.expr()?
+                };
             if self.peek() == Kind::KwElse {
                 return Err(self.binding_with_else(value, bound));
             }
@@ -1660,17 +1665,31 @@ impl Parser<'_> {
         error.help(format!("write a lambda: `|{name}| {name}{written}`"))
     }
 
-    /// Each parameter is an operand, which contains no `or`.
+    /// Each parameter is an operand, which contains no `or`, or names the
+    /// whole of one, `f is Finder(s)`, as a clause's parameter may.
     fn lambda(&mut self) -> Parsed<ExprId> {
         let open = self.bump();
         let parameters = self
-            .exprs(Empty::Refused, can_begin_expr, "a pattern", Self::operand)?
+            .exprs(
+                Empty::Refused,
+                can_begin_expr,
+                "a pattern",
+                Self::lambda_parameter,
+            )?
             .items;
         self.expect(Kind::Bar, "`|`")?;
         let body = self.expr()?;
         let patterns = lines::parameters(&mut self.tree, None, parameters, self.source)?;
         let span = open.span().through(self.tree[body].span);
         Ok(self.add(span, ExprKind::Lambda(patterns, body)))
+    }
+
+    fn lambda_parameter(&mut self) -> Parsed<ExprId> {
+        let parameter = self.operand()?;
+        if self.peek() == Kind::KwIs {
+            return self.is(parameter);
+        }
+        Ok(parameter)
     }
 
     fn primary(&mut self) -> Parsed<ExprId> {
@@ -2075,10 +2094,16 @@ impl Parser<'_> {
         Ok(Some(rest))
     }
 
-    /// `*front, a, b` is a list that ends in `a` and `b`.
+    /// `*front, a, b` is a list that ends in `a` and `b`, which may copy
+    /// more lists, `*front, a, *back`.
     fn ending(&mut self, front: ExprId) -> Parsed<ExprId> {
         let last = self
-            .exprs(Empty::Allowed, can_begin_expr, "an expression", Self::expr)?
+            .exprs(
+                Empty::Allowed,
+                |kind| kind == Kind::Star || can_begin_expr(kind),
+                "an expression",
+                Self::ending_element,
+            )?
             .items;
         if last.is_empty() {
             return Ok(front);
@@ -2086,6 +2111,17 @@ impl Parser<'_> {
         let end = self.tree.get(last, last.len() - 1);
         let span = self.tree[front].span.through(self.tree[end].span);
         Ok(self.add(span, ExprKind::Ending(front, last)))
+    }
+
+    fn ending_element(&mut self) -> Parsed<ExprId> {
+        let start = self.current.span();
+        match self.rest()? {
+            Some(copied) => {
+                let span = start.through(self.tree[copied].span);
+                Ok(self.add(span, ExprKind::Spread(copied)))
+            }
+            None => self.expr(),
+        }
     }
 
     fn named_type(&mut self, token: Token, arguments: Run<TypeId>, end: Span) -> TypeId {

@@ -22,7 +22,6 @@ check:
 
 # Run all suites in the test shell
 test:
-    python3 -B examples/benchmarks-game/test_lab.py
     python3 -B eval/test_ratchet.py
     cargo nextest run --locked --workspace
     cargo test --locked --workspace --doc
@@ -38,12 +37,6 @@ test-std:
         cargo build --locked
     fi
     FAUN_STD=std "$faun" test std/std.fn
-
-# Time compiled Faun programs on a pinned CPU
-[positional-arguments]
-bench cpu *args:
-    cargo build --locked --release -q
-    python3 examples/bench/run.py --cpu "$@"
 
 # Update expected diagnostics and the float recognition table, then review the diff
 bless:
