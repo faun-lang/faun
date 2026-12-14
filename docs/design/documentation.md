@@ -50,12 +50,19 @@ Each definition shows:
 - **Its signature, as written,** with each documented type linked to its
   page.
 - **The comment directly above it,** with no blank line between. Code in
-  backquotes links to the definition it names.
+  backquotes links to the definition it names, and on a type's page a bare
+  name finds the type's method first.
 - **Its examples,** the `expect` lines directly beneath it, as `faun test`
   finds them ([modules](../language/forms/modules.md#examples)). They are
   the examples worth showing because they are run.
 - **Its source,** folded under the definition. Faun definitions are short,
   so the source often says more than a comment could.
+- **A link to its lines online,** as `base64.fn:18`, where the source has a
+  known address: `--source-url`, the package's directory online, or else
+  its GitHub repository at the release tag, read from the Actions
+  environment or from the git remote and a tag on the checked-out commit.
+  A site built from no tag links to none, so a link never shows code other
+  than the release's.
 
 Code is coloured by the compiler's lexer, so the colours follow the
 language as it changes. Nothing private appears: a helper the module does
@@ -117,14 +124,16 @@ workflow, which would need a compiler pin of its own. The site shows the
 latest release, as docs.rs shows a crate's latest by default.
 
 The repository's Pages source must be set to GitHub Actions, once, in its
-settings.
+settings. That creates the `github-pages` environment, which deploys only
+from the default branch until a rule for the release tags, `v*.*.*`, is
+added to it.
+
+Each repository has its own site, showing its latest release. One site
+searching every package, as DevDocs does, and a page per older version, as
+docs.rs keeps, are left out.
 
 ## Open questions
 
 - **Types without a signature.** A definition written without one shows its
   name alone. The checker infers its type, and the page could print it as
   an error message prints a type.
-- **One site for every package,** as DevDocs and pkg.go.dev are, searching
-  the standard library and every library together.
-- **A page per version,** kept beside the latest, as docs.rs keeps them.
-- **Links into the source** on GitHub, beside the folded source.
