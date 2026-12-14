@@ -28,11 +28,12 @@ pub const PREPARATION_PASSES: [&str; 20] = [
     "rotate",
 ];
 
-pub(super) fn prepare_watching<T: Target + ?Sized>(
+pub(crate) fn prepare_watching<T: Target + ?Sized>(
     target: &T,
     program: &Program,
     watch: Option<Watch<'_>>,
     report: Option<&mut crate::ir::Report>,
+    census: Option<&mut Vec<String>>,
 ) -> Result<Program, String> {
     let local = watch.is_none();
     let watch: Watch<'_> = match watch {
@@ -41,6 +42,11 @@ pub(super) fn prepare_watching<T: Target + ?Sized>(
     };
     let fitted = fit(target, program, watch)?;
     let legalized = legalize(target, &fitted, report)?;
+    let legalized = if let Some(sites) = census {
+        crate::ir::census::instrument(&legalized, sites)
+    } else {
+        legalized
+    };
     watch("legalize", &legalized);
     let expanded = expand(target, legalized, watch);
     let prepared = optimize(target, &expanded, watch, local);

@@ -43,6 +43,36 @@ driver that runs the line depends on no target, and the command chooses
 the target. Barb is a crate of its own so that its interface is only what
 is `pub`, and a change below Barb rebuilds neither it nor the frontend.
 
+## Where a pass belongs
+
+Write down the facts needed to prove the rewrite safe, then the facts
+needed to decide whether it pays. Put each decision at the first tier
+that has those facts.
+
+| Facts the decision needs                                                                    | Owner      | Example                                           |
+| ------------------------------------------------------------------------------------------- | ---------- | ------------------------------------------------- |
+| Constructors, recursion, evaluation order, purity, readers, lengths                         | Barb       | Feed a producer directly to its sole consumer     |
+| Concrete layouts, overlapping views, buffer offsets, capacity, claims, last uses of storage | Machine IR | Decide whether an append can reuse the allocation |
+| Calling convention, available registers, instruction costs                                  | Target     | Fit a loop's arguments to the call budget         |
+
+A single reader of a list does not prove exclusive ownership of the
+buffer behind it. Barb can eliminate the list while machine IR still
+has to protect aliases of the elements. Conversely, if an optimization
+needs to recognize a fold from loads and branches, check whether Barb
+already had the equation before lowering.
+
+When the decisions span tiers, express the logical operation or record
+its proof in Barb. Lower it once, choosing storage where the layout is
+known. Pass a target limit to the decision that needs it. Keep proofs
+tied to the program that established them and recompute them after a
+rewrite. If a later Barb pass exposes another instance of an existing
+rule, reuse that rule at a named point in the schedule.
+
+Test the decision at its owning tier, including a case that must decline.
+Check its consequence at the next boundary and run the result on the
+affected targets. For example, inspect fusion in Barb, look for the
+eliminated buffer in claims, and check empty and shared inputs at runtime.
+
 ## Inspecting a program
 
 `faun emit --list-passes` lists the passes in execution order for each

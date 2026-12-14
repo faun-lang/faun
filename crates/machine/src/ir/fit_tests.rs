@@ -91,3 +91,46 @@ fn preserves_leading_and_first_packed_names() {
         [Class::Word]
     );
 }
+
+#[test]
+fn only_zeros_common_to_every_call_can_avoid_packing() {
+    for (second, tail) in [(0, false), (1, false), (0, true)] {
+        let (mut source, main) = Program::new("main");
+        let wide = source.declare("wide", &[Class::Word; 4], &[Class::Word]);
+        source.define(wide, |b, args| {
+            let left = b.binary(Binary::Add, args[0], args[1]);
+            let right = b.binary(Binary::Add, args[2], args[3]);
+            let result = b.binary(Binary::Mul, left, right);
+            b.ret(&[result]);
+        });
+        let caller = source.declare("caller", &[], &[Class::Word]);
+        source.define(main, |b, _| {
+            let result = b.call(caller, &[]);
+            b.ret(&result);
+        });
+        source.define(caller, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            let two = b.constant(Class::Word, 2);
+            let other = b.constant(Class::Word, second);
+            let first = b.call(wide, &[zero, two, zero, two])[0];
+            let args = [other, first, zero, two];
+            if tail {
+                b.tail_call(wide, &args);
+            } else {
+                let result = b.call(wide, &args);
+                b.ret(&result);
+            }
+        });
+        let fitted = fit(&source, Budget::new(2, 1, 1));
+        assert_eq!(result(&source), result(&fitted));
+        assert!(within(&fitted, 2, 1, 1));
+        let params = fitted.signature(fitted.function(wide).params);
+        assert_eq!(params[1].is_cell(), second != 0 || tail);
+        if second == 0 && !tail {
+            assert_eq!(
+                fitted.parameter_names(wide).collect::<Vec<_>>(),
+                ["v1", "v3"]
+            );
+        }
+    }
+}

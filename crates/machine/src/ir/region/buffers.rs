@@ -281,6 +281,7 @@ fn define_reset(p: &mut Program, reset: FunctionId, library: &Library, with_scra
             b.exit_unless(state[0], |b| b.ret(&[]));
             let block = b.convert(A, state[0]);
             let next = b.load(Width::Word, block, NEXT);
+            b.census_free(block);
             b.store(Width::Word, block, COUNT, zero);
             library.resume_at(b, block);
             b.continue_(&[next]);
