@@ -1,0 +1,18 @@
+stored : Nat -> List(Nat)
+stored(n) -> (
+  add = |v| v + n
+  copy = add
+  [copy(1)]
+)
+
+read : Nat -> Nat
+read(n) -> (
+  add = |v| v + n
+  add.len()
+)
+
+uneven : Nat -> Nat
+uneven(n) -> (
+  add = |v| v + n
+  add(1, 2)
+)
