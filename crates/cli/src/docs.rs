@@ -9,6 +9,7 @@
 mod definitions;
 mod highlight;
 mod html;
+mod source_links;
 
 use std::collections::HashMap;
 use std::fs;
@@ -20,6 +21,7 @@ use faun_frontend::modules::{LoadedModule, LoadedProgram};
 use faun_frontend::{ModuleId, Symbol};
 
 use definitions::{Definition, TypeDefinition};
+pub(crate) use source_links::SourceLinks;
 
 /// What a name in code or a comment links to, from the site's root.
 pub(crate) type Links = HashMap<String, String>;
@@ -28,13 +30,17 @@ pub(crate) type Links = HashMap<String, String>;
 ///
 /// # Errors
 /// Reports a file that cannot be written.
-pub(crate) fn write(program: &LoadedProgram, directory: &Path) -> Result<(), Diagnostic> {
+pub(crate) fn write(
+    program: &LoadedProgram,
+    directory: &Path,
+    sources: Option<&SourceLinks>,
+) -> Result<(), Diagnostic> {
     let package = program
         .module(program.entry)
         .path
         .file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-    let pages = Pages { program }.module(program.entry, &package, "");
+    let pages = Pages { program, sources }.module(program.entry, &package, "");
     let site = html::Site::new(&package, &pages);
     for page in &pages {
         write_file(&directory.join(&page.path), &site.render(page))?;
@@ -76,6 +82,7 @@ pub(crate) struct Child {
 
 struct Pages<'a> {
     program: &'a LoadedProgram,
+    sources: Option<&'a SourceLinks>,
 }
 
 impl Pages<'_> {
@@ -139,7 +146,10 @@ impl Pages<'_> {
             kind: PageKind::Type,
             comment,
             declaration: Some(if open { declaration } else { sealed }),
-            definitions: methods,
+            definitions: methods
+                .into_iter()
+                .map(|method| self.linked(id, method))
+                .collect(),
             children: Vec::new(),
         }
     }
@@ -150,10 +160,23 @@ impl Pages<'_> {
         let found = definitions::definitions(module, self.program.source(id).text())
             .into_iter()
             .find(|definition| definition.name == local)?;
-        Some(Definition {
-            name: name.to_owned(),
-            ..found
-        })
+        Some(self.linked(
+            id,
+            Definition {
+                name: name.to_owned(),
+                ..found
+            },
+        ))
+    }
+
+    fn linked(&self, id: ModuleId, definition: Definition) -> Definition {
+        let file = &self.program.module(id).path;
+        Definition {
+            link: self
+                .sources
+                .and_then(|sources| sources.link(file, definition.lines)),
+            ..definition
+        }
     }
 
     /// The module that declares a global, and its name there.

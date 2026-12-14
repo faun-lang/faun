@@ -124,7 +124,7 @@ impl<'a> Site<'a> {
                 highlight(declaration, &self.links, root)
             );
         }
-        html.push_str(&self.prose(&page.comment, root));
+        html.push_str(&self.prose(&page.comment, root, &qualified_prefix(page)));
         self.children(page, root, &mut html);
         if !page.definitions.is_empty() {
             let heading = match page.kind {
@@ -134,7 +134,7 @@ impl<'a> Site<'a> {
             let _ = write!(html, "<h2>{heading}</h2>");
         }
         for definition in &page.definitions {
-            html.push_str(&self.definition(definition, root));
+            html.push_str(&self.definition(definition, root, &qualified_prefix(page)));
         }
         html
     }
@@ -152,14 +152,14 @@ impl<'a> Site<'a> {
                     r#"<dt><a href="{root}{}">{}</a></dt><dd>{}</dd>"#,
                     child.path,
                     escape(&child.name),
-                    self.prose(&child.summary, root)
+                    self.prose(&child.summary, root, "")
                 );
             }
             html.push_str("</dl>");
         }
     }
 
-    fn definition(&self, definition: &Definition, root: &str) -> String {
+    fn definition(&self, definition: &Definition, root: &str, prefix: &str) -> String {
         let name = escape(&definition.name);
         let heading = definition.signature.as_deref().map_or_else(
             || name.clone(),
@@ -168,7 +168,15 @@ impl<'a> Site<'a> {
         let mut html = format!(
             r##"<section class="definition" id="{name}"><a class="anchor" href="#{name}" aria-label="Link to {name}">#</a><pre class="signature"><code>{heading}</code></pre>"##
         );
-        html.push_str(&self.prose(&definition.comment, root));
+        if let Some(link) = &definition.link {
+            let _ = write!(
+                html,
+                r#"<a class="source-link" href="{}">{}</a>"#,
+                escape(link),
+                escape(&link_text(link, definition.lines.first))
+            );
+        }
+        html.push_str(&self.prose(&definition.comment, root, prefix));
         if !definition.examples.is_empty() {
             let _ = write!(
                 html,
@@ -184,8 +192,9 @@ impl<'a> Site<'a> {
         html
     }
 
-    /// A comment as paragraphs and lists, with its code spans linked.
-    fn prose(&self, comment: &str, root: &str) -> String {
+    /// A comment as paragraphs and lists, with its code spans linked. On a
+    /// type's page, `prefix` names the type, so a bare name finds a method.
+    fn prose(&self, comment: &str, root: &str, prefix: &str) -> String {
         if comment.trim().is_empty() {
             return String::new();
         }
@@ -197,23 +206,27 @@ impl<'a> Site<'a> {
             if block.trim_start().starts_with("- ") {
                 html.push_str("<ul>");
                 for item in block.trim_start()[2..].split("\n- ") {
-                    let _ = write!(html, "<li>{}</li>", self.inline(item, root));
+                    let _ = write!(html, "<li>{}</li>", self.inline(item, root, prefix));
                 }
                 html.push_str("</ul>");
             } else {
-                let _ = write!(html, "<p>{}</p>", self.inline(block, root));
+                let _ = write!(html, "<p>{}</p>", self.inline(block, root, prefix));
             }
         }
         html.push_str("</div>");
         html
     }
 
-    fn inline(&self, text: &str, root: &str) -> String {
+    fn inline(&self, text: &str, root: &str, prefix: &str) -> String {
         let mut html = String::new();
         for (at, piece) in text.split('`').enumerate() {
             if at % 2 == 0 {
                 html.push_str(&escape(piece));
-            } else if let Some(href) = self.links.get(piece) {
+            } else if let Some(href) = self
+                .links
+                .get(&format!("{prefix}{piece}"))
+                .or_else(|| self.links.get(piece))
+            {
                 let _ = write!(
                     html,
                     r#"<a href="{root}{href}"><code>{}</code></a>"#,
@@ -248,6 +261,13 @@ fn signature_type(definition: &Definition) -> String {
     let signature = definition.signature.as_deref().unwrap_or("");
     let written = signature.split_once(" : ").map_or(signature, |(_, ty)| ty);
     first_line(written)
+}
+
+/// `file.fn:12`, from a link to the file's lines.
+fn link_text(url: &str, line: usize) -> String {
+    let file = url.split('#').next().unwrap_or(url);
+    let name = file.rsplit('/').next().unwrap_or(file);
+    format!("{name}:{line}")
 }
 
 fn first_line(text: &str) -> String {

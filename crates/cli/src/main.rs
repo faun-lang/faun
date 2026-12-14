@@ -91,11 +91,7 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             source,
             output,
         } => write_bundle(&source, &output, target)?,
-        Command::Docs {
-            target,
-            source,
-            output,
-        } => write_docs(&source, &output, target, reports)?,
+        Command::Docs(command) => write_docs(&command, reports)?,
         Command::Fetch { source } => fetch(&source)?,
         Command::Uses { source } => print_uses(&source)?,
     }
@@ -108,16 +104,25 @@ fn write_bundle(source: &Path, output: &Path, target: &dyn Target) -> Result<(),
     Ok(())
 }
 
-fn write_docs(
-    source: &Path,
-    output: &Path,
-    target: &dyn Target,
-    reports: Reports,
-) -> Result<(), Diagnostic> {
-    check_package(source, target, DebugMode::Disabled, reports)?;
-    let platform = faun_driver::platform(target);
+fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagnostic> {
+    let args::DocsCommand {
+        target,
+        source,
+        output,
+        source_url,
+    } = command;
+    check_package(source, *target, DebugMode::Disabled, reports)?;
+    let platform = faun_driver::platform(*target);
     let program = faun_frontend::load_program(source, &platform, resolve_packages(source)?)?;
-    docs::write(&program, output)?;
+    let root = source
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let sources = source_url.as_deref().map_or_else(
+        || docs::SourceLinks::derived(root),
+        |url| Some(docs::SourceLinks::given(root, url)),
+    );
+    docs::write(&program, output, sources.as_ref())?;
     println!("wrote {}", output.join("index.html").display());
     Ok(())
 }
