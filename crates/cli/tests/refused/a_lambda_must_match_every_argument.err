@@ -5,4 +5,4 @@ error: this lambda does not handle every constructor of `Result`
   |                             ^^^^^^^ only this pattern matches
   |
   = note: the missing case is `Err(_)`
-  = help: name the argument and match it: `|value| value is (… then …)`
+  = help: name the argument and test it on a line of its body: `value is P else return …`, or match it: `value is (… then …)`
