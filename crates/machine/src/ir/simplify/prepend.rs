@@ -10,6 +10,7 @@ use crate::ir::{BufferSlice, Terminator};
 #[derive(Clone, Copy)]
 pub(super) struct Pushed {
     start: ValueId,
+    appended: bool,
     operands: Range,
     shape: ShapeId,
 }
@@ -20,13 +21,15 @@ pub(super) fn temporary_pushes(source: &Program, uses: &[usize]) -> HashMap<Valu
     if !source
         .ops
         .iter()
-        .any(|op| matches!(op, Op::BufferPrepend { .. }))
+        .any(|op| matches!(op, Op::BufferPrepend { .. } | Op::BufferExtend { .. }))
     {
         return HashMap::default();
     }
     let mut pushes = HashMap::default();
     for region in source.regions.ids() {
-        for (op, results) in source.walk(region) {
+        // Only move an append past the pushes that built its source.
+        let mut next = None;
+        for (op, results) in source.walk(region).rev() {
             if let (Op::BufferPush { operands, shape }, &[buffer, start]) = (*op, results)
                 && uses[buffer.index()] == 1
                 && uses[start.index()] == 1
@@ -35,11 +38,20 @@ pub(super) fn temporary_pushes(source: &Program, uses: &[usize]) -> HashMap<Valu
                     buffer,
                     Pushed {
                         start,
+                        appended: next == Some(buffer),
                         operands,
                         shape,
                     },
                 );
             }
+            next = match *op {
+                Op::BufferExtend { operands, .. } => Some(source.values(operands)[3]),
+                Op::BufferPush { operands, .. } if next == Some(results[0]) => {
+                    Some(source.values(operands)[0])
+                }
+                op if scalar(op) => next,
+                _ => None,
+            };
         }
     }
     pushes
@@ -312,31 +324,53 @@ impl Simplify<'_> {
         true
     }
 
-    /// A short sequence constructed only to reverse it onto another can
-    /// put its elements straight onto that destination, head first.
-    pub(super) fn prepend_elements(
+    /// Pushes build the source backwards. Only a prepend reverses it again.
+    pub(super) fn join_elements(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
         b: &mut Builder,
-        operands: Range,
-        shape: ShapeId,
+        op: Op,
         results: &[ValueId],
     ) -> bool {
+        let (operands, shape) = match op {
+            Op::BufferPrepend { operands, shape } | Op::BufferExtend { operands, shape } => {
+                (operands, shape)
+            }
+            _ => unreachable!(),
+        };
+        let append = matches!(op, Op::BufferExtend { .. });
         let source = rebuild.source();
         let &[onto, start, len, mut from, mut first, count] = source.values(operands) else {
-            unreachable!("a prepend has two sequence views")
+            unreachable!("a join has two sequence views")
         };
         let Some(count @ 1..=4) = self.number(count) else {
             return false;
         };
+        if append && count == 1 {
+            return false;
+        }
         // Bound the number of inlined pushes. Verify the exact view at
         // every link before emitting anything, including its tail length.
         let mut elements = Vec::new();
         for tail in (0..count).rev() {
+            // A literal suffix may have folded into a static byte before lowering.
+            if append
+                && tail == 0
+                && self.number(first) == Some(0)
+                && let Some(Op::Known(id)) = self.wrote.op(from)
+                && let known = source.known(id)
+                && known.shape == shape
+                && known.count == 1
+                && super::super::fronts::byte_shape(source, shape)
+                && let Some(crate::ir::KnownLeaf::Number(byte)) = known.leaves.iter().next()
+            {
+                elements.push(vec![b.constant(source.shaped(shape)[0], byte)]);
+                break;
+            }
             let Some(push) = self.pushes.get(&from) else {
                 return false;
             };
-            if push.shape != shape || push.start != first {
+            if push.shape != shape || push.start != first || (append && !push.appended) {
                 return false;
             }
             let [buffer, start, len, fields @ ..] = source.values(push.operands) else {
@@ -345,7 +379,7 @@ impl Simplify<'_> {
             if self.number(*len) != Some(tail) {
                 return false;
             }
-            elements.push(fields);
+            elements.push(fields.iter().map(|&v| rebuild.value(v)).collect());
             (from, first) = (*buffer, *start);
         }
         let (mut buffer, mut first, mut len) = (
@@ -358,8 +392,12 @@ impl Simplify<'_> {
                 let one = b.constant(Class::Word, 1);
                 len = b.binary_at(Class::Word, Binary::Add, len, one);
             }
-            let fields: Vec<_> = fields.iter().map(|&field| rebuild.value(field)).collect();
-            [buffer, first] = b.buffer_push(BufferSlice::new(buffer, first, len), shape, &fields);
+            let dest = BufferSlice::new(buffer, first, len);
+            [buffer, first] = if append {
+                b.buffer_append(dest, shape, fields)
+            } else {
+                b.buffer_push(dest, shape, fields)
+            };
         }
         rebuild.stands_for(results[0], buffer);
         rebuild.stands_for(results[1], first);
