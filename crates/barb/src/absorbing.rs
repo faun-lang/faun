@@ -7,7 +7,7 @@
 
 use super::program::FunctionBody;
 use super::walk::top_match;
-use super::{Arm, Atom, Body, Expr, FnId, Local, Program};
+use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program};
 
 pub(super) fn stop(program: &mut Program) {
     let recognised = program.recognised().clone();
@@ -58,31 +58,39 @@ fn branch(program: &mut Program, id: FnId, input: usize, state: Atom, step: &Arm
     {
         return None;
     }
-    let &[update] = program.bindings(step.body.bindings) else {
-        return None;
-    };
-    let Expr::Match(on, choices) = program.expr(update) else {
-        return None;
-    };
-    if on != state {
-        return None;
-    }
-    let mut choices = program.arms(choices).to_vec();
-    if !choices
+    let mut choices = updates(program, step.body, state)?;
+    let done: Vec<_> = choices
         .iter()
-        .any(|arm| unchanged(program, state, level, arm))
-    {
+        .filter(|arm| unchanged(program, state, level, arm))
+        .map(|arm| arm.ctor)
+        .collect();
+    if done.is_empty() {
         return None;
     }
-    let args = args.to_vec();
+    let call = Call {
+        id,
+        args: args.to_vec(),
+        level,
+        done,
+    };
     for arm in &mut choices {
-        if !unchanged(program, state, level, arm) {
-            arm.body = recur(program, id, &args, level, arm);
+        if !call.done.contains(&arm.ctor) {
+            call.resume(program, arm);
         }
     }
     let choices = program.terms.store_arms(&choices);
     let tail = program.terms.push(Expr::Match(state, choices));
     Some(program.terms.store_body(&[], tail))
+}
+
+fn updates(program: &Program, step: Body, state: Atom) -> Option<Vec<Arm>> {
+    let &[update] = program.bindings(step.bindings) else {
+        return None;
+    };
+    let Expr::Match(on, choices) = program.expr(update) else {
+        return None;
+    };
+    (on == state).then(|| program.arms(choices).to_vec())
 }
 
 fn unchanged(program: &Program, state: Atom, level: usize, arm: &Arm) -> bool {
@@ -106,16 +114,67 @@ fn unchanged(program: &Program, state: Atom, level: usize, arm: &Arm) -> bool {
     }
 }
 
-fn recur(program: &mut Program, id: FnId, args: &[Atom], level: usize, arm: &Arm) -> Body {
-    let mut bindings = program.bindings(arm.body.bindings).to_vec();
-    let next = Atom(Local::at(
-        level + program.fields(arm.ctor).len() + bindings.len(),
-    ));
-    bindings.push(arm.body.tail);
-    let args = program.terms.store_atoms(
-        args.iter()
-            .map(|&a| if a.0.index() == level { next } else { a }),
-    );
-    let tail = program.terms.push(Expr::Call(id, args));
-    program.terms.store_body(&bindings, tail)
+struct Call {
+    id: FnId,
+    args: Vec<Atom>,
+    level: usize,
+    done: Vec<CtorId>,
+}
+
+impl Call {
+    fn finishes(&self, program: &Program, tail: ExprId) -> bool {
+        match program.expr(tail) {
+            Expr::Con(ctor, _) => self.done.contains(&ctor),
+            Expr::Static(value) => self.done.contains(&program.constant(value).constructor()),
+            _ => false,
+        }
+    }
+
+    // Return a finished state before carrying a new payload around the
+    // loop. Keep flag updates together and at most one call per active arm.
+    fn resume(&self, program: &mut Program, arm: &mut Arm) {
+        if !program.fields(arm.ctor).is_empty()
+            && super::flow::tails(program, arm.body)
+                .into_iter()
+                .filter(|&tail| !self.finishes(program, tail))
+                .nth(1)
+                .is_none()
+        {
+            self.exits(program, self.level, arm);
+        } else {
+            self.continue_with(program, self.level, arm);
+        }
+    }
+
+    fn exits(&self, program: &mut Program, base: usize, arm: &mut Arm) {
+        let Expr::Match(on, choices) = program.expr(arm.body.tail) else {
+            return self.continue_with(program, base, arm);
+        };
+        let level =
+            base + program.fields(arm.ctor).len() + program.bindings(arm.body.bindings).len();
+        let mut choices = program.arms(choices).to_vec();
+        for choice in &mut choices {
+            self.exits(program, level, choice);
+        }
+        let arms = program.terms.store_arms(&choices);
+        arm.body.tail = program.terms.push(Expr::Match(on, arms));
+    }
+
+    fn continue_with(&self, program: &mut Program, base: usize, arm: &mut Arm) {
+        if self.finishes(program, arm.body.tail) {
+            return;
+        }
+        let mut bindings = program.bindings(arm.body.bindings).to_vec();
+        let next = Atom(Local::at(
+            base + program.fields(arm.ctor).len() + bindings.len(),
+        ));
+        bindings.push(arm.body.tail);
+        let args = program.terms.store_atoms(
+            self.args
+                .iter()
+                .map(|&a| if a.0.index() == self.level { next } else { a }),
+        );
+        let tail = program.terms.push(Expr::Call(self.id, args));
+        arm.body = program.terms.store_body(&bindings, tail);
+    }
 }
