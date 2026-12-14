@@ -10,6 +10,7 @@
 //! jump or return, so the entry stays the first instruction.
 
 use rustc_hash::FxHashSet as HashSet;
+use std::ops::Range;
 
 use super::machine::{Alu, Condition, Inst, Reg};
 use faun_machine::targets::code::{Code, Label};
@@ -22,8 +23,8 @@ pub(crate) fn thread(code: &mut Code<Inst>) {
     // Each round drops an instruction or stops, so this ends: a run that
     // takes a jump's place leaves the run it was copied from unreachable.
     loop {
-        let incoming = simplify(code);
-        if !(copy_short_runs(code, &incoming) | copy_returns(code)) {
+        let (incoming, sites) = simplify(code);
+        if !(copy_short_runs(code, &incoming, &sites) | copy_returns(code)) {
             break;
         }
     }
@@ -43,7 +44,7 @@ const RETURN_COPIED: usize = 1;
 /// holds no jump, so each round leaves one jump fewer.
 fn copy_returns(code: &mut Code<Inst>) -> bool {
     let landed = landed_on(code);
-    let runs: Vec<(usize, Vec<Inst>)> = (0..code.insts().len())
+    let runs: Vec<_> = (0..code.insts().len())
         .filter_map(|at| {
             let Inst::Jump {
                 condition: None,
@@ -56,11 +57,11 @@ fn copy_returns(code: &mut Code<Inst>) -> bool {
         })
         .collect();
     let copied = !runs.is_empty();
-    code.replace_all(runs);
+    code.copy_runs(&runs);
     copied
 }
 
-fn return_run(code: &Code<Inst>, label: Label, landed: &[u8]) -> Option<Vec<Inst>> {
+fn return_run(code: &Code<Inst>, label: Label, landed: &[u8]) -> Option<Range<usize>> {
     let start = code.position(label)?;
     for (at, inst) in code
         .insts()
@@ -74,7 +75,7 @@ fn return_run(code: &Code<Inst>, label: Label, landed: &[u8]) -> Option<Vec<Inst
         }
         match *inst {
             Inst::Return => {
-                return Some(code.insts()[start..=start + at].to_vec());
+                return Some(start..start + at + 1);
             }
             Inst::Jump { .. } | Inst::Call { .. } | Inst::CallRegister { .. } => return None,
             _ => {}
@@ -85,12 +86,13 @@ fn return_run(code: &Code<Inst>, label: Label, landed: &[u8]) -> Option<Vec<Inst
 
 /// Moving only a run that one jump reaches, and nothing falls into, leaves
 /// the original unreachable, so no code grows.
-fn copy_short_runs(code: &mut Code<Inst>, incoming: &[usize]) -> bool {
+fn copy_short_runs(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize]) -> bool {
     // All runs are chosen over the unchanged code, so a moved run is never
     // moved again. A run copied whole keeps the jump it ended with, which
     // still lands where it did.
-    let runs: Vec<(usize, Vec<Inst>)> = (0..code.insts().len())
-        .filter_map(|at| {
+    let runs: Vec<_> = sites
+        .iter()
+        .filter_map(|&at| {
             let Inst::Jump {
                 condition: None,
                 target,
@@ -106,7 +108,7 @@ fn copy_short_runs(code: &mut Code<Inst>, incoming: &[usize]) -> bool {
         })
         .collect();
     let copied = !runs.is_empty();
-    code.replace_all(runs);
+    code.copy_runs(&runs);
     copied
 }
 
@@ -121,7 +123,7 @@ fn has_fallthrough_into(code: &Code<Inst>, at: usize) -> bool {
         )
 }
 
-fn short_run(code: &Code<Inst>, start: usize, landed: &[usize]) -> Option<Vec<Inst>> {
+fn short_run(code: &Code<Inst>, start: usize, landed: &[usize]) -> Option<Range<usize>> {
     for (at, inst) in code
         .insts()
         .get(start..)?
@@ -140,10 +142,10 @@ fn short_run(code: &Code<Inst>, start: usize, landed: &[usize]) -> Option<Vec<In
                 if code.position(target) == Some(start) {
                     return None;
                 }
-                return (at > 0).then(|| code.insts()[start..=start + at].to_vec());
+                return (at > 0).then(|| start..start + at + 1);
             }
             Inst::Return => {
-                return (at > 0).then(|| code.insts()[start..=start + at].to_vec());
+                return (at > 0).then(|| start..start + at + 1);
             }
             _ => {}
         }
@@ -151,23 +153,36 @@ fn short_run(code: &Code<Inst>, start: usize, landed: &[usize]) -> Option<Vec<In
     None
 }
 
-fn simplify(code: &mut Code<Inst>) -> Vec<usize> {
+/// Folding and deletion can move or remove a control transfer, but never
+/// create one. Only copying runs needs a fresh index.
+fn control_sites(code: &Code<Inst>) -> Vec<usize> {
+    code.insts()
+        .iter()
+        .enumerate()
+        .filter_map(|(at, inst)| {
+            matches!(inst, Inst::Jump { .. } | Inst::Call { .. } | Inst::Return).then_some(at)
+        })
+        .collect()
+}
+
+fn simplify(code: &mut Code<Inst>) -> (Vec<usize>, Vec<usize>) {
+    let mut sites = control_sites(code);
     loop {
         let mut incoming = vec![0; code.insts().len() + 1];
-        if !simplify_round(code, &mut incoming) {
-            return incoming;
+        if !simplify_round(code, &mut incoming, &mut sites) {
+            return (incoming, sites);
         }
     }
 }
 
 /// Count direct edges by position so that labels bound together share
 /// a count. Defer retargeting so every chain sees the same instructions.
-fn simplify_round(code: &mut Code<Inst>, incoming: &mut [usize]) -> bool {
+fn simplify_round(code: &mut Code<Inst>, incoming: &mut [usize], sites: &mut Vec<usize>) -> bool {
     let mut landed = vec![None; code.labels().len()];
     let mut changes = Vec::new();
     let mut pending = Vec::new();
-    for (at, inst) in code.insts().iter().enumerate() {
-        let target = match *inst {
+    for &at in sites.iter() {
+        let target = match code.insts()[at] {
             Inst::Jump { condition, target } => {
                 if condition.is_none() {
                     pending.push(at + 1);
@@ -195,8 +210,8 @@ fn simplify_round(code: &mut Code<Inst>, incoming: &mut [usize]) -> bool {
     }
     let mut kept = vec![true; code.insts().len()];
     drop_unreachable(code, incoming, &mut kept, pending);
-    fold_jumps(code, incoming, &mut kept);
-    code.keep(&kept);
+    fold_jumps(code, incoming, &mut kept, sites);
+    code.keep_indexed(&kept, sites);
     moved || code.insts().len() != kept.len()
 }
 
@@ -261,8 +276,8 @@ fn drop_unreachable(
     }
 }
 
-fn fold_jumps(code: &mut Code<Inst>, incoming: &[usize], kept: &mut [bool]) {
-    for at in 0..kept.len() {
+fn fold_jumps(code: &mut Code<Inst>, incoming: &[usize], kept: &mut [bool], sites: &[usize]) {
+    for &at in sites {
         if !kept[at] {
             continue;
         }
@@ -476,7 +491,7 @@ mod tests {
         code.bind(callee);
         code.bind(alias);
         code.push(Inst::Return);
-        let incoming = simplify(&mut code);
+        let (incoming, _) = simplify(&mut code);
         assert_eq!(incoming[3], 2);
     }
 
@@ -489,7 +504,7 @@ mod tests {
         }
         code.bind(callee);
         code.push(Inst::Return);
-        let incoming = simplify(&mut code);
+        let (incoming, _) = simplify(&mut code);
         assert!(incoming[257] > 1);
     }
 
@@ -508,7 +523,8 @@ mod tests {
             previous = next;
         }
         let mut incoming = vec![0; code.insts().len() + 1];
-        assert!(simplify_round(&mut code, &mut incoming));
+        let mut sites = control_sites(&code);
+        assert!(simplify_round(&mut code, &mut incoming, &mut sites));
         assert_eq!(code.insts(), [Inst::Return]);
     }
 
@@ -522,7 +538,7 @@ mod tests {
         code.bind(alias);
         code.push(Inst::Return);
         code.push(Inst::Call { target: alias });
-        let incoming = simplify(&mut code);
+        let (incoming, _) = simplify(&mut code);
         assert_eq!(incoming[2], 1);
         assert_eq!(
             code.insts(),
