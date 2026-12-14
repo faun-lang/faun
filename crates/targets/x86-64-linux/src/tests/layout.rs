@@ -1,4 +1,4 @@
-use crate::X86_64Linux;
+use crate::X86_64_LINUX;
 use faun_machine::ir::BufferPosition;
 use faun_machine::ir::{Class, legalize, natural::Config};
 use faun_machine::programs::{self, BUFFERS};
@@ -14,14 +14,14 @@ fn rejects_foreign_runtime_layouts() {
     });
     let foreign = legalize(&program, config(32)).unwrap();
     for error in [
-        X86_64Linux.accepts(&foreign).unwrap_err(),
-        X86_64Linux.prepare(&foreign).unwrap_err(),
-        X86_64Linux.compile_machine_ir(&foreign).unwrap_err(),
+        X86_64_LINUX.accepts(&foreign).unwrap_err(),
+        X86_64_LINUX.prepare(&foreign).unwrap_err(),
+        X86_64_LINUX.compile_machine_ir(&foreign).unwrap_err(),
     ] {
         assert!(error.contains("layout"));
     }
     let native = legalize(&program, config(64)).unwrap();
-    assert!(!X86_64Linux.compile_machine_ir(&native).unwrap().is_empty());
+    assert!(!X86_64_LINUX.compile_machine_ir(&native).unwrap().is_empty());
 }
 
 #[test]
