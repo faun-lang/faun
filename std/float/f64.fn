@@ -262,6 +262,18 @@ F64 : U64.(
     else fused64(x, y, z)
   expect 1.5.fma(2.0, 0.5) == 3.5
 
+  # The rounding error of `x * y`: `x * y + x.product_error(y)` is the exact
+  # product wherever the error is a float. It is `x.fma(y, -(x * y))` for
+  # every `x` and `y`, so an infinity or the NaN gives the NaN, a product
+  # that overflows gives the opposite infinity, and an error below the
+  # subnormals is rounded. Where neither the product nor its parts overflow
+  # or underflow, it is Dekker's product, which needs no `fma`.
+  product_error : (F64, F64) -> F64
+  product_error(x, y)
+    if splits(field64(x), field64(y)) then dekker(x, y, x * y)
+    else x.fma(y, -(x * y))
+  expect 3.0.product_error(0.1) == -2.7755575615628914e-17
+
   # `x / y`, correctly rounded.
   div : (F64, F64) -> F64
   div(x, y) -> wrap64(div_unpacked(binary64, unpack64(x), unpack64(y)))
@@ -383,8 +395,8 @@ F64 : U64.(
 # The sine and cosine follow CORE-MATH (see `trig.fn`). A fast path in
 # double-double arithmetic gives the result with an error bound; where the
 # bound leaves the rounding open, `accurate` decides it in 128-bit fixed
-# point. CORE-MATH's exact `fma` products are Dekker's here, which return
-# the same values on the operations every target recognizes.
+# point. CORE-MATH's exact products, `fma(a, b, -a * b)`, are
+# `product_error` here.
 
 # `|x|`. Not `abs`, whose result wasm32 feeds to a float operation without
 # clearing the sign: there `(-1.5).abs() * 2.0` is `-3.0`.
@@ -404,11 +416,18 @@ fields64(F64(w)) -> (((w >> 52) & 0x7ff).to_nat(), (w & 0xfffffffffffff) | 0x100
 entry64 : (List(U64), U64, Nat) -> F64
 entry64(table, index, part) -> F64(table.get(index.to_nat() * 4 + part).ok_or(0))
 
-# The error of the product `p` of `a` and `b`, exactly: `a * b - p`, by
-# Veltkamp's split of each factor into halves whose products are exact.
-# Exact where no product underflows, as none here does.
-product_error : (F64, F64, F64) -> F64
-product_error(a, b, p) -> (
+# Whether Dekker's product of factors with exponent fields `fx` and `fy`
+# is exact: both normal, each below `2^996` so that Veltkamp's split does
+# not overflow, and the exponents summing to at least `-970`, where the
+# error is a float, and at most `1021`, where no part of the product
+# overflows. Each test wraps below its least value.
+splits : (U64, U64) -> Bool
+splits(fx, fy) -> fx - 1 <= 2017 & fy - 1 <= 2017 & fx + fy - 1076 <= 1991
+
+# `a * b - p` for the product `p` of `a` and `b`, by Veltkamp's split of
+# each factor into halves whose products are exact, where `splits` holds.
+dekker : (F64, F64, F64) -> F64
+dekker(a, b, p) -> (
   (ah, al) = split(a)
   (bh, bl) = split(b)
   ((ah * bh - p) + ah * bl + al * bh) + al * bl
@@ -432,7 +451,7 @@ fast_two_sum(a, b) -> (
 mul_dd : (F64, F64, F64, F64) -> (F64, F64)
 mul_dd(xh, xl, ch, cl) -> (
   h = xh * ch
-  (h, (xh * cl + xl * ch) + product_error(xh, ch, h))
+  (h, (xh * cl + xl * ch) + xh.product_error(ch))
 )
 
 # `x/(2pi) = (j + r)/2^15` with `|r| < 2^-13.339` for `2^-27 <= x < 2^31`,
@@ -444,7 +463,7 @@ reduce_moderate(x) -> (
   k = F64(shifted) - shifter
   pi_high = F64(0xbf2921fb54442d18)
   p = k * pi_high
-  rh = (x + p) + product_error(k, pi_high, p)
+  rh = (x + p) + k.product_error(pi_high)
   (rh + k * F64(0xbbc1a62633145c07), shifted - 0x4338000000000000)
 )
 
@@ -547,7 +566,7 @@ sine_accurate(x)
 sine_small : F64 -> F64
 sine_small(x) -> (
   x2h = x * x
-  x2l = product_error(x, x, x2h)
+  x2l = x.product_error(x)
   (h1, l1) = fast_two_sum(F64(0xbfc5555555555555), F64(0x3f81111111108480) * x2h + F64(0xbc655554b00de7e8))
   (h2, l2) = mul_dd(h1, l1, x2h, x2l)
   (h3, l3) = mul_dd(h2, l2, x, F64(0))

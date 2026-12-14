@@ -223,6 +223,8 @@ impl WideFloat {
             Self::Operation(Operation::Div) => "f64.div",
             Self::Operation(Operation::Sqrt) => "f64.sqrt",
             Self::Operation(Operation::Fma) => "f64.fma",
+            Self::Operation(Operation::ProductError) => "f64.product_error",
+            Self::Operation(Operation::MulSub) => "f64.mul_sub",
             Self::NotAbove => "f64.not_above",
         }
     }

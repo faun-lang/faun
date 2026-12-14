@@ -386,6 +386,10 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
                 FloatOp::Div => 0x1E20_1800 | rm(right),
                 FloatOp::Sqrt => 0x1E21_C000,
                 FloatOp::MulAdd { addend } => 0x1F00_0000 | rm(right) | (addend.code() << 10),
+                // `o1` and `o0` set: `n * m - a`.
+                FloatOp::MulSub { subtrahend } => {
+                    0x1F20_8000 | rm(right) | (subtrahend.code() << 10)
+                }
             };
             vec![word | kind | rn(left) | rd(dst)]
         }

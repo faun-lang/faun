@@ -208,6 +208,11 @@ pub(crate) enum FloatOp {
     MulAdd {
         addend: Reg,
     },
+    /// `fnmsub`: the product of the operands less `subtrahend`, rounded
+    /// once.
+    MulSub {
+        subtrahend: Reg,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
