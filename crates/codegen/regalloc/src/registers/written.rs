@@ -134,7 +134,7 @@ impl<R: Register> Allocator<'_, R> {
     fn contents_entering(&self, writes: &[Write]) -> Vec<Vec<Content>> {
         let slots = |block: usize| {
             let owner = self.code.blocks[super::BlockId::at(block)].owner.index();
-            slot_index(self.next_spill[owner])
+            self.frames[owner].slots()
         };
         let incoming = self.incoming();
         let mut leaving: Vec<_> = (0..self.code.blocks.len())
