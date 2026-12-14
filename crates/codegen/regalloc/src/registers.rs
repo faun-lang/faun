@@ -361,15 +361,18 @@ pub struct BlockPoints {
 #[derive(Debug)]
 pub struct Liveness {
     live: Vec<VReg>,
+    last: Vec<VReg>,
     at: Vec<LiveSpan>,
     point_blocks: Vec<BlockId>,
     pub blocks: Vec<BlockPoints>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct LiveSpan {
     start: u32,
     end: u32,
+    /// End of this point's last uses, appended in reverse point order.
+    last: u32,
 }
 
 /// The values are in ascending order.
@@ -400,6 +403,7 @@ impl LiveSet<'_> {
 struct LiveValues {
     values: Vec<VReg>,
     saved: Option<LiveSpan>,
+    last: Vec<VReg>,
 }
 
 impl LiveValues {
@@ -409,10 +413,16 @@ impl LiveValues {
         self.saved = None;
     }
 
-    fn insert(&mut self, value: VReg) {
-        if let Err(at) = self.values.binary_search(&value) {
-            self.values.insert(at, value);
-            self.saved = None;
+    /// A value first seen walking backwards dies here walking forwards.
+    fn insert(&mut self, value: VReg) -> usize {
+        match self.values.binary_search(&value) {
+            Ok(at) => at,
+            Err(at) => {
+                self.last.push(value);
+                self.values.insert(at, value);
+                self.saved = None;
+                at
+            }
         }
     }
 
@@ -421,15 +431,20 @@ impl LiveValues {
             let start = u32::try_from(entries.len()).expect("fewer than 4G live entries");
             entries.extend_from_slice(&self.values);
             let end = u32::try_from(entries.len()).expect("fewer than 4G live entries");
-            LiveSpan { start, end }
+            let last = u32::try_from(self.last.len()).expect("fewer than 4G live entries");
+            LiveSpan { start, end, last }
         })
     }
 
-    fn remove(&mut self, value: VReg) {
-        if let Ok(at) = self.values.binary_search(&value) {
-            self.values.remove(at);
-            self.saved = None;
-        }
+    fn define(&mut self, result: Option<VReg>, entries: &mut Vec<VReg>) -> LiveSpan {
+        let Some(result) = result else {
+            return self.save(entries);
+        };
+        let at = self.insert(result);
+        let late = self.save(entries);
+        self.values.remove(at);
+        self.saved = None;
+        late
     }
 }
 
@@ -492,7 +507,7 @@ impl Liveness {
     }
 
     fn live_at(&self, at: usize) -> LiveSet<'_> {
-        let LiveSpan { start, end } = self.at[at];
+        let LiveSpan { start, end, .. } = self.at[at];
         LiveSet(&self.live[span(start, end)])
     }
 
@@ -517,7 +532,8 @@ impl Liveness {
         }
         let mut liveness = Self {
             live: Vec::new(),
-            at: vec![LiveSpan { start: 0, end: 0 }; points],
+            at: vec![LiveSpan::default(); points],
+            last: Vec::new(),
             point_blocks,
             blocks,
         };
@@ -526,17 +542,13 @@ impl Liveness {
         for (layout, values) in liveness.blocks.iter().zip(live_out) {
             let block = code.blocks[layout.block];
             live.start(values.into_iter());
-            visit_terminator_values(code, block.terminator, |value| live.insert(value));
+            visit_terminator_values(code, block.terminator, |value| {
+                live.insert(value);
+            });
             liveness.at[layout.terminator.index()] = live.save(&mut liveness.live);
             for points in layout.instructions.iter().rev() {
                 let inst = code.instructions[points.instruction];
-                if let Some(result) = inst.result {
-                    live.insert(result);
-                }
-                liveness.at[points.late.index()] = live.save(&mut liveness.live);
-                if let Some(result) = inst.result {
-                    live.remove(result);
-                }
+                liveness.at[points.late.index()] = live.define(inst.result, &mut liveness.live);
                 for &operand in &code.operands[inst.operands.range()] {
                     live.insert(operand);
                 }
@@ -547,6 +559,7 @@ impl Liveness {
             }
             liveness.at[layout.entry.index()] = live.save(&mut liveness.live);
         }
+        liveness.last = live.last;
         Ok(liveness)
     }
 }
@@ -944,14 +957,11 @@ impl<'a, R: Register> Allocator<'a, R> {
             self.settle_for_loop(layout, &predecessors[layout.block.index()]);
             self.load_for_loop(layout, &predecessors[layout.block.index()]);
             self.allocate_entry(layout)?;
-            let block = self.code.blocks[layout.block];
-            let mut definitions = &self.code.block_params[block.params.range()];
+            self.expire(layout.entry);
             for points in &layout.instructions {
-                self.expire(definitions, points.early);
                 self.allocate_instruction(layout.block, points, &mut scratch)?;
-                definitions = self.code.instructions[points.instruction].result.as_slice();
+                self.expire(points.late);
             }
-            self.expire(definitions, layout.terminator);
             self.allocate_terminator(layout)?;
             self.distances.clear(self.liveness, layout.terminator);
             for value in self.liveness.live(layout.terminator).iter() {
@@ -1669,7 +1679,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             block,
             point: points.late,
         };
-        self.expire(operands, points.late);
+        self.expire(points.early);
         let result = inst.result;
         let result_register = match self.code.spec(&inst, 0).map(|spec| spec.constraint) {
             Some(Constraint::Fixed(reg)) if result.is_some() => Some(reg),
@@ -1778,14 +1788,13 @@ impl<'a, R: Register> Allocator<'a, R> {
         Ok(())
     }
 
-    /// Walking forward, only the operands can die at an instruction,
-    /// and only unused definitions can die before the next one.
-    fn expire(&mut self, candidates: &[VReg], point: Point) {
-        let live = self.liveness.live(point);
-        for &value in candidates {
-            if !live.contains(value) {
-                self.placement.remove(value);
-            }
+    /// The terminator releases the entire placement separately.
+    fn expire(&mut self, point: Point) {
+        let at = point.index();
+        let spans = &self.liveness.at;
+        let range = span(spans[at + 1].last, spans[at].last);
+        for &value in &self.liveness.last[range] {
+            self.placement.remove(value);
         }
     }
 
@@ -3124,6 +3133,20 @@ mod tests {
             allocation.results,
             vec![Some(Location::Register(Two::A)); 3]
         );
+    }
+
+    #[test]
+    fn last_uses_include_dead_results_and_count_repeated_reads_once() {
+        let mut code = defines_then_reads(2, &[]);
+        append(&mut code, &[VReg::at(0), VReg::at(0)], None);
+        code.blocks[BlockId::at(0)].instructions = Range::of(0, 3);
+        let live = Liveness::build(&code, &Flow::new(&code)).unwrap();
+        let points = &live.blocks[0].instructions;
+        let last = |point: Point| live.at[point.index()].last;
+        assert_eq!(live.last, [VReg::at(0), VReg::at(1)]);
+        assert_eq!(last(points[2].early), 1);
+        assert_eq!(last(points[1].late), 2);
+        assert_eq!(last(points[0].late), 2);
     }
 
     #[test]
