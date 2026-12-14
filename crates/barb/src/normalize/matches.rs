@@ -2,7 +2,7 @@
 
 use crate::Operation::{Equals, LessThan};
 use crate::rules::{self, Rule, Step::Done};
-use crate::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, Local, Range};
+use crate::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, Local, Program, Range};
 
 use super::{BinaryCall, MatchStep, Matching, Rewrite, Scope, rebuilt};
 
@@ -463,14 +463,8 @@ impl Rewrite<'_> {
         )
     }
 
-    /// Whether `expr` is a known value or a constructor without fields,
-    /// which allocate nothing however often they are written.
     fn nothing_built(&self, expr: ExprId) -> bool {
-        match self.program.expr(expr) {
-            Expr::Static(_) => true,
-            Expr::Con(_, fields) => fields.is_empty(),
-            Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => false,
-        }
+        nothing_built(self.program, expr)
     }
 
     /// Whether `a` is below `b`, and if not whether it is `b`, is three
@@ -699,4 +693,66 @@ impl Rewrite<'_> {
             _ => false,
         }
     }
+}
+
+/// Whether `expr` is a known value or a constructor without fields,
+/// which allocate nothing however often they are written.
+fn nothing_built(program: &Program, expr: ExprId) -> bool {
+    match program.expr(expr) {
+        Expr::Static(_) => true,
+        Expr::Con(_, fields) => fields.is_empty(),
+        Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => false,
+    }
+}
+
+/// Whether `expr` is a match each of whose arms only builds a constructor.
+fn only_builds(program: &Program, expr: ExprId) -> bool {
+    let Expr::Match(_, arms) = program.expr(expr) else {
+        return false;
+    };
+    program.arms(arms).iter().all(|arm| {
+        matches!(program.expr(arm.body.tail), Expr::Con(..) | Expr::Static(_))
+            && program
+                .bindings(arm.body.bindings)
+                .iter()
+                .all(|&binding| nothing_built(program, binding))
+    })
+}
+
+/// Whether `body`, whose first binding takes level `level`, asks about a
+/// value a match only built, so that rereading it could change it.
+pub(super) fn reads_built(program: &Program, body: Body, level: usize) -> bool {
+    let mut written = vec![None; level];
+    reads_built_within(program, body, &mut written)
+}
+
+/// `written` holds what wrote each local in scope, where a binding did.
+fn reads_built_within(program: &Program, body: Body, written: &mut Vec<Option<ExprId>>) -> bool {
+    let level = written.len();
+    let bindings = program.bindings(body.bindings);
+    for (at, expr) in bindings.iter().copied().chain([body.tail]).enumerate() {
+        written.truncate(level + at);
+        let Expr::Match(Atom(on), arms) = program.expr(expr) else {
+            written.push(Some(expr));
+            continue;
+        };
+        if written
+            .get(on.index())
+            .copied()
+            .flatten()
+            .is_some_and(|built| only_builds(program, built))
+        {
+            return true;
+        }
+        for arm in program.arms(arms) {
+            written.truncate(level + at);
+            written.extend(std::iter::repeat_n(None, program.fields(arm.ctor).len()));
+            if reads_built_within(program, arm.body, written) {
+                return true;
+            }
+        }
+        written.truncate(level + at);
+        written.push(Some(expr));
+    }
+    false
 }

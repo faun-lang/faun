@@ -160,8 +160,27 @@ pub(super) fn simplify(program: &mut Program) {
 
 /// [`simplify`] once indexed readers and in-place updates are recognised,
 /// reading through matches that only build.
+/// Only definitions asking about such a value are rewritten: for most
+/// there is nothing to read through, and rewriting costs compile time.
 pub(super) fn reread(program: &mut Program) {
-    rewrite(program, None, Rules::Reread, FoldLimits::default(), None);
+    let reading: Vec<_> = (0..program.functions().len())
+        .map(FnId::at)
+        .filter(|&id| {
+            program
+                .function(id)
+                .body()
+                .is_some_and(|body| matches::reads_built(program, body, program.params(id).len()))
+        })
+        .collect();
+    if !reading.is_empty() {
+        rewrite(
+            program,
+            None,
+            Rules::Reread,
+            FoldLimits::default(),
+            Some(&reading),
+        );
+    }
 }
 
 pub(super) fn resimplify(program: &mut Program, changed: &[FnId]) {
