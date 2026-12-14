@@ -36,6 +36,9 @@ pub(super) trait Pass {
     /// already has is how an instruction goes away.
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool;
 
+    /// Start a region, including a loop body or a branch.
+    fn region(&mut self, _id: RegionId) {}
+
     /// Open a function's body: what each of the old body's parameters is,
     /// given the new body's. A pass that keeps signatures keeps these.
     fn enter(
@@ -293,6 +296,7 @@ impl<'a> Rebuild<'a> {
         params: &[ValueId],
         pass: &mut P,
     ) {
+        pass.region(region);
         let old = self.source.region(region);
         for (&was, &now) in self.source.values(old.params).iter().zip(params) {
             self.stands_for(was, now);
