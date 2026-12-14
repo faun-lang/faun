@@ -757,6 +757,10 @@
               {
                 "type": "SYMBOL",
                 "name": "constraints"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "lambda"
               }
             ]
           }

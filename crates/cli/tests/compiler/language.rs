@@ -11,6 +11,19 @@ struct Program {
 
 const RUNNING: &[Program] = &[
     Program {
+        name: "a lambda bound to a name is called and passed where it is used",
+        source: "main! : Host => []
+         main!(host) -> (
+           k = host.args.len() + 9
+           scaled = |v| v * 2 + k
+           k = 0
+           pair = |(a, b), c| a * b + c
+           mapped = [1, 2].map(scaled)
+           host.exit!(U8.of_nat(mapped.sum() + scaled(3) + pair((2, 3), k) + [(1, 1)].map(|p| pair(p, 4)).sum()))
+         )",
+        expected: 53,
+    },
+    Program {
         name: "an unsigned definition needs a method through a bound that uses the definition",
         source: "Tree : [Leaf(Nat), Node(List(Tree))].(
            cmp(a, b) -> value(a).cmp(value(b))
