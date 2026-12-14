@@ -1,0 +1,1 @@
+joined(xs, ys) -> [*xs, 0, *ys]

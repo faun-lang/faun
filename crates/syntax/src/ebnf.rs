@@ -787,7 +787,7 @@ fn reports_ll1_conflicts_and_unused_rules() {
 /// One program for each check, which the written grammar reads.
 const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::PatternAsValue, "f(x) -> [_, ==x, 1..3]\n"),
-    (LateCheck::PatternAsValue, "f(x) -> [*x, 1]\n"),
+    (LateCheck::PatternAsValue, "f(x) -> [*, x]\n"),
     (LateCheck::PatternAsValue, "f(x) -> {a: 1, *}\n"),
     (LateCheck::ValueAsPattern, "f(x + 1) -> x\n"),
     (LateCheck::ValueAsPattern, "f(x) -> x is 1.5\n"),

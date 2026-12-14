@@ -1,0 +1,7 @@
+error: this `*` needs a list after it
+ --> a_built_list_names_what_it_copies_before_its_last_elements.fn:1:15
+  |
+1 | longer(x) -> [*, x]
+  |               ^
+  |
+  = help: write the list to copy: `[x, *list]`
