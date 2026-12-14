@@ -338,6 +338,75 @@ fn divides_by_converted_word_after_word_splitting() {
     }
 }
 
+/// What divides of `test` split at 16 bits: words, and naturals.
+fn divisions(p: &Program, test: FunctionId) -> (usize, usize) {
+    let split = split(p, 16, 16);
+    let body = split.function(test).body().unwrap();
+    let of = |class: Class| {
+        split
+            .every(body)
+            .filter(|op| {
+                matches!(op, Op::Binary { op: Binary::Div | Binary::Mod, left, .. }
+                    if split.class(*left) == class)
+            })
+            .count()
+    };
+    (of(Class::Word), of(Class::Natural))
+}
+
+/// Wider than a word on both sides, a division whose high words are all
+/// zero divides the low words, by zero as a word does, and otherwise goes
+/// through a natural.
+#[test]
+fn divides_low_words_where_high_words_are_zero() {
+    let (a, divisor) = (Class::fixed(64), Class::fixed(40));
+    let mut cases: Vec<_> = pairs(64, 40).into_iter().map(|(x, y)| vec![x, y]).collect();
+    for x in [0u32, 7, 65535] {
+        for y in [0u32, 1, 3, 65535] {
+            cases.push(vec![BigUint::from(x), BigUint::from(y)]);
+        }
+    }
+    for op in [Binary::Div, Binary::Mod] {
+        let (p, test) = program(&[a, divisor], &[a], |b, args| {
+            vec![b.binary_at(a, op, args[0], args[1])]
+        });
+        let signature = Signature {
+            params: &[a, divisor],
+            results: &[a],
+        };
+        same(&p, test, signature, &cases);
+        let (words, naturals) = divisions(&p, test);
+        assert!(words == 1 && naturals > 0);
+    }
+}
+
+/// A divisor known to set a word above its lowest never takes the low
+/// words' division.
+#[test]
+fn divides_through_natural_by_divisor_past_a_word() {
+    let a = Class::fixed(64);
+    let divisor = Class::Bounded(barb::Bounds {
+        low: 100_000,
+        high: Some(100_000),
+    });
+    let cases: Vec<_> = [0u64, 99_999, 100_000, 1 << 40, u64::MAX]
+        .into_iter()
+        .map(|x| vec![BigUint::from(x), BigUint::from(100_000u32)])
+        .collect();
+    for op in [Binary::Div, Binary::Mod] {
+        let (p, test) = program(&[a, divisor], &[a], |b, args| {
+            vec![b.binary_at(a, op, args[0], args[1])]
+        });
+        let signature = Signature {
+            params: &[a, divisor],
+            results: &[a],
+        };
+        same(&p, test, signature, &cases);
+        let (words, naturals) = divisions(&p, test);
+        assert!(words == 0 && naturals > 0);
+    }
+}
+
 /// A number wider than a word reaches a word only through a conversion,
 /// which says the bits above it go: splitting does not pass a low word for
 /// one that validation would have rejected.

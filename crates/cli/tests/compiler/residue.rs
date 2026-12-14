@@ -63,9 +63,9 @@ impl Counted {
 #[test]
 #[ignore = "prints a table to read, and compiles a hundred programs"]
 fn prints_counts_for_suite_and_probes() {
-    let suite = ["eval/benchmarks-game", "eval/workloads"];
-    for (group, folders) in [("suite", &suite[..]), ("probes", &["eval/probes"])] {
-        let programs = programs_in(folders);
+    let mut suite = programs_in("eval/workloads");
+    suite.extend(BENCHMARKS.map(|name| crate::support::ratchet_program(name).join("main.fn")));
+    for (group, programs) in [("suite", suite), ("probes", programs_in("eval/probes"))] {
         let mut passes: Vec<&'static str> = Vec::new();
         let mut totals: Vec<[usize; 16]> = Vec::new();
         for entry in &programs {
@@ -89,12 +89,25 @@ fn prints_counts_for_suite_and_probes() {
     }
 }
 
-/// Every `main.fn` a folder of `folders` holds a folder for, in order.
-fn programs_in(folders: &[&str]) -> Vec<PathBuf> {
+/// The benchmarks the ratchet reads from faun-lang/examples.
+const BENCHMARKS: [&str; 10] = [
+    "binary-trees",
+    "fannkuch-redux",
+    "fasta",
+    "k-nucleotide",
+    "mandelbrot",
+    "md5",
+    "n-body",
+    "pidigits",
+    "sha256",
+    "spectral-norm",
+];
+
+/// Every `main.fn` `folder` holds a folder for, in order.
+fn programs_in(folder: &str) -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut entries: Vec<PathBuf> = folders
-        .iter()
-        .flat_map(|folder| std::fs::read_dir(root.join(folder)).unwrap())
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(root.join(folder))
+        .unwrap()
         .map(|entry| entry.unwrap().path().join("main.fn"))
         .filter(|entry| entry.exists())
         .collect();

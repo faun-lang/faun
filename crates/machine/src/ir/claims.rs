@@ -8,6 +8,7 @@ use rustc_hash::FxHashSet as HashSet;
 use super::Builder;
 use super::contract;
 use super::data_layout::{packed, regions};
+use super::inactive::Inactive;
 use super::legalize::immortal;
 use super::ownership::{self, Liveness, managed};
 use super::region::{Candidates, Plan};
@@ -74,8 +75,10 @@ fn place_planned(
 ) -> (Program, HashSet<FunctionId>) {
     let owned = owned.to_vec();
     let borrows = ownership::Borrows::of(source, &owned);
+    let unclaimed = ownership::Unclaimed::of(source, &owned, &borrows, immortal(source));
     let placing = Placing {
-        unclaimed: ownership::Unclaimed::of(source, &owned, &borrows, immortal(source)),
+        inactive: Inactive::of(source, &unclaimed),
+        unclaimed,
         addresses: ownership::Addresses::of(source),
         borrows,
         rebuild: Rebuild::new(source),
@@ -166,6 +169,8 @@ struct Placing<'a> {
     plan: Plan,
     owned: Vec<Vec<bool>>,
     unclaimed: ownership::Unclaimed,
+    /// Slots of a tagged union holding a filler where a branch knows its tag.
+    inactive: Inactive,
     addresses: ownership::Addresses,
     /// Borrowed values claimed where read, for a use that moves the claim.
     moved: RefCell<HashSet<ValueId>>,
@@ -553,23 +558,43 @@ impl Placing<'_> {
             .partition(|&&value| live.dead(value, Some(at)));
         scope.claim = kept;
         let arms: &[Scope] = scopes;
-        let arm = |b: &mut Builder, region| {
+        let arm = |b: &mut Builder, region, then| {
             let mut scopes = arms.to_vec();
-            self.region(
-                b,
-                region,
-                &mut scopes,
-                ScopeKind::Ordinary,
-                &[],
-                passed.clone(),
-            );
+            let claim = self.unused_dropped(&passed, condition, region, then);
+            self.region(b, region, &mut scopes, ScopeKind::Ordinary, &[], claim);
         };
         b.if_(
             self.rebuild.value(condition),
             &self.rebuild.classes(results),
-            |b| arm(b, then_region),
-            |b| arm(b, else_region),
+            |b| arm(b, then_region, true),
+            |b| arm(b, else_region, false),
         )
+    }
+
+    /// The claims an arm is handed, but for slots of a tagged union the arm
+    /// leaves alone that hold a filler there, so that releasing them would
+    /// count nothing: what the other constructors would have put there.
+    fn unused_dropped(
+        &self,
+        passed: &[ValueId],
+        condition: ValueId,
+        region: RegionId,
+        then: bool,
+    ) -> Vec<ValueId> {
+        let source = self.source();
+        let unused = |value: ValueId| {
+            self.inactive
+                .unused(source, &self.unclaimed, condition, then, value)
+        };
+        if !passed.iter().any(|&value| unused(value)) {
+            return passed.to_vec();
+        }
+        let live = Liveness::of(source, region, &self.addresses);
+        passed
+            .iter()
+            .copied()
+            .filter(|&value| !(live.dead(value, None) && unused(value)))
+            .collect()
     }
 
     fn looped(

@@ -1,4 +1,4 @@
-//! Preserve sequence order and live snapshots when fusing short prepends.
+//! Preserve sequence order and live snapshots when fusing short joins.
 
 use super::{BigUint, Binary, Class, Op, Program, count, returns, settled};
 use crate::ir::test_support::{self, BUFFERS};
@@ -23,7 +23,7 @@ fn prepends_reversed_fresh_elements_directly() {
         (3, 0, 2, Ownership::Unique, 219, false),
         (2, 0, 2, Ownership::Shared, 220, false),
     ] {
-        let p = reversed_group(size, skip, len, ownership);
+        let p = group(Join::Prepend, size, skip, len, ownership);
         let held = settled(&p);
         assert_eq!(returns(&held), BigUint::from(expected));
         assert_eq!(
@@ -39,7 +39,32 @@ fn prepends_reversed_fresh_elements_directly() {
     }
 }
 
-fn reversed_group(size: u64, skip: u64, len: u64, ownership: Ownership) -> Program {
+#[derive(Clone, Copy)]
+enum Join {
+    Prepend,
+    Append,
+}
+
+#[test]
+fn appends_fresh_elements_in_source_order() {
+    for (size, skip, len, ownership, expected, fused) in [
+        (2, 0, 2, Ownership::Unique, 912u64, true),
+        (4, 0, 4, Ownership::Unique, 91_234, true),
+        (5, 0, 5, Ownership::Unique, 912_345, false),
+        (3, 1, 2, Ownership::Unique, 923, false),
+        (3, 0, 2, Ownership::Unique, 912, false),
+        (2, 0, 2, Ownership::Shared, 913, false),
+    ] {
+        let held = settled(&group(Join::Append, size, skip, len, ownership));
+        assert_eq!(returns(&held), BigUint::from(expected));
+        assert_eq!(
+            count(&held, |op| matches!(op, Op::BufferExtend { .. })),
+            usize::from(!fused)
+        );
+    }
+}
+
+fn group(join: Join, size: u64, skip: u64, len: u64, ownership: Ownership) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let shape = b.shape(&[Class::Word]);
@@ -59,12 +84,12 @@ fn reversed_group(size: u64, skip: u64, len: u64, ownership: Ownership) -> Progr
         } else {
             b.binary(Binary::Add, first, one)
         };
-        let length = b.constant(Class::Word, len);
-        let [out, mut at] = b.buffer_prepend(
-            BufferSlice::new(dest, start, one),
-            BufferSlice::new(group, view, length),
-            shape,
-        );
+        let dest = BufferSlice::new(dest, start, one);
+        let piece = BufferSlice::new(group, view, b.constant(Class::Word, len));
+        let [out, mut at] = match join {
+            Join::Prepend => b.buffer_prepend(dest, piece, shape),
+            Join::Append => b.buffer_extend(dest, piece, shape),
+        };
         let ten = b.constant(Class::Word, 10);
         let mut answer = zero;
         for _ in 0..=len {

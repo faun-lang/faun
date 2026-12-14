@@ -115,9 +115,10 @@ the error back to the definition.
 ### Why are signatures optional, and why `_`?
 
 A signature should be written for a reader, not for the compiler. The
-n-body benchmark is in the repository twice,
-`eval/benchmarks-game/n-body` with signatures and
-`examples/nbody-untyped` with none. Both compile to identical x86-64 code.
+n-body benchmark is written twice:
+[faun-lang/examples' n-body](https://github.com/faun-lang/examples/tree/main/suites/benchmarks-game/n-body)
+with signatures, and `examples/nbody-untyped` with none, each type
+inferred.
 
 Most signatures restate what inference finds. Some choose: `s : U8` above
 is part of the program, and deleting it changes the result. That happens
