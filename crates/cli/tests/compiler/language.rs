@@ -11,6 +11,24 @@ struct Program {
 
 const RUNNING: &[Program] = &[
     Program {
+        name: "an update copies a wrapped record's fields and is wrapped again",
+        source: "Scheduler : {queued: Nat, held: Nat}
+         Boxed(a) : {value: a, count: Nat}
+
+         bumped : Scheduler -> Scheduler
+         bumped(scheduler) -> Scheduler({queued: scheduler.queued + 1, *scheduler})
+
+         main! : Host => []
+         main!(host) -> (
+           s = bumped(bumped(Scheduler({queued: host.args.len(), held: 40})))
+           plain = {held: 2, *s}
+           boxed = Boxed({value: \"ab\", count: 1})
+           again = Boxed({count: boxed.count + 1, *boxed})
+           host.exit!(U8.of_nat(s.queued + s.held + plain.held * 40 + again.count * 10 + again.value.len()))
+         )",
+        expected: 145,
+    },
+    Program {
         name: "a lambda bound to a name may name a parameter's whole and unpack it",
         source: "Box : [Box(Nat)]
          Pair : [Pair(Box, Nat)]

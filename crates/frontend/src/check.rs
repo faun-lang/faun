@@ -200,6 +200,10 @@ pub(crate) struct Environment {
     methods: HashMap<Symbol, Vec<MethodImpl>>,
     #[serde(serialize_with = "crate::sorted::map")]
     fields: HashMap<Symbol, Vec<FieldImpl>>,
+    /// Each type that wraps a record, with its constructor, so an update can
+    /// copy the fields of a wrapped record.
+    #[serde(serialize_with = "crate::sorted::map")]
+    record_wrappers: HashMap<Symbol, Symbol>,
     #[serde(serialize_with = "crate::sorted::map")]
     bounds: HashMap<Symbol, Vec<Bound>>,
     #[serde(serialize_with = "crate::sorted::maps")]
