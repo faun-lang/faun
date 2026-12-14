@@ -45,7 +45,7 @@ impl<'a> Runner<'a> {
         self.execute(source, image, Command::output)
     }
 
-    fn execute<T>(
+    pub(crate) fn execute<T>(
         &self,
         source: &Path,
         image: &[u8],

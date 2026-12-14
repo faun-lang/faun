@@ -29,8 +29,8 @@ use super::{
 
 /// Rewrite every walk that copies runs of a list onto an accumulator to
 /// count each run instead, where every caller starts it with an empty
-/// accumulator.
-pub(crate) fn slices(program: &mut Program) -> Slices {
+/// accumulator. Return the new definitions for fusion before sweeping.
+pub(crate) fn slices(program: &mut Program) -> Vec<FnId> {
     let recognised = program.recognised().clone();
     let callers = Callers::of(program);
     let walks: Vec<Walk> = program
@@ -39,12 +39,12 @@ pub(crate) fn slices(program: &mut Program) -> Slices {
         .filter_map(|id| Walk::of(program, &recognised, id))
         .filter(|walk| callers.always_empty(program, &recognised, walk.id, walk.accumulator))
         .collect();
-    let mut slices = Slices::Unchanged;
+    let mut slices = Vec::new();
     for walk in walks {
         let Some(counted) = Counted::for_walk(program, &recognised, &walk) else {
             continue;
         };
-        slices = Slices::Written;
+        slices.push(counted.function);
         let written = counted.walk_body(program, &walk);
         program.replace_body(counted.function, written);
         let callers: Vec<FunctionBody> = program
@@ -59,13 +59,6 @@ pub(crate) fn slices(program: &mut Program) -> Slices {
         program.replace_bodies(callers);
     }
     slices
-}
-
-/// Whether [`slices`] rewrote a walk, leaving the original for a sweep.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Slices {
-    Unchanged,
-    Written,
 }
 
 /// What the rewritten walk has in place of one expression of the original.

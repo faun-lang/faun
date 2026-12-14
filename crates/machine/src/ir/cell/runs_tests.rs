@@ -56,3 +56,25 @@ const HEAP: Config = Config {
     word_access: WordAccess::Anywhere,
     blocks: block::Native::Nothing,
 };
+
+#[test]
+fn packing_keeps_slots_only_the_sweep_visits() {
+    let (mut p, main) = test_support::program("main");
+    let (runs, sweep) = runs_runtime(&mut p);
+    let (slots, count, stride) = runs.table();
+    p.kept_heap = p
+        .kept_heap
+        .map(|heap| heap.with_runs(natural::KeptRuns::new(slots, count, stride)));
+    let following = p.global(&[0; 40]);
+    p.define(main, |b, _| {
+        let addr = b.address_of(following);
+        let one = b.constant(W, 1);
+        b.store(Width::Word, addr, Offset::Words(0), one);
+        b.call(sweep, &[]);
+        let result = b.load(Width::Word, addr, Offset::Words(0));
+        b.ret(&[result]);
+    });
+    let packed = crate::ir::prune(&p);
+    assert_eq!(packed.datum(runs.slots[1].data).len, 40);
+    assert_eq!(test_support::returned(&packed, main), [BigUint::from(1u8)]);
+}

@@ -15,8 +15,10 @@ mod forest;
 mod group;
 #[path = "region/nullable.rs"]
 mod nullable;
+mod prefix;
 #[path = "region/scratch.rs"]
 mod scratch;
+pub(super) use prefix::share_prefixes;
 
 pub(super) use buffers::Buffers;
 pub(super) use destination::Destination;
@@ -692,6 +694,7 @@ impl Chunks {
                 let next = b.load(Width::Word, block, NEXT);
                 // A chunk is exclusively owned from allocation to here.
                 let free = b.constant(W, 0);
+                b.census_free(block);
                 b.store(Width::Word, block, Offset::Words(1), free);
                 library.resume_at(b, block);
                 b.continue_(&[next]);
@@ -713,6 +716,7 @@ impl Chunks {
         b.when(parked, |b| {
             let block = b.convert(A, parked);
             let free = b.constant(W, 0);
+            b.census_free(block);
             b.store(Width::Word, block, Offset::Words(1), free);
         });
         b.store(Width::Word, at, Offset::Words(0), chunks);

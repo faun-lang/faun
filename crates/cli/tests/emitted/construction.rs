@@ -838,3 +838,341 @@ fn list_of_strings_joined_asks_for_room_each_step() {
     );
     assert!(cost.calls_to("seq.after") >= STEPS, "{cost:?}");
 }
+
+#[test]
+fn split_skips_empty_fields_only_when_the_filter_is_its_only_reader() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      text = Str.from_ascii(read.ok_or([])).ok_or("")
+      parts = text.split(" ")
+      words = parts.filter(|word| !word.is_empty())
+      host.println!(words.len().to_str())
+      host.println!(words.join("|"))
+      host.exit!(0)
+    )
+    "#;
+    let both = source.replace(
+        "host.println!(words.len()",
+        "host.println!(parts.len().to_str())\n      host.println!(words.len()",
+    );
+    let appends = |s| Emitted::of(Stage::Claims, s).count(Pattern::BufferAppend);
+    assert_eq!(appends(source), 2);
+    assert_eq!(appends(&both), 3);
+    let run = |s: &str, input: &[u8]| {
+        let package = support::Package::new("words", s);
+        let result = support::run_file(&package.entry(), input);
+        assert_eq!(result.status, 0);
+        result.written
+    };
+    assert_eq!(run(source, b" ab  c def  "), "3\nab|c|def\n");
+    assert_eq!(run(source, b""), "0\n\n");
+    assert_eq!(run(source, b"ab c"), "2\nab|c\n");
+    assert_eq!(run(&both, b" ab  c def  "), "7\n3\nab|c|def\n");
+}
+
+const JOIN_SLICES: &str = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_utf8(read.ok_or([])).ok_or("")
+      host.println!(x.split("a").join("__"))
+      host.println!(x.split("b").join("XY"))
+      host.println!(x.split("a").join("__").split("b").join("XY"))
+      host.exit!(0)
+    )
+    "#;
+
+#[test]
+fn joining_private_slices_preserves_empty_fields_and_utf8() {
+    for target in ["mos6502-sim65", "wasm32-wasi", "x86_64-linux"] {
+        let code = Emitted::of_target(Stage::Claims, target, JOIN_SLICES);
+        assert_eq!(
+            code.calls("split_into.counted_runs+join_into"),
+            4,
+            "{target}"
+        );
+    }
+    let package = support::Package::new("joined", JOIN_SLICES);
+    for input in ["", "aa", "ab🙂ba", "élève", "baabaa", "ab"] {
+        let result = support::run_file(&package.entry(), input.as_bytes());
+        let a = input.replace('a', "__");
+        let b = input.replace('b', "XY");
+        let both = a.replace('b', "XY");
+        assert_eq!(result.status, 0);
+        assert_eq!(result.written, format!("{a}\n{b}\n{both}\n"));
+    }
+}
+
+#[test]
+fn joining_slices_keeps_a_list_with_another_reader() {
+    let source = JOIN_SLICES.replacen(
+        r#"host.println!(x.split("a").join("__"))"#,
+        r#"pieces = x.split("a")
+           host.println!(pieces.join("__"))
+           host.println!(pieces.len().to_str())"#,
+        1,
+    );
+    let code = Emitted::of(Stage::Claims, &source);
+    assert_eq!(code.calls("split_into.counted_runs+join_into"), 3);
+    let package = support::Package::new("shared", &source);
+    let result = support::run_file(&package.entry(), b"aab");
+    assert_eq!(result.status, 0);
+    assert_eq!(result.written, "____b\n3\naaXY\n____XY\n");
+}
+
+#[test]
+fn slices_feed_the_consumers_own_step() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_ascii(read.ok_or([])).ok_or("")
+      host.println!(x.split("a").CONSUME)
+      host.exit!(0)
+    )
+    "#;
+    for (step, expected) in [
+        (r#"join("-")"#, "-bc--d-"),
+        (r#"filter(|s| !s.is_empty()).join("-")"#, "bc-d"),
+        (r#"filter(|s| s.len() > 1).join("-")"#, "bc"),
+        (r#"fold("", |acc, s| acc.concat(s))"#, "bcd"),
+        ("map(|s| s.len()).sum().to_str()", "3"),
+        ("map(|s| s.len()).to_str()", "[0, 2, 0, 1, 0]"),
+    ] {
+        let program = source.replace("CONSUME", step);
+        let code = Emitted::of(Stage::Claims, &program);
+        assert_eq!(code.count(Pattern::BufferAppend), 0, "{step}");
+        let package = support::Package::new("consume", &program);
+        let result = support::run_file(&package.entry(), b"abcaada");
+        assert_eq!(result.status, 0);
+        assert_eq!(result.written, format!("{expected}\n"), "{step}");
+    }
+}
+
+#[test]
+fn barb_fuses_a_private_split_before_machine_lowering() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_ascii(read.ok_or([])).ok_or("")
+      separator = Str.from_ascii(host.args.get(1).ok_or([])).ok_or("")
+      parts = x.split(separator)
+      host.println!(parts.join("-"))
+      host.exit!(0)
+    )
+    "#;
+    let shared = source.replace(
+        "host.exit!(0)",
+        "host.println!(parts.len().to_str())\n      host.exit!(0)",
+    );
+    for (text, private) in [(source, true), (&shared, false)] {
+        let package = support::Package::new("split", text);
+        let result = support::faun(
+            &["emit", "barb", "--after=slices"],
+            &package.entry(),
+            &[],
+            b"",
+        );
+        assert_eq!(result.status, Some(0));
+        assert_eq!(
+            result.stdout.contains("split_into.counted_runs+join_into("),
+            private
+        );
+        assert_eq!(result.stdout.contains("split_into.counted_runs("), !private);
+    }
+    let package = support::Package::new("dynamic", source);
+    for (separator, expected) in [("", "ababcab\n"), ("ab", "--c-\n")] {
+        let result = support::faun(&["run"], &package.entry(), &[separator], b"ababcab");
+        assert_eq!(result.status, Some(0));
+        assert_eq!(result.stdout, expected);
+    }
+}
+
+fn has_seeded_join(package: &support::Package) -> bool {
+    let result = support::faun(
+        &["emit", "barb", "--after=prefixes"],
+        &package.entry(),
+        &[],
+        b"",
+    );
+    assert_eq!(result.status, Some(0));
+    result.stdout.contains("join_into.seeded(")
+}
+
+#[test]
+fn barb_seeds_private_joins_across_literal_bindings() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_ascii(read.ok_or([])).ok_or("")
+      parts = x.split("a").map(|s| s.len().to_str())
+      RENDER
+      host.exit!(0)
+    )
+    "#;
+    for (render, private) in [
+        (
+            r#"host.println!("[".concat(parts.join(", ")).concat("]"))"#,
+            true,
+        ),
+        (
+            r#"inside = parts.join(", ")
+            host.println!("[".concat(inside).concat("]"))"#,
+            true,
+        ),
+        (
+            r#"inside = parts.join(", ")
+            host.println!("[${inside}]")"#,
+            true,
+        ),
+        (
+            r#"inside = parts.join(", ")
+            host.println!("[${inside}]")
+            host.println!(inside)"#,
+            false,
+        ),
+    ] {
+        let package = support::Package::new("prefix", &source.replace("RENDER", render));
+        assert_eq!(has_seeded_join(&package), private, "{render}");
+        let run = support::run_file(&package.entry(), b"abcaada");
+        assert_eq!(run.status, 0);
+        let extra = if private { "" } else { "0, 2, 0, 1, 0\n" };
+        assert_eq!(run.written, format!("[0, 2, 0, 1, 0]\n{extra}"));
+    }
+}
+
+#[test]
+fn a_prefixed_join_keeps_the_prefix_when_there_are_no_pieces() {
+    let source = r"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      host.println!(List.range(read.ok_or([]).len()).to_str())
+      host.exit!(0)
+    )
+    ";
+    let package = support::Package::new("range", source);
+    assert!(has_seeded_join(&package));
+    for (input, expected) in [("", "[]\n"), ("a", "[0]\n"), ("abc", "[0, 1, 2]\n")] {
+        let run = support::run_file(&package.entry(), input.as_bytes());
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, expected);
+    }
+}
+
+#[test]
+fn a_split_piece_can_still_pass_through_a_join_unchanged() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_ascii(read.ok_or([])).ok_or("")
+      inside = x.split("a").join(", ")
+      host.println!("[${inside}]")
+      host.exit!(0)
+    )
+    "#;
+    let package = support::Package::new("pieces", source);
+    assert!(!has_seeded_join(&package));
+    let run = support::run_file(&package.entry(), b"xyz");
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "[xyz]\n");
+}
+
+#[test]
+fn formatting_pairs_does_not_build_a_list_for_each_piece() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_ascii(read.ok_or([])).ok_or("")
+      host.println!(x.split("a").map(|s| [s.len(), s.len()]).to_str())
+      host.exit!(0)
+    )
+    "#;
+    let code = Emitted::of(Stage::Claims, source);
+    // Only the two byte pushes in the decimal formatter can remain.
+    assert!(code.count(Pattern::BufferPush) <= 2);
+    let package = support::Package::new("pairs", source);
+    let run = support::run_file(&package.entry(), b"abca");
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "[[0, 0], [2, 2], [0, 0]]\n");
+}
+
+#[test]
+fn grouping_does_not_materialize_temporary_strings() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_ascii(read.ok_or([])).ok_or("")
+      host.print!(EXPRESSION)
+      host.exit!(0)
+    )
+    "#;
+    for expression in [
+        r#"x.concat(":").concat(x).concat("!")"#,
+        r#"x.concat(":".concat(x.concat("!")))"#,
+        r#"x.concat(":").concat(x.concat("!"))"#,
+        r#""${x}:${x}!""#,
+    ] {
+        let text = source.replace("EXPRESSION", expression);
+        let code = Emitted::of(Stage::Claims, &text);
+        assert_eq!(code.count(Pattern::BufferConcat), 1, "{expression}");
+        assert_eq!(code.count(Pattern::BufferExtend), 0, "{expression}");
+        let package = support::Package::new("grouping", &text);
+        for input in ["", "abc"] {
+            let run = support::run_file(&package.entry(), input.as_bytes());
+            assert_eq!(run.status, 0);
+            assert_eq!(run.written, format!("{input}:{input}!"));
+        }
+    }
+}
+
+#[test]
+fn an_unshared_string_can_still_grow_in_place() {
+    let source = r#"
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      x = Str.from_ascii(read.ok_or([])).ok_or("")
+      host.print!(x.concat("a").concat("b").concat("c"))
+      host.exit!(0)
+    )
+    "#;
+    let code = Emitted::of(Stage::Claims, source);
+    assert_eq!(code.count(Pattern::BufferConcat), 0);
+    assert!(code.count(Pattern::BufferExtend) > 0);
+}
+
+#[test]
+fn a_private_string_builder_starts_with_its_callers_prefix() {
+    let source = r#"
+    write : (Nat, Str, Str) -> Str
+    write(0, out, _) -> out
+    write(n, out, piece) -> write(n - 1, out.concat(piece).concat("!"), piece)
+
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      body = write(read.ok_or([]).len(), "", "ab")
+      host.print!("[".concat(body).concat("]"))
+      host.exit!(0)
+    )
+    "#;
+    let shared = source.replace("host.exit!", "host.print!(body)\n      host.exit!");
+    assert_eq!(
+        Emitted::of(Stage::Claims, source).count(Pattern::BufferExtend),
+        3
+    );
+    assert_eq!(
+        Emitted::of(Stage::Claims, &shared).count(Pattern::BufferExtend),
+        4
+    );
+    let doubled = source.replace("out.concat(piece)", "out.concat(out)");
+    let seeded = source.replace(r#"len(), """#, r#"len(), "x""#);
+    for (text, expected) in [
+        (source, "[ab!ab!]"),
+        (&shared, "[ab!ab!]ab!ab!"),
+        (&doubled, "[!!!]"),
+        (&seeded, "[xab!ab!]"),
+    ] {
+        let package = support::Package::new("builder", text);
+        let run = support::run_file(&package.entry(), b"ab");
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, expected);
+    }
+}

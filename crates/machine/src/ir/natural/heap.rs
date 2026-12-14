@@ -121,6 +121,7 @@ pub(super) fn counting(
                 let nil = number(b, 0);
                 let last = eq(b, next, nil);
                 b.when(last, |b| {
+                    b.census_free(a);
                     match (classes, mapped) {
                         (Some(classes), _) => classes.put(b, a, mapped),
                         (None, Some(mapped)) => mapped.give_block(b, a, sizes),
@@ -354,6 +355,7 @@ pub(super) fn growing(
         let (page, chunk) = (got[0], got[1]);
         let growth_failed = growth_failed(b, page, chunk);
         b.fail_if(growth_failed, fail);
+        b.census_arena(page, chunk);
         let from = b.convert(W, page);
         let after_first = b.load(Width::Word, first, Offset::Words(0));
         let grown = add(b, total, chunk);
@@ -1211,14 +1213,14 @@ pub(super) fn claiming(p: &mut Program, word: usize) -> FunctionId {
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ir) struct KeptHeap {
     place: Place,
-    sizes: SizeWord,
+    pub(in crate::ir) sizes: SizeWord,
     word: usize,
     /// The count of an object no release frees.
     immortal: u64,
     /// The count of a free block on a size list, where there are lists.
     listed: Option<u64>,
     /// Where the program keeps cells in runs, the slots of their sizes.
-    runs: Option<KeptRuns>,
+    pub(in crate::ir) runs: Option<KeptRuns>,
 }
 
 /// The slots of the sizes of cells kept in runs: where they lie, how many

@@ -2,6 +2,7 @@
 mod support;
 
 mod arguments;
+mod census;
 mod debug;
 mod emit;
 mod expectations;

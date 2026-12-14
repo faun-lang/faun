@@ -22,7 +22,12 @@ pub(crate) fn insert(
     report: Option<&mut super::Report>,
     watch: super::Watch<'_>,
 ) -> Program {
-    let placed = place(source, word_bits, heap);
+    let mut placed = place(source, word_bits, heap);
+    if word_bits == 64
+        && let Some(shared) = super::region::share_prefixes(source, &placed)
+    {
+        placed = place(&shared, word_bits, heap);
+    }
     watch("place", &placed);
     if let Some(report) = report {
         report.observe_buffer_uses(&placed);

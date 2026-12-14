@@ -22,6 +22,9 @@ pub struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    pub(super) const fn census(&self) -> Option<FunctionId> {
+        self.program.census
+    }
     pub(super) fn build<E>(
         program: &mut Program,
         entry: Range,

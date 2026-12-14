@@ -84,6 +84,14 @@ fn named(program: &Program) -> Vec<bool> {
             named[data.index()] = true;
         }
     }
+    // cell.sweep walks the whole table by stride from its first slot.
+    // A slot without a direct cell.take can still be read and written.
+    if let Some(runs) = program.kept_heap.and_then(|heap| heap.runs) {
+        let first = runs.slots.index();
+        if named[first] {
+            named[first..first + runs.count].fill(true);
+        }
+    }
     named
 }
 

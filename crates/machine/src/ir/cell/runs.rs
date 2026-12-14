@@ -270,6 +270,7 @@ impl Sweep {
             b.exit_unless(kept, |b| {
                 b.store(Width::Word, link_at, Offset::Words(0), next);
                 let free = number(b, 0);
+                b.census_free(at);
                 b.store(Width::Word, at, Offset::Words(1), free);
                 let one = number(b, 1);
                 b.continue_(&[next, link, head, one]);
