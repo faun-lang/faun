@@ -5,42 +5,70 @@ import hasher {Hasher}
 export {Bool.*}
 
 Bool : [False, True].(
+  # Returns the other value: `True` for `False`, and `False` for `True`.
+  #
+  # Written `!`.
   not : Bool -> Bool
   not(False) -> True
   not(True) -> False
   expect True.not() == False
+  expect !False
 
+  # Returns whether both are `True`.
+  #
+  # Written `&`. Both sides are evaluated, as any arguments are; where the
+  # right side costs something, `if` evaluates it only when needed.
   and : (Bool, Bool) -> Bool
   and(True, True) -> True
   and(_, _) -> False
   expect True.and(False) == False
+  expect (True & True) & !(False & True)
 
+  # Returns whether either is `True`.
+  #
+  # Written `|`. Both sides are evaluated, as any arguments are.
   or : (Bool, Bool) -> Bool
   or(False, False) -> False
   or(_, _) -> True
   expect False.or(True) == True
+  expect (True | False) & !(False | False)
 
+  # Returns whether exactly one is `True`.
+  #
+  # Written `^`. It is `!=` on two `Bool`s.
   xor : (Bool, Bool) -> Bool
   xor(True, False) -> True
   xor(False, True) -> True
   xor(_, _) -> False
   expect True.xor(True) == False
+  expect True ^ False
 
+  # Returns the first value when the receiver is `True`, and the second when it
+  # is `False`.
+  #
+  # Both are evaluated, as any arguments are, so it suits values already
+  # computed; `if` evaluates only the branch it takes.
   select : (Bool, a, a) -> a
   select(True, yes, _) -> yes
   select(False, _, no) -> no
   expect True.select("yes", "no") == "yes"
+  expect (3 > 5).select(3, 5) == 5
 
+  # Returns 1 for `True` and 0 for `False`.
+  #
+  # Summing them counts the `True` values.
   to_nat : Bool -> Nat
   to_nat(False) -> 0
   to_nat(True) -> 1
   expect True.to_nat() == 1
+  expect [True, False, True].map(Bool.to_nat).sum() == 2
 
-  # False before True.
+  # Compares two values, with `False` before `True`.
   cmp : (Bool, Bool) -> Order
 
+  # Returns `"True"` or `"False"`, the value as it is written.
   to_str : Bool -> Str
 
-  # `hasher` with `a` fed: as 0 or 1, its place.
+  # Returns the hasher with the value fed to it, as 0 or 1.
   hash_into : (Bool, h) -> h where Hasher(h)
 )

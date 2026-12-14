@@ -38,7 +38,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = "1"
 
 # The recognition tests name what a program holds by position, and write
-# Barb's table of the standard's float code. The sha256 library's digests
+# Barb's table of the standard's float code. The sha256 benchmark's digests
 # are held to RustCrypto's.
 [dev-dependencies]
 faun-barb = { workspace = true, features = ["test-support"] }

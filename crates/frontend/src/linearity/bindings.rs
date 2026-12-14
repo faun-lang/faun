@@ -205,6 +205,17 @@ impl<'f, 'a> Walk<'f, 'a> {
             | ExprKind::Lambda(.., never) => never.absurd(),
             ExprKind::Local(_) => self.take(expr),
             ExprKind::Natural(_) | ExprKind::Bytes(_) => Vec::new(),
+            ExprKind::List(elements, rest) => {
+                let mut origins = self.values(elements.iter().chain(rest.as_deref()));
+                if self.facts.is_resource(expr.ty) {
+                    let created = Created {
+                        resource: self.facts.resource_in(expr.ty),
+                        by: Creation::Built,
+                    };
+                    origins.push(Origin::Created(place(expr), created));
+                }
+                origins
+            }
             ExprKind::Construct(_, fields) | ExprKind::Tuple(fields) => {
                 let mut origins = self.values(fields.iter());
                 if self.facts.is_resource(expr.ty) {

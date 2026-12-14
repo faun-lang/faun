@@ -182,15 +182,23 @@ positions in it, which the length already bounds, and is not copied.
 
 A fused walk that stands for a list already tests its count once, where it
 starts, against the longest list the target holds: `faun.as_length` leaves
-with status 2 past it, as allocating the list would have. On a 64-bit
-target that bounds the count to a word, so the walk needs no natural
-arithmetic to count. It does not bound it to half a word, so the copy
-still pays for products. Where a word cannot spare sixteen bits beyond the
-longest list, as on wasm32 and the 6502, the count is left unbounded:
-bounded there, a product of two counts would need several words where a
-small natural needs one. A walk counting a number down that stands for no
-list, plain recursion on an argument, has no such test to lean on, since
-no list would have run out of memory.
+with status 2 past it, as allocating the list would have. That bounds the
+count to a word on every target, and what the count was worked out from
+with it: past a test of `n * 8`, `n` is at most an eighth of the longest
+list. It does not bound the count to half a word, so the copy still pays
+for products. A count already known to be within the longest list is not
+tested, and one a word holds is tested as a word. A walk counting a number
+down that stands for no list, plain recursion on an argument, has no such
+test to lean on, since no list would have run out of memory.
+
+Until the test bounded counts on wasm32 and the 6502, they were left
+unbounded there, since a product of two bounded counts could need several
+words where a small natural needs one. Three things made the bound pay: a
+term of a sum is worked out at its own width rather than the sum's; a
+division of several words whose high words are clear divides the low word
+alone; and a loop dividing so still makes room for its list before it
+starts. With them, the 6502 ran the probe `strkeep` in 7.2 million cycles
+where it ran 12.9, and wasm32 ran `raggrow` in half the fuel.
 
 The walk family's fold, sum and pattern ran 19.0 million instructions on
 x86-64 and run 4.7. On the 6502 they ran 9.05 million cycles and run 2.86.

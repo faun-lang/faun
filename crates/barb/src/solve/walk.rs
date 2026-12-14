@@ -304,10 +304,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
             self.record(term.expr, stored);
             return false;
         }
-        if !self.checked_length(term) {
-            self.record(term.expr, Bounds::NOTHING);
-            return false;
-        }
         let implied = self.result_implications.take();
         let record = self.result_record.take();
         let exact = match term.kind {
@@ -328,20 +324,26 @@ impl<D: Domain> FunctionWalk<'_, D> {
             self.relate(level, term);
         }
         self.record(term.expr, self.state.values[level]);
-        true
+        self.checked_length(term, level)
     }
 
-    /// A checked length constrains the input only after the call returns.
-    /// Keep the original bound on the expression that computed it.
-    fn checked_length(&mut self, term: &Term) -> bool {
-        if let Kind::Call(call) = &term.kind
-            && let Evaluation::Capped(cap) = self.numeric.functions[call.callee].evaluation
-            && cap.high.is_some()
+    /// A length checked goes no further, so what it checked is within
+    /// the check, as is each number it was worked out from.
+    fn checked_length(&mut self, term: &Term, level: Var) -> bool {
+        let Kind::Call(call) = &term.kind else {
+            return true;
+        };
+        let &[checked] = &call.args[..] else {
+            return true;
+        };
+        if !matches!(
+            self.numeric.functions[call.callee].evaluation,
+            Evaluation::Capped(_)
+        ) || call.recognition.arithmetic.is_some()
         {
-            self.state.narrowed.clear();
-            return self.narrow(call.args[0], cap) && self.backward();
+            return true;
         }
-        true
+        self.narrow(checked, self.state.values[level]) && self.backward()
     }
 
     fn sum_step(&mut self, statement: &Statement) -> Option<Bounds> {
@@ -820,8 +822,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 self.sequence_element_lengths(callee, op, args);
                 self.sequence(op, &stored)
             }
-            // A list length bound cannot impose a new constraint on the
-            // original number.
             (None, None)
                 if let Evaluation::Capped(cap) = &self.numeric.functions[callee].evaluation =>
             {

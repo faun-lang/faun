@@ -1,10 +1,10 @@
 # Advent of Code 2015, day 12: JSAbacusFramework.io.
 # The Accounting-Elves' books are a JSON document, and the balance is the
-# sum of every number in it. The JSON library does the reading; what is
-# left is one walk over the value it returns, which is the whole point of
-# parsing into a type: the walk cannot forget a case, because its clauses
-# must cover every shape. The books hold integers; a float would count as
-# its integer part.
+# sum of every number in it. The faun-lang/json library does the reading;
+# what is left is one walk over the value it returns, which is the whole
+# point of parsing into a type: the walk cannot forget a case, because its
+# clauses must cover every shape. The books hold integers; a float would
+# count as its integer part.
 #
 # Part two ignores any object with a "red" member — the elves double-counted
 # those — and only objects, never arrays. The rule rides along as a mode:
@@ -14,7 +14,7 @@
 
 package {
   uses: {
-    json: "../libraries/json/src/json"
+    json: "https://github.com/faun-lang/json/releases/download/v0.1.0/GECTUpMRkmX7P1X8jYC6sZ8ani1RnUGYkx8KT1QjouAo.tar.zst"
   }
 }
 
