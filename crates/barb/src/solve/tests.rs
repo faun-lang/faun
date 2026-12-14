@@ -1482,3 +1482,62 @@ fn only_returned_lists_inherit_the_target_length_limit() {
     numeric.limit_sequence_results(&program);
     assert_eq!(numeric.result_length_limits, [Some(255), None]);
 }
+
+fn choose(terms: &mut Terms, on: Var, tails: [Term; 3]) -> Term {
+    let arms = tails
+        .into_iter()
+        .enumerate()
+        .map(|(ctor, tail)| Arm {
+            ctor,
+            test: Test::Tag(u64::try_from(ctor).unwrap()),
+            fields: Vec::new(),
+            body: Block {
+                statements: Vec::new(),
+                tail,
+            },
+        })
+        .collect();
+    terms.term(Kind::Match {
+        on,
+        arms,
+        implications: MatchImplications::Ignore,
+    })
+}
+
+/// A match used as a binding must restore the input for the following match.
+/// The two reachable returns refine it differently, even in nested arms.
+#[test]
+fn only_returning_arms_can_discard_their_state() {
+    let mut terms = Terms(0);
+    let copies = std::array::from_fn(|_| terms.term(Kind::Copy(1)));
+    let binding = choose(&mut terms, 1, copies);
+    let answers = [5, 99, 100].map(|value| terms.constant(value));
+    let nested = choose(&mut terms, 1, answers);
+    let tails = [nested, terms.constant(7), terms.constant(101)];
+    let tail = choose(&mut terms, 1, tails);
+    let bit = Bounds {
+        low: 0,
+        high: Some(1),
+    };
+    let mut program = remainder_check(bit);
+    let matched = tail.expr;
+    program.functions[0].evaluation = Evaluation::Body(Block {
+        statements: statements(vec![binding], 2),
+        tail,
+    });
+    program.terms = terms.0;
+
+    for result in [
+        solve::<Intervals>(&program),
+        solve::<Differences<true>>(&program),
+    ] {
+        assert_eq!(result.matched[matched], bit);
+        assert_eq!(
+            result.terms[matched],
+            Bounds {
+                low: 5,
+                high: Some(7)
+            }
+        );
+    }
+}
