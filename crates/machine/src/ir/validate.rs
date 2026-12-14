@@ -1219,11 +1219,15 @@ impl Checker<'_> {
         {
             return Err("invalid dynamic byte concatenation parts".into());
         }
-        if !matches!(
-            self.program.convertible[first[2]],
-            Some(Convertible::Constant(1..))
-        ) {
-            return Err("a concatenation starts with a known nonempty slice".into());
+        if !parts.iter().enumerate().any(|(at, part)| {
+            self.program.class(part[0]).is_buffer()
+                && dynamic & (1 << at) == 0
+                && matches!(
+                    self.program.convertible[part[2]],
+                    Some(Convertible::Constant(1..))
+                )
+        }) {
+            return Err("a concatenation needs a known nonempty slice".into());
         }
         let buffer = self.sequence(*first)?;
         for (at, &part) in (1..).zip(rest) {

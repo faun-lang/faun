@@ -271,7 +271,7 @@ impl Cases {
         let mut alike: BTreeMap<(Option<u64>, Vec<HeldLeaf>), Vec<Which>> = BTreeMap::new();
         for built in families.built(family) {
             let which = Which::of(families, family, built);
-            let leaves = held_leaves(cells, family, built.shape);
+            let leaves = held_leaves(cells, family, built.shape, Some(built.tag));
             let size = cells
                 .runs
                 .map(|runs| runs.size_of(&cells.packed[built.shape.index()]));
@@ -343,7 +343,7 @@ fn held_elements(cells: Cells<'_>, family: Family) -> Elements {
     let holding: Vec<Element> = shapes()
         .map(|shape| Element {
             size: form.step(&cells.packed[shape.index()]),
-            leaves: held_leaves(cells, family, shape),
+            leaves: held_leaves(cells, family, shape, None),
         })
         .filter(|element| !element.leaves.is_empty())
         .collect();
@@ -353,7 +353,12 @@ fn held_elements(cells: Cells<'_>, family: Family) -> Elements {
 }
 
 /// The leaves of an object of `shape` in `family` that hold a claim.
-fn held_leaves(cells: Cells<'_>, family: Family, shape: ShapeId) -> Vec<HeldLeaf> {
+fn held_leaves(
+    cells: Cells<'_>,
+    family: Family,
+    shape: ShapeId,
+    tag: Option<u32>,
+) -> Vec<HeldLeaf> {
     cells.packed[shape.index()]
         .leaves
         .iter()
@@ -363,7 +368,13 @@ fn held_leaves(cells: Cells<'_>, family: Family, shape: ShapeId) -> Vec<HeldLeaf
             let child = (leaf.kind != NATURAL)
                 .then(|| {
                     let index = u32::try_from(index).expect("a leaf index fits 32 bits");
-                    cells.families.child(family, shape, index)
+                    if let Some(tag) = tag
+                        && cells.regional(family)
+                    {
+                        cells.families.field(family, Built { tag, shape }, index)
+                    } else {
+                        cells.families.child(family, shape, index)
+                    }
                 })
                 .flatten();
             if child.is_some_and(|family| cells.internal(family)) {

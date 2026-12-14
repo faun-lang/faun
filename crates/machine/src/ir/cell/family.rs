@@ -38,12 +38,18 @@ pub(in crate::ir) struct Built {
     pub shape: ShapeId,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Leaf {
+    Any(ShapeId, u32),
+    Field(Built, u32),
+}
+
 /// The family of every cell and buffer value of a program.
 pub(in crate::ir) struct Families {
     of_value: Vec<Option<Family>>,
     /// Ordered by tag, then shape.
     built: Vec<BTreeSet<Built>>,
-    children: Vec<BTreeMap<(ShapeId, u32), Family>>,
+    children: Vec<BTreeMap<Leaf, Family>>,
     elements: Vec<BTreeSet<ShapeId>>,
     /// The cells and elements of every type sharing a family with one of
     /// each family's, whose order numbers the variants.
@@ -96,7 +102,17 @@ impl Families {
         shape: ShapeId,
         index: u32,
     ) -> Option<Family> {
-        self.children[family.0].get(&(shape, index)).copied()
+        self.children[family.0]
+            .get(&Leaf::Any(shape, index))
+            .copied()
+    }
+
+    /// A destination can hold a counted buffer and a regional buffer at
+    /// the same offset in different constructors of the same shape.
+    pub(super) fn field(&self, family: Family, built: Built, index: u32) -> Option<Family> {
+        self.children[family.0]
+            .get(&Leaf::Field(built, index))
+            .copied()
     }
 
     pub(in crate::ir) fn list_form(&self, family: Family) -> Option<super::super::ListForm> {
@@ -177,7 +193,7 @@ type Members = Vec<TypeId>;
 struct Types<'a> {
     p: &'a Program,
     held: Vec<Held>,
-    children: Vec<BTreeMap<(ShapeId, u32), BTreeSet<TypeId>>>,
+    children: Vec<BTreeMap<Leaf, BTreeSet<TypeId>>>,
 }
 
 impl<'a> Types<'a> {
@@ -211,7 +227,7 @@ impl<'a> Types<'a> {
                         self.held[ty.index()].built.insert(Built { tag, shape });
                     }
                 }
-                self.leaves(class, shape, p.values(fields));
+                self.leaves(class, shape, Some(tag), p.values(fields));
             }
             Op::CellField { cell, index, shape }
             | Op::BufferField {
@@ -219,7 +235,7 @@ impl<'a> Types<'a> {
                 index,
                 shape,
                 ..
-            } => self.child(p.class(cell), (shape, index), p.class(results[0])),
+            } => self.child(p.class(cell), Leaf::Any(shape, index), p.class(results[0])),
             Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => {
                 self.write(p.values(operands), 3, shape);
             }
@@ -259,13 +275,17 @@ impl<'a> Types<'a> {
     fn write(&mut self, operands: &[ValueId], skip: usize, shape: ShapeId) {
         let class = self.p.class(operands[0]);
         self.store(class, shape);
-        self.leaves(class, shape, &operands[skip..]);
+        self.leaves(class, shape, None, &operands[skip..]);
     }
 
     /// That objects of `parent` and `shape` hold `values` at their leaves.
-    fn leaves(&mut self, parent: Class, shape: ShapeId, values: &[ValueId]) {
+    fn leaves(&mut self, parent: Class, shape: ShapeId, tag: Option<u32>, values: &[ValueId]) {
         for (index, &value) in (0..).zip(values) {
-            self.child(parent, (shape, index), self.p.class(value));
+            let class = self.p.class(value);
+            self.child(parent, Leaf::Any(shape, index), class);
+            if let Some(tag) = tag {
+                self.child(parent, Leaf::Field(Built { tag, shape }, index), class);
+            }
         }
     }
 
@@ -277,7 +297,7 @@ impl<'a> Types<'a> {
     }
 
     /// That objects of `parent` hold a `class` at `leaf`.
-    fn child(&mut self, parent: Class, leaf: (ShapeId, u32), class: Class) {
+    fn child(&mut self, parent: Class, leaf: Leaf, class: Class) {
         let held = self.members(class);
         if held.is_empty() {
             return;
@@ -344,7 +364,7 @@ impl<'a> Types<'a> {
     }
 
     /// What an object of any of `members` may hold at each leaf.
-    fn leaves_of(&self, members: &[TypeId]) -> BTreeMap<(ShapeId, u32), BTreeSet<TypeId>> {
+    fn leaves_of(&self, members: &[TypeId]) -> BTreeMap<Leaf, BTreeSet<TypeId>> {
         let mut leaves: BTreeMap<_, BTreeSet<TypeId>> = BTreeMap::new();
         for ty in members {
             for (leaf, held) in &self.children[ty.index()] {

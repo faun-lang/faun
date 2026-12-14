@@ -281,7 +281,7 @@ impl Runtime {
 }
 
 /// The caller borrows each (address, length) until all pieces have been
-/// copied. The first piece is nonempty, so the result needs a real buffer.
+/// copied. At least one piece is nonempty, so the result needs a real buffer.
 pub(super) fn define_concat(
     program: &mut Program,
     runtime: Runtime,
