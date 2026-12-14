@@ -218,11 +218,10 @@ map built under one would be read under the other.
 
 The cost is that a second way of comparing a key needs a wrapper type: a
 `CiStr` around `Str`, wrapped at every insert and lookup, or the standard
-`Descending` for an order, as Haskell's `Down` and Rust's `Reverse`. The
-heap library is a min-heap only, so a heap that returns the largest first
-wraps its keys. A wrapper
-suits a value that means something different everywhere, an `Email` and not
-a `Str`. For a comparison only one container needs, the undecided recourse
+`Reverse` for an order, as in Rust (Haskell's `Down`). The heap library
+is a min-heap only, so a heap that returns the largest first wraps its
+keys. A wrapper suits a value that means something different everywhere, an
+`Email` and not a `Str`. For a comparison only one container needs, the undecided recourse
 is a policy.
 
 ## Related
