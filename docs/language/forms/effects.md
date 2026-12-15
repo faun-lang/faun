@@ -80,6 +80,8 @@ every path, by closing it or by returning it.
 ## Open questions
 
 - **FFI.** How a program reaches a C library.
+  [Bindings](../effects/README.md#bindings-to-c-libraries) sketches wrapping one behind a
+  Faun-native host module, with no pointers in the language.
 - **Concurrency.** [Concurrency](../../design/concurrency.md) proposes pure work on
   other cores, then workers that share nothing. Waiting for many things at
   once is the [poller](../effects/README.md#events)'s.
