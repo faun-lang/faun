@@ -215,11 +215,22 @@ fn exhaustive(p: &Program, body: Body, id: FnId, rest: usize) -> bool {
     }
 }
 
-fn field(p: &mut Program, scope: &mut Scope, value: Atom, ctor: CtorId, i: usize) -> Atom {
-    let tail = p.terms.push(Expr::Atom(local(scope.level + i)));
+pub(super) fn projection(
+    p: &mut Program,
+    level: usize,
+    value: Atom,
+    ctor: CtorId,
+    i: usize,
+) -> Expr {
+    let tail = p.terms.push(Expr::Atom(local(level + i)));
     let body = p.terms.store_body(&[], tail);
     let arms = p.terms.store_arms(&[Arm { ctor, body }]);
-    copy::push(p, scope, Expr::Match(value, arms))
+    Expr::Match(value, arms)
+}
+
+fn field(p: &mut Program, scope: &mut Scope, value: Atom, ctor: CtorId, i: usize) -> Atom {
+    let expr = projection(p, scope.level, value, ctor, i);
+    copy::push(p, scope, expr)
 }
 
 struct Folds {

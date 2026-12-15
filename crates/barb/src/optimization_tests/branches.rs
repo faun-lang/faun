@@ -165,3 +165,111 @@ fn keep_a_second_reader_and_an_effectful_fold() {
     crate::fuse::branches::fuse(&mut p);
     assert_eq!(p, before);
 }
+
+fn weighted(p: &mut Program, ty: TypeId, nat: TypeId, changing: bool) -> FnId {
+    let leaf = p.ctor_at(ty, 0);
+    let succ = p.ctor_at(nat, 1);
+    let add = super::named(p, "add");
+    let read = p.declare("weighted", &[ty, nat], nat);
+    p.define(read, |b, a| {
+        b.match_(a[0], ty, |b, c, fields| {
+            if c == leaf {
+                return b.call(add, &[fields[0], a[1]]);
+            }
+            let weight = if changing { b.con(succ, &[a[1]]) } else { a[1] };
+            let l = b.call(read, &[fields[0], weight]);
+            let r = b.call(read, &[fields[1], weight]);
+            b.call(add, &[l, r])
+        })
+    });
+    read
+}
+
+#[test]
+fn combine_only_folds_with_fixed_arguments() {
+    for changing in [false, true] {
+        let Tree {
+            mut p,
+            nat,
+            build,
+            read,
+        } = tree(Children::Different);
+        let ty = p.function(build).result;
+        let weighted = weighted(&mut p, ty, nat, changing);
+        let sub = super::named(&p, "sub");
+        let main = p.declare("main", &[nat, nat], nat);
+        p.define(main, |b, a| {
+            let root = b.call(build, a);
+            let sum = b.call(read, &[root]);
+            let amount = b.number(nat, 3).unwrap();
+            let amount = b.known(amount);
+            let total = b.call(weighted, &[root, amount]);
+            b.call(sub, &[total, sum])
+        });
+        p.set_entry(main);
+        let before = p.clone();
+        crate::fuse::branches::fuse(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(calls_to(&p, main, build), usize::from(changing));
+        for depth in [0, 1, 3] {
+            let args = vec![
+                crate::tests::nat(&p, nat, depth),
+                crate::tests::nat(&p, nat, 2),
+            ];
+            assert_eq!(
+                run(&before, main, args.clone(), &mut vec![]),
+                run(&p, main, args, &mut vec![])
+            );
+        }
+    }
+}
+
+fn countdown(p: &mut Program, ty: TypeId, nat: TypeId, read: FnId) -> FnId {
+    let zero = p.ctor_at(nat, 0);
+    let add = super::named(p, "add");
+    let fold = p.declare("fold", &[nat, ty, nat], nat);
+    p.define(fold, |b, a| {
+        b.match_(a[0], nat, |b, c, fields| {
+            if c == zero {
+                return a[2];
+            }
+            let value = b.call(read, &[a[1], a[0]]);
+            let total = b.call(add, &[value, a[2]]);
+            b.call(fold, &[fields[0], a[1], total])
+        })
+    });
+    fold
+}
+
+#[test]
+fn expand_only_small_countdowns_that_remove_a_tree() {
+    for (times, changing) in [(3, false), (3, true), (1000, false)] {
+        let Tree {
+            mut p, nat, build, ..
+        } = tree(Children::Different);
+        let ty = p.function(build).result;
+        let read = weighted(&mut p, ty, nat, changing);
+        let fold = countdown(&mut p, ty, nat, read);
+        let main = p.declare("main", &[nat, nat], nat);
+        p.define(main, |b, a| {
+            let root = b.call(build, a);
+            let n = b.number(nat, times).unwrap();
+            let n = b.known(n);
+            b.call(fold, &[n, root, a[1]])
+        });
+        p.set_entry(main);
+        let before = p.clone();
+        crate::fuse::branches::fuse(&mut p);
+        validate(&p).unwrap();
+        let kept = usize::from(changing || times > 3);
+        assert_eq!(calls_to(&p, main, build), kept);
+        assert_eq!(calls_to(&p, main, fold), kept);
+        if times == 3 {
+            let args = vec![crate::tests::nat(&p, nat, 2), crate::tests::nat(&p, nat, 1)];
+            assert_eq!(
+                run(&before, main, args.clone(), &mut vec![]),
+                run(&p, main, args, &mut vec![])
+            );
+        }
+    }
+}
