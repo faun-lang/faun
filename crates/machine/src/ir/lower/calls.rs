@@ -101,7 +101,7 @@ impl Lowering<'_> {
         locals: &Locals,
         statics: &[Option<Fact>],
     ) -> ReturnValue<LoweredValue> {
-        if let Some(tag) = self.ascii_test(function, arguments, statics) {
+        if let Some(tag) = self.ascii_test(expr, function, arguments, statics) {
             return ReturnValue::Value(LoweredValue::One(
                 b.constant(self.width(expr), u64::from(self.barb.tag(tag))),
             ));

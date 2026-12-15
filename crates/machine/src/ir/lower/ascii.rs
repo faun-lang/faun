@@ -25,6 +25,7 @@ impl Lowering<'_> {
 
     pub(super) fn ascii_test(
         &self,
+        expr: ExprId,
         function: FnId,
         args: Range,
         statics: &[Option<Fact>],
@@ -32,9 +33,11 @@ impl Lowering<'_> {
         let &[arg] = self.barb.atoms(args) else {
             return None;
         };
-        if !matches!(statics[arg.0.index()], Some(Fact::Ascii)) {
-            return None;
-        }
-        self.facts.ascii_test_result(self.barb, function)
+        self.facts.all_below_result(
+            self.barb,
+            function,
+            expr,
+            matches!(statics[arg.0.index()], Some(Fact::Ascii)),
+        )
     }
 }

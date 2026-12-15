@@ -44,12 +44,14 @@ fn code_counts_bulk_bytes_and_skips_the_continuation_on_early_exit() {
         r#"
         main!(host) -> (
             host.args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(0)
-            bytes = List.repeat(U8.wrap(65), n)
+            bytes = List.repeat(U8.wrap(n), n)
             host.println!(Str.from_ascii(bytes).ok_or(""))
             host.exit!(0)
         )"#,
     );
-    for size in [None, Some("513")] {
+    // 577 wraps to ASCII A. The byte must be unknown at compile time
+    // so the census has a validation loop to count.
+    for size in [None, Some("577")] {
         let output = Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["census", "--code"])
             .arg(package.entry())
@@ -63,11 +65,11 @@ fn code_counts_bulk_bytes_and_skips_the_continuation_on_early_exit() {
         assert_eq!(report["calls"]["write!"], u64::from(size.is_some()));
         let runs = report["runs"].as_array().unwrap();
         if size.is_some() {
-            assert_eq!(output.stdout, format!("{}\n", "A".repeat(513)).as_bytes());
-            assert!(runs.iter().any(|r| r["bytes"] == 513));
+            assert_eq!(output.stdout, format!("{}\n", "A".repeat(577)).as_bytes());
+            assert!(runs.iter().any(|r| r["bytes"] == 577));
             assert!(
                 runs.iter()
-                    .any(|r| r["executions"] == 513 && r["loop_depth"] != 0)
+                    .any(|r| r["executions"] == 577 && r["loop_depth"] != 0)
             );
         } else {
             assert!(output.stdout.is_empty());
