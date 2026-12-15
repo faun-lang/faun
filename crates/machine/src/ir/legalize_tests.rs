@@ -2174,3 +2174,68 @@ fn frees_families_alike_but_for_a_case_holding_nothing() {
         }
     }
 }
+
+fn sums(count: usize) -> (Program, FunctionId) {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        b.ret(&[zero]);
+    });
+    let test = p.declare("sums", &[Class::Word, Class::Word], &[Class::Natural]);
+    p.define(test, |b, args| {
+        let held = b.convert(Class::Natural, args[0]);
+        let value = b.convert(Class::Natural, args[1]);
+        let mut sum = b.binary(Binary::Add, held, value);
+        for _ in 1..count {
+            let next = b.convert(Class::Natural, args[1]);
+            sum = b.binary(Binary::Add, sum, next);
+        }
+        let total = b.binary(Binary::Add, sum, held);
+        b.ret(&[total]);
+    });
+    (p, test)
+}
+
+#[test]
+fn share_sum_cleanup_only_when_both_claims_end() {
+    let (p, test) = sums(4);
+    for bits in [16, 32, 64] {
+        let half = natural::half(bits);
+        let config = Config {
+            reference_counts: ReferenceCounts::Inline,
+            ..fixed_heap(bits, 4096)
+        };
+        let scalar = legalize(&p, config).unwrap();
+        assert_eq!(routines(&scalar, "nat.take_sum"), 1);
+        for (x, y, slow) in [
+            (1, 2, 0),
+            (half, half, 4),
+            (0, half - 1, 4),
+            (half - 1, 1, 4),
+            (half / 2, 0, 1),
+        ] {
+            let args = [BigUint::from(x), BigUint::from(y)];
+            let actual = run(&scalar, test, &args, bits);
+            let value = decoded(&scalar, &actual, bits);
+            assert_eq!(value, run(&p, test, &args, bits).returned().unwrap()[0]);
+            assert_eq!(actual.counts.calls_to(&scalar, "nat.take_sum"), slow);
+            assert_eq!(
+                live_objects(&scalar, &actual, config),
+                usize::from(value >= BigUint::from(half))
+            );
+        }
+    }
+}
+
+#[test]
+fn few_sums_or_compact_code_need_no_extra_routine() {
+    for (count, inline_small) in [(3, true), (5, false)] {
+        let (p, _) = sums(count);
+        let config = Config {
+            inline_small,
+            ..fixed_heap(32, 4096)
+        };
+        let scalar = legalize(&p, config).unwrap();
+        assert_eq!(routines(&scalar, "nat.take_sum"), 0);
+    }
+}

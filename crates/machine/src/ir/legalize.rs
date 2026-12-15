@@ -254,6 +254,7 @@ fn prepare_pass<'a>(
     let forest = ForestStorage::for_plan(output, &library, forest, cells.as_ref());
     Ok(Pass {
         sites: None,
+        take_sum: None,
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
         reuse: reuse(source, &library, &shapes, &plan, destination),
         forest,
