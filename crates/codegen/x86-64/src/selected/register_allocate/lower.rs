@@ -793,7 +793,7 @@ impl<'a> Lowering<'a> {
                     self.out.asm.multiply(result()?, source_reg);
                 }
             }
-            (Opcode::Float, Immediate::Float(float)) => {
+            (Opcode::Float | Opcode::Target(Extra::FloatBinary), Immediate::Float(float)) => {
                 let right = if float.operation.arity() >= 2 {
                     Some(reg(1)?)
                 } else {
@@ -809,7 +809,11 @@ impl<'a> Lowering<'a> {
                     _ => None,
                 };
                 match folded {
-                    Some(value) => self.out.asm.float_with_constant(float, result()?, value),
+                    Some(value) => {
+                        self.out
+                            .asm
+                            .float_with_constant(float, result()?, reg(0)?, value)
+                    }
                     None => self.out.asm.float(float, result()?, reg(0)?, right),
                 }
             }

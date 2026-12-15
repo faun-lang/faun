@@ -615,10 +615,10 @@ fn capture(mut b: Assembler, slots: u32) -> Vec<u8> {
     b.mov_imm32(Reg::Rax, 60);
     b.mov_imm32(Reg::Rdi, 0);
     b.syscall();
-    execute(&b.finish().unwrap())
+    execute(b.finish().unwrap())
 }
 
-fn execute(program: &Allocated) -> Vec<u8> {
+fn execute(mut program: Allocated) -> Vec<u8> {
     use faun_machine::targets::write_image;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -627,9 +627,11 @@ fn execute(program: &Allocated) -> Vec<u8> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
+    let mut data = Program::default();
+    program.place_constants(&mut data);
     let image = crate::elf::image(
-        &faun_x86_64::encode(program),
-        &Program::default(),
+        &faun_x86_64::encode(&program),
+        &data,
         faun_machine::targets::SymbolTable::Omitted,
     );
     write_image(&path, "", &image, true).unwrap();
@@ -777,7 +779,7 @@ fn rejects_wrong_register_banks() {
         },
         Reg::Xmm1,
         Reg::Xmm0,
-        Some(Reg::Xmm2),
+        Some(Reg::Rdx),
     );
     assert!(b.finish().unwrap_err().contains("register banks"));
 }
@@ -925,4 +927,44 @@ fn difference_sign_uses_direct_compare() {
             }
         }
     }
+}
+
+#[test]
+fn binary_floats_keep_their_left_operand_from_v3() {
+    if !std::is_x86_feature_detected!("avx") {
+        return;
+    }
+    let mut b = Assembler::default();
+    b.open_frame(8);
+    let mut slot = 0;
+    let mut expected = Vec::new();
+    for format in [Format::Binary32, Format::Binary64] {
+        let bits = |n: u16| match format {
+            Format::Binary32 => u64::from(f32::from(n).to_bits()),
+            Format::Binary64 => f64::from(n).to_bits(),
+        };
+        let float = Float {
+            format,
+            operation: Operation::Sub,
+        };
+        b.float_constant(Reg::Xmm13, bits(9));
+        for right in [Reg::Xmm1, Reg::Xmm9] {
+            b.float_constant(right, bits(2));
+            b.float(float, right, Reg::Xmm13, Some(right));
+            b.store_slot(right, FrameSlot::at(slot));
+            slot += 1;
+        }
+        b.float_with_constant(float, Reg::Xmm2, Reg::Xmm13, bits(5));
+        b.store_slot(Reg::Xmm2, FrameSlot::at(slot));
+        b.store_slot(Reg::Xmm13, FrameSlot::at(slot + 1));
+        slot += 2;
+        expected.extend([bits(7), bits(7), bits(4), bits(9)]);
+    }
+    assert_eq!(
+        capture(b, slot),
+        expected
+            .into_iter()
+            .flat_map(u64::to_le_bytes)
+            .collect::<Vec<_>>()
+    );
 }

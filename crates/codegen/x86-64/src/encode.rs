@@ -190,11 +190,12 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
                     asm.rip_operand(&[if constant.bytes == 4 { 0xF3 } else { 0xF2 }], 0x10, dst);
                 data_references.push((rip, program.constants().data(constant)));
             }
-            Inst::FloatWithConstant { float, dst, .. } => {
+            Inst::FloatWithConstant {
+                float, dst, left, ..
+            } => {
                 let constant = inst.constant().expect("the operation reads a constant");
-                let prefix = if constant.bytes == 4 { 0xF3 } else { 0xF2 };
-                let rip = asm.rip_operand(&[prefix], float_opcode(float.operation), dst);
-                data_references.push((rip, program.constants().data(constant)));
+                let step = asm.float_constant(float, dst, left);
+                data_references.push((step, program.constants().data(constant)));
             }
             Inst::FloatCompareConstant { left, bits, .. } => {
                 let constant = inst.constant().expect("the comparison reads a constant");
@@ -1072,6 +1073,29 @@ impl RawEncoder {
         self.emit(&displacement);
     }
 
+    fn vex_float(&mut self, dst: Reg, left: Reg, extended: bool, wide: bool) {
+        let r = u8::from(!dst.is_extended()) << 7;
+        let prefix = ((!u8::from(left) & 15) << 3) | if wide { 3 } else { 2 };
+        if extended {
+            self.emit(&[0xc4, r | 0x41, prefix]);
+        } else {
+            self.emit(&[0xc5, r | prefix]);
+        }
+    }
+
+    fn float_constant(&mut self, float: barb::float::Float, dst: Reg, left: Reg) -> RipOperand {
+        let wide = float.format == barb::float::Format::Binary64;
+        let opcode = float_opcode(float.operation);
+        if dst == left {
+            return self.rip_operand(&[if wide { 0xf2 } else { 0xf3 }], opcode, dst);
+        }
+        self.step();
+        let start = self.pool.len();
+        self.vex_float(dst, left, false, wide);
+        self.emit(&[opcode, (dst.low() << 3) | 5]);
+        self.displacement(start)
+    }
+
     /// Every value has a canonical low 64-bit word, including zero above
     /// binary32 bits.
     fn float(&mut self, float: barb::float::Float, dst: Reg, left: Reg, right: Option<Reg>) {
@@ -1097,6 +1121,13 @@ impl RawEncoder {
                 opcode,
                 modrm(dst, right),
             ]);
+            return;
+        }
+        if let Some(right) = right
+            && dst != left
+        {
+            self.vex_float(dst, left, right.is_extended(), wide);
+            self.emit(&[float_opcode(float.operation), modrm(dst, right)]);
             return;
         }
         if !wide && float.operation == Operation::Sqrt && dst != left {
