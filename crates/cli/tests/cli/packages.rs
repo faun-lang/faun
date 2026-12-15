@@ -70,7 +70,7 @@ fn bool_guard_bounds_match() {
          main! : Host => []\n\
          main!(host) -> (\n\
          \x20 digits = Small.from_nat(host.args.len() * 1000).map_ok(|small| small.digits()).ok_or(0)\n\
-         \x20 host.exit!(U8.of_nat(digits))\n\
+         \x20 host.exit!(U8.wrap(digits))\n\
          )\n",
     );
     let barb =
@@ -92,7 +92,7 @@ fn folds_shared_loop_argument() {
          seek(_, 0) -> 0\n\
          seek(name, Succ(fuel)) -> seek(name, fuel)\n\n\
          main! : Host => []\n\
-         main!(host) -> host.exit!(U8.of_nat(seek(\"a.txt\".to_utf8(), host.args.len())))\n",
+         main!(host) -> host.exit!(U8.wrap(seek(\"a.txt\".to_utf8(), host.args.len())))\n",
     );
     let barb =
         faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
@@ -119,7 +119,7 @@ fn specializes_loop_per_string() {
              main! : Host => []\n\
              main!(host) -> (\n  \
                n = host.args.len()\n  \
-               host.exit!(U8.of_nat(seek(\"a.txt\".to_utf8(), n) + seek(\"b.txt\".to_utf8(), n) \
+               host.exit!(U8.wrap(seek(\"a.txt\".to_utf8(), n) + seek(\"b.txt\".to_utf8(), n) \
                + count(\"a\".to_utf8(), n) + count(\"bb\".to_utf8(), n)))\n\
              )\n"
         ),

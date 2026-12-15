@@ -186,7 +186,7 @@ Square : [
 
   # The square's name, as `e4`.
   to_str : Square -> Str
-  to_str(square) -> Str.from_ascii(['a' + U8.of_nat(file(square)), '1' + U8.of_nat(rank(square))]).ok_or("")
+  to_str(square) -> Str.from_ascii(['a' + U8.wrap(file(square)), '1' + U8.wrap(rank(square))]).ok_or("")
   expect A1.to_str() == "a1"
 
   equals : (Square, Square) -> Bool

@@ -4,4 +4,4 @@ small : Nat -> Nat
 small(0..9) -> 1
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(small(3)))
+main!(host) -> host.exit!(U8.wrap(small(3)))

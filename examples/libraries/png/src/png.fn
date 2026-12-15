@@ -427,7 +427,7 @@ average([], raw, _, _, _) -> raw
 average([x, *rest], raw, above, back, column) -> (
   b = raw.get(above).ok_or(0).to_nat()
   a = if column >= back then raw.get(raw.len() - back).ok_or(0).to_nat() else 0
-  average(rest, raw.append(x + U8.of_nat((a + b) / 2)), above + 1, back, column + 1)
+  average(rest, raw.append(x + U8.wrap((a + b) / 2)), above + 1, back, column + 1)
 )
 
 paeth_row : (List(U8), List(U8), Nat, Nat, Nat) -> List(U8)
@@ -562,11 +562,11 @@ expect sample([0b10110100], 0, 1, 2) == 3 & sample([0b10110100], 0, 3, 2) == 0 &
 # A sample as eight bits: a 16-bit one's high byte, and a narrower one
 # scaled so its largest value is 255.
 scaled : (Nat, Nat) -> U8
-scaled(value, 16) -> U8.of_nat(value >> 8)
-scaled(value, 8) -> U8.of_nat(value)
-scaled(value, 4) -> U8.of_nat(value * 17)
-scaled(value, 2) -> U8.of_nat(value * 85)
-scaled(value, _) -> U8.of_nat(value * 255)
+scaled(value, 16) -> U8.wrap(value >> 8)
+scaled(value, 8) -> U8.wrap(value)
+scaled(value, 4) -> U8.wrap(value * 17)
+scaled(value, 2) -> U8.wrap(value * 85)
+scaled(value, _) -> U8.wrap(value * 255)
 expect scaled(1, 1) == 255 & scaled(2, 2) == 170 & scaled(0xabcd, 16) == 0xab
 
 byte : (List(U8), Nat) -> Nat
@@ -585,7 +585,7 @@ built : (List(U8), List(List(U8))) -> List(U8)
 built(header, rows) -> (
   data = rows.flatten()
   length = data.len()
-  stream = [0x78, 0x01, 1, U8.of_nat(length), U8.of_nat(length >> 8), !U8.of_nat(length), !U8.of_nat(length >> 8)]
+  stream = [0x78, 0x01, 1, U8.wrap(length), U8.wrap(length >> 8), !U8.wrap(length), !U8.wrap(length >> 8)]
     .concat(data).concat(word(adler32(data).to_nat()))
   signature.concat(chunk("IHDR", header)).concat(chunk("IDAT", stream)).concat(chunk("IEND", []))
 )
@@ -701,7 +701,7 @@ filter_rows(pixels, above, stride, per, filter, rows, out) -> (
     Average then 3
     Paeth then 4
   )
-  done = residuals(row, left, above, above_left, kind, out.append(U8.of_nat(kind)))
+  done = residuals(row, left, above, above_left, kind, out.append(U8.wrap(kind)))
   filter_rows(pixels.drop(stride), row, stride, per, filter, rows - 1, done)
 )
 
@@ -743,7 +743,7 @@ predicted(a, b, c, _) -> paeth(a, b, c)
 
 # The mean of `a` and `b`, rounded down.
 mean : (U8, U8) -> U8
-mean(a, b) -> U8.of_nat((a.to_nat() + b.to_nat()) / 2)
+mean(a, b) -> U8.wrap((a.to_nat() + b.to_nat()) / 2)
 
 # A byte's distance from zero, taken as signed.
 signed : U8 -> Nat

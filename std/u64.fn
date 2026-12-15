@@ -12,44 +12,37 @@ U64 : Nat.(
   zero = U64(0)
   expect U64.zero == 0
 
-  # Returns the natural modulo 2^64, its low 64 bits.
-  #
-  # Prefer `wrap`, which says the narrowing is meant, or `from_nat`, which
-  # rejects a natural that does not fit.
-  of_nat : Nat -> U64
-  of_nat(n) -> U64(n % 18446744073709551616)
-  expect U64.of_nat(18446744073709551617) == 1
-
-  # Returns the low 64 bits of the value as a natural, without checking that it
-  # fits.
+  # Returns the value modulo 2^64, its low 64 bits, without checking that
+  # it fits.
   #
   # It takes any value with a `to_nat`, so it narrows a wider word as well as a
   # `Nat`. See also `from_nat`, which rejects a natural that does not fit.
   wrap : a -> U64 where a.to_nat : a -> Nat
   wrap(value) -> U64(value.to_nat() % 18446744073709551616)
+  expect U64.wrap(18446744073709551617) == 1
   expect U64.wrap(18446744073709551616) == 0
 
   # Returns the word's value as a natural.
   to_nat : U64 -> Nat
   to_nat(U64(value)) -> value
-  expect U64.of_nat(70000).to_nat() == 70000
+  expect U64.wrap(70000).to_nat() == 70000
 
   # Adds two words, wrapping modulo 2^64.
   add : (U64, U64) -> U64
   add(U64(a), U64(b)) -> U64((a + b) % 18446744073709551616)
-  expect U64.of_nat(0xffffffffffffffff) + 1 == 0
+  expect U64.wrap(0xffffffffffffffff) + 1 == 0
 
   # Subtracts the second word from the first, wrapping modulo 2^64.
   #
   # A larger second word wraps around below zero.
   sub : (U64, U64) -> U64
   sub(U64(a), U64(b)) -> U64((a + 18446744073709551616 - b) % 18446744073709551616)
-  expect U64.of_nat(0) - 1 == 0xffffffffffffffff
+  expect U64.wrap(0) - 1 == 0xffffffffffffffff
 
   # Multiplies two words, wrapping modulo 2^64.
   mul : (U64, U64) -> U64
   mul(U64(a), U64(b)) -> U64((a * b) % 18446744073709551616)
-  expect U64.of_nat(0x100000000) * 0x100000000 == 0
+  expect U64.wrap(0x100000000) * 0x100000000 == 0
 
   # Divides, rounding down. Dividing by zero gives zero.
   #
@@ -57,8 +50,8 @@ U64 : Nat.(
   # dividend, so it never wraps.
   div : (U64, U64) -> U64
   div(U64(a), U64(b)) -> U64(a / b)
-  expect U64.of_nat(7) / 2 == 3
-  expect U64.of_nat(7) / 0 == 0
+  expect U64.wrap(7) / 2 == 3
+  expect U64.wrap(7) / 0 == 0
 
   # Returns the remainder after dividing the first word by the second.
   #
@@ -66,8 +59,8 @@ U64 : Nat.(
   # is `a` for every pair of words.
   mod : (U64, U64) -> U64
   mod(U64(a), U64(b)) -> U64(a % b)
-  expect U64.of_nat(7) % 2 == 1
-  expect U64.of_nat(7) % 0 == 7
+  expect U64.wrap(7) % 2 == 1
+  expect U64.wrap(7) % 0 == 7
 
   # Compares two words as naturals.
   cmp : (U64, U64) -> Order
@@ -82,33 +75,33 @@ U64 : Nat.(
   # still being evaluated around a loop.
   and : (U64, U64) -> U64
   and(U64(a), U64(b)) -> U64((a & b) % 18446744073709551616)
-  expect (U64.of_nat(12) & 10) == 8
+  expect (U64.wrap(12) & 10) == 8
 
   # Computes the bitwise or of two words, setting each bit that either has.
   or : (U64, U64) -> U64
   or(U64(a), U64(b)) -> U64((a | b) % 18446744073709551616)
-  expect (U64.of_nat(0xf0) | 0x0f) == 0xff
+  expect (U64.wrap(0xf0) | 0x0f) == 0xff
 
   # Computes the bitwise exclusive or of two words, setting each bit that
   # exactly one has.
   xor : (U64, U64) -> U64
   xor(U64(a), U64(b)) -> U64((a ^ b) % 18446744073709551616)
-  expect (U64.of_nat(12) ^ 10) == 6
+  expect (U64.wrap(12) ^ 10) == 6
 
   # Flips every bit of the word.
   not : U64 -> U64
   not(U64(a)) -> U64(18446744073709551615 - a)
-  expect !U64.of_nat(0) == 0xffffffffffffffff
+  expect !U64.wrap(0) == 0xffffffffffffffff
 
   # Shifts the word's bits up, dropping those past the top.
   #
   # A shift of 64 or more gives zero. See also `rotate_left`, which keeps the
   # dropped bits.
   shift_left : (U64, Nat) -> U64
-  shift_left(U64(a), amount) if amount < 64 then of_nat(a * 2.pow(amount))
+  shift_left(U64(a), amount) if amount < 64 then wrap(a * 2.pow(amount))
   shift_left(_, _) -> U64(0)
-  expect U64.of_nat(0x8000000000000001).shift_left(1) == 2
-  expect U64.of_nat(1).shift_left(64) == 0
+  expect U64.wrap(0x8000000000000001).shift_left(1) == 2
+  expect U64.wrap(1).shift_left(64) == 0
 
   # Shifts the word's bits down, dropping those past the bottom.
   #
@@ -117,8 +110,8 @@ U64 : Nat.(
   shift_right : (U64, Nat) -> U64
   shift_right(U64(a), amount) if amount < 64 then U64(a / 2.pow(amount))
   shift_right(_, _) -> U64(0)
-  expect U64.of_nat(0x8000000000000001).shift_right(63) == 1
-  expect U64.of_nat(0xffffffffffffffff).shift_right(64) == 0
+  expect U64.wrap(0x8000000000000001).shift_right(63) == 1
+  expect U64.wrap(0xffffffffffffffff).shift_right(64) == 0
 
   # Rotates the word's bits up, bringing those past the top around to the
   # bottom.
@@ -128,10 +121,10 @@ U64 : Nat.(
   rotate_left : (U64, Nat) -> U64
   rotate_left(U64(a), amount) -> (
     shift = amount % 64
-    of_nat(a * 2.pow(shift) + a / 2.pow(64 - shift))
+    wrap(a * 2.pow(shift) + a / 2.pow(64 - shift))
   )
-  expect U64.of_nat(0x8000000000000001).rotate_left(1) == 3
-  expect U64.of_nat(5).rotate_left(64) == 5
+  expect U64.wrap(0x8000000000000001).rotate_left(1) == 3
+  expect U64.wrap(5).rotate_left(64) == 5
 
   # Rotates the word's bits down, bringing those past the bottom around to the
   # top.
@@ -140,8 +133,8 @@ U64 : Nat.(
   # word unchanged.
   rotate_right : (U64, Nat) -> U64
   rotate_right(word, amount) -> rotate_left(word, 64 - amount % 64)
-  expect U64.of_nat(0x8000000000000001).rotate_right(1) == 0xc000000000000000
-  expect U64.of_nat(5).rotate_right(64) == 5
+  expect U64.wrap(0x8000000000000001).rotate_right(1) == 0xc000000000000000
+  expect U64.wrap(5).rotate_right(64) == 5
 
   # Counts the set bits.
   #
@@ -155,10 +148,10 @@ U64 : Nat.(
     bytes = (nibbles + nibbles.shift_right(4)) & 0x0f0f0f0f0f0f0f0f
     (bytes * 0x0101010101010101).shift_right(56).to_nat()
   )
-  expect U64.of_nat(0).count_ones() == 0
-  expect U64.of_nat(0x8000000000000000).count_ones() == 1
-  expect U64.of_nat(0xffffffffffffffff).count_ones() == 64
-  expect U64.of_nat(0x0000000580000000).count_ones() == 3
+  expect U64.wrap(0).count_ones() == 0
+  expect U64.wrap(0x8000000000000000).count_ones() == 1
+  expect U64.wrap(0xffffffffffffffff).count_ones() == 64
+  expect U64.wrap(0x0000000580000000).count_ones() == 3
 
   # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
@@ -167,11 +160,11 @@ U64 : Nat.(
   # counted.
   trailing_zeros : U64 -> Nat
   trailing_zeros(word) -> count_ones(!word & (word - 1))
-  expect U64.of_nat(0).trailing_zeros() == 64
-  expect U64.of_nat(1).trailing_zeros() == 0
-  expect U64.of_nat(0x8000000000000000).trailing_zeros() == 63
-  expect U64.of_nat(0xffffffffffffffff).trailing_zeros() == 0
-  expect U64.of_nat(0x0000000580000000).trailing_zeros() == 31
+  expect U64.wrap(0).trailing_zeros() == 64
+  expect U64.wrap(1).trailing_zeros() == 0
+  expect U64.wrap(0x8000000000000000).trailing_zeros() == 63
+  expect U64.wrap(0xffffffffffffffff).trailing_zeros() == 0
+  expect U64.wrap(0x0000000580000000).trailing_zeros() == 31
 
   # Counts the clear bits above the highest set bit.
   #
@@ -186,41 +179,41 @@ U64 : Nat.(
     halves = shorts | shorts.shift_right(16)
     64 - count_ones(halves | halves.shift_right(32))
   )
-  expect U64.of_nat(0).leading_zeros() == 64
-  expect U64.of_nat(1).leading_zeros() == 63
-  expect U64.of_nat(0x8000000000000000).leading_zeros() == 0
-  expect U64.of_nat(0xffffffffffffffff).leading_zeros() == 0
-  expect U64.of_nat(0x0000000580000000).leading_zeros() == 29
+  expect U64.wrap(0).leading_zeros() == 64
+  expect U64.wrap(1).leading_zeros() == 63
+  expect U64.wrap(0x8000000000000000).leading_zeros() == 0
+  expect U64.wrap(0xffffffffffffffff).leading_zeros() == 0
+  expect U64.wrap(0x0000000580000000).leading_zeros() == 29
 
   # Counts the clear bits.
   #
   # It is the count of set bits in the complement. See also `count_ones`.
   count_zeros : U64 -> Nat
   count_zeros(word) -> count_ones(!word)
-  expect U64.of_nat(0).count_zeros() == 64
-  expect U64.of_nat(0x8000000000000000).count_zeros() == 63
-  expect U64.of_nat(0xffffffffffffffff).count_zeros() == 0
-  expect U64.of_nat(0x0000000580000000).count_zeros() == 61
+  expect U64.wrap(0).count_zeros() == 64
+  expect U64.wrap(0x8000000000000000).count_zeros() == 63
+  expect U64.wrap(0xffffffffffffffff).count_zeros() == 0
+  expect U64.wrap(0x0000000580000000).count_zeros() == 61
 
   # Counts the set bits above the highest clear bit.
   #
   # It is the leading zeros of the complement, so a word of all ones gives 64.
   leading_ones : U64 -> Nat
   leading_ones(word) -> leading_zeros(!word)
-  expect U64.of_nat(0).leading_ones() == 0
-  expect U64.of_nat(0x8000000000000000).leading_ones() == 1
-  expect U64.of_nat(0xffffffffffffffff).leading_ones() == 64
-  expect U64.of_nat(0xfffffffffffffff8).leading_ones() == 61
+  expect U64.wrap(0).leading_ones() == 0
+  expect U64.wrap(0x8000000000000000).leading_ones() == 1
+  expect U64.wrap(0xffffffffffffffff).leading_ones() == 64
+  expect U64.wrap(0xfffffffffffffff8).leading_ones() == 61
 
   # Counts the set bits below the lowest clear bit.
   #
   # It is the trailing zeros of the complement, so a word of all ones gives 64.
   trailing_ones : U64 -> Nat
   trailing_ones(word) -> trailing_zeros(!word)
-  expect U64.of_nat(0).trailing_ones() == 0
-  expect U64.of_nat(1).trailing_ones() == 1
-  expect U64.of_nat(0xffffffffffffffff).trailing_ones() == 64
-  expect U64.of_nat(0x1fffffffffffffff).trailing_ones() == 61
+  expect U64.wrap(0).trailing_ones() == 0
+  expect U64.wrap(1).trailing_ones() == 1
+  expect U64.wrap(0xffffffffffffffff).trailing_ones() == 64
+  expect U64.wrap(0x1fffffffffffffff).trailing_ones() == 61
 
   # Converts a natural to a `U64`, or returns `Err(TooBig)` when it is above
   # 18446744073709551615.
@@ -273,23 +266,23 @@ U64 : Nat.(
   # Any word to the power 0 gives 1.
   pow : (U64, Nat) -> U64
   pow(U64(base), exponent) -> U64(base.pow(exponent) % 0x10000000000000000)
-  expect U64.of_nat(3).pow(4) == 81
-  expect U64.of_nat(2).pow(64) == 0
-  expect U64.of_nat(5).pow(0) == 1
+  expect U64.wrap(3).pow(4) == 81
+  expect U64.wrap(2).pow(64) == 0
+  expect U64.wrap(5).pow(0) == 1
 
   # Returns the smaller of two words.
   #
   # See also `max`.
   min : (U64, U64) -> U64
   min(U64(a), U64(b)) -> U64(a.min(b))
-  expect U64.of_nat(7).min(3) == 3
+  expect U64.wrap(7).min(3) == 3
 
   # Returns the larger of two words.
   #
   # See also `min`.
   max : (U64, U64) -> U64
   max(U64(a), U64(b)) -> U64(a.max(b))
-  expect U64.of_nat(7).max(9) == 9
+  expect U64.wrap(7).max(9) == 9
 
   # Widens a `U8` to a `U64`, keeping its value.
   #
@@ -327,7 +320,7 @@ U64 : Nat.(
     U8.wrap(shift_right(word, 48)),
     U8.wrap(shift_right(word, 56)),
   )
-  expect U64.of_nat(0x0807060504030201).le_bytes() == (1, 2, 3, 4, 5, 6, 7, 8)
+  expect U64.wrap(0x0807060504030201).le_bytes() == (1, 2, 3, 4, 5, 6, 7, 8)
 
   # Combines bytes, least significant first, into a word.
   #
@@ -350,14 +343,14 @@ U64 : Nat.(
   # Prefer `U32.wrap`, which does the same.
   to_u32 : U64 -> U32
   to_u32(word) -> U32.wrap(word)
-  expect U64.of_nat(0x1122334455667788).to_u32() == 0x55667788
+  expect U64.wrap(0x1122334455667788).to_u32() == 0x55667788
 
   # Returns the word's low 8 bits as a `U8`.
   #
   # Prefer `U8.wrap`, which does the same.
   to_u8 : U64 -> U8
   to_u8(word) -> U8.wrap(word)
-  expect U64.of_nat(0x1ff).to_u8() == 0xff
+  expect U64.wrap(0x1ff).to_u8() == 0xff
 
   # Feeds the word to the hasher as one word, and returns the hasher.
   hash_into : (U64, h) -> h where Hasher(h)

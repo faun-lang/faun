@@ -25,13 +25,13 @@ pub(super) const CASES: [Case; 5] = [
 impl Case {
     const fn expression(self) -> &'static str {
         match self {
-            Self::Chain => "host.exit!(U8.of_nat(n + three + five))",
+            Self::Chain => "host.exit!(U8.wrap(n + three + five))",
             Self::Shared => {
                 "a = n + three
                    b = a + n
-                   host.exit!(U8.of_nat(a + b))"
+                   host.exit!(U8.wrap(a + b))"
             }
-            Self::ConstantLeft => "host.exit!(U8.of_nat(five + (n + three)))",
+            Self::ConstantLeft => "host.exit!(U8.wrap(five + (n + three)))",
             // n + 250 crosses 255 at n = 6. Subtracting 255 makes its high
             // byte observable even though an exit status only carries eight
             // bits: a wrongly wrapped sum would yield monus zero instead.
@@ -40,9 +40,9 @@ impl Case {
                    base = five * (five * ten)
                    boundary = base + five
                    sum = n + base
-                   host.exit!(U8.of_nat(sum - boundary))"
+                   host.exit!(U8.wrap(sum - boundary))"
             }
-            Self::Monus => "host.exit!(U8.of_nat(n - five))",
+            Self::Monus => "host.exit!(U8.wrap(n - five))",
         }
     }
 
@@ -60,7 +60,7 @@ impl Case {
              finish! : (Host, Bool, Nat) => []
              finish!(host, False, _) -> (
                five = 5
-               host.exit!(U8.of_nat(five * five * 4))
+               host.exit!(U8.wrap(five * five * 4))
              )
              finish!(host, True, n) -> (
                two = 2

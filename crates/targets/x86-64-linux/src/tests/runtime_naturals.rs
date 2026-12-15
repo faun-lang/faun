@@ -62,10 +62,10 @@ main!(host) -> (
   read is Ok(Data(bytes)) else return host.exit!(1)
   x = bytes.get(0).ok_or(0).to_nat()
   n = bytes.get(1).ok_or(0).to_nat()
-  a = U8.of_nat(x)
-  b = U16.of_nat(x * 256 + 5)
-  c = U32.of_nat(x * 16777216 + 5)
-  d = U64.of_nat(x * 72057594037927936 + 5)
+  a = U8.wrap(x)
+  b = U16.wrap(x * 256 + 5)
+  c = U32.wrap(x * 16777216 + 5)
+  d = U64.wrap(x * 72057594037927936 + 5)
   host.print!([a.rotate_left(n).to_str(), b.rotate_left(n).to_str(),
     c.rotate_left(n).to_str(), d.rotate_left(7).to_str()].join(","))
   host.exit!(0)
@@ -120,7 +120,7 @@ fn bit_counts_use_scans_not_popcnt() {
             "import std.host {{Host}}
 
              main! : Host => []
-             main!(host) -> host.exit!(U8.of_nat(U64.of_nat(host.argument_count).{method}()))"
+             main!(host) -> host.exit!(U8.wrap(U64.wrap(host.argument_count).{method}()))"
         );
         let prepared = target
             .prepare(&faun::lower(&source, &target).unwrap())
@@ -156,7 +156,7 @@ fn bit_counts_use_popcnt_from_x86_64_v2() {
     let source = "import std.host {Host}
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(U64.of_nat(host.argument_count).count_ones()))";
+         main!(host) -> host.exit!(U8.wrap(U64.wrap(host.argument_count).count_ones()))";
     let prepared = target
         .prepare(&faun::lower(source, &target).unwrap())
         .unwrap();

@@ -219,7 +219,7 @@ fn functions_match_ori() {
                  main!(host) -> (
                    n = 4 + small(host.args.len())
                    xs = [0, 1, 2, 3, n - 1]
-                   host.exit!(U8.of_nat({expression}))
+                   host.exit!(U8.wrap({expression}))
                  )"
             ),
         );

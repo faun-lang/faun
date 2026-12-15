@@ -601,7 +601,7 @@ fn write_start(files: usize, conditions: [bool; 2]) -> String {
         .collect();
     write!(
         written,
-        "start!({}) -> (\n  n = run!({}, {first}, {second})\n  U8.of_nat(n)\n)\n",
+        "start!({}) -> (\n  n = run!({}, {first}, {second})\n  U8.wrap(n)\n)\n",
         join_as_tuple(&oks),
         names("f").join(", ")
     )

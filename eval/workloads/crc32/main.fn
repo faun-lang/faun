@@ -8,7 +8,7 @@ import std {Succ}
 # The register after each of the 256 bytes alone, from zero: eight
 # steps of the division, one a bit.
 table : List(U32)
-table = List.range(256).map(|n| entry(U32.of_nat(n), 8))
+table = List.range(256).map(|n| entry(U32.wrap(n), 8))
 
 entry : (U32, Nat) -> U32
 entry(register, 0) -> register

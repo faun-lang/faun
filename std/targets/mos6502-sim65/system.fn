@@ -68,7 +68,7 @@ opened : Nat -> Result(Handle, Nat)
 opened(answer) -> handled(outcome(answer))
 
 handled : Result(Nat, Nat) -> Result(Handle, Nat)
-handled(Ok(number)) -> Ok(Handle(U16.of_nat(number)))
+handled(Ok(number)) -> Ok(Handle(U16.wrap(number)))
 handled(Err(code)) -> Err(code)
 
 # How many bytes writing `pieces` in turn moves after `went` did: until one

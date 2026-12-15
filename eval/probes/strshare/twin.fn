@@ -36,7 +36,7 @@ main!(host) -> (
   line = spelled([], 64, 7)
   lines = List.range(n).fold(none, |{bytes, offsets}, _| (
     bytes = bytes.concat(line)
-    {bytes, offsets: offsets.append(U32.of_nat(bytes.len()))}
+    {bytes, offsets: offsets.append(U32.wrap(bytes.len()))}
   ))
   host.println!("${count(lines)} ${mixed(lines, 0)}")
   host.exit!(0)

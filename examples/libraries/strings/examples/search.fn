@@ -15,7 +15,7 @@ import strings {find_all, edit_distance, common_subsequence}
 # `count` letters from `a` to `d`, each the top two bits of its place times
 # a 64-bit odd constant, Fibonacci hashing's.
 letters : Nat -> List(U8)
-letters(count) -> List.range(count).map(|index| U8.of_nat('a' + ((U64.of_nat(index) * 0x9e3779b97f4a7c15) >> 62).to_nat()))
+letters(count) -> List.range(count).map(|index| U8.wrap('a' + ((U64.wrap(index) * 0x9e3779b97f4a7c15) >> 62).to_nat()))
 
 Tally = {found: Nat, distance: Nat, common: Nat}
 

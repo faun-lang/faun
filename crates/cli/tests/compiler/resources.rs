@@ -101,7 +101,7 @@ fn diverging_branch_closes_file() {
                )
                wrote = file.write_all!(\"never\".to_utf8())
                closed = file.close!()
-               host.exit!(U8.of_nat(n))
+               host.exit!(U8.wrap(n))
              )
              Err(_) then host.exit!(4)
            )
@@ -160,7 +160,7 @@ fn fileless_value_needs_no_close() {
            none = close_all!([])
            some = close_all!([other])
            shut = shut!(opened, host.args.len() == 0)
-           host.exit!(U8.of_nat(none + some + shut))
+           host.exit!(U8.wrap(none + some + shut))
          )
 
          close_all! : List(Result(File, IoError)) => Nat
@@ -204,7 +204,7 @@ fn consumes_record_fields() {
            pair = {a, b, count: 3}
            wrote = done!(pair.a)
            closed = done!(pair.b)
-           host.exit!(U8.of_nat(wrote + closed + pair.count))
+           host.exit!(U8.wrap(wrote + closed + pair.count))
          )
 
          done! : Result(File, IoError) => Nat
@@ -262,7 +262,7 @@ fn lends_fake_to_generic() {
            b = say!(host.stdout, \"two\")
            c = say!(log, \"three\")
            closed = log.close!()
-           host.exit!(U8.of_nat(closed))
+           host.exit!(U8.wrap(closed))
          )",
     );
     let ExitedAmongFiles {
@@ -287,7 +287,7 @@ fn rejects_zero_byte_name() {
          main!(host) -> (
            opened = host.files.open!(\"bad\\0name\", Overwrite)
            status = shut!(opened)
-           host.exit!(U8.of_nat(status))
+           host.exit!(U8.wrap(status))
          )
 
          shut! : Result(File, IoError) => Nat

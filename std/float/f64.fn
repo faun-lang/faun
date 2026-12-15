@@ -32,7 +32,7 @@ F64 : U64.(
   # as, so a codec that writes floats as bits gets every number back exactly
   # and every NaN back canonical. See also `of_bits`.
   to_bits : F64 -> U64
-  to_bits(F64(word)) -> U64.of_nat(observe(binary64, U64.to_nat(word)))
+  to_bits(F64(word)) -> U64.wrap(observe(binary64, U64.to_nat(word)))
   expect 1.5.to_bits() == 0x3ff8000000000000
   expect F64.of_bits(0xfff8000000000001).to_bits() == 0x7ff8000000000000
 
@@ -604,7 +604,7 @@ scaled : (U64, U64) -> F64
 scaled(0, _) -> F64(0)
 scaled(d, sign) -> (
   zeros = d.leading_zeros()
-  F64(sign | (U64.of_nat(1018 - zeros) << 52) | ((d << (zeros - 11)) & 0xfffffffffffff))
+  F64(sign | (U64.wrap(1018 - zeros) << 52) | ((d << (zeros - 11)) & 0xfffffffffffff))
 )
 
 # `sin` and `cos` of `pi j/2^14`, from the two tables: `sin` as a sum and
@@ -741,7 +741,7 @@ fused64 : (F64, F64, F64) -> F64
 fused64(F64(x), F64(y), F64(z)) -> F64(fused(binary64, x, y, z))
 
 wrap64 : Nat -> F64
-wrap64(pattern) -> F64(U64.of_nat(pattern))
+wrap64(pattern) -> F64(U64.wrap(pattern))
 
 wrap64_result : Result(Nat, [Malformed]) -> Result(F64, [Malformed])
 wrap64_result(Ok(pattern)) -> Ok(wrap64(pattern))
@@ -768,10 +768,10 @@ magnitude64(F64(w)) -> U64.to_nat(w) % 0x8000000000000000
 # Every rank fits in a `U64`, so comparisons need only word arithmetic.
 place64 : U64 -> U64
 place64(bits) -> (
-  sign = U64.of_nat(0x8000000000000000)
+  sign = U64.wrap(0x8000000000000000)
   # The absolute pattern distinguishes infinities from NaNs.
-  seen = if (bits & U64.of_nat(0x7fffffffffffffff)) > U64.of_nat(0x7ff0000000000000)
-    then U64.of_nat(0x7ff8000000000000)
+  seen = if (bits & U64.wrap(0x7fffffffffffffff)) > U64.wrap(0x7ff0000000000000)
+    then U64.wrap(0x7ff8000000000000)
     else bits
   if seen >= sign then !seen else seen | sign
 )
@@ -779,5 +779,5 @@ place64(bits) -> (
 # The negative NaN with a payload checks that its rank is canonical.
 expect (
   patterns = [0x8000000000000000, 0, 0xbff0000000000000, 0x3ff0000000000000, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0xfff8000000000001, 1, 0x800fffffffffffff]
-  patterns.map(|p| place64(U64.of_nat(p)).to_nat()) == patterns.map(|p| rank(binary64, p))
+  patterns.map(|p| place64(U64.wrap(p)).to_nat()) == patterns.map(|p| rank(binary64, p))
 )

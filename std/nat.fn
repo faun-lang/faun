@@ -268,9 +268,9 @@ Nat : [Zero, Succ(Nat)].(
 
   # Feeds the natural to the hasher as a `U64`, and returns the hasher.
   #
-  # A natural past 64 bits feeds its low 64 bits, as `U64.of_nat` keeps.
+  # A natural past 64 bits feeds its low 64 bits, as `U64.wrap` keeps them.
   hash_into : (Nat, h) -> h where Hasher(h)
-  hash_into(n, hasher) -> hasher.write_u64(U64.of_nat(n))
+  hash_into(n, hasher) -> hasher.write_u64(U64.wrap(n))
 
 )
 
@@ -280,8 +280,8 @@ nat_decimal(n) -> nat_decimal_onto(n, [])
 # Prepending digits keeps only one working number live.
 nat_decimal_onto : (Nat, List(U8)) -> List(U8)
 nat_decimal_onto(n, written)
-  if n < 10 then [U8.of_nat(n + '0'), *written]
-  else nat_decimal_onto(n / 10, [U8.of_nat(n % 10 + '0'), *written])
+  if n < 10 then [U8.wrap(n + '0'), *written]
+  else nat_decimal_onto(n / 10, [U8.wrap(n % 10 + '0'), *written])
 
 nat_digits : (List(U8), Nat) -> Result(Nat, [Malformed])
 nat_digits([], value) -> Ok(value)

@@ -13,7 +13,7 @@ const BYTE_RESULT: &str = r"pick : (Nat, List(U8)) -> Result(List(U8), U8)
         expect answer(pick(0, [7])) == 11
         main!(host) -> (
           count = host.args.len()
-          host.exit!(answer(pick(count - 1, [U8.of_nat(count)])))
+          host.exit!(answer(pick(count - 1, [U8.wrap(count)])))
         )";
 
 #[test]
@@ -74,8 +74,8 @@ fn shared_facts_lower() {
         compare(value, n) -> compare(value, n - 1)
         main!(host) -> (
           count = host.args.len()
-          value = F32.of_bits(U32.of_nat(0x40800000 + count))
-          rotated = U8.of_nat(count).rotate_left(count)
+          value = F32.of_bits(U32.wrap(0x40800000 + count))
+          rotated = U8.wrap(count).rotate_left(count)
           host.exit!(compare(value, count).select(rotated, 99))
         )
     ",
@@ -96,7 +96,7 @@ const LEVELED: &str = r"sum : (Nat, F64, U64) -> (F64, U64)
         sum(0, total, ones) -> (total, ones)
         sum(n, total, ones) -> (
           x = F64.of_nat(n) * 0.37
-          sum(n - 1, x.fma(x + 0.1, total * 0.5) + x.sqrt(), ones + U64.of_nat(U64.of_nat(n * 2654435761).count_ones()))
+          sum(n - 1, x.fma(x + 0.1, total * 0.5) + x.sqrt(), ones + U64.wrap(U64.wrap(n * 2654435761).count_ones()))
         )
         main!(host) -> (
           (total, ones) = sum(1000 + host.args.len(), 0.0, 0)

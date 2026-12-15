@@ -203,9 +203,9 @@ impl Widening {
     fn faun(self) -> String {
         let Self { from, to } = self;
         if from == to {
-            format!("U{to}.of_nat(n)")
+            format!("U{to}.wrap(n)")
         } else {
-            format!("U{to}.of_u{from}(U{from}.of_nat(n))")
+            format!("U{to}.of_u{from}(U{from}.wrap(n))")
         }
     }
 

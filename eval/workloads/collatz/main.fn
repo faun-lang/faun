@@ -16,7 +16,7 @@ steps(n, count)
 # The start with the most steps and how many it takes; the first of equals.
 longest : Nat -> (Nat, Nat)
 longest(limit) -> List.range(limit).drop(1).fold((1, 0), |(best, most), start| (
-  count = steps(U64.of_nat(start), 0).to_nat()
+  count = steps(U64.wrap(start), 0).to_nat()
   if count > most then (start, count) else (best, most)
 ))
 

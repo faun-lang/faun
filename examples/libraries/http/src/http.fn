@@ -232,7 +232,7 @@ unescaped(bytes, at, query, out)
   else unescaped(bytes, at + 1, query, out.append(bytes.get(at).ok_or(0)))
 
 escaped : (List(U8), Nat, Bool, List(U8), (Result(Nat, [Bad]), Result(Nat, [Bad]))) -> List(U8)
-escaped(bytes, at, query, out, (Ok(high), Ok(low))) -> unescaped(bytes, at + 3, query, out.append(U8.of_nat(high * 16 + low)))
+escaped(bytes, at, query, out, (Ok(high), Ok(low))) -> unescaped(bytes, at + 3, query, out.append(U8.wrap(high * 16 + low)))
 escaped(bytes, at, query, out, _) -> unescaped(bytes, at + 1, query, out.append(37))
 
 hex : Result(U8, [OutOfBounds]) -> Result(Nat, [Bad])

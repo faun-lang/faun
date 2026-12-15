@@ -3,4 +3,4 @@ import std.host {Host}
 Size : [Small, Large]
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat((Small < Large).to_nat()))
+main!(host) -> host.exit!(U8.wrap((Small < Large).to_nat()))
