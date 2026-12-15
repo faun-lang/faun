@@ -260,8 +260,7 @@ fn float_spills_preserve_every_bit() {
     assert_eq!(status(&program), 0);
 }
 
-#[test]
-fn float_loops_keep_live_inputs() {
+fn float_loop() -> Program {
     let (mut program, main) = Program::new("float loop");
     program.define(main, |b, _| {
         let three = b.constant(Class::fixed(64), 3.0f64.to_bits());
@@ -299,7 +298,32 @@ fn float_loops_keep_live_inputs() {
         let bad = b.binary(Binary::Xor, good, one);
         b.ret(&[bad]);
     });
-    assert_eq!(status(&program), 0);
+    program
+}
+
+#[test]
+fn float_loops_keep_live_inputs() {
+    assert_eq!(status(&float_loop()), 0);
+}
+
+#[test]
+fn only_avx_unties_binary_float_results() {
+    use faun_x86_64::{FramePointers, Level, Options};
+
+    let mut program = float_loop();
+    let mut linux = crate::linux_for(&mut program);
+    for level in Level::ALL {
+        let options = Options {
+            frame_pointers: FramePointers::Omitted,
+            level,
+        };
+        let code = faun_x86_64::allocate(&program, options, &mut linux).unwrap();
+        let separate = code
+            .instructions()
+            .iter()
+            .any(|inst| matches!(inst, Inst::Float { dst, left, .. } if dst != left));
+        assert_eq!(separate, level >= Level::V3);
+    }
 }
 
 /// Negation, magnitude, as a mask and as a conversion that drops the sign,
@@ -935,30 +959,34 @@ fn binary_floats_keep_their_left_operand_from_v3() {
         return;
     }
     let mut b = Assembler::default();
-    b.open_frame(8);
-    let mut slot = 0;
+    b.open_frame(32);
     let mut expected = Vec::new();
+    let mut slot = 0;
     for format in [Format::Binary32, Format::Binary64] {
-        let bits = |n: u16| match format {
-            Format::Binary32 => u64::from(f32::from(n).to_bits()),
-            Format::Binary64 => f64::from(n).to_bits(),
-        };
-        let float = Float {
-            format,
-            operation: Operation::Sub,
-        };
-        b.float_constant(Reg::Xmm13, bits(9));
-        for right in [Reg::Xmm1, Reg::Xmm9] {
-            b.float_constant(right, bits(2));
-            b.float(float, right, Reg::Xmm13, Some(right));
-            b.store_slot(right, FrameSlot::at(slot));
-            slot += 1;
+        let patterns = scalar_patterns(format);
+        for operation in [
+            Operation::Add,
+            Operation::Sub,
+            Operation::Mul,
+            Operation::Div,
+        ] {
+            let float = Float { format, operation };
+            let left = patterns[5]; // -3
+            b.float_constant(Reg::Xmm13, left);
+            // Overwrite the right operand with both VEX prefix lengths.
+            for (right, value) in [(Reg::Xmm1, patterns[1]), (Reg::Xmm9, patterns[4])] {
+                b.float_constant(right, value);
+                b.float(float, right, Reg::Xmm13, Some(right));
+                b.store_slot(right, FrameSlot::at(slot));
+                slot += 1;
+                expected.push(float.calculate(&[left, value]));
+            }
+            b.float_with_constant(float, Reg::Xmm10, Reg::Xmm13, 1);
+            b.store_slot(Reg::Xmm10, FrameSlot::at(slot));
+            b.store_slot(Reg::Xmm13, FrameSlot::at(slot + 1));
+            slot += 2;
+            expected.extend([float.calculate(&[left, 1]), left]);
         }
-        b.float_with_constant(float, Reg::Xmm2, Reg::Xmm13, bits(5));
-        b.store_slot(Reg::Xmm2, FrameSlot::at(slot));
-        b.store_slot(Reg::Xmm13, FrameSlot::at(slot + 1));
-        slot += 2;
-        expected.extend([bits(7), bits(7), bits(4), bits(9)]);
     }
     assert_eq!(
         capture(b, slot),
