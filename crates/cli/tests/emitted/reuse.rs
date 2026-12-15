@@ -628,3 +628,24 @@ fn composed_recursive_maps_reuse_the_child_slots() {
     assert_eq!(cost.printed(), "6720");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
+
+#[test]
+fn recursive_map_and_fold_reuse_only_private_slots() {
+    for (extra, expected, copy) in [("0", "449220", false), ("weigh(tree)", "891720", true)] {
+        let cost = StepCost::of(&format!(
+            "{LIST_TREE}
+            rounds : (Branch, Nat, U32) -> U32
+            rounds(tree, 0, sum) -> sum + weigh(tree)
+            rounds(tree, left, sum) -> (
+              next = bump(tree)
+              weight = weigh(next)
+              rounds(next, left - 1, sum + weight + {extra})
+            )
+            app : {{stdin: List(U8), *}} -> Str
+            app(input) -> rounds(build(3, 1), input.stdin.len(), 0).to_str()
+            "
+        ));
+        assert_eq!(cost.printed(), expected);
+        assert_eq!(cost.allocations() > 0, copy, "{cost:?}");
+    }
+}

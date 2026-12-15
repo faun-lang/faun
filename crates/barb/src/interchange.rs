@@ -27,7 +27,7 @@ fn local(at: usize) -> Atom {
     Atom(Local::at(at))
 }
 
-fn call(p: &Program, expr: ExprId, expected: &[Atom]) -> Option<FnId> {
+pub(super) fn call(p: &Program, expr: ExprId, expected: &[Atom]) -> Option<FnId> {
     let Expr::Call(f, args) = p.expr(expr) else {
         return None;
     };
@@ -79,10 +79,11 @@ pub(super) fn map_step(
     seq: sequence::SequenceConstructors,
 ) -> Option<ExprId> {
     let input = walk::top_match(p, p.function(map).body()?)?;
+    let output = sequence::sequence(p, p.function(map).result)?;
     let [nil, cons] = walk::split_arms(p, input.arms, seq.empty, seq.push)?;
     if input.subject != 0
         || !nil.body.bindings.is_empty()
-        || !matches!(p.expr(nil.body.tail), Expr::Con(c, _) if c == seq.empty)
+        || !matches!(p.expr(nil.body.tail), Expr::Con(c, _) if c == output.empty)
     {
         return None;
     }
@@ -99,9 +100,9 @@ pub(super) fn map_step(
         return None;
     };
     let fields = p.atoms(fields);
-    (c == seq.push
-        && fields[seq.recursive] == local(n + 3)
-        && fields[1 - seq.recursive] == local(n + 2))
+    (c == output.push
+        && fields[output.recursive] == local(n + 3)
+        && fields[1 - output.recursive] == local(n + 2))
     .then_some(item)
 }
 
