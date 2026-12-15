@@ -94,41 +94,29 @@ faun test examples/squares.fn   # run the expectations
 
 ## Why Faun
 
-A big motivator is designing it to be read first: easy to read, understand and interpret. It does not try to be maximally expressive.
+I want code that's easy to read, and a compiler that figures out how to make it fast. I wrote C++, Rust and Python for 10 years, and too often I was spelling out implementation details that only tied the compiler's hands.
 
-- You keep higher-level abstractions than other languages allow, without paying a performance penalty.
-- An extremely small surface area to learn.
-- You get specialization over ownership. When writing an API you don't have to decide whether to return something through an out parameter, by value or as a temporary internal reference. You don't think about lifetimes, and you don't fight a borrow checker.
-- Concise, easy-to-read code.
-- It's more declarative.
+- Keep high-level abstractions without paying for them
+- A small language with few ways to spell things, which also leaves fewer spellings to optimize
+- No ownership decisions. Return a value or pass a parameter, and the compiler works out who owns it. No lifetimes, no borrow checker, no choosing between out parameters, values and references.
+- Declarative, concise code
 
-The language does a good job of being small. Having few ways to spell things also gives the compiler more chances to optimize, since there are fewer alternative spellings to optimize.
-
-Today I'm happy to recommend Faun as a great low-stakes language for scripts: the things you'd use Bash or Python for, built as single binaries that run anywhere, when you use dependencies and want capability safety, and when you need the extra speed. I think it's also usable for simple web servers and numerical processing.
-
-I wrote C++, Rust and Python for 10 years. I wanted a language that was more declarative and let the compiler figure it out. Overspecifying implementation details often just adds constraints on how the compiler can optimize. The more abstractly you can define what you want to compute, the more freedom the compiler has in how to compute it.
-
-I want to return a value from a function, or pass a parameter, without thinking about who owns it or who should clean it up. There's often a correct answer, and I'd rather write the more ergonomic API and have the compiler implement it for me.
+Today it's a good fit for scripts, the things you'd use Bash or Python for, when you want a single fast binary and capability-safe dependencies. Simple web servers and numerical work should be fine too.
 
 ## Why not Faun
 
-I started designing this language in April 2026. It's fresh, and it has changed a lot in that time.
+It's young. I started designing it in April 2026, and it has changed a lot since.
 
-Some things that don't exist today but that I'd like to exist soon:
+Missing for now: mature networking libraries, multithreading, and graphics and GPU bindings.
 
-- Mature networking libraries
-- Multithreading
-- Bindings and effects for graphics and GPU work
+Fair criticism:
 
-A subset of valid criticism of the language:
+- Functional semantics in systems territory. It's harder to tell how memory is laid out or whether something was optimized, and you don't get low-level control.
+- No FFI, so no bindings to existing software.
+- Performance depends on spelling things the way the compiler expects. Get it wrong and you'll need to profile.
+- If you need intrinsics or exact control over execution and data layout, look elsewhere. Giving up that control is what buys Faun its optimizations.
 
-- It has functional semantics but tries to compete in systems programming. Systems programmers won't like that it can be harder to tell how memory is laid out, or how and whether something is optimized. It may not expose the low-level control they need on some targets.
-- There's no FFI, and no plan for one. You can't use bindings to existing software, which rules it out in many domains.
-- You have to spell a program the right way for the compiler to optimize it. Get it wrong and performance suffers, so you have to profile or rely on tooling to check.
-- It optimizes hard for the common path, the likely spelling. If you need extreme control over how code executes, or want to call intrinsics, it's not a good fit.
-- You don't get control over, or visibility into, how data is laid out in memory. That freedom is a huge part of what enables Faun's optimizations.
-
-I'm testing how well the abstractions generalize to low-level embedded platforms like Arduino, the 6502 and the NES. Faun probably won't gain a foothold there, but it's a neat demonstration of its generality.
+The Arduino, 6502 and NES targets test how far the abstractions generalize. They aren't a bid for those platforms.
 
 ## Roadmap
 
