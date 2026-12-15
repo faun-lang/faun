@@ -263,17 +263,31 @@ fn float_sign_keeps_signed_zero() {
     }
 }
 
-#[test]
-fn tree_facts_name_builder_and_reader() {
-    let path = support::ratchet_program("binary-trees").join("main.fn");
+fn tree_roles(name: &str) -> Vec<barb::TreeRole> {
+    let path = support::ratchet_program(name).join("main.fn");
     let program =
         faun_frontend::lower_to_barb(&path, &faun_driver::platform(&X86_64_LINUX)).unwrap();
     let optimized = faun_driver::optimize(program, &X86_64_LINUX);
     let (program, facts) = (optimized.program(), optimized.facts());
-    let roles: Vec<_> = program
+    program
         .function_ids()
         .map(|id| facts.tree_role(id))
-        .collect();
+        .collect()
+}
+
+#[test]
+fn a_single_fold_needs_no_tree() {
+    for name in ["binary-trees", "bintrees"] {
+        let roles = tree_roles(name);
+        assert!(!roles.contains(&barb::TreeRole::Builder));
+        assert!(!roles.contains(&barb::TreeRole::Reader));
+    }
+}
+
+#[test]
+fn tree_facts_name_builder_and_reader() {
+    // This tree survives because several passes read it.
+    let roles = tree_roles("tree");
     assert!(roles.contains(&barb::TreeRole::Builder));
     assert!(roles.contains(&barb::TreeRole::Reader));
 }
