@@ -99,6 +99,48 @@ impl Unit {
         self.leaves.iter().any(|member| member.index == index)
     }
 
+    /// The unit as `old` holds it, but for the leaves `kept` does not name,
+    /// which hold `values` instead: the bits of each are cleared and the
+    /// new value put in their place. `None` where a written leaf has no
+    /// width of its own, or where every leaf is written, so the unit is
+    /// better built whole.
+    pub(super) fn merged(
+        &self,
+        b: &mut Builder,
+        classes: &[Class],
+        old: ValueId,
+        kept: impl Fn(usize) -> bool,
+        values: impl Fn(usize) -> ValueId,
+    ) -> Option<ValueId> {
+        let written: Vec<Member> = self
+            .leaves
+            .iter()
+            .copied()
+            .filter(|member| !kept(member.index))
+            .collect();
+        if written.len() == self.leaves.len() {
+            return None;
+        }
+        let mut mask = 0u64;
+        for member in &written {
+            let bits = classes[member.index].width().filter(|&bits| bits < 64)?;
+            mask |= ((1u64 << bits) - 1) << member.shift;
+        }
+        let keep = b.constant(Class::Word, !mask);
+        let mut whole = b.binary(Binary::And, old, keep);
+        for Member { index, shift } in written {
+            let mut value = values(index);
+            if b.class(value) != Class::Word {
+                value = b.convert(Class::Word, value);
+            }
+            if shift != 0 {
+                value = b.shift(Class::Word, Direction::Up, value, shift);
+            }
+            whole = b.binary(Binary::Or, whole, value);
+        }
+        Some(whole)
+    }
+
     pub(super) fn value(&self, b: &mut Builder, values: &[ValueId]) -> ValueId {
         self.value_from(b, |index| values[index])
     }
