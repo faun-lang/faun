@@ -465,10 +465,23 @@ const LIST_TREE: &str = "
     bump(Branch({children, fixed, key})) -> Branch({children: children.map(bump), fixed, key: key + 1})
 ";
 
+// Keep a scalar call in the loop even when the mapper is inlined.
+fn list_tree_with_helper() -> String {
+    let tree = LIST_TREE.replace("key: key + 1", "key: advance(key, key % 3)");
+    format!(
+        "{tree}
+        advance : (U32, U32) -> U32
+        advance(key, 0) -> key + 1
+        advance(key, left) -> advance(key, left - 1)
+        "
+    )
+}
+
 #[test]
 fn recursive_list_map_reuses_slots() {
     for tree in [
         LIST_TREE.to_owned(),
+        list_tree_with_helper(),
         LIST_TREE
             .replace("fixed: U32", "fixed: Nat")
             .replace(
@@ -497,8 +510,14 @@ fn check_recursive_list_map_reuse(tree: &str) {
 
 #[test]
 fn recursive_list_map_copies_when_the_caller_keeps_the_tree() {
+    for tree in [LIST_TREE.to_owned(), list_tree_with_helper()] {
+        check_recursive_list_map_copy(&tree);
+    }
+}
+
+fn check_recursive_list_map_copy(tree: &str) {
     let cost = StepCost::of(&format!(
-        "{LIST_TREE}
+        "{tree}
         rounds : (Branch, Nat, U32) -> U32
         rounds(tree, 0, sum) -> sum + weigh(tree)
         rounds(tree, left, sum) ->

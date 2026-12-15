@@ -287,6 +287,12 @@ impl<'a> Step<'a> {
                         results,
                     });
                 }
+                // A scalar helper cannot keep the child or share the input.
+                // Only the recursive call takes ownership of a child.
+                Op::Call { args, .. }
+                    if self.source.values(args).iter().chain(results).all(|&v| {
+                        matches!(self.source.class(v), Class::Word | Class::Bounded(_))
+                    }) => {}
                 Op::BufferEmpty { shape } if shape == self.shape => {}
                 Op::BufferAppend { shape, .. } if shape == self.shape && !appended => {
                     appended = true;

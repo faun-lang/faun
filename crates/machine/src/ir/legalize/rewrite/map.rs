@@ -105,7 +105,7 @@ impl Pass<'_> {
                 Op::Claim { value } if value == map.child || map.retained.contains(&value) => {
                     continue;
                 }
-                Op::Call { .. } => {
+                Op::Call { args, .. } if self.source.values(args).first() == Some(&map.child) => {
                     self.claim_child_for_copy(b, walk);
                     self.op(b, *op, results)
                 }
