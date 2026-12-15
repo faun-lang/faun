@@ -1027,3 +1027,56 @@ fn recursive_sums_keep_each_seed_once() {
         assert_eq!(run.written, format!("{answer}\n"));
     }
 }
+
+#[test]
+fn recursive_maps_compose_only_through_private_children() {
+    for (extra, scale, answer, fused) in [
+        ("0", "n * k", 92, true),
+        ("0", "n * k + children.map(total).sum()", 100, false),
+        ("total(a)", "n * k", 105, false),
+        ("total(tree)", "n * k", 97, true),
+    ] {
+        let package = composed_tree(extra, scale, answer);
+        let optimized = optimize_package(&package);
+        let p = optimized.program();
+        let combined = p.function_ids().any(|id| {
+            p.name(p.function(id).name)
+                .starts_with("transform_children")
+        });
+        assert_eq!(combined, fused, "{answer}");
+        let run = support::run_file(&package.entry(), &[]);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, format!("{answer}\n"));
+    }
+}
+
+fn composed_tree(extra: &str, scale: &str, answer: u32) -> Package {
+    Package::new(
+        &format!("compose-{answer}"),
+        &format!(
+            r"
+            Tree : {{children: List(Tree), n: Nat}}
+            grow : (Tree, Nat) -> Tree
+            grow(Tree({{children, n}}), k) -> (
+              next = k + 1
+              Tree({{children: children.map(|c| grow(c, next)), n: n + k}})
+            )
+            scale : (Tree, Nat) -> Tree
+            scale(Tree({{children, n}}), k) -> (
+              next = n + k
+              Tree({{children: children.map(|c| scale(c, next)), n: {scale}}})
+            )
+            total : Tree -> Nat
+            total(Tree({{children, n}})) -> n + children.map(total).sum()
+            main!(host) -> (
+              leaf = Tree({{children: [], n: host.args.len()}})
+              tree = Tree({{children: [leaf, leaf], n: 3}})
+              a = grow(tree, 2)
+              b = scale(a, 4)
+              host.println!((total(b) + {extra}).to_str())
+              host.exit!(0)
+            )
+            "
+        ),
+    )
+}
