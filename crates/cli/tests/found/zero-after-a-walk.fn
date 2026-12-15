@@ -9,7 +9,7 @@ main!(host) -> (
   n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   least = List.repeat(U16.wrap(0), n).min().ok_or(U16.wrap(0))
   host.println!("${least}")
-  nonzero = if U16.of_nat(n) == 0 then 0 else 1
+  nonzero = if U16.wrap(n) == 0 then 0 else 1
   host.println!("${nonzero}")
   host.exit!(0)
 )

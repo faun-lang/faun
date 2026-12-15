@@ -25,15 +25,15 @@ noise(x, y) -> (x * 7 + y * 13) * (x + 3 * y + 1) % 17
 # down, blue along the diagonal, and alpha in tiles.
 rgba : (Nat, Nat) -> List(U8)
 rgba(x, y) -> [
-  U8.of_nat(x * 4 + noise(x, y)),
-  U8.of_nat(y * 4),
-  U8.of_nat(x + y + noise(x, y)),
-  U8.of_nat(255 - (x ^ y) % 64),
+  U8.wrap(x * 4 + noise(x, y)),
+  U8.wrap(y * 4),
+  U8.wrap(x + y + noise(x, y)),
+  U8.wrap(255 - (x ^ y) % 64),
 ]
 
 # A grey pixel: the product of its column and row, a quarter of it.
 grey : (Nat, Nat) -> List(U8)
-grey(x, y) -> [U8.of_nat(x * y / 4 + noise(x, y))]
+grey(x, y) -> [U8.wrap(x * y / 4 + noise(x, y))]
 
 # The image `size` pixels square of `color`, each pixel as `pixel` makes it.
 square : (Nat, Color, (Nat, Nat) -> List(U8)) -> Str

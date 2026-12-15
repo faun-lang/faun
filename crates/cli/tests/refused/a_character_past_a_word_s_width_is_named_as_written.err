@@ -1,7 +1,7 @@
 error: `'😀'` (U+1F600, 128512) is out of range for `U16`
- --> a_character_past_a_word_s_width_is_named_as_written.fn:7:42
+ --> a_character_past_a_word_s_width_is_named_as_written.fn:7:40
   |
-7 | main!(host) -> host.exit!(U8.of_nat(unit('😀').to_nat()))
-  |                                          ^^^^
+7 | main!(host) -> host.exit!(U8.wrap(unit('😀').to_nat()))
+  |                                        ^^^^
   |
   = note: `U16.from_nat(128512)` is `Err(TooBig)`

@@ -13,7 +13,7 @@ const CRC: &str = r"
     import std {Succ}
 
     table : List(U32)
-    table = List.range(256).map(|n| entry(U32.of_nat(n), 8))
+    table = List.range(256).map(|n| entry(U32.wrap(n), 8))
 
     entry : (U32, Nat) -> U32
     entry(register, 0) -> register
@@ -110,7 +110,7 @@ fn leaves_single_read_in_place() {
         total : Nat
         total = List.range(100000).map(|n| n * 3).sum()
 
-        main!(host) -> host.exit!(U8.of_nat(total % 256))
+        main!(host) -> host.exit!(U8.wrap(total % 256))
     ",
     );
     assert_eq!(

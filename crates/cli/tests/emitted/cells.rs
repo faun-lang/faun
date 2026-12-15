@@ -28,7 +28,7 @@ const SHARED_TREE: &str = "
     evaluate(Add(left, right)) -> evaluate(left) + evaluate(right)
 
     main!(host) -> (
-      tree = simplify(build(host.args.len() + 3, U64.of_nat(host.args.len())))
+      tree = simplify(build(host.args.len() + 3, U64.wrap(host.args.len())))
       host.exit!(U8.wrap(evaluate(tree)))
     )
 ";
@@ -84,16 +84,16 @@ fn cell_laid_out_in_the_image_keeps_its_tag_in_its_address() {
         Shape : [Dot, Circle(U64), Square(U64, U64)]
 
         area : Shape -> U64
-        area(Dot) -> U64.of_nat(0)
-        area(Circle(r)) -> r * U64.of_nat(3)
+        area(Dot) -> U64.wrap(0)
+        area(Circle(r)) -> r * U64.wrap(3)
         area(Square(a, b)) -> a * b
 
         main! : Host => []
         main!(host) -> (
-          n = U64.of_nat(host.args.len())
-          fixed = [Square(U64.of_nat(5), U64.of_nat(7)), Dot, Circle(U64.of_nat(2))]
+          n = U64.wrap(host.args.len())
+          fixed = [Square(U64.wrap(5), U64.wrap(7)), Dot, Circle(U64.wrap(2))]
           all = fixed.append(Circle(n))
-          host.exit!(U8.wrap(all.fold(U64.of_nat(0), |sum, shape| sum + area(shape))))
+          host.exit!(U8.wrap(all.fold(U64.wrap(0), |sum, shape| sum + area(shape))))
         )
         ",
     );
@@ -125,7 +125,7 @@ fn shared_trees_given_up_free_every_cell() {
         weigh : (Nat, U64) -> U64
         weigh(0, sum) -> sum
         weigh(left, sum) -> (
-          tree = simplify(build(4, U64.of_nat(left)))
+          tree = simplify(build(4, U64.wrap(left)))
           weigh(left - 1, sum + evaluate(tree) + rooted(tree))
         )
 

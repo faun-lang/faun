@@ -15,10 +15,10 @@ fn reduces_large_powers_early() {
           modulus = 18446744073709551628 + byte
           wide = 18446744073709551631.pow(exp) % modulus
           small = 18446744073709551633.pow(exp) % 17
-          a = U8.of_nat(255).pow(exp)
-          b = U16.of_nat(65535).pow(exp)
-          c = U32.of_nat(4294967295).pow(exp)
-          d = U64.of_nat(18446744073709551615).pow(exp)
+          a = U8.wrap(255).pow(exp)
+          b = U16.wrap(65535).pow(exp)
+          c = U32.wrap(4294967295).pow(exp)
+          d = U64.wrap(18446744073709551615).pow(exp)
           "${wide} ${small} ${a.to_nat()} ${b.to_nat()} ${c.to_nat()} ${d.to_nat()}"
         )
         main!(host) -> host.run_stdin!(app)
@@ -82,8 +82,8 @@ fn moves_bit_without_multiplying() {
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
           places = input.stdin.get(0).ok_or(0).to_nat()
-          wide = U64.of_nat(1).shift_left(places)
-          narrow = U32.of_nat(1).shift_left(places)
+          wide = U64.wrap(1).shift_left(places)
+          narrow = U32.wrap(1).shift_left(places)
           "${wide == 2} ${wide == 9223372036854775808} ${narrow == 2} ${narrow == 0}"
         )
         main!(host) -> host.run_stdin!(app)

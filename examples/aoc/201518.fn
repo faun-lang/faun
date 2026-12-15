@@ -100,8 +100,8 @@ expect (
 )
 
 # All neighbour counts for both current states, including overpopulation.
-expect List.range(9).map(|n| next_light(0, U8.of_nat(n))) == [0, 0, 0, 1, 0, 0, 0, 0, 0]
-expect List.range(9).map(|n| next_light(1, U8.of_nat(n))) == [0, 0, 1, 1, 0, 0, 0, 0, 0]
+expect List.range(9).map(|n| next_light(0, U8.wrap(n))) == [0, 0, 0, 1, 0, 0, 0, 0, 0]
+expect List.range(9).map(|n| next_light(1, U8.wrap(n))) == [0, 0, 1, 1, 0, 0, 0, 0, 0]
 
 # Edges do not wrap, and coincident corners in a narrow grid count only once.
 expect part1("#", 1) == Ok(0)

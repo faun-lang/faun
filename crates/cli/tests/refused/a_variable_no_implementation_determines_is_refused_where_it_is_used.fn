@@ -5,4 +5,4 @@ count : r -> Nat where
 count(_) -> 0
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(count([1, 2])))
+main!(host) -> host.exit!(U8.wrap(count([1, 2])))

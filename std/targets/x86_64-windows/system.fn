@@ -115,7 +115,7 @@ opened : Nat -> Result(Handle, Nat)
 opened(answer) -> handled(outcome(answer))
 
 handled : Result(Nat, Nat) -> Result(Handle, Nat)
-handled(Ok(number)) -> Ok(Handle(U32.of_nat(number)))
+handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
 handled(Err(code)) -> Err(code)
 
 # The most bytes one read asks for, and one read onto a list, which is

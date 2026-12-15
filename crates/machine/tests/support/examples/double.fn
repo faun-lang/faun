@@ -9,4 +9,4 @@ double(n) -> (
 )
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(double(2)))
+main!(host) -> host.exit!(U8.wrap(double(2)))

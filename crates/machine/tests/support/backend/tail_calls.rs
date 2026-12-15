@@ -70,7 +70,7 @@ fn two_functions_count_down_by_turns() {
          main! : Host => []
          main!(host) -> (
            n = host.argument_count * STEPS
-           host.exit!(U8.of_nat((down(n, 0) + across(n, 0)) % 97))
+           host.exit!(U8.wrap((down(n, 0) + across(n, 0)) % 97))
          )",
         steps,
         counted(0) + counted(1),
@@ -116,7 +116,7 @@ fn three_functions_hand_a_list_round() {
          main! : Host => []
          main!(host) -> (
            xs = List.range(host.argument_count * STEPS)
-           host.exit!(U8.of_nat((first(xs, 0) + second(xs, 1) + third(xs, 2)) % 97))
+           host.exit!(U8.wrap((first(xs, 0) + second(xs, 1) + third(xs, 2)) % 97))
          )",
         steps,
         walk(0, 0) + walk(1, 1) + walk(2, 2),
@@ -158,7 +158,7 @@ fn two_functions_walk_a_tree_releasing_before_each_call() {
          main! : Host => []
          main!(host) -> (
            tree = built(host.argument_count * STEPS, Leaf)
-           host.exit!(U8.of_nat((odd(tree, 0) + even(tree, 1)) % 97))
+           host.exit!(U8.wrap((odd(tree, 0) + even(tree, 1)) % 97))
          )",
         steps,
         walk(0, 0) + walk(1, 1),
@@ -198,7 +198,7 @@ fn two_functions_pass_each_other_pairs_they_build() {
          main! : Host => []
          main!(host) -> (
            n = host.argument_count * STEPS
-           host.exit!(U8.of_nat((odd(n, Pair(0, 1)) + even(n, Pair(2, 3))) % 97))
+           host.exit!(U8.wrap((odd(n, Pair(0, 1)) + even(n, Pair(2, 3))) % 97))
          )",
         steps,
         walk((0, 1), 0) + walk((2, 3), 1),
@@ -238,7 +238,7 @@ fn two_functions_pass_each_other_lists_they_build() {
          main!(host) -> (
            n = host.argument_count * STEPS
            xs = List.range(host.argument_count * 3)
-           host.exit!(U8.of_nat((odd(n, xs) + even(n, xs)) % 97))
+           host.exit!(U8.wrap((odd(n, xs) + even(n, xs)) % 97))
          )",
         steps,
         walk(0) + walk(1),

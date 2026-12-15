@@ -1,7 +1,7 @@
 error: `300` is out of range for `U8`
- --> a_word_is_not_written_past_its_width.fn:7:42
+ --> a_word_is_not_written_past_its_width.fn:7:40
   |
-7 | main!(host) -> host.exit!(U8.of_nat(byte(300).to_nat()))
-  |                                          ^^^
+7 | main!(host) -> host.exit!(U8.wrap(byte(300).to_nat()))
+  |                                        ^^^
   |
   = note: `U8.from_nat(300)` is `Err(TooBig)`

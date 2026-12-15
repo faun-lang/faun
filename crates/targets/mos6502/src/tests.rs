@@ -137,7 +137,7 @@ fn byte_arm_result_read_in_full() {
          main! : Host => []
          main!(host) -> (
            n = host.argument_count * 4030 + 1
-           bits = U64.of_nat(n % 512).shift_left(n % 32)
+           bits = U64.wrap(n % 512).shift_left(n % 32)
            kept = if n % 32 < 23 then bits else bits.shift_right(32)
            host.println!(kept.to_nat().to_str())
            host.exit!(0)

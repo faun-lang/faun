@@ -23,7 +23,7 @@ widened([a, b, c, d, *rest], wide) -> (
 widened(_, wide) -> wide
 
 with_unit : (List(U8), Nat) -> List(U8)
-with_unit(wide, value) -> wide.append(U8.of_nat(value % 256)).append(U8.of_nat(value / 256))
+with_unit(wide, value) -> wide.append(U8.wrap(value % 256)).append(U8.wrap(value / 256))
 
 # UTF-16 as UTF-8.
 utf8 : List(U8) -> Result(List(U8), [InvalidUtf16])
@@ -63,13 +63,13 @@ unit(low, high) -> low.to_nat() + high.to_nat() * 256
 
 encoded : (List(U8), Nat) -> List(U8)
 encoded(text, point)
-  if point < 0x80 then text.append(U8.of_nat(point))
-  if point < 0x800 then text.append(U8.of_nat(192 + point / 64)).append(last(point))
-  if point < 0x10000 then text.append(U8.of_nat(224 + point / 4096)).append(last(point / 64)).append(last(point))
-  else text.append(U8.of_nat(240 + point / 262144)).append(last(point / 4096)).append(last(point / 64)).append(last(point))
+  if point < 0x80 then text.append(U8.wrap(point))
+  if point < 0x800 then text.append(U8.wrap(192 + point / 64)).append(last(point))
+  if point < 0x10000 then text.append(U8.wrap(224 + point / 4096)).append(last(point / 64)).append(last(point))
+  else text.append(U8.wrap(240 + point / 262144)).append(last(point / 4096)).append(last(point / 64)).append(last(point))
 
 last : Nat -> U8
-last(point) -> U8.of_nat(128 + point % 64)
+last(point) -> U8.wrap(128 + point % 64)
 
 # Arguments. Windows passes a program one string, and each program splits it.
 # These are the rules of Microsoft's C runtime, which a program that starts

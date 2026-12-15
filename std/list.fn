@@ -258,7 +258,7 @@ List(a) : [Nil, Cons(a, List(a))].(
     Hasher(h),
     a.hash_into : (a, h) -> h
   hash_into(xs, hasher) ->
-    fold(xs, hasher.write_u64(U64.of_nat(len(xs))), |fed, item| item.hash_into(fed))
+    fold(xs, hasher.write_u64(U64.wrap(len(xs))), |fed, item| item.hash_into(fed))
 
   # Returns whether the lists have the same length and equal elements at each
   # index.

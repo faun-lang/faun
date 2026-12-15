@@ -752,8 +752,8 @@ const COUNTED_LOOPS: [&str; 2] = [
     )
 
     main!(host) -> (
-      n = U64.of_nat(host.args.len() * 1000)
-      host.exit!(U8.wrap(total(U64.of_nat(0), n, U64.of_nat(0)) + total(U64.of_nat(3), n, U64.of_nat(1))))
+      n = U64.wrap(host.args.len() * 1000)
+      host.exit!(U8.wrap(total(U64.wrap(0), n, U64.wrap(0)) + total(U64.wrap(3), n, U64.wrap(1))))
     )
     ",
     "

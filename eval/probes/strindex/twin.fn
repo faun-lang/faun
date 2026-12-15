@@ -27,7 +27,7 @@ count(words) -> words.offsets.len() - 1
 pushed : (Words, Nat) -> Words
 pushed({bytes, offsets}, i) -> (
   bytes = spelled(bytes, size(i), i)
-  {bytes, offsets: offsets.append(U32.of_nat(bytes.len()))}
+  {bytes, offsets: offsets.append(U32.wrap(bytes.len()))}
 )
 
 built : Nat -> Words

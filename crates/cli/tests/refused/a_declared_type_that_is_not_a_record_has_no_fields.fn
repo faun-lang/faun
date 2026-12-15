@@ -7,4 +7,4 @@ Count : Nat.(
 x_of(v) -> v.x
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(x_of(Count.of(1))))
+main!(host) -> host.exit!(U8.wrap(x_of(Count.of(1))))

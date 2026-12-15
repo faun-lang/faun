@@ -7,5 +7,5 @@ increment(n) -> n + 1
 main! : Host => []
 main!(host) -> (
   kept = keep(increment, "increment")
-  host.exit!(U8.of_nat(kept.name.len()))
+  host.exit!(U8.wrap(kept.name.len()))
 )
