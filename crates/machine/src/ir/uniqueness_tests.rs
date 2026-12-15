@@ -1,6 +1,6 @@
 use super::*;
 use crate::ir::test_support::{self, BUFFERS};
-use crate::ir::{BufferPosition, BufferSlice, Offset, Width, validate};
+use crate::ir::{BufferPosition, BufferSlice, Builder, Offset, Relation, Width, validate};
 
 #[derive(Clone, Copy, Debug)]
 enum Replacement {
@@ -8,9 +8,29 @@ enum Replacement {
     Shared,
     DifferentIndex,
     InterveningStore,
+    /// At the least of the length and the index, as an update clamps it.
+    Clamped,
     /// Carried round a loop as a list in `Ok(l)` is: its start and length
     /// before its buffer, and the index after it.
     CarriedAfterItsStart,
+}
+
+/// Where the replacement writes: 1, of a sequence of 2, but for the cases
+/// that change it.
+fn replaced_at(b: &mut Builder, case: Replacement, [zero, one, two]: [ValueId; 3]) -> ValueId {
+    match case {
+        Replacement::DifferentIndex => zero,
+        Replacement::Clamped => {
+            let past = b.compare(Relation::Less, two, one);
+            b.if_(
+                past,
+                &[Class::Word],
+                |b| b.yield_(&[two]),
+                |b| b.yield_(&[one]),
+            )[0]
+        }
+        _ => one,
+    }
 }
 
 fn replacement(case: Replacement) -> Program {
@@ -34,11 +54,7 @@ fn replacement(case: Replacement) -> Program {
             let address = b.buffer_at(position, shape);
             b.store(Width::Byte, address, Offset::Bytes(0), three);
         }
-        let index = if matches!(case, Replacement::DifferentIndex) {
-            zero
-        } else {
-            one
-        };
+        let index = replaced_at(b, case, [zero, one, two]);
         let sequence = BufferSlice::new(buffer, start, two);
         let [written, front] = b.buffer_replace(sequence, index, shape, &[first, four]);
         let at = b.binary(Binary::Add, front, index);
@@ -108,6 +124,34 @@ fn keeps_fields_only_in_the_unmodified_destination() {
         let unique = unique(&program, &ownership::owned_parameters(&program), &|_| true);
         assert_eq!(
             unique.replaced.get(&result).map(Vec::as_slice),
+            expected,
+            "{case:?}"
+        );
+    }
+}
+
+/// A replacement's leaves read from its element with nothing written since
+/// are kept whether or not the buffer is shared, the index clamped to the
+/// length or not, but not one read at another index or written since.
+#[test]
+fn keeps_fields_read_from_the_element_replaced() {
+    for (case, expected) in [
+        (Replacement::SameElement, Some([0].as_slice())),
+        (Replacement::Shared, Some([0].as_slice())),
+        (Replacement::Clamped, Some([0].as_slice())),
+        (Replacement::DifferentIndex, None),
+        (Replacement::InterveningStore, None),
+    ] {
+        let program = replacement(case);
+        validate(&program).unwrap();
+        let body = program.function(program.entry()).body().unwrap();
+        let result = program
+            .walk_within(body)
+            .find_map(|(op, results)| matches!(op, Op::BufferReplace { .. }).then(|| results[0]))
+            .unwrap();
+        let unique = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+        assert_eq!(
+            unique.kept.get(&result).map(Vec::as_slice),
             expected,
             "{case:?}"
         );

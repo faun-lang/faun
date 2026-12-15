@@ -867,36 +867,53 @@ impl Pass<'_> {
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
-        let Some(unchanged) = self.unique.replaced.get(&result) else {
-            let typed = self.element(operands[0], shape);
-            self.record(Storage::Replace);
-            let [owned, front, element] = sequences.replace(b, typed, sequence, index);
-            Self::store_leaves(b, Payload::new(element, 0), packed, &claimed);
-            return [owned, front];
-        };
+        let kept = self.unique.kept.get(&result).map_or(&[][..], Vec::as_slice);
         let typed = self.element(operands[0], shape);
-        self.record(Storage::ReplaceUnique);
-        let [owned, front, element] = sequences.replace_unique(b, typed, sequence, index);
-        if packed.has_stored() {
-            Self::store_leaves(b, Payload::new(element, 0), packed, &claimed);
+        let [owned, front, element] = if self.unique.replaced.contains_key(&result) {
+            self.record(Storage::ReplaceUnique);
+            sequences.replace_unique(b, typed, sequence, index)
+        } else {
+            self.record(Storage::Replace);
+            sequences.replace(b, typed, sequence, index)
+        };
+        let payload = Payload::new(element, 0);
+        if packed.has_stored() || kept.is_empty() {
+            Self::store_leaves(b, payload, packed, &claimed);
             return [owned, front];
         }
-        let units = packed
-            .units
-            .iter()
-            .filter(|unit| !self.is_unchanged_unit(unit, self.source.shaped(shape), unchanged));
-        Self::store_units(b, Payload::new(element, 0), units, |at| claimed[at]);
+        self.store_kept(b, element, shape, kept, &claimed);
         [owned, front]
     }
 
-    fn is_unchanged_unit(&self, unit: &Unit, classes: &[Class], unchanged: &[usize]) -> bool {
-        let bits = unit.width.bytes(self.word_bits()) * 8;
-        // A packed or padded store could clear bits the field reads did not see.
-        unit.all(|leaf| {
-            unchanged.binary_search(&leaf).is_ok()
-                && (classes[leaf] == Class::fixed(bits)
-                    || classes[leaf] == Class::Word && bits == self.word_bits())
-        })
+    /// The leaves of a replaced element but those `kept`, read from it
+    /// unchanged. A copy holds the element as it was, so in place or not,
+    /// those are there already: a unit of only such is left alone, and
+    /// one with some has only the others written in.
+    fn store_kept(
+        &self,
+        b: &mut Builder,
+        element: ValueId,
+        shape: ShapeId,
+        kept: &[usize],
+        claimed: &[ValueId],
+    ) {
+        let classes = self.source.shaped(shape);
+        let is_kept = |leaf: usize| kept.binary_search(&leaf).is_ok();
+        for unit in &self.shapes.packed(shape).units {
+            if unit.all(is_kept) {
+                continue;
+            }
+            let offset = Offset::Bytes(i32::try_from(unit.offset).expect("checked object layout"));
+            let merged = |b: &mut Builder| {
+                if unit.all(|leaf| !is_kept(leaf)) {
+                    return None;
+                }
+                let old = b.load(unit.width, element, offset);
+                unit.merged(b, classes, old, is_kept, |at| claimed[at])
+            };
+            let value = merged(b).unwrap_or_else(|| unit.value(b, claimed));
+            b.store(unit.width, element, offset, value);
+        }
     }
 
     /// A loop's initial state, with each buffer it rewrites every time round

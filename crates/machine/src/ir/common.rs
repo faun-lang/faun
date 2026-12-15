@@ -1,6 +1,8 @@
-//! Share repeated scalar calculations, without moving work or reading
-//! memory fewer times. In particular, legalization computes the same
-//! element address for each leaf of a flat record in a sequence.
+//! Share repeated scalar calculations, without moving work. In particular,
+//! legalization computes the same element address for each leaf of a flat
+//! record in a sequence, and reads the same word for each leaf packed in
+//! it: a load is shared with an equal one before it where nothing between
+//! them could write memory, a branch or loop among them.
 //!
 //! A calculation is shared with an equal one before it with no branch or
 //! loop between them. One that costs more than a register is also shared
@@ -12,7 +14,10 @@ use rustc_hash::FxHashMap as HashMap;
 
 use barb::float::Float;
 
-use super::{Binary, Class, DataId, Direction, Op, Program, RegionId, Relation, ValueId, rewrite};
+use super::{
+    Binary, Class, DataId, Direction, Offset, Op, Program, RegionId, Relation, ValueId, Width,
+    rewrite,
+};
 
 /// Bound the temporary table even in a very large straight-line region.
 pub(super) const MAX_EXPRESSIONS: usize = 1024;
@@ -38,6 +43,7 @@ pub(super) fn common(mut program: Program) -> Program {
         last: None,
         lasting: HashMap::default(),
         added: Vec::new(),
+        loads: HashMap::default(),
     };
     for body in program.bodies() {
         pass.region(&program, body);
@@ -93,11 +99,35 @@ struct Common {
     lasting: HashMap<Key, ValueId>,
     /// The keys of `lasting`, in the order they were added.
     added: Vec<(RegionId, Key)>,
+    /// What each load read, since the last thing that could write memory.
+    loads: HashMap<(Class, Width, ValueId, Offset), ValueId>,
+}
+
+/// Whether `op` leaves memory as it was, and so what a load read.
+const fn keeps_memory(op: Op) -> bool {
+    matches!(
+        op,
+        Op::Constant { .. }
+            | Op::NaturalConstant(_)
+            | Op::AddressOf(_)
+            | Op::Binary { .. }
+            | Op::Compare { .. }
+            | Op::Convert { .. }
+            | Op::Shift { .. }
+            | Op::Float { .. }
+            | Op::Count { .. }
+            | Op::Select { .. }
+            | Op::Load { .. }
+    )
 }
 
 impl Common {
     fn region(&mut self, source: &Program, id: RegionId) {
+        self.loads.clear();
         for (&op, results) in source.walk(id) {
+            if !keeps_memory(op) {
+                self.loads.clear();
+            }
             match op {
                 Op::If {
                     then_region,
@@ -106,8 +136,17 @@ impl Common {
                 } => {
                     self.region(source, then_region);
                     self.region(source, else_region);
+                    self.loads.clear();
                 }
-                Op::Loop { body, .. } => self.region(source, body),
+                Op::Loop { body, .. } => {
+                    self.region(source, body);
+                    self.loads.clear();
+                }
+                Op::Load {
+                    width,
+                    address,
+                    offset,
+                } => self.load(source, (width, address, offset), results[0]),
                 _ => {
                     if let &[result] = results {
                         self.consider(source, id, op, result);
@@ -120,6 +159,27 @@ impl Common {
         while self.added.last().is_some_and(|&(owner, _)| owner == id) {
             let (_, key) = self.added.pop().expect("entry in this region");
             self.lasting.remove(&key);
+        }
+    }
+
+    /// Share what `result` reads with an equal load before it.
+    fn load(
+        &mut self,
+        source: &Program,
+        (width, address, offset): (Width, ValueId, Offset),
+        result: ValueId,
+    ) {
+        let key = (
+            source.class(result),
+            width,
+            self.canonical[address.index()],
+            offset,
+        );
+        if let Some(&previous) = self.loads.get(&key) {
+            self.canonical[result.index()] = self.canonical[previous.index()];
+            self.replacements.record(result, previous);
+        } else if self.loads.len() < MAX_EXPRESSIONS {
+            self.loads.insert(key, result);
         }
     }
 
