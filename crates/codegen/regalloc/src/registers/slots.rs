@@ -22,7 +22,7 @@ impl<R: Register> Allocator<'_, R> {
     pub(super) fn share_slots(&mut self) {
         // The blocks of one function are consecutive.
         let blocks = &self.liveness.blocks;
-        let mut numbers = vec![Vec::new(); self.next_spill.len()];
+        let mut numbers = vec![Vec::new(); self.frames.len()];
         let mut first = 0;
         while first < blocks.len() {
             let owner = self.code.blocks[blocks[first].block].owner;
@@ -74,8 +74,16 @@ impl<R: Register> Allocator<'_, R> {
 
     /// How many moves and stores read or write each slot of each function.
     fn slot_uses(&self, stores: &[Store<R>]) -> Vec<Vec<u32>> {
-        let mut uses: Vec<_> = (self.next_spill.iter())
-            .map(|&slots| vec![0; index(slots)])
+        let mut uses: Vec<_> = self
+            .frames
+            .iter()
+            .map(|frame| {
+                let mut uses = vec![0; frame.slots()];
+                for slot in &frame.accesses {
+                    uses[index(slot.number())] += 1;
+                }
+                uses
+            })
             .collect();
         let at_stores = stores
             .iter()
@@ -85,19 +93,6 @@ impl<R: Register> Allocator<'_, R> {
         });
         for (at, used) in at_stores.chain(at_transitions) {
             count_use(&mut uses[self.owner_of(at)], used);
-        }
-        for points in self
-            .liveness
-            .blocks
-            .iter()
-            .flat_map(|layout| &layout.instructions)
-        {
-            let moves = self.operand_moves[points.instruction.index()]
-                .iter()
-                .flatten();
-            for movement in moves {
-                count_move(&mut uses[self.owner_of(points.early)], *movement);
-            }
         }
         for edge in &self.edge_moves {
             for &movement in &edge.moves {
@@ -113,10 +108,10 @@ impl<R: Register> Allocator<'_, R> {
     /// Returns each old slot's new number, slot zero staying where it is.
     fn shared(&self, function: &[BlockPoints]) -> Vec<u32> {
         let owner = self.code.blocks[function[0].block].owner;
-        let count = usize::try_from(self.next_spill[owner.index()]).expect("u32 fits usize");
+        let count = self.frames[owner.index()].slots();
         // Slot zero is reserved, so sharing needs at least three slots.
         if count <= 2 {
-            return (0..self.next_spill[owner.index()]).collect();
+            return (0..u32::try_from(count).expect("at most two slots")).collect();
         }
         let conflicts = self.conflicts(function, count);
         let related = self.related(function, count);
@@ -194,36 +189,31 @@ impl<R: Register> Allocator<'_, R> {
     }
 
     fn renumber(&mut self, numbers: &Renumbering) {
+        for (owner, frame) in self.frames.iter_mut().enumerate() {
+            for value in &frame.values {
+                let slot = self.value_spills[value.index()]
+                    .as_mut()
+                    .expect("a spilled value");
+                slot.0 = numbers.slot(owner, slot.0);
+            }
+            for &at in &frame.sources {
+                let location = &mut self.placed.sources[at];
+                *location = numbers.location(owner, *location);
+            }
+            for slot in &mut frame.accesses {
+                *slot = numbers.frame_slot(owner, *slot);
+            }
+        }
         for layout in &self.liveness.blocks {
             let owner = self.code.blocks[layout.block].owner.index();
             if numbers.0[owner].len() <= 2 {
                 continue;
-            }
-            let params = &self.code.block_params[self.code.blocks[layout.block].params.range()];
-            let results = (layout.instructions.iter())
-                .filter_map(|points| self.code.instructions[points.instruction].result);
-            for value in params.iter().copied().chain(results) {
-                if let Some(slot) = &mut self.value_spills[value.index()] {
-                    *slot = SpillSlot(numbers.slot(owner, slot.0));
-                }
             }
             let start = self.states.starts[layout.entry.index()].expect("allocated entry");
             let last = self.states.starts[layout.terminator.index()].expect("allocated terminator");
             let end = index(last) + self.liveness.live(layout.terminator).len();
             for location in &mut self.states.locations[index(start)..end] {
                 *location = numbers.location(owner, *location);
-            }
-            for points in &layout.instructions {
-                let at = points.instruction.index();
-                // Operands and results are assigned registers. Their incoming
-                // sources may still be on the stack.
-                let range = self.code.instructions[points.instruction].operands;
-                for location in &mut self.placed.sources[range.range()] {
-                    *location = numbers.location(owner, *location);
-                }
-                for movement in self.operand_moves[at].iter_mut().flatten() {
-                    *movement = movement.with_frame_slots(|slot| numbers.frame_slot(owner, slot));
-                }
             }
         }
         for transition in &mut self.transitions {

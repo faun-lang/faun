@@ -171,6 +171,12 @@ impl Distances {
         }
     }
 
+    /// Live exits have an absolute read, even when their distance saturates
+    /// to NEVER. Only an absent read releases the value in this block.
+    pub(super) fn needed(&self, value: VReg) -> bool {
+        self.reads[value.index()] != u64::MAX
+    }
+
     pub(super) fn next(&self, point: Point, value: VReg) -> u32 {
         u32::try_from(self.reads[value.index()] - u64::from(point.0)).unwrap_or(NEVER)
     }
@@ -326,4 +332,26 @@ fn exit_costs<R: Register>(code: &Code<R>, flow: &Flow) -> LoopExits {
 struct LoopExits {
     costs: Vec<[u32; 2]>,
     loop_depths: Vec<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Distances, NEVER, Point, VReg};
+
+    #[test]
+    fn a_saturated_exit_distance_still_needs_the_value() {
+        let end = Point::at(10).unwrap();
+        let distances = Distances {
+            starts: Vec::new(),
+            out: Vec::new(),
+            loop_depths: Vec::new(),
+            reads: vec![u64::from(end.0) + u64::from(NEVER), u64::MAX],
+            later: Vec::new(),
+        };
+        for index in [0, 1] {
+            let value = VReg::at(index);
+            assert_eq!(distances.next(end, value), NEVER);
+            assert_eq!(distances.needed(value), index == 0);
+        }
+    }
 }
