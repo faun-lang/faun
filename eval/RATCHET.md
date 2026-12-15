@@ -31,6 +31,15 @@ peak live bytes. Reusing one block can cut allocation
 traffic while leaving the peak unchanged. Check that the work disappears
 at the next tier.
 
+Put the rule at the [earliest tier](../docs/compiler/architecture.md#where-a-pass-belongs)
+that can prove it safe and worthwhile. Prefer Barb while values, effects
+and recursion are visible. For example, an invariant traversal can run
+once on the first iteration, preserving the empty path. Use Machine IR
+when the proof needs layout, aliases, capacity or ownership of storage.
+Leave instruction selection, registers and calling conventions to the
+target. Reuse existing analyses and pass facts down while they hold.
+Test a case that must stay unchanged as well as one that improves.
+
 Run `just eval::compare` for the effect across targets and
 [measure the affected suite](#measuring-a-suite) for runtime. Report
 executed instructions, elapsed time, peak memory and image size together.
@@ -40,6 +49,53 @@ order and inspect the generated code. Fewer instructions can introduce a
 longer dependency chain. Moving an unchanged loop across a cache line
 can change its speed. [Goose sum](https://github.com/faun-lang/faun/pull/560)
 showed both fast and slow placements of the same 21 bytes.
+
+## Measuring a suite
+
+Use the [benchmarks repository](https://github.com/faun-lang/benchmarks)
+for full native runs. The ratchet covers selected workloads across
+targets. Record both compiler commits and the benchmarks commit. Keep
+the programs, inputs, machine and CPU fixed. Use the same benchmarks
+revision for both compilers even when Faun's flake pin is older.
+
+From a writable benchmarks checkout on x86-64 Linux, set `before` and
+`after` to full commit hashes available on faun-lang/faun. The following
+uses the positional selectors in benchmarks at `3e9b5ad`. Each run gets a
+fresh directory because the harness reuses matching samples from
+`results/` and `build/full.progress`. This also keeps local measurements
+out of the published results.
+
+```sh
+git rev-parse HEAD
+runs=$(mktemp -d)
+for rev in "$before" "$after"
+do
+    mkdir "$runs/$rev"
+    git archive HEAD -- . ':!results' | tar -x -C "$runs/$rev"
+    (
+        cd "$runs/$rev" &&
+        nix develop --override-input faun "github:faun-lang/faun/$rev" -c \
+            python3 bench.py run goose faun &&
+        python3 bench.py report results/*.json > report.md
+    ) || break
+done
+diff -u "$runs/$before/report.md" "$runs/$after/report.md"
+```
+
+Use `goose/sum faun` for one program or `faun` for all suites. For a local
+checkout use `path:/absolute/path/to/faun` as the override and record its
+revision separately. Check the selection with `python3 bench.py check
+goose faun` in the same shell. A run checks `expected.out` at check size
+and measures at full size. Compare full outputs across compilers too,
+especially when only one language runs. Use each suite's `suite.toml`
+for sizes, arguments and input files when inspecting individual programs.
+
+Keep both JSON files. Report each separately because passing both to
+`report` selects the latest results. Compare per-program samples and
+follow the [methodology](https://github.com/faun-lang/benchmarks/blob/main/METHODOLOGY.md).
+Use [published results](https://github.com/faun-lang/benchmarks/blob/main/RESULTS.md)
+for context. If the compiler removes repeated identical work, distinguish
+the saving across repetitions from the cost of one computation.
 
 ## What is measured
 
@@ -121,31 +177,6 @@ The twins are the C programs the benchmarks repository keeps beside its Faun pro
 Both compilers build the same programs, and a program either cannot build fails the run, as a wrong output does. A change to the compiler that breaks a program, such as a change of syntax, updates the program first: rewrite it, or remove it, on a branch of faun-lang/benchmarks, and pin the compiler's pull request to that branch's commit with `nix flake lock --override-input benchmarks github:faun-lang/benchmarks/COMMIT`. The tests and the ratchet both read the pinned commit.
 
 Removing syntax takes two compiler pull requests, since the incumbent must build every program too. The first accepts both the old spelling and the new; once it is merged, the programs in faun-lang/benchmarks move to the new spelling, which that compiler, now the incumbent, builds. The second removes the old spelling, once no program uses it. The ratchet has no special case for either.
-
-## Measuring a suite
-
-The ratchet covers selected workloads. For all of Goose, use one writable
-checkout of [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks)
-on x86-64 Linux. Its shell pins its own Faun. Set `before` and `after` to
-two full commit hashes available on faun-lang/faun. Run from the
-benchmarks root, keeping the suite, inputs, machine and CPU fixed.
-
-```sh
-for rev in "$before" "$after"
-do
-    nix develop --override-input faun "github:faun-lang/faun/$rev" -c \
-        python3 bench.py run --restart --only goose --languages faun \
-            -o "build/$rev.json"
-done
-nix develop -c just compare "build/$before.json" "build/$after.json"
-```
-
-The runner checks output and measures at full size. `--restart` takes
-fresh samples. Use `--only goose/sum --quick` in place of `--only goose`
-while investigating. Keep both JSON files and record the benchmarks
-commit with them. Compare individual programs with the
-[published results](https://github.com/faun-lang/benchmarks/blob/main/RESULTS.md)
-for context. Use the matched runs to judge the compiler change.
 
 ## Reading the report
 
