@@ -173,6 +173,7 @@ const SIMPLIFICATION: &[Pass] = &[
     ("branches", super::fuse::branches::fuse),
     ("absorbing", super::absorbing::stop),
     ("invariants", super::lift::invariant::lift),
+    ("repeated-add", super::repeated::reduce),
 ];
 
 const SPECIALIZATION: &[Pass] = &[
