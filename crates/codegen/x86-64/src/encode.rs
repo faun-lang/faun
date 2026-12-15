@@ -183,7 +183,12 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
                 right,
             } => asm.float(float, dst, left, right),
             Inst::Packed { op, dst, src } => asm.packed(op, dst, src),
-            Inst::FloatBits { op, dst, src } => asm.float_bits(op, dst, src),
+            Inst::FloatBits {
+                op,
+                dst,
+                left,
+                right,
+            } => asm.float_bits(op, dst, left, right),
             Inst::LoadConstant { dst, .. } => {
                 let constant = inst.constant().expect("a load reads a constant");
                 let rip =
@@ -1083,9 +1088,9 @@ impl RawEncoder {
     // Scalar AVX inherits bits above the result from the left input,
     // including the zero padding in a binary32 word. Only a high right
     // register needs the three-byte prefix (VEX.B = 0).
-    fn vex_float(&mut self, dst: Reg, left: Reg, right: Option<Reg>, wide: bool) {
+    fn vex_float(&mut self, dst: Reg, left: Reg, right: Option<Reg>, pp: u8) {
         let r = u8::from(!dst.is_extended()) << 7;
-        let prefix = ((!u8::from(left) & 15) << 3) | if wide { 3 } else { 2 };
+        let prefix = ((!u8::from(left) & 15) << 3) | pp;
         if right.is_some_and(Reg::is_extended) {
             self.emit(&[0xc4, r | 0x41, prefix]);
         } else {
@@ -1101,7 +1106,7 @@ impl RawEncoder {
         }
         self.step();
         let start = self.pool.len();
-        self.vex_float(dst, left, None, wide);
+        self.vex_float(dst, left, None, if wide { 3 } else { 2 });
         self.emit(&[opcode, (dst.low() << 3) | 5]);
         self.displacement(start)
     }
@@ -1136,7 +1141,7 @@ impl RawEncoder {
         if let Some(right) = right
             && dst != left
         {
-            self.vex_float(dst, left, Some(right), wide);
+            self.vex_float(dst, left, Some(right), if wide { 3 } else { 2 });
             self.emit(&[float_opcode(float.operation), modrm(dst, right)]);
             return;
         }
@@ -1350,15 +1355,20 @@ impl RawEncoder {
 
     /// The packed single forms are a byte shorter than the double ones, and
     /// give the same bits.
-    fn float_bits(&mut self, op: Bitwise, dst: Reg, src: Reg) {
+    fn float_bits(&mut self, op: Bitwise, dst: Reg, left: Reg, right: Reg) {
         self.step();
-        self.rex(RegisterWidth::Low32, Some(dst), src);
         let opcode = match op {
             Bitwise::And => 0x54,
             Bitwise::Or => 0x56,
             Bitwise::Xor => 0x57,
         };
-        self.emit(&[0x0F, opcode, modrm(dst, src)]);
+        if dst == left {
+            self.rex(RegisterWidth::Low32, Some(dst), right);
+            self.emit(&[0x0F]);
+        } else {
+            self.vex_float(dst, left, Some(right), 0);
+        }
+        self.emit(&[opcode, modrm(dst, right)]);
     }
 
     /// A call has no short form, so its displacement is always full.
@@ -1820,6 +1830,22 @@ mod tests {
         #[rustfmt::skip]
         assert_eq!(encoded(|a| a.mov_imm64(Reg::Rdx, 0x7FFF_FFFF_FFFF_FFFF)),
             [0x48, 0xBA, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F]);
+    }
+
+    #[test]
+    fn encodes_independent_float_masks() {
+        assert_eq!(
+            encoded(|a| a.float_bits(Bitwise::Xor, Reg::Xmm9, Reg::Xmm13, Reg::Xmm9)),
+            [0xC4, 0x41, 0x10, 0x57, 0xC9]
+        );
+        assert_eq!(
+            encoded(|a| a.float_bits(Bitwise::And, Reg::Xmm2, Reg::Xmm8, Reg::Xmm1)),
+            [0xC5, 0xB8, 0x54, 0xD1]
+        );
+        assert_eq!(
+            encoded(|a| a.float_bits(Bitwise::Or, Reg::Xmm11, Reg::Xmm10, Reg::Xmm3)),
+            [0xC5, 0x28, 0x56, 0xDB]
+        );
     }
 
     /// `popcnt`'s mandatory prefix comes before the REX byte.

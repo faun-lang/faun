@@ -441,7 +441,8 @@ pub enum Inst {
     FloatBits {
         op: Bitwise,
         dst: Reg,
-        src: Reg,
+        left: Reg,
+        right: Reg,
     },
     /// The number from the program's constants, zero-extended to the whole
     /// vector register: `movss` where it fits 32 bits, else `movsd`.
@@ -559,9 +560,10 @@ impl Inst {
                     && !a.index.is_xmm()
                     && a.index != Reg::Rsp
             }
-            Self::Packed { dst, src, .. } | Self::FloatBits { dst, src, .. } => {
-                dst.is_xmm() && src.is_xmm()
-            }
+            Self::Packed { dst, src, .. } => dst.is_xmm() && src.is_xmm(),
+            Self::FloatBits {
+                dst, left, right, ..
+            } => dst.is_xmm() && left.is_xmm() && right.is_xmm(),
             Self::LoadConstant { dst, .. } => dst.is_xmm(),
             Self::FloatWithConstant { dst, left, .. } => dst.is_xmm() && left.is_xmm(),
             Self::FloatCompareConstant { left, bits, .. } => {
@@ -1185,8 +1187,13 @@ impl Assembler {
         self.push(Inst::FloatCompare { left, right, bits });
     }
 
-    pub fn float_bits(&mut self, op: Bitwise, dst: Reg, src: Reg) {
-        self.push(Inst::FloatBits { op, dst, src });
+    pub fn float_bits(&mut self, op: Bitwise, dst: Reg, left: Reg, right: Reg) {
+        self.push(Inst::FloatBits {
+            op,
+            dst,
+            left,
+            right,
+        });
     }
 
     /// Reads a constant just loaded into `src` where it is instead, past
@@ -1239,7 +1246,7 @@ impl Assembler {
     /// Zero is written by clearing the register, and any other number loaded.
     pub fn float_constant(&mut self, dst: Reg, value: u64) {
         if value == 0 {
-            self.float_bits(Bitwise::Xor, dst, dst);
+            self.float_bits(Bitwise::Xor, dst, dst, dst);
         } else {
             self.push(Inst::LoadConstant { dst, value });
         }

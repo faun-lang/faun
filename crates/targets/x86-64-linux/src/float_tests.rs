@@ -384,7 +384,7 @@ fn float_sign_operations_keep_every_other_bit() {
         let bitwise = allocated
             .instructions()
             .iter()
-            .filter(|inst| matches!(inst, Inst::FloatBits { dst, src, .. } if dst != src))
+            .filter(|inst| matches!(inst, Inst::FloatBits { left, right, .. } if left != right))
             .count();
         assert_eq!(bitwise, 4, "{format:?}");
         assert_eq!(status(&program), 0, "{format:?}");
