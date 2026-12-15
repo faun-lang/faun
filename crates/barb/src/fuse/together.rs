@@ -197,7 +197,7 @@ impl Fusion<'_> {
         Some(id)
     }
 
-    fn fold(&mut self, id: FnId) -> Option<Consumer> {
+    pub(super) fn fold(&mut self, id: FnId) -> Option<Consumer> {
         let c = self.consumer(id)?;
         let rest = self.program.params(id).len() + c.step.recursive;
         if c.list != 0 || !exhaustive(self.program, c.step.item, id, rest) {

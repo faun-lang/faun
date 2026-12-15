@@ -4,9 +4,11 @@
 
 use super::{Analysis, Level};
 use crate::copy::{self, Scope};
+use crate::fuse::Saved;
 use crate::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, calls, inline, parameter, walk,
 };
+use rustc_hash::FxHashMap;
 
 pub(crate) fn lift(program: &mut Program) {
     let recognised = program.recognised().clone();
@@ -15,6 +17,7 @@ pub(crate) fn lift(program: &mut Program) {
     for id in program.function_ids() {
         walks[id.index()] &= !recognised.is_recognised(id);
     }
+    let mut readers = FxHashMap::default();
     let limit = inline::InlineLimits::for_program(program).max_callee;
     for id in program.function_ids() {
         if walks[id.index()]
@@ -22,8 +25,14 @@ pub(crate) fn lift(program: &mut Program) {
             && let Some(plan) = Plan::find(program, id, body, &pure, &walks)
             && inline::cost(program, body) <= limit
         {
-            plan.apply(program, id);
+            let worker = plan.apply(program, id);
+            if let Some(reader) = plan.reader(program, id, worker) {
+                readers.insert(id, reader);
+            }
         }
+    }
+    if !readers.is_empty() {
+        crate::fuse::saved(program, &readers);
     }
 }
 
@@ -103,7 +112,7 @@ impl Plan {
         }
     }
 
-    fn apply(&self, program: &mut Program, id: FnId) {
+    fn apply(&self, program: &mut Program, id: FnId) -> FnId {
         let n = program.params(id).len();
         let worker = program.declare_variant(id, "invariant", |params| {
             params.push(parameter("saved".to_owned(), self.result));
@@ -122,6 +131,45 @@ impl Plan {
         }
         self.define(program, worker, &arms);
         self.define(program, id, &entry);
+        worker
+    }
+
+    fn reader(&self, p: &Program, entry: FnId, worker: FnId) -> Option<Saved> {
+        let step = p.arms(self.input.arms)[self.step];
+        let base = p.params(entry).len() + p.fields(step.ctor).len();
+        let binding = walk::bound(p, step.body, base, self.binding)?;
+        let Expr::Call(fold, args) = p.expr(binding) else {
+            return None;
+        };
+        let (&list, rest) = p.atoms(args).split_first()?;
+        let at = list.0.index();
+        let ty = *p.params(entry).get(at)?;
+        let empty = crate::sequence::sequence(p, ty)?.empty;
+        let (_, _, next) = tail_path(p, entry, p.arms(self.input.arms))?;
+        // The worker only hands this list back to itself. Its first call
+        // can take an empty list once the caller supplies the answer.
+        if next[at] != list || walk::reads(p, walk::within(p, p.function(worker).body()?), at) != 1
+        {
+            return None;
+        }
+        let seeds = rest
+            .iter()
+            .map(|x| {
+                let Expr::Static(k) = p.expr(walk::bound(p, step.body, base, x.0.index())?) else {
+                    return None;
+                };
+                Some(k)
+            })
+            .collect::<Option<_>>()?;
+        Some(Saved {
+            worker,
+            list: at,
+            empty,
+            fold,
+            seeds,
+            subject: self.input.subject,
+            step: step.ctor,
+        })
     }
 
     fn first(&self, program: &mut Program, worker: FnId, mut body: Body) -> Body {

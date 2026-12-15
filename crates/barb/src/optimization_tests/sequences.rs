@@ -1849,3 +1849,88 @@ fn forwards_only_the_length_of_a_walk_that_always_emits() {
         }
     }
 }
+
+fn repeated_total(p: &mut Program, w: &Walks, fold: FnId) -> FnId {
+    let repeat = p.declare("repeat", &[w.nat, w.nat, w.list], w.nat);
+    let seed = p.intern_number(w.nat, 2).unwrap();
+    p.define(repeat, |b, args| {
+        b.match_(args[0], w.nat, |b, ctor, fields| {
+            if ctor == w.zero {
+                return args[1];
+            }
+            let start = b.known(seed);
+            let value = b.call(fold, &[args[2], start]);
+            let sum = b.call(w.add, &[args[1], value]);
+            b.call(repeat, &[fields[0], sum, args[2]])
+        })
+    });
+    repeat
+}
+
+fn measured_loop(p: &mut Program, w: &Walks, fold: FnId, trips: u64, write: FnId) -> FnId {
+    let repeat = repeated_total(p, w, fold);
+    let count = p.intern_number(w.nat, trips).unwrap();
+    let main = p.declare("main", &[w.list], w.nat);
+    let reads_list = !p.params(write).is_empty();
+    p.define(main, |b, args| {
+        let empty = b.con(w.nil, &[]);
+        let list = b.call(w.bump, &[args[0], empty]);
+        let initial = b.call(
+            write,
+            if reads_list {
+                std::slice::from_ref(&list)
+            } else {
+                &[]
+            },
+        );
+        let count = b.known(count);
+        b.call(repeat, &[count, initial, list])
+    });
+    p.set_entry(main);
+    main
+}
+
+#[test]
+fn fuses_a_saved_fold_only_when_the_loop_is_entered_and_the_list_is_private() {
+    for trips in [0, 1, 4] {
+        for shared in [false, true] {
+            let (mut p, w) = walks();
+            let params = [w.list];
+            let write = p.declare("write!", if shared { &params } else { &[] }, w.nat);
+            let main = measured_loop(&mut p, &w, w.total, trips, write);
+            let original = p.clone();
+            crate::lift::invariant::lift(&mut p);
+            validate(&p).unwrap();
+            assert_eq!(callees(&p, main).contains(&w.bump), shared || trips == 0);
+            for values in [&[][..], &[0, 3, 5]] {
+                let args = vec![w.list_of(&p, values)];
+                let mut trace = Vec::new();
+                let expected = run(&original, main, args.clone(), &mut vec![]);
+                assert_eq!(run(&p, main, args, &mut trace), expected);
+                assert_eq!(trace, [write]);
+            }
+        }
+    }
+}
+
+#[test]
+fn never_moves_a_possibly_diverging_fold_before_a_write() {
+    let (mut p, w) = walks();
+    let spin = p.declare("spin", &[w.nat], w.nat);
+    p.define(spin, |b, args| b.call(spin, args));
+    let fold = p.declare("fold", &[w.list, w.nat], w.nat);
+    p.define(fold, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            let x = b.call(spin, &[fields[0]]);
+            b.call(fold, &[fields[1], x])
+        })
+    });
+    let write = p.declare("write!", &[], w.nat);
+    let main = measured_loop(&mut p, &w, fold, 3, write);
+    crate::lift::invariant::lift(&mut p);
+    validate(&p).unwrap();
+    assert!(callees(&p, main).contains(&w.bump));
+}
