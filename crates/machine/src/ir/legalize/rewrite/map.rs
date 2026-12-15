@@ -50,19 +50,17 @@ impl Pass<'_> {
         let input = BufferSlice::read(params);
         let zero = b.constant(Class::Word, 0);
         let empty = b.compare(Relation::Equal, input.len, zero);
+        let outputs = map.outputs(params);
         b.exit_if(empty, |b| {
             self.release_value(b, old[0]);
-            b.ret(&params[params.len() - 3..]);
+            b.ret(&outputs);
         });
         let unique = Self::held_once(b, input.buffer);
         let walk = Walk::new(map, input, unique, self.shapes.packed(map.shape));
-        let result = b.loop_(
-            params,
-            &[Class::Address, Class::Word, Class::Word],
-            |b, state| {
-                self.map_round(b, &walk, state);
-            },
-        );
+        let classes: Vec<_> = outputs.iter().map(|&v| b.class(v)).collect();
+        let result = b.loop_(params, &classes, |b, state| {
+            self.map_round(b, &walk, state);
+        });
         b.unless(unique, |b| self.release_value(b, old[0]));
         b.ret(&result);
     }
@@ -76,8 +74,7 @@ impl Pass<'_> {
         }
         let zero = b.constant(Class::Word, 0);
         let done = b.compare(Relation::Equal, state[2], zero);
-        let acc = state.len() - 3;
-        b.exit_if(done, |b| b.break_(&state[acc..]));
+        b.exit_if(done, |b| b.break_(&walk.map.outputs(state)));
         let packed = self.shapes.packed(walk.map.shape);
         let form = self.list_form(original[0]);
         let address = form.read(b, state[0], packed, state[1], self.word_bits());
