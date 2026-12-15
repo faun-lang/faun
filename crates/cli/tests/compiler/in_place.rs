@@ -384,3 +384,28 @@ fn counted_front_in_place() {
     }
     assert_written_over(&package);
 }
+
+#[test]
+fn zip_reads_overlapping_slices_before_replacing_elements() {
+    let package = Package::new(
+        "overlapping-zip",
+        r#"
+        combine : (List(Nat), List(Nat)) -> List(Nat)
+        combine(a, b) -> a.zip(b).map(|(x, y)| x + y)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          xs = List.range(input.stdin.len())
+          a = combine(xs.drop(1), xs)
+          b = combine(xs, xs.drop(2))
+          "${a} ${b} ${xs}"
+        )
+
+        main!(host) -> host.run_stdin!(app)
+        "#,
+    );
+    assert_eq!(
+        measure_fuel(&package, 6).printed,
+        "[1, 3, 5, 7, 9] [2, 4, 6, 8] [0, 1, 2, 3, 4, 5]"
+    );
+}
