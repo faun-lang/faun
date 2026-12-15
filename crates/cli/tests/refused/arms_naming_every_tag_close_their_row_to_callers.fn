@@ -6,4 +6,4 @@ f(r) -> r is (
 )
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(f(C)))
+main!(host) -> host.exit!(U8.wrap(f(C)))

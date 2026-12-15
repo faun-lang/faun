@@ -41,15 +41,68 @@ parameters of their own, before ranges are read
   The result bound follows called definitions and length-preserving
   operations, including into fields that store a built table.
 - A remainder by a positive divisor is strictly below it. The divisor
-  can be a field, such as the positive capacity of a map. Contracts on
+  can be a field, such as the positive capacity of a map, or a parameter
+  a walk passes on unchanged whose count is nought when it is, as in a
+  fold over `range(n * 8)` taking remainders by `n`: the walk is entered
+  only where `n` is past nought. A remainder of a number below every
+  divisor is the number. Contracts on
   external results also give bounds on the fields of the particular call.
 - For naturals with `low < high`, the midpoint `(low + high) / 2` is at
   least `low` and below `high`. These are the bounds a binary search needs.
 - The argument reader uses `i < count` to prove `i + 1 <= count`. A subtraction
   can also read a chain of additions by constants back to its source, so
   a later guard on the source bounds the earlier shifted operand.
+- A successful length check bounds the expression it checked. Barb follows
+  that bound back to the operands, just as it does after a comparison.
+  If `width * width` fits a list, `width` is at most the integer square root
+  of the target's length limit. The multiplication still uses its original
+  bounds so an oversized request fails at the check. For `width * height`,
+  a height of zero leaves the width unrestricted.
 
-## Rationale
+## Floats
+
+A float is a pattern of bits to Barb, so the integer range of a pattern
+says little of the number. `float_ranges.rs` bounds each float's magnitude
+on its own terms: whether it can be zero, the least and greatest exponent
+field of its other finite values, where a subnormal's is the least, and
+whether it can be an infinity or the NaN. Signs are not kept. A value has
+one such bound as a binary32 and another as a binary64, since nothing
+says which a pattern is until an operation reads it. `faun emit barb
+--facts` prints the bound of each float operation and float parameter.
+
+- A constant has its own magnitude, and an element of a constant list the
+  join of the list's. A pattern that the integer ranges bound, such as a
+  natural converted to a float, has the magnitudes of the patterns in
+  the range, since patterns of one sign are ordered by magnitude.
+- Rounding to nearest is monotone, so each operation bounds its exact
+  result by powers of two and rounds the bounds. A difference is at least
+  half the greater operand where that is more than twice the other, and
+  otherwise zero or a multiple of the smaller unit in the last place. A
+  root can be the NaN, as a negative number's is, and a result past the
+  greatest finite value an infinity.
+- Clearing the sign, or a remainder by a power of two past it, keeps the
+  magnitude.
+- Matching a comparison of an exponent field, `(bits >> 52) & 0x7ff` or
+  binary32's, with a number narrows the float in each arm. So does it
+  narrow each pattern the field was read through: the pattern with its
+  sign cleared, or the one a match returns where its other arms are
+  constants outside the fields, as `to_bits` returns the NaN. A constant
+  arm outside what an earlier test proved of the match is not taken
+  either, so a second test of a field narrows through `to_bits` too.
+- A definition starts from the join of what every call passes it. A
+  recognized definition starts from anything, since lowering calls its body
+  with operands no call here passes. A small definition is also walked
+  where it is called, on the values passed to it
+  ([why](#why-walk-a-small-definition-where-it-is-called)).
+- A parameter or result that grows more than eight times is taken to be
+  anything, which bounds the walks of a recursion that keeps growing a
+  float.
+- A product's error whose factors are both finite, normal, below `2^996`,
+  with exponents summing to between -970 and 1021, or zero, is computed
+  exactly by Dekker's product, the range `F64.product_error` tests before
+  using it. Lowering then computes it that way with no test where the
+  machine has no fused multiply-add, and with the program's own product
+  where one is in scope.
 
 ### Why pentagons?
 
@@ -172,15 +225,23 @@ positions in it, which the length already bounds, and is not copied.
 
 A fused walk that stands for a list already tests its count once, where it
 starts, against the longest list the target holds: `faun.as_length` leaves
-with status 2 past it, as allocating the list would have. On a 64-bit
-target that bounds the count to a word, so the walk needs no natural
-arithmetic to count. It does not bound it to half a word, so the copy
-still pays for products. Where a word cannot spare sixteen bits beyond the
-longest list, as on wasm32 and the 6502, the count is left unbounded:
-bounded there, a product of two counts would need several words where a
-small natural needs one. A walk counting a number down that stands for no
-list, plain recursion on an argument, has no such test to lean on, since
-no list would have run out of memory.
+with status 2 past it, as allocating the list would have. That bounds the
+count to a word on every target, and what the count was worked out from
+with it: past a test of `n * 8`, `n` is at most an eighth of the longest
+list. It does not bound the count to half a word, so the copy still pays
+for products. A count already known to be within the longest list is not
+tested, and one a word holds is tested as a word. A walk counting a number
+down that stands for no list, plain recursion on an argument, has no such
+test to lean on, since no list would have run out of memory.
+
+Until the test bounded counts on wasm32 and the 6502, they were left
+unbounded there, since a product of two bounded counts could need several
+words where a small natural needs one. Three things made the bound pay: a
+term of a sum is worked out at its own width rather than the sum's; a
+division of several words whose high words are clear divides the low word
+alone; and a loop dividing so still makes room for its list before it
+starts. With them, the 6502 ran the probe `strkeep` in 7.2 million cycles
+where it ran 12.9, and wasm32 ran `raggrow` in half the fuel.
 
 The walk family's fold, sum and pattern ran 19.0 million instructions on
 x86-64 and run 4.7. On the 6502 they ran 9.05 million cycles and run 2.86.
@@ -205,6 +266,21 @@ tuple on is not copied, since no bound comes of it, and neither is one
 whose tuple holds no natural: SHA-256's eight words ran 2.4% slower
 unpacked.
 
+### Why bound a float by exponent fields?
+
+The float routines test exponent fields, as `sin` does to choose a path,
+and the ranges where a float algorithm is exact, such as Dekker's product,
+are stated in exponents. An interval of values would keep signs, which
+neither reads, and would round each end of each bound.
+
+### Why walk a small definition where it is called?
+
+A test through a helper narrows nothing where the helper stays a call,
+since the field it returns is the helper's result, not the caller's
+float. The `sin` benchmark tests `|x| < 2^-26` through a shift that Barb
+leaves as a call. Joined at the helper, the argument of `sine_moderate`
+could be zero. Walked where it is called, the test bounds it to `2^-26`.
+
 ### Why are there two other analyses of numbers?
 
 Each answers a different question. Barb's affine summaries say what an
@@ -214,6 +290,8 @@ for one.
 
 ## History
 
+- **2026-12-14:** magnitudes of floats.
+- **2026-12-14:** a product's error split exactly where both factors are proven in range.
 - **2026-12-09:** pentagons and bounds derived from recursive edges,
   counted results, remainders and midpoints became the default.
 - **2026-11-18:** octagons in packs replaced an interval analysis that had

@@ -493,3 +493,69 @@ fn local_passes_reuse_storage_across_different_bodies() {
     validate(&result).unwrap();
     assert_eq!(returned(&result, main), returned(&source, main));
 }
+
+fn minimum(x: &mut Builder, first: ValueId, second: ValueId) -> ValueId {
+    let below = x.compare(Relation::Less, first, second);
+    x.if_(
+        below,
+        &[Class::Word],
+        |x| x.yield_(&[first]),
+        |x| x.yield_(&[second]),
+    )[0]
+}
+
+fn prefix_walk(a: u64, b: u64, step: u64, clip: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |x, _| {
+        let word = Class::Word;
+        let first = x.constant(word, a);
+        let second = x.constant(word, b);
+        let zero = x.constant(word, 0);
+        let end = if clip {
+            minimum(x, first, second)
+        } else {
+            first
+        };
+        let result = x.loop_(&[zero, second], &[word], |x, now| {
+            let suffix = x.binary(Binary::Monus, end, now[0]);
+            let done = x.compare(Relation::Equal, suffix, zero);
+            let r = x.if_(
+                done,
+                &[word],
+                |x| x.yield_(&[now[0]]),
+                |x| {
+                    let empty = x.compare(Relation::Equal, now[1], zero);
+                    let result = x.if_(
+                        empty,
+                        &[word],
+                        |x| x.yield_(&[now[0]]),
+                        |x| {
+                            let up = x.constant(word, 1);
+                            let down = x.constant(word, step);
+                            let i = x.binary(Binary::Add, now[0], up);
+                            let left = x.binary(Binary::Sub, now[1], down);
+                            x.continue_(&[i, left]);
+                        },
+                    );
+                    x.yield_(&result);
+                },
+            );
+            x.break_(&r);
+        });
+        x.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn only_a_clipped_walk_can_skip_the_second_exit() {
+    use super::counters::prefix::remove;
+    for (a, b) in [(0, 3), (4, 0), (2, 4), (4, 2), (3, 3)] {
+        let p = prefix_walk(a, b, 1, true);
+        let after = remove(&p).unwrap();
+        validate(&after).unwrap();
+        assert_eq!(returned(&after, after.entry()), returned(&p, p.entry()));
+    }
+    assert!(remove(&prefix_walk(4, 2, 1, false)).is_none());
+    assert!(remove(&prefix_walk(4, 2, 2, true)).is_none());
+}

@@ -472,6 +472,12 @@ fn intervals_cover_small_arithmetic_results() {
     assert_eq!(Bounds::at(u64::MAX).plus(Bounds::at(1)).high, None);
     assert_eq!(Bounds::ANY.times(Bounds::at(0)), Bounds::at(0));
     assert_eq!(Bounds::ANY.remainder(Bounds::at(0)), Bounds::ANY);
+    let positive = Bounds {
+        low: 1,
+        high: Some(49),
+    };
+    assert_eq!(positive.remainder(Bounds::at(50)), positive);
+    assert_eq!(positive.remainder(Bounds::at(49)).low, 0);
     assert_eq!(Bounds::ANY.quotient(Bounds::at(0)), Bounds::at(0));
     assert_eq!(
         Bounds::at(0).merged(Bounds::at(0), BitwiseMerge::Or),
@@ -1260,4 +1266,83 @@ fn bounds_dynamic_list_count_by_target() {
     };
     let facts = library.program.assuming(&assumed);
     assert_eq!(facts.parameter_bounds(walk)[1].high, Some(1001));
+}
+
+#[test]
+fn a_checked_length_bounds_earlier_factors_only_on_return() {
+    let mut lib = fixture::Library::new();
+    let one = lib.number(1);
+    let p = &mut lib.program;
+    let check = p.declare(AS_LENGTH, &[lib.nat], lib.nat);
+    let entry = p.declare("padded_square", &[lib.nat, lib.nat], lib.nat);
+    p.define(entry, |b, args| {
+        let one = b.known(one);
+        let area = b.call(lib.mul, &[args[0], args[0]]);
+        let padded = b.call(lib.add, &[area, one]);
+        b.call(check, &[padded]);
+        b.call(lib.sub, &[args[0], args[1]])
+    });
+    p.set_entry(entry);
+    validate(p).unwrap();
+    let assumed = Assumed {
+        forwarded_length_bound: Some(Bounds {
+            low: 0,
+            high: Some(100),
+        }),
+        ..Assumed::default()
+    };
+    let facts = p.assuming(&assumed);
+    assert_eq!(facts.parameter_bounds(lib.mul)[0].high, None);
+    assert_eq!(facts.parameter_bounds(lib.sub)[0].high, Some(9));
+    assert_eq!(facts.parameter_bounds(lib.sub)[1].high, None);
+    assert_eq!(p.analyze().parameter_bounds(lib.sub)[0].high, None);
+}
+
+#[test]
+fn a_square_guard_bounds_the_root_on_each_branch() {
+    let mut lib = fixture::Library::new();
+    let hundred = lib.number(100);
+    let p = &mut lib.program;
+    let entry = p.declare("fits", &[lib.nat], lib.nat);
+    p.define(entry, |b, args| {
+        let limit = b.known(hundred);
+        let square = b.call(lib.mul, &[args[0], args[0]]);
+        let fits = b.call(lib.less_than, &[square, limit]);
+        b.match_(fits, lib.bool_, |b, ctor, _| {
+            if ctor == lib.true_ {
+                b.call(lib.add, &[args[0], limit])
+            } else {
+                b.call(lib.sub, &[args[0], limit])
+            }
+        })
+    });
+    p.set_entry(entry);
+    validate(p).unwrap();
+    let facts = p.analyze();
+    assert_eq!(facts.parameter_bounds(lib.add)[0].high, Some(9));
+    assert_eq!(facts.parameter_bounds(lib.sub)[0].low, 10);
+}
+
+#[test]
+fn checking_a_rectangle_leaves_each_side_unbounded_when_the_other_can_be_zero() {
+    let mut lib = fixture::Library::new();
+    let p = &mut lib.program;
+    let check = p.declare(AS_LENGTH, &[lib.nat], lib.nat);
+    let entry = p.declare("rectangle", &[lib.nat, lib.nat], lib.nat);
+    p.define(entry, |b, args| {
+        let area = b.call(lib.mul, args);
+        b.call(check, &[area]);
+        b.call(lib.add, args)
+    });
+    p.set_entry(entry);
+    validate(p).unwrap();
+    let assumed = Assumed {
+        forwarded_length_bound: Some(Bounds {
+            low: 0,
+            high: Some(100),
+        }),
+        ..Assumed::default()
+    };
+    let facts = p.assuming(&assumed);
+    assert_eq!(facts.parameter_bounds(lib.add), &[Bounds::ANY; 2]);
 }

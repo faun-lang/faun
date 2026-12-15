@@ -341,11 +341,13 @@ fn restores_local_scope_after_nonreturning_binding() {
     let routines = Routines::default();
     let demand = Demand::discover(&source, &facts, &routines, entry, false).unwrap();
     let stored = super::super::data_layout::StoredLists::default();
+    let splits = barb::FloatRanges::default();
     let lowering = Lowering {
         floats: false,
         wide_not_above: None,
         barb: &source,
         facts: &facts,
+        splits: &splits,
         carries: demand.carries,
         leaves: demand.leaves,
         sequences: demand.sequences.into_values().collect(),

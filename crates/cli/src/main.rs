@@ -17,6 +17,7 @@ mod census {
 }
 mod diagnostics;
 mod diff;
+mod docs;
 mod emit;
 mod fetch;
 mod report;
@@ -90,6 +91,7 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             source,
             output,
         } => write_bundle(&source, &output, target)?,
+        Command::Docs(command) => write_docs(&command, reports)?,
         Command::Fetch { source } => fetch(&source)?,
         Command::Uses { source } => print_uses(&source)?,
     }
@@ -99,6 +101,46 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
 fn write_bundle(source: &Path, output: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
     let written = bundle::bundle(source, output, target)?;
     println!("wrote {}", written.display());
+    Ok(())
+}
+
+fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagnostic> {
+    let args::DocsCommand {
+        target,
+        source,
+        output,
+        source_url,
+        home_url,
+    } = command;
+    let platform = faun_driver::platform(*target);
+    let resolved = faun_frontend::resolve_package(source, &platform, resolve_packages(source)?)?;
+    let checked = faun_frontend::check_resolved(resolved)?;
+    let inferred = docs::inferred(&checked);
+    report_warnings(faun_frontend::lower_checked(checked, &platform)?, reports)?;
+    let program = faun_frontend::load_program(source, &platform, resolve_packages(source)?)?;
+    let root = source
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let sources = source_url.as_deref().map_or_else(
+        || docs::SourceLinks::derived(root),
+        |url| Some(docs::SourceLinks::given(root, url)),
+    );
+    let warnings = docs::write(
+        &program,
+        &inferred,
+        output,
+        sources.as_ref(),
+        home_url.as_deref(),
+    )?;
+    report_warnings(
+        faun_frontend::WithWarnings {
+            output: (),
+            warnings,
+        },
+        reports,
+    )?;
+    println!("wrote {}", output.join("index.html").display());
     Ok(())
 }
 

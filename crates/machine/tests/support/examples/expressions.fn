@@ -12,7 +12,7 @@ below(Succ(a), Succ(b)) -> below(a, b)
 finish! : (Host, Bool, Nat) => []
 finish!(host, True, n) -> (
   a = n + 2
-  host.exit!(U8.of_nat(a + n))
+  host.exit!(U8.wrap(a + n))
 )
 finish!(host, False, _) -> host.exit!(0)
 

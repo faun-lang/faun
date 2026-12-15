@@ -1,6 +1,7 @@
 //! A deliberately small, bounded schedule, not a fixed-point optimizer,
 //! and what lowering for a target makes of what it leaves.
 
+use super::split::CountedSequences;
 use std::cell::OnceCell;
 
 use super::{
@@ -16,6 +17,7 @@ pub struct Optimized {
     program: Program,
     facts: Facts,
     storage: OnceCell<super::pieces::ResultStorage>,
+    floats: OnceCell<super::float_ranges::FloatRanges>,
 }
 
 impl Optimized {
@@ -24,6 +26,7 @@ impl Optimized {
             program,
             facts,
             storage: OnceCell::new(),
+            floats: OnceCell::new(),
         }
     }
 
@@ -62,6 +65,16 @@ impl Optimized {
             .get_or_init(|| super::pieces::result_storage(&self.program, &self.facts))
     }
 
+    /// The magnitudes of floats, and which products' errors split
+    /// exactly.
+    #[must_use]
+    pub fn float_ranges(&self) -> &super::float_ranges::FloatRanges {
+        self.floats.get_or_init(|| {
+            let bounds = |id| self.facts.expression_bounds(id);
+            super::float_ranges::analyze(&self.program, self.facts.recognised(), &bounds)
+        })
+    }
+
     /// The program in text, each definition recognized as an operation
     /// shown as that operation, with what is known of it.
     #[must_use]
@@ -87,7 +100,7 @@ pub fn optimize(program: Program, target: &Target) -> Optimized {
 }
 
 /// Run [`optimize`] and lend each intermediate program to the observer.
-/// The observer sees the target-independent passes before target specialization.
+/// The observer sees the passes before target lowering.
 ///
 /// # Panics
 /// Panics for invalid input, as [`optimize`] does.
@@ -98,7 +111,10 @@ pub fn optimize_watched(
     watch: &mut dyn FnMut(&'static str, &Program),
 ) -> Optimized {
     checked(&program);
-    run(&mut program, watch);
+    if !target.floats {
+        program.leave_without_floats();
+    }
+    run(&mut program, target.counted().sequences, watch);
     lowered(program, target)
 }
 
@@ -136,6 +152,7 @@ const RECOGNITION: &[Pass] = &[
     ("floats", super::floats::recognise),
     ("swap", super::swap::swaps),
     ("vacate", super::vacate::vacated),
+    ("interchange", super::interchange::interchange),
     ("forward", super::forward::forward),
     ("descent", super::descent::descend),
 ];
@@ -152,7 +169,13 @@ const SIMPLIFICATION: &[Pass] = &[
     ("heads", super::head::heads),
     ("in-place", super::inplace::in_place),
     ("sink", super::sink::sink),
+    ("entered", super::entered::entered),
     ("simplify", super::normalize::simplify),
+];
+
+const LOOPS: &[Pass] = &[
+    ("absorbing", super::absorbing::stop),
+    ("invariants", super::lift::invariant::lift),
 ];
 
 const SPECIALIZATION: &[Pass] = &[
@@ -161,6 +184,7 @@ const SPECIALIZATION: &[Pass] = &[
     ("constructions", super::unbuilt::constructions),
     ("specialize", super::specialize::specialize),
     ("unread", super::unread::unread),
+    ("repeated-add", super::repeated::reduce),
 ];
 
 const CLEANUP: &[Pass] = &[
@@ -182,20 +206,38 @@ fn slices(program: &mut Program) {
     }
 }
 
-fn passes() -> impl Iterator<Item = Pass> {
-    [RECOGNITION, SIMPLIFICATION, SPECIALIZATION, CLEANUP]
-        .into_iter()
-        .flatten()
+fn passes(sequences: CountedSequences) -> impl Iterator<Item = Pass> {
+    let branches: Pass = (
+        "branches",
+        match sequences {
+            CountedSequences::Preserve => super::fuse::branches::compact,
+            CountedSequences::Rewrite => super::fuse::branches::fuse,
+        },
+    );
+    RECOGNITION
+        .iter()
+        .chain(SIMPLIFICATION)
         .copied()
+        .chain([branches])
+        .chain(
+            [LOOPS, SPECIALIZATION, CLEANUP]
+                .into_iter()
+                .flatten()
+                .copied(),
+        )
 }
 
 /// Pass names in execution order, as reported by [`optimize_watched`].
 pub fn pass_names() -> impl Iterator<Item = &'static str> {
-    passes().map(|(name, _)| name)
+    passes(CountedSequences::Rewrite).map(|(name, _)| name)
 }
 
-fn run(program: &mut Program, watch: &mut dyn FnMut(&'static str, &Program)) {
-    for (name, transform) in passes() {
+fn run(
+    program: &mut Program,
+    sequences: CountedSequences,
+    watch: &mut dyn FnMut(&'static str, &Program),
+) {
+    for (name, transform) in passes(sequences) {
         transform(program);
         watch(name, program);
     }
@@ -205,5 +247,5 @@ fn run(program: &mut Program, watch: &mut dyn FnMut(&'static str, &Program)) {
 /// saved expression IDs and body handles. Declaration and constant IDs survive.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn schedule(program: &mut Program) {
-    run(program, &mut |_, _| {});
+    run(program, CountedSequences::Rewrite, &mut |_, _| {});
 }

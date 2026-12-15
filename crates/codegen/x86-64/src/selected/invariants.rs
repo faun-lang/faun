@@ -80,8 +80,11 @@ fn loops(selector: &Selector<'_, X86<'_>>, literals: &[Option<Literal>]) -> Map<
     loops
 }
 
-const fn is_float(opcode: Opcode) -> bool {
-    matches!(opcode, Opcode::Float | Opcode::FloatNotAbove)
+pub(super) const fn is_float(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::Float | Opcode::FloatNotAbove | Opcode::Target(Extra::FloatBits(_))
+    )
 }
 
 struct Hoisted {
@@ -161,17 +164,24 @@ mod tests {
 
     #[test]
     fn float_literal_stays_in_a_register_across_a_call_free_loop() {
-        for (has_call, constants) in [(false, 1), (true, 0)] {
+        for has_call in [false, true] {
             let program = adding(has_call);
             let selected = super::super::select(&program, &crate::tests::NoSystem).unwrap();
-            assert_eq!(
+            let holding = |opcode| {
                 selected
-                    .instructions
-                    .iter()
-                    .filter(|inst| inst.opcode == FLOAT_CONSTANT)
-                    .count(),
-                constants
-            );
+                    .blocks
+                    .iter_enumerated()
+                    .filter(|(_, block)| {
+                        selected.order[block.instructions.range()]
+                            .iter()
+                            .any(|&id| selected.instructions[id].opcode == opcode)
+                    })
+                    .map(|(id, _)| id)
+                    .collect::<Vec<_>>()
+            };
+            let loaded = holding(FLOAT_CONSTANT);
+            assert_eq!(loaded.len(), 1);
+            assert_eq!(loaded == holding(Opcode::Float), has_call);
         }
     }
 }

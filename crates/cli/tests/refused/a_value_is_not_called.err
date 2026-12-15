@@ -1,7 +1,7 @@
 error: `zero` is a value, not a function
- --> a_value_is_not_called.fn:7:37
+ --> a_value_is_not_called.fn:7:35
   |
-7 | main!(host) -> host.exit!(U8.of_nat(zero()))
-  |                                     ^^^^
+7 | main!(host) -> host.exit!(U8.wrap(zero()))
+  |                                   ^^^^
   |
   = help: remove the parentheses: `zero`

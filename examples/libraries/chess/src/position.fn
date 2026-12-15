@@ -272,7 +272,7 @@ clock : Str -> Result(U16, [Malformed])
 clock(text) -> (
   count = Nat.from_str(text)?
   if count > 65535 return Err(Malformed)
-  Ok(U16.of_nat(count))
+  Ok(U16.wrap(count))
 )
 
 # Every move the side to move's pieces may make, before asking whether

@@ -4,15 +4,108 @@ The ratchet is a benchmark suite for the compiler: the frontend, Barb, the backe
 
 `just eval::compare [candidate] [incumbent]` builds both revisions' compilers, has each compile the suite's programs and the probes for every target, checks what each program prints against its twin, and measures them. The candidate defaults to this checkout and the incumbent to `origin/main`. The default measures are counts, so they can be compared on a busy machine. `just eval::compare --only NAME` measures only the programs whose names hold `NAME`, for a quick look.
 
+## Choosing an optimisation
+
+Start with a hot loop and ask what work a good hand-written version could
+leave out. Prefer removing a traversal, a copy or a large live buffer to
+tuning instruction placement. Multiply the saving per iteration by the
+iteration count. Look for the same pattern in other programs and
+keep the natural spelling fast.
+
+On x86-64 Linux, use the compiler under study and the
+[pinned benchmarks](#programs-from-faun-langbenchmarks) in Faun's Nix shell.
+
+```sh
+p="$FAUN_BENCHMARKS/suites/goose/sum/main.fn"
+faun census --code -o code.json "$p" -- 1000000
+faun census -o heap.json "$p" -- 1000000
+faun emit barb "$p"
+faun emit machine "$p"
+```
+
+The code census counts executed target IR operations, including branches.
+Use it to find hot functions. Read Barb for repeated traversals and
+intermediate values, then Machine IR for copies, checks and state carried
+round a loop. Use the heap census to separate allocation traffic from
+peak live bytes. Reusing one block can cut allocation
+traffic while leaving the peak unchanged. Check that the work disappears
+at the next tier.
+
+Put the rule at the [earliest tier](../docs/compiler/architecture.md#where-a-pass-belongs)
+that can prove it safe and worthwhile. Prefer Barb while values, effects
+and recursion are visible. For example, an invariant traversal can run
+once on the first iteration, preserving the empty path. Use Machine IR
+when the proof needs layout, aliases, capacity or ownership of storage.
+Leave instruction selection, registers and calling conventions to the
+target. Reuse existing analyses and pass facts down while they hold.
+Test a case that must stay unchanged as well as one that improves.
+
+Run `just eval::compare` for the effect across targets and
+[measure the affected suite](#measuring-a-suite) for runtime. Report
+executed instructions, elapsed time, peak memory and image size together.
+Include regressions and any change in compiler cost. Time ordinary builds
+on a quiet machine. If counts and time disagree, repeat in alternating
+order and inspect the generated code. Fewer instructions can introduce a
+longer dependency chain. Moving an unchanged loop across a cache line
+can change its speed. [Goose sum](https://github.com/faun-lang/faun/pull/560)
+showed both fast and slow placements of the same 21 bytes.
+
+## Measuring a suite
+
+Use the [benchmarks repository](https://github.com/faun-lang/benchmarks)
+for full native runs. The ratchet covers selected workloads across
+targets. Record both compiler commits and the benchmarks commit. Keep
+the programs, inputs, machine and CPU fixed. Use the same benchmarks
+revision for both compilers even when Faun's flake pin is older.
+
+From a writable benchmarks checkout on x86-64 Linux, set `before` and
+`after` to full commit hashes available on faun-lang/faun. The following
+uses the positional selectors in benchmarks at `3e9b5ad`. Each run gets a
+fresh directory because the harness reuses matching samples from
+`results/` and `build/full.progress`. This also keeps local measurements
+out of the published results.
+
+```sh
+git rev-parse HEAD
+runs=$(mktemp -d)
+for rev in "$before" "$after"
+do
+    mkdir "$runs/$rev"
+    git archive HEAD -- . ':!results' | tar -x -C "$runs/$rev"
+    (
+        cd "$runs/$rev" &&
+        nix develop --override-input faun "github:faun-lang/faun/$rev" -c \
+            python3 bench.py run goose faun &&
+        python3 bench.py report results/*.json > report.md
+    ) || break
+done
+diff -u "$runs/$before/report.md" "$runs/$after/report.md"
+```
+
+Use `goose/sum faun` for one program or `faun` for all suites. For a local
+checkout use `path:/absolute/path/to/faun` as the override and record its
+revision separately. Check the selection with `python3 bench.py check
+goose faun` in the same shell. A run checks `expected.out` at check size
+and measures at full size. Compare full outputs across compilers too,
+especially when only one language runs. Use each suite's `suite.toml`
+for sizes, arguments and input files when inspecting individual programs.
+
+Keep both JSON files. Report each separately because passing both to
+`report` selects the latest results. Compare per-program samples and
+follow the [methodology](https://github.com/faun-lang/benchmarks/blob/main/METHODOLOGY.md).
+Use [published results](https://github.com/faun-lang/benchmarks/blob/main/RESULTS.md)
+for context. If the compiler removes repeated identical work, distinguish
+the saving across repetitions from the cost of one computation.
+
 ## What is measured
 
-**The suite** is the programs `WORKLOADS` in [`eval/ratchet.py`](ratchet.py) names, each a `main.fn` beside a C twin `main.c`. The benchmarks, the benchmarks game's eight and MD5 and SHA-256, are read from [faun-lang/examples](https://github.com/faun-lang/examples), as the next section says. The kernels are in [`eval/workloads`](workloads). They have no place there: they are small programs written for the ratchet, without floats where they can be, so that cc65 can build their twins and the programs fit the 6502, or round trips through this repository's example libraries (inflate, png, gzip, perft). Every program is plain Faun, written as one would teach the algorithm, and every twin is C as plain.
+**The suite** is the programs `WORKLOADS` in [`eval/ratchet.py`](ratchet.py) names, each a `main.fn` beside a C twin `main.c`. The benchmarks, the benchmarks game's eight and MD5 and SHA-256, are read from [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks), as the next section says. The kernels are in [`eval/workloads`](workloads). They have no place there: they are small programs written for the ratchet, without floats where they can be, so that cc65 can build their twins and the programs fit the 6502, or round trips through this repository's example libraries (inflate, png, gzip, perft). Every program is plain Faun, written as one would teach the algorithm, and every twin is C as plain.
 
 **The probes** are in [`probes`](probes). Each shows one behaviour of the compiler: `main.fn` is a short program written the natural way, and `twin.fn` the workaround a library once used in its place, also in Faun, printing the same. Each takes its size as its one argument and prints a checksum of what it built, and `sizes` gives the size on each target it runs on, a line each, such as `x86_64-linux 100000`. The natural spelling is what is measured; the twin says how far the compiler has to go.
 
 **Spelling families** are probes named `family-spelling`, such as `count-fold` and `count-filter`: one computation written each way one naturally writes it, sharing their sizes and their twin. A family's **spread** on a target, its worst spelling's measure over its best's, is a cliff, a spelling that loses an optimisation another keeps, and is reported beside the probes.
 
-**A cell** is one program on one target. The targets are x86-64 Linux, wasm32 WASI and the 6502 under sim65. Each cell has four measures, and lower is better in each:
+**A cell** is one program on one target. The targets are x86-64 Linux, wasm32 WASI and the 6502 under sim65. Both compilers build x86-64 with `--level x86-64-v3`, the compiler's default, named so that a revision from before it was the default is measured at the same level. Each cell has four measures, and lower is better in each:
 
 | Metric  | x86-64 Linux            | wasm32 WASI    | 6502 sim65    |
 | ------- | ----------------------- | -------------- | ------------- |
@@ -75,15 +168,15 @@ module and replays it with a counter in front of each bulk instruction.
 run. This charges an eight-byte store's fuel per word, a small allowance
 beside a word loop's loads, addressing and branches.
 
-## Programs from faun-lang/examples
+## Programs from faun-lang/benchmarks
 
-Benchmarks are written once, in faun-lang/examples, where they are also measured against C, Rust and Go. Performance work in Faun compares against that repository's results as well as the ratchet. The flake's `examples` input is a checkout of it, pinned in `flake.lock`; `nix flake update examples` moves it to the newest commit on its main. The eval, test and default shells name the checkout in `FAUN_EXAMPLES`, and `GAME` and `FORMATS` in `eval/ratchet.py` are the suites the programs sit in. Without the variable, the ratchet and the tests look for a checkout beside this one, at `../examples`.
+Benchmarks are written once, in faun-lang/benchmarks, where they are also measured against C, Rust and Go. Performance work in Faun compares against that repository's results as well as the ratchet. The flake's `benchmarks` input is a checkout of it, pinned in `flake.lock`; `nix flake update benchmarks` moves it to the newest commit on its main. The eval, test and default shells name the checkout in `FAUN_BENCHMARKS`, and `GAME` and `FORMATS` in `eval/ratchet.py` are the suites the programs sit in. Without the variable, the ratchet and the tests look for a checkout beside this one, at `../benchmarks`.
 
-The twins are the C programs the examples repository keeps beside its Faun programs: the benchmarks game's own, except pidigits, whose C writes its own big integers where the game's uses GMP. On the 6502, cc65 builds none of the benchmarks game's twins, for want of floats, 64-bit integers and C99, and those cells have no C to compare against. On wasm32 and x86-64 all of them build.
+The twins are the C programs the benchmarks repository keeps beside its Faun programs: the benchmarks game's own, pidigits' on GMP as the game's is. On the 6502, cc65 builds none of the benchmarks game's twins, for want of floats, 64-bit integers and C99, and those cells have no C to compare against. On x86-64 all of them build, and on wasm32 all but those that link GMP or zlib, which there are none of there. On x86-64 gcc builds them with `-O3 -march=x86-64-v3 -ffp-contract=off`: the level Faun builds for, and no fused multiply-add the source does not write, so that a twin prints the same bits.
 
-Both compilers build the same programs, and a program either cannot build fails the run, as a wrong output does. A change to the compiler that breaks a program, such as a change of syntax, updates the program first: rewrite it, or remove it, on a branch of faun-lang/examples, and pin the compiler's pull request to that branch's commit with `nix flake lock --override-input examples github:faun-lang/examples/COMMIT`. The tests and the ratchet both read the pinned commit.
+Both compilers build the same programs, and a program either cannot build fails the run, as a wrong output does. A change to the compiler that breaks a program, such as a change of syntax, updates the program first: rewrite it, or remove it, on a branch of faun-lang/benchmarks, and pin the compiler's pull request to that branch's commit with `nix flake lock --override-input benchmarks github:faun-lang/benchmarks/COMMIT`. The tests and the ratchet both read the pinned commit.
 
-Removing syntax takes two compiler pull requests, since the incumbent must build every program too. The first accepts both the old spelling and the new; once it is merged, the programs in faun-lang/examples move to the new spelling, which that compiler, now the incumbent, builds. The second removes the old spelling, once no program uses it. The ratchet has no special case for either.
+Removing syntax takes two compiler pull requests, since the incumbent must build every program too. The first accepts both the old spelling and the new; once it is merged, the programs in faun-lang/benchmarks move to the new spelling, which that compiler, now the incumbent, builds. The second removes the old spelling, once no program uses it. The ratchet has no special case for either.
 
 ## Reading the report
 

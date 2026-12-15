@@ -4,7 +4,7 @@ include!("../../../../machine/tests/support/runtime_naturals.rs");
 
 #[test]
 fn compares_source_naturals_before_exit() {
-    source_check(&crate::X86_64Linux, None);
+    source_check(&crate::X86_64_LINUX, None);
 }
 
 #[test]
@@ -18,7 +18,7 @@ fn wrappers_fit_programs_to_abi_limits() {
     let pair =
         pair_of_naturals.declare("pair", &[Class::Natural], &[Class::Natural, Class::Natural]);
     pair_of_naturals.define(pair, |b, args| b.ret(&[args[0], args[0]]));
-    let target = crate::X86_64Linux;
+    let target = crate::X86_64_LINUX;
     for p in [
         pair_of_naturals,
         abi::function(6, 1),
@@ -35,7 +35,7 @@ fn wrappers_fit_programs_to_abi_limits() {
 
 #[test]
 fn runtime_naturals_write_all_result_bytes() {
-    check(&crate::X86_64Linux, None);
+    check(&crate::X86_64_LINUX, None);
 }
 
 #[test]
@@ -62,10 +62,10 @@ main!(host) -> (
   read is Ok(Data(bytes)) else return host.exit!(1)
   x = bytes.get(0).ok_or(0).to_nat()
   n = bytes.get(1).ok_or(0).to_nat()
-  a = U8.of_nat(x)
-  b = U16.of_nat(x * 256 + 5)
-  c = U32.of_nat(x * 16777216 + 5)
-  d = U64.of_nat(x * 72057594037927936 + 5)
+  a = U8.wrap(x)
+  b = U16.wrap(x * 256 + 5)
+  c = U32.wrap(x * 16777216 + 5)
+  d = U64.wrap(x * 72057594037927936 + 5)
   host.print!([a.rotate_left(n).to_str(), b.rotate_left(n).to_str(),
     c.rotate_left(n).to_str(), d.rotate_left(7).to_str()].join(","))
   host.exit!(0)
@@ -75,7 +75,7 @@ main!(host) -> (
 #[test]
 fn rotates_use_native_widths_and_wrap_count() {
     use faun_x86_64::Inst;
-    let target = crate::X86_64Linux;
+    let target = crate::X86_64_LINUX;
     let prepared = target
         .prepare(&faun::lower(ROTATE_PROGRAM, &target).unwrap())
         .unwrap();
@@ -109,8 +109,8 @@ fn rotates_use_native_widths_and_wrap_count() {
 /// takes a multiplication, as rustc does, and writes no `popcnt`.
 #[test]
 fn bit_counts_use_scans_not_popcnt() {
-    use faun_x86_64::{Inst, ScanDirection};
-    let target = crate::X86_64Linux;
+    use faun_x86_64::{Inst, Level, ScanDirection};
+    let target = crate::X86_64Linux { level: Level::V1 };
     for (method, scan) in [
         ("trailing_zeros", Some(ScanDirection::Forward)),
         ("leading_zeros", Some(ScanDirection::Reverse)),
@@ -120,7 +120,7 @@ fn bit_counts_use_scans_not_popcnt() {
             "import std.host {{Host}}
 
              main! : Host => []
-             main!(host) -> host.exit!(U8.of_nat(U64.of_nat(host.argument_count).{method}()))"
+             main!(host) -> host.exit!(U8.wrap(U64.wrap(host.argument_count).{method}()))"
         );
         let prepared = target
             .prepare(&faun::lower(&source, &target).unwrap())
@@ -146,6 +146,27 @@ fn bit_counts_use_scans_not_popcnt() {
             "{method}: {code:?}"
         );
     }
+}
+
+/// From x86-64-v2 a count of ones is one `popcnt`.
+#[test]
+fn bit_counts_use_popcnt_from_x86_64_v2() {
+    use faun_x86_64::{Inst, Level};
+    let target = crate::X86_64Linux { level: Level::V2 };
+    let source = "import std.host {Host}
+
+         main! : Host => []
+         main!(host) -> host.exit!(U8.wrap(U64.wrap(host.argument_count).count_ones()))";
+    let prepared = target
+        .prepare(&faun::lower(source, &target).unwrap())
+        .unwrap();
+    let code = crate::tests::allocate(&prepared).unwrap();
+    let counts = code
+        .instructions()
+        .iter()
+        .filter(|inst| matches!(inst, Inst::PopCount { .. }))
+        .count();
+    assert_eq!(counts, 1, "{:?}", code.instructions());
 }
 
 #[test]

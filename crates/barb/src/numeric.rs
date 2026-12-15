@@ -31,10 +31,13 @@ pub(super) struct Numeric {
     /// An equality test gives a widening threshold to the parameter it checks.
     pub tested: Vec<ParameterTest>,
     pub length: Option<Bounds>,
+    pub sequence_params: Vec<(usize, usize)>,
     pub result_length_limits: Vec<Option<u64>>,
     pub slices: Vec<Vec<super::ReturnedPiece>>,
     pub returned_lengths: Vec<super::returned_lengths::Lengths>,
     pub list_elements: super::list_elements::ListElements,
+    /// The exclusive upper bound and success tag of an exhaustive element test.
+    pub all_below: Vec<Option<(u64, u64)>>,
     pub text_lengths: bool,
     pub external_records: Vec<Option<ConstructorBounds>>,
     pub reductions: Vec<Option<super::ranges::sums::Reduction>>,
@@ -320,10 +323,12 @@ pub(super) fn extract(
         divisors,
         tested,
         length: assumed.length,
+        sequence_params: Vec::new(),
         result_length_limits: Vec::new(),
         slices: Vec::new(),
         returned_lengths: Vec::new(),
         list_elements: super::list_elements::ListElements::default(),
+        all_below: Vec::new(),
         text_lengths: false,
         external_records: Vec::new(),
         reductions: Vec::new(),
@@ -387,23 +392,30 @@ impl Numeric {
             .collect();
     }
 
-    pub(super) fn limit_sequence_results(&mut self, program: &Program) {
-        // A returned sequence has a buffer on the target even where a
-        // forwarded count never builds the sequence it represents.
+    pub(super) fn limit_sequences(&mut self, program: &Program) {
+        // List parameters and results have buffers on the target. A
+        // forwarded count need never build the list it represents.
         let Some(limit) = self.length.and_then(|bounds| bounds.high) else {
             return;
         };
-        self.result_length_limits = program
-            .function_ids()
-            .map(|id| {
-                let result = unwrapped(program, program.function(id).result);
-                matches!(
-                    super::type_shape(program, result),
-                    super::TypeShape::Sequence { .. }
-                )
-                .then_some(limit)
-            })
-            .collect();
+        let sequence = |ty| {
+            matches!(
+                super::type_shape(program, ty),
+                super::TypeShape::Sequence { .. }
+            )
+        };
+        self.sequence_params.clear();
+        self.result_length_limits.clear();
+        for id in program.function_ids() {
+            for (index, &ty) in program.params(id).iter().enumerate() {
+                if sequence(ty) {
+                    self.sequence_params.push((id.index(), index));
+                }
+            }
+            let result = unwrapped(program, program.function(id).result);
+            self.result_length_limits
+                .push(sequence(result).then_some(limit));
+        }
     }
 }
 

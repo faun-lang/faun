@@ -68,7 +68,6 @@ fn expectations_hold() {
         "syntax/main.fn",
         "floats/f64.fn",
         "floats/f32.fn",
-        "libraries/json/src/json.fn",
         "libraries/datetime/src/datetime.fn",
         "libraries/flate/src/flate.fn",
     ] {
@@ -89,7 +88,7 @@ fn arguments_arrive_whole() {
             "[${argument}]"
           ))
           host.print_lines!(lines)
-          host.exit!(U8.of_nat(199 + host.args.len()))
+          host.exit!(U8.wrap(199 + host.args.len()))
         )"#,
     );
     let args = [

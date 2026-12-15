@@ -33,6 +33,7 @@ mod calls;
 mod constants;
 mod construct;
 mod flow;
+mod fused;
 mod host_calls;
 mod matches;
 mod ranges;
@@ -107,7 +108,9 @@ pub(crate) fn lower_reporting(
         report.stored_lists = stored.describe(program);
     }
 
-    let lowering = lowering(demand, routines, callees, &mut machine, &stored);
+    let unread = barb::FloatRanges::default();
+    let splits = splits(optimized, &callees).unwrap_or(&unread);
+    let lowering = lowering(demand, splits, routines, callees, &mut machine, &stored);
     for (id, callee) in program.function_ids().zip(&lowering.callees) {
         if callee.lowered_body().is_some() && program.function(id).body().is_some() {
             lowering.function(&mut machine, id)?;
@@ -156,7 +159,10 @@ fn describe_functions(
         let name = match *callee {
             Callee::Function(machine_id)
             | Callee::Detected {
-                function: machine_id,
+                fallback:
+                    fused::Fallback {
+                        body: machine_id, ..
+                    },
                 ..
             } => machine.name(machine.functions[machine_id].name),
             Callee::Inline { .. }
@@ -171,8 +177,22 @@ fn describe_functions(
     }
 }
 
+/// Barb's magnitudes of floats, where a product's error is lowered without
+/// the instruction, the only reader of them, since they take a walk of the
+/// program to find.
+fn splits<'a>(optimized: &'a barb::Optimized, callees: &[Callee]) -> Option<&'a barb::FloatRanges> {
+    callees
+        .iter()
+        .any(|callee| {
+            matches!(callee, Callee::Detected { float, .. }
+                if float.operation == barb::float::Operation::ProductError)
+        })
+        .then(|| optimized.float_ranges())
+}
+
 fn lowering<'a>(
     demand: Demand<'a>,
+    splits: &'a barb::FloatRanges,
     routines: &Routines,
     callees: Vec<Callee>,
     machine: &mut Program,
@@ -187,6 +207,7 @@ fn lowering<'a>(
         word_bytes: u64::from(routines.word() / 8),
         barb: demand.program,
         facts: demand.facts,
+        splits,
         carries: demand.carries,
         leaves: demand.leaves,
         sequences: demand.sequences.into_values().collect(),
@@ -290,7 +311,11 @@ impl Callee {
     /// The machine function a source function's body is lowered into.
     const fn lowered_body(&self) -> Option<FunctionId> {
         match *self {
-            Self::Function(id) | Self::Detected { function: id, .. } => Some(id),
+            Self::Function(id)
+            | Self::Detected {
+                fallback: fused::Fallback { body: id, .. },
+                ..
+            } => Some(id),
             _ => None,
         }
     }
@@ -306,6 +331,25 @@ enum Formed {
     },
 }
 
+/// A list literal of many elements is a long chain of pushes. Dropping it a
+/// link at a time keeps the stack flat, where the drop Rust writes would
+/// take a frame per element.
+impl Drop for Formed {
+    fn drop(&mut self) {
+        let unlinked = || Rc::new(Self::Leaves(Rc::from([])));
+        let Self::Pushed { rest, .. } = self else {
+            return;
+        };
+        let mut rest = std::mem::replace(rest, unlinked());
+        while let Some(mut formed) = Rc::into_inner(rest) {
+            let Self::Pushed { rest: next, .. } = &mut formed else {
+                return;
+            };
+            rest = std::mem::replace(next, unlinked());
+        }
+    }
+}
+
 /// Keep one entry per source function without inventing IDs for intrinsics.
 #[derive(Clone)]
 enum Callee {
@@ -314,12 +358,11 @@ enum Callee {
     Float(barb::float::Float),
     /// The target's routine for a float whose patterns are wider than a word.
     WideFloat(FunctionId),
-    /// The float's instruction where `available` answers one, and otherwise
-    /// a call of `function`, its body.
+    /// A float operation that needs a fused multiply-add, where the
+    /// target has none, or only some of its processors have one.
     Detected {
         float: barb::float::Float,
-        function: FunctionId,
-        available: FunctionId,
+        fallback: fused::Fallback,
     },
     Rotation(barb::Rotation),
     Count(barb::BitCount, CountPlan),
@@ -454,15 +497,35 @@ fn declare(
                     machine.declare_named(name, &named, &returns)
                 };
                 float_detected(facts, routines, id).map_or(Callee::Function(lowered), |float| {
+                    let available =
+                        (routines.fused() == crate::platform::Fused::Detected).then(|| {
+                            *available.get_or_insert_with(|| {
+                                let routine = routines
+                                    .get(crate::platform::FMA_AVAILABLE)
+                                    .expect("a target that detects fma asks for it");
+                                declare_inert(routine, machine)
+                            })
+                        });
+                    let wide = (float.format.bits() > routines.word()).then(|| {
+                        let mut routine = |operation| {
+                            let routine = routines
+                                .wide_float(WideFloat::Operation(operation))
+                                .expect("a target with wide floats has their routines");
+                            declare_inert(routine, machine)
+                        };
+                        fused::WideRoutines {
+                            add: routine(barb::float::Operation::Add),
+                            sub: routine(barb::float::Operation::Sub),
+                            mul: routine(barb::float::Operation::Mul),
+                        }
+                    });
                     Callee::Detected {
                         float,
-                        function: lowered,
-                        available: *available.get_or_insert_with(|| {
-                            let routine = routines
-                                .get(crate::platform::FMA_AVAILABLE)
-                                .expect("a target that detects fma asks for it");
-                            declare_inert(routine, machine)
-                        }),
+                        fallback: fused::Fallback {
+                            body: lowered,
+                            available,
+                            wide,
+                        },
                     }
                 })
             }
@@ -475,7 +538,9 @@ fn declare(
                     continue;
                 }
                 if outside == barb::AS_LENGTH {
-                    let checked = forwarded_length_bound(routines)
+                    let checked = routines
+                        .length()
+                        .high
                         .map(|most| (most, *too_long.get_or_insert_with(|| out_of_room(machine))));
                     callees.push(Callee::AsLength(checked));
                     continue;
@@ -538,15 +603,6 @@ fn declare(
         });
     }
     Ok(callees)
-}
-
-/// Require 16 spare bits before forwarding a list length bound.
-/// Otherwise products can require multiword arithmetic for small values.
-fn forwarded_length_bound(routines: &Routines) -> Option<u64> {
-    let word = routines.word();
-    let most = routines.length().high?;
-    let bits = u16::try_from(u64::BITS - most.leading_zeros()).ok()?;
-    (bits + 16 <= word).then_some(most)
 }
 
 /// Use the same exit status as an oversized allocation.
@@ -965,6 +1021,9 @@ struct Lowering<'a> {
     word_bytes: u64,
     barb: &'a barb::Program,
     facts: &'a barb::Facts,
+    /// Which products' errors split exactly, read from Barb's magnitudes
+    /// of floats.
+    splits: &'a barb::FloatRanges,
     carries: Vec<Storage>,
     leaves: Vec<Class>,
     /// The leaves of every sequence held, a run for each type of buffer.

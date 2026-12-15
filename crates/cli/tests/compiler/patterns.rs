@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::support::{Exited, Package, run_file};
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 
 /// `FAUN_PATTERN_CASES` overrides this.
 const CASES: usize = 120;
@@ -648,7 +648,7 @@ fn spell_calls(function: &Function) -> String {
 
 fn check_program(entry: &std::path::Path) -> Result<(), CheckFailure> {
     match std::panic::catch_unwind(|| {
-        faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
+        faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64_LINUX))
     }) {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(error)) => Err(CheckFailure::Rejected(error.message)),

@@ -98,6 +98,16 @@ const fn log_ceiling(base: u128, n: u128) -> u128 {
     exponent
 }
 
+/// Both operands must be the same value. Equal intervals alone do not
+/// rule out one factor being zero while the other is arbitrarily large.
+pub(super) fn square_root(square: Bounds) -> Bounds {
+    let floor = square.low.isqrt();
+    Bounds {
+        low: floor + u64::from(floor * floor < square.low),
+        high: square.high.map(u64::isqrt),
+    }
+}
+
 pub(super) struct OperandBounds {
     pub first: Bounds,
     pub second: Bounds,
@@ -397,6 +407,26 @@ mod tests {
             second: exponent, ..
         } = operands(Operation::Pow, result_bounds, small, Bounds::ANY).unwrap();
         assert_eq!(exponent, Bounds::ANY);
+    }
+
+    #[test]
+    fn square_roots_round_inward_without_overflow() {
+        assert_eq!(square_root(Bounds::at(0)), Bounds::at(0));
+        assert_eq!(square_root(Bounds::at(81)), Bounds::at(9));
+        assert!(square_root(Bounds::at(80)).is_nothing());
+        let large = u64::from(u32::MAX);
+        assert_eq!(square_root(Bounds::at(large * large)), Bounds::at(large));
+        assert_eq!(
+            square_root(Bounds {
+                low: 2,
+                high: Some(u64::MAX)
+            }),
+            Bounds {
+                low: 2,
+                high: Some(large)
+            }
+        );
+        assert_eq!(square_root(Bounds::ANY), Bounds::ANY);
     }
 
     #[test]

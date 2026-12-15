@@ -9,7 +9,7 @@ main!(host) -> (
     Ok(file) then (
       n = if host.args.len() > 1 then 3 else host.exit!(2)
       closed = file.close!()
-      host.exit!(U8.of_nat(n))
+      host.exit!(U8.wrap(n))
     )
     Err(_) then host.exit!(4)
   )

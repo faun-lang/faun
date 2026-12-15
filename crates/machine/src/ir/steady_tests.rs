@@ -96,3 +96,35 @@ fn branch_forwarding_alone_keeps_the_loop_state() {
         );
     }
 }
+
+#[test]
+fn only_constants_repeated_on_every_back_edge_leave_the_loop() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let tag = b.constant(Class::Word, 7);
+        let result = b.loop_(&[zero, tag, tag], &[Class::Word], |b, now| {
+            let [count, fixed, changing] = [now[0], now[1], now[2]];
+            let two = b.constant(Class::Word, 2);
+            let done = b.compare(Relation::Equal, count, two);
+            b.exit_if(done, |b| {
+                let sum = b.binary(Binary::Add, fixed, changing);
+                b.break_(&[sum]);
+            });
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, count, one);
+            let first = b.compare(Relation::Equal, count, zero);
+            b.exit_if(first, |b| {
+                let seven = b.constant(Class::Word, 7);
+                b.continue_(&[next, seven, seven]);
+            });
+            let eight = b.constant(Class::Word, 8);
+            b.continue_(&[next, fixed, eight]);
+        });
+        b.ret(&result);
+    });
+    let rewritten = steady(&p);
+    validate(&rewritten).unwrap();
+    assert_eq!(carried(&rewritten), [2]);
+    assert_eq!(returned(&rewritten, main), [15u8.into()]);
+}

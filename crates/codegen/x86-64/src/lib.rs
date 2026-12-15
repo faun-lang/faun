@@ -28,9 +28,9 @@ use faun_machine::targets::{Instructions, Tuning};
 
 pub use emitter::Emitter;
 pub use encode::encode;
-pub use features::fma_slot;
+pub use features::{Level, fma_slot};
 pub use machine::{
-    Address, Allocated, Alu, Assembler, Condition, IndexedAddress, Inst, MemoryWidth, Reg,
+    Address, Allocated, Alu, Assembler, Bitwise, Condition, IndexedAddress, Inst, MemoryWidth, Reg,
     RegisterWidth, ScanDirection, ShiftDirection,
 };
 pub use selected::{CALL_ABI, FramePointers};
@@ -39,18 +39,25 @@ pub use system::{Operation, ProgramUses, System};
 /// Both x86-64 hosts have SSE2, `cmov`, double-width `mul` and carry flags.
 /// Each host decides how to handle block moves.
 ///
-/// FMA3 is past the baseline, so a program asks the processor once as it
-/// starts, as Go's `math.FMA` does.
-pub const INSTRUCTIONS: Instructions = Instructions {
-    shifts: RegisterShifts::Supported,
-    wide_product: true,
-    digit_runs: true,
-    select: true,
-    floats: true,
-    fused: faun_machine::platform::Fused::Detected,
-    counts: counts(),
-    blocks: block::Native::Nothing,
-};
+/// Below [`Level::V3`] FMA3 may be missing, so a program that calls `fma`
+/// asks the processor once as it starts, as Go's `math.FMA` does.
+#[must_use]
+pub const fn instructions(level: Level) -> Instructions {
+    Instructions {
+        shifts: RegisterShifts::Supported,
+        wide_product: true,
+        digit_runs: true,
+        select: true,
+        floats: true,
+        fused: if level.has_fma() {
+            faun_machine::platform::Fused::Native
+        } else {
+            faun_machine::platform::Fused::Detected
+        },
+        counts: counts(level),
+        blocks: block::Native::Nothing,
+    }
+}
 
 /// Using `cmov` in the sieve cut mispredicted branches from 83,000 per
 /// million to 800 and reduced instructions by 0.3%.
@@ -62,19 +69,6 @@ pub const TUNING: Tuning = Tuning {
 
 /// The width of every class except a fixed one.
 pub const WORD_BITS: u16 = 64;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Extensions {
-    /// Where unset, a count of ones uses Hacker's Delight's count, as rustc
-    /// does for `count_ones` at the baseline.
-    ///
-    /// `lzcnt` and `tzcnt` would make the counts of zeros a jump shorter.
-    pub(crate) popcnt: bool,
-}
-
-/// Images use the baseline alone, so they run on every x86-64 processor, as
-/// rustc's do by default.
-pub(crate) const EXTENSIONS: Extensions = Extensions { popcnt: false };
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -88,16 +82,19 @@ pub fn performs(routine: &str) -> bool {
     <selected::Opcode as selected::Described>::performing(routine).is_some()
 }
 
-/// `program` must be one the target accepts.
+/// `program` must be one the target accepts. The numbers the code loads
+/// are added to its data.
 ///
 /// # Errors
 /// Reports code that cannot be selected or placed, which is a compiler bug.
 pub fn generate(
-    program: &Program,
+    program: &mut Program,
     options: Options,
     system: &mut dyn System,
 ) -> Result<Code, String> {
-    Ok(encode(&allocate(program, options, system)?))
+    let mut allocated = allocate(program, options, system)?;
+    allocated.place_constants(program);
+    Ok(encode(&allocated))
 }
 
 /// The instructions of [`generate`], before they are bytes.
@@ -112,14 +109,18 @@ pub fn allocate(
     selected::allocate(program, options, system)
 }
 
-/// A count of ones needs `popcnt`, which is past the baseline, but the
-/// counts of zeros use `bsf` and `bsr`, with a jump for zero.
+/// A count of ones needs `popcnt`, from [`Level::V2`].
+///
+/// The counts of zeros use `bsf` and `bsr`, with a jump for zero. Below
+/// `V2` a count of ones uses Hacker's Delight's count, as rustc does for
+/// `count_ones` at the baseline; `lzcnt` and `tzcnt` would make the counts
+/// of zeros a jump shorter.
 #[must_use]
-pub const fn counts() -> barb::Counts {
+pub const fn counts(level: Level) -> barb::Counts {
     let zeros = barb::Counts::NONE
         .with(barb::Count::TrailingZeros)
         .with(barb::Count::LeadingZeros);
-    if EXTENSIONS.popcnt {
+    if level.has_popcnt() {
         zeros.with(barb::Count::Ones)
     } else {
         zeros
@@ -132,6 +133,9 @@ pub struct Code {
     pub relocs: Vec<Reloc>,
     /// Each function and where it starts, in order.
     pub functions: Vec<(FunctionId, usize)>,
+    /// What the program's data must start on, for the constants the code
+    /// loads from it.
+    pub data_alignment: usize,
 }
 
 /// Four bytes to fill with the distance from their end to some data.

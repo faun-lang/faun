@@ -32,12 +32,12 @@ spelled(bytes, length, seed) -> List.range(length).fold(bytes, |bytes, at| bytes
 # Half are ticks, three in eight keys and one in eight a message.
 pushed : (Events, Nat) -> Events
 pushed({tags, keys, messages, letters, slots}, i) -> i % 8 is (
-  0..3 then {tags: tags.append(0), keys, messages, letters, slots: slots.append(U32.of_nat(0))}
-  4..6 then {tags: tags.append(1), keys: keys.append(letter(i, 1)), messages, letters, slots: slots.append(U32.of_nat(keys.len()))}
+  0..3 then {tags: tags.append(0), keys, messages, letters, slots: slots.append(U32.wrap(0))}
+  4..6 then {tags: tags.append(1), keys: keys.append(letter(i, 1)), messages, letters, slots: slots.append(U32.wrap(keys.len()))}
   _ then (
     letters = spelled(letters, size(i), i)
-    message = {from: U32.of_nat(i * 7919 % 100000), end: U32.of_nat(letters.len())}
-    {tags: tags.append(2), keys, messages: messages.append(message), letters, slots: slots.append(U32.of_nat(messages.len()))}
+    message = {from: U32.wrap(i * 7919 % 100000), end: U32.wrap(letters.len())}
+    {tags: tags.append(2), keys, messages: messages.append(message), letters, slots: slots.append(U32.wrap(messages.len()))}
   )
 )
 

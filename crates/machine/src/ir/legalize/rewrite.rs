@@ -10,7 +10,7 @@ use crate::ir::model::Comparison;
 use crate::ir::reserved::{Counted, End};
 use crate::ir::reuse::{Reuse, Site};
 use crate::ir::uniqueness::{Owned, Rewrite};
-use crate::ir::{BufferMove, BufferPosition, BufferSlice, Relation};
+use crate::ir::{BufferMove, BufferPosition, BufferSlice, FunctionId, Relation};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -19,6 +19,12 @@ use std::{
 use rustc_hash::FxHashMap as HashMap;
 
 mod map;
+
+struct Sum {
+    left: ValueId,
+    right: ValueId,
+    releases: usize,
+}
 
 /// Where a value was read from: a cell, the shape it was read as, and the
 /// leaf.
@@ -82,6 +88,7 @@ pub(super) struct Pass<'a> {
     pub(super) fields: RefCell<BTreeMap<ValueId, Field>>,
     pub(super) source: &'a Program,
     pub(super) library: Library,
+    pub(super) take_sum: Option<FunctionId>,
     pub(super) cells: Option<CellLibrary>,
     pub(super) shapes: Shapes,
     /// The cells each cell value can be.
@@ -209,15 +216,16 @@ impl Pass<'_> {
         }
     }
 
-    /// Which of two naturals are known never to be objects: a constant
-    /// below half a word, or a number of a class that is.
-    fn immediate(&self, left: ValueId, right: ValueId) -> Option<natural::Immediate> {
-        let is_immediate = |value: ValueId| match self.divisors.get(&value) {
+    fn is_immediate(&self, value: ValueId) -> bool {
+        match self.divisors.get(&value) {
             Some(&Word::Constant(n)) => n < self.library.half,
             Some(&Word::Scalar(from)) => always_small(self.source.class(from), self.word_bits()),
             None => false,
-        };
-        match (is_immediate(left), is_immediate(right)) {
+        }
+    }
+
+    fn immediate(&self, left: ValueId, right: ValueId) -> Option<natural::Immediate> {
+        match (self.is_immediate(left), self.is_immediate(right)) {
             (true, true) => Some(natural::Immediate::Both),
             (true, false) => Some(natural::Immediate::Left),
             (false, true) => Some(natural::Immediate::Right),
@@ -237,6 +245,9 @@ impl Pass<'_> {
         output: &mut Program,
         mut report: Option<&mut crate::ir::Report>,
     ) {
+        if self.share_sums() {
+            self.take_sum = self.library.consuming_sum(output);
+        }
         self.sites = report.as_ref().map(|_| RefCell::default());
         for (id, function) in self.source.functions.iter_enumerated() {
             let Some(body) = function.body() else {
@@ -1183,6 +1194,10 @@ impl Pass<'_> {
             if deferred.remove(&at) || self.checked_words.is_immediate_claim(region, *op) {
                 continue;
             }
+            if let Some(count) = self.write_sum(b, &self.source.ops(region)[at..], results) {
+                deferred.extend(at + 1..=at + count);
+                continue;
+            }
             if let Some(taken) = self.find_destructure(&ops, at) {
                 deferred.extend(taken.claims.iter().skip(1).map(|&(place, _)| place));
                 let claimed: Vec<_> = taken.claims.iter().map(|&(_, value)| value).collect();
@@ -1206,6 +1221,68 @@ impl Pass<'_> {
         if let Some(terminator) = old.terminator {
             self.exit(b, region, terminator);
         }
+    }
+
+    fn write_sum(&self, b: &mut Builder, ops: &[Op], results: &[ValueId]) -> Option<usize> {
+        let helper = self.take_sum?;
+        let sum = self.sum_inputs(ops)?;
+        let value = Library::take_sum(b, helper, self.value(sum.left), self.value(sum.right));
+        self.mapped(results[0], value);
+        Some(sum.releases)
+    }
+
+    // On x86-64 the routine can cost more than three sites save.
+    fn share_sums(&self) -> bool {
+        self.library.get(Helper::Add).is_some()
+            && self
+                .source
+                .regions
+                .ids()
+                .flat_map(|r| {
+                    let ops = self.source.ops(r);
+                    (0..ops.len()).filter_map(move |i| self.sum_inputs(&ops[i..]))
+                })
+                .nth(3)
+                .is_some()
+    }
+
+    // Consume only releases placed by the claims pass. An immediate
+    // needs no release even when another use keeps it alive.
+    fn sum_inputs(&self, ops: &[Op]) -> Option<Sum> {
+        let [
+            Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            },
+            Op::Release { value },
+            rest @ ..,
+        ] = ops
+        else {
+            return None;
+        };
+        if self.source.class(*left) != Class::Natural || left == right {
+            return None;
+        }
+        let other = if value == left {
+            right
+        } else if value == right {
+            left
+        } else {
+            return None;
+        };
+        let releases = if matches!(rest.first(), Some(Op::Release { value }) if value == other) {
+            2
+        } else if self.is_immediate(*other) {
+            1
+        } else {
+            return None;
+        };
+        Some(Sum {
+            left: *left,
+            right: *right,
+            releases,
+        })
     }
 
     /// Whether the claim at `at` begins a run taking a cell apart: claims
@@ -1573,7 +1650,7 @@ impl Pass<'_> {
     fn call(
         &self,
         b: &mut Builder,
-        function: crate::ir::FunctionId,
+        function: FunctionId,
         olds: &[ValueId],
         results: &[ValueId],
     ) -> Vec<ValueId> {

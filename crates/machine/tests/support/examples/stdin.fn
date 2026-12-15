@@ -9,5 +9,5 @@ main!(host) -> (
   input = read.ok_or([])
   _ = host.stdout.write_all!(input)
   _ = host.stderr.write_all!(input)
-  host.exit!(U8.of_nat(input.len() + 4))
+  host.exit!(U8.wrap(input.len() + 4))
 )

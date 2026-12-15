@@ -16,9 +16,9 @@
 //! is what holds the claim.
 //!
 //! A parameter goes where every `Continue` of its loop hands it either
-//! itself or what started it. That can make another one so, a loop handing
-//! a parameter one it no longer carries, so it is asked again until nothing
-//! more goes.
+//! itself or what started it. A tag or an unused field of a sum may be the
+//! same constant written afresh on each edge. Removing one parameter can
+//! expose another, so repeat until nothing changes.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -109,9 +109,14 @@ impl Found {
                 continue;
             }
             let start = self.canonical(start);
+            let constant = source.constant_value(start);
             let steady = rounds.iter().all(|values| {
                 let passed = self.canonical(values[at]);
-                passed == param || passed == start
+                passed == param
+                    || passed == start
+                    || (constant.is_some()
+                        && source.class(start) == source.class(passed)
+                        && constant == source.constant_value(passed))
             });
             if steady {
                 self.same[param.index()] = Some(start);

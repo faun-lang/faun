@@ -566,9 +566,9 @@ impl Split {
             top,
         }: DivisionWords,
     ) -> Vec<ValueId> {
-        let (d, division) = match self.divisor(rebuild, b, right) {
-            Divisor::HalfWord(d) => (d, self.short(b, x, d)),
-            Divisor::Word(d) => (d, self.long(b, x, d, top)),
+        let d = match self.divisor(rebuild, b, right) {
+            Divisor::HalfWord(d) => (d, true),
+            Divisor::Word(d) => (d, false),
             Divisor::Wide => {
                 let y = self.words(rebuild, b, right, all);
                 if self.past_word(rebuild.source().class(right)) {
@@ -577,10 +577,51 @@ impl Split {
                 return self.wide_divided(b, op, x, &y, own);
             }
         };
+        let words = x.len();
+        if matches!(top, TopWord::BelowDivisor) {
+            return self.by_word(b, op, x, d, top);
+        }
+        let mut high = b.constant(W, 0);
+        for &word in &x[1..] {
+            high = b.binary(Binary::Or, high, word);
+        }
+        let zero = b.constant(W, 0);
+        let small = b.compare(Relation::Equal, high, zero);
+        // Where no word is set above the lowest, the lowest word's own.
+        b.if_(
+            small,
+            &vec![W; words],
+            |b| {
+                let mut answer = vec![b.binary(op, x[0], d.0)];
+                answer.resize_with(words, || b.constant(W, 0));
+                b.yield_(&answer);
+            },
+            |b| {
+                let mut answer = self.by_word(b, op, x, d, top);
+                answer.resize_with(words, || b.constant(W, 0));
+                b.yield_(&answer);
+            },
+        )
+    }
+
+    /// `x` divided by the word `d`, by short division where it fits half a
+    /// word and by long division otherwise.
+    fn by_word(
+        &self,
+        b: &mut Builder,
+        op: Binary,
+        x: &[ValueId],
+        (d, half): (ValueId, bool),
+        top: TopWord,
+    ) -> Vec<ValueId> {
         let ShortDivision {
             quotient,
             remainder: left,
-        } = division;
+        } = if half {
+            self.short(b, x, d)
+        } else {
+            self.long(b, x, d, top)
+        };
         if op == Binary::Div {
             return quotient;
         }

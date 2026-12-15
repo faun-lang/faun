@@ -4,4 +4,4 @@ unit : U16 -> U16
 unit(u) -> u
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(unit('😀').to_nat()))
+main!(host) -> host.exit!(U8.wrap(unit('😀').to_nat()))

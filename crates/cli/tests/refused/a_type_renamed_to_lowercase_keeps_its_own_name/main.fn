@@ -6,4 +6,4 @@ side(Circle(r)) -> r
 side(Square(s)) -> s
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(side(Square(2))))
+main!(host) -> host.exit!(U8.wrap(side(Square(2))))

@@ -9,6 +9,7 @@
 //! Barb does not prove termination.
 //! The machine tier chooses representations.
 
+mod absorbing;
 mod affine;
 mod arithmetic;
 mod ascii;
@@ -26,6 +27,7 @@ mod decimal;
 mod descent;
 mod destinations;
 mod downward;
+mod entered;
 mod evaluate;
 mod external_bounds;
 mod facts;
@@ -34,6 +36,7 @@ mod fingerprint;
 pub mod fixture;
 pub mod float;
 mod float_compare;
+mod float_ranges;
 mod floats;
 pub mod flow;
 mod forward;
@@ -45,6 +48,7 @@ mod indexed;
 mod inline;
 mod inplace;
 mod instances;
+mod interchange;
 mod lift;
 mod list_elements;
 pub mod list_flow;
@@ -61,6 +65,7 @@ mod pretty;
 mod program;
 mod ranges;
 mod repeat;
+mod repeated;
 mod returned_lengths;
 mod reversed;
 mod rotation;
@@ -106,6 +111,7 @@ pub use destinations::{Containment, DestinationCall, DestinationResult, Reset};
 pub use external_bounds::ExternalValueBounds;
 pub use facts::{Facts, Operation, SequenceOperation};
 pub use float_compare::FloatComparison;
+pub use float_ranges::{ExactSplit, FloatRanges};
 pub use prefix::SequenceEquality;
 pub use repeat::Repeated;
 pub use rotation::Rotation;

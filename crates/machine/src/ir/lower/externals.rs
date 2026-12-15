@@ -196,6 +196,7 @@ pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target
     barb::Target {
         word: routines.word(),
         longest: routines.length().high.unwrap_or(u64::MAX),
+        floats: routines.floats(),
         routines: declared
             .filter_map(|routine| {
                 Some(barb::RoutineBounds {

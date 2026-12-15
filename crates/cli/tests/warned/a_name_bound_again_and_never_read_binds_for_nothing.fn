@@ -8,4 +8,4 @@ counted(n) -> (
 )
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(counted(3)))
+main!(host) -> host.exit!(U8.wrap(counted(3)))

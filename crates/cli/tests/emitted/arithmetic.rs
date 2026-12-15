@@ -6,7 +6,7 @@
 
 use crate::support;
 use crate::support::emitted::{Emitted, Pattern, Stage};
-use faun_machine::ir::{Binary, Relation};
+use faun_machine::ir::{Binary, Class, Relation};
 
 /// `cells` splits each position of a list by a `width` nothing bounds.
 fn split_by_width(split: &str) -> Emitted {
@@ -272,7 +272,7 @@ fn natural_split_into_words_leaves_no_division_unread() {
 
         whole_bytes : (List(U8), Nat, Nat) -> Writer
         whole_bytes(out, bits, count)
-          if count >= 8 then whole_bytes(out.append(U8.of_nat(bits % 256)), bits / 256, count - 8)
+          if count >= 8 then whole_bytes(out.append(U8.wrap(bits % 256)), bits / 256, count - 8)
           else {out, bits, count}
 
         walk : (Nat, Nat, Writer) -> Writer
@@ -697,4 +697,118 @@ fn a_replaced_buffer_cannot_use_the_initial_extent() {
     );
     assert_eq!(grid.count(Pattern::Yield(246)), 1);
     assert_eq!(grid.count(Pattern::Yield(247)), 1);
+}
+
+/// `mixed` folds over `count` numbers, each a remainder by `n`: whether
+/// the walk takes `n` as at least one.
+fn divides_past_nought(count: &str) -> bool {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        &format!(
+            "
+            mixed : (Nat, Nat) -> Nat
+            mixed(n, m) -> List.range({count}).fold(0, |sum, at| (sum + at * 31 % n) % 65521)
+
+            main!(host) -> host.exit!(U8.wrap(mixed(host.args.len() % 50, host.args.len() % 40)))
+            "
+        ),
+    );
+    let walk = emitted.function("range_from.forward+List.fold.counted.asked");
+    let positive = Class::Bounded(barb::Bounds {
+        low: 1,
+        high: Some(49),
+    });
+    walk.params().contains(&positive)
+}
+
+/// A walk over `n * 8` numbers is entered only where `n` is past nought,
+/// so a remainder by `n` is below it.
+#[test]
+fn walk_over_multiple_of_divisor_divides_past_nought() {
+    assert!(divides_past_nought("n * 8"));
+}
+
+/// A walk over `m` numbers may run where `n` is nought.
+#[test]
+fn walk_over_count_apart_from_divisor_may_divide_by_nought() {
+    assert!(!divides_past_nought("m"));
+}
+
+/// `mixed` folds over `count` numbers on the 6502, each a remainder by `n`.
+fn narrow_walk(count: &str) -> Emitted {
+    Emitted::of_target(
+        Stage::Claims,
+        "mos6502-sim65",
+        &format!(
+            "
+            mixed : Nat -> Nat
+            mixed(n) -> List.range({count}).fold(0, |sum, at| (sum + at * 31 % n) % 65521)
+
+            main!(host) -> host.exit!(U8.wrap(mixed(Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(10))))
+            "
+        ),
+    )
+}
+
+/// The count of a walk standing for a list is checked against the longest
+/// list, so on a 16-bit machine `n * 8` bounds `n` to a word.
+#[test]
+fn checked_count_bounds_its_factor_on_a_narrow_machine() {
+    let emitted = narrow_walk("n * 8");
+    let bounded = Class::Bounded(barb::Bounds {
+        low: 1,
+        high: Some(8191),
+    });
+    let walk = emitted.function("range_from.forward+List.fold.counted.asked");
+    assert!(walk.params().contains(&bounded), "{walk:?}");
+    assert!(emitted.calls("seq.too_long") > 0);
+}
+
+/// A count already within the longest list is not checked.
+#[test]
+fn count_within_longest_list_is_not_checked() {
+    let emitted = narrow_walk("n % 12");
+    assert_eq!(emitted.calls("seq.too_long"), 0);
+}
+
+/// `spelled` makes a word of `length` letters on the 6502, each `letter`
+/// of a seed that may take two words and a position that takes one.
+fn spelled(stage: Stage, letter: &str) -> Emitted {
+    Emitted::of_target(
+        stage,
+        "mos6502-sim65",
+        &format!(
+            "
+            letter : (Nat, Nat) -> U8
+            letter(seed, at) -> {letter}
+
+            spelled : (Nat, Nat) -> Str
+            spelled(length, seed) -> Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or(\"\")
+
+            main!(host) -> (
+              n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(5)
+              host.println!(spelled(n % 12, n % 60000))
+              host.exit!(0)
+            )
+            "
+        ),
+    )
+}
+
+const DIVIDED: &str = "'a' + U8.wrap((seed * 31 + at * 17) % 26)";
+
+/// A term of a sum is worked out at its own width, not the sum's.
+#[test]
+fn term_of_a_wide_sum_is_held_at_its_own_width() {
+    let emitted = spelled(Stage::Claims, DIVIDED);
+    assert!(emitted.count(Pattern::Bounded(Binary::Mul, 187)) > 0);
+}
+
+/// A loop whose letters are remainders of two words, divided a word at a
+/// time where the high word is clear, makes room for every letter before
+/// it starts, as one writing the same letter each time does.
+#[test]
+fn loop_dividing_two_words_makes_room_before_it() {
+    let grown = |letter| spelled(Stage::Target, letter).count(Pattern::CallPrefix("seq.after"));
+    assert_eq!(grown(DIVIDED), grown("'a'"));
 }

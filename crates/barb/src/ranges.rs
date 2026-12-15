@@ -42,7 +42,7 @@ pub(super) fn analyze(
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
 ) -> Ranges {
-    let mut numeric = numeric(program, recognised, assumed);
+    let mut numeric = numeric(program, recognised, assumed, true);
     if assumed.word.is_some_and(|bits| bits >= 32) {
         numeric.reductions = sums::recognize(program, &numeric);
     }
@@ -61,7 +61,9 @@ pub(super) fn fields(
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
 ) -> Vec<Bounds> {
-    let numeric = numeric(program, recognised, assumed);
+    // Layout splitting can separate a list from the accumulator in its
+    // append routine. Use numeric element bounds only after that choice.
+    let numeric = numeric(program, recognised, assumed, false);
     let solved = match RELATIONAL_DOMAIN {
         RelationalDomain::Octagons => solve_fields::<Intervals>(&numeric),
         RelationalDomain::Pentagons => solve_fields::<Intervals<true, true>>(&numeric),
@@ -73,17 +75,21 @@ fn numeric(
     program: &Program,
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
+    numbers: bool,
 ) -> super::numeric::Numeric {
     let mut numeric = super::numeric::extract(program, recognised, assumed);
     if !matches!(RELATIONAL_DOMAIN, RelationalDomain::Octagons) {
-        numeric.limit_sequence_results(program);
+        numeric.limit_sequences(program);
         numeric.read_external_records(program, assumed);
         numeric.slices = super::pieces::analyze(program, &|id| recognised.sequences[id.index()]);
         // The 16-bit emitter spent more cycles on the additional conversions.
         numeric.text_lengths = assumed.word.is_none_or(|word| word >= 32);
         if numeric.text_lengths {
             numeric.returned_lengths = super::returned_lengths::infer(program, &numeric.slices);
-            numeric.list_elements = super::list_elements::ListElements::new(program);
+            numeric.list_elements = super::list_elements::ListElements::new(program, numbers);
+            if numbers {
+                numeric.all_below = super::ascii::all_below(program, &recognised.operations);
+            }
         }
     }
     numeric

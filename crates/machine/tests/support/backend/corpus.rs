@@ -67,7 +67,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
         "a name that leaves",
         "import std.host {Host}
          die! : (Host, Nat) => []
-         die!(host, n) -> host.exit!(U8.of_nat(n))
+         die!(host, n) -> host.exit!(U8.wrap(n))
          main! : Host => []
          main!(host) -> die!(host, 2)",
         2,
@@ -76,7 +76,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
         "a tag from a count",
         "import std.host {Host}
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(True.to_nat()))",
+         main!(host) -> host.exit!(U8.wrap(True.to_nat()))",
         1,
     ),
     (
@@ -88,7 +88,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
          below(0, Succ(_)) -> True
          below(Succ(a), Succ(b)) -> below(a, b)
          finish! : (Host, Bool, Nat) => []
-         finish!(host, True, n) -> host.exit!(U8.of_nat(n + n))
+         finish!(host, True, n) -> host.exit!(U8.wrap(n + n))
          finish!(host, False, _) -> host.exit!(0)
          main! : Host => []
          main!(host) -> (
@@ -106,7 +106,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
          below(0, Succ(_)) -> True
          below(Succ(a), Succ(b)) -> below(a, b)
          finish! : (Host, Bool, Nat) => []
-         finish!(host, True, n) -> host.exit!(U8.of_nat(n))
+         finish!(host, True, n) -> host.exit!(U8.wrap(n))
          finish!(host, False, _) -> host.exit!(7)
          main! : Host => []
          main!(host) -> (
@@ -150,7 +150,7 @@ macro_rules! ordering {
              pick(0) -> First
              pick(Succ(_)) -> Third
              main! : Host => []
-             main!(host) -> host.exit!(U8.of_nat(rank(pick(",
+             main!(host) -> host.exit!(U8.wrap(rank(pick(",
             $which,
             "))))"
         )
@@ -180,7 +180,7 @@ macro_rules! columns {
              rank(Eq) -> 1
              rank(Gt) -> 2
              main! : Host => []
-             main!(host) -> host.exit!(U8.of_nat(",
+             main!(host) -> host.exit!(U8.wrap(",
             $expected,
             "))"
         )
@@ -209,7 +209,7 @@ macro_rules! arithmetic {
                a = n + 8
                b = n + 1
                z = n - n
-               host.exit!(U8.of_nat(",
+               host.exit!(U8.wrap(",
             $expected,
             "))
              )
@@ -248,7 +248,7 @@ macro_rules! listed {
              main!(host) -> (
                n = 4 + small(host.argument_count)
                xs = [0, 1, 2, 3, n - 1]
-               host.exit!(U8.of_nat(",
+               host.exit!(U8.wrap(",
             $expected,
             "))
              )"
@@ -314,10 +314,10 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          main! : Host => []
          main!(host) -> (
            n = host.argument_count % 4
-           symbols = [Literal(U8.of_nat(n + 6))].concat([Match(n + 257, n + 32767), Literal(200)]).append(Match(3, 1))
+           symbols = [Literal(U8.wrap(n + 6))].concat([Match(n + 257, n + 32767), Literal(200)]).append(Match(3, 1))
            changed = symbols.put(2, Match(258, 32768)).reverse()
            same = symbols.reverse().reverse() == symbols & symbols != changed
-           host.exit!(U8.of_nat(symbols.fold(0, weigh) % 32 + changed.fold(0, weigh) % 32 + same.select(64, 0)))
+           host.exit!(U8.wrap(symbols.fold(0, weigh) % 32 + changed.fold(0, weigh) % 32 + same.select(64, 0)))
          )",
         &[1],
         &[25 + 23 + 64],
@@ -331,8 +331,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           x = U16.of_nat(host.argument_count * 1000 + 300)
-           host.exit!(U8.of_nat((x.shift_right(9) & 0x7f).to_nat()))
+           x = U16.wrap(host.argument_count * 1000 + 300)
+           host.exit!(U8.wrap((x.shift_right(9) & 0x7f).to_nat()))
          )",
         &[1],
         &[2],
@@ -366,7 +366,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          main!(host) -> (
            bits = 0x4008000000000000 + host.argument_count - 1
            field = bits / 0x10000000000000 % 2048
-           host.exit!(U8.of_nat(add(classify(field, bits % 0x10000000000000)) % 251))
+           host.exit!(U8.wrap(add(classify(field, bits % 0x10000000000000)) % 251))
          )",
         &[1],
         &[8],
@@ -388,7 +388,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
              more = n + 4
              count(more)
            )
-           host.exit!(U8.of_nat(answer))
+           host.exit!(U8.wrap(answer))
          )",
         &[1, 2],
         &[5, 99],
@@ -410,7 +410,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            a = if r is Ok(v) & v < 25 then v else 1
            b = if (r, n) is (Ok(_), 2) then 2 else 3
            c = if [n, n + 1] is [*_, last] then last else 0
-           host.exit!(U8.of_nat(a + b + c))
+           host.exit!(U8.wrap(a + b + c))
          )",
         &[1, 2, 3],
         &[1 + 3 + 2, 20 + 2 + 3, 1 + 3 + 4],
@@ -432,7 +432,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            n = host.argument_count
            listed = if n > 1 then [n] else []
            answer = first_or(listed, 7)
-           host.exit!(U8.of_nat(answer))
+           host.exit!(U8.wrap(answer))
          )",
         &[1, 2],
         &[7, 20],
@@ -465,7 +465,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            found = if merged is [_, ==n, *_] then 100 else 0
            tried = if n > 1 then Ok(n) else Err(Gone)
            answer = second + found + either(Err(Gone), tried) * 10
-           host.exit!(U8.of_nat(answer))
+           host.exit!(U8.wrap(answer))
          )",
         &[1, 2],
         &[12, 122],
@@ -499,7 +499,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          main!(host) -> (
            n = host.argument_count
            answer = picked([1, n + 1, 0, 7]) + picked([0, 5])
-           host.exit!(U8.of_nat(answer))
+           host.exit!(U8.wrap(answer))
          )",
         &[1, 2],
         &[29, 12],
@@ -534,7 +534,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            shape = if n > 1 then Square(n) else Dot
            counted = sized([n]) + sized([])
            answer = area(shape) + counted
-           host.exit!(U8.of_nat(answer))
+           host.exit!(U8.wrap(answer))
          )",
         &[1, 2],
         &[11, 105],
@@ -567,7 +567,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            text = if n > 1 then \"x\" else \"5\"
            tried = parsed(True, text).ok_or(9) + parsed(False, text).ok_or(9)
            answer = tried + scaled(4, n - 1)
-           host.exit!(U8.of_nat(answer))
+           host.exit!(U8.wrap(answer))
          )",
         &[1, 2],
         &[17, 53],
@@ -580,7 +580,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         "import std.host {Host}
 
          fail! : (Host, Nat) => []
-         fail!(host, status) -> host.exit!(U8.of_nat(status))
+         fail!(host, status) -> host.exit!(U8.wrap(status))
 
          port! : (Host, Str) => Nat
          port!(host, text) -> (
@@ -597,7 +597,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
              2 | 3 then 4
              _ then fail!(host, 5)
            )
-           host.exit!(U8.of_nat(n + p + m))
+           host.exit!(U8.wrap(n + p + m))
          )",
         &[1, 2, 3, 4],
         &[2, 8, 6, 5],
@@ -617,7 +617,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
              count = count + 5
              count
            ) else 2
-           host.exit!(U8.of_nat(count + label))
+           host.exit!(U8.wrap(count + label))
          )",
         &[1, 2],
         &[12, 45],
@@ -633,7 +633,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          main! : Host => []
          main!(host) -> (
            n = host.argument_count % 4
-           host.exit!(U8.of_nat(held(threaded(n)) + held(shared(n)) * 2 + held(strings(n)) * 4 + held(past(n)) * 8))
+           host.exit!(U8.wrap(held(threaded(n)) + held(shared(n)) * 2 + held(strings(n)) * 4 + held(past(n)) * 8))
          )
 
          held : Bool -> Nat

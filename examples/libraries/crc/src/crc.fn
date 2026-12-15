@@ -68,7 +68,7 @@ Adler32 : (U64, U64).(
   resume : U32 -> Adler32
   resume(value) -> (
     whole = value.to_nat()
-    Adler32((U64.of_nat(whole % 65536 % 65521), U64.of_nat(whole / 65536 % 65521)))
+    Adler32((U64.wrap(whole % 65536 % 65521), U64.wrap(whole / 65536 % 65521)))
   )
   expect Adler32.resume(adler32("Wiki".to_utf8())).update("pedia".to_utf8()).value() == 0x11e60398
 
@@ -80,7 +80,7 @@ Adler32 : (U64, U64).(
   # The Adler-32 of every byte folded in. `adler` is left as it was, so
   # more may be folded in after.
   value : Adler32 -> U32
-  value(Adler32((low, high))) -> U32.of_nat(high.to_nat() * 65536 + low.to_nat())
+  value(Adler32((low, high))) -> U32.wrap(high.to_nat() * 65536 + low.to_nat())
   expect Adler32.empty.update("Wikipedia".to_utf8()).value() == 0x11e60398
 )
 
@@ -114,7 +114,7 @@ lookup(slice, index) -> crc_table.get(slice * 256 + (index.to_nat() & 0xff)).ok_
 # a zero byte more.
 crc_table : List(U32)
 crc_table = (
-  first = List.range(256).map(|n| crc_entry(U32.of_nat(n), 8))
+  first = List.range(256).map(|n| crc_entry(U32.wrap(n), 8))
   crc_slices(first, first, 7)
 )
 
@@ -155,7 +155,7 @@ expect adler32(List.repeat(255, 20000)) == 0x9f51d664
 # Split updates, or a checksum resumed, give the whole message's
 # checksum, wherever they split.
 expect (
-  message = List.range(300).map(U8.of_nat)
+  message = List.range(300).map(U8.wrap)
   [0, 1, 7, 8, 9, 255, 299, 300].all(|n|
     Crc32.empty.update(message.take(n)).update(message.drop(n)).value() == crc32(message)
       & Adler32.empty.update(message.take(n)).update(message.drop(n)).value() == adler32(message)

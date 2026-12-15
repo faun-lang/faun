@@ -61,7 +61,7 @@ timer_keys = 4294967296
 
 # Later than any deadline: no operation is waiting with one.
 forever : U64
-forever = U64.of_nat(18446744073709551615)
+forever = U64.wrap(18446744073709551615)
 
 # What a slot says of a descriptor.
 readable : Nat
@@ -290,11 +290,11 @@ quiet = spent(enrolled(polling, 5), 5, readable + writable)
 
 # A timer at a millisecond, and that receive, giving up at two.
 waiting : Polling(Str)
-waiting = pend(timed(quiet, U64.of_nat(1000000), "tick"), 5, Receiving(64, U64.of_nat(2000000), "read"), U64.of_nat(2000000))
+waiting = pend(timed(quiet, U64.wrap(1000000), "tick"), 5, Receiving(64, U64.wrap(2000000), "read"), U64.wrap(2000000))
 
 # Without the timer.
 untimely : Polling(Str)
-untimely = pend(quiet, 5, Receiving(64, U64.of_nat(2000000), "read"), U64.of_nat(2000000))
+untimely = pend(quiet, 5, Receiving(64, U64.wrap(2000000), "read"), U64.wrap(2000000))
 
 expect step_said(poller_step(polling)) == "idle"
 expect step_said(poller_step(waiting)) == "timed"
@@ -310,11 +310,11 @@ expect step_said(poller_step(reported(waiting, [Readable(7)]))) == "timed"
 expect step_said(poller_step(pend(unpend(readied(reported(untimely, [Readable(5), Writable(5)]), []), 5, readable), 5, Receiving(64, U64.zero, "again"), U64.zero))) == "timed"
 expect step_said(poller_step(pend(unpend(readied(reported(untimely, [Readable(5), Writable(5)]), []), 5, readable), 5, Sending([1], U64.zero, "send"), U64.zero))) == "perform 5"
 expect step_said(poller_due(waiting, U64.zero)) == "wait 1000000"
-expect step_said(poller_due(waiting, U64.of_nat(1000000))) == "fire tick"
-expect step_said(poller_due(waiting, U64.of_nat(1500000))) == "fire tick"
-expect step_said(poller_due(untimely, U64.of_nat(1500000))) == "wait 500000"
-expect step_said(poller_due(untimely, U64.of_nat(2000000))) == "expire 5"
-expect step_said(poller_due(unpend(untimely, 5, 0), U64.of_nat(2000000))) == "idle"
+expect step_said(poller_due(waiting, U64.wrap(1000000))) == "fire tick"
+expect step_said(poller_due(waiting, U64.wrap(1500000))) == "fire tick"
+expect step_said(poller_due(untimely, U64.wrap(1500000))) == "wait 500000"
+expect step_said(poller_due(untimely, U64.wrap(2000000))) == "expire 5"
+expect step_said(poller_due(unpend(untimely, 5, 0), U64.wrap(2000000))) == "idle"
 # Waiting only for a stop is waiting; once asked, the stop is passed back
 # first, and nothing is left.
 expect step_said(poller_step(watching(polling, "stop"))) == "timed"

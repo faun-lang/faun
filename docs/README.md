@@ -58,6 +58,8 @@ not needed.
 ### Design explorations
 
 - [Concurrency](design/concurrency.md)
+- [Documentation websites](design/documentation.md): `faun docs`, what a
+  page shows, and how a library publishes one
 - [Specializing by ownership](design/ownership-specialization.md)
 - [Lookups that cannot miss](design/lookups-that-cannot-miss.md): bindings
   proved not to fail, explored and not pursued

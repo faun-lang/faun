@@ -101,7 +101,7 @@ impl Lowering<'_> {
         locals: &Locals,
         statics: &[Option<Fact>],
     ) -> ReturnValue<LoweredValue> {
-        if let Some(tag) = self.ascii_test(function, arguments, statics) {
+        if let Some(tag) = self.ascii_test(expr, function, arguments, statics) {
             return ReturnValue::Value(LoweredValue::One(
                 b.constant(self.width(expr), u64::from(self.barb.tag(tag))),
             ));
@@ -185,33 +185,22 @@ impl Lowering<'_> {
                 let args = self.call_arguments(function, arguments, locals);
                 return ReturnValue::Value(LoweredValue::One(b.float(*float, &args)));
             }
-            &Callee::Detected {
-                float,
-                function: body,
-                available,
-            } => {
+            &Callee::Detected { float, fallback } => {
                 let args = self.call_arguments(function, arguments, locals);
-                let required = b.parameter_classes(body).to_vec();
-                let class = Class::fixed(float.format.bits());
-                let available = b.call(available, &[])[0];
-                let result = b.if_(
-                    available,
-                    &[class],
-                    |b| {
-                        let fused = b.float(float, &args);
-                        b.yield_(&[fused]);
-                    },
-                    |b| {
-                        let args: Vec<_> = args
-                            .iter()
-                            .zip(&required)
-                            .map(|(&arg, &required)| met(b, arg, required))
-                            .collect();
-                        let called = b.call(body, &args)[0];
-                        let called = met(b, called, class);
-                        b.yield_(&[called]);
-                    },
-                )[0];
+                let split =
+                    self.splits
+                        .exact_split(expr)
+                        .map_or(super::fused::Split::Tested, |split| {
+                            super::fused::Split::Proven {
+                                product: split.product.and_then(|local| {
+                                    match locals[local.index()].as_ref()?.values() {
+                                        &[product] => Some(product),
+                                        _ => None,
+                                    }
+                                }),
+                            }
+                        });
+                let result = super::fused::fused(b, float, &args, fallback, split);
                 return ReturnValue::Value(LoweredValue::One(result));
             }
             &Callee::WideFloat(routine) => {
@@ -381,15 +370,27 @@ impl Lowering<'_> {
             &Callee::AsLength(checked) => {
                 let args = self.call_arguments(function, arguments, locals);
                 let number = args[0];
-                if let Some((most, fail)) = checked {
+                let held = b.class(number);
+                let within = |most| {
+                    held.facts()
+                        .and_then(|facts| facts.high)
+                        .is_some_and(|high| high <= most)
+                };
+                if let Some((most, fail)) = checked.filter(|&(most, _)| !within(most)) {
+                    // A number a word holds is compared as one.
+                    let class = if held.fits(Class::Word, b.word()) {
+                        Class::Word
+                    } else {
+                        Class::Natural
+                    };
                     let lowered = b.constant(Class::Word, most);
-                    let most = b.convert(Class::Natural, lowered);
-                    let wide = if b.class(number) == Class::Natural {
+                    let most = b.convert(class, lowered);
+                    let number = if held == class {
                         number
                     } else {
-                        b.convert(Class::Natural, number)
+                        b.convert(class, number)
                     };
-                    let past = b.compare(Relation::Less, most, wide);
+                    let past = b.compare(Relation::Less, most, number);
                     b.fail_if(past, fail);
                 }
                 let class = self.width(expr);
@@ -891,8 +892,9 @@ impl Lowering<'_> {
         for terms in coefficient_runs(&affine.terms, class) {
             let term = self.affine_term(b, locals, terms, &mut steps);
             result = Some(result.map_or(term, |lowered| {
+                let class = steps.next_of(b, barb::Operation::Add, [lowered, term]);
                 self.arithmetic()
-                    .lower(b, barb::Operation::Add, steps.next(), lowered, term)
+                    .lower(b, barb::Operation::Add, class, lowered, term)
             }));
         }
         if affine.constant != 0 || result.is_none() {
@@ -923,17 +925,22 @@ impl Lowering<'_> {
         let mut value = Self::scalar(locals, first.atom);
         for term in rest {
             let addend = Self::scalar(locals, term.atom);
-            value = arithmetic.lower(b, barb::Operation::Add, steps.next(), value, addend);
+            let class = steps.next_of(b, barb::Operation::Add, [value, addend]);
+            value = arithmetic.lower(b, barb::Operation::Add, class, value, addend);
         }
         match first.coefficient {
             1 => value,
             // Preserve the primitive operation already present in x+x.
             // Machine simplification can make fixed-width doubling a
             // shift, while runtime naturals retain their cheaper add.
-            2 => arithmetic.lower(b, barb::Operation::Add, steps.next(), value, value),
+            2 => {
+                let class = steps.next_of(b, barb::Operation::Add, [value, value]);
+                arithmetic.lower(b, barb::Operation::Add, class, value, value)
+            }
             scale => {
                 let coefficient = b.constant(width(barb::Bounds::at(scale)), scale);
-                arithmetic.lower(b, barb::Operation::Mul, steps.next(), value, coefficient)
+                let class = steps.next_of(b, barb::Operation::Mul, [value, coefficient]);
+                arithmetic.lower(b, barb::Operation::Mul, class, value, coefficient)
             }
         }
     }
@@ -994,6 +1001,30 @@ impl Steps {
             self.whole
         } else {
             self.whole.down_to_zero()
+        }
+    }
+
+    /// The next class, or below it where `op` of `args` is at most `high`
+    /// short of the last.
+    fn next_of(&mut self, b: &Builder, op: barb::Operation, args: [ValueId; 2]) -> Class {
+        let class = self.next();
+        if self.left == 0 {
+            return class;
+        }
+        let [x, y] = args.map(|value| b.class(value).facts().and_then(|facts| facts.high));
+        let high = match op {
+            barb::Operation::Add => x.zip(y).and_then(|(x, y)| x.checked_add(y)),
+            barb::Operation::Mul => x.zip(y).and_then(|(x, y)| x.checked_mul(y)),
+            _ => None,
+        };
+        match (class, high) {
+            (Class::Bounded(bounds), Some(high)) if bounds.high.is_some_and(|most| high < most) => {
+                Class::Bounded(barb::Bounds {
+                    low: 0,
+                    high: Some(high),
+                })
+            }
+            _ => class,
         }
     }
 }

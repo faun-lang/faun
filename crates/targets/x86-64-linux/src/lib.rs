@@ -11,11 +11,38 @@ mod vdso;
 use faun_machine::ir::Program;
 use faun_machine::ir::natural::Heap;
 use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning};
-use faun_x86_64::{FramePointers, Options};
+use faun_x86_64::{FramePointers, Level, Options};
 use system::{Linux, SignalStack};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct X86_64Linux;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct X86_64Linux {
+    pub level: Level,
+}
+
+/// As `--help` shows the default target: by name, with any level but the
+/// default.
+impl std::fmt::Debug for X86_64Linux {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("X86_64Linux")?;
+        if self.level != Level::DEFAULT {
+            write!(f, " at {}", self.level.name())?;
+        }
+        Ok(())
+    }
+}
+
+/// The target at the default level, x86-64-v3. A processor older than
+/// that runs an image built with `--level x86-64-v1`.
+pub const X86_64_LINUX: X86_64Linux = X86_64Linux {
+    level: Level::DEFAULT,
+};
+
+const LEVELS: [&dyn Target; 4] = [
+    &X86_64Linux { level: Level::V1 },
+    &X86_64Linux { level: Level::V2 },
+    &X86_64Linux { level: Level::V3 },
+    &X86_64Linux { level: Level::V4 },
+];
 
 impl Target for X86_64Linux {
     fn call_abi(&self) -> faun_machine::targets::CallAbi {
@@ -51,8 +78,16 @@ impl Target for X86_64Linux {
             blocks: faun_machine::ir::block::Native::Moves(
                 faun_machine::ir::block::Placement::Shared,
             ),
-            ..faun_x86_64::INSTRUCTIONS
+            ..faun_x86_64::instructions(self.level)
         }
+    }
+
+    fn level(&self) -> Option<&'static str> {
+        Some(self.level.name())
+    }
+
+    fn levels(&self) -> &'static [&'static dyn Target] {
+        &LEVELS
     }
 
     fn tuning(&self) -> Tuning {
@@ -73,11 +108,10 @@ impl Target for X86_64Linux {
         };
         let mut program = program.clone();
         let mut linux = linux_for(&mut program);
-        let program = &program;
         let options = Options { frame_pointers };
-        let code = faun_x86_64::generate(program, options, &mut linux)
+        let code = faun_x86_64::generate(&mut program, options, &mut linux)
             .expect("accepted machine IR has a valid x86 selected allocation");
-        elf::image(&code, program, symbols)
+        elf::image(&code, &program, symbols)
     }
 
     fn image_file(&self) -> ImageFile {

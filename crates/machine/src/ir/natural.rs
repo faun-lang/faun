@@ -26,7 +26,7 @@ use heap::{
 pub(super) use heap::{
     CellBlocks, KeptHeap, KeptRuns, RunsHeap, SizeWord, block_bytes, most_block_bytes,
 };
-pub(super) use large::LARGE_BYTES;
+pub(super) use large::{LARGE_BYTES, PAGE};
 mod owned;
 use owned::allocator;
 mod operations;
@@ -298,6 +298,20 @@ impl Counting {
         });
     }
 
+    /// [`Self::give`] for a leaf a list or cell held, which may be a value
+    /// laid out before the program runs, as the `Bottom` a swap leaves is:
+    /// its count, the immortal one, is left as it is without a call.
+    pub(super) fn give_held(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
+        self.count_through(b, object.at, object.count, Claim::Give, |b| {
+            let refs = b.load(Width::Word, object.at, object.count);
+            let immortal = number(b, self.immortal);
+            let held = eq(b, refs, immortal);
+            b.unless(held, |b| {
+                b.call(last, &[object.passed]);
+            });
+        });
+    }
+
     /// The fallback handles invalid, immortal, and last references.
     fn count_through(
         self,
@@ -476,6 +490,51 @@ impl Library {
                 b.call(last, &[object.passed]);
             }
         }
+    }
+
+    pub(super) fn consuming_sum(&self, p: &mut Program) -> Option<FunctionId> {
+        let add = self.get(Helper::Add)?;
+        if self.small_paths == SmallPaths::Call {
+            return None;
+        }
+        let f = declare(p, "nat.take_sum", &[A, A], &[A]);
+        p.define(f, |b, args| {
+            let sum = b.call_one(add, args);
+            self.release_value(b, args[1]);
+            self.release_value(b, args[0]);
+            b.ret(&[sum]);
+        });
+        Some(f)
+    }
+
+    // The carry and either tag lead to the same call. On the other path
+    // both operands are immediate, so neither has a claim to release.
+    pub(super) fn take_sum(
+        b: &mut Builder<'_>,
+        helper: FunctionId,
+        a: ValueId,
+        c: ValueId,
+    ) -> ValueId {
+        let x = b.convert(W, a);
+        let y = b.convert(W, c);
+        let sum = add(b, x, y);
+        let over = lt(b, sum, x);
+        let both = b.binary(Binary::Or, x, y);
+        let named = is_object(b, both);
+        let named = b.convert(W, named);
+        let slow = add(b, named, over);
+        b.if_(
+            slow,
+            &[A],
+            |b| {
+                let result = b.call_one(helper, &[a, c]);
+                b.yield_(&[result]);
+            },
+            |b| {
+                let result = b.convert(A, sum);
+                b.yield_(&[result]);
+            },
+        )[0]
     }
 
     /// Inlining saves a call, which is most of the work for a loop counter.

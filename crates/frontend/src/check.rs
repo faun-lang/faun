@@ -170,6 +170,58 @@ use render::{TypeNames, TypePair, show, show_pair};
 pub(crate) fn written(ty: Ty, symbols: &Symbols) -> String {
     show(ty, &TypeNames::new(symbols))
 }
+/// A definition's inferred type as a signature writes it, with its variables
+/// named `a`, `b`, … in the order they appear and its bounds in a `where`.
+#[must_use]
+pub fn written_scheme(scheme: &InferredScheme, symbols: &Symbols) -> String {
+    let mut names = TypeNames::new(symbols);
+    let quantified: Vec<Ty> = scheme
+        .variables
+        .iter()
+        .map(|variable| variable.to_type())
+        .collect();
+    let mut appearing = |ty: Ty| {
+        appearance(ty, &quantified, &mut names.letters);
+    };
+    appearing(scheme.ty);
+    for bound in &scheme.bounds {
+        appearing(bound.owner);
+        appearing(bound.ty);
+    }
+    let shown = show(scheme.ty, &names);
+    let bounds: Vec<String> = scheme
+        .bounds
+        .iter()
+        .map(|bound| {
+            let owner = show(bound.owner, &names);
+            let member = symbols.text(bound.member);
+            format!("{owner}.{member} : {}", show(bound.ty, &names))
+        })
+        .collect();
+    if bounds.is_empty() {
+        shown
+    } else {
+        format!("{shown} where {}", bounds.join(", "))
+    }
+}
+
+/// The quantified variables in `ty`, in the order a reader meets them.
+fn appearance(ty: Ty, quantified: &[Ty], seen: &mut Vec<Ty>) {
+    if quantified.contains(&ty) && !seen.contains(&ty) {
+        seen.push(ty);
+    }
+    // A row's tail is written `*`, so it needs no letter.
+    let tail = match ty.view() {
+        View::Variants(_, tail) | View::Record(_, tail) => tail,
+        _ => None,
+    };
+    for part in ty.parts() {
+        if Some(part) != tail {
+            appearance(part, quantified, seen);
+        }
+    }
+}
+
 use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, substitute};
 use unimported::SuspectTag;
 

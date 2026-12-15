@@ -1,8 +1,8 @@
 error: this call needs `foo` at larger and larger types
-  --> a_bound_asking_its_own_method_again_at_a_larger_type.fn:11:37
+  --> a_bound_asking_its_own_method_again_at_a_larger_type.fn:11:35
    |
-11 | main!(host) -> host.exit!(U8.of_nat(B(1).foo(B(2))))
-   |                                     ^^^^^^^^^^^^^^
+11 | main!(host) -> host.exit!(U8.wrap(B(1).foo(B(2))))
+   |                                   ^^^^^^^^^^^^^^
    |
    = note: each `foo` needs another, through its `where`
    = help: write the bound with types no larger than the method's own

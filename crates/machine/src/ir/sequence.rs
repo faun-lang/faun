@@ -411,7 +411,7 @@ impl Library {
                     let bytes = number(b, offset);
                     let leaf = byte_offset(b, place, bytes);
                     let known = b.load(Width::Word, leaf, Offset::Words(0));
-                    self.claims.release(b, kind, known, last);
+                    self.claims.release_replaced(b, kind, known, last);
                 }
                 b.yield_(&[buffer]);
             },
@@ -446,24 +446,23 @@ impl Library {
         element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
     ) -> [ValueId; 2] {
-        let own = self.routines[&(Growth::Replace, key(element))];
+        let grow = self.grows[&(Placed::AtEnd, key(element))];
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
         let one = number(b, 1);
         let alone = b.compare(Relation::Equal, refs, one);
-        let zero = number(b, 0);
+        assert!(element.claims().next().is_none());
         let owned = b.if_(
             alone,
             &[A, W],
             |b| b.yield_(&[buffer, start]),
             |b| {
-                let fresh = b.call_one(own, &[buffer, start, len, zero]);
-                let front = self.started(
-                    b,
-                    element,
-                    BufferSlice::new(buffer, start, len),
-                    fresh,
-                    zero,
-                );
+                // Scalar copies have no claim range. As in reserved,
+                // ask the doubling helper for half the final length.
+                let rounded = b.binary(Binary::Add, len, one);
+                let half = b.shift(W, super::Direction::Down, rounded, 1);
+                let fresh = b.call_one(grow, &[buffer, start, len, half]);
+                let capacity = element.header().capacity(b, fresh, self.word_bits);
+                let front = b.binary(Binary::Sub, capacity, len);
                 b.yield_(&[fresh, front]);
             },
         );

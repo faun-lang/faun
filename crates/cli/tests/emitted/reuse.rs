@@ -368,11 +368,9 @@ fn loop_replacing_elements_reads_the_count_once() {
     );
     let walk = emitted.function("walk");
     assert!(walk.count(COUNT) > 0, "{walk:?}");
-    assert_eq!(
-        walk.count_in_loops(Pattern::CallPrefix("seq.own")),
-        0,
-        "{walk:?}"
-    );
+    // The shared path copies directly after the entry test. Calling
+    // seq.own would test the same claim count again and double capacity.
+    assert_eq!(walk.count(Pattern::CallPrefix("seq.own")), 0, "{walk:?}");
     assert_eq!(walk.count_in_loops(COUNT), 0, "{walk:?}");
 }
 

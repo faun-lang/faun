@@ -1,7 +1,7 @@
 //! Arithmetic on numbers wider than a 16-bit or a 32-bit word answers on
 //! every target what it does where a word holds them.
 
-use crate::support::{MACHINES, Package, Ran, faun};
+use crate::support::{MACHINES, Package, Ran, faun, runs_with_baseline};
 
 struct Step {
     faun: &'static str,
@@ -97,21 +97,16 @@ fn folds_wide_arithmetic_alike_on_every_target() {
                     .to_string()
             })
             .collect();
-        for target in MACHINES {
+        for run in runs_with_baseline(&MACHINES) {
             let Ran {
                 status,
                 stdout,
                 stderr,
-            } = faun(
-                &["run", "--target", target],
-                &package.entry(),
-                &[&len.to_string()],
-                b"",
-            );
+            } = faun(&run, &package.entry(), &[&len.to_string()], b"");
             assert_eq!(
                 (status, stdout.trim()),
                 (Some(0), expected.join(" ").as_str()),
-                "{target}, {len}: {stderr}"
+                "{run:?}, {len}: {stderr}"
             );
         }
     }
@@ -205,7 +200,7 @@ const OPERATIONS: [Operation; 21] = [
         rust: |a, b, _| (b % (1 << 32)).wrapping_mul(a).into(),
     },
     Operation {
-        faun: "[a, b, a + b].fold(U64.of_nat(s), |t, x| t * 31 + x)",
+        faun: "[a, b, a + b].fold(U64.wrap(s), |t, x| t * 31 + x)",
         rust: |a, b, s| {
             [a, b, a.wrapping_add(b)]
                 .into_iter()
@@ -290,16 +285,16 @@ fn computes_u64_edges_alike_on_x86_64_and_wasm32() {
         let mut args = vec![shift.to_string()];
         args.extend(edges.iter().cloned());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        for target in ["x86_64-linux", "wasm32-wasi"] {
+        for run in runs_with_baseline(&["x86_64-linux", "wasm32-wasi"]) {
             let Ran {
                 status,
                 stdout,
                 stderr,
-            } = faun(&["run", "--target", target], &package.entry(), &args, b"");
+            } = faun(&run, &package.entry(), &args, b"");
             assert_eq!(
                 (status, stdout.trim()),
                 (Some(0), expected.join("\n").as_str()),
-                "{target}, shift {shift}: {stderr}"
+                "{run:?}, shift {shift}: {stderr}"
             );
         }
     }

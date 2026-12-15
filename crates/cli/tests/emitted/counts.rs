@@ -155,6 +155,7 @@ fn row_read_from_borrowed_list_is_borrowed() {
     assert_eq!(counts(&sum), 0, "{sum:?}");
 }
 
+/// Read the root separately so the builder and fold cannot fuse.
 /// The key is read from a cell the function borrows.
 #[test]
 fn nat_read_from_borrowed_cell_is_borrowed() {
@@ -171,7 +172,14 @@ fn nat_read_from_borrowed_cell_is_borrowed() {
         deepest(Leaf) -> 0
         deepest(Node(left, key, right)) -> deepest(left).max(key).max(deepest(right))
 
-        main!(host) -> host.exit!(U8.wrap(deepest(build(host.args.len() + 3, 3))))
+        main!(host) -> (
+          tree = build(host.args.len() + 3, 3)
+          root = tree is (
+            Leaf then 0
+            Node(_, key, _) then key
+          )
+          host.exit!(U8.wrap(root + deepest(tree)))
+        )
         ",
     );
     let deepest = emitted.function("deepest");
@@ -210,4 +218,57 @@ fn value_is_released_after_its_last_use() {
         measured.has_before(Pattern::Release, Pattern::CallPrefix("spun")),
         "{measured:?}"
     );
+}
+
+/// Piles moved round by swapping each top for `Bottom`, a constant laid out
+/// before the program runs, and putting it on the next pile; `filler` is
+/// what the swap leaves, and `kept` whether the top moves or is dropped.
+fn swapped_piles(filler: &str, kept: &str) -> String {
+    format!(
+        "
+    Pile : [Bottom, Disk(Nat, Pile)]
+
+    moved : (List(Pile), Nat, Nat) -> List(Pile)
+    moved(piles, 0, _) -> piles
+    moved(piles, n, at) -> (
+      (top, piles) = piles.swap(at % 3, {filler})
+      moved(piles.put((at + 1) % 3, {kept}), n - 1, at + 1)
+    )
+
+    size : Pile -> Nat
+    size(Bottom) -> 0
+    size(Disk(_, rest)) -> 1 + size(rest)
+
+    main!(host) -> (
+      read = host.stdin.read_to_end!()
+      n = read.ok_or([]).len()
+      piles = moved([Disk(1, Bottom), Bottom, Bottom], n, 0)
+      host.println!(piles.map(size).sum().to_str())
+      host.exit!(0)
+    )
+    "
+    )
+}
+
+/// The out-of-line releases a run of `moves` moves calls.
+fn releases(source: &str, moves: usize) -> u64 {
+    let package = crate::support::Package::new("swapped", source);
+    let called = crate::support::run_counting_calls(&package.entry(), &vec![b'.'; moves]);
+    assert_eq!(called.status, 0, "{called:?}");
+    called.calls_to("nat.release")
+}
+
+/// Giving up a list element that is a constant, the `Bottom` a swap left,
+/// leaves its count as it is without a call.
+#[test]
+fn constant_released_inline() {
+    let source = swapped_piles("Bottom", "top");
+    assert_eq!(releases(&source, 20), releases(&source, 10));
+}
+
+/// A last claim still goes to the routine that frees the block.
+#[test]
+fn last_claim_released_by_call() {
+    let source = swapped_piles("Disk(at, Bottom)", "Disk(at, Bottom)");
+    assert!(releases(&source, 20) >= releases(&source, 10) + 10);
 }

@@ -1,0 +1,139 @@
+//! Where a definition's source is read online: the URL of the package's
+//! directory at its release tag. It is given, or derived on GitHub from the
+//! Actions environment or the git remote and a tag on the checked-out
+//! commit. A site whose source has no known address links to none.
+
+use std::env;
+use std::path::{Component, Path};
+use std::process::Command;
+
+use super::definitions::Lines;
+
+#[derive(Debug)]
+pub(crate) struct SourceLinks {
+    /// The package's directory, which a module's path is read from.
+    root: std::path::PathBuf,
+    /// The package's directory online, without a final `/`.
+    url: String,
+}
+
+impl SourceLinks {
+    pub(crate) fn given(root: &Path, url: &str) -> Self {
+        Self {
+            root: canonical(root),
+            url: url.trim_end_matches('/').to_owned(),
+        }
+    }
+
+    /// The package's directory in its GitHub repository, at the tag the
+    /// checkout is on.
+    pub(crate) fn derived(root: &Path) -> Option<Self> {
+        let top = git(root, &["rev-parse", "--show-toplevel"])?;
+        let repository = repository(root)?;
+        let tag = tag(root)?;
+        let within = relative(&canonical(root), &canonical(Path::new(&top)))?;
+        let url = format!("{repository}/blob/{tag}/{within}");
+        Some(Self::given(root, &url))
+    }
+
+    /// The URL of `lines` of the module at `file`, if it is in the package.
+    pub(crate) fn link(&self, file: &Path, lines: Lines) -> Option<String> {
+        let path = relative(&canonical(file), &self.root)?;
+        let Lines { first, last } = lines;
+        Some(format!("{}/{path}#L{first}-L{last}", self.url))
+    }
+}
+
+/// `path` made absolute, where it exists.
+fn canonical(path: &Path) -> std::path::PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// `path` below `base`, with `/` between its parts, or `None` outside it.
+fn relative(path: &Path, base: &Path) -> Option<String> {
+    let below = path.strip_prefix(base).ok()?;
+    let parts: Option<Vec<&str>> = below
+        .components()
+        .map(|component| match component {
+            Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect();
+    Some(parts?.join("/"))
+}
+
+fn repository(root: &Path) -> Option<String> {
+    if let (Ok(server), Ok(name)) = (env::var("GITHUB_SERVER_URL"), env::var("GITHUB_REPOSITORY")) {
+        return Some(format!("{server}/{name}"));
+    }
+    github_url(&git(root, &["remote", "get-url", "origin"])?)
+}
+
+fn tag(root: &Path) -> Option<String> {
+    if env::var("GITHUB_REF_TYPE").is_ok_and(|kind| kind == "tag") {
+        return env::var("GITHUB_REF_NAME").ok();
+    }
+    git(root, &["describe", "--tags", "--exact-match", "HEAD"])
+}
+
+/// The web address of a GitHub remote, written as HTTPS or SSH.
+fn github_url(remote: &str) -> Option<String> {
+    let path = remote
+        .strip_prefix("https://github.com/")
+        .or_else(|| remote.strip_prefix("git@github.com:"))
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))?;
+    let path = path.trim_end_matches('/');
+    Some(format!(
+        "https://github.com/{}",
+        path.strip_suffix(".git").unwrap_or(path)
+    ))
+}
+
+fn git(directory: &Path, arguments: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(arguments)
+        .output()
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    output.status.success().then(|| text.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_github_remotes() {
+        for remote in [
+            "https://github.com/faun-lang/base64.git",
+            "https://github.com/faun-lang/base64",
+            "git@github.com:faun-lang/base64.git",
+            "ssh://git@github.com/faun-lang/base64.git",
+        ] {
+            assert_eq!(
+                github_url(remote).as_deref(),
+                Some("https://github.com/faun-lang/base64"),
+                "{remote}"
+            );
+        }
+        assert_eq!(github_url("https://gitlab.com/someone/base64.git"), None);
+    }
+
+    #[test]
+    fn links_lines_of_modules_in_the_package() {
+        let sources = SourceLinks::given(
+            Path::new("/work/src"),
+            "https://example.com/blob/v1.0.0/src/",
+        );
+        let lines = Lines { first: 4, last: 6 };
+        assert_eq!(
+            sources
+                .link(Path::new("/work/src/codec/table.fn"), lines)
+                .as_deref(),
+            Some("https://example.com/blob/v1.0.0/src/codec/table.fn#L4-L6")
+        );
+        assert_eq!(sources.link(Path::new("/elsewhere/table.fn"), lines), None);
+    }
+}

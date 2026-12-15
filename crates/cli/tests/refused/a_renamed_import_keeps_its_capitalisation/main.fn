@@ -2,4 +2,4 @@ import shapes {boxed: Make}
 import std.host {Host}
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(Make(1).len()))
+main!(host) -> host.exit!(U8.wrap(Make(1).len()))

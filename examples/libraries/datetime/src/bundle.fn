@@ -102,7 +102,7 @@ quoted(text) -> "\"".concat(text.split("\\").join("\\\\").split("\"").join("\\\"
 identifier : Str -> Str
 identifier(name) -> (
   bytes = name.to_utf8()
-  spelled = bytes.enumerate().map(|(at, byte)| spelled_byte(byte, bytes.get(at + 1).ok_or(U8.of_nat(0))))
+  spelled = bytes.enumerate().map(|(at, byte)| spelled_byte(byte, bytes.get(at + 1).ok_or(U8.wrap(0))))
   collapsed(spelled.join(""))
 )
 

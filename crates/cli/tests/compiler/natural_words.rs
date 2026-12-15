@@ -99,7 +99,7 @@ fn index_below_length() {
         )
 
         walk : List(U8) -> Nat
-        walk(input) -> step(input, U64.of_nat(0), 0)
+        walk(input) -> step(input, U64.wrap(0), 0)
         ",
     );
 }
@@ -134,7 +134,7 @@ fn count_to_stop() {
         step : (List(U8), Nat, Nat) -> Nat
         step(input, at, total) -> (
           if at >= input.len() return total
-          step(input, at + 1, total + spread(U64.of_nat(0), input.get(at).ok_or(0).to_nat()))
+          step(input, at + 1, total + spread(U64.wrap(0), input.get(at).ok_or(0).to_nat()))
         )
 
         walk : List(U8) -> Nat
@@ -179,7 +179,7 @@ fn table_symbol() {
         step : (List(U8), Nat, Nat) -> Nat
         step(input, at, total) -> (
           if at >= input.len() return total
-          step(input, at + 1, total + symbol_of(input.get(at).ok_or(0).to_nat() * 20, U64.of_nat(0)))
+          step(input, at + 1, total + symbol_of(input.get(at).ok_or(0).to_nat() * 20, U64.wrap(0)))
         )
 
         walk : List(U8) -> Nat
@@ -309,7 +309,7 @@ fn count_below_constant_and() {
         step : (List(U8), Nat, Nat) -> Nat
         step(input, at, total) -> (
           if at >= input.len() return total
-          step(input, at + 1, total + agree(input, at, U64.of_nat(0)).to_nat())
+          step(input, at + 1, total + agree(input, at, U64.wrap(0)).to_nat())
         )
 
         walk : List(U8) -> Nat
@@ -330,23 +330,23 @@ fn negate_in_word() {
         step : (List(U8), Nat, U64, U64) -> U64
         step(input, at, word, total) -> (
           if at >= input.len() return total
-          next = word * 6364136223846793005 + U64.of_nat(input.get(at).ok_or(0).to_nat())
+          next = word * 6364136223846793005 + U64.wrap(input.get(at).ok_or(0).to_nat())
           step(input, at + 1, next, total + (next & (0 - next)))
         )
 
         walk : List(U8) -> U64
-        walk(input) -> step(input, 0, U64.of_nat(1), U64.of_nat(0))
+        walk(input) -> step(input, 0, U64.wrap(1), U64.wrap(0))
         ",
         r"
         step : (List(U8), Nat, U64, U64) -> U64
         step(input, at, word, total) -> (
           if at >= input.len() return total
-          next = word * 6364136223846793005 + U64.of_nat(input.get(at).ok_or(0).to_nat())
+          next = word * 6364136223846793005 + U64.wrap(input.get(at).ok_or(0).to_nat())
           step(input, at + 1, next, total + (next & (!next + 1)))
         )
 
         walk : List(U8) -> U64
-        walk(input) -> step(input, 0, U64.of_nat(1), U64.of_nat(0))
+        walk(input) -> step(input, 0, U64.wrap(1), U64.wrap(0))
         ",
     );
 }

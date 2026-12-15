@@ -100,6 +100,7 @@ pub(super) fn walk<D: Domain>(
 
 #[derive(Clone, Copy, Debug)]
 enum Defined {
+    Rest(Var),
     Copy(Var),
     Operation(Operation, Var, Var),
 }
@@ -324,7 +325,26 @@ impl<D: Domain> FunctionWalk<'_, D> {
             self.relate(level, term);
         }
         self.record(term.expr, self.state.values[level]);
-        true
+        self.checked_length(term, level)
+    }
+
+    /// A length checked goes no further, so what it checked is within
+    /// the check, as is each number it was worked out from.
+    fn checked_length(&mut self, term: &Term, level: Var) -> bool {
+        let Kind::Call(call) = &term.kind else {
+            return true;
+        };
+        let &[checked] = &call.args[..] else {
+            return true;
+        };
+        if !matches!(
+            self.numeric.functions[call.callee].evaluation,
+            Evaluation::Capped(_)
+        ) || call.recognition.arithmetic.is_some()
+        {
+            return true;
+        }
+        self.narrow(checked, self.state.values[level]) && self.backward()
     }
 
     fn sum_step(&mut self, statement: &Statement) -> Option<Bounds> {
@@ -730,7 +750,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 self.result_record = record
                     .as_ref()
                     .map(|record| Rc::new(Record::of(record.ctor, record.fields.clone())));
-                self.constant_element_lengths(term.expr);
+                self.constant_elements(term.expr);
                 *value
             }
             Kind::Build {
@@ -763,7 +783,19 @@ impl<D: Domain> FunctionWalk<'_, D> {
             }
             Kind::Call(call) => {
                 self.site = term.expr;
-                self.call(call, after)
+                // Still visit the call. The same body can serve both proved
+                // and unproved callers, and all inputs must reach it.
+                let result = self.call(call, after);
+                if let Some(&Some((limit, yes))) = self.numeric.all_below.get(call.callee)
+                    && self
+                        .elements(call.args[0])
+                        .and_then(|e| e.high)
+                        .is_some_and(|high| high < limit)
+                {
+                    result.and(Bounds::at(yes))
+                } else {
+                    result
+                }
             }
             Kind::Match {
                 on,
@@ -800,11 +832,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 _,
             ) => operation(op, tags, stored[0], stored[1]),
             (None, Some(op)) => {
-                self.sequence_element_lengths(callee, op, args);
+                self.sequence_elements(callee, op, args);
                 self.sequence(op, &stored)
             }
-            // A list length bound cannot impose a new constraint on the
-            // original number.
             (None, None)
                 if let Evaluation::Capped(cap) = &self.numeric.functions[callee].evaluation =>
             {
@@ -967,6 +997,16 @@ impl<D: Domain> FunctionWalk<'_, D> {
             inputs.from_itself = true;
             let values = &mut inputs.values;
             for (at, &atom) in atoms.iter().enumerate() {
+                // A recursive walk on its own tail introduces no new
+                // elements. Only the other callers supply their range.
+                if matches!(self.defined[atom], Some(Defined::Rest(source)) if source == at)
+                    && self.numeric.functions[called].entry_inputs.is_none()
+                {
+                    if inputs.records.len() <= at {
+                        inputs.records.resize(at + 1, None);
+                    }
+                    inputs.records[at] = Some(Rc::new(Record::list(Bounds::NOTHING)));
+                }
                 if atom == at {
                     values[at] = Bounds::NOTHING;
                 } else if self.no_more(atom, at) && !values[at].is_nothing() {
@@ -1270,7 +1310,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     offset = total;
                     source = from;
                 }
-                Defined::Operation(..) => break,
+                Defined::Operation(..) | Defined::Rest(_) => break,
             }
         }
         (source, offset)
@@ -1656,6 +1696,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 let stored = self.state.values[at];
                 let holds = match self.defined[at] {
                     Some(Defined::Copy(from)) => self.narrow(from, stored),
+                    Some(Defined::Operation(Operation::Mul, a, b)) if a == b => {
+                        self.narrow(a, crate::backward::square_root(stored))
+                    }
                     Some(Defined::Operation(op, a, b)) => crate::backward::operands(
                         op,
                         stored,
@@ -1665,7 +1708,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     .is_none_or(|bounds| {
                         self.narrow(a, bounds.first) && self.narrow(b, bounds.second)
                     }),
-                    None => true,
+                    None | Some(Defined::Rest(_)) => true,
                 };
                 if !holds {
                     return false;
@@ -1707,6 +1750,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.implied.resize(self.state.values.len(), None);
         self.records.resize(self.state.values.len(), None);
         self.defined.resize(self.state.values.len(), None);
+        self.remember_tail(on, arm, level);
         self.exact.resize(self.state.values.len(), None);
         // Only a tag-valued bound distinguishes constructors.
         match arm.test {
@@ -1777,8 +1821,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                         .and_then(|fields| fields.get(at))
                         .copied()
                         .or(within)
-                        .or_else(|| self.bound_element(on, arm, at))
-                        .unwrap_or_else(|| self.fields[slot].unwrap_or(Bounds::NOTHING));
+                        .unwrap_or_else(|| self.slot_bounds(on, arm, at, slot));
                     tags.map_or(built, |count| {
                         built.and(Bounds {
                             low: 0,

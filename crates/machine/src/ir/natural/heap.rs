@@ -1288,6 +1288,24 @@ impl KeptHeap {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn claimed_mapping(self, mapping: &[u8]) -> bool {
+        let memory = Memory {
+            globals: mapping,
+            base: 0,
+            word: self.word,
+        };
+        // A skipped line still holds the zeros supplied by map.
+        let start = if memory.word(0) == Some(0) {
+            super::large::LINE
+        } else {
+            0
+        };
+        memory
+            .word(start + size64(self.word))
+            .is_some_and(|count| self.is_claimed(count))
+    }
+
     /// Whether a block whose count is `count` holds a claim a release may
     /// give up.
     #[cfg(any(test, feature = "test-support"))]
@@ -1342,14 +1360,7 @@ pub fn live_objects(
     let mapped = evaluation
         .mappings
         .values()
-        .filter(|mapping| {
-            let count = mapping.get(kept.word..2 * kept.word).map(|bytes| {
-                let mut value = [0; 8];
-                value[..kept.word].copy_from_slice(bytes);
-                u64::from_le_bytes(value)
-            });
-            count.is_some_and(|count| kept.is_claimed(count))
-        })
+        .filter(|mapping| kept.claimed_mapping(mapping))
         .count();
     runs.into_iter()
         .map(|(start, end)| memory.claimed_blocks(start, end, kept))

@@ -38,7 +38,7 @@ fn compares_converted_number_after_walk_and_print() {
           n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
           v = List.repeat(U16.wrap(0), n).min().ok_or(U16.wrap(0))
           host.println!("${v}")
-          w = if U16.of_nat(n) == 0 then 0 else 1
+          w = if U16.wrap(n) == 0 then 0 else 1
           host.println!("${w}")
           host.exit!(0)
         )
@@ -59,13 +59,13 @@ fn comparisons_at(width: &str) -> String {
     format!(
         r#"
           host.println!("{width}")
-          a{width} = if {width}.of_nat(n) == 0 then 0 else 1
+          a{width} = if {width}.wrap(n) == 0 then 0 else 1
           walked{width} = List.repeat({width}.wrap(0), n % 3).min().ok_or({width}.wrap(0))
           host.println!("${{a{width}}} ${{walked{width}}}")
-          b{width} = if {width}.of_nat(n) != 0 then 0 else 1
+          b{width} = if {width}.wrap(n) != 0 then 0 else 1
           grown{width} = [n, n + 1].map(|each| each + 1)
           host.println!("${{b{width}}} ${{grown{width}.len()}}")
-          held{width} = {width}.of_nat(n + 1)
+          held{width} = {width}.wrap(n + 1)
           c{width} = if held{width} == 0 then 0 else 1
           host.println!("${{c{width}}} ${{held{width}}}")"#
     )

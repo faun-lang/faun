@@ -19,7 +19,7 @@ written(i, n, bytes) -> (
 digits : (Nat, List(U8)) -> List(U8)
 digits(value, bytes) -> (
   front = if value >= 10 then digits(value / 10, bytes) else bytes
-  front.append(U8.of_nat(value % 10) + '0')
+  front.append(U8.wrap(value % 10) + '0')
 )
 
 digest : Str -> Nat
