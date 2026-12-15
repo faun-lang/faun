@@ -1580,7 +1580,7 @@ fn an_absorbing_state_must_keep_its_fields_and_skip_no_call() {
 
 #[test]
 fn expands_a_fold_only_over_a_short_known_sequence() {
-    for length in [1, 4, 5] {
+    for length in [1, 4, 8, 9] {
         let (mut p, w) = walks();
         let main = p.declare("main", &[w.nat], w.nat);
         p.define(main, |b, args| {
@@ -1593,7 +1593,7 @@ fn expands_a_fold_only_over_a_short_known_sequence() {
         p.set_entry(main);
         crate::normalize_with_limits(&mut p, crate::InlineLimits::default());
         validate(&p).unwrap();
-        assert_eq!(callees(&p, main).contains(&w.total), length > 4);
+        assert_eq!(callees(&p, main).contains(&w.total), length > 8);
         let n = |i| crate::tests::nat(&p, w.nat, i);
         assert_eq!(run(&p, main, vec![n(3)], &mut vec![]), n(3 * (length + 1)));
     }
@@ -1689,4 +1689,42 @@ fn keeps_a_zip_that_reads_the_remaining_input_when_it_stops() {
     crate::inplace::in_place(&mut p);
     validate(&p).unwrap();
     assert!(callees(&p, p.entry()).contains(&zip));
+}
+
+#[test]
+fn a_short_fold_can_choose_its_next_accumulator_in_two_arms() {
+    let (mut p, w) = walks();
+    let fold = p.declare("count", &[w.list, w.nat], w.nat);
+    p.define(fold, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            b.match_(fields[0], w.nat, |b, tag, _| {
+                let next = if tag == w.zero {
+                    args[1]
+                } else {
+                    b.con(w.succ, &[args[1]])
+                };
+                b.call(fold, &[fields[1], next])
+            })
+        })
+    });
+    let main = p.declare("main", &[w.nat], w.nat);
+    p.define(main, |b, args| {
+        let mut list = b.con(w.nil, &[]);
+        for _ in 0..8 {
+            list = b.con(w.cons, &[args[0], list]);
+        }
+        let zero = b.con(w.zero, &[]);
+        b.call(fold, &[list, zero])
+    });
+    p.set_entry(main);
+    crate::normalize_with_limits(&mut p, crate::InlineLimits::default());
+    validate(&p).unwrap();
+    assert!(!callees(&p, main).contains(&fold));
+    let n = |i| crate::tests::nat(&p, w.nat, i);
+    for (input, answer) in [(0, 0), (1, 8)] {
+        assert_eq!(run(&p, main, vec![n(input)], &mut vec![]), n(answer));
+    }
 }
