@@ -206,10 +206,8 @@ fn tree_replaced_in_a_loop_is_built_in_cells() {
     assert_eq!(cost.printed(), "24600");
 }
 
-/// `build` chooses a node's constructor after building its children, so
-/// each arm stores the two cells built before the branch.
 #[test]
-fn tree_whose_constructor_is_chosen_in_a_branch_is_built_in_a_region() {
+fn choosing_the_constructor_after_the_children_needs_no_region() {
     let cost = expression_program(
         "
         build : (Nat, U32) -> Expr
@@ -221,7 +219,9 @@ fn tree_whose_constructor_is_chosen_in_a_branch_is_built_in_a_region() {
         )
         ",
     );
-    assert_in_a_region(&cost);
+    assert_eq!(cost.calls_to("build+value"), NODES * STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("region.bump"), 0, "{cost:?}");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
     assert_eq!(cost.printed(), "130000");
 }
 
