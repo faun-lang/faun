@@ -11,4 +11,4 @@ f(xs) -> (
 )
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(f([1, 2])))
+main!(host) -> host.exit!(U8.wrap(f([1, 2])))

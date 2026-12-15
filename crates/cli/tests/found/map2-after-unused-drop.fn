@@ -19,7 +19,7 @@ main! : Host => []
 main!(host) -> (
   n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
   v66 = [List.repeat(0, 0), *(
-    b79 = U8.of_nat(h0(List.repeat(Ok(U16.wrap(0)), 8), 0))
+    b79 = U8.wrap(h0(List.repeat(Ok(U16.wrap(0)), 8), 0))
     List.repeat(List.repeat(0, 0), 0)
   ).drop(h0(List.repeat(Ok(U16.wrap(0)), 0), n))]
   v124 = List.range(1).map(|x126| U32.wrap(1)).map2(List.repeat(A0, n), |x127, x128| x127).sum()

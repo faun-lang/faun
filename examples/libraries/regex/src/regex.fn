@@ -372,7 +372,7 @@ anywhere(dfa, alphabet, bytes, at, entry, anchored) -> (
 # matches. Only the start of the text, where the pattern begins with `^`.
 started : (Dfa, Alphabet, List(U8), Nat, Nat, List(U64), Bool) -> (Dfa, List(U64))
 started(dfa, alphabet, bytes, at, entry, found, anchored) -> (
-  found = if entry % 2 == 1 & (!anchored | at == 0) then found.append(U64.of_nat(at)) else found
+  found = if entry % 2 == 1 & (!anchored | at == 0) then found.append(U64.wrap(at)) else found
   if at == 0 | entry == dead return (dfa, found)
   byte = bytes.get(at - 1).ok_or(0)
   next = dfa.table.get(entry - entry % 2 + byte.to_nat()).ok_or(0).to_nat()
@@ -420,7 +420,7 @@ complete(dfa) -> dfa.nodes.len() <= ahead
 # so never dies, and `starts_in` does not look.
 starts_in : (List(U32), List(U8), Nat, U32, List(U64)) -> List(U64)
 starts_in(table, bytes, at, entry, found) -> (
-  found = if (entry & 1) != 0 then found.append(U64.of_nat(at)) else found
+  found = if (entry & 1) != 0 then found.append(U64.wrap(at)) else found
   if at == 0 return found
   before = at - 1
   byte = bytes.get(before).ok_or(0)
@@ -626,14 +626,14 @@ every = (!U64.zero, !U64.zero, !U64.zero, !U64.zero)
 
 # The bytes from `low` to `high`, both included.
 span : (U8, U8) -> Bytes
-span(low, high) -> List.range(high.to_nat() + 1).drop(low.to_nat()).fold(nothing, |set, byte| with(set, U8.of_nat(byte)))
+span(low, high) -> List.range(high.to_nat() + 1).drop(low.to_nat()).fold(nothing, |set, byte| with(set, U8.wrap(byte)))
 
 single : U8 -> Bytes
 single(byte) -> with(nothing, byte)
 
 with : (Bytes, U8) -> Bytes
 with((a, b, c, d), byte) -> (
-  bit = U64.of_nat(1).shift_left(byte.to_nat() % 64)
+  bit = U64.wrap(1).shift_left(byte.to_nat() % 64)
   byte.to_nat() / 64 is (
     0 then (a | bit, b, c, d)
     1 then (a, b | bit, c, d)
@@ -650,7 +650,7 @@ holds((a, b, c, d), byte) -> (
     2 then c
     _ then d
   )
-  (word.shift_right(byte.to_nat() % 64) & U64.of_nat(1)) != U64.zero
+  (word.shift_right(byte.to_nat() % 64) & U64.wrap(1)) != U64.zero
 )
 
 union : (Bytes, Bytes) -> Bytes
@@ -667,7 +667,7 @@ without((a, b, c, d), (e, f, g, h)) -> (a & !e, b & !f, c & !g, d & !h)
 partition : List(Bytes) -> List(Nat)
 partition(sets) -> (
   (_, classes) = List.range(256).fold((Map.empty, []), |(seen, classes), byte| (
-    key = sets.map(|set| holds(set, U8.of_nat(byte)))
+    key = sets.map(|set| holds(set, U8.wrap(byte)))
     seen.get(key) is (
       Ok(class) then (seen, classes.append(class))
       Err(_) then (seen.insert(key, seen.len()), classes.append(seen.len()))
@@ -682,7 +682,7 @@ alphabet_of : List(Nat) -> Alphabet
 alphabet_of(classes) -> (
   width = classes.fold(0, |most, class| most.max(class + 1))
   members = List.range(256).fold(List.repeat([], width), |members, byte| (
-    members.update(classes.get(byte).ok_or(0), |bytes| bytes.append(U8.of_nat(byte)))
+    members.update(classes.get(byte).ok_or(0), |bytes| bytes.append(U8.wrap(byte)))
   ))
   {classes, representatives: members.map(|bytes| bytes.first().ok_or(0)), members}
 )
@@ -835,7 +835,7 @@ escaped_spec(bytes, at) -> (
       if digits.len() != 2 return Err({at, problem: BadEscape})
       value is Ok(value) else return Err({at, problem: BadEscape})
       if value >= 0x80 return Err({at, problem: Unsupported})
-      Ok(({ascii: single(U8.of_nat(value)), others: False, listed: []}, at + 3))
+      Ok(({ascii: single(U8.wrap(value)), others: False, listed: []}, at + 3))
     )
     _ if byte < 0x80 & !byte.is_ascii_letter() & !byte.is_digit() then held(single(byte), at)
     _ then Err({at, problem: BadEscape})
@@ -955,9 +955,9 @@ spanned(_, _) -> Err(BadRange)
 # The one byte a set holds.
 lone : Bytes -> Result(U8, [BadRange])
 lone(set) -> (
-  held = List.range(128).filter(|byte| holds(set, U8.of_nat(byte)))
+  held = List.range(128).filter(|byte| holds(set, U8.wrap(byte)))
   held is [byte] else return Err(BadRange)
-  Ok(U8.of_nat(byte))
+  Ok(U8.wrap(byte))
 )
 
 # No backtracking: forty bytes and ten thousand that fail at the end cost

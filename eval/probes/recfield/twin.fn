@@ -26,11 +26,11 @@ pushed : (Sales, Nat) -> Sales
 pushed({ids, letters, ends, quantities, prices}, i) -> (
   letters = spelled(letters, size(i), i)
   {
-    ids: ids.append(U32.of_nat(i * 7919 % 100000)),
+    ids: ids.append(U32.wrap(i * 7919 % 100000)),
     letters,
-    ends: ends.append(U32.of_nat(letters.len())),
-    quantities: quantities.append(U8.of_nat(1 + i % 5)),
-    prices: prices.append(U16.of_nat(100 + i * 31 % 9900)),
+    ends: ends.append(U32.wrap(letters.len())),
+    quantities: quantities.append(U8.wrap(1 + i % 5)),
+    prices: prices.append(U16.wrap(100 + i * 31 % 9900)),
   }
 )
 

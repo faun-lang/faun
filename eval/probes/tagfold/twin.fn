@@ -32,7 +32,7 @@ pushed({tags, keys, messages, letters}, i) -> i % 8 is (
   4..6 then {tags: tags.append(1), keys: keys.append(letter(i, 1)), messages, letters}
   _ then (
     letters = spelled(letters, size(i), i)
-    message = {from: U32.of_nat(i * 7919 % 100000), end: U32.of_nat(letters.len())}
+    message = {from: U32.wrap(i * 7919 % 100000), end: U32.wrap(letters.len())}
     {tags: tags.append(2), keys, messages: messages.append(message), letters}
   )
 )

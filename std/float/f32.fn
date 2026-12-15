@@ -31,7 +31,7 @@ F32 : U32.(
   # as, so a codec that writes floats as bits gets every number back exactly
   # and every NaN back canonical. See also `of_bits`.
   to_bits : F32 -> U32
-  to_bits(F32(word)) -> U32.of_nat(observe(binary32, U32.to_nat(word)))
+  to_bits(F32(word)) -> U32.wrap(observe(binary32, U32.to_nat(word)))
   expect F32.to_bits(1.5) == 0x3fc00000
   expect F32.of_bits(0xffc00001).to_bits() == 0x7fc00000
 
@@ -472,7 +472,7 @@ fused32(F32(x), F32(y), F32(z)) ->
   F32(U32.wrap(fused(binary32, U64.wrap(x), U64.wrap(y), U64.wrap(z))))
 
 wrap32 : Nat -> F32
-wrap32(pattern) -> F32(U32.of_nat(pattern))
+wrap32(pattern) -> F32(U32.wrap(pattern))
 
 wrap32_result : Result(Nat, [Malformed]) -> Result(F32, [Malformed])
 wrap32_result(Ok(pattern)) -> Ok(wrap32(pattern))

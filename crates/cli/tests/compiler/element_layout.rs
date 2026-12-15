@@ -20,7 +20,7 @@ const SYMBOLS: &str = r#"
     gather(0, _, symbols) -> symbols
     gather(Succ(left), x, symbols) if x % 3 == 0 then
       gather(left, (x * 5 + 1) % 4096, symbols.append(Match(x % 256 + 3, x * 9 % 32768 + 1)))
-    gather(Succ(left), x, symbols) -> gather(left, (x * 5 + 1) % 4096, symbols.append(Literal(U8.of_nat(x % 256))))
+    gather(Succ(left), x, symbols) -> gather(left, (x * 5 + 1) % 4096, symbols.append(Literal(U8.wrap(x % 256))))
 
     weight : List(Symbol) -> Nat
     weight(symbols) -> symbols.fold(0, |total, symbol| symbol is (
@@ -140,7 +140,7 @@ fn small_tags_pack_tightly() {
             write_gathering_program(
                 "Symbol",
                 "Match(x % 256 + 3, x % 32768 + 1)",
-                "Literal(U8.of_nat(x))",
+                "Literal(U8.wrap(x))",
                 "weigh(total, symbol)",
             )
         ),
@@ -149,8 +149,8 @@ fn small_tags_pack_tightly() {
         "element-layout-words",
         &write_gathering_program(
             "U32",
-            "U32.of_nat((x % 256 + 3) * 65536 + x % 32768 + 1)",
-            "U32.of_nat(x % 256)",
+            "U32.wrap((x % 256 + 3) * 65536 + x % 32768 + 1)",
+            "U32.wrap(x % 256)",
             "if symbol < 65536 then total + symbol.to_nat() else total + symbol.shift_right(16).to_nat() + (symbol & 0xffff).to_nat()",
         ),
     );

@@ -57,7 +57,7 @@ combine(_, _, _) -> Err(Unreadable)
 # they flow, so nothing translates one tag into another on the way up.
 resolve : (Str, Signals) -> Result(U32, [Missing, Unreadable])
 resolve(token, signals) -> Nat.from_str(token)
-  .map_ok(|numeral| U32.of_nat(numeral) & mask)
+  .map_ok(|numeral| U32.wrap(numeral) & mask)
   .or_else(|_| signals.get(token))
 
 solved : (Rules, Str) -> Result(Nat, _)

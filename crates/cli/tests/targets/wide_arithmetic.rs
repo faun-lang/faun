@@ -200,7 +200,7 @@ const OPERATIONS: [Operation; 21] = [
         rust: |a, b, _| (b % (1 << 32)).wrapping_mul(a).into(),
     },
     Operation {
-        faun: "[a, b, a + b].fold(U64.of_nat(s), |t, x| t * 31 + x)",
+        faun: "[a, b, a + b].fold(U64.wrap(s), |t, x| t * 31 + x)",
         rust: |a, b, s| {
             [a, b, a.wrapping_add(b)]
                 .into_iter()

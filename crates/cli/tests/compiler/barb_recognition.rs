@@ -30,7 +30,7 @@ fn recognizes_rotations_by_equation() {
               moved = value * 2.pow(amount % 8)
               moved % 256 + moved / 256
             )
-            main!(host) -> host.exit!(U8.of_nat(turn(host.args.len() % {modulus}, host.args.len())))
+            main!(host) -> host.exit!(U8.wrap(turn(host.args.len() % {modulus}, host.args.len())))
         "
             ),
         );
@@ -72,12 +72,12 @@ fn every_bit_count() -> Package {
             "leading_zeros",
             "leading_ones",
         ] {
-            write!(calls, " + {word}.of_nat(n).{method}()").unwrap();
+            write!(calls, " + {word}.wrap(n).{method}()").unwrap();
         }
     }
     Package::new(
         "every-bit-count",
-        &format!("main!(host) -> (\n  n = host.args.len()\n  host.exit!(U8.of_nat(0{calls}))\n)"),
+        &format!("main!(host) -> (\n  n = host.args.len()\n  host.exit!(U8.wrap(0{calls}))\n)"),
     )
 }
 
@@ -143,7 +143,7 @@ fn recognizes_written_bit_counts() {
 
         main!(host) -> (
           n = host.args.len()
-          host.exit!(U8.of_nat(weight(U32.of_nat(n)) + lowest(U32.of_nat(n)) + clear_above(U16.of_nat(n))))
+          host.exit!(U8.wrap(weight(U32.wrap(n)) + lowest(U32.wrap(n)) + clear_above(U16.wrap(n))))
         )
     ",
     );
@@ -210,7 +210,7 @@ fn near_misses_run_their_bodies() {
     );
     write!(
         source,
-        "main!(host) -> (\n  w = U32.of_nat(host.args.len() + 0x57fff)\n  host.exit!(U8.of_nat({sum} + clearing(w, 0)))\n)"
+        "main!(host) -> (\n  w = U32.wrap(host.args.len() + 0x57fff)\n  host.exit!(U8.wrap({sum} + clearing(w, 0)))\n)"
     )
     .unwrap();
     let package = Package::new("near-bit-counts", &source);
@@ -566,7 +566,7 @@ index : Note -> Nat
 at : Nat -> Note
 {at}at(_) -> H
 
-main!(host) -> host.exit!(U8.of_nat(index(at(host.args.len())) + index(at(host.args.len() + 3))))
+main!(host) -> host.exit!(U8.wrap(index(at(host.args.len())) + index(at(host.args.len() + 3))))
 "
     );
     let optimized = optimize_package(&Package::new(name, &source));

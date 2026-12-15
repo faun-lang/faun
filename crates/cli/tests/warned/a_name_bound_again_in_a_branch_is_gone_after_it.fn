@@ -9,4 +9,4 @@ clamped(n, limit) -> (
 )
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(clamped(9, 5)))
+main!(host) -> host.exit!(U8.wrap(clamped(9, 5)))

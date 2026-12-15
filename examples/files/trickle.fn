@@ -43,5 +43,5 @@ made!(Ok(target), source, output) -> (
 main! : Host => []
 main!(host) -> (
   copied = copy!(host.files, host.stdout)
-  host.exit!(U8.of_nat(copied.ok_or(1)))
+  host.exit!(U8.wrap(copied.ok_or(1)))
 )

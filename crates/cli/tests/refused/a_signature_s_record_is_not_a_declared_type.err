@@ -1,13 +1,13 @@
 error: mismatched types
-  --> a_signature_s_record_is_not_a_declared_type.fn:14:42
+  --> a_signature_s_record_is_not_a_declared_type.fn:14:40
    |
 10 | x_of : {x: Nat, *} -> Nat
    | ------------------------- function defined here
 ...
-14 | main!(host) -> host.exit!(U8.of_nat(x_of(Point.of(1, 2))))
-   |                                     ---- ^^^^^^^^^^^^^^ expected one type, found another
-   |                                     |
-   |                                     this function needs another type
+14 | main!(host) -> host.exit!(U8.wrap(x_of(Point.of(1, 2))))
+   |                                   ---- ^^^^^^^^^^^^^^ expected one type, found another
+   |                                   |
+   |                                   this function needs another type
    |
    = note: expected `{x: Nat, *}`
               found `Point`

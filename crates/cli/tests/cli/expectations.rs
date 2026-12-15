@@ -376,7 +376,7 @@ fn failed_comparison_shows_both() {
            tripled = double(3) + 3
            tripled < 9
          )
-         expect U8.of_nat(250) + 10 >= 255
+         expect U8.wrap(250) + 10 >= 255
          expect Level.of_nat(1) == Level.of_nat(2)
          expect [Level.of_nat(1)] == []
          expect double(1) == 2 & double(2) == 5",
@@ -517,11 +517,11 @@ fn a_standard_module_is_imported_under_std() {
 fn wide_words_bitwise() {
     let package = Package::new(
         "wide-words",
-        "expect U64.of_nat(1).shift_left(63).rotate_left(1) == 1
-         expect U64.of_nat(1).rotate_right(1) == 0x8000000000000000
-         expect (U64.of_nat(0xff00ff00ff00ff00) & 0x0ff00ff00ff00ff0) == 0x0f000f000f000f00
-         expect (U32.of_nat(0xf0f0f0f0) ^ 0xffffffff) == 0x0f0f0f0f
-         expect U16.of_nat(0x8001).rotate_left(4) == 0x0018",
+        "expect U64.wrap(1).shift_left(63).rotate_left(1) == 1
+         expect U64.wrap(1).rotate_right(1) == 0x8000000000000000
+         expect (U64.wrap(0xff00ff00ff00ff00) & 0x0ff00ff00ff00ff0) == 0x0f000f000f000f00
+         expect (U32.wrap(0xf0f0f0f0) ^ 0xffffffff) == 0x0f0f0f0f
+         expect U16.wrap(0x8001).rotate_left(4) == 0x0018",
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(5));
 }
@@ -625,8 +625,8 @@ fn runtime_bitwise_and_powers() {
          answer : List(Nat) -> Str
          answer([a, b, *_]) -> [
            a.and(b), a.or(b), a.xor(b), a.pow(b % 3), (b % 3).pow(a % 5),
-           U32.of_nat(a).rotate_left(b).to_nat(), U32.of_nat(a).shift_right(b % 40).to_nat(),
-           U8.of_nat(a).and(U8.of_nat(b)).to_nat(),
+           U32.wrap(a).rotate_left(b).to_nat(), U32.wrap(a).shift_right(b % 40).to_nat(),
+           U8.wrap(a).and(U8.wrap(b)).to_nat(),
          ].map(|n| n.to_str()).join(\" \")
          answer(_) -> \"\"",
     );

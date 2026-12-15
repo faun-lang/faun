@@ -13,47 +13,40 @@ U8 : Nat.(
   zero = U8(0)
   expect U8.zero == 0
 
-  # Returns the natural modulo 2^8, its low 8 bits.
-  #
-  # Prefer `wrap`, which says the narrowing is meant, or `from_nat`, which
-  # rejects a natural that does not fit.
-  of_nat : Nat -> U8
-  of_nat(n) -> U8(n % 256)
-  expect U8.of_nat(300) == 44
-
-  # Returns the low 8 bits of the value as a natural, without checking that it
-  # fits.
+  # Returns the value modulo 2^8, its low 8 bits, without checking that
+  # it fits.
   #
   # It takes any value with a `to_nat`, so it narrows a wider word as well as a
   # `Nat`. See also `from_nat`, which rejects a natural that does not fit.
   wrap : a -> U8 where a.to_nat : a -> Nat
   wrap(value) -> U8(value.to_nat() % 256)
+  expect U8.wrap(300) == 44
   expect U8.wrap(256) == 0
-  expect U8.wrap(U16.of_nat(0x1234)) == 0x34
-  expect U8.wrap(U32.of_nat(0x12345678)) == 0x78
+  expect U8.wrap(U16.wrap(0x1234)) == 0x34
+  expect U8.wrap(U32.wrap(0x12345678)) == 0x78
   expect U8.wrap(True) == 1 & U8.wrap(False) == 0
 
   # Returns the word's value as a natural.
   to_nat : U8 -> Nat
   to_nat(U8(value)) -> value
-  expect U8.of_nat(200).to_nat() == 200
+  expect U8.wrap(200).to_nat() == 200
 
   # Adds two words, wrapping modulo 2^8.
   add : (U8, U8) -> U8
   add(U8(a), U8(b)) -> U8((a + b) % 256)
-  expect U8.of_nat(250) + 10 == 4
+  expect U8.wrap(250) + 10 == 4
 
   # Subtracts the second word from the first, wrapping modulo 2^8.
   #
   # A larger second word wraps around below zero.
   sub : (U8, U8) -> U8
   sub(U8(a), U8(b)) -> U8((a + 256 - b) % 256)
-  expect U8.of_nat(3) - 5 == 254
+  expect U8.wrap(3) - 5 == 254
 
   # Multiplies two words, wrapping modulo 2^8.
   mul : (U8, U8) -> U8
   mul(U8(a), U8(b)) -> U8((a * b) % 256)
-  expect U8.of_nat(16) * 17 == 16
+  expect U8.wrap(16) * 17 == 16
 
   # Divides, rounding down. Dividing by zero gives zero.
   #
@@ -61,8 +54,8 @@ U8 : Nat.(
   # dividend, so it never wraps.
   div : (U8, U8) -> U8
   div(U8(a), U8(b)) -> U8(a / b)
-  expect U8.of_nat(7) / 2 == 3
-  expect U8.of_nat(7) / 0 == 0
+  expect U8.wrap(7) / 2 == 3
+  expect U8.wrap(7) / 0 == 0
 
   # Returns the remainder after dividing the first word by the second.
   #
@@ -70,8 +63,8 @@ U8 : Nat.(
   # is `a` for every pair of words.
   mod : (U8, U8) -> U8
   mod(U8(a), U8(b)) -> U8(a % b)
-  expect U8.of_nat(7) % 2 == 1
-  expect U8.of_nat(7) % 0 == 7
+  expect U8.wrap(7) % 2 == 1
+  expect U8.wrap(7) % 0 == 7
 
   # Compares two words as naturals.
   cmp : (U8, U8) -> Order
@@ -81,14 +74,14 @@ U8 : Nat.(
   # See also `max`.
   min : (U8, U8) -> U8
   min(a, b) -> (a <= b).select(a, b)
-  expect U8.of_nat(3).min(5) == 3
+  expect U8.wrap(3).min(5) == 3
 
   # Returns the larger of two words.
   #
   # See also `min`.
   max : (U8, U8) -> U8
   max(a, b) -> (a <= b).select(b, a)
-  expect U8.of_nat(3).max(5) == 5
+  expect U8.wrap(3).max(5) == 5
 
   # Returns the word as decimal text, with no leading zeros.
   to_str : U8 -> Str
@@ -145,33 +138,33 @@ U8 : Nat.(
   # still being evaluated around a loop.
   and : (U8, U8) -> U8
   and(U8(a), U8(b)) -> U8((a & b) % 256)
-  expect (U8.of_nat(12) & 10) == 8
+  expect (U8.wrap(12) & 10) == 8
 
   # Computes the bitwise or of two words, setting each bit that either has.
   or : (U8, U8) -> U8
   or(U8(a), U8(b)) -> U8((a | b) % 256)
-  expect (U8.of_nat(0xf0) | 0x0f) == 255
+  expect (U8.wrap(0xf0) | 0x0f) == 255
 
   # Computes the bitwise exclusive or of two words, setting each bit that
   # exactly one has.
   xor : (U8, U8) -> U8
   xor(U8(a), U8(b)) -> U8((a ^ b) % 256)
-  expect (U8.of_nat(12) ^ 10) == 6
+  expect (U8.wrap(12) ^ 10) == 6
 
   # Flips every bit of the word.
   not : U8 -> U8
   not(U8(a)) -> U8(255 - a)
-  expect !U8.of_nat(0b10100101) == 0b01011010
+  expect !U8.wrap(0b10100101) == 0b01011010
 
   # Shifts the word's bits up, dropping those past the top.
   #
   # A shift of 8 or more gives zero. See also `rotate_left`, which keeps the
   # dropped bits.
   shift_left : (U8, Nat) -> U8
-  shift_left(U8(a), amount) if amount < 8 then of_nat(a * 2.pow(amount))
+  shift_left(U8(a), amount) if amount < 8 then wrap(a * 2.pow(amount))
   shift_left(_, _) -> U8(0)
-  expect U8.of_nat(0x81).shift_left(1) == 2
-  expect U8.of_nat(1).shift_left(8) == 0
+  expect U8.wrap(0x81).shift_left(1) == 2
+  expect U8.wrap(1).shift_left(8) == 0
 
   # Shifts the word's bits down, dropping those past the bottom.
   #
@@ -180,8 +173,8 @@ U8 : Nat.(
   shift_right : (U8, Nat) -> U8
   shift_right(U8(a), amount) if amount < 8 then U8(a / 2.pow(amount))
   shift_right(_, _) -> U8(0)
-  expect U8.of_nat(0x81).shift_right(7) == 1
-  expect U8.of_nat(0xff).shift_right(8) == 0
+  expect U8.wrap(0x81).shift_right(7) == 1
+  expect U8.wrap(0xff).shift_right(8) == 0
 
   # Rotates the word's bits up, bringing those past the top around to the
   # bottom.
@@ -193,9 +186,9 @@ U8 : Nat.(
     moved = a * 2.pow(amount % 8)
     U8(moved % 256 + moved / 256)
   )
-  expect U8.of_nat(0x81).rotate_left(1) == 3
-  expect U8.of_nat(0x81).rotate_left(8) == 0x81
-  expect U8.of_nat(5).rotate_left(8) == 5
+  expect U8.wrap(0x81).rotate_left(1) == 3
+  expect U8.wrap(0x81).rotate_left(8) == 0x81
+  expect U8.wrap(5).rotate_left(8) == 5
 
   # Rotates the word's bits down, bringing those past the bottom around to the
   # top.
@@ -204,8 +197,8 @@ U8 : Nat.(
   # word unchanged.
   rotate_right : (U8, Nat) -> U8
   rotate_right(word, amount) -> rotate_left(word, 8 - amount % 8)
-  expect U8.of_nat(0x81).rotate_right(1) == 0xc0
-  expect U8.of_nat(5).rotate_right(8) == 5
+  expect U8.wrap(0x81).rotate_right(1) == 0xc0
+  expect U8.wrap(5).rotate_right(8) == 5
 
   # Counts the set bits.
   #
@@ -217,10 +210,10 @@ U8 : Nat.(
     nibbles = (pairs & 0x33) + (pairs.shift_right(2) & 0x33)
     ((nibbles + nibbles.shift_right(4)) & 0x0f).to_nat()
   )
-  expect U8.of_nat(0).count_ones() == 0
-  expect U8.of_nat(0x80).count_ones() == 1
-  expect U8.of_nat(0xff).count_ones() == 8
-  expect U8.of_nat(0x58).count_ones() == 3
+  expect U8.wrap(0).count_ones() == 0
+  expect U8.wrap(0x80).count_ones() == 1
+  expect U8.wrap(0xff).count_ones() == 8
+  expect U8.wrap(0x58).count_ones() == 3
 
   # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
@@ -229,11 +222,11 @@ U8 : Nat.(
   # counted.
   trailing_zeros : U8 -> Nat
   trailing_zeros(word) -> count_ones(!word & (word - 1))
-  expect U8.of_nat(0).trailing_zeros() == 8
-  expect U8.of_nat(1).trailing_zeros() == 0
-  expect U8.of_nat(0x80).trailing_zeros() == 7
-  expect U8.of_nat(0xff).trailing_zeros() == 0
-  expect U8.of_nat(0x58).trailing_zeros() == 3
+  expect U8.wrap(0).trailing_zeros() == 8
+  expect U8.wrap(1).trailing_zeros() == 0
+  expect U8.wrap(0x80).trailing_zeros() == 7
+  expect U8.wrap(0xff).trailing_zeros() == 0
+  expect U8.wrap(0x58).trailing_zeros() == 3
 
   # Counts the clear bits above the highest set bit.
   #
@@ -245,41 +238,41 @@ U8 : Nat.(
     nibbles = pairs | pairs.shift_right(2)
     8 - count_ones(nibbles | nibbles.shift_right(4))
   )
-  expect U8.of_nat(0).leading_zeros() == 8
-  expect U8.of_nat(1).leading_zeros() == 7
-  expect U8.of_nat(0x80).leading_zeros() == 0
-  expect U8.of_nat(0xff).leading_zeros() == 0
-  expect U8.of_nat(0x58).leading_zeros() == 1
+  expect U8.wrap(0).leading_zeros() == 8
+  expect U8.wrap(1).leading_zeros() == 7
+  expect U8.wrap(0x80).leading_zeros() == 0
+  expect U8.wrap(0xff).leading_zeros() == 0
+  expect U8.wrap(0x58).leading_zeros() == 1
 
   # Counts the clear bits.
   #
   # It is the count of set bits in the complement. See also `count_ones`.
   count_zeros : U8 -> Nat
   count_zeros(word) -> count_ones(!word)
-  expect U8.of_nat(0).count_zeros() == 8
-  expect U8.of_nat(0x80).count_zeros() == 7
-  expect U8.of_nat(0xff).count_zeros() == 0
-  expect U8.of_nat(0x58).count_zeros() == 5
+  expect U8.wrap(0).count_zeros() == 8
+  expect U8.wrap(0x80).count_zeros() == 7
+  expect U8.wrap(0xff).count_zeros() == 0
+  expect U8.wrap(0x58).count_zeros() == 5
 
   # Counts the set bits above the highest clear bit.
   #
   # It is the leading zeros of the complement, so a word of all ones gives 8.
   leading_ones : U8 -> Nat
   leading_ones(word) -> leading_zeros(!word)
-  expect U8.of_nat(0).leading_ones() == 0
-  expect U8.of_nat(0x80).leading_ones() == 1
-  expect U8.of_nat(0xff).leading_ones() == 8
-  expect U8.of_nat(0xf8).leading_ones() == 5
+  expect U8.wrap(0).leading_ones() == 0
+  expect U8.wrap(0x80).leading_ones() == 1
+  expect U8.wrap(0xff).leading_ones() == 8
+  expect U8.wrap(0xf8).leading_ones() == 5
 
   # Counts the set bits below the lowest clear bit.
   #
   # It is the trailing zeros of the complement, so a word of all ones gives 8.
   trailing_ones : U8 -> Nat
   trailing_ones(word) -> trailing_zeros(!word)
-  expect U8.of_nat(0).trailing_ones() == 0
-  expect U8.of_nat(1).trailing_ones() == 1
-  expect U8.of_nat(0xff).trailing_ones() == 8
-  expect U8.of_nat(0x1f).trailing_ones() == 5
+  expect U8.wrap(0).trailing_ones() == 0
+  expect U8.wrap(1).trailing_ones() == 1
+  expect U8.wrap(0xff).trailing_ones() == 8
+  expect U8.wrap(0x1f).trailing_ones() == 5
 
   # Converts a natural to a `U8`, or returns `Err(TooBig)` when it is above 255.
   #
@@ -328,13 +321,13 @@ U8 : Nat.(
   # Any word to the power 0 gives 1.
   pow : (U8, Nat) -> U8
   pow(U8(base), exponent) -> U8(base.pow(exponent) % 256)
-  expect U8.of_nat(3).pow(5) == 243
-  expect U8.of_nat(3).pow(6) == 217
-  expect U8.of_nat(5).pow(0) == 1
+  expect U8.wrap(3).pow(5) == 243
+  expect U8.wrap(3).pow(6) == 217
+  expect U8.wrap(5).pow(0) == 1
 
   # Feeds the word to the hasher, widened to a `U64`, and returns the hasher.
   hash_into : (U8, h) -> h where Hasher(h)
-  hash_into(a, hasher) -> hasher.write_u64(U64.of_nat(to_nat(a)))
+  hash_into(a, hasher) -> hasher.write_u64(U64.wrap(to_nat(a)))
 )
 
 expect !'/'.is_digit() & !':'.is_digit()

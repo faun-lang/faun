@@ -47,7 +47,7 @@ split(n) -> split(n - 1) + split(n - 2)
 main!(host) -> (
   n = 300 + host.argument_count
   numbers = List.range(n)
-  words = numbers.map(U64.of_nat)
+  words = numbers.map(U64.wrap)
   checks = [
     summed(numbers) == numbers.fold(5, |sum, x| sum + x * x),
     product(60) == List.range(60).fold(1, |product, x| product * (x + 1)),

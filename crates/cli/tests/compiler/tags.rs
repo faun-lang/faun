@@ -38,7 +38,7 @@ const RUNNING: &[Program] = &[
          code(Err(Blah)) -> 102
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(code(pick(False, 1)) + code(pick(True, 0)) - 200))",
+         main!(host) -> host.exit!(U8.wrap(code(pick(False, 1)) + code(pick(True, 0)) - 200))",
         expected: 2,
     },
     Program {
@@ -48,7 +48,7 @@ const RUNNING: &[Program] = &[
          f(_) -> 7
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(f(C) + f(B(3)) + f(A)))",
+         main!(host) -> host.exit!(U8.wrap(f(C) + f(B(3)) + f(A)))",
         expected: 11,
     },
     Program {
@@ -62,7 +62,7 @@ const RUNNING: &[Program] = &[
          tested(r) -> if r is Err(Empty) then 1 else 2
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(describe(Ok(3)) + describe(Err(Empty)) + describe(Err(Zero)) + tested(Err(Other))))",
+         main!(host) -> host.exit!(U8.wrap(describe(Ok(3)) + describe(Err(Empty)) + describe(Err(Zero)) + tested(Err(Other))))",
         expected: 35,
     },
     Program {
@@ -77,7 +77,7 @@ const RUNNING: &[Program] = &[
          main! : Host => []
          main!(host) -> (
            unbound = if eval(7, [1]) == Err(Unbound) then 100 else 0
-           host.exit!(U8.of_nat(unbound + code(eval(0, [1])) + code(eval(7, [1])) + code(eval(1, [1, 5]))))
+           host.exit!(U8.wrap(unbound + code(eval(0, [1])) + code(eval(7, [1])) + code(eval(1, [1, 5]))))
          )",
         expected: 135,
     },
@@ -101,7 +101,7 @@ const RUNNING: &[Program] = &[
          main! : Host => []
          main!(host) -> (
            listed = kept([A, B]).map(|x| code(x)).fold(0, |s, x| s + x)
-           host.exit!(U8.of_nat(code(pick(True)) * 10 + code(pick(False)) + listed * 50))
+           host.exit!(U8.wrap(code(pick(True)) * 10 + code(pick(False)) + listed * 50))
          )",
         expected: 173,
     },
@@ -145,7 +145,7 @@ const RUNNING: &[Program] = &[
            kinds = code(opened(here)) + code(unwrapped(Wrapped(Gone))) * 10 + code(read(here)) * 60
            found = status(first([Ok(40)])) + status(first([Ok(40)].take(0)))
            tabled = status(doubled(Table({rows: [Ok(3)], size: 1})))
-           host.exit!(U8.of_nat(kinds + found + tabled))
+           host.exit!(U8.wrap(kinds + found + tabled))
          )",
         expected: 183,
     },
@@ -159,13 +159,13 @@ const RUNNING: &[Program] = &[
          unwrap(Ok(n)) -> n
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(unwrap(wrap([7].take(0).first())) + unwrap(wrap([7].first()))))",
+         main!(host) -> host.exit!(U8.wrap(unwrap(wrap([7].take(0).first())) + unwrap(wrap([7].first()))))",
         expected: 12,
     },
     Program {
         name: "a lambda matches the tag a library answers",
         source: "main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat([1, 2].get(5).map_err(|OutOfBounds| 9).err_or(0)))",
+         main!(host) -> host.exit!(U8.wrap([1, 2].get(5).map_err(|OutOfBounds| 9).err_or(0)))",
         expected: 9,
     },
     Program {
@@ -181,7 +181,7 @@ const RUNNING: &[Program] = &[
          lift(Found(_)) -> High
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(lift(Low).brightness() + lift(Found(3)).brightness() * 2))",
+         main!(host) -> host.exit!(U8.wrap(lift(Low).brightness() + lift(Found(3)).brightness() * 2))",
         expected: 21,
     },
     Program {
@@ -198,7 +198,7 @@ const RUNNING: &[Program] = &[
          code(Parsed) -> 0
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(code(blame(Failed(4)))))",
+         main!(host) -> host.exit!(U8.wrap(code(blame(Failed(4)))))",
         expected: 5,
     },
     Program {
@@ -212,7 +212,7 @@ const RUNNING: &[Program] = &[
          code(Parse.Parsed) -> 0
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(code(pick(9))))",
+         main!(host) -> host.exit!(U8.wrap(code(pick(9))))",
         expected: 9,
     },
     Program {
@@ -224,7 +224,7 @@ const RUNNING: &[Program] = &[
          code(Other) -> 4
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(code(NotFound)))",
+         main!(host) -> host.exit!(U8.wrap(code(NotFound)))",
         expected: 3,
     },
     Program {
@@ -238,7 +238,7 @@ const RUNNING: &[Program] = &[
          code(Err(CatFailure(NotFound))) -> 7
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(code(cat(0).map_err(CatFailure)) + code(cat(3).map_err(CatFailure)) + [1, 2].map(Boxed).len()))",
+         main!(host) -> host.exit!(U8.wrap(code(cat(0).map_err(CatFailure)) + code(cat(3).map_err(CatFailure)) + [1, 2].map(Boxed).len()))",
         expected: 12,
     },
     Program {
@@ -260,7 +260,7 @@ const RUNNING: &[Program] = &[
          code(Err(B)) -> 60
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(code(wide(host.args.len() - 1)) + code(wide(7))))",
+         main!(host) -> host.exit!(U8.wrap(code(wide(host.args.len() - 1)) + code(wide(7))))",
         expected: 57,
     },
     Program {
@@ -282,7 +282,7 @@ const RUNNING: &[Program] = &[
          code(Err(Big)) -> 20
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(code(both(8)) + code(both(3)) + code(both(40))))",
+         main!(host) -> host.exit!(U8.wrap(code(both(8)) + code(both(3)) + code(both(40))))",
         expected: 34,
     },
     Program {
@@ -303,7 +303,7 @@ const RUNNING: &[Program] = &[
          )
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(describe(Denied(3)) + describe(Gone) + failure(0) * 100 + failure(1)))",
+         main!(host) -> host.exit!(U8.wrap(describe(Denied(3)) + describe(Gone) + failure(0) * 100 + failure(1)))",
         expected: 203,
     },
     Program {
@@ -327,7 +327,7 @@ const RUNNING: &[Program] = &[
          code(Neither) -> 7
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(code(pick(True, 3)) + code(pick(True, 20)) + code(pick(False, 0)) * 10 + code(pick(False, 30))))",
+         main!(host) -> host.exit!(U8.wrap(code(pick(True, 3)) + code(pick(True, 20)) + code(pick(False, 0)) * 10 + code(pick(False, 30))))",
         expected: 121,
     },
     Program {
@@ -346,7 +346,7 @@ const RUNNING: &[Program] = &[
          judge(n) -> if n > 5 then Stop if n == 0 then Zero else Go(n)
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(first_code([Err(Odd), Ok(1), Err(NotFound), Ok(0), Ok(9), Ok(20)], judge)))",
+         main!(host) -> host.exit!(U8.wrap(first_code([Err(Odd), Ok(1), Err(NotFound), Ok(0), Ok(9), Ok(20)], judge)))",
         expected: 119,
     },
     Program {
@@ -366,7 +366,7 @@ const RUNNING: &[Program] = &[
          apply(f) -> f(A)
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(outer(A) + outer(B) + apply(outer)))",
+         main!(host) -> host.exit!(U8.wrap(outer(A) + outer(B) + apply(outer)))",
         expected: 224,
     },
     Program {
@@ -395,7 +395,7 @@ const RUNNING: &[Program] = &[
          one(b) -> if b then 1 else 0
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(one(branched(9)) + one(climbed(4) is Stopped) + one(even(2) is Even) + one(passed(Whatever)) + one(passed(status(1)))))",
+         main!(host) -> host.exit!(U8.wrap(one(branched(9)) + one(climbed(4) is Stopped) + one(even(2) is Even) + one(passed(Whatever)) + one(passed(status(1)))))",
         expected: 4,
     },
     Program {
@@ -420,7 +420,7 @@ const RUNNING: &[Program] = &[
          one(b) -> if b then 1 else 0
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(one(stopped([1, 5])) + one(stopped([1])) * 10 + one(both([1, 5], [8])) + one(both([5], [2])) * 10 + trail([1, 5]).len() + one(hunt([1, 5])) + one(wide([5]) is Stopped) + one(wide([]) is Missing)))",
+         main!(host) -> host.exit!(U8.wrap(one(stopped([1, 5])) + one(stopped([1])) * 10 + one(both([1, 5], [8])) + one(both([5], [2])) * 10 + trail([1, 5]).len() + one(hunt([1, 5])) + one(wide([5]) is Stopped) + one(wide([]) is Missing)))",
         expected: 7,
     },
     Program {
@@ -434,7 +434,7 @@ const RUNNING: &[Program] = &[
          one(b) -> if b then 1 else 0
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(shown({a: 1}) + shown((1, 2)) * 10 + shown(Red) + one(differs((1, 2), (1, 3))) + one(least((1, 2), (1, 3)))))",
+         main!(host) -> host.exit!(U8.wrap(shown({a: 1}) + shown((1, 2)) * 10 + shown(Red) + one(differs((1, 2), (1, 3))) + one(least((1, 2), (1, 3)))))",
         expected: 71,
     },
     Program {
@@ -460,7 +460,7 @@ const RUNNING: &[Program] = &[
          one(b) -> if b then 1 else 0
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(one(load(3) == other(3)) + one(wider(9) == Other) + one(same(Whatever)) + one(climbed(4) == Stopped) + one(walk([1, 5]) == Stopped) + one(same(Done)) * 10))",
+         main!(host) -> host.exit!(U8.wrap(one(load(3) == other(3)) + one(wider(9) == Other) + one(same(Whatever)) + one(climbed(4) == Stopped) + one(walk([1, 5]) == Stopped) + one(same(Done)) * 10))",
         expected: 5,
     },
     Program {
@@ -478,7 +478,7 @@ const RUNNING: &[Program] = &[
              Ok(_) then 1
              Err(_) then 0
            )
-           host.exit!(U8.of_nat(said + found(NotFound) + found(Other)))
+           host.exit!(U8.wrap(said + found(NotFound) + found(Other)))
          )",
         expected: 4,
     },

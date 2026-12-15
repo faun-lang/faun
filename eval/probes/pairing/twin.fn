@@ -7,7 +7,7 @@ import std.host {Host}
 paired : (List(Nat), U64, U64) -> U64
 paired([], _, total) -> total
 paired([x, *xs], i, total) -> (
-  diagonal = i + U64.of_nat(x)
+  diagonal = i + U64.wrap(x)
   paired(xs, i + 1, (total + diagonal * (diagonal + 1) / 2 + i) % 1000003)
 )
 

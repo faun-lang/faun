@@ -13,7 +13,7 @@ rows(width, height, y, out) -> (
 columns : (Nat, Nat, Nat, List(U8)) -> List(U8)
 columns(width, y, x, out) -> (
   if x >= width return out
-  level = U8.of_nat(x + y)
+  level = U8.wrap(x + y)
   columns(width, y, x + 1, out.append(level).append(level).append(level).append(255))
 )
 

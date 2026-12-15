@@ -106,14 +106,14 @@ fn kept_trees(cases: &str) -> String {
         evaluate : Expr -> U64
         evaluate(Number(value)) -> value
         evaluate(Add(left, right)) -> evaluate(left) + evaluate(right)
-        evaluate(_) -> U64.of_nat(0)
+        evaluate(_) -> U64.wrap(0)
 
         kept : (Nat, List(Expr)) -> List(Expr)
         kept(0, all) -> all
-        kept(left, all) -> kept(left - 1, [simplify(build(2, U64.of_nat(left))), *all])
+        kept(left, all) -> kept(left - 1, [simplify(build(2, U64.wrap(left))), *all])
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> kept(input.stdin.len(), []).map(evaluate).fold(U64.of_nat(0), |sum, value| sum + value).to_str()
+        app(input) -> kept(input.stdin.len(), []).map(evaluate).fold(U64.wrap(0), |sum, value| sum + value).to_str()
         "
     )
 }
@@ -158,7 +158,7 @@ fn phases(sum: &str) -> support::Called {
 
             wide : Nat -> Wide
             wide(0) -> Stop
-            wide(depth) -> Wide(U64.of_nat(depth), U64.of_nat(1), U64.of_nat(2), wide(depth - 1), wide(depth - 1))
+            wide(depth) -> Wide(U64.wrap(depth), U64.wrap(1), U64.wrap(2), wide(depth - 1), wide(depth - 1))
 
             swap_wide : Wide -> Wide
             swap_wide(Stop) -> Stop

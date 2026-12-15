@@ -88,7 +88,7 @@ fn arguments_arrive_whole() {
             "[${argument}]"
           ))
           host.print_lines!(lines)
-          host.exit!(U8.of_nat(199 + host.args.len()))
+          host.exit!(U8.wrap(199 + host.args.len()))
         )"#,
     );
     let args = [

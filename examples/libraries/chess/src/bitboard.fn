@@ -20,7 +20,7 @@ Bitboard : U64.(
 
   # The set of `square` alone.
   of_square : Square -> Bitboard
-  of_square(square) -> Bitboard(U64.of_nat(1).shift_left(square.index()))
+  of_square(square) -> Bitboard(U64.wrap(1).shift_left(square.index()))
   expect Bitboard.of_square(E4).squares() == [E4]
 
   # Whether `square` is in the set.
@@ -95,10 +95,10 @@ expect samples.all(|a| samples.all(|b| !(a & b) == (!a | !b) & !(a | b) == (!a &
 
 # The four corner squares, and the first rank, to show the operations on.
 corners : Bitboard
-corners = Bitboard(U64.of_nat(0x8100000000000081))
+corners = Bitboard(U64.wrap(0x8100000000000081))
 
 first_rank : Bitboard
-first_rank = Bitboard(U64.of_nat(0xff))
+first_rank = Bitboard(U64.wrap(0xff))
 
 # The squares of `bits`, lowest first, after those `found` holds: the
 # lowest set bit is the square as many places up as there are zeros below

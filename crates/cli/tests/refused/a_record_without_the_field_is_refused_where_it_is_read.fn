@@ -4,4 +4,4 @@ get_name : {name: Nat, *} -> Nat
 get_name(r) -> r.name
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(get_name({age: 3})))
+main!(host) -> host.exit!(U8.wrap(get_name({age: 3})))

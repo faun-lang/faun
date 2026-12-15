@@ -1,12 +1,12 @@
 error: this numeral cannot be a `Bool`
- --> a_numeral_is_only_a_prelude_integer.fn:7:42
+ --> a_numeral_is_only_a_prelude_integer.fn:7:40
   |
 3 | flag : Bool -> Nat
   | ------------------ function defined here
 ...
-7 | main!(host) -> host.exit!(U8.of_nat(flag(1)))
-  |                                     ---- ^ expected `Bool`, found a numeral
-  |                                     |
-  |                                     this function needs another type
+7 | main!(host) -> host.exit!(U8.wrap(flag(1)))
+  |                                   ---- ^ expected `Bool`, found a numeral
+  |                                   |
+  |                                   this function needs another type
   |
   = note: a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`

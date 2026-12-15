@@ -68,7 +68,7 @@ wrote!(host, Ok((module, root))) -> (
   second = overwritten!(host.files, "src/datetime.fn", root)
   status = first.is_ok().select(0, 1) + second.is_ok().select(0, 1)
   host.println!("wrote src/tzdb.fn and the zones of src/datetime.fn")
-  U8.of_nat(status)
+  U8.wrap(status)
 )
 wrote!(host, Err(why)) -> (
   _ = host.stderr.write_all!("${why}\n".to_utf8())

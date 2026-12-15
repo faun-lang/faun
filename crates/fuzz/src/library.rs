@@ -176,8 +176,6 @@ fn word_count(wanted: &Ty, types: &mut Types<'_>) -> Option<Vec<Slot>> {
     (*wanted == Ty::Nat).then(|| vec![Slot::Value(Ty::Word(types.word()))])
 }
 
-/// A word of any width: a `Nat` written as numerals alone has no type for
-/// `wrap` to read, so a `Nat` is narrowed with `of_nat`.
 fn wrapped(wanted: &Ty, types: &mut Types<'_>) -> Option<Vec<Slot>> {
     matches!(wanted, Ty::Word(_)).then(|| vec![Slot::Value(Ty::Word(types.word()))])
 }
@@ -514,8 +512,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
         (*wanted == Ty::Nat).then(|| vec![Slot::Value(Ty::Bool)])
     }),
     entry("{T}.wrap({0})", wrapped),
-    entry("{T}.of_nat({0})", narrowed),
-    entry("{T}.of_nat({0})", narrowed),
+    entry("{T}.wrap({0})", narrowed),
+    entry("{T}.wrap({0})", narrowed),
     entry("{T}.of_u8({0})", |wanted, _| widened_from(wanted, Word::U8)),
     entry("{T}.of_u16({0})", |wanted, _| {
         widened_from(wanted, Word::U16)

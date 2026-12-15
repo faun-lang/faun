@@ -3,5 +3,5 @@ import std.host {Host}
 main! : Host => []
 main!(host) -> (
   Ok(item) = [4, 5, 6].get(2)
-  host.exit!(U8.of_nat(item))
+  host.exit!(U8.wrap(item))
 )

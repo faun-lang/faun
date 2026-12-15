@@ -12,44 +12,37 @@ U16 : Nat.(
   zero = U16(0)
   expect U16.zero == 0
 
-  # Returns the natural modulo 2^16, its low 16 bits.
-  #
-  # Prefer `wrap`, which says the narrowing is meant, or `from_nat`, which
-  # rejects a natural that does not fit.
-  of_nat : Nat -> U16
-  of_nat(n) -> U16(n % 65536)
-  expect U16.of_nat(70000) == 4464
-
-  # Returns the low 16 bits of the value as a natural, without checking that it
-  # fits.
+  # Returns the value modulo 2^16, its low 16 bits, without checking that
+  # it fits.
   #
   # It takes any value with a `to_nat`, so it narrows a wider word as well as a
   # `Nat`. See also `from_nat`, which rejects a natural that does not fit.
   wrap : a -> U16 where a.to_nat : a -> Nat
   wrap(value) -> U16(value.to_nat() % 65536)
+  expect U16.wrap(70000) == 4464
   expect U16.wrap(65536) == 0
 
   # Returns the word's value as a natural.
   to_nat : U16 -> Nat
   to_nat(U16(value)) -> value
-  expect U16.of_nat(1000).to_nat() == 1000
+  expect U16.wrap(1000).to_nat() == 1000
 
   # Adds two words, wrapping modulo 2^16.
   add : (U16, U16) -> U16
   add(U16(a), U16(b)) -> U16((a + b) % 65536)
-  expect U16.of_nat(65535) + 1 == 0
+  expect U16.wrap(65535) + 1 == 0
 
   # Subtracts the second word from the first, wrapping modulo 2^16.
   #
   # A larger second word wraps around below zero.
   sub : (U16, U16) -> U16
   sub(U16(a), U16(b)) -> U16((a + 65536 - b) % 65536)
-  expect U16.of_nat(0) - 1 == 65535
+  expect U16.wrap(0) - 1 == 65535
 
   # Multiplies two words, wrapping modulo 2^16.
   mul : (U16, U16) -> U16
   mul(U16(a), U16(b)) -> U16((a * b) % 65536)
-  expect U16.of_nat(256) * 256 == 0
+  expect U16.wrap(256) * 256 == 0
 
   # Divides, rounding down. Dividing by zero gives zero.
   #
@@ -57,8 +50,8 @@ U16 : Nat.(
   # dividend, so it never wraps.
   div : (U16, U16) -> U16
   div(U16(a), U16(b)) -> U16(a / b)
-  expect U16.of_nat(7) / 2 == 3
-  expect U16.of_nat(7) / 0 == 0
+  expect U16.wrap(7) / 2 == 3
+  expect U16.wrap(7) / 0 == 0
 
   # Returns the remainder after dividing the first word by the second.
   #
@@ -66,8 +59,8 @@ U16 : Nat.(
   # is `a` for every pair of words.
   mod : (U16, U16) -> U16
   mod(U16(a), U16(b)) -> U16(a % b)
-  expect U16.of_nat(7) % 2 == 1
-  expect U16.of_nat(7) % 0 == 7
+  expect U16.wrap(7) % 2 == 1
+  expect U16.wrap(7) % 0 == 7
 
   # Compares two words as naturals.
   cmp : (U16, U16) -> Order
@@ -82,33 +75,33 @@ U16 : Nat.(
   # still being evaluated around a loop.
   and : (U16, U16) -> U16
   and(U16(a), U16(b)) -> U16((a & b) % 65536)
-  expect (U16.of_nat(0xff00) & 0x0ff0) == 0x0f00
+  expect (U16.wrap(0xff00) & 0x0ff0) == 0x0f00
 
   # Computes the bitwise or of two words, setting each bit that either has.
   or : (U16, U16) -> U16
   or(U16(a), U16(b)) -> U16((a | b) % 65536)
-  expect (U16.of_nat(0xff00) | 0x00ff) == 0xffff
+  expect (U16.wrap(0xff00) | 0x00ff) == 0xffff
 
   # Computes the bitwise exclusive or of two words, setting each bit that
   # exactly one has.
   xor : (U16, U16) -> U16
   xor(U16(a), U16(b)) -> U16((a ^ b) % 65536)
-  expect (U16.of_nat(0xff00) ^ 0x0ff0) == 0xf0f0
+  expect (U16.wrap(0xff00) ^ 0x0ff0) == 0xf0f0
 
   # Flips every bit of the word.
   not : U16 -> U16
   not(U16(a)) -> U16(65535 - a)
-  expect !U16.of_nat(0) == 0xffff
+  expect !U16.wrap(0) == 0xffff
 
   # Shifts the word's bits up, dropping those past the top.
   #
   # A shift of 16 or more gives zero. See also `rotate_left`, which keeps the
   # dropped bits.
   shift_left : (U16, Nat) -> U16
-  shift_left(U16(a), amount) if amount < 16 then of_nat(a * 2.pow(amount))
+  shift_left(U16(a), amount) if amount < 16 then wrap(a * 2.pow(amount))
   shift_left(_, _) -> U16(0)
-  expect U16.of_nat(0x8001).shift_left(1) == 2
-  expect U16.of_nat(1).shift_left(16) == 0
+  expect U16.wrap(0x8001).shift_left(1) == 2
+  expect U16.wrap(1).shift_left(16) == 0
 
   # Shifts the word's bits down, dropping those past the bottom.
   #
@@ -117,8 +110,8 @@ U16 : Nat.(
   shift_right : (U16, Nat) -> U16
   shift_right(U16(a), amount) if amount < 16 then U16(a / 2.pow(amount))
   shift_right(_, _) -> U16(0)
-  expect U16.of_nat(0x8001).shift_right(15) == 1
-  expect U16.of_nat(0xffff).shift_right(16) == 0
+  expect U16.wrap(0x8001).shift_right(15) == 1
+  expect U16.wrap(0xffff).shift_right(16) == 0
 
   # Rotates the word's bits up, bringing those past the top around to the
   # bottom.
@@ -130,8 +123,8 @@ U16 : Nat.(
     moved = a * 2.pow(amount % 16)
     U16(moved % 65536 + moved / 65536)
   )
-  expect U16.of_nat(0x8001).rotate_left(1) == 3
-  expect U16.of_nat(5).rotate_left(16) == 5
+  expect U16.wrap(0x8001).rotate_left(1) == 3
+  expect U16.wrap(5).rotate_left(16) == 5
 
   # Rotates the word's bits down, bringing those past the bottom around to the
   # top.
@@ -140,8 +133,8 @@ U16 : Nat.(
   # word unchanged.
   rotate_right : (U16, Nat) -> U16
   rotate_right(word, amount) -> rotate_left(word, 16 - amount % 16)
-  expect U16.of_nat(0x8001).rotate_right(1) == 0xc000
-  expect U16.of_nat(5).rotate_right(16) == 5
+  expect U16.wrap(0x8001).rotate_right(1) == 0xc000
+  expect U16.wrap(5).rotate_right(16) == 5
 
   # Counts the set bits.
   #
@@ -155,10 +148,10 @@ U16 : Nat.(
     bytes = (nibbles + nibbles.shift_right(4)) & 0x0f0f
     (bytes * 0x0101).shift_right(8).to_nat()
   )
-  expect U16.of_nat(0).count_ones() == 0
-  expect U16.of_nat(0x8000).count_ones() == 1
-  expect U16.of_nat(0xffff).count_ones() == 16
-  expect U16.of_nat(0x0580).count_ones() == 3
+  expect U16.wrap(0).count_ones() == 0
+  expect U16.wrap(0x8000).count_ones() == 1
+  expect U16.wrap(0xffff).count_ones() == 16
+  expect U16.wrap(0x0580).count_ones() == 3
 
   # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
@@ -167,11 +160,11 @@ U16 : Nat.(
   # counted.
   trailing_zeros : U16 -> Nat
   trailing_zeros(word) -> count_ones(!word & (word - 1))
-  expect U16.of_nat(0).trailing_zeros() == 16
-  expect U16.of_nat(1).trailing_zeros() == 0
-  expect U16.of_nat(0x8000).trailing_zeros() == 15
-  expect U16.of_nat(0xffff).trailing_zeros() == 0
-  expect U16.of_nat(0x0580).trailing_zeros() == 7
+  expect U16.wrap(0).trailing_zeros() == 16
+  expect U16.wrap(1).trailing_zeros() == 0
+  expect U16.wrap(0x8000).trailing_zeros() == 15
+  expect U16.wrap(0xffff).trailing_zeros() == 0
+  expect U16.wrap(0x0580).trailing_zeros() == 7
 
   # Counts the clear bits above the highest set bit.
   #
@@ -184,41 +177,41 @@ U16 : Nat.(
     bytes = nibbles | nibbles.shift_right(4)
     16 - count_ones(bytes | bytes.shift_right(8))
   )
-  expect U16.of_nat(0).leading_zeros() == 16
-  expect U16.of_nat(1).leading_zeros() == 15
-  expect U16.of_nat(0x8000).leading_zeros() == 0
-  expect U16.of_nat(0xffff).leading_zeros() == 0
-  expect U16.of_nat(0x0580).leading_zeros() == 5
+  expect U16.wrap(0).leading_zeros() == 16
+  expect U16.wrap(1).leading_zeros() == 15
+  expect U16.wrap(0x8000).leading_zeros() == 0
+  expect U16.wrap(0xffff).leading_zeros() == 0
+  expect U16.wrap(0x0580).leading_zeros() == 5
 
   # Counts the clear bits.
   #
   # It is the count of set bits in the complement. See also `count_ones`.
   count_zeros : U16 -> Nat
   count_zeros(word) -> count_ones(!word)
-  expect U16.of_nat(0).count_zeros() == 16
-  expect U16.of_nat(0x8000).count_zeros() == 15
-  expect U16.of_nat(0xffff).count_zeros() == 0
-  expect U16.of_nat(0x0580).count_zeros() == 13
+  expect U16.wrap(0).count_zeros() == 16
+  expect U16.wrap(0x8000).count_zeros() == 15
+  expect U16.wrap(0xffff).count_zeros() == 0
+  expect U16.wrap(0x0580).count_zeros() == 13
 
   # Counts the set bits above the highest clear bit.
   #
   # It is the leading zeros of the complement, so a word of all ones gives 16.
   leading_ones : U16 -> Nat
   leading_ones(word) -> leading_zeros(!word)
-  expect U16.of_nat(0).leading_ones() == 0
-  expect U16.of_nat(0x8000).leading_ones() == 1
-  expect U16.of_nat(0xffff).leading_ones() == 16
-  expect U16.of_nat(0xfff8).leading_ones() == 13
+  expect U16.wrap(0).leading_ones() == 0
+  expect U16.wrap(0x8000).leading_ones() == 1
+  expect U16.wrap(0xffff).leading_ones() == 16
+  expect U16.wrap(0xfff8).leading_ones() == 13
 
   # Counts the set bits below the lowest clear bit.
   #
   # It is the trailing zeros of the complement, so a word of all ones gives 16.
   trailing_ones : U16 -> Nat
   trailing_ones(word) -> trailing_zeros(!word)
-  expect U16.of_nat(0).trailing_ones() == 0
-  expect U16.of_nat(1).trailing_ones() == 1
-  expect U16.of_nat(0xffff).trailing_ones() == 16
-  expect U16.of_nat(0x1fff).trailing_ones() == 13
+  expect U16.wrap(0).trailing_ones() == 0
+  expect U16.wrap(1).trailing_ones() == 1
+  expect U16.wrap(0xffff).trailing_ones() == 16
+  expect U16.wrap(0x1fff).trailing_ones() == 13
 
   # Converts a natural to a `U16`, or returns `Err(TooBig)` when it is above
   # 65535.
@@ -268,23 +261,23 @@ U16 : Nat.(
   # Any word to the power 0 gives 1.
   pow : (U16, Nat) -> U16
   pow(U16(base), exponent) -> U16(base.pow(exponent) % 0x10000)
-  expect U16.of_nat(3).pow(4) == 81
-  expect U16.of_nat(2).pow(16) == 0
-  expect U16.of_nat(5).pow(0) == 1
+  expect U16.wrap(3).pow(4) == 81
+  expect U16.wrap(2).pow(16) == 0
+  expect U16.wrap(5).pow(0) == 1
 
   # Returns the smaller of two words.
   #
   # See also `max`.
   min : (U16, U16) -> U16
   min(U16(a), U16(b)) -> U16(a.min(b))
-  expect U16.of_nat(7).min(3) == 3
+  expect U16.wrap(7).min(3) == 3
 
   # Returns the larger of two words.
   #
   # See also `min`.
   max : (U16, U16) -> U16
   max(U16(a), U16(b)) -> U16(a.max(b))
-  expect U16.of_nat(7).max(9) == 9
+  expect U16.wrap(7).max(9) == 9
 
   # Widens a `U8` to a `U16`, keeping its value.
   #
@@ -302,7 +295,7 @@ U16 : Nat.(
     U8.wrap(word),
     U8.wrap(shift_right(word, 8)),
   )
-  expect U16.of_nat(0xabcd).le_bytes() == (0xcd, 0xab)
+  expect U16.wrap(0xabcd).le_bytes() == (0xcd, 0xab)
 
   # Combines bytes, least significant first, into a word.
   #
@@ -316,7 +309,7 @@ U16 : Nat.(
 
   # Feeds the word to the hasher, widened to a `U64`, and returns the hasher.
   hash_into : (U16, h) -> h where Hasher(h)
-  hash_into(a, hasher) -> hasher.write_u64(U64.of_nat(to_nat(a)))
+  hash_into(a, hasher) -> hasher.write_u64(U64.wrap(to_nat(a)))
 )
 
 # Digits too few to pass the word's top, so no step can carry out of it.

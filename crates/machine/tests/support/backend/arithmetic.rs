@@ -12,7 +12,7 @@ fn emits_same_image_for_folded_constant() {
          main! : Host => []
          main!(host) -> (
            two = 2
-           host.exit!(U8.of_nat(two * two))
+           host.exit!(U8.wrap(two * two))
          )",
     )
     .expect("a program");
@@ -35,7 +35,7 @@ fn omits_unreachable_functions_from_image() {
                    double(n) -> n + n
 
                    main! : Host => []
-                   main!(host) -> host.exit!(U8.of_nat(double(2)))";
+                   main!(host) -> host.exit!(U8.wrap(double(2)))";
     let spare = format!(
         "{reached}
 
@@ -55,7 +55,7 @@ fn omits_unreachable_functions_from_image() {
 fn encodes_successor_chain_as_scalar() {
     let chain = |depth: usize| {
         let text = format!(
-            "import std.host {{Host}}\nimport std {{Succ}}\n\nmain! : Host => []\nmain!(host) -> host.exit!(U8.of_nat({}0{}))",
+            "import std.host {{Host}}\nimport std {{Succ}}\n\nmain! : Host => []\nmain!(host) -> host.exit!(U8.wrap({}0{}))",
             "Succ(".repeat(depth),
             ")".repeat(depth)
         );
@@ -132,7 +132,7 @@ fn wraps_u64_arithmetic() {
 
          main! : Host => []
          main!(host) -> (
-           n = U64.of_nat(host.argument_count)
+           n = U64.wrap(host.argument_count)
            state = n * 0x5851f42d4c957f2d + 0x14057b7ef767814f
            below = n - 2
            mixed = (state ^ below) * 0x100000001b3 - state
@@ -152,7 +152,7 @@ fn wraps_u64_arithmetic() {
     assert_eq!(statuses, [31, 18]);
 }
 
-/// A narrower word's `of_nat` takes a natural modulo a power of two, and
+/// A word's `wrap` takes a natural modulo a power of two, and
 /// keeping the bits below it is reading the natural's low word: no
 /// remainder is left to work out, and the words answer what the ring does
 /// on every target, for a natural below 2^64 and one past it. The status
@@ -165,9 +165,9 @@ fn truncates_nat_conversions_to_low_bits() {
          main! : Host => []
          main!(host) -> (
            n = (host.argument_count - 1) * 0x1000000000000000000 + 0xfedcba9876543210 + host.argument_count
-           small = U8.of_nat(n).to_nat() + U16.of_nat(n).to_nat()
-           word = U32.of_nat(n).shift_right(24).to_nat() + U64.of_nat(n).shift_right(56).to_nat()
-           host.exit!(U8.of_nat(small + word).shift_right(1))
+           small = U8.wrap(n).to_nat() + U16.wrap(n).to_nat()
+           word = U32.wrap(n).shift_right(24).to_nat() + U64.wrap(n).shift_right(56).to_nat()
+           host.exit!(U8.wrap(small + word).shift_right(1))
          )",
     )
     .expect("a program of words");
@@ -306,7 +306,7 @@ fn computes_wide_numbers_using_multiple_words() {
            p = n * 3
            d = p - n
            q = p / 7
-           host.exit!(U8.of_nat(above(m, 140001) + 2 * above(p, 210002) + 4 * above(d, 140001) + 8 * above(q, 30000) + 16 * above(m, 140002)))
+           host.exit!(U8.wrap(above(m, 140001) + 2 * above(p, 210002) + 4 * above(d, 140001) + 8 * above(q, 30000) + 16 * above(m, 140002)))
          )",
     )
     .expect("a program with numbers wider than a small word");
@@ -334,7 +334,7 @@ fn stores_long_string_once() {
              main! : Host => []
              main!(host) -> (
                bytes = \"{}b\".to_utf8()
-               host.exit!(U8.of_nat(found(bytes.contains(98)) * 100 + bytes.len() % 100))
+               host.exit!(U8.wrap(found(bytes.contains(98)) * 100 + bytes.len() % 100))
              )",
             "a".repeat(length)
         );
@@ -389,7 +389,7 @@ const ZERO_WIDTH: &str = "import std.host {Host}
                             count = host.argument_count
                             first = count.equals(1)
                             z = select_zero!(host, first)
-                            host.exit!(U8.of_nat(zero_or_one(first, z)))
+                            host.exit!(U8.wrap(zero_or_one(first, z)))
                           )";
 
 #[test]

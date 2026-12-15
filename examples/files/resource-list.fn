@@ -61,5 +61,5 @@ second!(Ok(b), a) -> (
   length = remaining.len()
   inspect_all!(remaining)
   closed = close_all!(remaining)
-  U8.of_nat(closed - length)
+  U8.wrap(closed - length)
 )

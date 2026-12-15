@@ -1,8 +1,8 @@
 error: `Shape` has no method `to_str`
-  --> dbg_takes_only_what_has_a_to_str.fn:10:42
+  --> dbg_takes_only_what_has_a_to_str.fn:10:40
    |
-10 | main!(host) -> host.exit!(U8.of_nat(area(dbg(Dot))))
-   |                                          ^^^
+10 | main!(host) -> host.exit!(U8.wrap(area(dbg(Dot))))
+   |                                        ^^^
    |
    = note: `dbg` needs `to_str`
    = help: derive it in the block of `Shape`: `to_str : Shape -> Str`

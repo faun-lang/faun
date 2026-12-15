@@ -11,7 +11,7 @@ main!(host) -> (
   names = ["a.txt", "../outside.txt", "b.txt"]
   written = batch!(host.files, names)
   echoed!(host, names)
-  host.exit!(U8.of_nat(written))
+  host.exit!(U8.wrap(written))
 )
 
 # Each name that opens, written its own name and closed: how many were.
