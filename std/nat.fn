@@ -26,6 +26,37 @@ Nat : [Zero, Succ(Nat)].(
   to_nat(n) -> n
   expect Nat.to_nat(3) == 3
 
+  # Widens a `U8` to a `Nat`, keeping its value.
+  #
+  # Widening never wraps. See also `U8.wrap`, which narrows.
+  of_u8 : U8 -> Nat
+  of_u8(word) -> U8.to_nat(word)
+  expect Nat.of_u8(200) == 200
+  expect Nat.of_u8(0xff) + 1 == 256
+
+  # Widens a `U16` to a `Nat`, keeping its value.
+  #
+  # Widening never wraps. See also `U16.wrap`, which narrows.
+  of_u16 : U16 -> Nat
+  of_u16(word) -> U16.to_nat(word)
+  expect Nat.of_u16(60000) == 60000
+  expect Nat.of_u16(0xffff) + 1 == 65536
+
+  # Widens a `U32` to a `Nat`, keeping its value.
+  #
+  # Widening never wraps. See also `U32.wrap`, which narrows.
+  of_u32 : U32 -> Nat
+  of_u32(word) -> U32.to_nat(word)
+  expect Nat.of_u32(4000000000) == 4000000000
+  expect Nat.of_u32(0xffffffff) + 1 == 4294967296
+
+  # Widens a `U64` to a `Nat`, keeping its value.
+  #
+  # Widening never wraps. See also `U64.wrap`, which narrows.
+  of_u64 : U64 -> Nat
+  of_u64(word) -> U64.to_nat(word)
+  expect Nat.of_u64(0xffffffffffffffff) + 1 == 18446744073709551616
+
   # Adds two naturals.
   #
   # Written `+`. A natural has no fixed width, so the sum never overflows.
