@@ -885,6 +885,37 @@ fn benchmarks_game_output_matches() {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
+fn greeting_greets_whoever_is_named() {
+    for (args, expected) in [
+        (&[][..], "Hello, stranger!\n"),
+        (&["Ada"][..], "Hello, Ada!\n"),
+    ] {
+        let ran = support::faun(&["run"], &example("greeting.fn"), args, b"");
+        assert_eq!(
+            (ran.status, ran.stdout.as_str()),
+            (Some(0), expected),
+            "{args:?}"
+        );
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn fizzbuzz_counts_to_the_number_given() {
+    let ran = support::faun(&["run"], &example("fizzbuzz.fn"), &["15"], b"");
+    assert_eq!(
+        (ran.status, ran.stdout.as_str()),
+        (
+            Some(0),
+            "1\n2\nFizz\n4\nBuzz\nFizz\n7\n8\nFizz\nBuzz\n11\nFizz\n13\n14\nFizzBuzz\n"
+        )
+    );
+    let ran = support::faun(&["run"], &example("fizzbuzz.fn"), &[], b"");
+    assert_eq!((ran.status, ran.stdout.as_str()), (Some(2), ""));
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
 fn newton_finds_sqrt_two() {
     let Checked { failed, count } = support::test_file(&example("newton.fn"));
     assert_eq!(failed, Vec::<String>::new());
