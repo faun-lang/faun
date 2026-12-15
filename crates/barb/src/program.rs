@@ -438,6 +438,17 @@ impl Program {
         self.type_info().fields(ctor)
     }
 
+    /// Some constructor has at least two children of its own type.
+    pub(super) fn branches(&self, ty: TypeId) -> bool {
+        self.ctors(ty).iter().any(|ctor| {
+            self.types_of(ctor.fields)
+                .iter()
+                .filter(|&&field| field == ty)
+                .nth(1)
+                .is_some()
+        })
+    }
+
     #[must_use]
     pub fn params(&self, id: FnId) -> &[TypeId] {
         &self.types_pool[self.function(id).params.range()]
