@@ -151,6 +151,7 @@ const RECOGNITION: &[Pass] = &[
     ("floats", super::floats::recognise),
     ("swap", super::swap::swaps),
     ("vacate", super::vacate::vacated),
+    ("interchange", super::interchange::interchange),
     ("forward", super::forward::forward),
     ("descent", super::descent::descend),
 ];
