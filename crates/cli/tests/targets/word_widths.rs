@@ -2,7 +2,7 @@
 //! few bits its value is known to fit: one widened from a narrower word
 //! counts, rotates, shifts and wraps as Rust's integer of that width does.
 
-use crate::support::{MACHINES, Package, Ran, faun};
+use crate::support::{MACHINES, Package, Ran, faun, runs_with_baseline};
 
 /// A word of `bits` bits held in a `u64`, and the argument `n` it was read
 /// from.
@@ -263,17 +263,17 @@ impl Widening {
         for arguments in ARGUMENTS.chunks(ARGUMENTS_PER_RUN) {
             let passed: Vec<_> = arguments.iter().map(u64::to_string).collect();
             let passed: Vec<_> = passed.iter().map(String::as_str).collect();
-            for target in MACHINES {
+            for run in runs_with_baseline(&MACHINES) {
                 let Ran {
                     status,
                     stdout,
                     stderr,
-                } = faun(&["run", "--target", target], &package.entry(), &passed, b"");
+                } = faun(&run, &package.entry(), &passed, b"");
                 let printed: Vec<_> = stdout.lines().map(str::to_owned).collect();
                 assert_eq!(
                     (status, printed),
                     (Some(0), self.expected(operations, arguments)),
-                    "{target}, U{to} from {from} bits: {stderr}"
+                    "{run:?}, U{to} from {from} bits: {stderr}"
                 );
             }
         }

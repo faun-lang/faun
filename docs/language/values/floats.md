@@ -82,18 +82,18 @@ ARMv6-M and the 6502 run the definitions, as does every unrecognized
 operation: `of_decimal`, the other conversions and the text. Each of those
 costs thousands of instructions.
 
-`fma` has an instruction on fewer machines. AArch64 emits `fmadd`. FMA3 is
-not in x86-64's baseline, so an x86-64 program that calls `fma` asks the
-processor once as it starts, as Go's `math.FMA` does, and each call
-branches between `vfmadd231sd` and the definition. Both return the same
-bits, so the branch cannot be observed. A call costs about 6 instructions
-with FMA3 and 360 without. Built with `--level x86-64-v3` or above, or
-`--level native` on a machine with FMA3, a program assumes FMA3 and each
-call is one `vfmadd231sd`. A level changes only speed, never results: every
-level computes the same bits, and an image runs only on processors that have
-its level. Core wasm has no fused multiply-add, and relaxed
-SIMD's may round twice, so wasm32 runs the definition, at about 700 units
-of fuel.
+`fma` has an instruction on fewer machines. AArch64 emits `fmadd`. An
+x86-64 program is built for x86-64-v3 unless `--level` names another, so it
+assumes FMA3 and each call is one `vfmadd231sd`. FMA3 is not in x86-64's
+baseline, so a program built with `--level x86-64-v1` or `x86-64-v2`, which
+runs on processors older than Haswell, asks the processor once as it starts,
+as Go's `math.FMA` does, and each call branches between `vfmadd231sd` and
+the definition. Both return the same bits, so the branch cannot be observed.
+A call costs about 6 instructions with FMA3 and 360 without. A level changes
+only speed, never results: every level computes the same bits, and an image
+runs only on processors that have its level. Core wasm has no fused
+multiply-add, and relaxed SIMD's may round twice, so wasm32 runs the
+definition, at about 700 units of fuel.
 
 `F64.product_error(x, y)` is the rounding error of `x * y`, so that the two
 sum to the exact product: by definition `x.fma(y, -(x * y))`, for every
@@ -111,8 +111,8 @@ call costs 3 instructions over the product at v3, 10 at v1 with FMA3 and
 `sin` and `cos` in `std/float/trig.fn` are ordinary source, built on the
 recognized operations and `U64` arithmetic, so no target has an instruction
 for them and none is needed. Their exact products are `product_error`. On
-x86-64 with FMA3 they cost about 220 instructions a call for `|x| <= 3`,
-170 at x86-64-v3, against glibc's 90, and about 400 for `|x|` up to
+x86-64 they cost about 170 instructions a call for `|x| <= 3`, 220 at
+x86-64-v1 with FMA3, against glibc's 90, and about 400 for `|x|` up to
 `1e300`, where glibc takes 470. Without FMA3 a call costs about 370, and on
 wasm32 about 770 units of fuel. Rarely, near a hard case, a slower exact
 path takes about 2,200. Using either adds about 20 KB to an image, and both

@@ -603,7 +603,7 @@ fn target() -> impl Parser<&'static dyn Target> {
         .fallback_with(|| targets::NATIVE.ok_or(NO_NATIVE))
         .debug_fallback();
     let level = long("level")
-        .help("Instructions to assume the processor has, which change speed, never results: x86-64-v1 (the default) to x86-64-v4, or native for this machine's")
+        .help("Instructions to assume the processor has, which change speed, never results: x86-64-v1, which every x86-64 processor runs, to x86-64-v4, or native for this machine's. The default is x86-64-v3")
         .argument::<String>("LEVEL")
         .optional()
         // Kept out of the usage line, which it would wrap; `--help` lists it.
