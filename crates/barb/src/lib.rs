@@ -65,6 +65,7 @@ mod pretty;
 mod program;
 mod ranges;
 mod repeat;
+mod repeated;
 mod returned_lengths;
 mod reversed;
 mod rotation;

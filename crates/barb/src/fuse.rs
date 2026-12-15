@@ -4,6 +4,7 @@
 //! Fusion can skip part of the producer when the consumer stops early, so both
 //! definitions must reach no bodyless calls.
 
+pub(super) mod branches;
 mod together;
 
 use super::program::FunctionBody;

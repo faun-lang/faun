@@ -263,17 +263,31 @@ fn float_sign_keeps_signed_zero() {
     }
 }
 
-#[test]
-fn tree_facts_name_builder_and_reader() {
-    let path = support::ratchet_program("binary-trees").join("main.fn");
+fn tree_roles(name: &str) -> Vec<barb::TreeRole> {
+    let path = support::ratchet_program(name).join("main.fn");
     let program =
         faun_frontend::lower_to_barb(&path, &faun_driver::platform(&X86_64_LINUX)).unwrap();
     let optimized = faun_driver::optimize(program, &X86_64_LINUX);
     let (program, facts) = (optimized.program(), optimized.facts());
-    let roles: Vec<_> = program
+    program
         .function_ids()
         .map(|id| facts.tree_role(id))
-        .collect();
+        .collect()
+}
+
+#[test]
+fn a_single_fold_needs_no_tree() {
+    for name in ["binary-trees", "bintrees"] {
+        let roles = tree_roles(name);
+        assert!(!roles.contains(&barb::TreeRole::Builder));
+        assert!(!roles.contains(&barb::TreeRole::Reader));
+    }
+}
+
+#[test]
+fn tree_facts_name_builder_and_reader() {
+    // This tree survives because several passes read it.
+    let roles = tree_roles("tree");
     assert!(roles.contains(&barb::TreeRole::Builder));
     assert!(roles.contains(&barb::TreeRole::Reader));
 }
@@ -902,5 +916,39 @@ fn recognizes_walks_past_common_prefixes() {
             .collect();
         assert!(!walks.is_empty(), "{name}: walk is called");
         assert!(walks.iter().all(|&walk| walk == recognized), "{name}");
+    }
+}
+
+#[test]
+fn a_scalar_choice_can_combine_children_but_must_not_skip_them() {
+    for (combine, keeps_tree) in [
+        ("height(a).max(height(b)).max(height(c))", false),
+        ("if height(a) == 0 then height(b) else height(c)", true),
+    ] {
+        let package = Package::new(
+            "columns",
+            &format!(
+                r"
+            Page : [Text(Nat), Bold(Page), Columns(Page, Page, Page)]
+            page : (Nat, Nat) -> Page
+            page(0, x) -> Text(x)
+            page(n, x) -> if x % 2 == 0 then Bold(page(n - 1, x + 1))
+              else Columns(page(n - 1, x), page(n - 1, x + 1), page(n - 1, x))
+
+            height : Page -> Nat
+            height(Text(x)) -> x
+            height(Bold(a)) -> height(a) + 1
+            height(Columns(a, b, c)) -> {combine}
+
+            main!(host) -> host.exit!(U8.wrap(height(page(host.args.len(), 1))))
+        "
+            ),
+        );
+        let optimized = optimize_package(&package);
+        let built = optimized
+            .program()
+            .function_ids()
+            .any(|id| optimized.facts().tree_role(id) == barb::TreeRole::Builder);
+        assert_eq!(built, keeps_tree, "{combine}");
     }
 }
