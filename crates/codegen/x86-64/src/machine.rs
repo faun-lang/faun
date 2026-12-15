@@ -4,8 +4,9 @@
 //! physical registers, while labels, frame slots, and data references remain
 //! symbolic until encoding.
 
-use faun_machine::ir::{DataId, FunctionId};
+use faun_machine::ir::{DataId, FunctionId, Program};
 use faun_machine::targets::code::Code;
+pub use faun_regalloc::selection::Bitwise;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -417,6 +418,33 @@ pub enum Inst {
         left: Reg,
         right: Option<Reg>,
     },
+    /// `andps`, `orps` or `xorps`, which give the bits the integer operation
+    /// would across the whole vector register.
+    FloatBits {
+        op: Bitwise,
+        dst: Reg,
+        src: Reg,
+    },
+    /// The number from the program's constants, zero-extended to the whole
+    /// vector register: `movss` where it fits 32 bits, else `movsd`.
+    LoadConstant {
+        dst: Reg,
+        value: u64,
+    },
+    /// A binary operation of `dst` with a number from the program's
+    /// constants, read where it is.
+    FloatWithConstant {
+        float: barb::float::Float,
+        dst: Reg,
+        value: u64,
+    },
+    /// [`Self::FloatCompare`] of `left` with a number from the program's
+    /// constants.
+    FloatCompareConstant {
+        left: Reg,
+        value: u64,
+        bits: u16,
+    },
     Syscall,
     /// Leaf `eax` of the processor's identification, into `eax`, `ebx`,
     /// `ecx` and `edx`.
@@ -501,6 +529,11 @@ impl Inst {
     fn has_valid_banks(self) -> bool {
         match self {
             Self::Exchange { left, right } => !left.is_xmm() && !right.is_xmm() && left != right,
+            Self::FloatBits { dst, src, .. } => dst.is_xmm() && src.is_xmm(),
+            Self::LoadConstant { dst, .. } | Self::FloatWithConstant { dst, .. } => dst.is_xmm(),
+            Self::FloatCompareConstant { left, bits, .. } => {
+                left.is_xmm() && matches!(bits, 32 | 64)
+            }
             Self::FloatCompare { left, right, bits } => {
                 left.is_xmm() && right.is_xmm() && matches!(bits, 32 | 64)
             }
@@ -629,6 +662,61 @@ pub struct Allocated {
     code: Code<Inst>,
     /// The functions are in layout order.
     functions: Vec<(FunctionId, Label)>,
+    /// Where each number a [`Inst::LoadConstant`] reads is in the program's
+    /// data, once [`Self::place_constants`] has put them there.
+    constants: Constants,
+}
+
+/// The numbers the code loads, each once in the program's data for each
+/// width it is read at.
+#[derive(Debug, Default)]
+pub(crate) struct Constants {
+    placed: rustc_hash::FxHashMap<Constant, DataId>,
+}
+
+/// A number and how many bytes of it an instruction reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Constant {
+    pub(crate) value: u64,
+    pub(crate) bytes: usize,
+}
+
+impl Inst {
+    /// The constant it reads from the program's data, if any.
+    pub(crate) fn constant(&self) -> Option<Constant> {
+        match *self {
+            Self::LoadConstant { value, .. } => Some(Constant {
+                value,
+                bytes: if value <= 0xFFFF_FFFF { 4 } else { 8 },
+            }),
+            Self::FloatWithConstant { float, value, .. } => Some(Constant {
+                value,
+                bytes: usize::from(float.format.bits() / 8),
+            }),
+            Self::FloatCompareConstant { value, bits, .. } => Some(Constant {
+                value,
+                bytes: usize::from(bits / 8),
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl Constants {
+    /// Where the data must start: on a word where it holds constants.
+    pub(crate) fn alignment(&self) -> usize {
+        if self.placed.is_empty() { 1 } else { 8 }
+    }
+
+    /// # Panics
+    /// If the number was not placed, which encoding before
+    /// [`Allocated::place_constants`] would be.
+    pub(crate) fn data(&self, constant: Constant) -> DataId {
+        *self
+            .placed
+            .get(&constant)
+            .unwrap_or_else(|| panic!("{constant:?} is placed before encoding"))
+    }
 }
 
 impl Allocated {
@@ -642,6 +730,36 @@ impl Allocated {
     #[must_use]
     pub fn instructions(&self) -> &[Inst] {
         self.code.insts()
+    }
+
+    /// Adds the numbers the code loads to the program's data, once each:
+    /// the 8-byte ones, then the 4-byte ones, the first on a word, so that
+    /// none crosses a cache line. A program that loads none keeps its data
+    /// as it was.
+    pub fn place_constants(&mut self, program: &mut Program) {
+        let mut constants: Vec<Constant> = Vec::new();
+        for constant in self.code.insts().iter().filter_map(Inst::constant) {
+            if !constants.contains(&constant) {
+                constants.push(constant);
+            }
+        }
+        if constants.is_empty() {
+            return;
+        }
+        constants.sort_by_key(|constant| core::cmp::Reverse(constant.bytes));
+        let padding = program.data().len().next_multiple_of(8) - program.data().len();
+        if padding > 0 {
+            program.intern(&[0; 8][..padding]);
+        }
+        for constant in constants {
+            let bytes = constant.value.to_le_bytes();
+            let data = program.intern(&bytes[..constant.bytes]);
+            self.constants.placed.insert(constant, data);
+        }
+    }
+
+    pub(crate) const fn constants(&self) -> &Constants {
+        &self.constants
     }
 
     /// # Panics
@@ -743,6 +861,7 @@ impl Assembler {
         let program = Allocated {
             code,
             functions: self.functions,
+            constants: Constants::default(),
         };
         program.verify()?;
         Ok(program)
@@ -1021,6 +1140,55 @@ impl Assembler {
 
     pub fn float_compare(&mut self, left: Reg, right: Reg, bits: u16) {
         self.push(Inst::FloatCompare { left, right, bits });
+    }
+
+    pub fn float_bits(&mut self, op: Bitwise, dst: Reg, src: Reg) {
+        self.push(Inst::FloatBits { op, dst, src });
+    }
+
+    /// Reads a constant just loaded into `src` where it is instead, past
+    /// moves and spills of other registers, when `src` is a vector register
+    /// the load wrote for this reader alone.
+    pub(crate) fn fold_float_constant(&mut self, src: Reg) -> Option<u64> {
+        let insts = self.code.insts();
+        let past = |inst: &Inst| match *inst {
+            Inst::StoreFrame { src: stored, .. } => stored != src,
+            Inst::LoadFrame { dst, .. } => dst != src,
+            Inst::Move {
+                dst, src: moved, ..
+            } => dst != src && moved != src,
+            _ => false,
+        };
+        let end = insts.len() - insts.iter().rev().take_while(|inst| past(inst)).count();
+        let at = end.checked_sub(1)?;
+        if self.code.labelled_from(at) {
+            return None;
+        }
+        let Inst::LoadConstant { dst, value } = insts[at] else {
+            return None;
+        };
+        if dst != src {
+            return None;
+        }
+        self.code.remove(at);
+        Some(value)
+    }
+
+    pub fn float_with_constant(&mut self, float: barb::float::Float, dst: Reg, value: u64) {
+        self.push(Inst::FloatWithConstant { float, dst, value });
+    }
+
+    pub fn float_compare_constant(&mut self, left: Reg, value: u64, bits: u16) {
+        self.push(Inst::FloatCompareConstant { left, value, bits });
+    }
+
+    /// Zero is written by clearing the register, and any other number loaded.
+    pub fn float_constant(&mut self, dst: Reg, value: u64) {
+        if value == 0 {
+            self.float_bits(Bitwise::Xor, dst, dst);
+        } else {
+            self.push(Inst::LoadConstant { dst, value });
+        }
     }
 
     pub fn float(&mut self, float: barb::float::Float, dst: Reg, left: Reg, right: Option<Reg>) {
