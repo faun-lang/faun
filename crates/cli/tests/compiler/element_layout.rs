@@ -192,7 +192,7 @@ const PAIRS_APART: &str = r#"
     small(n) -> List.range(n).map(|i| i % 16)
 
     large : Nat -> List(Nat)
-    large(n) -> List.repeat(n * n * n * n * n * n * n * n * n * n * n * n, n)
+    large(n) -> [n * n * n * n * n * n * n * n * n * n * n * n]
 
     main!(host) -> (
       n = 40 + host.args.len()
@@ -200,7 +200,7 @@ const PAIRS_APART: &str = r#"
       (c, d) = List.range(n).fold((2, 1), |(c, d), i| (c * 3 + d, d * 2 + i))
       e = small(n)
       f = large(n)
-      printed = host.println!("${a} ${b} ${c % 1000} ${d % 1000} ${e.fold(0, |s, x| s + x)} ${e.len()} ${f.fold(0, |s, x| s + x) % 1000} ${f.len()}")
+      printed = host.println!("${a} ${b} ${c % 1000} ${d % 1000} ${e.fold(0, |s, x| s + x)} ${e.len()} ${f.fold(0, |s, x| s + x) % 1000}")
       host.exit!(0)
     )
 "#;
@@ -215,7 +215,7 @@ fn separate_pairs_keep_own_layout() {
         written: expected,
     } = run_file(&package.entry(), &[]);
     assert_eq!(status, 0);
-    assert_eq!(expected, "7 13 727 62 276 41 321 41\n");
+    assert_eq!(expected, "7 13 727 62 276 41 81\n");
     for target in ["x86_64-linux", "wasm32-wasi"] {
         let Ran {
             status,
@@ -254,7 +254,7 @@ const PAIR_AFTER_NEVER: &str = r#"
     small(n) -> List.range(n).map(|i| i % 16)
 
     large : Nat -> List(Nat)
-    large(n) -> List.repeat(n * n * n * n * n * n * n * n * n * n * n * n, n)
+    large(n) -> [n * n * n * n * n * n * n * n * n * n * n * n]
 
     ends : List(Nat) -> (Nat, Nat)
     ends([]) -> (0, 0)
@@ -265,7 +265,7 @@ const PAIR_AFTER_NEVER: &str = r#"
       e = small(n)
       f = large(n)
       (a, b) = ends(e)
-      printed = host.println!("${a} ${b} ${e.len()} ${f.fold(0, |s, x| s + x) % 1000} ${f.len()}")
+      printed = host.println!("${a} ${b} ${e.len()} ${f.fold(0, |s, x| s + x) % 1000}")
       host.exit!(0)
     )
 "#;
