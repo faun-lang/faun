@@ -1,4 +1,4 @@
-//! An ASCII test of a sequence whose builder only wrote ASCII elements.
+//! Recognise an upper-bound check over a list, including ASCII validation.
 
 use crate::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Operation, Range, TypeShape};
 
@@ -19,9 +19,9 @@ impl Facts {
         };
         let analysis = Ascii {
             program,
-            facts: self,
+            operations: &self.recognised().operations,
         };
-        let Some(writer) = Writer::of(&analysis, function) else {
+        let Some(writer) = Writer::of(&analysis, self, function) else {
             return false;
         };
         let Some(&seed) = program.atoms(args).get(writer.seed) else {
@@ -34,71 +34,124 @@ impl Facts {
         (empty || known(seed, writer.list.empty)) && writer.proves()
     }
 
-    /// Result constructor of a recognized ASCII test on an all-ASCII argument.
+    /// The success constructor of a proved test of every element.
     #[must_use]
-    pub fn ascii_test_result(&self, program: &Program, function: FnId) -> Option<CtorId> {
-        Ascii {
-            program,
-            facts: self,
+    pub fn all_below_result(
+        &self,
+        program: &Program,
+        function: FnId,
+        expr: ExprId,
+        ascii: bool,
+    ) -> Option<CtorId> {
+        let bounds = self.expression_bounds(expr);
+        if !ascii && bounds.high != Some(bounds.low) {
+            return None;
         }
-        .test(function)
+        let (limit, yes) = Ascii {
+            program,
+            operations: &self.recognised().operations,
+        }
+        .test(function)?;
+        let tag = u64::from(program.tag(yes));
+        (ascii && limit >= 128 || bounds == crate::Bounds::at(tag)).then_some(yes)
     }
+}
+
+pub(super) fn all_below(
+    program: &Program,
+    operations: &[Option<Operation>],
+) -> Vec<Option<(u64, u64)>> {
+    let analysis = Ascii {
+        program,
+        operations,
+    };
+    program
+        .function_ids()
+        .map(|id| {
+            analysis
+                .test(id)
+                .map(|(limit, yes)| (limit, u64::from(program.tag(yes))))
+        })
+        .collect()
 }
 
 struct Ascii<'a> {
     program: &'a Program,
-    facts: &'a Facts,
+    operations: &'a [Option<Operation>],
 }
 
 impl Ascii<'_> {
-    fn test(&self, function: FnId) -> Option<CtorId> {
+    fn test(&self, function: FnId) -> Option<(u64, CtorId)> {
         let &[ty] = self.program.params(function) else {
             return None;
         };
-        let (list, byte) = self.ascii_shape(ty)?;
+        let (list, wrapper) = self.number_list(ty)?;
+        let result = self.program.function(function).result;
+        if self
+            .program
+            .ctors(result)
+            .iter()
+            .any(|c| !c.fields.is_empty())
+        {
+            return None;
+        }
         let top = self.program.function(function).body()?;
         let [nil, cons] = self.ascii_arms(top, local(0), [list.empty, list.push])?;
         let yes = self.ascii_tag(nil)?;
         let child = local(2 - list.recursive);
-        let [digits] = self.ascii_arms(cons, child, [byte])?;
-        self.ascii_step(digits, function, local(1 + list.recursive), yes)
-            .then_some(yes)
+        let (body, item) = if let Some(ctor) = wrapper {
+            let [inner] = self.ascii_arms(cons, child, [ctor])?;
+            (inner, local(3))
+        } else {
+            (cons, child)
+        };
+        self.below_step(body, function, local(1 + list.recursive), yes, item)
+            .map(|limit| (limit, yes))
     }
 
-    fn ascii_step(&self, body: Body, function: FnId, rest: Atom, yes: CtorId) -> bool {
+    fn below_step(
+        &self,
+        body: Body,
+        function: FnId,
+        rest: Atom,
+        yes: CtorId,
+        item: Atom,
+    ) -> Option<u64> {
         let &[limit, test] = self.program.bindings(body.bindings) else {
-            return false;
+            return None;
         };
         let Expr::Static(limit) = self.program.expr(limit) else {
-            return false;
+            return None;
         };
         let crate::ConstantView::Natural(limit) = self.program.constant(limit).view() else {
-            return false;
+            return None;
         };
+        let limit = limit.try_u64().ok()?;
         let Expr::Call(compare, args) = self.program.expr(test) else {
-            return false;
+            return None;
         };
         let Some(Operation::LessThan {
             yes: below,
             no: above,
-        }) = self.facts.operation(compare)
+        }) = self.operations[compare.index()]
         else {
-            return false;
+            return None;
         };
-        if limit.try_u64().ok() != Some(128) || self.program.atoms(args) != [local(3), local(4)] {
-            return false;
+        // Three locals precede the threshold, plus the optional unwrapped item.
+        let base = 3 + usize::from(item == local(3));
+        if self.program.atoms(args) != [item, local(base)] {
+            return None;
         }
         let plain = Body {
             bindings: Range::of(0, 0),
             tail: body.tail,
         };
-        let Some([keep, reject]) = self.ascii_arms(plain, local(5), [below, above]) else {
-            return false;
-        };
-        keep.bindings.is_empty()
+        let [keep, reject] = self.ascii_arms(plain, local(base + 1), [below, above])?;
+        (keep.bindings.is_empty()
             && matches!(self.program.expr(keep.tail),
                 Expr::Call(callee, args) if callee == function && self.program.atoms(args) == [rest])
-            && self.ascii_tag(reject).is_some_and(|tag| tag != yes)
+            && self.ascii_tag(reject).is_some_and(|tag| tag != yes))
+            .then_some(limit)
     }
 
     fn ascii_tag(&self, body: Body) -> Option<CtorId> {
@@ -134,7 +187,7 @@ impl Ascii<'_> {
             .ok()
     }
 
-    fn ascii_shape(&self, ty: crate::TypeId) -> Option<(List, CtorId)> {
+    fn number_list(&self, ty: crate::TypeId) -> Option<(List, Option<CtorId>)> {
         let TypeShape::Sequence {
             empty,
             push,
@@ -144,7 +197,10 @@ impl Ascii<'_> {
         else {
             return None;
         };
-        let crate::SingleField { constructor, field } = crate::single_field(self.program, element)?;
+        let (wrapper, field) = crate::single_field(self.program, element)
+            .map_or((None, element), |single| {
+                (Some(single.constructor), single.field)
+            });
         if !matches!(
             crate::type_shape(self.program, field),
             TypeShape::Natural { .. }
@@ -157,7 +213,7 @@ impl Ascii<'_> {
                 push,
                 recursive,
             },
-            constructor,
+            wrapper,
         ))
     }
 }
@@ -170,6 +226,7 @@ struct List {
 
 struct Writer<'a, 'b> {
     analysis: &'a Ascii<'b>,
+    facts: &'a Facts,
     function: FnId,
     list: List,
     byte: CtorId,
@@ -183,9 +240,11 @@ struct Written {
 }
 
 impl<'a, 'b> Writer<'a, 'b> {
-    fn of(analysis: &'a Ascii<'b>, function: FnId) -> Option<Self> {
+    fn of(analysis: &'a Ascii<'b>, facts: &'a Facts, function: FnId) -> Option<Self> {
         let ty = analysis.program.function(function).result;
-        let (list, byte) = analysis.ascii_shape(ty)?;
+        let (list, Some(byte)) = analysis.number_list(ty)? else {
+            return None;
+        };
         let mut seeds = analysis
             .program
             .params(function)
@@ -195,6 +254,7 @@ impl<'a, 'b> Writer<'a, 'b> {
         let seed = seeds.next()?;
         seeds.next().is_none().then_some(Self {
             analysis,
+            facts,
             function,
             list,
             byte,
@@ -263,8 +323,7 @@ impl<'a, 'b> Writer<'a, 'b> {
             && locals[program.atoms(args)[0].0.index()]
                 .expr
                 .is_some_and(|expr| {
-                    self.analysis
-                        .facts
+                    self.facts
                         .expression_bounds(expr)
                         .high
                         .is_some_and(|high| high < 128)
