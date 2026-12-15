@@ -1080,3 +1080,59 @@ fn composed_tree(extra: &str, scale: &str, answer: u32) -> Package {
         ),
     )
 }
+
+#[test]
+fn recursive_transform_fold_keeps_seed_and_sibling_order() {
+    for (i, (step, answer, fused)) in [
+        ("digits(children.map(score))", 170, true),
+        ("children.map(score).fold(1, |a, x| a * 10 + x)", 170, true),
+        ("digits(children.map(score)) + children.len()", 173, false),
+        ("children.map(score).fold(n, |a, x| a * 10 + x)", 303, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let package = scoring_tree(i, step);
+        let optimized = optimize_package(&package);
+        let p = optimized.program();
+        let combined = p.function_ids().any(|id| {
+            p.name(p.function(id).name)
+                .starts_with("transform_fold_children")
+        });
+        assert_eq!(combined, fused, "{step}");
+        let run = support::run_file(&package.entry(), &[]);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, format!("{answer}\n"));
+    }
+}
+
+fn scoring_tree(index: usize, step: &str) -> Package {
+    Package::new(
+        &format!("score-{index}"),
+        &format!(
+            r"
+        Tree : {{children: List(Tree), n: Nat}}
+        bump : Tree -> Tree
+        bump(Tree({{children, n}})) -> Tree({{children: children.map(bump), n: n + 1}})
+        digits : List(Nat) -> Nat
+        digits(xs) -> xs.fold(1, |acc, x| acc * 10 + x)
+        score : Tree -> Nat
+        score(Tree({{children, n}})) -> n + {step}
+        total : Tree -> Nat
+        total(Tree({{children, n}})) -> n + children.map(total).sum()
+        build : (Tree, Nat) -> Tree
+        build(t, 0) -> t
+        build(t, k) -> Tree({{children: [build(t, k - 1)], n: k}})
+        main!(host) -> (
+          a = Tree({{children: [], n: 2}})
+          b = Tree({{children: [], n: 3}})
+          tree = Tree({{children: [a, b], n: host.args.len()}})
+          next = bump(build(tree, host.args.len()))
+          s = score(next)
+          host.println!((s + total(next)).to_str())
+          host.exit!(0)
+        )
+    "
+        ),
+    )
+}

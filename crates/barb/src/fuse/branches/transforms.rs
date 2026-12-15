@@ -1,6 +1,8 @@
 //! Compose two private tree walks before forward construction hides the
 //! recursive map. Each node can pass different arguments to its children.
 
+mod reduce;
+
 use super::{
     Atom, Binding, Body, Expr, ExprId, FnId, HashMap, InlineLimits, Local, Program, copy, inline,
     visit, walk,
@@ -20,7 +22,7 @@ struct Transform {
 }
 
 pub(crate) fn fuse(p: &mut Program) {
-    let limits = InlineLimits::for_program(p);
+    let mut limits = InlineLimits::for_program(p);
     let transforms: HashMap<_, _> = p
         .function_ids()
         .filter_map(|id| Some((id, transform(p, id)?)))
@@ -31,6 +33,7 @@ pub(crate) fn fuse(p: &mut Program) {
     let known = p.recognised().clone();
     let pure = calls::pure(p, &known);
     let mut sites = Vec::new();
+    let mut reductions = Vec::new();
     for id in p.function_ids() {
         if known.is_recognised(id) {
             continue;
@@ -39,24 +42,28 @@ pub(crate) fn fuse(p: &mut Program) {
             continue;
         };
         let mut scope = vec![Binding::Other; p.params(id).len()];
-        visit(p, body, &mut scope, &mut |end, _, body, base| {
+        visit(p, body, &mut scope, &mut |end, locals, body, base| {
             if let Some(site) = pair(p, &transforms, &pure, body, base, end) {
                 sites.push(site);
+            } else if let Some(site) =
+                reduce::site(p, body, base, locals.len(), end, &transforms, &pure)
+            {
+                reductions.push((id, site));
             }
             Binding::Other
         });
     }
-    apply(p, sites, &transforms, limits);
+    apply(p, sites, &transforms, &mut limits);
+    reduce::fuse(p, &reductions, limits);
 }
 
 fn apply(
     p: &mut Program,
     sites: Vec<(ExprId, ExprId)>,
     transforms: &HashMap<FnId, Transform>,
-    limits: InlineLimits,
+    limits: &mut InlineLimits,
 ) {
     let mut workers = HashMap::default();
-    let mut remaining = limits.total;
     for (start, end) in sites {
         let (Expr::Call(a, first), Expr::Call(b, second)) = (p.expr(start), p.expr(end)) else {
             continue;
@@ -67,10 +74,10 @@ fn apply(
         };
         let worker = *workers.entry((a, b)).or_insert_with(|| {
             let cost = inline::cost(p, left.arm.body) + inline::cost(p, right.arm.body);
-            if cost > limits.per_function.min(remaining) {
+            if cost > limits.per_function.min(limits.total) {
                 return None;
             }
-            remaining -= cost;
+            limits.total -= cost;
             Some(compose(p, left, right))
         });
         if let Some(worker) = worker {
@@ -164,6 +171,10 @@ fn transform(p: &Program, id: FnId) -> Option<Transform> {
 // Both the input children and their mapped value have a sole reader.
 // Ignore dead record constructors left by destructuring the node.
 fn private(p: &Program, body: Body, base: usize, subject: usize, result: usize) -> bool {
+    walk::live_reads(p, body, base)[result - base] == 1 && sole_reader(p, body, base, subject)
+}
+
+fn sole_reader(p: &Program, body: Body, base: usize, subject: usize) -> bool {
     let reads = walk::live_reads(p, body, base);
     let live = p
         .bindings(body.bindings)
@@ -172,7 +183,7 @@ fn private(p: &Program, body: Body, base: usize, subject: usize, result: usize) 
         .filter(|&(i, &e)| reads[i] != 0 || !matches!(p.expr(e), Expr::Con(..)))
         .map(|(_, &e)| e)
         .chain([body.tail]);
-    reads[result - base] == 1 && walk::reads(p, walk::nested(p, live), subject) == 1
+    walk::reads(p, walk::nested(p, live), subject) == 1
 }
 
 // A direct call or a forwarding lambda may put the child before the captures.
