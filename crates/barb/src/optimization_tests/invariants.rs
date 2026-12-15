@@ -156,3 +156,53 @@ fn product_matches_do_not_hide_a_fixed_input() {
         );
     }
 }
+
+fn increment(input: Input) -> (Program, crate::TypeId, FnId, FnId) {
+    let l = Library::new();
+    let (mut p, ty) = (l.program, l.nat);
+    let tick = p.declare("tick!", &[], ty);
+    let sum = p.declare("sum", &[ty, ty, ty], ty);
+    p.define(sum, |b, a| {
+        b.match_(a[1], ty, |b, ctor, fields| {
+            if ctor == l.zero {
+                return a[2];
+            }
+            if matches!(input, Input::Effectful) {
+                b.call(tick, &[]);
+            }
+            let next = b.call(l.add, &[a[0], a[2]]);
+            let by = if matches!(input, Input::Changing) {
+                a[1]
+            } else {
+                a[0]
+            };
+            b.call(sum, &[by, fields[0], next])
+        })
+    });
+    p.set_entry(sum);
+    (p, ty, sum, l.mul)
+}
+
+#[test]
+fn multiply_only_a_fixed_natural_increment() {
+    for input in [Input::Fixed, Input::Changing, Input::Effectful] {
+        let (mut p, ty, sum, mul) = increment(input);
+        let before = p.clone();
+        crate::repeated::reduce(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(
+            calls_to(&p, sum, mul),
+            usize::from(matches!(input, Input::Fixed))
+        );
+        for count in [0, 1, 4] {
+            let args = vec![nat(&p, ty, 3), nat(&p, ty, count), nat(&p, ty, 2)];
+            let mut a = vec![];
+            let mut b = vec![];
+            assert_eq!(
+                run(&before, sum, args.clone(), &mut a),
+                run(&p, sum, args, &mut b)
+            );
+            assert_eq!(a, b);
+        }
+    }
+}
