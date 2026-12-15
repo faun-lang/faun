@@ -123,3 +123,50 @@ fn read_bytes_beside_rotated_bytes_are_bytes_everywhere() {
         assert_eq!(status, Some(66), "{target}: {stderr}");
     }
 }
+
+#[test]
+fn skips_ascii_validation_only_when_every_byte_fits() {
+    let source = r#"
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          letters = List.range(input.stdin.len()).map(|n| U8.wrap(97 + n % 26))
+          bytes = letters.append(U8.wrap(127))
+          text = Str.from_ascii(bytes).ok_or("")
+          score = bytes.fold(0, |sum, x| sum + (if x < 97 then 200 if x < 128 then 1 else 300))
+          "${text.len()} ${score}"
+        )
+        main!(host) -> host.run_stdin!(app)
+    "#;
+    for (byte, expected, checked) in [
+        ("127", "41 41", false),
+        ("128", "0 340", true),
+        ("0", "41 240", false),
+    ] {
+        let package = Package::new("element-bounds", &source.replace("127", byte));
+        let result = crate::support::run_counting_calls(&package.entry(), &[0; 40]);
+        assert_eq!(result.status, 0);
+        assert_eq!(result.written.trim_end(), expected);
+        assert_eq!(result.calls_to("List.all") > 0, checked);
+    }
+}
+
+#[test]
+fn a_shared_validator_still_checks_unknown_input() {
+    let source = r#"
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          letters = List.range(input.stdin.len()).map(|n| U8.wrap(97 + n % 26))
+          text = Str.from_ascii(letters).ok_or("")
+          other = Str.from_ascii(input.stdin).ok_or("")
+          "${text.len()} ${other.len()}"
+        )
+        main!(host) -> host.run_stdin!(app)
+    "#;
+    let package = Package::new("shared-validator", source);
+    for (byte, expected) in [(127, "40 40"), (128, "40 0")] {
+        let result = crate::support::run_counting_calls(&package.entry(), &[byte; 40]);
+        assert_eq!(result.status, 0);
+        assert_eq!(result.written.trim_end(), expected);
+        assert_eq!(result.calls_to("List.all"), 1);
+    }
+}

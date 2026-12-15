@@ -1,4 +1,4 @@
-//! Track the lengths of lists stored as elements of another list.
+//! Track the range of numbers or lengths stored in a list.
 
 use crate::{Bounds, Constant, ConstantView, CtorId, Expr, ExprId, Program, TypeId, TypeShape};
 
@@ -13,9 +13,9 @@ pub(super) struct ListElements {
 }
 
 impl ListElements {
-    pub(super) fn new(program: &Program) -> Self {
+    pub(super) fn new(program: &Program, numbers: bool) -> Self {
         let lists: Vec<_> = (0..program.types().len())
-            .map(|at| list_of_lists(program, TypeId::at(at)))
+            .map(|at| tracked_list(program, TypeId::at(at), numbers))
             .collect();
         if lists.iter().all(Option::is_none) {
             return Self::default();
@@ -44,7 +44,7 @@ impl ListElements {
     }
 }
 
-fn list_of_lists(program: &Program, ty: TypeId) -> Option<(CtorId, CtorId, usize)> {
+fn tracked_list(program: &Program, ty: TypeId, numbers: bool) -> Option<(CtorId, CtorId, usize)> {
     let TypeShape::Sequence {
         element,
         empty,
@@ -54,11 +54,10 @@ fn list_of_lists(program: &Program, ty: TypeId) -> Option<(CtorId, CtorId, usize
     else {
         return None;
     };
-    matches!(bare(program, element), Some(TypeShape::Sequence { .. })).then_some((
-        empty,
-        push,
-        1 - recursive,
-    ))
+    let item = bare(program, element)?;
+    (matches!(item, TypeShape::Sequence { .. })
+        || numbers && matches!(item, TypeShape::Natural { .. }))
+    .then_some((empty, push, 1 - recursive))
 }
 
 fn bare(program: &Program, mut ty: TypeId) -> Option<TypeShape> {
