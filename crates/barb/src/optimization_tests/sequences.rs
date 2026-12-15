@@ -1934,3 +1934,120 @@ fn never_moves_a_possibly_diverging_fold_before_a_write() {
     validate(&p).unwrap();
     assert!(callees(&p, main).contains(&w.bump));
 }
+
+// The two calls to spin are unreachable exactly when a nonempty
+// input leaves a singleton suffix.
+fn suffix_score(p: &mut Program, w: &Walks, width: u64) -> FnId {
+    let drop = crate::sequence::write_drop(p, w.list, w.nat);
+    let length = crate::sequence::write_length(p, w.list, w.nat);
+    let skip = p.intern_number(w.nat, width).unwrap();
+    let spin = p.declare("spin", &[w.nat], w.nat);
+    p.define(spin, |b, args| b.call(spin, args));
+    let fold = p.declare("score", &[w.list, w.nat, w.list], w.nat);
+    p.define(fold, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            let xs = args[2];
+            let n = b.known(skip);
+            let rest = b.call(drop, &[xs, n]);
+            let offset = b.call(length, &[rest]);
+            let suffix = b.call(drop, &[xs, offset]);
+            let score = b.match_(xs, w.list, |b, tag, _| {
+                if tag == w.nil {
+                    return fields[0];
+                }
+                b.match_(suffix, w.list, |b, tag, item| {
+                    if tag == w.nil {
+                        return b.call(spin, &[fields[0]]);
+                    }
+                    b.match_(item[1], w.list, |b, tag, _| {
+                        if tag == w.nil {
+                            item[0]
+                        } else {
+                            b.call(spin, &[fields[0]])
+                        }
+                    })
+                })
+            });
+            let sum = b.call(w.add, &[args[1], score]);
+            b.call(fold, &[fields[1], sum, xs])
+        })
+    });
+    fold
+}
+
+#[test]
+fn pairs_independent_folds_across_a_write_only_when_the_second_finishes() {
+    for width in [0, 1, 2] {
+        let (mut p, w) = walks();
+        let fold = suffix_score(&mut p, &w, width);
+        let write = p.declare("write!", &[w.nat], w.nat);
+        let main = p.declare("summary", &[w.list, w.list], w.nat);
+        p.define(main, |b, args| {
+            let empty = b.con(w.nil, &[]);
+            let zero = b.con(w.zero, &[]);
+            let xs = b.call(w.bump, &[args[0], empty]);
+            let sum = b.call(w.total, &[xs, zero]);
+            b.call(write, &[sum]);
+            b.call(fold, &[xs, zero, args[1]])
+        });
+        p.set_entry(main);
+        let original = p.clone();
+        crate::fuse::fuse(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(callees(&p, main).contains(&w.bump), width != 1);
+        if width == 1 {
+            for values in [&[][..], &[2], &[2, 4]] {
+                let args = vec![w.list_of(&p, &[1, 3]), w.list_of(&p, values)];
+                let mut trace = Vec::new();
+                let expected = run(&original, main, args.clone(), &mut vec![]);
+                assert_eq!(run(&p, main, args, &mut trace), expected);
+                assert_eq!(trace, [write]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_later_fold_can_use_an_earlier_seed_but_cannot_depend_on_the_write() {
+    for dependent in [false, true] {
+        let (mut p, w) = walks();
+        let kept = filter_at_least(&mut p, &w);
+        let length = crate::sequence::write_length(&mut p, w.list, w.nat);
+        let write = p.declare("write!", &[w.nat], w.nat);
+        let main = p.declare("summary", &[w.list, w.nat], w.nat);
+        p.define(main, |b, args| {
+            let nil = b.con(w.nil, &[]);
+            let xs = b.call(kept, &[args[0], args[1], nil]);
+            let count = b.call(length, &[xs]);
+            let reported = b.match_(count, w.nat, |b, tag, fields| {
+                if tag == w.zero {
+                    count
+                } else {
+                    b.con(w.succ, &[fields[0]])
+                }
+            });
+            let result = b.call(write, &[reported]);
+            let seed = if dependent { result } else { args[1] };
+            let total = b.call(w.total, &[xs, seed]);
+            b.call(w.add, &[reported, total])
+        });
+        p.set_entry(main);
+        let original = p.clone();
+        crate::fuse::fuse(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(callees(&p, main).contains(&kept), dependent);
+        for values in [&[][..], &[0, 2, 4]] {
+            let args = vec![
+                w.list_of(&p, values),
+                Value(w.succ, vec![Value(w.zero, vec![])]),
+            ];
+            let mut trace = Vec::new();
+            let expected = run(&original, main, args.clone(), &mut vec![]);
+            assert_eq!(run(&p, main, args, &mut trace), expected);
+            assert_eq!(trace, [write]);
+        }
+    }
+}
