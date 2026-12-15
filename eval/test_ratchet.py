@@ -598,6 +598,12 @@ totals: 6 4 5 1 2 3 1 1 0 3 2
             ["faun", "build", "--target=wasm32-wasi"],
         )
 
+    def test_x86_64_twins_build_at_faun_level_without_contraction(self):
+        workload = SimpleNamespace(libraries=[])
+        command, _ = ratchet.c_command(X86, workload, Path("main.c"), Path("main"))
+        self.assertIn("-march=x86-64-v3", command)
+        self.assertIn("-ffp-contract=off", command)
+
     def test_the_incumbent_is_the_trunk_unless_named(self):
         self.assertFalse(hasattr(ratchet, "incumbent_of"))
         self.assertIsNone(parser().parse_args(["eval"]).incumbent)

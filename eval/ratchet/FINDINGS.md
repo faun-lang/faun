@@ -162,6 +162,12 @@ it gained, and `just eval::standings` writes where Faun stands beside C today.
   instructions and 96 bytes smaller, from `popcnt`. No workload calls
   `fma`, `product_error` or a count of ones, so the rest built the same
   bytes.
+- **The x86-64 C twins are built at x86-64-v3 from 2026-12-15.** Faun's
+  standing beside C moved from 0.86 to 0.89 of C's instructions in the
+  geometric mean, and from 1.13 to 1.10 of its size. The twins gained most
+  in floats and hashing: n-body ran 22% fewer instructions, mandelbrot
+  19%, sha256 17%, and inflate and k-nucleotide 5%. Faun's own counts did
+  not move.
 - **Elapsed and processor time are unusable on a busy machine.** They
   reported programs 50% to 80% slower whose instructions had not changed.
   Only interleaved runs, asked for both, agreed.
