@@ -80,6 +80,7 @@ pub(crate) enum Extra {
     ScaledAdd,
     ByteMap(usize),
     RotateImmediate,
+    FloatBinary,
     /// One where the processor has FMA3, from the byte the start wrote.
     FmaAvailable,
 }
@@ -429,7 +430,10 @@ impl Placed for Inst {
     fn allowed(self, role: Role, use_at: usize) -> RegSet {
         match self.opcode {
             Opcode::FloatNotAbove if role == Role::Use => XMMS,
-            Opcode::Float | Opcode::Target(Extra::FloatConstant | Extra::FloatBits(_)) => XMMS,
+            Opcode::Float
+            | Opcode::Target(Extra::FloatConstant | Extra::FloatBits(_) | Extra::FloatBinary) => {
+                XMMS
+            }
             // Every scalar already fits a word, so this conversion emits no
             // instruction and must not force an otherwise floating chain
             // through the integer bank.
@@ -524,6 +528,10 @@ pub(crate) fn allocate(
                 )
             {
                 inst.opcode = Opcode::Target(Extra::RotateImmediate);
+            } else if inst.opcode == Opcode::Float
+                && matches!(inst.immediate, Immediate::Float(float) if float.operation.arity() == 2)
+            {
+                inst.opcode = Opcode::Target(Extra::FloatBinary);
             }
         }
     }

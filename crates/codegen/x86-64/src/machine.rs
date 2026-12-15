@@ -427,7 +427,7 @@ pub enum Inst {
         right: Reg,
         bits: u16,
     },
-    /// Binary operations tie their result to the left input, sqrt has
+    /// Binary operations before V3 tie their result to the left input, sqrt has
     /// independent operands, and a fused multiply-add adds the product of
     /// `left` and `right` to `dst`.
     Float {
@@ -449,9 +449,10 @@ pub enum Inst {
         dst: Reg,
         value: u64,
     },
-    /// A binary operation of `dst` with a number from the program's
+    /// A binary operation of `left` with a number from the program's
     /// constants, read where it is.
     FloatWithConstant {
+        left: Reg,
         float: barb::float::Float,
         dst: Reg,
         value: u64,
@@ -561,7 +562,8 @@ impl Inst {
             Self::Packed { dst, src, .. } | Self::FloatBits { dst, src, .. } => {
                 dst.is_xmm() && src.is_xmm()
             }
-            Self::LoadConstant { dst, .. } | Self::FloatWithConstant { dst, .. } => dst.is_xmm(),
+            Self::LoadConstant { dst, .. } => dst.is_xmm(),
+            Self::FloatWithConstant { dst, left, .. } => dst.is_xmm() && left.is_xmm(),
             Self::FloatCompareConstant { left, bits, .. } => {
                 left.is_xmm() && matches!(bits, 32 | 64)
             }
@@ -578,7 +580,6 @@ impl Inst {
                     && left.is_xmm()
                     && right.is_none_or(Reg::is_xmm)
                     && (float.operation.arity() >= 2) == right.is_some()
-                    && (right.is_none() || dst == left || float.operation.arity() == 3)
             }
             Self::Load {
                 width, dst, base, ..
@@ -1216,8 +1217,19 @@ impl Assembler {
         Some(value)
     }
 
-    pub fn float_with_constant(&mut self, float: barb::float::Float, dst: Reg, value: u64) {
-        self.push(Inst::FloatWithConstant { float, dst, value });
+    pub fn float_with_constant(
+        &mut self,
+        float: barb::float::Float,
+        dst: Reg,
+        left: Reg,
+        value: u64,
+    ) {
+        self.push(Inst::FloatWithConstant {
+            float,
+            dst,
+            left,
+            value,
+        });
     }
 
     pub fn float_compare_constant(&mut self, left: Reg, value: u64, bits: u16) {
