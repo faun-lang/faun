@@ -22,6 +22,7 @@ struct Site {
     right: Call,
     paired: FnId,
     run_at: usize,
+    seeds: Vec<(usize, crate::ConstId)>,
 }
 
 fn local(i: usize) -> Atom {
@@ -72,6 +73,9 @@ impl Fusion<'_> {
         locals.resize(tail + 1, UNREAD);
         for (i, expr) in bindings.into_iter().enumerate() {
             if i == site.run_at {
+                for &(at, value) in &site.seeds {
+                    locals[at] = copy::push(self.program, &mut scope, Expr::Static(value));
+                }
                 let value = self.run_pair(site, &locals, &mut scope);
                 let ctor = self
                     .program
@@ -82,6 +86,7 @@ impl Fusion<'_> {
             } else if i != site.source.at
                 && i != site.left.at
                 && i != site.right.at
+                && locals[base + i] == UNREAD
                 && !(reads.get(i) == Some(&0) && matches!(self.program.expr(expr), Expr::Con(..)))
             {
                 locals[base + i] =
@@ -129,18 +134,32 @@ impl Fusion<'_> {
         } else {
             second.at
         };
-        [(first, second), (second, first)]
+        // A literal seed need not be bound until the second read.
+        let mut seeds = Vec::new();
+        for x in &self.program.atoms(second.args)[1..] {
+            let at = x.0.index();
+            if at > base + run_at {
+                let Expr::Static(value) = self
+                    .program
+                    .expr(self.program.bindings(body.bindings)[at - base])
+                else {
+                    return None;
+                };
+                seeds.push((at, value));
+            }
+        }
+        let (left, right, paired) = [(first, second), (second, first)]
             .into_iter()
-            .find_map(|(left, right)| {
-                self.pair(left.id, right.id).map(|paired| Site {
-                    source,
-                    producer,
-                    left,
-                    right,
-                    paired,
-                    run_at,
-                })
-            })
+            .find_map(|(left, right)| self.pair(left.id, right.id).map(|id| (left, right, id)))?;
+        Some(Site {
+            source,
+            producer,
+            left,
+            right,
+            paired,
+            run_at,
+            seeds,
+        })
     }
 
     fn readers(&self, body: Body, base: usize, at: usize) -> Option<(Call, Call, bool)> {
@@ -160,17 +179,7 @@ impl Fusion<'_> {
             {
                 let reader = Call { at: i, id, args };
                 if let Some(a) = first {
-                    // When the first result is used before the second fold,
-                    // bring the second forward only if its seeds are ready
-                    // and it cannot diverge before an intervening effect.
                     if p.atoms(args).contains(&local(base + a.at)) {
-                        return None;
-                    }
-                    if separated
-                        && p.atoms(args)[1..]
-                            .iter()
-                            .any(|x| x.0.index() >= base + a.at)
-                    {
                         return None;
                     }
                     return Some((a, reader, separated));
