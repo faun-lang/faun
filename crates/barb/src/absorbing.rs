@@ -88,11 +88,7 @@ pub(super) fn branch(
         level,
         done,
     };
-    for arm in &mut choices {
-        if !call.done.contains(&arm.ctor) {
-            call.resume(program, arm);
-        }
-    }
+    call.advance(program, state, &mut choices);
     let choices = program.terms.store_arms(&choices);
     let tail = program.terms.push(Expr::Match(state, choices));
     Some(program.terms.store_body(&[], tail))
@@ -145,15 +141,50 @@ impl Call {
         }
     }
 
-    // Return a finished state before carrying a new payload around the
-    // loop. Keep flag updates together and at most one call per active arm.
+    fn advance(&self, program: &mut Program, state: Atom, choices: &mut [Arm]) {
+        for i in 0..choices.len() {
+            let arm = choices[i];
+            if self.done.contains(&arm.ctor) {
+                continue;
+            }
+            if self.done.len() + 1 == choices.len() && program.fields(arm.ctor).is_empty() {
+                choices[i].body = self.decide(program, state, arm.body, choices);
+                return;
+            }
+            self.resume(program, &mut choices[i]);
+        }
+    }
+
+    // Only one value can continue. Test the update now, before a fused
+    // producer searches for another element. Passing the old state on the
+    // back edge lets specialization remove the test of the incoming state.
+    fn decide(&self, program: &mut Program, state: Atom, body: Body, choices: &[Arm]) -> Body {
+        let mut bindings = program.bindings(body.bindings).to_vec();
+        let next = Atom(Local::at(self.level + bindings.len()));
+        bindings.push(body.tail);
+        let again = self.recur(program, state);
+        let result = program.terms.push(Expr::Atom(next));
+        let mut arms = choices.to_vec();
+        for arm in &mut arms {
+            let tail = if self.done.contains(&arm.ctor) {
+                result
+            } else {
+                again
+            };
+            arm.body = program.terms.store_body(&[], tail);
+        }
+        let arms = program.terms.store_arms(&arms);
+        let tail = program.terms.push(Expr::Match(next, arms));
+        program.terms.store_body(&bindings, tail)
+    }
+
+    // Split explicit exits only when at most one path needs the recursive call.
     fn resume(&self, program: &mut Program, arm: &mut Arm) {
-        if !program.fields(arm.ctor).is_empty()
-            && super::flow::tails(program, arm.body)
-                .into_iter()
-                .filter(|&tail| !self.finishes(program, tail))
-                .nth(1)
-                .is_none()
+        if super::flow::tails(program, arm.body)
+            .into_iter()
+            .filter(|&tail| !self.finishes(program, tail))
+            .nth(1)
+            .is_none()
         {
             self.exits(program, self.level, arm);
         } else {
@@ -184,12 +215,16 @@ impl Call {
             base + program.fields(arm.ctor).len() + bindings.len(),
         ));
         bindings.push(arm.body.tail);
+        let tail = self.recur(program, next);
+        arm.body = program.terms.store_body(&bindings, tail);
+    }
+
+    fn recur(&self, program: &mut Program, next: Atom) -> ExprId {
         let args = program.terms.store_atoms(
             self.args
                 .iter()
                 .map(|&a| if a.0.index() == self.level { next } else { a }),
         );
-        let tail = program.terms.push(Expr::Call(self.id, args));
-        arm.body = program.terms.store_body(&bindings, tail);
+        program.terms.push(Expr::Call(self.id, args))
     }
 }
