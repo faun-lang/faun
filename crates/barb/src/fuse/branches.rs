@@ -1,9 +1,7 @@
 //! Feed each constructor straight to a structural fold. The worker returns
 //! the answer for a subtree, so two fields sharing a child share its answer.
 
-use super::{
-    Arm, Atom, Body, Expr, ExprId, FnId, HashMap, Local, Program, Recognised, TypeId, copy, walk,
-};
+use super::{Atom, Body, Expr, ExprId, FnId, HashMap, Local, Program, Recognised, copy, walk};
 use crate::{InlineLimits, Range, TreeRole, inline, normalize, tree};
 
 pub(crate) fn fuse(p: &mut Program) {
@@ -34,7 +32,10 @@ fn apply(p: &mut Program, sites: Vec<Site>, known: &Recognised, limit: usize) {
         let pair = (site.build, site.read);
         let Some(worker) = *workers.entry(pair).or_insert_with(|| {
             let arms = reader(p, known, site.read, limit)?;
-            let worker = make(p, site.build, site.read, arms);
+            let mut tails = Vec::new();
+            let body = p.function(site.build).body()?;
+            nodes(p, site.build, body, p.params(site.build).len(), &mut tails)?;
+            let worker = make(p, site.build, site.read, arms, &tails);
             changed.push(worker);
             Some(worker)
         }) else {
@@ -116,42 +117,45 @@ fn producer(p: &Program, known: &Recognised, id: FnId, limit: usize) -> bool {
     let Some(body) = p.function(id).body() else {
         return false;
     };
-    let Some(input) = walk::top_match(p, body) else {
-        return false;
-    };
-    inline::cost(p, body) <= limit
-        && tree::role(p, known, id) == TreeRole::Builder
-        && p.arms(input.arms)
-            .iter()
-            .all(|arm| builds_node(p, id, ty, *arm))
+    inline::cost(p, body) <= limit && tree::role(p, known, id) == TreeRole::Builder
 }
 
-// Only the result constructor can see a recursive answer. Every child
-// comes from this builder, even when two children are the same local.
-fn builds_node(p: &Program, id: FnId, ty: TypeId, arm: Arm) -> bool {
-    let base = p.params(id).len() + p.fields(arm.ctor).len();
-    let body = arm.body;
+// Follow constructor results through the alternatives that choose them.
+// Only the result constructor may see a recursive answer. Every child
+// comes from this builder, even when two fields share a child.
+fn nodes(p: &Program, id: FnId, body: Body, base: usize, tails: &mut Vec<ExprId>) -> Option<()> {
+    let ty = p.function(id).result;
     let bindings = p.bindings(body.bindings);
     let mut children = Vec::new();
     for (i, &binding) in bindings.iter().enumerate() {
-        if matches!(p.expr(binding), Expr::Match(..))
-            || walk::operands(p, binding).any(|a| children.contains(&a))
-        {
-            return false;
-        }
         if matches!(p.expr(binding), Expr::Call(f, _) if f == id) {
             children.push(Atom(Local::at(base + i)));
+        } else if walk::nested(p, [binding]).any(|e| {
+            matches!(p.expr(e), Expr::Call(f, _) if f == id)
+                || walk::operands(p, e).any(|a| children.contains(&a))
+        }) {
+            return None;
         }
     }
     match p.expr(body.tail) {
-        Expr::Static(_) => children.is_empty(),
-        Expr::Con(c, args) => p
-            .fields(c)
-            .iter()
-            .zip(p.atoms(args))
-            .all(|(&t, a)| (t == ty) == children.contains(a)),
-        _ => false,
+        Expr::Match(_, arms) if children.is_empty() => {
+            for arm in p.arms(arms) {
+                let level = base + bindings.len() + p.fields(arm.ctor).len();
+                nodes(p, id, arm.body, level, tails)?;
+            }
+        }
+        Expr::Static(_) if children.is_empty() => tails.push(body.tail),
+        Expr::Con(c, args)
+            if p.fields(c)
+                .iter()
+                .zip(p.atoms(args))
+                .all(|(&t, a)| (t == ty) == children.contains(a)) =>
+        {
+            tails.push(body.tail);
+        }
+        _ => return None,
     }
+    Some(())
 }
 
 // A fold may run earlier, including before effects. It must terminate on
@@ -159,7 +163,6 @@ fn builds_node(p: &Program, id: FnId, ty: TypeId, arm: Arm) -> bool {
 fn reader(p: &Program, known: &Recognised, id: FnId, limit: usize) -> Option<Range> {
     let body = p.function(id).body()?;
     let input = walk::top_match(p, body)?;
-    let ty = p.params(id)[0];
     if known.is_recognised(id)
         || tree::role(p, known, id) != TreeRole::Reader
         || inline::cost(p, body) > limit
@@ -167,35 +170,44 @@ fn reader(p: &Program, known: &Recognised, id: FnId, limit: usize) -> Option<Ran
         return None;
     }
     for arm in p.arms(input.arms) {
-        let fields = p.fields(arm.ctor);
-        let child = |a: Atom| a.0.index().checked_sub(1).and_then(|i| fields.get(i)) == Some(&ty);
-        let mut remaining = fields.iter().filter(|&&t| t == ty).count();
-        for expr in walk::within(p, arm.body) {
-            match p.expr(expr) {
-                Expr::Call(f, args) if f == id && child(p.atoms(args)[0]) => {
-                    let level = p.atoms(args)[0].0.index();
-                    if walk::reads(p, walk::within(p, arm.body), level) != 1 {
-                        return None;
-                    }
-                    remaining -= 1;
-                    continue;
-                }
-                Expr::Call(f, _) if known.operations[f.index()].is_none() => return None,
-                Expr::Match(..) => return None,
-                _ => {}
-            }
-            if walk::operands(p, expr).any(|a| a.0.index() == 0 || child(a)) {
-                return None;
-            }
-        }
-        if remaining != 0 {
-            return None;
-        }
+        reads_children(p, known, id, *arm)?;
     }
     Some(input.arms)
 }
 
-fn make(p: &mut Program, build: FnId, read: FnId, arms: Range) -> FnId {
+fn reads_children(p: &Program, known: &Recognised, id: FnId, arm: crate::Arm) -> Option<()> {
+    let ty = p.params(id)[0];
+    let fields = p.fields(arm.ctor);
+    let child = |a: Atom| a.0.index().checked_sub(1).and_then(|i| fields.get(i)) == Some(&ty);
+    let mut remaining = fields.iter().filter(|&&t| t == ty).count();
+    for expr in walk::within(p, arm.body) {
+        match p.expr(expr) {
+            Expr::Call(f, args) if f == id && child(p.atoms(args)[0]) => {
+                let level = p.atoms(args)[0].0.index();
+                if walk::reads(p, walk::within(p, arm.body), level) != 1 {
+                    return None;
+                }
+                remaining -= 1;
+                continue;
+            }
+            Expr::Call(f, _) if known.operations[f.index()].is_none() => return None,
+            // A scalar choice can combine the answers. A recursive
+            // call under that choice could skip a subtree.
+            Expr::Match(_, arms)
+                if arms.is_empty() || p.arms(arms).iter().any(|a| walk::calls(p, a.body, id)) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        if walk::operands(p, expr).any(|a| a.0.index() == 0 || child(a)) {
+            return None;
+        }
+    }
+    (remaining == 0).then_some(())
+}
+
+fn make(p: &mut Program, build: FnId, read: FnId, arms: Range, tails: &[ExprId]) -> FnId {
     let params = p.params(build).to_vec();
     let name = format!(
         "{}+{}",
@@ -204,8 +216,6 @@ fn make(p: &mut Program, build: FnId, read: FnId, arms: Range) -> FnId {
     );
     let worker = p.declare(&name, &params, p.function(read).result);
     let body = p.function(build).body().unwrap();
-    let input = walk::top_match(p, body).unwrap();
-    let tails: Vec<_> = p.arms(input.arms).iter().map(|a| a.body.tail).collect();
     let locals = (0..params.len()).map(|i| Atom(Local::at(i))).collect();
     let result = copy::body(
         p,

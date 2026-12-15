@@ -918,3 +918,37 @@ fn recognizes_walks_past_common_prefixes() {
         assert!(walks.iter().all(|&walk| walk == recognized), "{name}");
     }
 }
+
+#[test]
+fn a_scalar_choice_can_combine_children_but_must_not_skip_them() {
+    for (combine, keeps_tree) in [
+        ("height(a).max(height(b)).max(height(c))", false),
+        ("if height(a) == 0 then height(b) else height(c)", true),
+    ] {
+        let package = Package::new(
+            "columns",
+            &format!(
+                r"
+            Page : [Text(Nat), Bold(Page), Columns(Page, Page, Page)]
+            page : (Nat, Nat) -> Page
+            page(0, x) -> Text(x)
+            page(n, x) -> if x % 2 == 0 then Bold(page(n - 1, x + 1))
+              else Columns(page(n - 1, x), page(n - 1, x + 1), page(n - 1, x))
+
+            height : Page -> Nat
+            height(Text(x)) -> x
+            height(Bold(a)) -> height(a) + 1
+            height(Columns(a, b, c)) -> {combine}
+
+            main!(host) -> host.exit!(U8.wrap(height(page(host.args.len(), 1))))
+        "
+            ),
+        );
+        let optimized = optimize_package(&package);
+        let built = optimized
+            .program()
+            .function_ids()
+            .any(|id| optimized.facts().tree_role(id) == barb::TreeRole::Builder);
+        assert_eq!(built, keeps_tree, "{combine}");
+    }
+}
