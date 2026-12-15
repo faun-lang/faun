@@ -1577,3 +1577,58 @@ fn an_absorbing_state_must_keep_its_fields_and_skip_no_call() {
     assert_eq!(trace, [observe, observe]);
     assert_eq!(run(&p, keep, args, &mut vec![]), expected);
 }
+
+#[test]
+fn expands_a_fold_only_over_a_short_known_sequence() {
+    for length in [1, 4, 5] {
+        let (mut p, w) = walks();
+        let main = p.declare("main", &[w.nat], w.nat);
+        p.define(main, |b, args| {
+            let mut list = b.con(w.nil, &[]);
+            for _ in 0..length {
+                list = b.con(w.cons, &[args[0], list]);
+            }
+            b.call(w.total, &[list, args[0]])
+        });
+        p.set_entry(main);
+        crate::normalize_with_limits(&mut p, crate::InlineLimits::default());
+        validate(&p).unwrap();
+        assert_eq!(callees(&p, main).contains(&w.total), length > 4);
+        let n = |i| crate::tests::nat(&p, w.nat, i);
+        assert_eq!(run(&p, main, vec![n(3)], &mut vec![]), n(3 * (length + 1)));
+    }
+}
+
+#[test]
+fn evaluates_the_elements_once_before_the_fold_steps() {
+    let (mut p, w) = walks();
+    let left = p.declare("left!", &[], w.nat);
+    let right = p.declare("right!", &[], w.nat);
+    let step = p.declare("step!", &[w.nat, w.nat], w.nat);
+    let fold = p.declare("fold", &[w.list, w.nat], w.nat);
+    p.define(fold, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            let next = b.call(step, &[args[1], fields[0]]);
+            b.call(fold, &[fields[1], next])
+        })
+    });
+    let main = p.declare("main", &[], w.nat);
+    p.define(main, |b, _| {
+        let a = b.call(left, &[]);
+        let c = b.call(right, &[]);
+        let empty = b.con(w.nil, &[]);
+        let tail = b.con(w.cons, &[c, empty]);
+        let list = b.con(w.cons, &[a, tail]);
+        b.call(fold, &[list, a])
+    });
+    p.set_entry(main);
+    crate::normalize_with_limits(&mut p, crate::InlineLimits::default());
+    validate(&p).unwrap();
+    assert!(!callees(&p, main).contains(&fold));
+    let mut trace = vec![];
+    run(&p, main, vec![], &mut trace);
+    assert_eq!(trace, [left, right, step, step]);
+}
