@@ -36,6 +36,8 @@ pub(super) struct Numeric {
     pub slices: Vec<Vec<super::ReturnedPiece>>,
     pub returned_lengths: Vec<super::returned_lengths::Lengths>,
     pub list_elements: super::list_elements::ListElements,
+    /// The exclusive upper bound and success tag of an exhaustive element test.
+    pub all_below: Vec<Option<(u64, u64)>>,
     pub text_lengths: bool,
     pub external_records: Vec<Option<ConstructorBounds>>,
     pub reductions: Vec<Option<super::ranges::sums::Reduction>>,
@@ -326,6 +328,7 @@ pub(super) fn extract(
         slices: Vec::new(),
         returned_lengths: Vec::new(),
         list_elements: super::list_elements::ListElements::default(),
+        all_below: Vec::new(),
         text_lengths: false,
         external_records: Vec::new(),
         reductions: Vec::new(),
