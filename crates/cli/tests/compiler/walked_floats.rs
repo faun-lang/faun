@@ -92,7 +92,11 @@ fn collect_programs() -> Vec<Program> {
 
 #[derive(Clone, Copy, Debug)]
 enum Backend {
+    /// x86-64 at the default level, x86-64-v3.
     X86,
+    /// x86-64 at its baseline level, as a processor without FMA3 runs it:
+    /// every fused product and count of ones is software.
+    X86Baseline,
     Wasm,
 }
 
@@ -104,11 +108,18 @@ enum Floats {
 }
 
 fn build_image(source: &Path, backend: Backend, floats: Floats) -> Vec<u8> {
-    let target: &dyn Target = match backend {
-        Backend::X86 => &X86_64_LINUX,
-        Backend::Wasm => &Wasm32Wasi,
-    };
-    build_for(source, target, floats)
+    match backend {
+        Backend::X86 => build_for(source, &X86_64_LINUX, floats),
+        Backend::X86Baseline => without_fma(&build_for(source, baseline(), floats)),
+        Backend::Wasm => build_for(source, &Wasm32Wasi, floats),
+    }
+}
+
+/// x86-64 Linux at x86-64-v1.
+fn baseline() -> &'static dyn Target {
+    let v1 = X86_64_LINUX.levels()[0];
+    assert_eq!(v1.level(), Some("x86-64-v1"));
+    v1
 }
 
 fn build_for(source: &Path, target: &dyn Target, floats: Floats) -> Vec<u8> {
@@ -138,7 +149,7 @@ fn run(image: &[u8], backend: Backend, input: Input, path: &Path) -> Finished {
     let starting = ONE_AT_A_TIME.lock().unwrap();
     std::fs::write(path, image).unwrap();
     let mut command = match backend {
-        Backend::X86 => {
+        Backend::X86 | Backend::X86Baseline => {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
             Command::new(path)
@@ -258,6 +269,13 @@ fn match_recognized_on_x86_64() {
     check(Backend::X86);
 }
 
+/// Below the default level the recognized build keeps each definition for
+/// a processor without the instruction, and those must answer alike too.
+#[test]
+fn match_recognized_on_x86_64_v1_without_fma3() {
+    check(Backend::X86Baseline);
+}
+
 /// On wasm32 every float operation runs its body anyway; recognizing one
 /// only lets the compiler fold it with the host's arithmetic.
 #[test]
@@ -299,11 +317,11 @@ const FUSED: &str = "
 ";
 
 /// The ways an image computes `fma` and `product_error` all answer alike:
-/// on x86-64 the instruction, the definition, and the definition walked;
-/// from x86-64-v3 the instruction with no question, where this processor
-/// has it; and on wasm32 the definition inlined. An x86-64-v1 image takes
-/// the definition where its start writes zero for whether the processor has
-/// FMA3, so a copy is patched to write zero.
+/// at x86-64-v1 the instruction, the definition, and the definition walked;
+/// at x86-64-v3, the default, the instruction with no question, where this
+/// processor has it; and on wasm32 the definition inlined. An x86-64-v1
+/// image takes the definition where its start writes zero for whether the
+/// processor has FMA3, so a copy is patched to write zero.
 #[test]
 fn fused_paths_agree() {
     let package = crate::support::Package::new("fused-paths", FUSED);
@@ -335,33 +353,35 @@ fn fused_paths_agree() {
 /// An image to run, by what it shows.
 type Named = (&'static str, Backend, Vec<u8>);
 
-/// The x86-64 image that `faun build` makes of `source`, and each other
-/// way to compute it.
+/// The x86-64-v1 image of `source`, which asks the processor for FMA3,
+/// and each other way to compute it.
 fn fused_images(source: &Path) -> (Vec<u8>, Vec<Named>) {
-    let recognized = build_image(source, Backend::X86, Floats::Recognized);
+    let recognized = build_for(source, baseline(), Floats::Recognized);
     let fused = [0xC4, 0xE2, 0xF9, 0xB9];
     assert!(
         recognized.windows(4).any(|bytes| bytes == fused),
         "no vfmadd231sd"
     );
-    let walked = build_image(source, Backend::X86, Floats::Walked);
+    let software = without_fma(&recognized);
+    assert!(software != recognized, "the start records no FMA3");
+    let walked = build_for(source, baseline(), Floats::Walked);
     let wasm = build_image(source, Backend::Wasm, Floats::Recognized);
     let mut others = vec![
-        ("the definition", Backend::X86, without_fma(&recognized)),
+        ("the definition", Backend::X86, software),
         ("the walked definition", Backend::X86, walked),
         ("wasm32", Backend::Wasm, wasm),
     ];
-    let v3 = X86_64_LINUX.levels()[2];
-    assert_eq!(v3.level(), Some("x86-64-v3"));
+    assert_eq!(X86_64_LINUX.level(), Some("x86-64-v3"));
     if std::arch::is_x86_feature_detected!("fma") {
-        let leveled = build_for(source, v3, Floats::Recognized);
+        let leveled = build_image(source, Backend::X86, Floats::Recognized);
         others.push(("x86-64-v3", Backend::X86, leveled));
     }
     (recognized, others)
 }
 
 /// `image` with its start patched to write zero for whether the processor
-/// has FMA3, so that it takes each definition.
+/// has FMA3, so that it takes each definition. An image that never asks is
+/// returned as it is.
 fn without_fma(image: &[u8]) -> Vec<u8> {
     // `mov eax, 1` and the byte store of `al` that records FMA3.
     let found = [0xB8, 1, 0, 0, 0, 0x48, 0x88, 0x01];
@@ -371,10 +391,11 @@ fn without_fma(image: &[u8]) -> Vec<u8> {
         .filter(|(_, bytes)| *bytes == found)
         .map(|(at, _)| at)
         .collect();
-    let [at] = at[..] else {
-        panic!("the start records FMA3 once, at {at:?}");
-    };
     let mut software = image.to_vec();
-    software[at + 1] = 0;
+    match at[..] {
+        [] => {}
+        [at] => software[at + 1] = 0,
+        _ => panic!("the start records FMA3 once, at {at:?}"),
+    }
     software
 }

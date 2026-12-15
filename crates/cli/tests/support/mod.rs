@@ -243,6 +243,20 @@ pub(crate) fn pipe(command: &mut Command, input: &[u8]) -> Output {
 /// Every target `faun run` builds for.
 pub(crate) const MACHINES: [&str; 3] = ["x86_64-linux", "wasm32-wasi", "mos6502-sim65"];
 
+/// `faun run`'s arguments for x86-64 Linux at its baseline level, below the
+/// default, where counts of ones and fused products are software.
+pub(crate) const BASELINE: [&str; 5] = ["run", "--target", "x86_64-linux", "--level", "x86-64-v1"];
+
+/// `faun run`'s arguments for each of [`MACHINES`], then for [`BASELINE`].
+pub(crate) fn runs_with_baseline<'a>(machines: &[&'a str]) -> Vec<Vec<&'a str>> {
+    let mut runs: Vec<_> = machines
+        .iter()
+        .map(|&target| vec!["run", "--target", target])
+        .collect();
+    runs.push(BASELINE.to_vec());
+    runs
+}
+
 pub(crate) struct Ran {
     /// `None` where a signal ended the run.
     pub(crate) status: Option<i32>,
