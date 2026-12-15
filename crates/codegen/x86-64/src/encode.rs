@@ -123,7 +123,7 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
                 bits,
             } => asm.shift(direction, dst, by, bits),
             Inst::ShiftByCount { direction, dst } => asm.shift_by_count(direction, dst),
-            Inst::RotateLeft { dst, bits, by } => asm.rotate_left(dst, bits, by),
+            Inst::RotateLeft { dst, src, bits, by } => asm.rotate_left(dst, src, bits, by),
             Inst::Multiply { dst, src } => asm.multiply(dst, src),
             Inst::BitScan {
                 direction,
@@ -933,8 +933,26 @@ impl RawEncoder {
         self.emit(&[0xD3, 0xC0 | (extension << 3) | dst.low()]);
     }
 
-    fn rotate_left(&mut self, dst: Reg, bits: u16, by: Option<u8>) {
+    fn rotate_left(&mut self, dst: Reg, src: Reg, bits: u16, by: Option<u8>) {
         self.step();
+        if dst != src {
+            // RORX has a separate destination. ROL is shorter in place.
+            let right = by
+                .expect("a separate destination needs a constant")
+                .wrapping_neg();
+            let r = u8::from(!dst.is_extended()) << 7;
+            let b = u8::from(!src.is_extended()) << 5;
+            let w = u8::from(bits == 64) << 7;
+            self.emit(&[
+                0xc4,
+                r | b | 0x43,
+                w | 0x7b,
+                0xf0,
+                modrm(dst, src),
+                right & if bits == 64 { 63 } else { 31 },
+            ]);
+            return;
+        }
         if bits == 16 {
             self.emit(&[0x66]);
         }

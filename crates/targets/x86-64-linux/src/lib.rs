@@ -108,7 +108,10 @@ impl Target for X86_64Linux {
         };
         let mut program = program.clone();
         let mut linux = linux_for(&mut program);
-        let options = Options { frame_pointers };
+        let options = Options {
+            frame_pointers,
+            level: self.level,
+        };
         let base = elf::text_offset(&program);
         let code = faun_x86_64::generate_at(&mut program, options, &mut linux, base)
             .expect("accepted machine IR has a valid x86 selected allocation");

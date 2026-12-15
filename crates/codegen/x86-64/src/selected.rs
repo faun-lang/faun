@@ -79,6 +79,7 @@ pub(crate) enum Extra {
     FloatBits(Bitwise),
     ScaledAdd,
     ByteMap(usize),
+    RotateImmediate,
     /// One where the processor has FMA3, from the byte the start wrote.
     FmaAvailable,
 }
@@ -510,7 +511,22 @@ pub(crate) fn allocate(
     options: Options,
     system: &mut dyn System,
 ) -> Result<crate::machine::Allocated, String> {
-    let selected = selection::select(source, X86 { system: &*system })?.selected;
+    let mut selected = selection::select(source, X86 { system: &*system })?.selected;
+    if options.level >= crate::Level::V3 {
+        for inst in selected.instructions.iter_mut() {
+            if inst.opcode == Opcode::RotateLeft
+                && matches!(
+                    inst.immediate,
+                    Immediate::Rotate {
+                        bits: 32 | 64,
+                        by: Some(_)
+                    }
+                )
+            {
+                inst.opcode = Opcode::Target(Extra::RotateImmediate);
+            }
+        }
+    }
     register_allocate::allocate(
         &selected,
         source.byte_chunks(),
@@ -528,6 +544,7 @@ pub(crate) fn select(source: &Program, system: &dyn System) -> Result<Selected, 
 #[cfg(test)]
 pub(crate) fn select_and_allocate(source: &Program) -> Result<crate::machine::Allocated, String> {
     let options = Options {
+        level: crate::Level::DEFAULT,
         frame_pointers: FramePointers::Omitted,
     };
     crate::allocate(source, options, &mut crate::tests::NoSystem)

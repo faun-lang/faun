@@ -107,6 +107,7 @@ impl Target for X86_64Windows {
         let fma = faun_x86_64::fma_slot(&mut program);
         let mut system = Windows::new(slots, fma);
         let options = Options {
+            level: self.level,
             frame_pointers: FramePointers::Omitted,
         };
         let code = faun_x86_64::generate(&mut program, options, &mut system)

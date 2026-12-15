@@ -487,6 +487,7 @@ mod tests {
         let mut program = program.clone();
         let mut linux = crate::linux_for(&mut program);
         let options = faun_x86_64::Options {
+            level: faun_x86_64::Level::DEFAULT,
             frame_pointers: faun_x86_64::FramePointers::Omitted,
         };
         let mut code = faun_x86_64::generate(&mut program, options, &mut linux).unwrap();

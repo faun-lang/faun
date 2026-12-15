@@ -773,8 +773,11 @@ impl<'a> Lowering<'a> {
                 };
                 self.out.asm.shift_by_count(direction, result()?);
             }
-            (Opcode::RotateLeft, Immediate::Rotate { bits, by }) => {
-                self.out.asm.rotate_left(result()?, bits, by);
+            (
+                Opcode::RotateLeft | Opcode::Target(Extra::RotateImmediate),
+                Immediate::Rotate { bits, by },
+            ) => {
+                self.out.asm.rotate_left(result()?, reg(0)?, bits, by);
             }
             (Opcode::Multiply, Immediate::Bits(bits)) => {
                 let source = self.selected.operands[inst.operands.range()][1];
