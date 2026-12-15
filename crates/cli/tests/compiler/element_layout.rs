@@ -176,13 +176,13 @@ const APART: &str = r#"
     small(n) -> List.range(n).map(|i| i % 16)
 
     large : Nat -> List(Nat)
-    large(n) -> [n * n * n * n * n * n * n * n * n * n * n * n]
+    large(n) -> List.repeat(n * n * n * n * n * n * n * n * n * n * n * n, n)
 
     main!(host) -> (
       n = 40 + host.args.len()
       a = small(n)
       b = large(n)
-      printed = host.println!("${a.fold(0, |s, x| s + x)} ${a.len()} ${b.fold(0, |s, x| s + x)}")
+      printed = host.println!("${a.fold(0, |s, x| s + x)} ${a.len()} ${b.fold(0, |s, x| s + x)} ${b.len()}")
       host.exit!(0)
     )
 "#;
