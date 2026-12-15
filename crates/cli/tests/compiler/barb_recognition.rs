@@ -988,3 +988,42 @@ fn recursive_folds_share_a_walk_with_fixed_keys() {
         assert_eq!(package.run(), answer);
     }
 }
+
+#[test]
+fn recursive_sums_keep_each_seed_once() {
+    // Both the child and its caller must use the result as a summand.
+    for (child, caller, width, answer) in [
+        ("1 +", "", 1, 76),
+        ("2 *", "", 3, 203),
+        ("1 +", "2 *", 3, 152),
+    ] {
+        let package = Package::new(
+            &format!("recursive-sum-{answer}"),
+            &format!(
+                r"
+                Node : [Leaf(Nat), Fork(List(Node))].(
+                  score : (Node, Nat) -> Nat
+                  score(Leaf(x), key) -> x.xor(key)
+                  score(Fork(xs), key) -> {child} xs.map(.score(key)).fold(7, |a, n| a + n)
+                )
+                main!(host) -> (
+                  xs = host.args.map(|_| Fork([Leaf(host.args.len()), Fork([Leaf(4)])]))
+                  sum = List.range(3).map(|i| {caller} xs.map(.score(i)).fold(3, |a, n| a + n)).sum()
+                  host.println!(sum.to_str())
+                  host.exit!(0)
+                )
+                "
+            ),
+        );
+        let optimized = optimize_package(&package);
+        let p = optimized.program();
+        let worker = p
+            .function_ids()
+            .find(|&id| p.name(p.function(id).name) == "forest")
+            .unwrap();
+        assert_eq!(p.params(worker).len() - 1, width);
+        let run = support::run_file(&package.entry(), &[]);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, format!("{answer}\n"));
+    }
+}
