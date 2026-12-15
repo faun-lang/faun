@@ -358,6 +358,7 @@ pub enum Inst {
     /// register.
     RotateLeft {
         dst: Reg,
+        src: Reg,
         bits: u16,
         by: Option<u8>,
     },
@@ -630,7 +631,6 @@ impl Inst {
             | Self::Narrow { dst, .. }
             | Self::Shift { dst, .. }
             | Self::ShiftByCount { dst, .. }
-            | Self::RotateLeft { dst, .. }
             | Self::LoadStackNarrow { dst, .. }
             | Self::AluImmediate { dst, .. }
             | Self::SetIf { dst, .. }
@@ -639,6 +639,7 @@ impl Inst {
             | Self::TestLowBits { src, .. }
             | Self::CallRegister { target: src } => !src.is_xmm(),
             Self::Multiply { dst, src }
+            | Self::RotateLeft { dst, src, .. }
             | Self::BitScan { dst, src, .. }
             | Self::PopCount { dst, src, .. }
             | Self::MultiplyImmediate { dst, src, .. }
@@ -828,6 +829,13 @@ impl Allocated {
                 }
                 Inst::RotateLeft { bits, .. } if !matches!(bits, 8 | 16 | 32 | 64) => {
                     return Err(format!("x86 rotate has unsupported width {bits}"));
+                }
+                Inst::RotateLeft { dst, src, bits, by }
+                    if dst != src && (by.is_none() || bits < 32) =>
+                {
+                    return Err(format!(
+                        "x86 rotate at {at} needs its input in the destination"
+                    ));
                 }
                 Inst::LoadStackNarrow { bits, .. } if !matches!(bits, 8 | 16) => {
                     return Err(format!(
@@ -1086,8 +1094,8 @@ impl Assembler {
         true
     }
 
-    pub fn rotate_left(&mut self, dst: Reg, bits: u16, by: Option<u8>) {
-        self.push(Inst::RotateLeft { dst, bits, by });
+    pub fn rotate_left(&mut self, dst: Reg, src: Reg, bits: u16, by: Option<u8>) {
+        self.push(Inst::RotateLeft { dst, src, bits, by });
     }
 
     pub fn shift_by_count(&mut self, direction: ShiftDirection, dst: Reg) {

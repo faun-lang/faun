@@ -34,7 +34,10 @@ fn allocate_with(
     program: &faun_machine::ir::Program,
     frame_pointers: FramePointers,
 ) -> Result<Allocated, String> {
-    let options = Options { frame_pointers };
+    let options = Options {
+        frame_pointers,
+        level: TARGET.level,
+    };
     let mut program = program.clone();
     let mut linux = crate::linux_for(&mut program);
     faun_x86_64::allocate(&program, options, &mut linux)
