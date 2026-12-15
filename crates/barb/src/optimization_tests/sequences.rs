@@ -2011,11 +2011,12 @@ fn pairs_independent_folds_across_a_write_only_when_the_second_finishes() {
 }
 
 #[test]
-fn a_later_fold_can_use_an_earlier_seed_but_cannot_depend_on_the_write() {
+fn a_later_fold_can_use_a_literal_seed_but_cannot_depend_on_the_write() {
     for dependent in [false, true] {
         let (mut p, w) = walks();
         let kept = filter_at_least(&mut p, &w);
         let length = crate::sequence::write_length(&mut p, w.list, w.nat);
+        let literal = p.intern_number(w.nat, 2).unwrap();
         let write = p.declare("write!", &[w.nat], w.nat);
         let main = p.declare("summary", &[w.list, w.nat], w.nat);
         p.define(main, |b, args| {
@@ -2030,7 +2031,7 @@ fn a_later_fold_can_use_an_earlier_seed_but_cannot_depend_on_the_write() {
                 }
             });
             let result = b.call(write, &[reported]);
-            let seed = if dependent { result } else { args[1] };
+            let seed = if dependent { result } else { b.known(literal) };
             let total = b.call(w.total, &[xs, seed]);
             b.call(w.add, &[reported, total])
         });
