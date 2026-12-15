@@ -302,6 +302,178 @@ fn float_loops_keep_live_inputs() {
     assert_eq!(status(&program), 0);
 }
 
+/// Negation, magnitude, as a mask and as a conversion that drops the sign,
+/// and their composition, on patterns float arithmetic compares, so they are
+/// computed in vector registers. Each flips or clears the sign bit alone, as
+/// the integer operation would: a zero's sign, an infinity's and a NaN's,
+/// with its payload.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one function of every sign operation, then every pattern"
+)]
+fn float_sign_operations_keep_every_other_bit() {
+    for format in [Format::Binary32, Format::Binary64] {
+        let class = Class::fixed(format.bits());
+        let sign = 1u64 << (format.bits() - 1);
+        let (mut program, main) = Program::new("float signs");
+        let narrowed = Class::fixed(format.bits() - 1);
+        let mut results = vec![class, class, class, narrowed];
+        results.extend([Class::Word; 3]);
+        let signs = program.declare("signs", &[class], &results);
+        program.define(signs, |b, args| {
+            let sign_bit = b.constant(class, sign);
+            let magnitude = b.constant(class, sign - 1);
+            let negated = b.binary(Binary::Xor, args[0], sign_bit);
+            let absolute = b.binary(Binary::And, magnitude, args[0]);
+            let both = b.binary(Binary::Xor, absolute, sign_bit);
+            let cleared = b.convert(narrowed, args[0]);
+            let at_most = b.compare(Relation::FloatNotAbove(format), negated, both);
+            let below = b.compare(Relation::FloatNotAbove(format), cleared, negated);
+            // Compared too, the input is in a vector register already.
+            let itself = b.compare(Relation::FloatNotAbove(format), args[0], args[0]);
+            b.ret(&[negated, absolute, both, cleared, at_most, below, itself]);
+        });
+        program.define(main, |b, _| {
+            let mut passed = b.constant(Class::Word, 0);
+            let mut cases = 0;
+            for &bits in scalar_patterns(format)
+                .iter()
+                .chain(&[sign | 1, sign | 0x55])
+            {
+                let input = b.constant(class, bits);
+                let results = b.call(signs, &[input]);
+                let expected = [bits ^ sign, bits & !sign, bits | sign, bits & !sign];
+                for (&result, expected) in results.iter().zip(expected) {
+                    let result = b.convert(Class::Word, result);
+                    let expected = b.constant(Class::Word, expected);
+                    let equal = b.compare(Relation::Equal, result, expected);
+                    passed = b.binary(Binary::Add, passed, equal);
+                    cases += 1;
+                }
+            }
+            let cases = b.constant(Class::Word, cases);
+            let failed = b.compare(Relation::Less, passed, cases);
+            b.ret(&[failed]);
+        });
+        let allocated = crate::tests::allocate(&program).unwrap();
+        let bitwise = allocated
+            .instructions()
+            .iter()
+            .filter(|inst| matches!(inst, Inst::FloatBits { dst, src, .. } if dst != src))
+            .count();
+        assert_eq!(bitwise, 4, "{format:?}");
+        assert_eq!(status(&program), 0, "{format:?}");
+    }
+}
+
+/// A constant only float instructions read is loaded into a vector register,
+/// and zero by clearing one, never written to an integer register first. One
+/// read once, as an operation's second operand, is read from memory.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one function of every constant, then every pattern"
+)]
+fn float_constants_load_into_vector_registers() {
+    for format in [Format::Binary32, Format::Binary64] {
+        let class = Class::fixed(format.bits());
+        let add = Float {
+            format,
+            operation: Operation::Add,
+        };
+        let constants: &[u64] = match format {
+            Format::Binary32 => &[0, 0x8000_0000, 1, 0x3F00_0000, 0x7F80_0000, 0xFF80_0000],
+            Format::Binary64 => &[
+                0,
+                0x8000_0000_0000_0000,
+                1,
+                0x3FE0_0000_0000_0000,
+                0x7FF0_0000_0000_0000,
+                0xFFF0_0000_0000_0000,
+            ],
+        };
+        let not_above = |left: u64, right: u64| {
+            let order = match format {
+                Format::Binary32 => {
+                    let [left, right] =
+                        [left, right].map(|bits| f32::from_bits(u32::try_from(bits).unwrap()));
+                    left.partial_cmp(&right)
+                }
+                Format::Binary64 => f64::from_bits(left).partial_cmp(&f64::from_bits(right)),
+            };
+            order != Some(std::cmp::Ordering::Greater)
+        };
+        let (mut program, main) = Program::new("float constants");
+        let mut results = vec![class; constants.len()];
+        results.extend(vec![Class::Word; constants.len() * 2]);
+        let sums = program.declare("sums", &[class], &results);
+        program.define(sums, |b, args| {
+            let mut sums = Vec::new();
+            let mut compared = Vec::new();
+            for &bits in constants {
+                let constant = b.constant(class, bits);
+                sums.push(b.float(add, &[args[0], constant]));
+                let constant = b.constant(class, bits);
+                compared.push(b.compare(Relation::FloatNotAbove(format), args[0], constant));
+                let constant = b.constant(class, bits);
+                compared.push(b.compare(Relation::FloatNotAbove(format), constant, args[0]));
+            }
+            sums.extend(compared);
+            b.ret(&sums);
+        });
+        program.define(main, |b, _| {
+            let mut passed = b.constant(Class::Word, 0);
+            let mut cases = 0;
+            for &bits in scalar_patterns(format) {
+                let input = b.constant(class, bits);
+                let results = b.call(sums, &[input]);
+                let (sums, compared) = results.split_at(constants.len());
+                for (at, &constant) in constants.iter().enumerate() {
+                    let expected = add.calculate(&[bits, constant]);
+                    let equal = equal_pattern(b, sums[at], expected, format);
+                    passed = b.binary(Binary::Add, passed, equal);
+                    for (&result, expected) in compared[at * 2..at * 2 + 2]
+                        .iter()
+                        .zip([not_above(bits, constant), not_above(constant, bits)])
+                    {
+                        let expected = b.constant(Class::Word, u64::from(expected));
+                        let result = b.convert(Class::Word, result);
+                        let equal = b.compare(Relation::Equal, result, expected);
+                        passed = b.binary(Binary::Add, passed, equal);
+                    }
+                    cases += 3;
+                }
+            }
+            let cases = b.constant(Class::Word, cases);
+            let failed = b.compare(Relation::Less, passed, cases);
+            b.ret(&[failed]);
+        });
+        let allocated = crate::tests::allocate(&program).unwrap();
+        let count = |wanted: fn(&Inst) -> bool| {
+            allocated
+                .instructions()
+                .iter()
+                .filter(|inst| wanted(inst))
+                .count()
+        };
+        let nonzero = constants.len() - 1;
+        assert_eq!(
+            count(|inst| matches!(inst, Inst::FloatWithConstant { .. })),
+            nonzero
+        );
+        assert_eq!(
+            count(|inst| matches!(inst, Inst::FloatCompareConstant { .. })),
+            nonzero
+        );
+        assert_eq!(
+            count(|inst| matches!(inst, Inst::LoadConstant { .. })),
+            nonzero
+        );
+        assert_eq!(status(&program), 0, "{format:?}");
+    }
+}
+
 #[test]
 fn binary32_store_writes_four_bytes() {
     let (mut program, main) = Program::new("float store");

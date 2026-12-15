@@ -4,12 +4,14 @@
 
 mod addresses;
 mod constants;
+mod float_bits;
 mod room;
 mod rounds;
 mod select;
 mod sums;
 mod thread;
 
+pub use float_bits::{Bitwise, FloatBits};
 pub use room::stack_argument_room;
 pub use select::{Machine, Selected, Selection, Selector, owner_of, select, source_function, vreg};
 

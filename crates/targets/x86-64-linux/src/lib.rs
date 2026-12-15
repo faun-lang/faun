@@ -105,11 +105,10 @@ impl Target for X86_64Linux {
         };
         let mut program = program.clone();
         let mut linux = linux_for(&mut program);
-        let program = &program;
         let options = Options { frame_pointers };
-        let code = faun_x86_64::generate(program, options, &mut linux)
+        let code = faun_x86_64::generate(&mut program, options, &mut linux)
             .expect("accepted machine IR has a valid x86 selected allocation");
-        elf::image(&code, program, symbols)
+        elf::image(&code, &program, symbols)
     }
 
     fn image_file(&self) -> ImageFile {

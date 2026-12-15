@@ -106,7 +106,7 @@ impl Target for X86_64Windows {
         let options = Options {
             frame_pointers: FramePointers::Omitted,
         };
-        let code = faun_x86_64::generate(&program, options, &mut system)
+        let code = faun_x86_64::generate(&mut program, options, &mut system)
             .expect("accepted machine IR has a valid x86 selected allocation");
         pe::image(&code, &program, slots, system.imports())
     }
