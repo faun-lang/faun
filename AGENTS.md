@@ -29,7 +29,8 @@ When tooling duplicates something, delete one rather than keep both.
 Deleting something that turns out to be needed is cheap to undo;
 accumulating bespoke tooling is not.
 
-The ratchet in [`eval/`](eval/RATCHET.md) is the one way to measure the
+Follow [the benchmarking note](eval/RATCHET.md#choosing-an-optimisation)
+when choosing a pass and comparing compiler revisions. The ratchet measures the
 compiler here. Comparisons with other languages belong in
 [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks), and
 performance work compares against its results there. Benchmarks are not
