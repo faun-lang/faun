@@ -951,3 +951,40 @@ fn a_scalar_choice_can_combine_children_but_must_not_skip_them() {
         assert_eq!(built, keeps_tree, "{combine}");
     }
 }
+
+#[test]
+fn recursive_folds_share_a_walk_with_fixed_keys() {
+    let pair = "xs.map(.score(2)).sum() + 3 * xs.map(.score(5)).sum()";
+    let counted = "List.range(3).map(|i| xs.map(.score(i)).sum()).sum()";
+    for (key, expression, width, answer) in [
+        ("key", pair, Some(2), 32),
+        ("key", counted, Some(3), 25),
+        ("key + 1", pair, None, 40),
+    ] {
+        let package = Package::new(
+            &format!("forest-{answer}"),
+            &format!(
+                r"
+                Node : [Leaf(Nat), Fork(List(Node))].(
+                  score : (Node, Nat) -> Nat
+                  score(Leaf(x), key) -> x.xor(key)
+                  score(Fork(xs), key) -> 1 + xs.map(.score({key})).sum()
+                )
+                main!(host) -> (
+                  xs = host.args.map(|_| Fork([Leaf(host.args.len()), Fork([Leaf(4)])]))
+                  host.exit!(U8.wrap({expression}))
+                )
+                "
+            ),
+        );
+        let optimized = optimize_package(&package);
+        let p = optimized.program();
+        assert_eq!(
+            p.function_ids()
+                .find(|&id| p.name(p.function(id).name) == "forest")
+                .map(|id| p.params(id).len() - 1),
+            width
+        );
+        assert_eq!(package.run(), answer);
+    }
+}
