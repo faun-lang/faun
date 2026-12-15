@@ -7,6 +7,7 @@
 pub(super) mod branches;
 mod saved;
 mod together;
+mod total;
 pub(super) use saved::Saved;
 
 use super::program::FunctionBody;
