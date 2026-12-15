@@ -6,7 +6,7 @@
 # `src/binary64/cos/cos.c`); the tables, constants and the order of every
 # operation are theirs, which is what their error bounds are proved for.
 # Their 128-bit words are pairs of `U64` halves here, wrapping where C's
-# `u128` would, and their `fma` products are Dekker's exact products.
+# `u128` would.
 #
 # Copyright (c) 2026 Paul Zimmermann and Alexei Sibidanov
 #
@@ -175,7 +175,7 @@ cosine_sum(field, m, c, s, False, sign) -> cosine_round(field, m, sub(c, s), sig
 cosine_round : (Nat, U64, Wide, Bool) -> U64
 cosine_round(field, m, c is (_, low), sign)
   if low + 5 > 3 then to_pattern(c, sign)
-  else cosine_exception((U64.of_nat(field) << 52) | (m & 0xfffffffffffff)).ok_or(to_pattern(c, sign))
+  else cosine_exception((U64.wrap(field) << 52) | (m & 0xfffffffffffff)).ok_or(to_pattern(c, sign))
 
 cosine_exception : U64 -> Result(U64, [Ordinary])
 cosine_exception(0x3e88000000000009) -> Ok(0x3fefffffffffff70)
@@ -193,7 +193,7 @@ to_pattern(r is (high, _), negative) -> (
   (_, top) = shift_down(r, 75 - shift)
   (_, next) = shift_down(r, 74 - shift)
   sign = if negative then 0x8000000000000000 else 0
-  sign + (U64.of_nat(1022 - shift) << 52) + (top - 0x10000000000000) + (next & 1)
+  sign + (U64.wrap(1022 - shift) << 52) + (top - 0x10000000000000) + (next & 1)
 )
 
 # `sin(2pi r)` for `|r| <= 2^-14`, from `u = 8r`, `u2 = u^2`, its high

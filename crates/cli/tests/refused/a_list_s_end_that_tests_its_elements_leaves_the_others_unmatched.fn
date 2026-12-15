@@ -5,4 +5,4 @@ last_zero([*, 0]) -> 1
 last_zero([]) -> 0
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(last_zero([host.args.len()])))
+main!(host) -> host.exit!(U8.wrap(last_zero([host.args.len()])))

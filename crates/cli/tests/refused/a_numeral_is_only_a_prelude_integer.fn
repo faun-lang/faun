@@ -4,4 +4,4 @@ flag : Bool -> Nat
 flag(_) -> 0
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(flag(1)))
+main!(host) -> host.exit!(U8.wrap(flag(1)))

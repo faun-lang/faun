@@ -6,4 +6,4 @@ bad : {x: Nat} -> Nat
 bad(_) -> 0
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(bad(pair)))
+main!(host) -> host.exit!(U8.wrap(bad(pair)))

@@ -1,6 +1,5 @@
 //! Two exhaustive folds can share the step of a private producer.
-//! The first must advance in a straight line, so its step need not be
-//! duplicated across branches of the second.
+//! Put a straight step before a branching one, so neither is duplicated.
 
 use super::Producer;
 use super::{
@@ -22,6 +21,8 @@ struct Site {
     left: Call,
     right: Call,
     paired: FnId,
+    run_at: usize,
+    seeds: Vec<(usize, crate::ConstId)>,
 }
 
 fn local(i: usize) -> Atom {
@@ -36,11 +37,11 @@ impl Fusion<'_> {
             return body;
         }
         let bindings = self.program.bindings(body.bindings);
-        if bindings.len() < 3 {
+        if bindings.len() < 2 {
             return body;
         }
         let mut reads = None;
-        for at in 0..bindings.len() - 2 {
+        for at in 0..bindings.len() - 1 {
             let binding = self.program.bindings(body.bindings)[at];
             let Expr::Call(id, args) = self.program.expr(binding) else {
                 continue;
@@ -52,19 +53,9 @@ impl Fusion<'_> {
             if reads[at] != 2 {
                 continue;
             }
-            let Some([a, b]) = self.readers(body, base + at, at) else {
+            let source = Call { at, id, args };
+            let Some(site) = self.schedule(body, base, source, producer) else {
                 continue;
-            };
-            let [left, right] = if self.length(a.id) { [b, a] } else { [a, b] };
-            let Some(pair) = self.pair(left.id, right.id) else {
-                continue;
-            };
-            let site = Site {
-                source: Call { at, id, args },
-                producer,
-                left,
-                right,
-                paired: pair,
             };
             return self.replace_pair(body, base, reads, &site);
         }
@@ -74,30 +65,35 @@ impl Fusion<'_> {
     fn replace_pair(&mut self, body: Body, base: usize, reads: &[usize], site: &Site) -> Body {
         let mut scope = Scope::at(base);
         let mut locals: Vec<_> = (0..base).map(local).collect();
-        let first = site.left.at.min(site.right.at);
-        let last = site.left.at.max(site.right.at);
-        let bindings = self.program.bindings(body.bindings).to_vec();
+        let mut bindings = self.program.bindings(body.bindings).to_vec();
+        let tail = base + bindings.len();
+        bindings.push(body.tail);
+        // Both projections can be ready at the first read. Reserve their
+        // slots, but copy each expression with only its own locals in scope.
+        locals.resize(tail + 1, UNREAD);
         for (i, expr) in bindings.into_iter().enumerate() {
-            let value = if i == site.source.at
-                || i == first
-                || (reads[i] == 0 && matches!(self.program.expr(expr), Expr::Con(..)))
-            {
-                UNREAD
-            } else if i == last {
+            if i == site.run_at {
+                for &(at, value) in &site.seeds {
+                    locals[at] = copy::push(self.program, &mut scope, Expr::Static(value));
+                }
                 let value = self.run_pair(site, &locals, &mut scope);
                 let ctor = self
                     .program
                     .ctor_at(self.program.function(site.paired).result, 0);
-                let index = usize::from(first != site.left.at);
-                locals[base + first] = field(self.program, &mut scope, value, ctor, index);
-                field(self.program, &mut scope, value, ctor, 1 - index)
-            } else {
-                copy::expr(self.program, expr, &locals, &mut scope, None)
-            };
-            locals.push(value);
+                for (index, reader) in [site.left, site.right].into_iter().enumerate() {
+                    locals[base + reader.at] = field(self.program, &mut scope, value, ctor, index);
+                }
+            } else if i != site.source.at
+                && i != site.left.at
+                && i != site.right.at
+                && locals[base + i] == UNREAD
+                && !(reads.get(i) == Some(&0) && matches!(self.program.expr(expr), Expr::Con(..)))
+            {
+                locals[base + i] =
+                    copy::expr(self.program, expr, &locals[..base + i], &mut scope, None);
+            }
         }
-        let result = copy::expr(self.program, body.tail, &locals, &mut scope, None);
-        copy::close(self.program, scope, result)
+        copy::close(self.program, scope, locals[tail])
     }
 
     fn run_pair(&mut self, site: &Site, locals: &[Atom], scope: &mut Scope) -> Atom {
@@ -122,29 +118,76 @@ impl Fusion<'_> {
             .emit(self.program, scope)
     }
 
-    fn readers(&self, body: Body, level: usize, at: usize) -> Option<[Call; 2]> {
+    fn schedule(
+        &mut self,
+        body: Body,
+        base: usize,
+        source: Call,
+        producer: Producer,
+    ) -> Option<Site> {
+        let (first, second, separated) = self.readers(body, base, source.at)?;
+        let run_at = if separated {
+            if !self.length(second.id) {
+                self.total_fold(second.id)?;
+            }
+            first.at
+        } else {
+            second.at
+        };
+        // A literal seed need not be bound until the second read.
+        let mut seeds = Vec::new();
+        for x in &self.program.atoms(second.args)[1..] {
+            let at = x.0.index();
+            if at > base + run_at {
+                let Expr::Static(value) = self
+                    .program
+                    .expr(self.program.bindings(body.bindings)[at - base])
+                else {
+                    return None;
+                };
+                seeds.push((at, value));
+            }
+        }
+        let (left, right, paired) = [(first, second), (second, first)]
+            .into_iter()
+            .find_map(|(left, right)| self.pair(left.id, right.id).map(|id| (left, right, id)))?;
+        Some(Site {
+            source,
+            producer,
+            left,
+            right,
+            paired,
+            run_at,
+            seeds,
+        })
+    }
+
+    fn readers(&self, body: Body, base: usize, at: usize) -> Option<(Call, Call, bool)> {
         let p = &*self.program;
+        let level = base + at;
         let mut first: Option<Call> = None;
-        for (i, &expr) in p.bindings(body.bindings).iter().enumerate().skip(at + 1) {
+        let mut separated = false;
+        for (i, &expr) in p
+            .bindings(body.bindings)
+            .iter()
+            .chain([&body.tail])
+            .enumerate()
+            .skip(at + 1)
+        {
             if let Expr::Call(id, args) = p.expr(expr)
                 && p.atoms(args).first() == Some(&local(level))
             {
                 let reader = Call { at: i, id, args };
                 if let Some(a) = first {
-                    let base = level - at;
-                    if p.bindings(body.bindings)[a.at + 1..=i]
-                        .iter()
-                        .any(|&e| walk::operands(p, e).any(|x| x == local(base + a.at)))
-                    {
+                    if p.atoms(args).contains(&local(base + a.at)) {
                         return None;
                     }
-                    return Some([a, reader]);
+                    return Some((a, reader, separated));
                 }
                 first = Some(reader);
-            } else if first.is_some() {
-                if !matches!(p.expr(expr), Expr::Static(_) | Expr::Con(..)) {
-                    return None;
-                }
+            } else if let Some(a) = first {
+                separated |= !matches!(p.expr(expr), Expr::Static(_) | Expr::Con(..))
+                    || walk::operands(p, expr).any(|x| x == local(base + a.at));
             } else if walk::nested(p, [expr])
                 .any(|e| matches!(p.expr(e),Expr::Call(id,_) if !self.pure[id.index()]))
             {
@@ -163,12 +206,12 @@ impl Fusion<'_> {
             return Some(id);
         }
         let first = self.fold(left)?;
-        if !matches!(self.program.expr(first.step.item.tail), Expr::Call(..)) {
-            return None;
-        }
         let second = if self.length(right) {
             None
         } else {
+            if !matches!(self.program.expr(first.step.item.tail), Expr::Call(..)) {
+                return None;
+            }
             Some(self.fold(right)?)
         };
         let program = &mut *self.program;
@@ -187,6 +230,7 @@ impl Fusion<'_> {
         let pair = Folds {
             id,
             offset,
+            left,
             first,
             second,
             right,
@@ -197,7 +241,7 @@ impl Fusion<'_> {
         Some(id)
     }
 
-    fn fold(&mut self, id: FnId) -> Option<Consumer> {
+    pub(super) fn fold(&mut self, id: FnId) -> Option<Consumer> {
         let c = self.consumer(id)?;
         let rest = self.program.params(id).len() + c.step.recursive;
         if c.list != 0 || !exhaustive(self.program, c.step.item, id, rest) {
@@ -215,16 +259,28 @@ fn exhaustive(p: &Program, body: Body, id: FnId, rest: usize) -> bool {
     }
 }
 
-fn field(p: &mut Program, scope: &mut Scope, value: Atom, ctor: CtorId, i: usize) -> Atom {
-    let tail = p.terms.push(Expr::Atom(local(scope.level + i)));
+pub(super) fn projection(
+    p: &mut Program,
+    level: usize,
+    value: Atom,
+    ctor: CtorId,
+    i: usize,
+) -> Expr {
+    let tail = p.terms.push(Expr::Atom(local(level + i)));
     let body = p.terms.store_body(&[], tail);
     let arms = p.terms.store_arms(&[Arm { ctor, body }]);
-    copy::push(p, scope, Expr::Match(value, arms))
+    Expr::Match(value, arms)
+}
+
+fn field(p: &mut Program, scope: &mut Scope, value: Atom, ctor: CtorId, i: usize) -> Atom {
+    let expr = projection(p, scope.level, value, ctor, i);
+    copy::push(p, scope, expr)
 }
 
 struct Folds {
     id: FnId,
     offset: usize,
+    left: FnId,
     first: Consumer,
     second: Option<Consumer>,
     right: FnId,
@@ -279,20 +335,21 @@ impl Folds {
         let mut locals: Vec<_> = (0..self.offset).map(local).collect();
         locals.extend(fields);
         let first = self.first.step.item;
-        for expr in p.bindings(first.bindings).to_vec() {
-            let value = copy::expr(p, expr, &locals, &mut scope, None);
-            locals.push(value);
-        }
-        let Expr::Call(_, next) = p.expr(first.tail) else {
-            unreachable!()
-        };
-        let mut step = OriginalCall::mapped(self.id, p.atoms(next), &locals);
+        let rest = fields[self.first.step.recursive];
         let value = if let Some(second) = self.second {
+            for expr in p.bindings(first.bindings).to_vec() {
+                let value = copy::expr(p, expr, &locals, &mut scope, None);
+                locals.push(value);
+            }
+            let Expr::Call(_, next) = p.expr(first.tail) else {
+                unreachable!()
+            };
+            let step = OriginalCall::mapped(self.id, p.atoms(next), &locals);
             others.extend(fields);
             let mut advance = |p: &mut Program, _: &mut Scope, _, expr| {
                 if let Expr::Call(id, args) = expr
                     && id == self.right
-                    && p.atoms(args)[0] == step.args[0]
+                    && p.atoms(args)[0] == rest
                 {
                     let mut all = step.args.clone();
                     all.extend_from_slice(&p.atoms(args)[1..]);
@@ -302,16 +359,28 @@ impl Folds {
             };
             copy::into(p, second.step.item, others, &mut scope, Some(&mut advance))
         } else {
-            let TypeShape::Natural { push, .. } =
-                crate::type_shape(p, p.function(self.right).result)
-            else {
-                unreachable!()
-            };
-            let args = p.terms.store_atoms(std::iter::once(local(self.offset)));
-            step.args
-                .push(copy::push(p, &mut scope, Expr::Con(push, args)));
-            step.emit(p, &mut scope)
+            self.counted(p, &mut scope, rest, locals)
         };
         copy::close(p, scope, value)
+    }
+
+    fn counted(&self, p: &mut Program, scope: &mut Scope, rest: Atom, locals: Vec<Atom>) -> Atom {
+        let TypeShape::Natural { push, .. } = crate::type_shape(p, p.function(self.right).result)
+        else {
+            unreachable!()
+        };
+        let mut advance = |p: &mut Program, scope: &mut Scope, _, expr| {
+            if let Expr::Call(id, args) = expr
+                && id == self.left
+                && p.atoms(args)[0] == rest
+            {
+                let mut all = p.atoms(args).to_vec();
+                let n = p.terms.store_atoms(std::iter::once(local(self.offset)));
+                all.push(copy::push(p, scope, Expr::Con(push, n)));
+                return Expr::Call(self.id, p.terms.store_atoms(all.into_iter()));
+            }
+            expr
+        };
+        copy::into(p, self.first.step.item, locals, scope, Some(&mut advance))
     }
 }

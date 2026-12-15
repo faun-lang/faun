@@ -76,6 +76,12 @@ pub trait Machine: Sized {
     fn drafted(selector: &mut Selector<'_, Self>) {
         let _ = selector;
     }
+
+    /// Called once constants are rematerialized, each written in the block
+    /// that reads it and a lone reader's just before it.
+    fn rematerialized(draft: &mut Draft<Self::Extra, Self::Reg>) {
+        let _ = draft;
+    }
 }
 
 /// What [`select`] returns: the selected program, and the target with
@@ -710,6 +716,7 @@ impl<M: Machine> Selector<'_, M> {
         M::drafted(&mut self);
         self.draft.thread();
         self.draft.rematerialize();
+        M::rematerialized(&mut self.draft);
         self.draft.sink_conditions();
         let rounds = self.draft.blocks.iter().map(|block| block.rounds).collect();
         let Flattened {

@@ -12,7 +12,7 @@ use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::Operation::{Add, And, Div, Equals, LessThan, Mod, Monus, Mul, Or, Pow, Xor};
-use super::budget::{Budget, FoldLimits};
+use super::budget::{Budget, FoldLimits, outgrows};
 use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
 use super::facts::Recognised;
@@ -315,6 +315,10 @@ struct Rewrite<'a> {
     /// boundary.
     written: Vec<Option<ExprId>>,
     calls: HashMap<Call, (Atom, ExprId)>,
+    /// Calls on known values evaluated earlier in the pass, so a definition
+    /// that repeats one, such as a caller that inlined it, neither pays for
+    /// it again nor retries one declined with as much work as it has left.
+    evaluations: HashMap<(FnId, Vec<super::ConstId>), Evaluated>,
     pure: Vec<bool>,
     shapes: HashMap<Vec<usize>, (Atom, ExprId)>,
     /// A constructor refined by an arm still has its original binding identity.
@@ -322,6 +326,14 @@ struct Rewrite<'a> {
 }
 
 struct Rest(Body, usize, Vec<Atom>);
+
+#[derive(Clone, Copy)]
+enum Evaluated {
+    Value(super::ConstId),
+    /// Declined when given this much work. Only twice as much is worth
+    /// trying again: a little more seldom finishes what ran out.
+    Declined(u64),
+}
 
 pub(super) struct Called(FnId, Vec<Atom>);
 
@@ -407,6 +419,7 @@ impl<'a> Rewrite<'a> {
             inline_depth: 0,
             written: Vec::new(),
             calls: HashMap::default(),
+            evaluations: HashMap::default(),
             shapes: HashMap::default(),
             shadowed: Vec::new(),
         }
@@ -556,7 +569,7 @@ impl Rewrite<'_> {
                 let fields = self.args(fields, locals);
                 if !self.long_push(ctor, &fields)
                     && let Some(rewritten) =
-                        self.evaluated(&fields, scope, |evaluator, fields, budget| {
+                        self.evaluated(None, &fields, scope, |evaluator, fields, budget| {
                             evaluator.construct(ctor, &fields, budget)
                         })
                 {
@@ -656,7 +669,7 @@ impl Rewrite<'_> {
 
     fn evaluated_call(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
-        self.evaluated(args, scope, |evaluator, args, budget| {
+        self.evaluated(Some(called), args, scope, |evaluator, args, budget| {
             evaluator.call(called, args, budget)
         })
         .map(Done)
@@ -664,7 +677,7 @@ impl Rewrite<'_> {
 
     fn inlined(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
-        let body = self.callee(called)?;
+        let body = self.callee(called, args)?;
         self.inline_depth += 1;
         let result = self.into(body, args.to_vec(), scope);
         self.inline_depth -= 1;
@@ -1003,8 +1016,11 @@ impl Rewrite<'_> {
         Some(self.push(Expr::Static(value), scope))
     }
 
+    /// Evaluate on known `args`, remembering a call of `called` by its
+    /// values.
     fn evaluated(
         &mut self,
+        called: Option<FnId>,
         args: &[Atom],
         scope: &mut Scope,
         evaluate: impl FnOnce(&Evaluator, Vec<OwnedConstant>, &mut Budget) -> Evaluation,
@@ -1016,19 +1032,70 @@ impl Rewrite<'_> {
             .iter()
             .map(|&atom| self.known(atom))
             .collect::<Option<Vec<_>>>()?;
+        let key = called.map(|called| (called, known.clone()));
+        let evaluated = match key.as_ref().and_then(|key| self.evaluations.get(key)) {
+            Some(&Evaluated::Value(value)) => Evaluated::Value(value),
+            Some(&Evaluated::Declined(declined))
+                if self.budget.remaining <= declined.saturating_mul(2) =>
+            {
+                return None;
+            }
+            _ => self.evaluate_known(called, known, evaluate),
+        };
+        if let Some(key) = key {
+            self.evaluations.insert(key, evaluated);
+        }
+        match evaluated {
+            Evaluated::Value(value) => Some(self.push(Expr::Static(value), scope)),
+            Evaluated::Declined(_) => None,
+        }
+    }
+
+    /// The value of `evaluate` on `known` values, unless it is out of
+    /// reach or larger than the code it would replace (see [`outgrows`]).
+    fn evaluate_known(
+        &mut self,
+        called: Option<FnId>,
+        known: Vec<super::ConstId>,
+        evaluate: impl FnOnce(&Evaluator, Vec<OwnedConstant>, &mut Budget) -> Evaluation,
+    ) -> Evaluated {
+        let given = self.budget.remaining;
         let budget = &mut self.budget;
-        let values = known
-            .into_iter()
-            .map(|value| self.program.constant(value).to_owned(budget))
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
         let evaluator = Evaluator {
             program: self.program,
             operations: &self.recognised.operations,
         };
-        let value = evaluate(&evaluator, values, budget).ok()?;
-        let value = self.program.intern_owned(&value);
-        Some(self.push(Expr::Static(value), scope))
+        let mut given_bytes = 0;
+        let evaluation = known
+            .into_iter()
+            .map(|value| self.program.constant(value).to_owned(budget))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(CannotFold::from)
+            .and_then(|values| {
+                given_bytes = values.iter().map(OwnedConstant::encoded_len).sum();
+                evaluate(&evaluator, values, budget)
+            });
+        match evaluation {
+            Ok(value)
+                if outgrows(
+                    value.encoded_len(),
+                    given_bytes,
+                    called
+                        .and_then(|called| self.program.function(called).body())
+                        .map_or(0, |body| self.program.code_size(body)),
+                ) =>
+            {
+                // One the program holds already costs it nothing more.
+                self.program
+                    .find_owned(&value)
+                    .map_or(Evaluated::Declined(u64::MAX), Evaluated::Value)
+            }
+            Ok(value) => Evaluated::Value(self.program.intern_owned(&value)),
+            Err(CannotFold::Limit(_)) => Evaluated::Declined(given),
+            Err(CannotFold::DynamicInput | CannotFold::ExternalCall) => {
+                Evaluated::Declined(u64::MAX)
+            }
+        }
     }
 
     /// Evaluate a match on a known sequence as a whole to avoid copying all but
@@ -1111,11 +1178,12 @@ impl Rewrite<'_> {
         self.stands(atom, wrote, scope).then_some(atom)
     }
 
-    /// Sharing a recursive structure would replace two separately allocated
-    /// values with one.
+    /// Equal branches can share a subtree at every depth. Keep linear
+    /// builders separate so each buffer can still grow in place.
     fn shareable(&self, called: FnId) -> bool {
+        let result = self.program.function(called).result;
         self.pure.get(called.index()) == Some(&true)
-            && !self.is_recursive(self.program.function(called).result)
+            && (!self.is_recursive(result) || self.program.branches(result))
     }
 
     fn is_recursive(&self, ty: super::TypeId) -> bool {
@@ -1304,9 +1372,16 @@ impl Rewrite<'_> {
         value
     }
 
-    fn callee(&mut self, called: FnId) -> Option<Body> {
+    fn callee(&mut self, called: FnId, args: &[Atom]) -> Option<Body> {
         if self.recognised.is_recognised(called) {
             return None;
+        }
+        if self.inlining.as_ref()?.breaks_cycle(called) {
+            let body = self.short_fold(called, args)?;
+            self.inlining
+                .as_mut()?
+                .callee(self.program, called, self.inline_depth)?;
+            return Some(body);
         }
         self.inlining
             .as_mut()?

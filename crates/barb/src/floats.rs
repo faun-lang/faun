@@ -60,7 +60,10 @@ pub(super) fn recognise(program: &mut Program) {
         .filter_map(|id| {
             let print = fingerprint(program, id)?;
             let &(_, float) = known::KNOWN.iter().find(|(known, _)| *known == print)?;
-            (float.operation.arity() == program.params(id).len()).then_some((id, float))
+            (float.operation.arity() == program.params(id).len()
+                && !(program.without_floats()
+                    && float.operation == crate::float::Operation::ProductError))
+                .then_some((id, float))
         })
         .collect();
     for (id, float) in found {
@@ -95,7 +98,7 @@ pub(super) fn evaluate(
             match value.as_constant(program.type_info()).view() {
                 ConstantView::Natural(natural) => break natural.try_u64().ok()?,
                 ConstantView::Constructor(_) => {
-                    let parts = value.as_constant(program.type_info()).parts(budget);
+                    let parts = value.parts(program.type_info(), budget);
                     let mut inner = match parts {
                         Ok(parts) => parts.fields,
                         Err(limit) => return Some(Err(limit.into())),

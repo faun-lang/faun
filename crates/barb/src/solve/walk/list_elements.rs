@@ -5,10 +5,10 @@ use crate::facts::SequenceOperation;
 use crate::numeric::{Arm, Built, Field, Test, Var};
 use crate::octagon::Domain;
 
-use super::{FunctionWalk, Record};
+use super::{Defined, FunctionWalk, Record};
 
 impl<D: Domain> FunctionWalk<'_, D> {
-    pub(super) fn constant_element_lengths(&mut self, expr: usize) {
+    pub(super) fn constant_elements(&mut self, expr: usize) {
         if let Some(Some(bounds)) = self.numeric.list_elements.constants.get(expr) {
             self.result_record = Some(Rc::new(Record::list(*bounds)));
         }
@@ -56,12 +56,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             .unwrap_or_default()
     }
 
-    pub(super) fn sequence_element_lengths(
-        &mut self,
-        callee: usize,
-        op: SequenceOperation,
-        args: &[Var],
-    ) {
+    pub(super) fn sequence_elements(&mut self, callee: usize, op: SequenceOperation, args: &[Var]) {
         if !self.tracks_list_result(callee) {
             return;
         }
@@ -93,7 +88,26 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    pub(super) fn bound_element(&self, on: Var, arm: &Arm, at: usize) -> Option<Bounds> {
+    pub(super) fn remember_tail(&mut self, on: Var, arm: &Arm, level: usize) {
+        if let Test::Step(rest) = arm.test
+            && self
+                .numeric
+                .list_elements
+                .constructors
+                .get(arm.ctor)
+                .is_some_and(Option::is_some)
+        {
+            self.defined[level + rest] = Some(Defined::Rest(on));
+        }
+    }
+
+    pub(super) fn slot_bounds(&self, on: Var, arm: &Arm, at: usize, slot: usize) -> Bounds {
+        let global = self.fields[slot].unwrap_or(Bounds::NOTHING);
+        self.bound_element(on, arm, at)
+            .map_or(global, |local| global.and(local))
+    }
+
+    fn bound_element(&self, on: Var, arm: &Arm, at: usize) -> Option<Bounds> {
         let item = self
             .numeric
             .list_elements

@@ -17,7 +17,7 @@ use faun_machine::targets::{SymbolTable, Target};
 /// Describes `target` to the frontend.
 #[must_use]
 pub fn platform(target: &dyn Target) -> Platform {
-    Platform::new(target.name())
+    Platform::new(target.name()).with_longest_list(target.routines().length().high)
 }
 
 /// Optimizes Barb from the frontend for `target`.

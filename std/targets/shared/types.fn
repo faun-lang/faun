@@ -57,8 +57,8 @@ Instant : [Instant(U64)].(
   # is the later of the two.
   since : (Instant, Instant) -> Duration
   since(Instant(later), Instant(earlier)) -> Duration.of_nanos(Int.of_nat(later.to_nat()) - Int.of_nat(earlier.to_nat()))
-  expect Instant(U64.of_nat(5000)).since(Instant(U64.of_nat(2000))) == Duration.of_micros(3)
-  expect Instant(U64.of_nat(2000)).since(Instant(U64.of_nat(5000))) == Duration.of_micros(-3)
+  expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000))) == Duration.of_micros(3)
+  expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000))) == Duration.of_micros(-3)
 
   # `duration` later, or earlier where it is negative. A moment past the
   # latest an `Instant` holds, some 584 years after the clock starts, is
@@ -66,21 +66,21 @@ Instant : [Instant(U64)].(
   # deadline, each means what was asked, forever or already past.
   plus : (Instant, Duration) -> Instant
   plus(Instant(at), duration) -> Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanos()))
-  expect Instant(U64.of_nat(5)).plus(Duration.of_nanos(3)) == Instant(U64.of_nat(8))
-  expect Instant(U64.of_nat(5)).plus(Duration.of_nanos(-9)) == Instant(U64.zero)
-  expect Instant(U64.of_nat(5)).plus(Duration.of_secs(Int.of_nat(10.pow(12)))) == Instant(U64.of_nat(18446744073709551615))
+  expect Instant(U64.wrap(5)).plus(Duration.of_nanos(3)) == Instant(U64.wrap(8))
+  expect Instant(U64.wrap(5)).plus(Duration.of_nanos(-9)) == Instant(U64.zero)
+  expect Instant(U64.wrap(5)).plus(Duration.of_secs(Int.of_nat(10.pow(12)))) == Instant(U64.wrap(18446744073709551615))
 
   # `duration` earlier, or later where it is negative, as `plus` keeps it.
   minus : (Instant, Duration) -> Instant
   minus(at, duration) -> at.plus(duration.neg())
-  expect Instant(U64.of_nat(5)).minus(Duration.of_nanos(3)) == Instant(U64.of_nat(2))
+  expect Instant(U64.wrap(5)).minus(Duration.of_nanos(3)) == Instant(U64.wrap(2))
 )
 
 # `nanos` as an `Instant` holds it, kept to the moments one can hold.
 clamped : Int -> U64
 clamped(nanos)
   if nanos.is_negative() then U64.zero
-  else U64.from_nat(nanos.abs()).ok_or(U64.of_nat(18446744073709551615))
+  else U64.from_nat(nanos.abs()).ok_or(U64.wrap(18446744073709551615))
 
 # An internet address: an IPv4 one's four bytes as a word, or an IPv6
 # one's sixteen as two, the most significant first, as they are written.
@@ -114,7 +114,7 @@ v4([part, *rest], word, count) if count < 4 then v4_part(rest, word, count, Nat.
 v4(_, _, _) -> Err(Malformed)
 
 v4_part : (List(Str), U32, Nat, Result(Nat, [Malformed])) -> Result(Ip, [Malformed])
-v4_part(rest, word, count, Ok(byte)) if byte < 256 then v4(rest, (word << 8) | U32.of_nat(byte), count + 1)
+v4_part(rest, word, count, Ok(byte)) if byte < 256 then v4(rest, (word << 8) | U32.wrap(byte), count + 1)
 v4_part(_, _, _, _) -> Err(Malformed)
 
 # Sixteen bits in hexadecimal, without leading zeros.
@@ -127,7 +127,7 @@ hex_digits(value, digits)
   else hex_digits(value / 16, digits.prepend(hex_digit(value % 16)))
 
 hex_digit : Nat -> U8
-hex_digit(n) -> if n < 10 then U8.of_nat(48 + n) else U8.of_nat(87 + n)
+hex_digit(n) -> if n < 10 then U8.wrap(48 + n) else U8.wrap(87 + n)
 
 # Where a socket is: an address and a port.
 Address = {ip: Ip, port: U16}

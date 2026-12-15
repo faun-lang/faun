@@ -17,6 +17,13 @@ use faun_regalloc::registers;
 pub(crate) use faun_regalloc::registers::{BlockId, InstId, Role, Timing, VReg};
 use faun_regalloc::selection::{self, Immediate, Machine, Selector, append, owner_of};
 
+/// What a sign operation does to the sign bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sign {
+    Flip,
+    Clear,
+}
+
 /// The opcodes only this target selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Extra {
@@ -24,6 +31,9 @@ pub(crate) enum Extra {
     AddOffset,
     /// A constant that only float arithmetic reads, in a vector register.
     FloatConstant,
+    /// `fneg` and `fabs`, which flip or clear the sign bit of a float's
+    /// pattern alone, as the standard's exclusive or and and do.
+    FloatSign(Sign),
     /// These read what the start kept in the word its immediate names.
     ArgumentCount,
     ArgumentArray,
@@ -143,6 +153,7 @@ impl Machine for Arm64 {
 
     fn drafted(selector: &mut Selector<'_, Self>) {
         insert_offset_bases(selector);
+        float_signs(selector);
         float_constants(selector);
     }
 }
@@ -316,7 +327,7 @@ impl Placed for Inst {
     fn allowed(self, role: Role, use_at: usize) -> faun_regalloc::RegSet {
         match self.opcode {
             Opcode::FloatNotAbove if role == Role::Use => VECTORS,
-            Opcode::Float | FLOAT_CONSTANT => VECTORS,
+            Opcode::Float | FLOAT_CONSTANT | Opcode::Target(Extra::FloatSign(_)) => VECTORS,
             Opcode::Convert if self.immediate == Immediate::Bits(64) => SCALARS,
             Opcode::Convert if self.immediate == Immediate::None => SCALARS,
             Opcode::Load
@@ -428,6 +439,34 @@ fn insert_offset_bases(selector: &mut Selector<'_, Arm64>) {
             at += 1;
         }
         instructions.insert(at, inst);
+    }
+}
+
+/// A negation or magnitude that float arithmetic feeds or reads stays in its
+/// vector register: one instruction, where the integer operation takes a
+/// move out and one back.
+fn float_signs(selector: &mut Selector<'_, Arm64>) {
+    use selection::{Bitwise, FloatBits};
+    let draft = &mut selector.draft;
+    for FloatBits {
+        inst,
+        op,
+        value,
+        mask,
+        bits,
+        ..
+    } in draft.float_bits()
+    {
+        let sign = 1 << (bits - 1);
+        let sign = match op {
+            Bitwise::Xor if mask == sign => Sign::Flip,
+            Bitwise::And if mask == sign - 1 => Sign::Clear,
+            _ => continue,
+        };
+        let operands = append(&mut draft.operands, &[value]);
+        let inst = &mut draft.instructions[inst];
+        inst.opcode = Opcode::Target(Extra::FloatSign(sign));
+        inst.operands = operands;
     }
 }
 
@@ -725,6 +764,67 @@ mod frame_tests {
                 inst,
                 Inst::AddImm { dst, left: Reg::SP, .. } if *dst != Reg::SP
             )));
+        }
+    }
+}
+
+#[cfg(test)]
+mod float_sign_tests {
+    use crate::machine::{FloatOp, Inst};
+    use barb::float::{Float, Format, Operation};
+    use faun_machine::ir::{Binary, Class, Program, Relation};
+
+    /// Negation and magnitude, as a mask and as a conversion that drops the
+    /// sign, of what float arithmetic computes are `fneg` and `fabs`; a mask
+    /// other than the sign's, or one no float instruction touches, stays an
+    /// integer operation.
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "two functions built, then two counts"
+    )]
+    fn float_signs_stay_in_vector_registers() {
+        for format in [Format::Binary32, Format::Binary64] {
+            let class = Class::fixed(format.bits());
+            let sign = 1u64 << (format.bits() - 1);
+            let (mut program, main) = Program::new("main");
+            let signs = program.declare("signs", &[class, class], &[Class::Word, class, class]);
+            program.define(signs, |b, args| {
+                let mul = Float {
+                    format,
+                    operation: Operation::Mul,
+                };
+                let product = b.float(mul, &[args[0], args[0]]);
+                let sign_bit = b.constant(class, sign);
+                let negated = b.binary(Binary::Xor, product, sign_bit);
+                let magnitude = b.constant(class, sign - 1);
+                let absolute = b.binary(Binary::And, negated, magnitude);
+                let cleared = b.convert(Class::fixed(format.bits() - 1), negated);
+                let cleared = b.convert(class, cleared);
+                let compared = b.compare(Relation::FloatNotAbove(format), absolute, cleared);
+                let other = b.constant(class, 1);
+                let flipped = b.binary(Binary::Xor, product, other);
+                let untouched = b.binary(Binary::Xor, args[1], sign_bit);
+                b.ret(&[compared, flipped, untouched]);
+            });
+            program.define(main, |b, _| {
+                let one = b.constant(class, 1);
+                let results = b.call(signs, &[one, one]);
+                b.ret(&results[..1]);
+            });
+            let allocated = super::select_and_allocate(&program, None).unwrap();
+            let count = |wanted: FloatOp| {
+                allocated
+                    .instructions()
+                    .iter()
+                    .filter(|inst| matches!(inst, Inst::Float { op, .. } if *op == wanted))
+                    .count()
+            };
+            assert_eq!(
+                (count(FloatOp::Negate), count(FloatOp::Absolute)),
+                (1, 2),
+                "{format:?}"
+            );
         }
     }
 }

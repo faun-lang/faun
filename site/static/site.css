@@ -1,0 +1,108 @@
+/* The palette and type of the `faun docs` pages, so the standard library
+   reads as part of the site. */
+
+:root {
+  --text: #1f2328;
+  --quiet: #59636e;
+  --background: #ffffff;
+  --panel: #f6f8fa;
+  --line: #d1d9e0;
+  --accent: #0b6e4f;
+  --keyword: #8a3ffc;
+  --type: #0b6e4f;
+  --string: #a0522d;
+  --number: #0550ae;
+  --comment: #6e7781;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e6edf3;
+    --quiet: #9198a1;
+    --background: #12161b;
+    --panel: #1b2128;
+    --line: #2f3741;
+    --accent: #5fd3a5;
+    --keyword: #c29bff;
+    --type: #5fd3a5;
+    --string: #f0a070;
+    --number: #79b8ff;
+    --comment: #8b949e;
+  }
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--background);
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 24px;
+  padding: 12px 24px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+header .name { font-weight: 700; font-size: 18px; color: var(--text); }
+header nav { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+header nav a { color: var(--quiet); }
+
+main { max-width: 1100px; padding: 8px 24px 48px; }
+.text { max-width: 760px; }
+h1 { font-size: 28px; margin: 24px 0 12px; }
+h2 { font-size: 20px; margin: 32px 0 8px; }
+h3 { font-size: 17px; margin: 24px 0 4px; }
+.muted { color: var(--quiet); }
+
+code, pre { font: 14px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-ligatures: none; }
+:not(pre) > code { padding: 1px 4px; background: var(--panel); border-radius: 4px; }
+pre {
+  margin: 12px 0;
+  padding: 12px 16px;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+article pre { max-height: 40em; }
+.keyword { color: var(--keyword); }
+.type { color: var(--type); }
+.string { color: var(--string); }
+.constant { color: var(--number); }
+.comment { color: var(--comment); }
+
+.contents p { margin: 2px 0; }
+section > h2 { padding-top: 16px; border-top: 1px solid var(--line); }
+
+/* The history: a row of choices, and the chosen measure's lines. */
+.choices { display: flex; flex-wrap: wrap; gap: 4px 20px; border: 0; padding: 0; margin: 16px 0; }
+.choices legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.choices label { position: relative; color: var(--quiet); cursor: pointer; }
+.choices label:has(:checked) { color: var(--text); font-weight: 600; text-decoration: underline 2px var(--accent); text-underline-offset: 6px; }
+.choices label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.choices input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.measure { display: none; }
+body:has(#measure-instructions:checked) [data-measure="instructions"],
+body:has(#measure-memory:checked) [data-measure="memory"],
+body:has(#measure-binary:checked) [data-measure="binary"],
+body:has(#measure-compile-instructions:checked) [data-measure="compile-instructions"],
+body:has(#measure-compile-memory:checked) [data-measure="compile-memory"] { display: block; }
+.charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 32px 40px; }
+.charts h3 { margin: 0; }
+.charts p { margin: 0 0 8px; }
+.line { position: relative; height: 48px; margin-right: 5px; border-bottom: 1px solid var(--line); }
+.line svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.line polyline { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.line a { position: absolute; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: var(--accent); }
+.line a::after { content: ""; position: absolute; inset: -8px; }
+.line a:hover { outline: 2px solid var(--text); }
+.overall .line { height: 160px; }
+.ends { display: flex; justify-content: space-between; }

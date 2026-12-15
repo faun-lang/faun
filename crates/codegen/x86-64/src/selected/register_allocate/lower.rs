@@ -316,6 +316,20 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// The number `value` is, where a float constant loaded it into `reg`
+    /// for this reader alone, which then reads it from memory.
+    fn fold_float_constant(&mut self, value: VReg, reg: Reg) -> Option<u64> {
+        let definition = self.selected.instructions[self.code.uses.definition(value)?];
+        if definition.opcode != Opcode::Target(Extra::FloatConstant)
+            || self.code.uses.operand_reads(value) != 1
+        {
+            return None;
+        }
+        let folded = self.out.asm.fold_float_constant(reg)?;
+        self.out.forget(reg);
+        Some(folded)
+    }
+
     fn is_only_zero(&self, value: VReg) -> bool {
         self.constant(value) == Some(0) && self.code.uses.operand_reads(value) == 1
     }
@@ -634,9 +648,10 @@ impl<'a> Lowering<'a> {
                 self.out.forget(dst);
             }
             (Opcode::Target(Extra::FloatConstant), Immediate::Integer(value)) => {
-                self.out.materialize(COPY_SCRATCH, value);
-                self.out
-                    .mov_reg(result()?, COPY_SCRATCH, RegisterWidth::Word);
+                self.out.asm.float_constant(result()?, value);
+            }
+            (Opcode::Target(Extra::FloatBits(op)), Immediate::Bits(_)) => {
+                self.out.asm.float_bits(op, result()?, reg(1)?);
             }
             (Opcode::Select, Immediate::None) => {
                 let (condition, then, otherwise) = (reg(0)?, reg(1)?, reg(2)?);
@@ -773,7 +788,19 @@ impl<'a> Lowering<'a> {
                 } else {
                     None
                 };
-                self.out.asm.float(float, result()?, reg(0)?, right);
+                let folded = match right {
+                    Some(right) if float.operation.arity() == 2 && !float.operation.is_fused() => {
+                        self.fold_float_constant(
+                            self.selected.operands[inst.operands.range()][1],
+                            right,
+                        )
+                    }
+                    _ => None,
+                };
+                match folded {
+                    Some(value) => self.out.asm.float_with_constant(float, result()?, value),
+                    None => self.out.asm.float(float, result()?, reg(0)?, right),
+                }
             }
             // `mul rcx` reads its operands from `rax` and `rcx`, and the high
             // word, in `rdx`, is the result.
@@ -793,7 +820,13 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::Equal | Opcode::Below | Opcode::FloatNotAbove, Immediate::Bits(bits)) => {
                 let condition = if inst.opcode == Opcode::FloatNotAbove {
-                    self.out.asm.float_compare(reg(0)?, reg(1)?, bits);
+                    match self.fold_float_constant(
+                        self.selected.operands[inst.operands.range()][1],
+                        reg(1)?,
+                    ) {
+                        Some(value) => self.out.asm.float_compare_constant(reg(0)?, value, bits),
+                        None => self.out.asm.float_compare(reg(0)?, reg(1)?, bits),
+                    }
                     Condition::NotAbove
                 } else {
                     let operands = &self.selected.operands[inst.operands.range()];

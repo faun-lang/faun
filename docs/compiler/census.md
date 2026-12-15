@@ -2,12 +2,12 @@
 
 On x86-64 Linux, run the application with the same input as `faun run`.
 For example, with a checkout of
-[faun-lang/examples](https://github.com/faun-lang/examples) beside this
+[faun-lang/benchmarks](https://github.com/faun-lang/benchmarks) beside this
 one, measure its
-[graph benchmark](https://github.com/faun-lang/examples/tree/main/suites/goose/graph):
+[graph benchmark](https://github.com/faun-lang/benchmarks/tree/main/suites/goose/graph):
 
 ```sh
-faun census -o graph.json ../examples/suites/goose/graph/main.fn -- 500000
+faun census -o graph.json ../benchmarks/suites/goose/graph/main.fn -- 500000
 ```
 
 The application keeps its standard streams. Without `-o`, the report goes
@@ -66,3 +66,42 @@ remainders. Both include spare collection capacity. The gap between
 `extent` and `live` includes arena headers, free blocks and untouched
 space. Neither gap measures resident pages or proves fragmentation.
 An exit snapshot alone cannot establish a leak.
+
+## Executed code
+
+Use the same input with `--code` to see which parts of the optimized
+program ran. For example, from this checkout with the examples beside it,
+
+```sh
+faun census --code -o code.json ../examples/suites/goose/graph/main.fn -- 100000
+faun emit target ../examples/suites/goose/graph/main.fn
+```
+
+The compiler prepares the program for x86-64 Linux, then inserts counters
+before instruction selection. One counter covers a straight run of
+instructions. A branch can leave the function, so the instructions after
+it have their own counter. The program writes the table once on exit.
+The table takes space proportional to the code, regardless of how long
+the program runs. Use an ordinary build to measure time and memory.
+
+The version 1 code report has three tables.
+
+- `operations` counts target IR operations by kind. A loop counts once
+  each time control reaches the loop, and its body counts on every
+  iteration. `exit` includes yields, returns, breaks and continues.
+- `calls` counts direct calls and tail calls by callee name. Names can
+  cover several specializations. An inlined reference count update
+  contributes loads and stores without a call.
+- `runs` gives the original `function_id`, `function` name and `region`
+  (the numbers in `f12` and `r34`), the number of enclosing loops
+  (`loop_depth`), the `instructions` and their shared `executions` count.
+  Runs include constants and conversions that the compact listing folds
+  into their uses. A run ending in a bulk operation also gives `bytes`,
+  the sum of its length arguments. A search can stop before that length.
+
+Compare a hot branch with the first run of each of its arms. An arm
+with zero executions shows what happened on this input. Removing that
+arm still needs a proof for every input. Likewise, a natural arithmetic
+helper can handle every call with a single word. Check how often its
+digit path ran. Counts wrap at 64 bits per counter. Instruction selection
+can combine or discard operations, so counts alone cannot predict cycles.

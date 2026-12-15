@@ -1,108 +1,127 @@
 # Faun
 
-Faun is an experimental, compiled functional language. The goal is C-like
-performance with a small language, immutable values, and no source-level
-memory management.
+[![Website](https://img.shields.io/badge/website-faun--lang.org-2f6f5e)](https://faun-lang.org)
+[![Guide](https://img.shields.io/badge/guide-tutorial-2f6f5e)](https://faun-lang.org/guide/)
+[![Language reference](https://img.shields.io/badge/docs-language_reference-35577d)](docs/README.md)
+[![Standard library](https://img.shields.io/badge/docs-standard_library-35577d)](https://faun-lang.org/std/)
+[![Examples](https://img.shields.io/badge/examples-everyday_programs-7a4f2f)](https://faun-lang.org/examples/)
+[![Benchmarks](https://img.shields.io/badge/benchmarks-vs_C,_Rust,_Go-7a4f2f)](https://faun-lang.github.io/benchmarks/)
+[![Check](https://github.com/faun-lang/faun/actions/workflows/check.yml/badge.svg)](https://github.com/faun-lang/faun/actions/workflows/check.yml)
+[![License: 0BSD](https://img.shields.io/badge/license-0BSD-555)](LICENSE)
 
-## Try Faun
+A small, functional, statically typed language with explicit effects and value semantics.
 
-From a checkout, use [rustup](https://rustup.rs/) and a C compiler.
-Cargo picks up the [pinned toolchain](rust-toolchain.toml).
+Faun aims for the speed and memory use of C++ and Rust, with less code to write and fewer concepts to learn.
 
-```sh
-cargo run --locked -- run examples/hello.fn
-cargo run --locked -- test examples/squares.fn
+```ruby
+Tree : [Leaf, Node(Tree, Tree)].(
+  # Builds a perfect tree of the given depth.
+  new(0) -> Leaf
+  new(depth) -> Node(new(depth - 1), new(depth - 1))
+
+  # Returns the number of nodes in the tree.
+  len(Leaf) -> 1
+  len(Node(left, right)) -> 1 + len(left) + len(right)
+)
 ```
 
-The first command prints `Hello, world!`. The second runs five expectations.
-To install the compiler on your Cargo path, run
+See more [examples](https://faun-lang.org/examples/) and how they compare in the [benchmarks](https://faun-lang.github.io/benchmarks/).
+
+## Features
+
+- Competitive performance with C, C++ and Rust ([benchmarks](https://faun-lang.github.io/benchmarks/))
+- Fast builds: hello world compiles in about 15 ms
+- Small, statically linked binaries. Hello world is 225 bytes on Linux.
+- Programs are short and read well
+- A wide range of targets: x86-64 (Linux, Windows), AArch64 (macOS), wasm32, ARMv6-M (Arduino) and the 6502 (NES)
+- Generics and structural polymorphism
+- Records, tuples, tags (algebraic data types) and pattern matching
+- Static types with optional type signatures
+- Ergonomic error handling: error types unify
+- Effectful functions modeled in the type system
+- Capabilities: give libraries only what they need
+
+## Anti-features
+
+- No pointers, references or lifetime annotations
+- No tracing garbage collector or manual memory management
+- No nulls, exceptions or panics[^exits]
+- No observable mutation, no global state
+- No dynamic dispatch, traits[^bounds], vtables or inheritance
+- No macros or runtime reflection
+- No dependent types, subtyping or higher-kinded types
+- No dependency on LLVM or libc
+
+[^exits]: A program that runs out of memory exits with status 2, and one that overflows its stack exits with status 3.
+
+[^bounds]: A generic function can ask for an operation with a structural bound, such as `where a.cmp : (a, a) -> Order`. Nothing declares that a type implements it.
+
+How do I do X without this feature? See the FAQ.
+
+## Unique features
+
+- Host effects and capabilities, which guard against supply chain attacks
+- The module system
+- Inductive types defined in the standard library: the compiler blesses no primitive types
+- Ergonomic pattern matching
+- A core IR of five forms that the whole language squeezes into
+- _Really_ cool data layout optimizations
+
+Read more in the [language reference](docs/README.md).
+
+## Install
 
 ```sh
+git clone https://github.com/faun-lang/faun
+cd faun
 cargo install --locked --path crates/cli
-faun run examples/hello.fn
 ```
 
-The compiler includes the [standard library](std/README.md). See
-[targets](#targets) for supported hosts.
-
-To see how the compiler represents values, passes arguments and reuses
-storage, run `report`. To see the facts behind those decisions alongside
-the optimized [Barb code](docs/compiler/architecture.md), use `emit barb`.
-
-```sh
-faun report examples/squares.fn
-faun emit barb examples/squares.fn --facts
-```
-
-## What stands out
-
-- **Inferred types and structural records.** Signatures are optional. A
-  function can ask for the fields it needs without naming a record type.
-- **Pure code, explicit effects.** Pattern matches must cover every case.
-  Names ending in `!` mark effects. Programs get their I/O capabilities from
-  the host, and the compiler checks that resources such as open files are
-  neither dropped nor used after closing.
-- **Immutable values, reusable storage.** Reference counting tracks ownership.
-  The compiler can reuse storage in place when nothing else can observe the
-  change, without a tracing garbage collector.
-
-## When it isn't a good fit
-
-Faun is unfinished. There is no FFI, stable binary interface, or concurrency
-model. You can pass known functions and call-site lambdas, but can't store or
-return functions as values. Exhaustive matching doesn't guarantee recursion
-will terminate.
-
-## Examples
-
-**Match on a record.** The `*` lets callers supply extra fields.
+## Usage
 
 ```ruby
-display_name : {name: Str, *} -> Str
-display_name({name: "", *}) -> "anonymous"
-display_name({name, *}) -> name
-
-expect display_name({name: "Ada", age: 36}) == "Ada"
-expect display_name({name: ""}) == "anonymous"
-```
-
-**Pass only the capability you need.** `greet!` gets stdout, not the whole
-host.
-
-```ruby
-greet!(stdout) -> stdout.write!("Hello, world!\n".to_utf8())
-
 main!(host) -> (
-  greet!(host.stdout)
+  host.println!("Hello, world!")
   host.exit!(0)
 )
 ```
 
-## Targets
-
-The default target is native on x86-64 Linux, x86-64 Windows and Apple Silicon
-macOS. For other hosts, choose `--target wasm32-wasi` or `--target mos6502-sim65`;
-`nix develop .#test` includes their runners.
-
-`--target x86_64-windows` builds an `.exe` on any of them. The flake's
-`windows` shell has Wine, which `faun run` opens it in.
-
-`--target mos6502-nes` builds a Nintendo Entertainment System cartridge.
-The flake's `nes` shell has an emulator, Mesen, which `faun run` opens the
-cartridge in; [brick breaker](examples/nes/bricks/main.fn)
-is the example to start from:
-
 ```sh
-nix develop .#nes --command cargo run --release -- \
-  run --target mos6502-nes examples/nes/bricks/main.fn
+faun run examples/hello.fn      # build and run
+faun build examples/hello.fn    # build a binary
+faun test examples/squares.fn   # run the expectations
 ```
 
-`--target armv6m-mkr1010` builds for an Arduino MKR WiFi 1010, a
-microcontroller board with no operating system. Its
-[README](crates/targets/armv6m-mkr1010/README.md) says how to load
-[blink](examples/mkr1010/blink.fn).
+On x86-64, programs are built for x86-64-v3, which Intel's processors have from Haswell (2013) and AMD's from Excavator (2015). For an older processor, or a budget Pentium, Celeron or Atom without AVX2, build with `--level x86-64-v1`. A level changes only speed, never what a program computes.
 
-[Language notes](docs/README.md) · [Standard library](std/README.md) ·
-[More examples](examples) · [Example libraries](examples/libraries) · [Helix highlighting](editors/tree-sitter-faun/README.md)
+## Why Faun
 
-[0BSD](LICENSE), except where a separate license is noted.
+I want code that's easy to read, and a compiler that figures out how to make it fast. I wrote C++, Rust and Python for 10 years, and too often I was spelling out implementation details that only tied the compiler's hands.
+
+- Keep high-level abstractions without paying for them
+- A small language with few ways to spell things, which also leaves fewer spellings to optimize
+- No ownership decisions. Return a value or pass a parameter, and the compiler works out who owns it. No lifetimes, no borrow checker, no choosing between out parameters, values and references.
+- Declarative, concise code
+
+Today it's a good fit for scripts, the things you'd use Bash or Python for, when you want a single fast binary and capability-safe dependencies. Simple web servers and numerical work should be fine too.
+
+## Why not Faun
+
+It's young. I started designing it in April 2026, and it has changed a lot since.
+
+Missing for now: mature networking libraries, multithreading, and graphics and GPU bindings.
+
+Fair criticism:
+
+- Functional semantics in systems territory. It's harder to tell how memory is laid out or whether something was optimized, and you don't get low-level control.
+- Performance depends on spelling things the way the compiler expects. Get it wrong and you'll need to profile.
+- If you need intrinsics or exact control over execution and data layout, look elsewhere. Giving up that control is what buys Faun its optimizations.
+
+The Arduino, 6502 and NES targets test how far the abstractions generalize. They aren't a bid for those platforms.
+
+## Roadmap
+
+- Tooling: language server, formatter, linter, debugger
+- A better graphics API
+
+This README is 100% human authored.

@@ -177,10 +177,7 @@ impl Builder<'_> {
 
     /// The number `value` is, where this builder made it as a constant.
     pub(super) fn constant_value(&self, value: ValueId) -> Option<u64> {
-        match self.program.convertible[value] {
-            Some(Convertible::Constant(number)) => Some(number),
-            _ => None,
-        }
+        self.program.constant_value(value)
     }
 
     pub fn natural(&mut self, value: &num_bigint::BigUint) -> ValueId {
@@ -718,7 +715,24 @@ impl Builder<'_> {
         self.push(op, &[]);
     }
 
+    /// A product's error is `a * b - p` for the product `p`, rounded once,
+    /// so it shares `p` with any other `a * b`.
     pub fn float(&mut self, float: barb::float::Float, operands: &[ValueId]) -> ValueId {
+        use barb::float::{Float, Operation};
+        if let (Operation::ProductError, &[a, b]) = (float.operation, operands) {
+            let product = self.float(
+                Float {
+                    operation: Operation::Mul,
+                    ..float
+                },
+                operands,
+            );
+            let error = Float {
+                operation: Operation::MulSub,
+                ..float
+            };
+            return self.float(error, &[a, b, product]);
+        }
         let operands = self.program.store_operands(operands);
         self.push_one(
             Op::Float { float, operands },

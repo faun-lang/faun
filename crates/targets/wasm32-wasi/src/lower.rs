@@ -136,8 +136,11 @@ const fn float_opcode(float: Float) -> u8 {
         Operation::Mul => 0x94,
         Operation::Div => 0x95,
         // Core wasm has no fused multiply-add, and relaxed SIMD's may round
-        // twice, so the target leaves `fma` to its definition.
-        Operation::Fma => panic!("wasm32 computes fma by its definition"),
+        // twice, so the target leaves `fma` and a product's error to their
+        // definitions.
+        Operation::Fma | Operation::ProductError | Operation::MulSub => {
+            panic!("wasm32 computes a fused operation by its definition")
+        }
     };
     match float.format {
         Format::Binary32 => binary32,

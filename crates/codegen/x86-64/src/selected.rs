@@ -1,6 +1,7 @@
 //! What x86-64 tells the shared selector, [`faun_regalloc::selection`]:
 //! its opcodes, and where each instruction's operands must or may be.
 
+mod floats;
 mod invariants;
 mod register_allocate;
 
@@ -12,7 +13,7 @@ use faun_machine::ir::{Program, ValueId, Width};
 use faun_regalloc::RegSet;
 use faun_regalloc::registers;
 pub(crate) use faun_regalloc::registers::{BlockId, Role, Timing, VReg};
-use faun_regalloc::selection::{self, Immediate, Machine, Selector, owner_of};
+use faun_regalloc::selection::{self, Bitwise, Draft, Immediate, Machine, Selector, owner_of};
 
 /// A digit run overwrites its argument registers, its result register and
 /// its three scratch registers.
@@ -58,7 +59,11 @@ fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Extra {
     EpollWait,
+    /// A constant in a vector register, for float instructions to read.
     FloatConstant,
+    /// A bitwise operation of a float's pattern in a vector register with a
+    /// constant, such as a negation's exclusive or with the sign bit.
+    FloatBits(Bitwise),
     ScaledAdd,
     /// One where the processor has FMA3, from the byte the start wrote.
     FmaAvailable,
@@ -96,7 +101,12 @@ impl Machine for X86<'_> {
         selector
             .draft
             .schedule_byte_sums(Extra::ScaledAdd, &selector.preheaders);
+        floats::select_bits(&mut selector.draft);
         invariants::hoist(selector);
+    }
+
+    fn rematerialized(draft: &mut Draft<Extra, Reg>) {
+        floats::load_constants(draft);
     }
 
     fn external(
@@ -178,6 +188,7 @@ impl Described for Opcode {
                 | Self::Monus
                 | Self::Convert
                 | Self::Shift
+                | Self::Target(Extra::FloatBits(_))
         )
     }
 
@@ -369,7 +380,7 @@ impl Placed for Inst {
     fn allowed(self, role: Role, use_at: usize) -> RegSet {
         match self.opcode {
             Opcode::FloatNotAbove if role == Role::Use => XMMS,
-            Opcode::Float | Opcode::Target(Extra::FloatConstant) => XMMS,
+            Opcode::Float | Opcode::Target(Extra::FloatConstant | Extra::FloatBits(_)) => XMMS,
             // Every scalar already fits a word, so this conversion emits no
             // instruction and must not force an otherwise floating chain
             // through the integer bank.

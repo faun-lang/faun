@@ -199,6 +199,11 @@ impl Collector<'_> {
                     self.collect_expr(field, result_type)?;
                 }
             }
+            ExprKind::List(elements, rest) => {
+                for element in elements.iter().chain(rest.as_deref()) {
+                    self.collect_expr(element, result_type)?;
+                }
+            }
             ExprKind::Connective(_, left, right) => {
                 self.collect_expr(left, result_type)?;
                 self.collect_expr(right, result_type)?;

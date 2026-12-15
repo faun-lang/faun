@@ -11,7 +11,7 @@
 # system's energy before and after stepping, to nine decimal places; the game
 # accepts a result within 1.0e-8 of its reference.
 #
-# faun-lang/examples' `suites/benchmarks-game/n-body/main.fn` with every
+# faun-lang/benchmarks' `suites/benchmarks-game/n-body/main.fn` with every
 # signature taken away, each type inferred.
 
 
@@ -107,7 +107,7 @@ energy([body, *rest]) -> (
 # How many steps to take, held in 32 bits as a C program would hold it in
 # a fixed word: the game's workload is 50,000,000. A count past that word
 # is rejected rather than wrapped.
-step_count(n) -> if n < 4294967296 then Ok(U32.of_nat(n)) else Err(OutOfBounds)
+step_count(n) -> if n < 4294967296 then Ok(U32.wrap(n)) else Err(OutOfBounds)
 
 app(input) -> (
   n = step_count(Nat.from_utf8(input.args.get(1)?)?)?

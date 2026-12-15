@@ -63,6 +63,7 @@ pub(crate) fn optimize_lowering(
     };
     let shared = common::common(simplified);
     watch("common", &shared);
+    let shared = super::counters::prefix::remove(&shared).unwrap_or(shared);
     let pruned = prune(&shared);
     watch("prune", &pruned);
     report_unused(&pruned);

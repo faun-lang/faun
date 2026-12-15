@@ -184,6 +184,7 @@ impl Program {
                 locals,
                 out,
                 notes: notes.map(Optimized::facts),
+                floats: notes.map(Optimized::float_ranges),
             }
             .body(body, 1);
         }
@@ -259,6 +260,7 @@ struct BodyPrinter<'a> {
     program: &'a Program,
     locals: Vec<String>,
     notes: Option<&'a Facts>,
+    floats: Option<&'a super::float_ranges::FloatRanges>,
     out: &'a mut String,
 }
 
@@ -332,6 +334,17 @@ impl BodyPrinter<'_> {
             if facts.is_exact_difference(id) {
                 self.out.push_str("  # exact subtraction");
             }
+        }
+        let Some(floats) = self.floats else {
+            return;
+        };
+        if let Some((format, magnitude)) = floats.result(id)
+            && magnitude != super::float_ranges::Magnitude::any(format)
+        {
+            let _ = write!(self.out, "  # {format} {}", magnitude.describe(format));
+        }
+        if floats.exact_split(id).is_some() {
+            self.out.push_str("  # exact split");
         }
     }
 

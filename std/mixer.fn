@@ -10,24 +10,34 @@ export {Mixer, mixer_seeded, mixer_finish}
 
 # A multiply-and-xor over each word fed.
 Mixer : U64.(
-  # `mixer` with `word` fed.
+  # Returns the hasher with the word fed to it.
   write_u64 : (Mixer, U64) -> Mixer
   write_u64(Mixer(state), word) -> Mixer(state.xor(word).mul(0x100000001b3))
+  expect mixer_finish(mixer_seeded(0).write_u64(1).write_u64(2)) != mixer_finish(mixer_seeded(0).write_u64(2).write_u64(1))
 
-  # `mixer` with each byte fed in order, after the count: two byte fields
-  # written in sequence hash apart from one field holding both.
+  # Returns the hasher with the byte string fed to it: its length, then its
+  # bytes.
+  #
+  # Feeding the count first makes two byte strings written in sequence hash
+  # apart from one string holding both.
   write_bytes : (Mixer, List(U8)) -> Mixer
   write_bytes(mixer, bytes) ->
     bytes.fold(
-      write_u64(mixer, U64.of_nat(bytes.len())),
-      |fed, byte| write_u64(fed, U64.of_nat(byte.to_nat())),
+      write_u64(mixer, U64.wrap(bytes.len())),
+      |fed, byte| write_u64(fed, U64.wrap(byte.to_nat())),
     )
+  expect mixer_finish(mixer_seeded(0).write_bytes([1]).write_bytes([2])) != mixer_finish(mixer_seeded(0).write_bytes([1, 2]))
 )
 
-# The state hashing begins from under `seed`; the unseeded map's seed is 0.
+# Returns the hasher that hashing under a seed begins from.
+#
+# An unseeded map's seed is 0.
 mixer_seeded : U64 -> Mixer
 mixer_seeded(seed) -> Mixer(seed.xor(0xcbf29ce484222325).mul(0x100000001b3))
+expect mixer_finish(mixer_seeded(0)) != mixer_finish(mixer_seeded(1))
 
-# The digest: the high bits folded down.
+# Returns the hasher's digest, with the state's high bits folded into its low
+# bits.
 mixer_finish : Mixer -> U64
 mixer_finish(Mixer(state)) -> state.xor(state.shift_right(32))
+expect mixer_finish(Mixer(0x100000000)) == 0x100000001

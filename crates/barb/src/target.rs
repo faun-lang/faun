@@ -13,6 +13,11 @@ pub struct Target {
     pub longest: u64,
     /// Results of routines absent from this table are unconstrained.
     pub routines: Vec<RoutineBounds>,
+    /// Whether the target has float instructions. Where it has none,
+    /// `product_error` is not recognized and its definition, Dekker's
+    /// product on the other float operations, is compiled as any code is;
+    /// elsewhere machine lowering writes the same product inline.
+    pub floats: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,18 +34,12 @@ impl Target {
                 low: 0,
                 high: Some(self.longest),
             }),
-            forwarded_length_bound: self.forwarded_length_bound().map(|most| Bounds {
+            forwarded_length_bound: Some(Bounds {
                 low: 0,
-                high: Some(most),
+                high: Some(self.longest),
             }),
             word: Some(self.word),
         }
-    }
-
-    /// The bound leaves sixteen bits in a word for length arithmetic.
-    pub(crate) fn forwarded_length_bound(&self) -> Option<u64> {
-        let bits = u16::try_from(u64::BITS - self.longest.leading_zeros()).ok()?;
-        (bits + 16 <= self.word).then_some(self.longest)
     }
 
     /// A 16-bit target cannot spare room for rewriting counted list walks.

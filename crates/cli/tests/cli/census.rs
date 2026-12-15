@@ -36,3 +36,82 @@ fn census_keeps_stdout_and_balances_a_growing_list() {
     assert_eq!(report["end"]["live"], 0);
     assert_eq!(report["acquisitions"], report["releases"]);
 }
+
+#[test]
+fn code_counts_bulk_bytes_and_skips_the_continuation_on_early_exit() {
+    let package = Package::new(
+        "code",
+        r#"
+        main!(host) -> (
+            host.args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(0)
+            bytes = List.repeat(U8.wrap(n), n)
+            host.println!(Str.from_ascii(bytes).ok_or(""))
+            host.exit!(0)
+        )"#,
+    );
+    // 577 wraps to ASCII A. The byte must be unknown at compile time
+    // so the census has a validation loop to count.
+    for size in [None, Some("577")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_faun"))
+            .args(["census", "--code"])
+            .arg(package.entry())
+            .arg("--")
+            .args(size)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(report["calls"]["exit!"], 1);
+        assert_eq!(report["calls"]["write!"], u64::from(size.is_some()));
+        let runs = report["runs"].as_array().unwrap();
+        if size.is_some() {
+            assert_eq!(output.stdout, format!("{}\n", "A".repeat(577)).as_bytes());
+            assert!(runs.iter().any(|r| r["bytes"] == 577));
+            assert!(
+                runs.iter()
+                    .any(|r| r["executions"] == 577 && r["loop_depth"] != 0)
+            );
+        } else {
+            assert!(output.stdout.is_empty());
+            assert!(runs.iter().all(|r| r["bytes"].as_u64().unwrap_or(0) == 0));
+        }
+    }
+}
+
+#[test]
+fn a_fold_stops_at_the_first_decisive_element() {
+    let package = Package::new(
+        "search",
+        r"
+        scan : List(U8) -> Result(Nat, U8)
+        scan(xs) -> xs.fold(Ok(0), |state, x| state is (
+          Err(e) then Err(e)
+          Ok(n) then (if x == '!' then Err(x) else Ok(n + 1))
+        ))
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          bytes = read.ok_or([])
+          found = bytes.fold(False, |seen, x| seen | x == '!')
+          host.println!(found.to_str())
+          host.println!(scan(bytes) is (
+            Err(e) then e.to_str()
+            Ok(n) then n.to_str()
+          ))
+          host.exit!(0)
+        )",
+    );
+    let branches = |input: &[u8], expected| {
+        let result = crate::support::faun(&["census", "--code"], &package.entry(), &[], input);
+        assert_eq!(result.status, Some(0));
+        assert_eq!(result.stdout, expected);
+        let report: serde_json::Value = serde_json::from_str(&result.stderr).unwrap();
+        report["operations"]["branch"].as_u64().unwrap()
+    };
+    let mut bytes = vec![b'x'; 8192];
+    let miss = branches(&bytes, "False\n8192\n");
+    bytes[0] = b'!';
+    let first = branches(&bytes, "True\n33\n");
+    bytes.reverse();
+    let last = branches(&bytes, "True\n33\n");
+    assert!(first * 10 < miss.min(last));
+}

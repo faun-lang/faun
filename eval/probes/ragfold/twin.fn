@@ -22,8 +22,8 @@ none = {cells: [], offsets: [0]}
 
 pushed : (Table, Nat) -> Table
 pushed({cells, offsets}, i) -> (
-  cells = List.range(width(i)).fold(cells, |cells, at| cells.append(U32.of_nat(cell(i, at))))
-  {cells, offsets: offsets.append(U32.of_nat(cells.len()))}
+  cells = List.range(width(i)).fold(cells, |cells, at| cells.append(U32.wrap(cell(i, at))))
+  {cells, offsets: offsets.append(U32.wrap(cells.len()))}
 )
 
 built : Nat -> Table

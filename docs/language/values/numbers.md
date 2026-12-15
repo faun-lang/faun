@@ -43,15 +43,15 @@ integers is `Nat.gcd(a.abs(), b.abs())`, a natural whatever the signs.
 
 Arithmetic returns a value for every argument. At the edges:
 
-| Expression             | Result          | Rule                             |
-| ---------------------- | --------------- | -------------------------------- |
-| `3 - 5`                | `0`             | natural subtraction is monus     |
-| `3.checked_sub(5)`     | `Err(Negative)` | the checked form                 |
-| `7 / 0`, `7 % 0`       | `0`, `7`        | the same for every type          |
-| `-7 / 3`, `-7 % 3`     | `-3`, `2`       | Euclidean: no negative remainder |
-| `7 / -3`, `7 % -3`     | `-2`, `1`       | the divisor's sign is not kept   |
-| `U8.of_nat(3) - 5`     | `254`           | the words are rings              |
-| `U8.of_nat(255) * 255` | `1`             |                                  |
+| Expression           | Result          | Rule                             |
+| -------------------- | --------------- | -------------------------------- |
+| `3 - 5`              | `0`             | natural subtraction is monus     |
+| `3.checked_sub(5)`   | `Err(Negative)` | the checked form                 |
+| `7 / 0`, `7 % 0`     | `0`, `7`        | the same for every type          |
+| `-7 / 3`, `-7 % 3`   | `-3`, `2`       | Euclidean: no negative remainder |
+| `7 / -3`, `7 % -3`   | `-2`, `1`       | the divisor's sign is not kept   |
+| `U8.wrap(3) - 5`     | `254`           | the words are rings              |
+| `U8.wrap(255) * 255` | `1`             |                                  |
 
 `a = (a / b) * b + a % b` holds for every `a` and `b` of every type, zero
 included.
@@ -88,7 +88,8 @@ A shift by the width or more is zero.
 There are three conversions into a word. `wrap` keeps the destination's low
 bits, whether the input is a `Nat` or another word. `from_nat` is for a
 value that must fit, and returns `Err(TooBig)` otherwise. Exact widening,
-such as `U64.of_u8`, cannot wrap. On a word, `of_nat` wraps.
+such as `U64.of_u8`, cannot wrap. The other way, `Nat.of_u8` through
+`Nat.of_u64` and every word's `to_nat` return the word's value.
 
 Word arithmetic compiles to machine arithmetic: a `U64` product is one
 multiplication.
@@ -145,12 +146,13 @@ it: `3.checked_sub(5)` is `Err(Negative)`. Where the sign matters, use
 ### Why are the words rings that wrap?
 
 The programs that use fixed widths need modular arithmetic. Hashes,
-checksums, random generators and ciphers are written in it. `md5.fn` adds
-four `U32`s and rotates in one line, and the standard library's hasher
-multiplies a `U64` by a prime.
+checksums, random generators and ciphers are written in it. The
+[md5](https://github.com/faun-lang/md5) library adds four `U32`s and
+rotates in one line, and the standard library's hasher multiplies a `U64`
+by a prime.
 
 Wrapping is the definition, not a failure, so there is nothing to detect,
-and every word has an additive inverse: `U8.of_nat(0) - 1` is `255`. Rust
+and every word has an additive inverse: `U8.wrap(0) - 1` is `255`. Rust
 traps on overflow in debug builds and wraps in release builds, so the same
 program means two things. A `U8` means one thing everywhere.
 

@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 
 use crate::support::{Package, Tracked, run_tracking_files};
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 
 /// `FAUN_RESOURCE_CASES` overrides this count.
 const CASES: usize = 80;
@@ -601,7 +601,7 @@ fn write_start(files: usize, conditions: [bool; 2]) -> String {
         .collect();
     write!(
         written,
-        "start!({}) -> (\n  n = run!({}, {first}, {second})\n  U8.of_nat(n)\n)\n",
+        "start!({}) -> (\n  n = run!({}, {first}, {second})\n  U8.wrap(n)\n)\n",
         join_as_tuple(&oks),
         names("f").join(", ")
     )
@@ -637,7 +637,7 @@ fn write_main(files: usize) -> String {
 fn judge(at: usize, source: &str, broken: Option<Broken>) -> Option<String> {
     let package = Package::new(&format!("resources-{at}"), source);
     let lowered = std::panic::catch_unwind(|| {
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
     });
     match (lowered, broken) {
         (Err(_), _) => Some(format!("{source}broke the compiler")),

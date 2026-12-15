@@ -6,18 +6,18 @@
 use crate::support::Package;
 
 use faun_machine::targets::{SymbolTable, Target};
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 
 #[test]
 fn library_checks_frontend_only() {
     let package = Package::verbatim("library", "double : Nat -> Nat\ndouble(n) -> n + n\n");
     assert!(matches!(
-        faun_frontend::check_package(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        faun_frontend::check_package(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
             .unwrap(),
         faun_frontend::Package::Library
     ));
     let error =
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
             .unwrap_err();
     assert!(error.message.contains("no `main!` to build"));
     let wrong = Package::verbatim(
@@ -25,7 +25,8 @@ fn library_checks_frontend_only() {
         "double : Nat -> Nat\ndouble(n) -> n + True\n",
     );
     assert!(
-        faun_frontend::check_package(&wrong.entry(), &faun_driver::platform(&X86_64Linux)).is_err()
+        faun_frontend::check_package(&wrong.entry(), &faun_driver::platform(&X86_64_LINUX))
+            .is_err()
     );
 }
 
@@ -36,13 +37,14 @@ fn builds_only_reachable() {
         "import std.host {Host}\n\nunused : Nat -> Nat\nunused(n) -> n * 3\n\n\
          main! : Host => []\nmain!(host) -> host.exit!(7)\n",
     );
-    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-        .unwrap();
+    let barb =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
+            .unwrap();
     assert!(barb.render().contains("unused(v0: Nat) -> Nat ="));
-    let optimized = faun_driver::optimize(barb.clone(), &X86_64Linux);
-    let machine = faun_machine::lower_to_machine_ir(&optimized, &X86_64Linux.routines()).unwrap();
+    let optimized = faun_driver::optimize(barb.clone(), &X86_64_LINUX);
+    let machine = faun_machine::lower_to_machine_ir(&optimized, &X86_64_LINUX.routines()).unwrap();
     assert!(!machine.render().contains("unused"));
-    faun_driver::compile_barb(barb, &X86_64Linux, SymbolTable::Omitted).unwrap();
+    faun_driver::compile_barb(barb, &X86_64_LINUX, SymbolTable::Omitted).unwrap();
 }
 
 /// The guard is a `Bool` evaluated before the match that builds the value,
@@ -68,13 +70,14 @@ fn bool_guard_bounds_match() {
          main! : Host => []\n\
          main!(host) -> (\n\
          \x20 digits = Small.from_nat(host.args.len() * 1000).map_ok(|small| small.digits()).ok_or(0)\n\
-         \x20 host.exit!(U8.of_nat(digits))\n\
+         \x20 host.exit!(U8.wrap(digits))\n\
          )\n",
     );
-    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-        .unwrap();
-    let barb = faun_driver::optimize(barb, &X86_64Linux);
-    let machine = faun_machine::lower_to_machine_ir(&barb, &X86_64Linux.routines()).unwrap();
+    let barb =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
+            .unwrap();
+    let barb = faun_driver::optimize(barb, &X86_64_LINUX);
+    let machine = faun_machine::lower_to_machine_ir(&barb, &X86_64_LINUX.routines()).unwrap();
     let rendered = machine.render();
     assert!(rendered.contains("count(v0: 0..3999)"), "{rendered}");
 }
@@ -89,12 +92,13 @@ fn folds_shared_loop_argument() {
          seek(_, 0) -> 0\n\
          seek(name, Succ(fuel)) -> seek(name, fuel)\n\n\
          main! : Host => []\n\
-         main!(host) -> host.exit!(U8.of_nat(seek(\"a.txt\".to_utf8(), host.args.len())))\n",
+         main!(host) -> host.exit!(U8.wrap(seek(\"a.txt\".to_utf8(), host.args.len())))\n",
     );
-    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-        .unwrap();
+    let barb =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
+            .unwrap();
     assert!(barb.render().contains("List.any"));
-    let barb = faun_driver::optimize(barb, &X86_64Linux);
+    let barb = faun_driver::optimize(barb, &X86_64_LINUX);
     let rendered = barb.program().render();
     assert!(!rendered.contains("List.any"), "{rendered}");
 }
@@ -115,14 +119,15 @@ fn specializes_loop_per_string() {
              main! : Host => []\n\
              main!(host) -> (\n  \
                n = host.args.len()\n  \
-               host.exit!(U8.of_nat(seek(\"a.txt\".to_utf8(), n) + seek(\"b.txt\".to_utf8(), n) \
+               host.exit!(U8.wrap(seek(\"a.txt\".to_utf8(), n) + seek(\"b.txt\".to_utf8(), n) \
                + count(\"a\".to_utf8(), n) + count(\"bb\".to_utf8(), n)))\n\
              )\n"
         ),
     );
-    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-        .unwrap();
-    let barb = faun_driver::optimize(barb, &X86_64Linux);
+    let barb =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
+            .unwrap();
+    let barb = faun_driver::optimize(barb, &X86_64_LINUX);
     let rendered = barb.program().render();
     assert!(!rendered.contains("List.any"), "{rendered}");
     assert!(!rendered.contains("\nseek("), "{rendered}");
@@ -140,8 +145,9 @@ fn inlines_higher_order_definition() {
         "higher-order",
         "twice : (Nat -> Nat, Nat) -> Nat\ntwice(f, n) -> f(f(n))\n\nmain!(host) -> host.exit!(0)\n",
     );
-    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-        .unwrap();
+    let barb =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
+            .unwrap();
     assert!(!barb.render().contains("twice"));
 }
 
@@ -151,7 +157,7 @@ fn accepts_exhaustive_clauses() {
         "covered",
         "import std {NegSucc, Pos, Succ}\n\nsign : Int -> Nat\nsign(0) -> 0\nsign(Pos(Succ(_))) -> 1\nsign(NegSucc(_)) -> 2\n",
     );
-    faun_frontend::check_package(&covered.entry(), &faun_driver::platform(&X86_64Linux)).unwrap();
+    faun_frontend::check_package(&covered.entry(), &faun_driver::platform(&X86_64_LINUX)).unwrap();
 }
 
 #[test]
@@ -160,8 +166,8 @@ fn checks_uncalled_generic() {
         "length",
         "length : List(a) -> Nat\nlength([]) -> 0\nlength([_, *rest]) -> 1 + length(rest)\n\nmain!(host) -> host.exit!(0)\n",
     );
-    let barb =
-        faun_frontend::lower_to_barb(&total.entry(), &faun_driver::platform(&X86_64Linux)).unwrap();
+    let barb = faun_frontend::lower_to_barb(&total.entry(), &faun_driver::platform(&X86_64_LINUX))
+        .unwrap();
     assert!(barb.render().contains("length(v0: List<[]>) -> Nat ="));
 }
 
@@ -186,9 +192,9 @@ fn imports_dependency_root() {
         "dependency",
         "package {\n  uses: {\n    shapes: \"vendor/shapes/shapes\",\n  },\n}\n\nimport shapes {double_square}\n\neight : Nat\neight = double_square(2)\n\nexpect eight == 8\n",
     );
-    faun_frontend::check_package(&package.entry(), &faun_driver::platform(&X86_64Linux)).unwrap();
+    faun_frontend::check_package(&package.entry(), &faun_driver::platform(&X86_64_LINUX)).unwrap();
     let tests =
-        faun_frontend::lower_tests_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        faun_frontend::lower_tests_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
             .unwrap();
     assert_eq!(tests.expectations.len(), 1);
 }
@@ -203,9 +209,9 @@ fn test_dependency_reachable() {
          doubled : Nat -> Nat\ndoubled(n) -> double_square(n)\n\n\
          expect doubled(3) == area(3) * 2\n",
     );
-    faun_frontend::check_package(&package.entry(), &faun_driver::platform(&X86_64Linux)).unwrap();
+    faun_frontend::check_package(&package.entry(), &faun_driver::platform(&X86_64_LINUX)).unwrap();
     let tests =
-        faun_frontend::lower_tests_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        faun_frontend::lower_tests_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
             .unwrap();
     assert_eq!(tests.expectations.len(), 1);
 }
@@ -225,8 +231,9 @@ fn bool_operators_short_circuit() {
          branching(a, n) -> a & (if n == 0 then spin(n) else spin(n + 1))\n\n\
          main!(host) -> host.exit!(0)\n",
     );
-    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-        .unwrap();
+    let barb =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
+            .unwrap();
     let rendered = barb.render();
     let body = |name: &str| {
         let header = format!("\n{name}(");

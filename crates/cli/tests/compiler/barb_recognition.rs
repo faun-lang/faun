@@ -6,10 +6,10 @@ use std::fmt::Write as _;
 use crate::support;
 use crate::support::Package;
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64Linux;
+use faun_x86_64_linux::X86_64_LINUX;
 
 fn optimize_package(package: &Package) -> barb::Optimized {
-    optimize_for(package, &X86_64Linux)
+    optimize_for(package, &X86_64_LINUX)
 }
 
 fn optimize_for(package: &Package, target: &dyn Target) -> barb::Optimized {
@@ -30,7 +30,7 @@ fn recognizes_rotations_by_equation() {
               moved = value * 2.pow(amount % 8)
               moved % 256 + moved / 256
             )
-            main!(host) -> host.exit!(U8.of_nat(turn(host.args.len() % {modulus}, host.args.len())))
+            main!(host) -> host.exit!(U8.wrap(turn(host.args.len() % {modulus}, host.args.len())))
         "
             ),
         );
@@ -72,12 +72,12 @@ fn every_bit_count() -> Package {
             "leading_zeros",
             "leading_ones",
         ] {
-            write!(calls, " + {word}.of_nat(n).{method}()").unwrap();
+            write!(calls, " + {word}.wrap(n).{method}()").unwrap();
         }
     }
     Package::new(
         "every-bit-count",
-        &format!("main!(host) -> (\n  n = host.args.len()\n  host.exit!(U8.of_nat(0{calls}))\n)"),
+        &format!("main!(host) -> (\n  n = host.args.len()\n  host.exit!(U8.wrap(0{calls}))\n)"),
     )
 }
 
@@ -108,7 +108,7 @@ fn reports_same_counts_on_every_target() {
     let package = every_bit_count();
     let wasm = bit_counts(&package, &faun_wasm32_wasi::Wasm32Wasi);
     assert!(!wasm.is_empty());
-    assert_eq!(bit_counts(&package, &X86_64Linux), wasm);
+    assert_eq!(bit_counts(&package, &X86_64_LINUX), wasm);
     assert_eq!(bit_counts(&package, &faun_mos6502::Mos6502Sim65), wasm);
 }
 
@@ -143,7 +143,7 @@ fn recognizes_written_bit_counts() {
 
         main!(host) -> (
           n = host.args.len()
-          host.exit!(U8.of_nat(weight(U32.of_nat(n)) + lowest(U32.of_nat(n)) + clear_above(U16.of_nat(n))))
+          host.exit!(U8.wrap(weight(U32.wrap(n)) + lowest(U32.wrap(n)) + clear_above(U16.wrap(n))))
         )
     ",
     );
@@ -210,7 +210,7 @@ fn near_misses_run_their_bodies() {
     );
     write!(
         source,
-        "main!(host) -> (\n  w = U32.of_nat(host.args.len() + 0x57fff)\n  host.exit!(U8.of_nat({sum} + clearing(w, 0)))\n)"
+        "main!(host) -> (\n  w = U32.wrap(host.args.len() + 0x57fff)\n  host.exit!(U8.wrap({sum} + clearing(w, 0)))\n)"
     )
     .unwrap();
     let package = Package::new("near-bit-counts", &source);
@@ -263,17 +263,30 @@ fn float_sign_keeps_signed_zero() {
     }
 }
 
-#[test]
-fn tree_facts_name_builder_and_reader() {
-    let path = support::ratchet_program("binary-trees").join("main.fn");
-    let program =
-        faun_frontend::lower_to_barb(&path, &faun_driver::platform(&X86_64Linux)).unwrap();
-    let optimized = faun_driver::optimize(program, &X86_64Linux);
+fn tree_roles(name: &str, target: &dyn Target) -> Vec<barb::TreeRole> {
+    let path = support::ratchet_program(name).join("main.fn");
+    let program = faun_frontend::lower_to_barb(&path, &faun_driver::platform(target)).unwrap();
+    let optimized = faun_driver::optimize(program, target);
     let (program, facts) = (optimized.program(), optimized.facts());
-    let roles: Vec<_> = program
+    program
         .function_ids()
         .map(|id| facts.tree_role(id))
-        .collect();
+        .collect()
+}
+
+#[test]
+fn private_folds_need_no_tree() {
+    for name in ["binary-trees", "bintrees", "tree", "interp"] {
+        let roles = tree_roles(name, &X86_64_LINUX);
+        assert!(!roles.contains(&barb::TreeRole::Builder));
+        assert!(!roles.contains(&barb::TreeRole::Reader));
+    }
+}
+
+#[test]
+fn tree_facts_name_builder_and_reader() {
+    // The small target keeps the loop over the tree.
+    let roles = tree_roles("tree", &faun_mos6502::Mos6502Sim65);
     assert!(roles.contains(&barb::TreeRole::Builder));
     assert!(roles.contains(&barb::TreeRole::Reader));
 }
@@ -350,6 +363,18 @@ const OPERATIONS: [Spelling; 6] = [
     spelled("sqrt", "Sqrt"),
     spelled("fma", "Fma"),
 ];
+/// What only `F64` has, as `sin` and `cos` need it.
+const WIDE_OPERATIONS: [Spelling; 1] = [spelled("product_error", "ProductError")];
+
+/// The operations of the float spelled `float`.
+fn operations(float: &str) -> impl Iterator<Item = Spelling> {
+    let wide: &[Spelling] = if float == "F64" {
+        &WIDE_OPERATIONS
+    } else {
+        &[]
+    };
+    OPERATIONS.into_iter().chain(wide.iter().copied())
+}
 
 struct Recognized {
     operation: &'static str,
@@ -365,6 +390,7 @@ fn every_float_operation() -> Package {
           wide = F64.of_nat(n)
           narrow = F32.of_nat(n)
           host.print!((wide + wide - wide * wide / wide).sqrt().fma(wide, wide).to_str())
+          host.print!(wide.product_error(wide).to_str())
           host.print!((narrow + narrow - narrow * narrow / narrow).sqrt().fma(narrow, narrow).to_str())
           host.exit!(0)
         )
@@ -375,7 +401,7 @@ fn every_float_operation() -> Package {
 fn reference_fingerprints() -> BTreeMap<u128, Recognized> {
     let package = every_float_operation();
     let targets: [&dyn Target; 4] = [
-        &X86_64Linux,
+        &X86_64_LINUX,
         &faun_aarch64_macos::Aarch64Macos,
         &faun_wasm32_wasi::Wasm32Wasi,
         &faun_mos6502::Mos6502Sim65,
@@ -393,7 +419,7 @@ fn reference_fingerprints() -> BTreeMap<u128, Recognized> {
             for Spelling {
                 faun: method,
                 barb: operation,
-            } in OPERATIONS
+            } in operations(float)
             {
                 let name = format!("{float}.{method}");
                 let id = program
@@ -459,6 +485,8 @@ fn program_calling(float: &str, method: &str) -> Package {
         "x.sqrt()".to_owned()
     } else if method == "fma" {
         "x.fma(x, x)".to_owned()
+    } else if method == "product_error" {
+        "x.product_error(x)".to_owned()
     } else {
         let symbol = match method {
             "add" => "+",
@@ -495,7 +523,7 @@ fn recognizes_every_float_operation() {
         for Spelling {
             faun: method,
             barb: operation,
-        } in OPERATIONS
+        } in operations(float)
         {
             let name = format!("{float}.{method}");
             let optimized = optimize_package(&program_calling(float, method));
@@ -538,7 +566,7 @@ index : Note -> Nat
 at : Nat -> Note
 {at}at(_) -> H
 
-main!(host) -> host.exit!(U8.of_nat(index(at(host.args.len())) + index(at(host.args.len() + 3))))
+main!(host) -> host.exit!(U8.wrap(index(at(host.args.len())) + index(at(host.args.len() + 3))))
 "
     );
     let optimized = optimize_package(&Package::new(name, &source));
@@ -755,10 +783,10 @@ fn every_call_passes_what_its_callee_holds() {
         "#,
     );
     let program =
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
             .unwrap();
-    let target = faun_machine::ir::barb_target(&program, &X86_64Linux.routines());
-    let optimized = faun_driver::optimize(program, &X86_64Linux);
+    let target = faun_machine::ir::barb_target(&program, &X86_64_LINUX.routines());
+    let optimized = faun_driver::optimize(program, &X86_64_LINUX);
     assert_eq!(barb::test_support::unheld_call(&optimized, &target), None);
 }
 
@@ -800,10 +828,10 @@ fn calls_never_reached_pass_nothing() {
     for source in [never_built, too_long] {
         let package = Package::new("unreached", source);
         let program =
-            faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+            faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
                 .unwrap();
-        let target = faun_machine::ir::barb_target(&program, &X86_64Linux.routines());
-        let optimized = faun_driver::optimize(program, &X86_64Linux);
+        let target = faun_machine::ir::barb_target(&program, &X86_64_LINUX.routines());
+        let optimized = faun_driver::optimize(program, &X86_64_LINUX);
         assert_eq!(barb::test_support::unheld_call(&optimized, &target), None);
     }
 }
@@ -887,5 +915,39 @@ fn recognizes_walks_past_common_prefixes() {
             .collect();
         assert!(!walks.is_empty(), "{name}: walk is called");
         assert!(walks.iter().all(|&walk| walk == recognized), "{name}");
+    }
+}
+
+#[test]
+fn a_scalar_choice_can_combine_children_but_must_not_skip_them() {
+    for (combine, keeps_tree) in [
+        ("height(a).max(height(b)).max(height(c))", false),
+        ("if height(a) == 0 then height(b) else height(c)", true),
+    ] {
+        let package = Package::new(
+            "columns",
+            &format!(
+                r"
+            Page : [Text(Nat), Bold(Page), Columns(Page, Page, Page)]
+            page : (Nat, Nat) -> Page
+            page(0, x) -> Text(x)
+            page(n, x) -> if x % 2 == 0 then Bold(page(n - 1, x + 1))
+              else Columns(page(n - 1, x), page(n - 1, x + 1), page(n - 1, x))
+
+            height : Page -> Nat
+            height(Text(x)) -> x
+            height(Bold(a)) -> height(a) + 1
+            height(Columns(a, b, c)) -> {combine}
+
+            main!(host) -> host.exit!(U8.wrap(height(page(host.args.len(), 1))))
+        "
+            ),
+        );
+        let optimized = optimize_package(&package);
+        let built = optimized
+            .program()
+            .function_ids()
+            .any(|id| optimized.facts().tree_role(id) == barb::TreeRole::Builder);
+        assert_eq!(built, keeps_tree, "{combine}");
     }
 }

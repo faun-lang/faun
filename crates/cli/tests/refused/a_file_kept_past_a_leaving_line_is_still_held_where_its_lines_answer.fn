@@ -13,5 +13,5 @@ opened!(files) -> (
 main! : Host => []
 main!(host) -> (
   status = opened!(host.files)
-  host.exit!(U8.of_nat(status))
+  host.exit!(U8.wrap(status))
 )

@@ -45,7 +45,8 @@ CACHE = Path(os.environ.get("RATCHET_CACHE", Path.home() / ".cache/faun-ratchet"
 # The incumbent, unless another revision is named.
 TRUNK = os.environ.get("RATCHET_TRUNK", "origin/main")
 # The log's series: bumped when its measures, score or verdict change.
-SERIES = 21
+# Series 22 builds x86-64 at x86-64-v3, the compiler's default since then.
+SERIES = 22
 
 X86, WASM, MOS = "x86_64-linux", "wasm32-wasi", "mos6502-sim65"
 TARGETS = (X86, WASM, MOS)
@@ -106,12 +107,12 @@ MEMORY = 256 << 20
 FUEL = 200_000_000_000
 CYCLES = 4_000_000_000
 
-# A checkout of faun-lang/examples, the flake's `examples` input, which the
-# eval shell names. Its benchmarks are measured from there, so that each is
+# A checkout of faun-lang/benchmarks, the flake's `benchmarks` input, which
+# the eval shell names. Its benchmarks are measured from there, so that each is
 # written once; these are the suites they sit in.
-EXAMPLES = Path(os.environ.get("FAUN_EXAMPLES", ROOT.parent / "examples"))
-GAME = EXAMPLES / "suites/benchmarks-game"
-FORMATS = EXAMPLES / "suites/formats"
+BENCHMARKS = Path(os.environ.get("FAUN_BENCHMARKS", ROOT.parent / "benchmarks"))
+GAME = BENCHMARKS / "suites/benchmarks-game"
+FORMATS = BENCHMARKS / "suites/formats"
 KERNELS = ROOT / "eval/workloads"
 # Read probes from the evaluator's export so a candidate cannot score itself.
 PROBES = ROOT / "eval/probes"
@@ -162,7 +163,8 @@ WORKLOADS = [
     Workload("mandelbrot", GAME, "argument", sizes(400, 12, 4)),
     Workload("md5", FORMATS, "bytes", sizes(1 << 20, 1 << 18, 256)),
     Workload("n-body", GAME, "argument", sizes(200_000, 50, 2)),
-    Workload("pidigits", GAME, "argument", sizes(500, 300, 20)),
+    # The game's C uses GMP, which only the x86-64 twin links.
+    Workload("pidigits", GAME, "argument", sizes(500, 300, 20), ("-lgmp",)),
     Workload("spectral-norm", GAME, "argument", sizes(300, 6, 2)),
     Workload("checksum", KERNELS, "bytes", sizes(1 << 22, 1 << 20, 1024)),
     # Its table is a top-level constant, which the compiler works out again
@@ -452,7 +454,16 @@ def held_to_memory():
 def c_command(target, workload, source, out):
     include = f"-I{source.parent}"
     if target == X86:
-        flags = ["-O3", "-fomit-frame-pointer", "-s", include]
+        # The level Faun builds for, and no fused multiply-add the source
+        # does not write, so that the twin prints what Faun's image prints.
+        flags = [
+            "-O3",
+            f"-march={X86_LEVEL}",
+            "-ffp-contract=off",
+            "-fomit-frame-pointer",
+            "-s",
+            include,
+        ]
         return ["gcc", *flags, source, "-o", out, "-lm", *workload.libraries], out
     if target == WASM:
         out = out.with_suffix(".wasm")
@@ -563,10 +574,17 @@ def faun_build(side, target, workload, directory, file="main.fn"):
     return image, "ok", image.stat().st_size, taken
 
 
+# The x86-64 level both compilers build for, named rather than left to each
+# compiler's default, so that a revision from before x86-64-v3 became the
+# default is measured at the same level as one after.
+X86_LEVEL = "x86-64-v3"
+
+
 def faun_command(binary, target):
     """The compiler's command building for a target. Every target has one
     backend, so none is named."""
-    return [binary, "build", f"--target={target}"]
+    level = [f"--level={X86_LEVEL}"] if target == X86 else []
+    return [binary, "build", f"--target={target}", *level]
 
 
 def faun_cell(side, label, target, workload, check, oracle, work, file="main.fn"):
@@ -1646,7 +1664,7 @@ def evaluate(args):
             "candidate": candidate.describe(),
             "incumbent": incumbent.describe(),
             "machine": machine(),
-            "examples": str(EXAMPLES.resolve()),
+            "benchmarks": str(BENCHMARKS.resolve()),
             "tools": tools(work),
             "seed": seed,
             "rules": {

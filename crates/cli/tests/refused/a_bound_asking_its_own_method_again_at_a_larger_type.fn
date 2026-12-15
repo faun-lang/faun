@@ -8,4 +8,4 @@ Box(a) : [B(a)].(
 )
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(B(1).foo(B(2))))
+main!(host) -> host.exit!(U8.wrap(B(1).foo(B(2))))

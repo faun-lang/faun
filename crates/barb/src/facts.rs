@@ -240,6 +240,10 @@ impl Facts {
     }
 
     /// A floating comparison proven from this expression's value semantics.
+    pub(super) const fn recognised(&self) -> &Recognised {
+        &self.recognised
+    }
+
     #[must_use]
     pub fn float_comparison(&self, id: ExprId) -> Option<super::FloatComparison> {
         self.comparisons.get(id.index()).copied().flatten()

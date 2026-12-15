@@ -36,6 +36,20 @@ expect F64.fma(f64(0x3ff0000000000001), f64(0x3ca0000000000000), f64(0x3ff000000
 expect F64.fma(f64(0x0000000000000001), f64(0x3fe0000000000000), f64(0x0000000000000000)).to_bits() == 0x0000000000000000   # half the smallest subnormal, to even
 expect F64.fma(f64(0x0000000000000003), f64(0x3fe0000000000000), f64(0x8000000000000000)).to_bits() == 0x0000000000000002   # a subnormal tie, to even
 
+# `product_error` is `fma(x, y, -(x * y))` everywhere, from the host's fma:
+# Dekker's product inside its range, and at and past each of its edges.
+expect f64(0x3ff0000000000001).product_error(f64(0x3ff0000000000001)).to_bits() == 0x3970000000000000   # the error of a square
+expect f64(0x7e30000000000001).product_error(f64(0x3ff0000000000001)).to_bits() == 0x77b0000000000000   # a factor past 2^996, beyond Veltkamp's split
+expect f64(0x7fe0000000000001).product_error(f64(0x3fe0000000000001)).to_bits() == 0x7950000000000000   # a product near the largest
+expect f64(0x7fefffffffffffff).product_error(f64(0x4000000000000000)).to_bits() == 0xfff0000000000000   # a product that overflows
+expect f64(0x7ff0000000000000).product_error(f64(0x3ff0000000000000)).to_bits() == 0x7ff8000000000000   # an infinity
+expect f64(0x0000000000000000).product_error(f64(0x7ff0000000000000)).to_bits() == 0x7ff8000000000000   # zero times infinity
+expect f64(0x8000000000000000).product_error(f64(0x3ff0000000000000)).to_bits() == 0x0000000000000000   # a negative zero
+expect f64(0x2000000000000001).product_error(f64(0x2000000000000001)).to_bits() == 0x0000000000000000   # an error below the subnormals, rounded
+expect f64(0x0000000000000003).product_error(f64(0x3fe0000000000001)).to_bits() == 0x8000000000000000   # a subnormal factor
+expect f64(0x1fe0000000000001).product_error(f64(0x3ff0000000000001)).to_bits() == 0x1960000000000000   # exponents summing to -1023
+expect f64(0x7ff8000000000000).product_error(f64(0x3ff0000000000000)).to_bits() == 0x7ff8000000000000   # the NaN
+
 expect F64.infinity.sub(F64.infinity).to_bits() == 0x7ff8000000000000
 expect F64.nan.equals(F64.nan)
 expect F64.infinity < F64.nan
@@ -119,14 +133,6 @@ expect F32.to_precision(F32.largest, 4) == "3.403e38"
 # NaN or an infinity has no sine or cosine.
 expect trig_cases.all(|(x, s, _)| f64(x).sin().to_bits() == s)
 expect trig_cases.all(|(x, _, c)| f64(x).cos().to_bits() == c)
-expect 1.0.sin() == 0.8414709848078965
-expect F64.pi.sin() == 1.2246467991473532e-16
-expect 1.0e22.sin() == -0.8522008497671888
-expect F64.largest.sin() == 0.004961954789184062
-expect 1.0.cos() == 0.5403023058681398
-expect F64.pi.cos() == -1.0
-expect 1.0e22.cos() == 0.523214785395139
-expect F64.largest.cos() == -0.9999876894265599
 expect (-0.0).sin().to_bits() == 0x8000000000000000
 expect F64.infinity.sin().to_bits() == 0x7ff8000000000000
 expect F64.infinity.neg().cos().to_bits() == 0x7ff8000000000000

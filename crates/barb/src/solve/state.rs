@@ -205,6 +205,8 @@ impl Shape {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Record {
     cases: Option<Vec<Case>>,
+    /// One interval covering every number (or every inner length) in a list.
+    /// An empty list contributes NOTHING. An unknown source gives None.
     pub(super) elements: Option<Bounds>,
 }
 

@@ -80,7 +80,7 @@ opened : Nat -> Result(Handle, Nat)
 opened(answer) -> handled(outcome(answer))
 
 handled : Result(Nat, Nat) -> Result(Handle, Nat)
-handled(Ok(number)) -> Ok(Handle(U32.of_nat(number)))
+handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
 handled(Err(code)) -> Err(code)
 
 # The most bytes one read asks for.
@@ -180,7 +180,7 @@ reuse!(socket) -> option!(socket, 65535, 4, [1, 0, 0, 0])
 sockaddr : Address -> List(U8)
 sockaddr(address) -> (
   linux = linux_sockaddr(address)
-  [U8.of_nat(linux.len()), U8.of_nat(family(address))].concat(linux.drop(2))
+  [U8.wrap(linux.len()), U8.wrap(family(address))].concat(linux.drop(2))
 )
 expect sockaddr({ip: V4(0x7f000001), port: 8080}) == [16, 2, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
 

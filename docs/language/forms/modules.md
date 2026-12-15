@@ -168,8 +168,8 @@ standard library's source, `std/`, is written this way.
   method. They are read as though written after the block, so an example
   calls a method as a caller does. An `expect` in a block with no method
   directly above it is rejected.
-- **Only `faun test` reads examples today.** A documentation generator or a
-  language server would find them by the same rule.
+- **`faun docs` shows them** on the definition's page, by the same rule
+  ([documentation websites](../../design/documentation.md)).
 
 ## Open questions
 

@@ -176,7 +176,7 @@ pub(super) const PRODUCTS: &str = "import std.host {Host}
                           flag = is_one(count)
                           start = T(swap(P(False, flag)), True)
                           kept = unwrap(Just(start))
-                          host.exit!(U8.of_nat(status(choose(flag, kept))))
+                          host.exit!(U8.wrap(status(choose(flag, kept))))
                         )";
 
 /// Numbers inside a product are as wide as what is built into them, so a
@@ -201,7 +201,7 @@ const NUMBER_PAIR: &str = "import std.host {Host}
                            main!(host) -> (
                              count = host.argument_count
                              p = swap(P(small(count), 2))
-                             host.exit!(U8.of_nat(both(p)))
+                             host.exit!(U8.wrap(both(p)))
                            )";
 
 #[test]
@@ -223,7 +223,7 @@ fn lowers_small_pairs_without_allocation() {
 fn bit_counts_program(bits: u16) -> String {
     let word = format!("U{bits}");
     let read: Vec<_> = (0..bits / 8)
-        .map(|at| format!("{word}.of_nat(byte(bytes, {at})).shift_left({})", at * 8))
+        .map(|at| format!("{word}.wrap(byte(bytes, {at})).shift_left({})", at * 8))
         .collect();
     format!(
         "import std.host {{Host}}
@@ -344,7 +344,7 @@ fn matches_rust_bit_counts_at_each_width() {
 fn widened_counts_program(read: u16, counted: u16) -> String {
     let narrow = format!("U{read}");
     let bytes: Vec<_> = (0..read / 8)
-        .map(|at| format!("{narrow}.of_nat(byte(bytes, {at})).shift_left({})", at * 8))
+        .map(|at| format!("{narrow}.wrap(byte(bytes, {at})).shift_left({})", at * 8))
         .collect();
     format!(
         "import std.host {{Host}}
@@ -421,7 +421,7 @@ const LIST: &str = "import std.host {Host}
                       c = host.argument_count
                       n = small(c)
                       counted = count(4 + n, [])
-                      host.exit!(U8.of_nat(head(turn(counted, []))))
+                      host.exit!(U8.wrap(head(turn(counted, []))))
                     )";
 
 #[test]
@@ -452,7 +452,7 @@ const LENGTH: &str = "import std.host {Host}
                       count(Succ(k), acc) -> count(k, [k, *acc])
 
                       main! : Host => []
-                      main!(host) -> host.exit!(U8.of_nat(count(4 + small(host.argument_count), []).len()))";
+                      main!(host) -> host.exit!(U8.wrap(count(4 + small(host.argument_count), []).len()))";
 
 #[test]
 fn reads_list_length_without_traversal() {
@@ -560,7 +560,7 @@ fn prints_zero_width_values() {
 #[test]
 fn narrows_natural_in_one_arm() {
     let body = "  low = (List.repeat(0, n) is (\n    [] then U8.wrap(3)\n    \
-                [first, *rest] then U8.of_nat(n)\n  ))\n  host.println!(\"${low}\")";
+                [first, *rest] then U8.wrap(n)\n  ))\n  host.println!(\"${low}\")";
     let program = read(&sized("", body)).expect("a program narrowing a natural");
     let program = TARGET
         .prepare(&program)

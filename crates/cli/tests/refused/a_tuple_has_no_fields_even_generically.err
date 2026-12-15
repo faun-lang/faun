@@ -1,7 +1,7 @@
 error: `(Nat, Nat)` has no field or method `x`
- --> a_tuple_has_no_fields_even_generically.fn:6:37
+ --> a_tuple_has_no_fields_even_generically.fn:6:35
   |
-6 | main!(host) -> host.exit!(U8.of_nat(x_of((1, 2))))
-  |                                     ^^^^
+6 | main!(host) -> host.exit!(U8.wrap(x_of((1, 2))))
+  |                                   ^^^^
   |
   = note: `x_of` needs `x`

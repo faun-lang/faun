@@ -14,7 +14,7 @@ use crate::machine::{
     logical_immediate,
 };
 use crate::machine::{IndexScale, SelectOp, ZeroTest};
-use crate::select::{Arm64, BlockId, Extra, Immediate, Opcode, Selected, Terminator, VReg};
+use crate::select::{Arm64, BlockId, Extra, Immediate, Opcode, Selected, Sign, Terminator, VReg};
 use barb::float::Format;
 use faun_machine::ir::{Direction, Offset, Width};
 use faun_regalloc::FunctionId;
@@ -1144,6 +1144,12 @@ impl<'a> Lowering<'a> {
                     Operation::Div => FloatOp::Div,
                     Operation::Sqrt => FloatOp::Sqrt,
                     Operation::Fma => FloatOp::MulAdd { addend: reg(2)? },
+                    Operation::MulSub => FloatOp::MulSub {
+                        subtrahend: reg(2)?,
+                    },
+                    Operation::ProductError => {
+                        unreachable!("machine lowering splits a product's error")
+                    }
                 };
                 let left = reg(0)?;
                 let right = if float.operation.arity() >= 2 {
@@ -1157,6 +1163,23 @@ impl<'a> Lowering<'a> {
                     dst: result()?,
                     left,
                     right,
+                });
+            }
+            (Opcode::Target(Extra::FloatSign(sign)), Immediate::Bits(bits)) => {
+                let src = reg(0)?;
+                self.asm.push(Inst::Float {
+                    op: match sign {
+                        Sign::Flip => FloatOp::Negate,
+                        Sign::Clear => FloatOp::Absolute,
+                    },
+                    format: if bits == 32 {
+                        Format::Binary32
+                    } else {
+                        Format::Binary64
+                    },
+                    dst: result()?,
+                    left: src,
+                    right: src,
                 });
             }
             (Opcode::Call, Immediate::Function(callee)) => {

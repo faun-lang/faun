@@ -160,10 +160,10 @@ lift(fmt) -> fmt.offset + 129
 # exponent; a subnormal's significand is normalized.
 lifted : (Format, U64) -> (Bool, U64, Nat)
 lifted(fmt, w) -> (
-  hidden = U64.of_nat(fmt.hidden)
-  field = ((w >> (fmt.precision - 1)) & U64.of_nat(fmt.field_max)).to_nat()
+  hidden = U64.wrap(fmt.hidden)
+  field = ((w >> (fmt.precision - 1)) & U64.wrap(fmt.field_max)).to_nat()
   fraction = w & (hidden - 1)
-  negative = w >= U64.of_nat(fmt.sign)
+  negative = w >= U64.wrap(fmt.sign)
   if field == 0 then (
     shift = fraction.leading_zeros() - (63 - fmt.precision)
     (negative, fraction << shift, 130 - shift)
@@ -222,13 +222,13 @@ rounded_words(fmt, negative, (high, low), e) -> (
 # result is infinite, and below one it is subnormal and rounds lower.
 rounded_top : (Format, Bool, U64, Nat) -> U64
 rounded_top(fmt, negative, r, e) -> (
-  sign = if negative then U64.of_nat(fmt.sign) else 0
+  sign = if negative then U64.wrap(fmt.sign) else 0
   biased = e + 63 + fmt.offset - fmt.precision
   floor = 2 * lift(fmt)
   drop = 63 - fmt.precision
-  if biased >= floor + fmt.field_max then sign | U64.of_nat(fmt.field_max * fmt.hidden)
+  if biased >= floor + fmt.field_max then sign | U64.wrap(fmt.field_max * fmt.hidden)
   if biased > floor then
-    sign | ((U64.of_nat(biased - floor - 1) << (fmt.precision - 1)) + (r >> drop) + round_up(r, drop))
+    sign | ((U64.wrap(biased - floor - 1) << (fmt.precision - 1)) + (r >> drop) + round_up(r, drop))
   if drop + floor + 1 - biased < 64 then
     sign | ((r >> (drop + floor + 1 - biased)) + round_up(r, drop + floor + 1 - biased))
   else sign
@@ -587,7 +587,7 @@ exponent_text(k)
   else Nat.to_str(1001 - k).to_utf8().prepend('-')
 
 digit_byte : Nat -> U8
-digit_byte(d) -> U8.of_nat(d + '0')
+digit_byte(d) -> U8.wrap(d + '0')
 
 digit_bytes : List(Nat) -> List(U8)
 digit_bytes(digits) -> digits.map(digit_byte)

@@ -1,0 +1,82 @@
+# Counts what the newest Faun compiler does, each night that there is a new
+# one, and keeps the counts on the `history` branch, which the site shows. It
+# only counts, so a shared machine will do. Run by hand, it counts the
+# commits it is given, such as older ones.
+name: History
+
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+    inputs:
+      commits:
+        description: Full hashes of Faun commits to count, apart by spaces
+        default: ""
+
+# Two at once would race to push.
+concurrency:
+  group: history
+
+permissions:
+  contents: write
+  # To start the Site workflow, which a push from here does not.
+  actions: write
+
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMITS: ${{ inputs.commits }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v7
+        with:
+          ref: history
+          path: target/counts
+      # Stops here on a night when Faun has not changed.
+      - name: Find the commits to count
+        id: find
+        run: |
+          : "${COMMITS:=$(git rev-parse origin/main)}"
+          new=""
+          for commit in $COMMITS; do
+            if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "not a full commit hash: $commit" >&2
+              exit 1
+            fi
+            grep -qs "\"commit\": \"$commit\"" target/counts/*.json || new="$new $commit"
+          done
+          echo "to count:${new:- nothing new}"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+      - if: steps.find.outputs.new != ''
+        uses: cachix/install-nix-action@v31
+      - if: steps.find.outputs.new != ''
+        name: Count them
+        env:
+          NEW: ${{ steps.find.outputs.new }}
+        run: |
+          counted=0
+          for commit in $NEW; do
+            if nix develop .#site --command just site::count "$commit"; then
+              counted=$((counted + 1))
+            else
+              echo "::warning::could not count $commit"
+            fi
+          done
+          # An old commit may not build, but something should have.
+          [ "$counted" -gt 0 ]
+      - if: steps.find.outputs.new != ''
+        name: Keep the counts
+        working-directory: target/counts
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "Count Faun at$(for c in ${{ steps.find.outputs.new }}; do printf ' %.7s' "$c"; done)"
+          git pull --rebase
+          git push
+          gh workflow run Site

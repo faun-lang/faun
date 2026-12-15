@@ -1,8 +1,8 @@
 error: `Size` has no method `cmp`
- --> a_type_without_cmp_has_no_order.fn:6:37
+ --> a_type_without_cmp_has_no_order.fn:6:35
   |
-6 | main!(host) -> host.exit!(U8.of_nat((Small < Large).to_nat()))
-  |                                     ^^^^^^^^^^^^^^^
+6 | main!(host) -> host.exit!(U8.wrap((Small < Large).to_nat()))
+  |                                   ^^^^^^^^^^^^^^^
   |
   = note: this operator calls `cmp`
   = help: derive it in the block of `Size`: `cmp : (Size, Size) -> Order`

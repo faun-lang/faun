@@ -378,6 +378,9 @@ impl<F: Phase> Expr<F> {
             ExprKind::Construct(_, list)
             | ExprKind::Tuple(list)
             | ExprKind::DirectCall(_, list) => list.iter().try_for_each(visit),
+            ExprKind::List(elements, rest) => {
+                elements.iter().chain(rest.as_deref()).try_for_each(visit)
+            }
             ExprKind::Record(fields) => fields.iter().try_for_each(|(_, value)| visit(value)),
             ExprKind::Update(base, fields) => {
                 visit(base)?;
@@ -458,6 +461,8 @@ pub(crate) enum ExprKind<F: Phase = Callable> {
     Function(FunctionKey, F),
     ConstructorFunction(Symbol, F),
     Construct(Symbol, Vec<Expr<F>>),
+    /// See [`crate::typed::ExprKind::List`].
+    List(Vec<Expr<F>>, Option<Box<Expr<F>>>),
     Natural(BigUint),
     Bytes(Vec<u8>),
     Record(Vec<(Symbol, Expr<F>)>),

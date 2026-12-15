@@ -48,6 +48,12 @@ pub enum Operation {
     Sqrt,
     /// `a * b + c`, rounded once.
     Fma,
+    /// The rounding error of `a * b`: `a * b - (a * b)` with the second
+    /// product rounded and the difference rounded once.
+    ProductError,
+    /// `a * b - c`, rounded once. Machine lowering writes it for a
+    /// [`Self::ProductError`]; no definition computes it.
+    MulSub,
 }
 
 impl Operation {
@@ -56,9 +62,15 @@ impl Operation {
     pub const fn arity(self) -> usize {
         match self {
             Self::Sqrt => 1,
-            Self::Add | Self::Sub | Self::Mul | Self::Div => 2,
-            Self::Fma => 3,
+            Self::Add | Self::Sub | Self::Mul | Self::Div | Self::ProductError => 2,
+            Self::Fma | Self::MulSub => 3,
         }
+    }
+
+    /// Whether only a fused multiply-add computes it in a few instructions.
+    #[must_use]
+    pub const fn is_fused(self) -> bool {
+        matches!(self, Self::Fma | Self::ProductError | Self::MulSub)
     }
 }
 
@@ -91,6 +103,8 @@ impl Float {
                     Operation::Div => a / b,
                     Operation::Sqrt => a.sqrt(),
                     Operation::Fma => a.mul_add(b, c),
+                    Operation::ProductError => a.mul_add(b, -(a * b)),
+                    Operation::MulSub => a.mul_add(b, -c),
                 }
                 .to_bits()
             }
@@ -109,6 +123,8 @@ impl Float {
                         Operation::Div => a / b,
                         Operation::Sqrt => a.sqrt(),
                         Operation::Fma => a.mul_add(b, c),
+                        Operation::ProductError => a.mul_add(b, -(a * b)),
+                        Operation::MulSub => a.mul_add(b, -c),
                     }
                     .to_bits(),
                 )
@@ -117,12 +133,18 @@ impl Float {
     }
 }
 
+impl std::fmt::Display for Format {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Binary32 => "binary32",
+            Self::Binary64 => "binary64",
+        })
+    }
+}
+
 impl std::fmt::Display for Float {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let format = match self.format {
-            Format::Binary32 => "binary32",
-            Format::Binary64 => "binary64",
-        };
+        let format = self.format;
         let operation = match self.operation {
             Operation::Add => "add",
             Operation::Sub => "sub",
@@ -130,6 +152,8 @@ impl std::fmt::Display for Float {
             Operation::Div => "div",
             Operation::Sqrt => "sqrt",
             Operation::Fma => "fma",
+            Operation::ProductError => "product_error",
+            Operation::MulSub => "mul_sub",
         };
         write!(f, "{format} {operation}")
     }
@@ -171,6 +195,20 @@ mod tests {
         assert_eq!(
             sqrt.calculate(&[(1 << 40) | u64::from(4.0f32.to_bits())]),
             u64::from(2.0f32.to_bits())
+        );
+    }
+
+    /// The error of a product, `fma(a, b, -a * b)`: (1 + 2^-52)^2 rounds to
+    /// 1 + 2^-51, leaving 2^-104.
+    #[test]
+    fn calculates_a_products_error() {
+        let error = Float {
+            operation: Operation::ProductError,
+            format: Format::Binary64,
+        };
+        assert_eq!(
+            error.calculate(&[0x3ff0_0000_0000_0001, 0x3ff0_0000_0000_0001]),
+            0x3970_0000_0000_0000
         );
     }
 }

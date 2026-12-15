@@ -69,6 +69,8 @@ pub struct Program {
     /// Equivalent body rewrites preserve recognition results.
     recognised: Derived<Recognised>,
     floats_walked: bool,
+    /// See [`super::Target::floats`].
+    without_floats: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -436,6 +438,17 @@ impl Program {
         self.type_info().fields(ctor)
     }
 
+    /// Some constructor has at least two children of its own type.
+    pub(super) fn branches(&self, ty: TypeId) -> bool {
+        self.ctors(ty).iter().any(|ctor| {
+            self.types_of(ctor.fields)
+                .iter()
+                .filter(|&&field| field == ty)
+                .nth(1)
+                .is_some()
+        })
+    }
+
     #[must_use]
     pub fn params(&self, id: FnId) -> &[TypeId] {
         &self.types_pool[self.function(id).params.range()]
@@ -692,6 +705,17 @@ impl Program {
         self.floats_walked
     }
 
+    /// Leaves `product_error` unrecognized, for a target without float
+    /// instructions.
+    pub(super) fn leave_without_floats(&mut self) {
+        self.redefined();
+        self.without_floats = true;
+    }
+
+    pub(super) const fn without_floats(&self) -> bool {
+        self.without_floats
+    }
+
     /// Several typed declarations may refer to the same external symbol.
     ///
     /// # Panics
@@ -756,6 +780,24 @@ impl Program {
 
     pub(super) fn intern_owned(&mut self, value: &OwnedConstant) -> ConstId {
         self.constants.intern_owned(value)
+    }
+
+    /// About how many bytes `body` takes: its constants, and a word for
+    /// each other expression.
+    pub(super) fn code_size(&self, body: Body) -> usize {
+        /// What an expression other than a constant counts for.
+        const EXPR_BYTES: usize = 4;
+        super::walk::within(self, body)
+            .map(|expr| match self.expr(expr) {
+                Expr::Static(value) => self.constant(value).encoded_len(),
+                _ => EXPR_BYTES,
+            })
+            .sum()
+    }
+
+    /// A value's id when the program already holds it.
+    pub(super) fn find_owned(&self, value: &OwnedConstant) -> Option<ConstId> {
+        self.constants.find_owned(value)
     }
 
     /// A target can give the copied type its own representation.
