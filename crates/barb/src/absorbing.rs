@@ -31,13 +31,17 @@ fn shorten(program: &mut Program, id: FnId) -> Option<Body> {
     } else {
         (second, first)
     };
-    if !program.fields(empty.ctor).is_empty() || !empty.body.bindings.is_empty() {
+    if !program.fields(empty.ctor).is_empty() {
         return None;
     }
-    let Expr::Atom(state) = program.expr(empty.body.tail) else {
-        return None;
-    };
-    step.body = branch(program, id, input.subject, state, step)?;
+    step.body = branch(
+        program,
+        id,
+        input.subject,
+        empty.body,
+        step.body,
+        program.fields(step.ctor).len(),
+    )?;
     let arms = program.terms.store_arms(&arms);
     let tail = program
         .terms
@@ -45,20 +49,31 @@ fn shorten(program: &mut Program, id: FnId) -> Option<Body> {
     Some(program.terms.store_body(&[], tail))
 }
 
-fn branch(program: &mut Program, id: FnId, input: usize, state: Atom, step: &Arm) -> Option<Body> {
+pub(super) fn branch(
+    program: &mut Program,
+    id: FnId,
+    input: usize,
+    empty: Body,
+    step: Body,
+    fields: usize,
+) -> Option<Body> {
+    let Expr::Atom(state) = program.expr(empty.tail) else {
+        return None;
+    };
     let params = program.params(id).len();
-    let level = params + program.fields(step.ctor).len();
-    let Expr::Call(callee, args) = program.expr(step.body.tail) else {
+    let level = params + fields;
+    let Expr::Call(callee, args) = program.expr(step.tail) else {
         return None;
     };
     let args = program.atoms(args);
-    if callee != id
+    if !empty.bindings.is_empty()
+        || callee != id
         || !(params..level).contains(&args[input].0.index())
         || args[state.0.index()].0.index() != level
     {
         return None;
     }
-    let mut choices = updates(program, step.body, state)?;
+    let mut choices = updates(program, step, state)?;
     let done: Vec<_> = choices
         .iter()
         .filter(|arm| unchanged(program, state, level, arm))
