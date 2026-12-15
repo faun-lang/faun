@@ -2,9 +2,7 @@
 //! Leave the producer in place. The fold may move before a host call,
 //! so it must finish on every finite list.
 
-use super::{
-    Atom, Body, Expr, ExprId, FnId, Fusion, HashMap, Local, SequenceOperation, copy, walk,
-};
+use super::{Atom, Body, Expr, ExprId, FnId, Fusion, HashMap, Local, copy, walk};
 use crate::scoped::{self, Origin};
 use crate::{ConstId, CtorId, Program};
 
@@ -55,30 +53,6 @@ impl Fusion<'_> {
         self.within = id;
         let fused = self.rewrite_body(exposed, locals, types);
         (!walk::calls(self.program, fused, site.build)).then_some(fused)
-    }
-
-    fn total_fold(&mut self, id: FnId) -> Option<()> {
-        let step = self.fold(id)?.step;
-        let p = &*self.program;
-        let rest = p.params(id).len() + step.recursive;
-        if walk::calls(p, step.empty, id) {
-            return None;
-        }
-        for e in walk::within(p, step.item).chain(walk::within(p, step.empty)) {
-            match p.expr(e) {
-                Expr::Call(f, args) if f == id && p.atoms(args)[0].0.index() == rest => {}
-                Expr::Call(f, _)
-                    if self.recognised.operations[f.index()].is_none()
-                        && self.recognised.sequences[f.index()]
-                            != Some(SequenceOperation::Length) =>
-                {
-                    return None;
-                }
-                Expr::Match(_, arms) if arms.is_empty() => return None,
-                _ => {}
-            }
-        }
-        Some(())
     }
 }
 
