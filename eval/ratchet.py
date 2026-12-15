@@ -454,7 +454,16 @@ def held_to_memory():
 def c_command(target, workload, source, out):
     include = f"-I{source.parent}"
     if target == X86:
-        flags = ["-O3", "-fomit-frame-pointer", "-s", include]
+        # The level Faun builds for, and no fused multiply-add the source
+        # does not write, so that the twin prints what Faun's image prints.
+        flags = [
+            "-O3",
+            f"-march={X86_LEVEL}",
+            "-ffp-contract=off",
+            "-fomit-frame-pointer",
+            "-s",
+            include,
+        ]
         return ["gcc", *flags, source, "-o", out, "-lm", *workload.libraries], out
     if target == WASM:
         out = out.with_suffix(".wasm")
