@@ -4,5 +4,9 @@
 <main class="text">
   <h1>Faun</h1>
   {{ section.content | safe }}
+  {% for sample in data.samples %}
+  <pre class="faun" tabindex="0" aria-label="{{ sample.name }}"><code>{{ sample.html | safe }}</code></pre>
+  <p class="muted"><a href="{{ sample.source }}">{{ sample.name }}</a></p>
+  {% endfor %}
 </main>
 {% endblock %}
