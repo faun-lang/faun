@@ -170,6 +170,7 @@ const SIMPLIFICATION: &[Pass] = &[
     ("sink", super::sink::sink),
     ("entered", super::entered::entered),
     ("simplify", super::normalize::simplify),
+    ("branches", super::fuse::branches::fuse),
     ("absorbing", super::absorbing::stop),
     ("invariants", super::lift::invariant::lift),
 ];
@@ -180,6 +181,7 @@ const SPECIALIZATION: &[Pass] = &[
     ("constructions", super::unbuilt::constructions),
     ("specialize", super::specialize::specialize),
     ("unread", super::unread::unread),
+    ("repeated-add", super::repeated::reduce),
 ];
 
 const CLEANUP: &[Pass] = &[

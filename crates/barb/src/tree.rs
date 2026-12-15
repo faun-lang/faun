@@ -92,7 +92,7 @@ fn candidate(program: &Program, id: FnId) -> Option<(TreeRole, TypeId)> {
     }
 }
 
-fn role(program: &Program, recognized: &super::facts::Recognised, id: FnId) -> TreeRole {
+pub(super) fn role(program: &Program, recognized: &super::facts::Recognised, id: FnId) -> TreeRole {
     let Some(body) = program.function(id).body() else {
         return TreeRole::Other;
     };
