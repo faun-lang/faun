@@ -1580,7 +1580,7 @@ fn an_absorbing_state_must_keep_its_fields_and_skip_no_call() {
 
 #[test]
 fn expands_a_fold_only_over_a_short_known_sequence() {
-    for length in [1, 4, 5] {
+    for length in [1, 4, 8, 9] {
         let (mut p, w) = walks();
         let main = p.declare("main", &[w.nat], w.nat);
         p.define(main, |b, args| {
@@ -1593,7 +1593,7 @@ fn expands_a_fold_only_over_a_short_known_sequence() {
         p.set_entry(main);
         crate::normalize_with_limits(&mut p, crate::InlineLimits::default());
         validate(&p).unwrap();
-        assert_eq!(callees(&p, main).contains(&w.total), length > 4);
+        assert_eq!(callees(&p, main).contains(&w.total), length > 8);
         let n = |i| crate::tests::nat(&p, w.nat, i);
         assert_eq!(run(&p, main, vec![n(3)], &mut vec![]), n(3 * (length + 1)));
     }
@@ -1689,4 +1689,163 @@ fn keeps_a_zip_that_reads_the_remaining_input_when_it_stops() {
     crate::inplace::in_place(&mut p);
     validate(&p).unwrap();
     assert!(callees(&p, p.entry()).contains(&zip));
+}
+
+#[test]
+fn a_short_fold_can_choose_its_next_accumulator_in_two_arms() {
+    let (mut p, w) = walks();
+    let fold = p.declare("count", &[w.list, w.nat], w.nat);
+    p.define(fold, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            b.match_(fields[0], w.nat, |b, tag, _| {
+                let next = if tag == w.zero {
+                    args[1]
+                } else {
+                    b.con(w.succ, &[args[1]])
+                };
+                b.call(fold, &[fields[1], next])
+            })
+        })
+    });
+    let main = p.declare("main", &[w.nat], w.nat);
+    p.define(main, |b, args| {
+        let mut list = b.con(w.nil, &[]);
+        for _ in 0..8 {
+            list = b.con(w.cons, &[args[0], list]);
+        }
+        let zero = b.con(w.zero, &[]);
+        b.call(fold, &[list, zero])
+    });
+    p.set_entry(main);
+    crate::normalize_with_limits(&mut p, crate::InlineLimits::default());
+    validate(&p).unwrap();
+    assert!(!callees(&p, main).contains(&fold));
+    let n = |i| crate::tests::nat(&p, w.nat, i);
+    for (input, answer) in [(0, 0), (1, 8)] {
+        assert_eq!(run(&p, main, vec![n(input)], &mut vec![]), n(answer));
+    }
+}
+
+fn repeated_transform(effect: bool) -> (Program, Walks, FnId) {
+    let (mut p, w) = walks();
+    let tick = p.declare("tick!", &[], w.nat);
+    let step = p.declare("step", &[w.nat], w.nat);
+    p.define(step, |b, a| {
+        if effect {
+            b.call(tick, &[]);
+        }
+        b.con(w.succ, &[a[0]])
+    });
+    let map = p.declare("transform", &[w.list], w.list);
+    p.define(map, |b, a| {
+        b.match_(a[0], w.list, |b, c, fields| {
+            if c == w.nil {
+                return b.con(c, &[]);
+            }
+            let x = b.call(step, &[fields[0]]);
+            let xs = b.call(map, &[fields[1]]);
+            b.con(c, &[x, xs])
+        })
+    });
+    let times = p.declare("repeat", &[w.nat, w.list], w.list);
+    p.define(times, |b, a| {
+        b.match_(a[0], w.nat, |b, c, fields| {
+            if c == w.zero {
+                return a[1];
+            }
+            let xs = b.call(map, &[a[1]]);
+            b.call(times, &[fields[0], xs])
+        })
+    });
+    p.set_entry(times);
+    (p, w, times)
+}
+
+#[test]
+fn finishes_one_element_at_a_time_only_for_a_pure_map() {
+    for effect in [false, true] {
+        let (mut p, w, times) = repeated_transform(effect);
+        let before = p.clone();
+        crate::interchange::interchange(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(
+            p.function(times).body() == before.function(times).body(),
+            effect
+        );
+        for count in [0, 1, 4] {
+            for xs in [&[][..], &[1, 2, 3]] {
+                let args = vec![crate::tests::nat(&p, w.nat, count), w.list_of(&p, xs)];
+                let mut a = vec![];
+                let mut b = vec![];
+                assert_eq!(
+                    run(&before, times, args.clone(), &mut a),
+                    run(&p, times, args, &mut b)
+                );
+                assert_eq!(a, b);
+            }
+        }
+    }
+}
+
+fn counted_walk(stop: bool) -> (Program, Walks, FnId, FnId) {
+    let (mut p, w) = walks();
+    let prepend = crate::sequence::write_prepend(&mut p, w.list, w.reverse);
+    let append = crate::sequence::write_append(&mut p, w.list, w.nat, prepend);
+    let length = crate::sequence::write_length(&mut p, w.list, w.nat);
+    let make = p.declare("build", &[w.nat, w.list], w.list);
+    p.define(make, |b, args| {
+        b.match_(args[0], w.nat, |b, c, fields| {
+            if c == w.zero {
+                return args[1];
+            }
+            let next = b.call(append, &[args[1], fields[0]]);
+            if stop {
+                b.match_(fields[0], w.nat, |b, c, _| {
+                    if c == w.zero {
+                        args[1]
+                    } else {
+                        b.call(make, &[fields[0], next])
+                    }
+                })
+            } else {
+                b.call(make, &[fields[0], next])
+            }
+        })
+    });
+    let main = p.declare("both", &[w.nat], w.nat);
+    p.define(main, |b, a| {
+        let empty = b.con(w.nil, &[]);
+        let xs = b.call(make, &[a[0], empty]);
+        let n = b.call(length, &[xs]);
+        b.call(w.total, &[xs, n])
+    });
+    p.set_entry(main);
+    (p, w, main, length)
+}
+
+#[test]
+fn forwards_only_the_length_of_a_walk_that_always_emits() {
+    for stop in [true, false] {
+        let (mut p, w, main, length) = counted_walk(stop);
+        let before = p.clone();
+        crate::fuse::fuse(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(callees(&p, main).contains(&length), stop);
+        // The interpreter treats external declarations as zero. On these
+        // small inputs the target length check is the identity.
+        if !stop {
+            let check = super::named(&p, crate::split::AS_LENGTH);
+            p.define(check, |_, args| args[0]);
+        }
+        for count in [0, 1, 4] {
+            let args = vec![crate::tests::nat(&p, w.nat, count)];
+            assert_eq!(
+                run(&before, main, args.clone(), &mut vec![]),
+                run(&p, main, args, &mut vec![])
+            );
+        }
+    }
 }

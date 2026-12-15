@@ -2,6 +2,7 @@
 use super::{Again, Atom, Called, Expr, FnId, Rewrite, Scope, Step};
 use crate::float::{Float, Format, Operation};
 use crate::sequence::{self, SequenceConstructors};
+use crate::{Body, Local, Program};
 
 impl Rewrite<'_> {
     /// Reverse a bounded constructor chain directly onto its destination.
@@ -13,7 +14,7 @@ impl Rewrite<'_> {
         scope: &mut Scope,
     ) -> Option<Atom> {
         let ty = self.program.params(called)[0];
-        let (seq, elements) = self.short_sequence(args[0], ty)?;
+        let (seq, elements) = self.short_sequence(args[0], ty, 4)?;
         let SequenceConstructors {
             push, recursive, ..
         } = seq;
@@ -29,32 +30,51 @@ impl Rewrite<'_> {
 
     /// The only recursive call consumes the next known cell. Inlining
     /// each step still pays the normal cost and depth limits.
-    pub(super) fn short_fold(&self, called: FnId, args: &[Atom]) -> Option<()> {
+    pub(super) fn short_fold(&mut self, called: FnId, args: &[Atom]) -> Option<Body> {
         let body = self.program.function(called).body()?;
         let input = crate::walk::top_match(self.program, body)?;
         let ty = self.program.params(called)[input.subject];
-        let (seq, _) = self.short_sequence(args[input.subject], ty)?;
+        let (seq, _) = self.short_sequence(args[input.subject], ty, 8)?;
         let [done, step] = crate::walk::split_arms(self.program, input.arms, seq.empty, seq.push)?;
         if !done.body.bindings.is_empty()
             || !matches!(self.program.expr(done.body.tail), Expr::Atom(_))
         {
             return None;
         }
-        let mut calls = crate::walk::within(self.program, step.body).filter_map(|id| {
-            match self.program.expr(id) {
-                Expr::Call(f, operands) if f == called => Some(self.program.atoms(operands)),
-                _ => None,
+        let rest = args.len() + seq.recursive;
+        let mut count = 0;
+        for id in crate::walk::within(self.program, step.body) {
+            if let Expr::Call(f, operands) = self.program.expr(id)
+                && f == called
+            {
+                if self.program.atoms(operands)[input.subject].0.index() != rest {
+                    return None;
+                }
+                count += 1;
             }
-        });
-        (calls.next()?[input.subject].0.index() == args.len() + seq.recursive
-            && calls.next().is_none())
-        .then_some(())
+        }
+        match count {
+            1 => Some(body),
+            2 => {
+                let mut arms = self.program.arms(input.arms).to_vec();
+                let arm = arms.iter_mut().find(|a| a.ctor == step.ctor)?;
+                arm.body = join_calls(self.program, called, step.body, args.len() + 2)?;
+                let arms = self.program.terms.store_arms(&arms);
+                let tail = self
+                    .program
+                    .terms
+                    .push(Expr::Match(Atom(Local::at(input.subject)), arms));
+                Some(Body { tail, ..body })
+            }
+            _ => None,
+        }
     }
 
     fn short_sequence(
         &self,
         mut rest: Atom,
         ty: crate::TypeId,
+        limit: usize,
     ) -> Option<(SequenceConstructors, Vec<Atom>)> {
         let seq = sequence::sequence(self.program, ty)?;
         let SequenceConstructors {
@@ -63,7 +83,7 @@ impl Rewrite<'_> {
 
         let mut elements = Vec::new();
         while !self.empty(rest, ty) {
-            if elements.len() == 4 {
+            if elements.len() == limit {
                 return None;
             }
             let Expr::Con(ctor, fields) = self.written_as(rest)? else {
@@ -125,4 +145,59 @@ impl Rewrite<'_> {
             })?;
         Some(Again(Called(function, vec![value, value])))
     }
+}
+
+/// Expanding both sides of a conditional fold would double the remaining
+/// work at each level. Select the one varying argument and call once.
+/// Only the temporary body used for this expansion changes.
+fn join_calls(program: &mut Program, called: FnId, body: Body, base: usize) -> Option<Body> {
+    let Expr::Match(on, arms) = program.expr(body.tail) else {
+        return None;
+    };
+    let level = base + body.bindings.len();
+    let mut branches = program.arms(arms).to_vec();
+    if let [only] = &mut branches[..] {
+        only.body = join_calls(
+            program,
+            called,
+            only.body,
+            level + program.fields(only.ctor).len(),
+        )?;
+        let arms = program.terms.store_arms(&branches);
+        let tail = program.terms.push(Expr::Match(on, arms));
+        return Some(Body { tail, ..body });
+    }
+    let [left, right] = &mut branches[..] else {
+        return None;
+    };
+    let args = |body: Body| match program.expr(body.tail) {
+        Expr::Call(f, args) if f == called => Some(program.atoms(args)),
+        _ => None,
+    };
+    let mut a = args(left.body)?.to_vec();
+    let b = args(right.body)?;
+    let (at, other) = varying(&a, b, level)?;
+    left.body.tail = program.terms.push(Expr::Atom(a[at]));
+    right.body.tail = program.terms.push(Expr::Atom(other));
+    let arms = program.terms.store_arms(&branches);
+    let mut bindings = program.bindings(body.bindings).to_vec();
+    bindings.push(program.terms.push(Expr::Match(on, arms)));
+    a[at] = Atom(Local::at(level));
+    let args = program.terms.store_atoms(a.into_iter());
+    let tail = program.terms.push(Expr::Call(called, args));
+    Some(program.terms.store_body(&bindings, tail))
+}
+
+fn varying(a: &[Atom], b: &[Atom], level: usize) -> Option<(usize, Atom)> {
+    // Equal local numbers inside sibling branches can name different values.
+    let mut changed = a
+        .iter()
+        .zip(b)
+        .enumerate()
+        .filter(|(_, (x, y))| x != y || x.0.index() >= level);
+    let (at, (_, &other)) = changed.next()?;
+    if changed.next().is_some() {
+        return None;
+    }
+    Some((at, other))
 }
