@@ -613,3 +613,18 @@ fn recursive_list_map_can_change_a_constructor() {
     );
     assert_eq!(cost.printed(), "2418");
 }
+
+#[test]
+fn composed_recursive_maps_reuse_the_child_slots() {
+    let cost = StepCost::of(&format!(
+        "{LIST_TREE}
+        rounds : (Branch, Nat) -> Branch
+        rounds(tree, 0) -> tree
+        rounds(tree, left) -> rounds(bump(bump(tree)), left - 1)
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> weigh(rounds(build(3, 1), input.stdin.len())).to_str()
+        "
+    ));
+    assert_eq!(cost.printed(), "6720");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+}
