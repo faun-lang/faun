@@ -1602,3 +1602,32 @@ fn dropping_a_call_result_removes_the_store_only_that_result_reads() {
     assert_eq!(count(&swept, |op| matches!(op, Op::Store { .. })), 1);
     assert_eq!(swept.globals().len(), 8);
 }
+
+#[test]
+fn nonempty_suffix_proves_the_write_index_is_in_bounds() {
+    for index in [2, 5, 8] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let len = opaque(b, 5);
+            let at = opaque(b, index);
+            let remaining = b.binary(Binary::Monus, len, at);
+            let zero = b.constant(Class::Word, 0);
+            let empty = b.compare(Relation::Equal, remaining, zero);
+            let result = b.if_(
+                empty,
+                &[Class::Word],
+                |b| b.yield_(&[zero]),
+                |b| {
+                    let within = b.compare(Relation::Less, at, len);
+                    let kept = b.binary(Binary::Mul, at, within);
+                    b.yield_(&[kept]);
+                },
+            )[0];
+            b.ret(&[result]);
+        });
+        let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+        let held = super::prune::prune(&held);
+        assert_eq!(returns(&held), returns(&p));
+        assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
+    }
+}

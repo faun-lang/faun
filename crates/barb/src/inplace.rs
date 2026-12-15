@@ -49,7 +49,10 @@ pub(crate) fn in_place(program: &mut Program) {
             function: placed,
         };
         placings.insert(*id, at);
-        entries.insert(*id, (walk.acc, entry(program, *id, walk, ops, placed)));
+        entries.insert(
+            *id,
+            (walk.acc, walk.entry(program, *id, &recognised, ops, placed)),
+        );
     }
     redirect(program, &entries);
 }
@@ -71,7 +74,7 @@ fn found(program: &Program, recognised: &Recognised) -> Vec<(FnId, Walk)> {
         }
         for (id, walk) in more {
             taken.insert(id);
-            if let Some(accumulator_result) = walk.accumulator_result {
+            if let Output::Full(Some(accumulator_result)) = walk.output {
                 let at = Known {
                     walked: walk.walked,
                     acc: walk.acc,
@@ -97,6 +100,12 @@ pub(super) struct Known {
     accumulator_result: AccumulatorResult,
 }
 
+/// Only a full walk can be used as the inner step of another walk.
+enum Output {
+    Full(Option<AccumulatorResult>),
+    Prefix(usize),
+}
+
 struct Walk {
     list: TypeId,
     walked: usize,
@@ -108,7 +117,7 @@ struct Walk {
     appends: Vec<ExprId>,
     rounds: Vec<ExprId>,
     inner: Option<InnerCall>,
-    accumulator_result: Option<AccumulatorResult>,
+    output: Output,
 }
 
 impl Walk {
@@ -141,9 +150,10 @@ impl Walk {
                     rest,
                     empty,
                 };
-                let edits = scan_step(program, recognised, known, walk, cons.body)?;
+                let (edits, output) = scan_step(program, recognised, known, walk, [nil, cons])?;
                 Some(Self {
                     list,
+                    output,
                     walked,
                     acc,
                     empty,
@@ -153,7 +163,6 @@ impl Walk {
                     appends: edits.appends,
                     rounds: edits.rounds,
                     inner: edits.inner,
-                    accumulator_result: find_accumulator_result(program, nil.body, acc),
                 })
             })
     }
@@ -164,12 +173,62 @@ fn scan_step(
     recognised: &Recognised,
     known: &HashMap<FnId, Known>,
     walk: WalkStep,
-    body: Body,
-) -> Option<StepEdits> {
-    let mut scope = vec![None; program.params(walk.id).len() + 2];
+    [nil, cons]: [Arm; 2],
+) -> Option<(StepEdits, Output)> {
+    let base = program.params(walk.id).len() + 2;
+    let result = find_accumulator_result(program, nil.body, walk.acc);
+    let second = zipped(program, &walk, cons.body, base);
+    let mut scope = vec![None; if second.is_some() { base + 2 } else { base }];
+    let body = second.map_or(cons.body, |(_, body)| body);
     let mut steps = Steps::new(walk, recognised, known);
     steps.body(program, body, &mut scope);
-    steps.builds(program, body)
+    let edits = steps.builds(program, body)?;
+    let output = if let Some((other, _)) = second {
+        if edits.rounds.len() != 1
+            || edits.inner.is_some()
+            || !inert(program, nil.body)
+            || result != Some(AccumulatorResult::Whole)
+        {
+            return None;
+        }
+        Output::Prefix(other)
+    } else {
+        Output::Full(result)
+    };
+    Some((edits, output))
+}
+
+fn inert(program: &Program, body: Body) -> bool {
+    program.bindings(body.bindings).iter().all(|&e| {
+        matches!(
+            program.expr(e),
+            Expr::Con(..) | Expr::Static(_) | Expr::Atom(_)
+        )
+    })
+}
+
+/// A second input can end the walk before the first one runs out.
+/// Require the recursive call to consume both tails. A search that
+/// returns a short prefix could otherwise copy a long shared input.
+fn zipped(program: &Program, walk: &WalkStep, body: Body, base: usize) -> Option<(usize, Body)> {
+    let input = super::walk::top_match(program, body)?;
+    let ty = *program.params(walk.id).get(input.subject)?;
+    if input.subject == walk.acc {
+        return None;
+    }
+    let other = super::sequence::sequence(program, ty)?;
+    let [done, step] = super::walk::split_arms(program, input.arms, other.empty, other.push)?;
+    if !inert(program, done.body)
+        || find_accumulator_result(program, done.body, walk.acc) != Some(AccumulatorResult::Whole)
+        || read(program, done.body, walk.rest) != 0
+    {
+        return None;
+    }
+    let Expr::Call(f, args) = program.expr(step.body.tail) else {
+        return None;
+    };
+    (f == walk.id && program.atoms(args)[input.subject].0.index() == base + other.recursive)
+        .then_some((input.subject, step.body))
 }
 
 pub(super) fn find_accumulator_result(
@@ -504,10 +563,22 @@ impl Operations {
             replace,
         })
     }
+
+    fn take_for(self, program: &mut Program, recognised: &Recognised, list: TypeId) -> FnId {
+        recognised
+            .sequence_over(program, SequenceOperation::Take, &[list, self.count])
+            .unwrap_or_else(|| {
+                let reverse = recognised
+                    .sequence_over(program, SequenceOperation::ReverseOnto, &[list, list])
+                    .unwrap_or_else(|| super::sequence::write_reverse_onto(program, list));
+                super::sequence::write_take(program, list, self.count, reverse)
+            })
+    }
 }
 
-/// Derive the index from the length and the remaining count so range analysis
-/// can bound it without tracking a relation between two counters.
+/// Full walks count down so a nested walk can share the remaining count.
+/// A zip uses its index directly. Reading a nonempty suffix establishes
+/// the bound for the replacement.
 fn placed(
     program: &mut Program,
     id: FnId,
@@ -517,7 +588,11 @@ fn placed(
 ) -> FnId {
     let arity = program.params(id).len();
     let placed = program.declare_variant(id, "place", |params| {
-        params[walk.acc] = parameter("left".to_owned(), ops.count);
+        let name = match walk.output {
+            Output::Full(_) => "left",
+            Output::Prefix(_) => "index",
+        };
+        params[walk.acc] = parameter(name.to_owned(), ops.count);
     });
     let param = |at: usize| Atom(Local::at(at));
     let mut locals: Vec<_> = (0..arity).map(param).collect();
@@ -529,6 +604,11 @@ fn placed(
         locals,
         inner,
     };
+    if matches!(walk.output, Output::Prefix(_)) {
+        let body = rewriting.step(program, arity);
+        program.replace_body(placed, body);
+        return placed;
+    }
     let arms = [
         Arm {
             ctor: ops.zero,
@@ -599,7 +679,7 @@ pub(super) struct StepEdits {
 struct RewrittenOperands {
     whole: Atom,
     replaced: Atom,
-    fewer: Atom,
+    next: Atom,
 }
 
 impl Rewriting<'_> {
@@ -615,22 +695,49 @@ impl Rewriting<'_> {
 
     fn step(&self, program: &mut Program, arity: usize) -> Body {
         let param = |at: usize| Atom(Local::at(at));
-        let (whole, left, fewer) = (param(self.walk.walked), param(self.walk.acc), param(arity));
-        let mut scope = Scope::at(arity + 1);
-        let args = program.terms.store_atoms(std::iter::once(whole));
-        let size = copy::push(program, &mut scope, Expr::Call(self.ops.length, args));
-        let args = program.terms.store_atoms([size, left].into_iter());
-        let replaced = copy::push(program, &mut scope, Expr::Call(self.ops.monus, args));
+        let whole = param(self.walk.walked);
+        let count = param(self.walk.acc);
+        let mut scope = Scope::at(arity);
+        let (replaced, next) = match self.walk.output {
+            Output::Prefix(_) => {
+                let args = program.terms.store_atoms(std::iter::once(count));
+                let next = copy::push(program, &mut scope, Expr::Con(self.ops.succ, args));
+                (count, next)
+            }
+            Output::Full(_) => {
+                scope.level += 1;
+                let args = program.terms.store_atoms(std::iter::once(whole));
+                let size = copy::push(program, &mut scope, Expr::Call(self.ops.length, args));
+                let args = program.terms.store_atoms([size, count].into_iter());
+                let at = copy::push(program, &mut scope, Expr::Call(self.ops.monus, args));
+                (at, param(arity))
+            }
+        };
+        self.replace(
+            program,
+            scope,
+            RewrittenOperands {
+                whole,
+                replaced,
+                next,
+            },
+        )
+    }
+
+    fn replace(
+        &self,
+        program: &mut Program,
+        mut scope: Scope,
+        operands: RewrittenOperands,
+    ) -> Body {
+        let RewrittenOperands {
+            whole, replaced, ..
+        } = operands;
         let args = program.terms.store_atoms([whole, replaced].into_iter());
         let from = copy::push(program, &mut scope, Expr::Call(self.ops.drop, args));
-        let level = scope.level;
         let mut inner = self.locals.clone();
-        inner.extend((0..2).map(|at| param(level + at)));
-        let operands = RewrittenOperands {
-            whole,
-            replaced,
-            fewer,
-        };
+        let level = scope.level;
+        inner.extend((0..2).map(|at| Atom(Local::at(level + at))));
         let mut edit = |program: &mut Program, scope: &mut Scope, source: ExprId, expr: Expr| {
             rewritten(program, scope, self, source, expr, operands)
         };
@@ -668,7 +775,7 @@ fn rewritten(
     RewrittenOperands {
         whole,
         replaced,
-        fewer,
+        next,
     }: RewrittenOperands,
 ) -> Expr {
     let walk = rewriting.walk;
@@ -681,7 +788,7 @@ fn rewritten(
     }
     if let Some(call) = rewriting.inner.filter(|call| call.expr == source) {
         going[call.placement.walked] = whole;
-        going[call.placement.acc] = fewer;
+        going[call.placement.acc] = next;
         return Expr::Call(
             call.placement.function,
             program.terms.store_atoms(going.into_iter()),
@@ -700,22 +807,59 @@ fn rewritten(
         .store_atoms([onto, replaced, going[walk.acc]].into_iter());
     let written = copy::push(program, scope, Expr::Call(rewriting.ops.replace, args));
     going[walk.walked] = written;
-    going[walk.acc] = fewer;
+    going[walk.acc] = next;
     Expr::Call(
         rewriting.placed,
         program.terms.store_atoms(going.into_iter()),
     )
 }
 
-fn entry(program: &mut Program, id: FnId, walk: &Walk, ops: Operations, placed: FnId) -> FnId {
-    let entry = program.declare_variant(id, "enter", |_| {});
-    program.define(entry, |b, args| {
-        let left = b.call(ops.length, &[args[walk.walked]]);
-        let mut going = args.to_vec();
-        going[walk.acc] = left;
-        b.call(placed, &going)
-    });
-    entry
+impl Walk {
+    /// Clip before the first write so even a shared input copies only the
+    /// common prefix. Both empty arms must simply return the accumulator.
+    fn entry(
+        &self,
+        program: &mut Program,
+        id: FnId,
+        recognised: &Recognised,
+        ops: Operations,
+        placed: FnId,
+    ) -> FnId {
+        let entry = program.declare_variant(id, "enter", |_| {});
+        let clip = match self.output {
+            Output::Full(_) => None,
+            Output::Prefix(other) => {
+                let ty = program.params(id)[other];
+                let length = recognised
+                    .sequence_over(program, SequenceOperation::Length, &[ty])
+                    .filter(|&f| program.function(f).result == ops.count)
+                    .unwrap_or_else(|| super::sequence::write_length(program, ty, ops.count));
+                Some(Clip {
+                    other,
+                    length,
+                    take: ops.take_for(program, recognised, self.list),
+                })
+            }
+        };
+        program.define(entry, |b, args| {
+            let mut going = args.to_vec();
+            going[self.acc] = if let Some(clip) = clip {
+                let n = b.call(clip.length, &[args[clip.other]]);
+                going[self.walked] = b.call(clip.take, &[args[self.walked], n]);
+                b.con(ops.zero, &[])
+            } else {
+                b.call(ops.length, &[args[self.walked]])
+            };
+            b.call(placed, &going)
+        });
+        entry
+    }
+}
+
+struct Clip {
+    other: usize,
+    length: FnId,
+    take: FnId,
 }
 
 fn redirect(program: &mut Program, entries: &HashMap<FnId, (usize, FnId)>) {

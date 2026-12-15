@@ -1632,3 +1632,61 @@ fn evaluates_the_elements_once_before_the_fold_steps() {
     run(&p, main, vec![], &mut trace);
     assert_eq!(trace, [left, right, step, step]);
 }
+
+fn zip_sum(p: &mut Program, w: &Walks, stop: Option<FnId>) -> FnId {
+    let prepend = crate::sequence::write_prepend(p, w.list, w.reverse);
+    let append = crate::sequence::write_append(p, w.list, w.nat, prepend);
+    let zip = p.declare("zip", &[w.list, w.list, w.list], w.list);
+    p.define(zip, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, xs| {
+            if ctor == w.nil {
+                return args[2];
+            }
+            b.match_(args[1], w.list, |b, ctor, ys| {
+                if ctor == w.nil {
+                    if let Some(report) = stop {
+                        b.call(report, &[xs[1]]);
+                    }
+                    return args[2];
+                }
+                let sum = b.call(w.add, &[xs[0], ys[0]]);
+                let more = b.call(append, &[args[2], sum]);
+                b.call(zip, &[xs[1], ys[1], more])
+            })
+        })
+    });
+    let main = p.declare("main", &[w.list, w.list], w.list);
+    p.define(main, |b, args| {
+        let empty = b.con(w.nil, &[]);
+        b.call(zip, &[args[0], args[1], empty])
+    });
+    p.set_entry(main);
+    zip
+}
+
+#[test]
+fn reuses_the_first_list_up_to_the_end_of_either_input() {
+    let (mut p, w) = walks();
+    let zip = zip_sum(&mut p, &w, None);
+    crate::inplace::in_place(&mut p);
+    validate(&p).unwrap();
+    assert!(!callees(&p, p.entry()).contains(&zip));
+    for i in 0..=3 {
+        for j in 0..=3 {
+            let xs = w.list_of(&p, &[1, 2, 3][..i]);
+            let ys = w.list_of(&p, &[2, 4, 6][..j]);
+            let result = run(&p, p.entry(), vec![xs, ys], &mut vec![]);
+            assert_eq!(result, w.list_of(&p, &[3, 6, 9][..i.min(j)]));
+        }
+    }
+}
+
+#[test]
+fn keeps_a_zip_that_reads_the_remaining_input_when_it_stops() {
+    let (mut p, w) = walks();
+    let report = p.declare("report!", &[w.list], w.nat);
+    let zip = zip_sum(&mut p, &w, Some(report));
+    crate::inplace::in_place(&mut p);
+    validate(&p).unwrap();
+    assert!(callees(&p, p.entry()).contains(&zip));
+}
