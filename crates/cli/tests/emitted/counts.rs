@@ -155,6 +155,7 @@ fn row_read_from_borrowed_list_is_borrowed() {
     assert_eq!(counts(&sum), 0, "{sum:?}");
 }
 
+/// Read the root separately so the builder and fold cannot fuse.
 /// The key is read from a cell the function borrows.
 #[test]
 fn nat_read_from_borrowed_cell_is_borrowed() {
@@ -171,7 +172,14 @@ fn nat_read_from_borrowed_cell_is_borrowed() {
         deepest(Leaf) -> 0
         deepest(Node(left, key, right)) -> deepest(left).max(key).max(deepest(right))
 
-        main!(host) -> host.exit!(U8.wrap(deepest(build(host.args.len() + 3, 3))))
+        main!(host) -> (
+          tree = build(host.args.len() + 3, 3)
+          root = tree is (
+            Leaf then 0
+            Node(_, key, _) then key
+          )
+          host.exit!(U8.wrap(root + deepest(tree)))
+        )
         ",
     );
     let deepest = emitted.function("deepest");
