@@ -44,35 +44,71 @@ impl Plan {
     ) -> Option<Self> {
         let input = walk::top_match(program, body)?;
         let arms = program.arms(input.arms);
-        let step = arms.iter().position(|arm| {
-            matches!(program.expr(arm.body.tail),
-            Expr::Call(callee, _) if callee == id)
+        // Destructuring a product does not choose between paths. Follow
+        // these matches to the call that supplies the next iteration.
+        let (step, path, args) = arms.iter().enumerate().find_map(|(step, arm)| {
+            let mut path = vec![*arm];
+            let mut body = arm.body;
+            while let Expr::Match(_, arms) = program.expr(body.tail) {
+                let [only] = program.arms(arms) else {
+                    return None;
+                };
+                path.push(*only);
+                body = only.body;
+            }
+            let Expr::Call(f, args) = program.expr(body.tail) else {
+                return None;
+            };
+            (f == id).then(|| (step, path, program.atoms(args)))
         })?;
-        let arm = arms[step];
-        let args = arguments(program, arm.body);
-        let base = args.len() + program.fields(arm.ctor).len();
+        let base = args.len() + program.fields(arms[step].ctor).len();
         if !(args.len()..base).contains(&args[input.subject].0.index()) {
             return None;
         }
-        let mut analysis = Analysis::new(pure, base, |at| args.get(at) == Some(&local(at)));
+        let mut analysis = Analysis::new(pure, args.len(), |at| args[at] == local(at));
         let mut plan = None;
         // Carry at most one result. Prefer the last traversal in a chain
         // so a reduction can release its intermediate collection.
-        for (binding, &expr) in program.bindings(arm.body.bindings).iter().enumerate() {
-            let level = analysis.closed(program, expr);
-            analysis.levels.push(level);
-            if let Level::Closed { given: true, .. } = level
-                && let Expr::Call(f, _) = program.expr(expr)
-                && f != id
-                && walks[f.index()]
-            {
-                let result = program.function(f).result;
+        for arm in path {
+            analysis
+                .levels
+                .extend(program.fields(arm.ctor).iter().map(|_| Level::Open));
+            for &expr in program.bindings(arm.body.bindings) {
+                let binding = analysis.levels.len();
+                let level = if matches!(program.expr(expr), Expr::Match(..)) {
+                    closed_match(program, &analysis, expr)
+                } else {
+                    analysis.closed(program, expr)
+                };
+                analysis.levels.push(level);
+                if !matches!(level, Level::Closed { given: true, .. }) {
+                    continue;
+                }
+                let result = match program.expr(expr) {
+                    Expr::Call(f, _) if f != id && walks[f.index()] => program.function(f).result,
+                    _ => continue,
+                };
                 plan = Some(Self {
                     input,
                     step,
                     binding,
                     result,
                 });
+            }
+            // A projection (for instance last().ok_or(default)) can
+            // consume the walk. Keep the projected value across rounds.
+            if let Some(saved) = &mut plan
+                && let Expr::Match(on, arms) = program.expr(arm.body.tail)
+                && let [only] = program.arms(arms)
+                && on.0.index() > saved.binding
+                && matches!(
+                    analysis.levels[on.0.index()],
+                    Level::Closed { given: true, expr, .. } if matches!(program.expr(expr), Expr::Match(..))
+                )
+                && walk::reads(program, walk::within(program, only.body), saved.binding) == 0
+            {
+                saved.binding = on.0.index();
+                saved.result = program.ctor(only.ctor).owner;
             }
         }
         plan
@@ -89,9 +125,7 @@ impl Plan {
             let fields = program.fields(arm.ctor).len();
             let locals = (0..n).chain(n + 1..n + 1 + fields).map(local).collect();
             if i == self.step {
-                let saved = local(n + fields + self.binding);
-                let args = arguments(program, arm.body).to_vec();
-                entry[i].body.tail = call(program, worker, args, saved);
+                entry[i].body = self.first(program, worker, arm.body);
                 arm.body = self.remaining(program, worker, arm.body, locals);
             } else {
                 arm.body = copy::body(program, arm.body, locals, n + 1 + fields, None);
@@ -99,6 +133,19 @@ impl Plan {
         }
         self.define(program, worker, &arms);
         self.define(program, id, &entry);
+    }
+
+    fn first(&self, program: &mut Program, worker: FnId, mut body: Body) -> Body {
+        body.tail = if let Expr::Match(on, arms) = program.expr(body.tail) {
+            let mut arm = program.arms(arms)[0];
+            arm.body = self.first(program, worker, arm.body);
+            let arms = program.terms.store_arms(&[arm]);
+            program.terms.push(Expr::Match(on, arms))
+        } else {
+            let args = arguments(program, body).to_vec();
+            call(program, worker, args, local(self.binding))
+        };
+        body
     }
 
     fn remaining(
@@ -109,19 +156,23 @@ impl Plan {
         mut locals: Vec<Atom>,
     ) -> Body {
         let saved = local(program.params(worker).len() - 1);
-        let mut scope = Scope::at(locals.len() + 1);
-        for (at, expr) in program
-            .bindings(body.bindings)
-            .to_vec()
-            .into_iter()
-            .enumerate()
-        {
-            let value = if at == self.binding {
+        let mut scope = Scope::at(locals.len() + usize::from(locals.len() <= self.binding));
+        for expr in program.bindings(body.bindings).to_vec().into_iter() {
+            let value = if locals.len() == self.binding {
                 saved
             } else {
                 copy::expr(program, expr, &locals, &mut scope, None)
             };
             locals.push(value);
+        }
+        if let Expr::Match(on, arms) = program.expr(body.tail) {
+            let mut arm = program.arms(arms)[0];
+            let on = locals[on.0.index()];
+            locals.extend((0..program.fields(arm.ctor).len()).map(|i| local(scope.level + i)));
+            arm.body = self.remaining(program, worker, arm.body, locals);
+            let arms = program.terms.store_arms(&[arm]);
+            let tail = program.terms.push(Expr::Match(on, arms));
+            return program.terms.store_body(&scope.bindings, tail);
         }
         let args = arguments(program, body)
             .iter()
@@ -156,4 +207,24 @@ fn call(program: &mut Program, id: FnId, mut args: Vec<Atom>, saved: Atom) -> Ex
     args.push(saved);
     let args = program.terms.store_atoms(args.into_iter());
     program.terms.push(Expr::Call(id, args))
+}
+
+fn closed_match(program: &Program, analysis: &Analysis<'_>, expr: ExprId) -> Level {
+    let mut given = false;
+    let mut work = false;
+    for id in walk::nested(program, [expr]) {
+        if let Expr::Call(f, _) = program.expr(id)
+            && !analysis.pure[f.index()]
+        {
+            return Level::Open;
+        }
+        for atom in walk::operands(program, id) {
+            if atom.0.index() < analysis.levels.len()
+                && !analysis.all_closed(&[atom], &mut work, &mut given)
+            {
+                return Level::Open;
+            }
+        }
+    }
+    Level::Closed { expr, work, given }
 }

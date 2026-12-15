@@ -101,3 +101,53 @@ fn keeps_changing_inputs_and_transitive_effects_in_the_loop() {
         assert_eq!(p.functions().len(), count);
     }
 }
+
+#[test]
+fn product_matches_do_not_hide_a_fixed_input() {
+    let mut library = Library::new();
+    let score = score(&mut library, Input::Fixed);
+    let Library {
+        mut program,
+        nat,
+        zero,
+        add,
+        ..
+    } = library;
+    let wrapper = program.declare_type("Wrapped");
+    program.define_type(wrapper, &[crate::constructor("Wrap", &[nat])]);
+    let wrap = program.ctor_at(wrapper, 0);
+    let walk = program.declare("walk", &[nat, nat, nat], nat);
+    program.define(walk, |b, args| {
+        b.match_(args[0], nat, |b, ctor, fields| {
+            if ctor == zero {
+                return args[1];
+            }
+            let acc = b.con(wrap, &[args[1]]);
+            b.match_(acc, wrapper, |b, _, a| {
+                let value = b.call(score, &[args[2]]);
+                let wrapped = b.con(wrap, &[value]);
+                b.match_(wrapped, wrapper, |b, _, v| {
+                    let sum = b.call(add, &[a[0], v[0]]);
+                    b.call(walk, &[fields[0], sum, args[2]])
+                })
+            })
+        })
+    });
+    program.set_entry(walk);
+    let original = program.clone();
+    invariant::lift(&mut program);
+    validate(&program).unwrap();
+    let worker = named(&program, "walk.invariant");
+    assert_eq!(calls_to(&program, worker, score), 0);
+    for i in [0, 1, 4] {
+        let args = vec![
+            crate::tests::nat(&program, nat, i),
+            crate::tests::nat(&program, nat, 1),
+            crate::tests::nat(&program, nat, 2),
+        ];
+        assert_eq!(
+            run(&program, walk, args.clone(), &mut vec![]),
+            run(&original, walk, args, &mut vec![])
+        );
+    }
+}
