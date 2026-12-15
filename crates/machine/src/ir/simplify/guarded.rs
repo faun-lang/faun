@@ -124,22 +124,46 @@ impl Walk<'_> {
         }
     }
 
+    fn record(
+        &mut self,
+        Comparison {
+            relation,
+            left,
+            right,
+        }: Comparison,
+        holds: bool,
+    ) {
+        self.found.push(Found {
+            relation,
+            left,
+            right,
+            holds,
+        });
+        // A nonempty suffix proves its starting index is in bounds.
+        if !holds
+            && relation == Relation::Equal
+            && self.constants[right.index()] == Some(0)
+            && let Some(Op::Binary {
+                op: Binary::Monus,
+                left: len,
+                right: at,
+            }) = self.wrote.op(left)
+        {
+            self.found.push(Found {
+                relation: Relation::Less,
+                left: self.same[at.index()],
+                right: self.same[len.index()],
+                holds: true,
+            });
+        }
+    }
+
     fn branch(&mut self, condition: ValueId, arms: [RegionId; 2], results: &[ValueId]) {
         let compared = self.comparisons[condition.index()];
         for (arm, holds) in arms.into_iter().zip([true, false]) {
             let depth = self.found.len();
-            if let Some(Comparison {
-                relation,
-                left,
-                right,
-            }) = compared
-            {
-                self.found.push(Found {
-                    relation,
-                    left,
-                    right,
-                    holds,
-                });
+            if let Some(comparison) = compared {
+                self.record(comparison, holds);
             }
             self.region(arm);
             self.found.truncate(depth);
