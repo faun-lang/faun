@@ -1,7 +1,10 @@
 //! A counted walk adding a fixed natural to its state can multiply once.
-//! Run after invariant lifting, which can supply the fixed addend.
+//! Invariant lifting can supply the addend. Unread parameters can
+//! expose a range fold whose index is only passed around.
 
-use crate::{Atom, Body, Expr, FnId, Operation, Program, arithmetic, facts::Recognised, walk};
+use crate::{
+    Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, arithmetic, facts::Recognised, walk,
+};
 
 pub(super) fn reduce(p: &mut Program) {
     let known = p.recognised().clone();
@@ -9,10 +12,7 @@ pub(super) fn reduce(p: &mut Program) {
         if !known.is_recognised(id)
             && let Some(sum) = repeated(p, &known, id)
         {
-            p.define(id, |b, a| {
-                let product = b.call(sum.mul, &[a[sum.count], a[sum.by]]);
-                b.call(sum.add, &[a[sum.state], product])
-            });
+            sum.replace(p, id);
         }
     }
 }
@@ -23,6 +23,38 @@ struct Sum {
     by: usize,
     add: FnId,
     mul: FnId,
+    step: Body,
+}
+
+impl Sum {
+    fn replace(self, p: &mut Program, id: FnId) {
+        if self.by < p.params(id).len() {
+            p.define(id, |b, a| {
+                let product = b.call(self.mul, &[a[self.count], a[self.by]]);
+                b.call(self.add, &[a[self.state], product])
+            });
+            return;
+        }
+        // Keep computation of a local addend inside the nonempty arm.
+        // The product takes the sum's slot, and the tail adds the seed.
+        let body = p.function(id).body().unwrap();
+        let sum = *p.bindings(self.step.bindings).last().unwrap();
+        let product = p.params(id).len() + self.step.bindings.len();
+        let result = p.terms.rewrite(body, &mut |terms, expr| {
+            let (f, args) = if expr == sum {
+                (self.mul, [self.count, self.by])
+            } else if expr == self.step.tail {
+                (self.add, [self.state, product])
+            } else {
+                return None;
+            };
+            Some(Expr::Call(
+                f,
+                terms.store_atoms(args.into_iter().map(|i| Atom(Local::at(i)))),
+            ))
+        });
+        p.replace_body(id, result);
+    }
 }
 
 fn repeated(p: &Program, known: &Recognised, id: FnId) -> Option<Sum> {
@@ -38,12 +70,13 @@ fn repeated(p: &Program, known: &Recognised, id: FnId) -> Option<Sum> {
     if !done.body.bindings.is_empty() || state == count || p.function(id).result != ty {
         return None;
     }
-    let (add, by) = advance(p, id, step.body, count, state)?;
-    if known.operations[add.index()] != Some(Operation::Add)
-        || by == count
-        || by == state
-        || by >= p.params(id).len()
-    {
+    let (one, prefix) = p.bindings(step.body.bindings).split_last()?;
+    let changing = [count, state, p.params(id).len()];
+    if !fixed(p, known, prefix, changing) {
+        return None;
+    }
+    let (add, by) = advance(p, id, step.body, *one, count, state)?;
+    if known.operations[add.index()] != Some(Operation::Add) || changing.contains(&by) {
         return None;
     }
     let mul = known.operation_over(p, Operation::Mul, &[ty, ty], ty)?;
@@ -53,15 +86,31 @@ fn repeated(p: &Program, known: &Recognised, id: FnId) -> Option<Sum> {
         by,
         add,
         mul,
+        step: step.body,
     })
 }
 
-// The predecessor and the sum are the only new locals. Check every
-// argument on the back edge, including the one supplying the addend.
-fn advance(p: &Program, id: FnId, body: Body, count: usize, state: usize) -> Option<(FnId, usize)> {
-    let &[one] = p.bindings(body.bindings) else {
-        return None;
-    };
+// Every binding can depend on earlier fixed bindings. Reject reads of
+// the countdown, its predecessor and the state, even indirectly.
+fn fixed(p: &Program, known: &Recognised, prefix: &[ExprId], changing: [usize; 3]) -> bool {
+    prefix.iter().all(|&expr| match p.expr(expr) {
+        Expr::Static(_) => true,
+        Expr::Call(f, args) if known.operations[f.index()].is_some() => p
+            .atoms(args)
+            .iter()
+            .all(|a| !changing.contains(&a.0.index())),
+        _ => false,
+    })
+}
+
+fn advance(
+    p: &Program,
+    id: FnId,
+    body: Body,
+    one: ExprId,
+    count: usize,
+    state: usize,
+) -> Option<(FnId, usize)> {
     let Expr::Call(add, operands) = p.expr(one) else {
         return None;
     };
@@ -76,7 +125,7 @@ fn advance(p: &Program, id: FnId, body: Body, count: usize, state: usize) -> Opt
         let expected = if at == count {
             base
         } else if at == state {
-            base + 1
+            base + body.bindings.len()
         } else {
             at
         };
