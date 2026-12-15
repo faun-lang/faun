@@ -1376,7 +1376,11 @@ impl Rewrite<'_> {
             return None;
         }
         if self.inlining.as_ref()?.breaks_cycle(called) {
-            self.short_fold(called, args)?;
+            let body = self.short_fold(called, args)?;
+            self.inlining
+                .as_mut()?
+                .callee(self.program, called, self.inline_depth)?;
+            return Some(body);
         }
         self.inlining
             .as_mut()?

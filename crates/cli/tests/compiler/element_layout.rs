@@ -79,7 +79,7 @@ fn write_gathering_program(
       symbols = gather(1000000, 1, [])
       printed = host.println!("${{symbols.fold(0, |total, symbol| {weighed})}}")
       waited = host.stdin.read!(1)
-      host.exit!(if symbols.len() == 1000000 then 0 else 1)
+      host.exit!(if symbols.len() == 1000000 & symbols.get(999999).is_ok() then 0 else 1)
     )
 "#
     )
@@ -171,6 +171,8 @@ fn small_tags_pack_tightly() {
     );
 }
 
+// Read individual elements too. A fold and a length query alone can
+// now fuse away the very buffers whose layouts these tests inspect.
 const APART: &str = r#"
     small : Nat -> List(Nat)
     small(n) -> List.range(n).map(|i| i % 16)
@@ -182,7 +184,7 @@ const APART: &str = r#"
       n = 40 + host.args.len()
       a = small(n)
       b = large(n)
-      printed = host.println!("${a.fold(0, |s, x| s + x)} ${a.len()} ${b.fold(0, |s, x| s + x)} ${b.len()}")
+      printed = host.println!("${a.fold(0, |s, x| s + x)} ${a.get(n / 2)} ${b.fold(0, |s, x| s + x)} ${b.get(n / 2)}")
       host.exit!(0)
     )
 "#;
@@ -200,7 +202,7 @@ const PAIRS_APART: &str = r#"
       (c, d) = List.range(n).fold((2, 1), |(c, d), i| (c * 3 + d, d * 2 + i))
       e = small(n)
       f = large(n)
-      printed = host.println!("${a} ${b} ${c % 1000} ${d % 1000} ${e.fold(0, |s, x| s + x)} ${e.len()} ${f.fold(0, |s, x| s + x) % 1000}")
+      printed = host.println!("${a} ${b} ${c % 1000} ${d % 1000} ${e.fold(0, |s, x| s + x)} ${e.get(n / 2).ok_or(16)} ${f.fold(0, |s, x| s + x) % 1000}")
       host.exit!(0)
     )
 "#;
@@ -215,7 +217,7 @@ fn separate_pairs_keep_own_layout() {
         written: expected,
     } = run_file(&package.entry(), &[]);
     assert_eq!(status, 0);
-    assert_eq!(expected, "7 13 727 62 276 41 81\n");
+    assert_eq!(expected, "7 13 727 62 276 4 81\n");
     for target in ["x86_64-linux", "wasm32-wasi"] {
         let Ran {
             status,
