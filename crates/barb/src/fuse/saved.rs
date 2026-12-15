@@ -128,6 +128,8 @@ impl Site<'_> {
             expr
         };
         let n = locals.len();
-        copy::body(p, body, locals, n, Some(&mut edit))
+        let exposed = copy::body(p, body, locals.clone(), n, Some(&mut edit));
+        // Drop the alias returned for the producer so fusion sees its sole reader.
+        copy::body(p, exposed, locals, n, None)
     }
 }

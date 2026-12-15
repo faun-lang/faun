@@ -103,10 +103,7 @@ pub(super) fn expr(
         }
     };
     let copied = edit.map_or(copied, |edit| edit(program, scope, id, copied));
-    match copied {
-        Expr::Atom(value) => value,
-        _ => push(program, scope, copied),
-    }
+    push(program, scope, copied)
 }
 
 /// Write an expression down as the next binding, answering its local.
