@@ -5,6 +5,8 @@
 //! computation worth lifting. The budgets limit compile time. The constants
 //! pass decides how to evaluate the resulting definitions.
 
+pub(super) mod invariant;
+
 use super::program::FunctionBody;
 use std::collections::HashMap;
 
@@ -104,20 +106,7 @@ impl Lifter {
     ) -> Option<(Vec<Root>, Vec<Closing>)> {
         let body = program.function(id).body()?;
         let params = program.params(id).len();
-        let mut analysis = Analysis {
-            pure: &self.pure,
-            levels: (0..params)
-                .map(|at| {
-                    if given.contains(&at) {
-                        Level::Given
-                    } else {
-                        Level::Open
-                    }
-                })
-                .collect(),
-            roots: Vec::new(),
-            calls: Vec::new(),
-        };
+        let mut analysis = Analysis::new(&self.pure, params, |at| given.contains(&at));
         analysis.body(program, body);
         Some((analysis.roots, analysis.calls))
     }
@@ -313,7 +302,18 @@ struct Root {
     given: bool,
 }
 
-impl Analysis<'_> {
+impl<'a> Analysis<'a> {
+    fn new(pure: &'a [bool], count: usize, given: impl Fn(usize) -> bool) -> Self {
+        Self {
+            pure,
+            levels: (0..count)
+                .map(|at| if given(at) { Level::Given } else { Level::Open })
+                .collect(),
+            roots: Vec::new(),
+            calls: Vec::new(),
+        }
+    }
+
     fn expr_of(&self, level: usize) -> ExprId {
         match self.levels[level] {
             Level::Closed { expr, .. } => expr,

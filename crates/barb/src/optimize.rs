@@ -170,6 +170,7 @@ const SIMPLIFICATION: &[Pass] = &[
     ("entered", super::entered::entered),
     ("simplify", super::normalize::simplify),
     ("absorbing", super::absorbing::stop),
+    ("invariants", super::lift::invariant::lift),
 ];
 
 const SPECIALIZATION: &[Pass] = &[
