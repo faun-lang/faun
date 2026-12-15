@@ -1,6 +1,7 @@
 //! A deliberately small, bounded schedule, not a fixed-point optimizer,
 //! and what lowering for a target makes of what it leaves.
 
+use super::split::CountedSequences;
 use std::cell::OnceCell;
 
 use super::{
@@ -99,7 +100,7 @@ pub fn optimize(program: Program, target: &Target) -> Optimized {
 }
 
 /// Run [`optimize`] and lend each intermediate program to the observer.
-/// The observer sees the target-independent passes before target specialization.
+/// The observer sees the passes before target lowering.
 ///
 /// # Panics
 /// Panics for invalid input, as [`optimize`] does.
@@ -113,7 +114,7 @@ pub fn optimize_watched(
     if !target.floats {
         program.leave_without_floats();
     }
-    run(&mut program, watch);
+    run(&mut program, target.counted().sequences, watch);
     lowered(program, target)
 }
 
@@ -170,7 +171,9 @@ const SIMPLIFICATION: &[Pass] = &[
     ("sink", super::sink::sink),
     ("entered", super::entered::entered),
     ("simplify", super::normalize::simplify),
-    ("branches", super::fuse::branches::fuse),
+];
+
+const LOOPS: &[Pass] = &[
     ("absorbing", super::absorbing::stop),
     ("invariants", super::lift::invariant::lift),
 ];
@@ -203,20 +206,38 @@ fn slices(program: &mut Program) {
     }
 }
 
-fn passes() -> impl Iterator<Item = Pass> {
-    [RECOGNITION, SIMPLIFICATION, SPECIALIZATION, CLEANUP]
-        .into_iter()
-        .flatten()
+fn passes(sequences: CountedSequences) -> impl Iterator<Item = Pass> {
+    let branches: Pass = (
+        "branches",
+        match sequences {
+            CountedSequences::Preserve => super::fuse::branches::compact,
+            CountedSequences::Rewrite => super::fuse::branches::fuse,
+        },
+    );
+    RECOGNITION
+        .iter()
+        .chain(SIMPLIFICATION)
         .copied()
+        .chain([branches])
+        .chain(
+            [LOOPS, SPECIALIZATION, CLEANUP]
+                .into_iter()
+                .flatten()
+                .copied(),
+        )
 }
 
 /// Pass names in execution order, as reported by [`optimize_watched`].
 pub fn pass_names() -> impl Iterator<Item = &'static str> {
-    passes().map(|(name, _)| name)
+    passes(CountedSequences::Rewrite).map(|(name, _)| name)
 }
 
-fn run(program: &mut Program, watch: &mut dyn FnMut(&'static str, &Program)) {
-    for (name, transform) in passes() {
+fn run(
+    program: &mut Program,
+    sequences: CountedSequences,
+    watch: &mut dyn FnMut(&'static str, &Program),
+) {
+    for (name, transform) in passes(sequences) {
         transform(program);
         watch(name, program);
     }
@@ -226,5 +247,5 @@ fn run(program: &mut Program, watch: &mut dyn FnMut(&'static str, &Program)) {
 /// saved expression IDs and body handles. Declaration and constant IDs survive.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn schedule(program: &mut Program) {
-    run(program, &mut |_, _| {});
+    run(program, CountedSequences::Rewrite, &mut |_, _| {});
 }

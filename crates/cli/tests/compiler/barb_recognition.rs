@@ -263,11 +263,10 @@ fn float_sign_keeps_signed_zero() {
     }
 }
 
-fn tree_roles(name: &str) -> Vec<barb::TreeRole> {
+fn tree_roles(name: &str, target: &dyn Target) -> Vec<barb::TreeRole> {
     let path = support::ratchet_program(name).join("main.fn");
-    let program =
-        faun_frontend::lower_to_barb(&path, &faun_driver::platform(&X86_64_LINUX)).unwrap();
-    let optimized = faun_driver::optimize(program, &X86_64_LINUX);
+    let program = faun_frontend::lower_to_barb(&path, &faun_driver::platform(target)).unwrap();
+    let optimized = faun_driver::optimize(program, target);
     let (program, facts) = (optimized.program(), optimized.facts());
     program
         .function_ids()
@@ -276,9 +275,9 @@ fn tree_roles(name: &str) -> Vec<barb::TreeRole> {
 }
 
 #[test]
-fn a_single_fold_needs_no_tree() {
-    for name in ["binary-trees", "bintrees"] {
-        let roles = tree_roles(name);
+fn private_folds_need_no_tree() {
+    for name in ["binary-trees", "bintrees", "tree", "interp"] {
+        let roles = tree_roles(name, &X86_64_LINUX);
         assert!(!roles.contains(&barb::TreeRole::Builder));
         assert!(!roles.contains(&barb::TreeRole::Reader));
     }
@@ -286,8 +285,8 @@ fn a_single_fold_needs_no_tree() {
 
 #[test]
 fn tree_facts_name_builder_and_reader() {
-    // This tree survives because several passes read it.
-    let roles = tree_roles("tree");
+    // The small target keeps the loop over the tree.
+    let roles = tree_roles("tree", &faun_mos6502::Mos6502Sim65);
     assert!(roles.contains(&barb::TreeRole::Builder));
     assert!(roles.contains(&barb::TreeRole::Reader));
 }

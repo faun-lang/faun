@@ -451,8 +451,9 @@ fn record_is_returned_as_its_fields() {
         )
         ",
     );
-    let span = emitted.function("span");
-    assert_eq!(span.params(), &[Class::Address]);
+    let span = emitted.function("build+span");
+    assert_eq!(span.params().len(), 2);
+    assert!(!span.params().contains(&Class::Address));
     assert_eq!(span.returns(), &[bounded(u64::from(u32::MAX)); 3]);
     assert_eq!(
         span.count(Pattern::CallPrefix("nat.allocate")),
