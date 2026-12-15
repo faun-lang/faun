@@ -492,6 +492,51 @@ impl Library {
         }
     }
 
+    pub(super) fn consuming_sum(&self, p: &mut Program) -> Option<FunctionId> {
+        let add = self.get(Helper::Add)?;
+        if self.small_paths == SmallPaths::Call {
+            return None;
+        }
+        let f = declare(p, "nat.take_sum", &[A, A], &[A]);
+        p.define(f, |b, args| {
+            let sum = b.call_one(add, args);
+            self.release_value(b, args[1]);
+            self.release_value(b, args[0]);
+            b.ret(&[sum]);
+        });
+        Some(f)
+    }
+
+    // The carry and either tag lead to the same call. On the other path
+    // both operands are immediate, so neither has a claim to release.
+    pub(super) fn take_sum(
+        b: &mut Builder<'_>,
+        helper: FunctionId,
+        a: ValueId,
+        c: ValueId,
+    ) -> ValueId {
+        let x = b.convert(W, a);
+        let y = b.convert(W, c);
+        let sum = add(b, x, y);
+        let over = lt(b, sum, x);
+        let both = b.binary(Binary::Or, x, y);
+        let named = is_object(b, both);
+        let named = b.convert(W, named);
+        let slow = add(b, named, over);
+        b.if_(
+            slow,
+            &[A],
+            |b| {
+                let result = b.call_one(helper, &[a, c]);
+                b.yield_(&[result]);
+            },
+            |b| {
+                let result = b.convert(A, sum);
+                b.yield_(&[result]);
+            },
+        )[0]
+    }
+
     /// Inlining saves a call, which is most of the work for a loop counter.
     pub(super) fn inline(
         &self,
