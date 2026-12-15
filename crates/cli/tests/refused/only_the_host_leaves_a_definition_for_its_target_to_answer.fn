@@ -6,6 +6,6 @@ fd_put! : (U32, List(U8)) => Nat
 
 main! : Host => []
 main!(host) -> (
-  went = fd_put!(U32.of_nat(1), "written\n".to_utf8())
+  went = fd_put!(U32.wrap(1), "written\n".to_utf8())
   host.exit!(0)
 )

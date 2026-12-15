@@ -300,4 +300,4 @@ written([Ok(piece), *rest], empty, out) -> written(rest, 0, counted(empty, out).
 # are any.
 counted : (Nat, List(U8)) -> List(U8)
 counted(0, out) -> out
-counted(empty, out) -> out.append('0' + U8.of_nat(empty))
+counted(empty, out) -> out.append('0' + U8.wrap(empty))

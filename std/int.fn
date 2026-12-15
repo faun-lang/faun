@@ -196,7 +196,7 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   # Feeds the integer's sign, then its distance from zero, to the hasher, and
   # returns the hasher.
   hash_into : (Int, h) -> h where Hasher(h)
-  hash_into(a, hasher) -> hasher.write_u64(U64.of_nat(is_negative(a).to_nat())).write_u64(U64.of_nat(abs(a)))
+  hash_into(a, hasher) -> hasher.write_u64(U64.wrap(is_negative(a).to_nat())).write_u64(U64.wrap(abs(a)))
 )
 
 difference : (Nat, Nat) -> Int

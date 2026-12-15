@@ -56,7 +56,7 @@ put({out, bits, count}, value, width) -> flush({out, bits: bits + value.shift_le
 
 # Every whole byte moved to `out`.
 flush : Writer -> Writer
-flush({out, bits, count}) if count >= 8 then flush({out: out.append(U8.of_nat(bits % 256)), bits: bits / 256, count: count - 8})
+flush({out, bits, count}) if count >= 8 then flush({out: out.append(U8.wrap(bits % 256)), bits: bits / 256, count: count - 8})
 flush(writer) -> writer
 
 # The low `length` bits of `code` in the other order: a Huffman code is
@@ -155,7 +155,7 @@ compress(input) -> (
   chains = {head: List.repeat(0, hashes), prev: List.repeat(0, input.len())}
   header = put({out: [], bits: 0, count: 0}, 3, 3)
   {out, bits, count} = compress_from(input, chains, 0, header)
-  if count > 0 then out.append(U8.of_nat(bits)) else out
+  if count > 0 then out.append(U8.wrap(bits)) else out
 )
 
 # --- Decompression ---
@@ -197,7 +197,7 @@ symbols : (List(U8), Nat, List(U8)) -> Result(List(U8), InflateError)
 symbols(input, at, out) -> (
   if at > input.len() * 8 + 64 return Err(BadBlock)
   (symbol, after) = literal_symbol(input, at)
-  if symbol < 256 return symbols(input, after, out.append(U8.of_nat(symbol)))
+  if symbol < 256 return symbols(input, after, out.append(U8.wrap(symbol)))
   if symbol == 256 return Ok(out)
   if symbol > 285 return Err(BadSymbol)
   l = symbol - 257
@@ -240,7 +240,7 @@ blocks(input, at, out) -> (
 # CRC-32 as zlib computes it, through a table of 256.
 crc32 : List(U8) -> U32
 crc32(bytes) -> (
-  table = List.range(256).map(|n| crc_entry(U32.of_nat(n), 8))
+  table = List.range(256).map(|n| crc_entry(U32.wrap(n), 8))
   !bytes.fold(0xffffffff, |register, byte| table.get((register ^ U32.of_u8(byte)).to_nat() & 0xff).ok_or(0) ^ register.shift_right(8))
 )
 

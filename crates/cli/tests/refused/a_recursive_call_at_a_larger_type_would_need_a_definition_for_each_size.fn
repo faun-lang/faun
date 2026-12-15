@@ -5,4 +5,4 @@ nest(_, 0) -> 0
 nest(x, n) -> 1 + nest([x], n - 1)
 
 main! : Host => []
-main!(host) -> host.exit!(U8.of_nat(nest(0, 3)))
+main!(host) -> host.exit!(U8.wrap(nest(0, 3)))

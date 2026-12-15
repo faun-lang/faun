@@ -47,7 +47,7 @@ fn preserves_values_across_list_layouts() {
              main! : Host => []
              main!(host) -> (
                n = host.argument_count % 4
-               host.exit!(U8.of_nat(held({first}(n)) + held({second}(n)) * 2))
+               host.exit!(U8.wrap(held({first}(n)) + held({second}(n)) * 2))
              )
 
              {KINDS}"
@@ -125,7 +125,7 @@ fn preserves_effect_order_in_recursive_walks() {
          main!(host) -> (
            tried = counted!(host.stdout, host.argument_count)
            answer = tried.ok_or(99)
-           host.exit!(U8.of_nat(answer))
+           host.exit!(U8.wrap(answer))
          )",
     )
     .expect("a program walking by recursion");
@@ -148,7 +148,7 @@ fn reads_optional_greeting_argument() {
          main!(host) -> (
            name = Str.from_utf8(host.args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            host.println!(\"Hello, ${name}!\")
-           host.exit!(U8.of_nat(host.argument_count))
+           host.exit!(U8.wrap(host.argument_count))
          )",
     )
     .expect("a program reading its arguments");
@@ -215,7 +215,7 @@ fn keeps_argument_strings_distinct_from_number_lists() {
            name = Str.from_utf8(host.args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            sizes = [name.len(), host.argument_count]
            host.println!(\"Hello, ${name}!\")
-           host.exit!(U8.of_nat((sizes.len() + sizes.sum()) % 8))
+           host.exit!(U8.wrap((sizes.len() + sizes.sum()) % 8))
          )",
     )
     .expect("a program reading its arguments");
@@ -278,7 +278,7 @@ fn builds_recursive_lists_in_constant_stack() {
            xs = List.range({length} + host.argument_count - 1)
            (last, totals) = running(odd(xs), 0)
            both = doubled(xs).len() + totals.len()
-           host.exit!(U8.of_nat((both + last) % 100))
+           host.exit!(U8.wrap((both + last) % 100))
          )"
     );
     let program = read(&text).expect("the walks compile");
@@ -381,7 +381,7 @@ fn runs_nested_walks_in_constant_stack() {
            count = {rounds} + host.argument_count - 1
            two = marked(count) + first_past(count, count - 2)
            three = nested(count) + skipping(count)
-           host.exit!(U8.of_nat((two + three) % 100))
+           host.exit!(U8.wrap((two + three) % 100))
          )"
     );
     let program = read(&text).expect("the walks compile");
@@ -582,12 +582,12 @@ fn runs_animated_lights_example() {
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
-           cell = U8.of_nat(host.argument_count % 2)
+           cell = U8.wrap(host.argument_count % 2)
            row = [cell, 1, cell]
            next = row.map2(row_sums(row), |current, total| next_light(current, total - current))
            ordinary = next.count(|light| light == 1)
            stuck = corner_row(next, True).count(|light| light == 1)
-           host.exit!(U8.of_nat(ordinary * 10 + stuck))
+           host.exit!(U8.wrap(ordinary * 10 + stuck))
     )",
     );
     let program = read(&kernel).expect("the day 18 row kernel compiles");
@@ -644,7 +644,7 @@ fn replaces_overlapping_molecule_matches() {
            rule = Rule(\"AA\".to_utf8(), \"B\".to_utf8())
            made = replace_each(rule, [], List.repeat('A', count), [])
            valid = made.all(|molecule| molecule.len() == count - 1 & molecule.count(|byte| byte == 'B') == 1)
-           host.exit!(U8.of_nat(valid.select(made.len(), 99) % 256))
+           host.exit!(U8.wrap(valid.select(made.len(), 99) % 256))
     )",
     );
     let program = read(&kernel).expect("the day 19 replacement kernel compiles");
@@ -724,7 +724,7 @@ fn orders_molecule_search_by_estimated_cost() {
          main!(host) -> (
            queue = List.range(6).fold(Empty, |queue, at|
              merge_work(Queued((at + host.argument_count) % 6, at, [], Empty, Empty), queue))
-           host.exit!(U8.of_nat(ordered(queue, 0, 6).select(0, 1)))
+           host.exit!(U8.wrap(ordered(queue, 0, 6).select(0, 1)))
          )",
     );
     let program = read(&text).expect("the medicine queue compiles");

@@ -272,7 +272,7 @@ fn natural_split_into_words_leaves_no_division_unread() {
 
         whole_bytes : (List(U8), Nat, Nat) -> Writer
         whole_bytes(out, bits, count)
-          if count >= 8 then whole_bytes(out.append(U8.of_nat(bits % 256)), bits / 256, count - 8)
+          if count >= 8 then whole_bytes(out.append(U8.wrap(bits % 256)), bits / 256, count - 8)
           else {out, bits, count}
 
         walk : (Nat, Nat, Writer) -> Writer

@@ -150,7 +150,7 @@ Header : {
   compress : (Header, List(U8), Level) -> List(U8)
   compress(header, data, level) -> (
     (a, b, c, d) = crc32(data).le_bytes()
-    (e, f, g, h) = U32.of_nat(data.len()).le_bytes()
+    (e, f, g, h) = U32.wrap(data.len()).le_bytes()
     header.to_bytes(level).concat(deflate(data, level)).concat([a, b, c, d, e, f, g, h])
   )
   expect (
@@ -169,9 +169,9 @@ Header : {
       1 then 4
       _ then 0
     )
-    fixed = [0x1f, 0x8b, 8, U8.of_nat(flags), a, b, c, d, slowest, os_byte(os)]
+    fixed = [0x1f, 0x8b, 8, U8.wrap(flags), a, b, c, d, slowest, os_byte(os)]
     extra_bytes = extra is (
-      Ok(field) then [U8.of_nat(field.len() % 256), U8.of_nat(field.len() / 256)].concat(field)
+      Ok(field) then [U8.wrap(field.len() % 256), U8.wrap(field.len() / 256)].concat(field)
       Err(_) then []
     )
     fixed.concat(extra_bytes).concat(zero_ended(name)).concat(zero_ended(comment))
@@ -248,7 +248,7 @@ member_at(input, at) -> (
   (data, end) = inflate_from(input, start).map_err(refused)?
   if end + 8 > input.len() return Err(Truncated)
   if word(input, end) != crc32(data) return Err(ChecksumMismatch)
-  if word(input, end + 4) != U32.of_nat(data.len()) return Err(LengthMismatch)
+  if word(input, end + 4) != U32.wrap(data.len()) return Err(LengthMismatch)
   Ok(({header, data}, end + 8))
 )
 
@@ -382,7 +382,7 @@ os_of(number) -> number is (
   _ then Unknown
 )
 
-expect List.range(14).all(|n| os_byte(os_of(U8.of_nat(n))) == U8.of_nat(n))
+expect List.range(14).all(|n| os_byte(os_of(U8.wrap(n))) == U8.wrap(n))
 expect os_of(200) == Unknown
 
 # Every way a member is rejected, each from a good one changed.
@@ -410,7 +410,7 @@ expect (
 
 # Every input at every level reads back, and as one file when joined.
 expect (
-  inputs = [[], "a".to_utf8(), List.range(1000).map(|i| U8.of_nat(i * i % 251)), List.repeat(U8.of_nat(7), 600)]
+  inputs = [[], "a".to_utf8(), List.range(1000).map(|i| U8.wrap(i * i % 251)), List.repeat(U8.wrap(7), 600)]
   file = [0, 1, 6, 9].flat_map(|n| inputs.map(|input| compress(input, Level.of_nat(n)))).flatten()
   [0, 1, 6, 9].all(|n| inputs.all(|input| decompress(compress(input, Level.of_nat(n))) == Ok(input)))
     & decompress(file) == Ok(inputs.flatten().concat(inputs.flatten()).concat(inputs.flatten()).concat(inputs.flatten()))

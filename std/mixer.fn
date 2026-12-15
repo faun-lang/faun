@@ -23,8 +23,8 @@ Mixer : U64.(
   write_bytes : (Mixer, List(U8)) -> Mixer
   write_bytes(mixer, bytes) ->
     bytes.fold(
-      write_u64(mixer, U64.of_nat(bytes.len())),
-      |fed, byte| write_u64(fed, U64.of_nat(byte.to_nat())),
+      write_u64(mixer, U64.wrap(bytes.len())),
+      |fed, byte| write_u64(fed, U64.wrap(byte.to_nat())),
     )
   expect mixer_finish(mixer_seeded(0).write_bytes([1]).write_bytes([2])) != mixer_finish(mixer_seeded(0).write_bytes([1, 2]))
 )

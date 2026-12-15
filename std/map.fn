@@ -373,4 +373,4 @@ indexed([Removed, *rest], position, index, room, seed) -> indexed(rest, position
 # free place from the one `digest` names.
 placed : (List(U64), Nat, U64, Nat) -> List(U64)
 placed(index, room, digest, position) ->
-  index.put(free_from(index, room, bucket_of(digest, room)), U64.of_nat(position + 1))
+  index.put(free_from(index, room, bucket_of(digest, room)), U64.wrap(position + 1))

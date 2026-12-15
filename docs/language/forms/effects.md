@@ -197,7 +197,7 @@ do. Its type, `[]`, says that nothing follows it, and an entry that returns
 `[]` makes every exit from `main!` an effect and not an implicit status.
 The status is a `U8` because a byte is all that every target keeps: Linux
 reports only the low eight bits. A status computed from a `Nat` says how it
-is reduced, `U8.of_nat(n)`.
+is reduced, `U8.wrap(n)`.
 
 ### Why not reject an effect's result dropped on a line of its own?
 

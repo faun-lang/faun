@@ -81,7 +81,7 @@ fn streams_return_count_or_error() {
            read = host.stdin.read_to_str!()
            text = read.ok_or(\"unreadable\")
            wrote = host.stdout.write_all!(text.to_utf8())
-           host.exit!(U8.of_nat(status(wrote)))
+           host.exit!(U8.wrap(status(wrote)))
          )
 
          status : Result(Nat, IoError) -> Nat
@@ -364,7 +364,7 @@ fn diverging_five_argument_call() {
          count!(host, a, b, c, d, e) -> (
            read = host.stdin.read!(4)
            read is Ok(chunk) else return host.exit!(1)
-           if chunk is Data(bytes) then count!(host, b, c, d, e, a + U16.of_nat(bytes.len()))
+           if chunk is Data(bytes) then count!(host, b, c, d, e, a + U16.wrap(bytes.len()))
            else (
              host.println!((a.to_nat() + b.to_nat() + c.to_nat() + d.to_nat() + e.to_nat()).to_str())
              host.exit!(0)
@@ -397,7 +397,7 @@ fn arm_byte_prints_unchanged() {
         "main! : Host => []
          main!(host) -> (
            n = host.args.len() * 4030 + 1
-           bits = U64.of_nat(n % 512).shift_left(n % 32)
+           bits = U64.wrap(n % 512).shift_left(n % 32)
            kept = if n % 32 < 23 then bits else bits.shift_right(32)
            host.println!(kept.to_nat().to_str())
            host.exit!(0)
@@ -449,7 +449,7 @@ fn shift_operators_match_methods() {
 fn write_shift_program(name: &str, width: u32) -> String {
     let of = |nat: &str| match name {
         "Nat" => nat.to_owned(),
-        _ => format!("{name}.of_nat({nat} % {})", 1_u128 << width),
+        _ => format!("{name}.wrap({nat} % {})", 1_u128 << width),
     };
     format!(
         "differ : (Nat, Nat) -> Nat
@@ -997,7 +997,7 @@ fn open_returns_error_kind() {
          main! : Host => []
          main!(host) -> (
            status = met!(host.files)
-           host.exit!(U8.of_nat(status))
+           host.exit!(U8.wrap(status))
          )
 
          met! : Files => Nat
@@ -1466,7 +1466,7 @@ fn appends_are_linear() {
          main! : Host => []
          main!(host) -> (
            values = built(20000, [])
-           host.exit!(U8.of_nat(values.len() % 256 + values.get(19999).ok_or(9)))
+           host.exit!(U8.wrap(values.len() % 256 + values.get(19999).ok_or(9)))
          )",
     );
     assert_eq!(package.run(), 20000 % 256);
@@ -1487,7 +1487,7 @@ fn first_answer_stops_search() {
          leaves(Succ(n), k) -> leaves(n, 2 * k).concat(leaves(n, 2 * k + 1))
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.of_nat(leaves(60, 7).first().ok_or(0) % 256))",
+         main!(host) -> host.exit!(U8.wrap(leaves(60, 7).first().ok_or(0) % 256))",
     );
     assert_eq!(package.run(), 0);
 }
@@ -1522,7 +1522,7 @@ fn first_answer_stops_walk() {
              leaves(4, 7).find(|n| n > 200) == Err(NotFound),
              !leaves(4, 8).any(|n| n > 200),
            ]
-           host.exit!(U8.of_nat(deep.count(|held| held) * 10 + small.count(|held| held)))
+           host.exit!(U8.wrap(deep.count(|held| held) * 10 + small.count(|held| held)))
          )",
     );
     assert_eq!(package.run(), 56);
@@ -1543,7 +1543,7 @@ fn joins_before_list_are_linear() {
          main! : Host => []
          main!(host) -> (
            values = built(200000, [])
-           host.exit!(U8.of_nat(values.len() % 256 + values.get(0).ok_or(9)))
+           host.exit!(U8.wrap(values.len() % 256 + values.get(0).ok_or(9)))
          )",
     );
     assert_eq!(package.run(), 400_000 % 256);

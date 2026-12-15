@@ -65,7 +65,7 @@ fn self_join_grows_in_place() {
 
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
-          out = grow(List.range(2000).map(|n| U8.of_nat(n % 251)), 3, input.stdin.len())
+          out = grow(List.range(2000).map(|n| U8.wrap(n % 251)), 3, input.stdin.len())
           "${out.len()} ${out.fold(0, |sum, byte| sum + byte.to_nat())} ${out.drop(out.len() - 6)}"
         )
 

@@ -149,7 +149,7 @@ zlib_compress(input, level) -> (
   flags = hint * 64
   check = 31 - (0x78 * 256 + flags) % 31
   (a, b, c, d) = adler32(input).le_bytes()
-  [0x78, U8.of_nat(flags + check)].concat(deflate(input, level)).concat([d, c, b, a])
+  [0x78, U8.wrap(flags + check)].concat(deflate(input, level)).concat([d, c, b, a])
 )
 
 # `input` as a gzip file of one member, with no name and no time, its
@@ -163,7 +163,7 @@ gzip_compress(input, level) -> (
     _ then 0
   )
   (a, b, c, d) = crc32(input).le_bytes()
-  (e, f, g, h) = U32.of_nat(input.len()).le_bytes()
+  (e, f, g, h) = U32.wrap(input.len()).le_bytes()
   [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, extra, 255].concat(deflate(input, level)).concat([a, b, c, d, e, f, g, h])
 )
 
@@ -370,7 +370,7 @@ code_lengths_read(input, total, code, bit, count, lengths) -> (
 codes : (List(U8), Nat, Huffman, Huffman, Nat, List(U8)) -> Result((List(U8), Nat), InflateError)
 codes(input, total, literals, distances, bit, out) -> (
   (symbol, at) = decode(input, total, literals, bit)?
-  if symbol < 256 return codes(input, total, literals, distances, at, out.append(U8.of_nat(symbol)))
+  if symbol < 256 return codes(input, total, literals, distances, at, out.append(U8.wrap(symbol)))
   if symbol == 256 return Ok((out, at))
   length_table.get(symbol - 257) is Ok(length_entry) else return Err(BadCode)
   (length, after_length) = extra(input, total, length_entry, at)?
@@ -438,8 +438,8 @@ expect (
     [],
     "a".to_utf8(),
     "abcabcabcabcabcabcabcabc".to_utf8(),
-    List.range(300).map(|i| U8.of_nat(i * i % 251)),
-    List.repeat(U8.of_nat(7), 600),
+    List.range(300).map(|i| U8.wrap(i * i % 251)),
+    List.repeat(U8.wrap(7), 600),
   ]
   [0, 1, 6, 9].all(|n| inputs.all(|input| inflate(deflate(input, Level.of_nat(n))) == Ok(input)))
 )

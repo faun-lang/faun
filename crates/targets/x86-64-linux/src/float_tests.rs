@@ -707,7 +707,7 @@ fn difference_sign(format: Format, left: u64, right: u64) -> i32 {
 
 fn difference_cases(bits: u16, four: u64, sign: u64) -> [DifferenceCase; 5] {
     use DifferenceLowering::{DirectCompare, Subtract};
-    let neg_zero = format!("F{bits}.of_bits(U{bits}.of_nat({sign}))");
+    let neg_zero = format!("F{bits}.of_bits(U{bits}.wrap({sign}))");
     [
         DifferenceCase::new("4.0 - x".to_owned(), Some(four), None, DirectCompare),
         DifferenceCase::new("0.0 - x".to_owned(), Some(0), None, DirectCompare),

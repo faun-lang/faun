@@ -48,7 +48,7 @@ const SOURCE: &str = r#"
           swapped = swap({a: w, b: v}, n + 1)
           folded = list.fold(v, |acc, x| acc + x)
           listed = [w, v].get(n % 2).ok_or(0)
-          wrapped = U64.of_nat(v % 18446744073709551616) + U64.of_nat(w)
+          wrapped = U64.wrap(v % 18446744073709551616) + U64.wrap(w)
           host.println!("${counts} ${got} ${sum} ${over} ${under} ${least} ${most} ${quotient} ${remainder}")
           host.println!("${stepped} ${picked} ${counted} ${swapped} ${folded} ${listed} ${wrapped}")
           host.exit!(0)
