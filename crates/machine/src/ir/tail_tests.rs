@@ -4,8 +4,8 @@ use super::evaluate::{self, RejectHost};
 use super::natural::{Config, Heap, ReferenceCounts, WordAccess};
 use super::test_support::{BUFFERS, CELLS, no_live_objects, program};
 use super::{
-    Alignment, Binary, BufferSlice, Builder, Class, Exit, FunctionId, Offset, Op, Program, RegionId, Relation,
-    Returns, Slot, ValueId, Width,
+    Alignment, Binary, BufferSlice, Builder, Class, Exit, FunctionId, Offset, Op, Program,
+    RegionId, Relation, Returns, Slot, ValueId, Width,
 };
 
 const WORD: Class = Class::Word;
