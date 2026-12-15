@@ -1178,11 +1178,12 @@ impl Rewrite<'_> {
         self.stands(atom, wrote, scope).then_some(atom)
     }
 
-    /// Sharing a recursive structure would replace two separately allocated
-    /// values with one.
+    /// Equal branches can share a subtree at every depth. Keep linear
+    /// builders separate so each buffer can still grow in place.
     fn shareable(&self, called: FnId) -> bool {
+        let result = self.program.function(called).result;
         self.pure.get(called.index()) == Some(&true)
-            && !self.is_recursive(self.program.function(called).result)
+            && (!self.is_recursive(result) || self.program.branches(result))
     }
 
     fn is_recursive(&self, ty: super::TypeId) -> bool {
