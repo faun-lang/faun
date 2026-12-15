@@ -1,4 +1,5 @@
 mod cleanup;
+mod invariants;
 mod sequences;
 
 use super::budget::{Budget, LimitExceeded};
@@ -63,6 +64,7 @@ fn schedules() -> Vec<(&'static str, Stages)> {
             }
         }),
         ("simplifying", super::normalize::simplify),
+        ("loop invariants", super::lift::invariant::lift),
         ("unread parameters", super::unread::unread),
         ("cleanup", super::cleanup::cleanup),
         ("everything", schedule),
