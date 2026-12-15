@@ -934,24 +934,31 @@ impl RawEncoder {
         self.emit(&[0xD3, 0xC0 | (extension << 3) | dst.low()]);
     }
 
+    fn rorx(&mut self, dst: Reg, src: Reg, bits: u16, by: u8) {
+        // RORX has a separate destination. ROL is shorter in place.
+        let right = by.wrapping_neg();
+        let r = u8::from(!dst.is_extended()) << 7;
+        let b = u8::from(!src.is_extended()) << 5;
+        let w = u8::from(bits == 64) << 7;
+        self.emit(&[
+            0xc4,
+            r | b | 0x43,
+            w | 0x7b,
+            0xf0,
+            modrm(dst, src),
+            right & if bits == 64 { 63 } else { 31 },
+        ]);
+    }
+
     fn rotate_left(&mut self, dst: Reg, src: Reg, bits: u16, by: Option<u8>) {
         self.step();
         if dst != src {
-            // RORX has a separate destination. ROL is shorter in place.
-            let right = by
-                .expect("a separate destination needs a constant")
-                .wrapping_neg();
-            let r = u8::from(!dst.is_extended()) << 7;
-            let b = u8::from(!src.is_extended()) << 5;
-            let w = u8::from(bits == 64) << 7;
-            self.emit(&[
-                0xc4,
-                r | b | 0x43,
-                w | 0x7b,
-                0xf0,
-                modrm(dst, src),
-                right & if bits == 64 { 63 } else { 31 },
-            ]);
+            self.rorx(
+                dst,
+                src,
+                bits,
+                by.expect("a separate destination needs a constant"),
+            );
             return;
         }
         if bits == 16 {
@@ -1073,10 +1080,13 @@ impl RawEncoder {
         self.emit(&displacement);
     }
 
-    fn vex_float(&mut self, dst: Reg, left: Reg, extended: bool, wide: bool) {
+    // Scalar AVX inherits bits above the result from the left input,
+    // including the zero padding in a binary32 word. Only a high right
+    // register needs the three-byte prefix (VEX.B = 0).
+    fn vex_float(&mut self, dst: Reg, left: Reg, right: Option<Reg>, wide: bool) {
         let r = u8::from(!dst.is_extended()) << 7;
         let prefix = ((!u8::from(left) & 15) << 3) | if wide { 3 } else { 2 };
-        if extended {
+        if right.is_some_and(Reg::is_extended) {
             self.emit(&[0xc4, r | 0x41, prefix]);
         } else {
             self.emit(&[0xc5, r | prefix]);
@@ -1091,7 +1101,7 @@ impl RawEncoder {
         }
         self.step();
         let start = self.pool.len();
-        self.vex_float(dst, left, false, wide);
+        self.vex_float(dst, left, None, wide);
         self.emit(&[opcode, (dst.low() << 3) | 5]);
         self.displacement(start)
     }
@@ -1126,7 +1136,7 @@ impl RawEncoder {
         if let Some(right) = right
             && dst != left
         {
-            self.vex_float(dst, left, right.is_extended(), wide);
+            self.vex_float(dst, left, Some(right), wide);
             self.emit(&[float_opcode(float.operation), modrm(dst, right)]);
             return;
         }

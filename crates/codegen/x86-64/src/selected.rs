@@ -517,22 +517,25 @@ pub(crate) fn allocate(
 ) -> Result<crate::machine::Allocated, String> {
     let mut selected = selection::select(source, X86 { system: &*system })?.selected;
     if options.level >= crate::Level::V3 {
-        for inst in selected.instructions.iter_mut() {
-            if inst.opcode == Opcode::RotateLeft
-                && matches!(
-                    inst.immediate,
+        for inst in &mut selected.instructions {
+            // Untie the result only after shared selection has seen the
+            // ordinary opcodes. The encoder can still use the legacy form
+            // if allocation gives the result the left operand's register.
+            inst.opcode = match (inst.opcode, inst.immediate) {
+                (
+                    Opcode::RotateLeft,
                     Immediate::Rotate {
                         bits: 32 | 64,
-                        by: Some(_)
-                    }
-                )
-            {
-                inst.opcode = Opcode::Target(Extra::RotateImmediate);
-            } else if inst.opcode == Opcode::Float
-                && matches!(inst.immediate, Immediate::Float(float) if float.operation.arity() == 2)
-            {
-                inst.opcode = Opcode::Target(Extra::FloatBinary);
-            }
+                        by: Some(_),
+                    },
+                ) => Opcode::Target(Extra::RotateImmediate),
+                (Opcode::Float, Immediate::Float(float))
+                    if float.operation.arity() == 2 && !float.operation.is_fused() =>
+                {
+                    Opcode::Target(Extra::FloatBinary)
+                }
+                (opcode, _) => opcode,
+            };
         }
     }
     register_allocate::allocate(

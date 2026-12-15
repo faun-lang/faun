@@ -812,7 +812,7 @@ impl<'a> Lowering<'a> {
                     Some(value) => {
                         self.out
                             .asm
-                            .float_with_constant(float, result()?, reg(0)?, value)
+                            .float_with_constant(float, result()?, reg(0)?, value);
                     }
                     None => self.out.asm.float(float, result()?, reg(0)?, right),
                 }
