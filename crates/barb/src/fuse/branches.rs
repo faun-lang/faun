@@ -175,11 +175,11 @@ impl Scan {
             p,
             p.function(caller).body().unwrap(),
             &mut scope,
-            &mut |start, scope, tail| {
+            &mut |start, scope, body, _| {
                 scan.record(p, start, scope);
                 if let Expr::Call(build, args) = p.expr(start)
                     && builds[build.index()]
-                    && !tail
+                    && start != body.tail
                 {
                     let value = Atom(Local::at(scope.len()));
                     scan.sites.push(Some(Site {
@@ -226,12 +226,12 @@ fn visit(
     p: &Program,
     body: Body,
     scope: &mut Vec<Binding>,
-    record: &mut impl FnMut(ExprId, &[Binding], bool) -> Binding,
+    record: &mut impl FnMut(ExprId, &[Binding], Body, usize) -> Binding,
 ) {
     let base = scope.len();
     for &e in p.bindings(body.bindings).iter().chain([&body.tail]) {
         let level = scope.len();
-        let binding = record(e, scope, e == body.tail);
+        let binding = record(e, scope, body, base);
         match p.expr(e) {
             Expr::Match(_, arms) => {
                 for arm in p.arms(arms) {

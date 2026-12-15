@@ -1,12 +1,15 @@
 //! Traverse a list of recursive values once for several independent folds.
-//! A worker carries one state per fold. On a child list it starts fresh
-//! states and gives each original step its own child result.
+//! Keep independent states unless the caller observes only their sum.
+//! An additive step can pass its state down to a child list.
+
+mod sums;
 
 use super::{
     Atom, Binding, Body, Expr, FnId, HashMap, InlineLimits, Local, Program, Read, Recognised, Use,
     copy, countdown, inline, normalize, projection, read, visit, walk,
 };
 use crate::{Arm, ConstId, CtorId, ExprId, Range, SequenceOperation, TypeShape, type_shape};
+use sums::{Input, State};
 
 fn local(i: usize) -> Atom {
     Atom(Local::at(i))
@@ -149,7 +152,7 @@ pub(super) fn fuse(p: &mut Program) {
         .function_ids()
         .map(|id| p.function(id).body().is_some_and(contains))
         .collect();
-    let limits = InlineLimits::for_program(p);
+
     let mut changed = Vec::new();
     let mut workers = HashMap::default();
     for id in p.function_ids() {
@@ -160,7 +163,7 @@ pub(super) fn fuse(p: &mut Program) {
             continue;
         };
         if expand(p, id, body, &calls) {
-            let edits = plan(p, id, &folds, &mut workers, &mut changed, limits);
+            let edits = plan(p, id, &folds, &mut workers, &mut changed, &known);
             if edits.is_empty() {
                 p.replace_body(id, body);
             } else {
@@ -176,7 +179,7 @@ fn expand(p: &mut Program, id: FnId, body: Body, calls: &[bool]) -> bool {
     let mut budget = InlineLimits::for_program(p).max_callee;
     let mut loops = HashMap::default();
     let mut scope = vec![Binding::Other; p.params(id).len()];
-    visit(p, body, &mut scope, &mut |e, s, _| {
+    visit(p, body, &mut scope, &mut |e, s, _, _| {
         if let Expr::Call(f, _) = p.expr(e)
             && calls[f.index()]
             && let Some(c) = countdown::Countdown::read(p, e, s)
@@ -195,7 +198,7 @@ fn expand(p: &mut Program, id: FnId, body: Body, calls: &[bool]) -> bool {
     calls[id.index()]
 }
 
-type Workers = HashMap<Vec<Read>, Option<(FnId, CtorId)>>;
+type Workers = HashMap<Vec<Input>, Option<(FnId, CtorId)>>;
 
 fn plan(
     p: &mut Program,
@@ -203,21 +206,33 @@ fn plan(
     folds: &[Option<Fold>],
     workers: &mut Workers,
     changed: &mut Vec<FnId>,
-    limits: InlineLimits,
+    known: &Recognised,
 ) -> HashMap<ExprId, Replacement> {
     let mut replacements = HashMap::default();
-    for group in groups(p, id, folds) {
-        let reads: Vec<_> = group.iter().map(|u| u.read.clone()).collect();
+    let mut sums = HashMap::default();
+    for group in groups(p, id, folds, known, &mut sums) {
+        // Bound copied steps as well as the number of results.
+        if group.len() > 8 {
+            continue;
+        }
+        let reads = sums::inputs(p, known, folds, &group, &sums);
+        let mut seeds = Vec::new();
+        let mut positions = Vec::new();
+        for r in &reads {
+            positions.push(r.output());
+            if r.output().is_some() {
+                seeds.push(*r.read.args.last().unwrap());
+            }
+        }
         let Some(&(worker, ctor)) = workers
             .entry(reads)
-            .or_insert_with_key(|reads| make(p, folds, reads, changed, limits))
+            .or_insert_with_key(|reads| make(p, folds, reads, changed))
             .as_ref()
         else {
             continue;
         };
         let first = group[0].end;
-        let seeds: Vec<_> = group.iter().map(|u| *u.read.args.last().unwrap()).collect();
-        for (i, u) in group.into_iter().enumerate() {
+        for (i, u) in positions.into_iter().zip(group) {
             replacements.insert(
                 u.end,
                 Replacement {
@@ -225,7 +240,7 @@ fn plan(
                     worker,
                     ctor,
                     i,
-                    seeds: if i == 0 { seeds.clone() } else { vec![] },
+                    seeds: std::mem::take(&mut seeds),
                 },
             );
         }
@@ -236,19 +251,29 @@ fn plan(
 
 // A group's first read must dominate every use of its result. Keep its
 // index in lexical scope so sibling arms cannot see each other's reads.
-fn groups(p: &Program, id: FnId, folds: &[Option<Fold>]) -> Vec<Vec<Use>> {
+fn groups(
+    p: &Program,
+    id: FnId,
+    folds: &[Option<Fold>],
+    known: &Recognised,
+    sums: &mut HashMap<ExprId, ExprId>,
+) -> Vec<Vec<Use>> {
     let mut scope = vec![Binding::Other; p.params(id).len()];
+    let mut seen = rustc_hash::FxHashSet::default();
     let mut groups: Vec<(Atom, Vec<Use>)> = Vec::new();
     visit(
         p,
         p.function(id).body().unwrap(),
         &mut scope,
-        &mut |e, s, _| {
+        &mut |e, s, body, base| {
             if let Expr::Call(f, args) = p.expr(e)
                 && folds.get(f.index()).is_some_and(Option::is_some)
             {
                 let xs = p.atoms(args)[0];
                 if let Some(u) = read(p, e, s, xs) {
+                    if seen.insert(body.tail) {
+                        sums.extend(sums::roots(p, known, body, base));
+                    }
                     for binding in s.iter().rev() {
                         if let Binding::Group(index) = *binding
                             && groups[index].0 == xs
@@ -275,7 +300,7 @@ struct Replacement {
     first: ExprId,
     worker: FnId,
     ctor: CtorId,
-    i: usize,
+    i: Option<usize>,
     seeds: Vec<ConstId>,
 }
 
@@ -300,11 +325,11 @@ fn replace(p: &mut Program, id: FnId, edits: &HashMap<ExprId, Replacement>) {
             if let Expr::Call(_, args) = term
                 && let Some(r) = edits.get(&e)
             {
-                if r.i == 0 {
+                if e == r.first {
                     let xs = p.atoms(args)[0];
                     results.insert(e, call(p, s, r.worker, xs, &r.seeds));
                 }
-                return projection(p, s.level, results[&r.first], r.ctor, r.i);
+                return result(p, s.level, results[&r.first], r.ctor, r.i, args);
             }
             term
         }),
@@ -326,15 +351,15 @@ fn seed(p: &Program, body: Body, base: usize, level: usize) -> Option<ConstId> {
     Some(c)
 }
 
-fn steps(p: &Program, folds: &[Option<Fold>], reads: &[Read]) -> Option<Vec<Step>> {
-    let first = folds[reads[0].id.index()]?;
+fn steps(p: &Program, folds: &[Option<Fold>], reads: &[Input]) -> Option<Vec<Step>> {
+    let first = folds[reads[0].read.id.index()]?;
     let mut steps = Vec::new();
     for arm in p.arms(first.arms) {
         let ctor = arm.ctor;
         let mut bodies = Vec::new();
         let mut child = None;
         let mut seeds = Vec::new();
-        for r in reads {
+        for Input { read: r, .. } in reads {
             let f = folds[r.id.index()]?;
             let body = p.arms(f.arms).iter().find(|a| a.ctor == ctor)?.body;
             let start = p.params(r.id).len() + 2;
@@ -371,18 +396,13 @@ fn steps(p: &Program, folds: &[Option<Fold>], reads: &[Read]) -> Option<Vec<Step
 fn make(
     p: &mut Program,
     folds: &[Option<Fold>],
-    reads: &[Read],
+    reads: &[Input],
     changed: &mut Vec<FnId>,
-    limits: InlineLimits,
 ) -> Option<(FnId, CtorId)> {
-    let mut budget = limits.per_function;
-    // Keep the result and the loop state small even for cheap steps.
-    if reads.len() > 8 {
-        return None;
-    }
+    let mut budget = InlineLimits::for_program(p).per_function;
     // Inlining can leave distinct definitions for the outer list and
     // a nested list. Reuse one worker only when their steps agree.
-    for r in reads {
+    for Input { read: r, .. } in reads {
         let f = folds[r.id.index()]?;
         let inner = folds[f.child.index()]?;
         if inner.child != f.child
@@ -394,11 +414,15 @@ fn make(
         budget = budget.checked_sub(inline::cost(p, p.function(r.id).body()?))?;
     }
     let outer = steps(p, folds, reads)?;
-    let fields: Vec<_> = reads.iter().map(|r| p.function(r.id).result).collect();
+    let fields: Vec<_> = reads
+        .iter()
+        .filter(|r| r.output().is_some())
+        .map(|r| p.function(r.read.id).result)
+        .collect();
     let ty = p.declare_type("Together");
     p.define_type(ty, &[crate::constructor("Together", &fields)]);
     let ctor = p.ctor_at(ty, 0);
-    let mut params = vec![p.params(reads[0].id)[0]];
+    let mut params = vec![p.params(reads[0].read.id)[0]];
     params.extend(fields);
     let id = p.declare("forest", &params, ty);
     Worker {
@@ -414,7 +438,7 @@ fn make(
 
 struct Worker<'a> {
     folds: &'a [Option<Fold>],
-    reads: &'a [Read],
+    reads: &'a [Input],
     id: FnId,
     ctor: CtorId,
 }
@@ -426,8 +450,8 @@ fn single(p: &mut Program, e: Expr) -> Body {
 
 impl Worker<'_> {
     fn define(&self, p: &mut Program, steps: &[Step]) {
-        let n = self.reads.len() + 1;
-        let f = self.folds[self.reads[0].id.index()].unwrap();
+        let n = p.params(self.id).len();
+        let f = self.folds[self.reads[0].read.id.index()].unwrap();
         let states = p.terms.store_atoms((1..n).map(local));
         let done = single(p, Expr::Con(self.ctor, states));
         let arms: Vec<_> = steps.iter().map(|step| self.arm(p, step)).collect();
@@ -447,36 +471,39 @@ impl Worker<'_> {
         p.replace_body(self.id, body);
     }
 
+    // For an additive fold, old + child(seed) equals seed + child(old).
+    // Send old down so it need not survive the recursive call.
+    fn descend(&self, p: &mut Program, s: &mut copy::Scope, step: &Step, xs: Atom) -> Atom {
+        let mut args = vec![xs];
+        for (input, &seed) in self.reads.iter().zip(&step.seeds) {
+            match input.state {
+                State::Separate => args.push(copy::push(p, s, Expr::Static(seed))),
+                State::Carry => args.push(local(input.index + 1)),
+                State::Join => {}
+            }
+        }
+        let args = p.terms.store_atoms(args.into_iter());
+        copy::push(p, s, Expr::Call(self.id, args))
+    }
+
     fn arm(&self, p: &mut Program, step: &Step) -> Arm {
-        let n = self.reads.len() + 1;
+        let n = p.params(self.id).len();
         let end = n + 2 + p.fields(step.ctor).len();
         let mut s = copy::Scope::at(end);
         let child = step
             .child
-            .map(|field| call(p, &mut s, self.id, local(n + 2 + field), &step.seeds));
-        let mut next = vec![local(n + 1)];
-        for (i, r) in self.reads.iter().enumerate() {
-            let f = self.folds[r.id.index()].unwrap();
-            let mut locals = vec![local(0)];
-            for &c in &r.args[..r.args.len() - 1] {
-                locals.push(copy::push(p, &mut s, Expr::Static(c)));
+            .map(|field| self.descend(p, &mut s, step, local(n + 2 + field)));
+        let mut next: Vec<_> = (0..n).map(local).collect();
+        next[0] = local(n + 1);
+        for (i, input) in self.reads.iter().enumerate() {
+            let slot = input.index + 1;
+            if child.is_some() && input.state == State::Carry {
+                next[slot] = copy::push(p, &mut s, Expr::Static(step.seeds[i]));
             }
-            locals.push(local(i + 1));
-            locals.extend((n..end).map(local));
-            let item = copy::into(
-                p,
-                step.bodies[i],
-                locals,
-                &mut s,
-                Some(&mut |p, s, _, term| {
-                    if matches!(term, Expr::Call(id, _) if id == f.child) {
-                        return projection(p, s.level, child.unwrap(), self.ctor, i);
-                    }
-                    term
-                }),
-            );
-            let args = p.terms.store_atoms([local(i + 1), item].into_iter());
-            next.push(copy::push(p, &mut s, Expr::Call(f.combine, args)));
+            let item = self.item(p, &mut s, input, step.bodies[i], child, n..end);
+            let f = self.folds[input.read.id.index()].unwrap();
+            let args = p.terms.store_atoms([next[slot], item].into_iter());
+            next[slot] = copy::push(p, &mut s, Expr::Call(f.combine, args));
         }
         let args = p.terms.store_atoms(next.into_iter());
         let result = copy::push(p, &mut s, Expr::Call(self.id, args));
@@ -484,5 +511,54 @@ impl Worker<'_> {
             ctor: step.ctor,
             body: copy::close(p, s, result),
         }
+    }
+
+    fn item(
+        &self,
+        p: &mut Program,
+        s: &mut copy::Scope,
+        input: &Input,
+        body: Body,
+        child: Option<Atom>,
+        fields: std::ops::Range<usize>,
+    ) -> Atom {
+        let r = &input.read;
+        let f = self.folds[r.id.index()].unwrap();
+        let mut locals = vec![local(0)];
+        for &c in &r.args[..r.args.len() - 1] {
+            locals.push(copy::push(p, s, Expr::Static(c)));
+        }
+        locals.push(local(input.index + 1));
+        locals.extend(fields.map(local));
+        copy::into(
+            p,
+            body,
+            locals,
+            s,
+            Some(&mut |p, s, _, term| {
+                if let Expr::Call(id, args) = term
+                    && id == f.child
+                {
+                    return result(p, s.level, child.unwrap(), self.ctor, input.output(), args);
+                }
+                term
+            }),
+        )
+    }
+}
+
+// A joined summand has already contributed to another result. Leave
+// its original seed in the expression that consumes the sum.
+fn result(
+    p: &mut Program,
+    level: usize,
+    value: Atom,
+    ctor: CtorId,
+    index: Option<usize>,
+    args: Range,
+) -> Expr {
+    match index {
+        Some(i) => projection(p, level, value, ctor, i),
+        None => Expr::Atom(*p.atoms(args).last().unwrap()),
     }
 }
