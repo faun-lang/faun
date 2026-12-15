@@ -112,7 +112,6 @@ Missing for now: mature networking libraries, multithreading, and graphics and G
 Fair criticism:
 
 - Functional semantics in systems territory. It's harder to tell how memory is laid out or whether something was optimized, and you don't get low-level control.
-- No FFI, so no bindings to existing software.
 - Performance depends on spelling things the way the compiler expects. Get it wrong and you'll need to profile.
 - If you need intrinsics or exact control over execution and data layout, look elsewhere. Giving up that control is what buys Faun its optimizations.
 
