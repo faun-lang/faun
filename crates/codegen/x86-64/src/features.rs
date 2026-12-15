@@ -15,11 +15,14 @@ use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     /// The baseline every x86-64 processor has, as rustc's images assume.
-    #[default]
     V1,
     /// Adds `popcnt` among what the compiler uses.
     V2,
     /// Adds FMA3, so `fma` is one instruction with no question at start.
+    /// The default. Intel's processors have it from Haswell (2013) and
+    /// AMD's from Excavator (2015), though not some later Pentiums,
+    /// Celerons and Atoms.
+    #[default]
     V3,
     /// AVX-512, which the compiler does not use yet.
     V4,
@@ -27,6 +30,9 @@ pub enum Level {
 
 impl Level {
     pub const ALL: [Self; 4] = [Self::V1, Self::V2, Self::V3, Self::V4];
+
+    /// The level an image is built for unless `--level` names another.
+    pub const DEFAULT: Self = Self::V3;
 
     /// The psABI's name for the level.
     #[must_use]

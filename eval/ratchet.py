@@ -45,7 +45,8 @@ CACHE = Path(os.environ.get("RATCHET_CACHE", Path.home() / ".cache/faun-ratchet"
 # The incumbent, unless another revision is named.
 TRUNK = os.environ.get("RATCHET_TRUNK", "origin/main")
 # The log's series: bumped when its measures, score or verdict change.
-SERIES = 21
+# Series 22 builds x86-64 at x86-64-v3, the compiler's default since then.
+SERIES = 22
 
 X86, WASM, MOS = "x86_64-linux", "wasm32-wasi", "mos6502-sim65"
 TARGETS = (X86, WASM, MOS)
@@ -564,10 +565,17 @@ def faun_build(side, target, workload, directory, file="main.fn"):
     return image, "ok", image.stat().st_size, taken
 
 
+# The x86-64 level both compilers build for, named rather than left to each
+# compiler's default, so that a revision from before x86-64-v3 became the
+# default is measured at the same level as one after.
+X86_LEVEL = "x86-64-v3"
+
+
 def faun_command(binary, target):
     """The compiler's command building for a target. Every target has one
     backend, so none is named."""
-    return [binary, "build", f"--target={target}"]
+    level = [f"--level={X86_LEVEL}"] if target == X86 else []
+    return [binary, "build", f"--target={target}", *level]
 
 
 def faun_cell(side, label, target, workload, check, oracle, work, file="main.fn"):

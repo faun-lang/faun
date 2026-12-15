@@ -130,9 +130,6 @@ it gained, and `just eval::standings` writes where Faun stands beside C today.
   PNG the bound the remainder was keeping.
 - **Reversed-copy loops for scalar runs on wasm32.** Modules up to 4.3%
   larger for a few percent of fuel. They are on 64-bit targets only.
-- **`popcnt` on x86-64.** One instruction where the baseline takes 21,
-  but the images must run on every x86-64. The switch is in the target,
-  off.
 - **Taking the lowest block freed since the last allocation first, on the
   6502.** 10% to 28% fewer cycles, but 459 bytes more in every image, and
   two programs within 3 KB of the frames ran out of room. Starting the
@@ -160,6 +157,11 @@ it gained, and `just eval::standings` writes where Faun stands beside C today.
 
 ## About the measures
 
+- **x86-64 is measured at x86-64-v3 from series 22.** Moving the default
+  from x86-64-v1 changed one image of 141: probe-bits, 47.6% fewer
+  instructions and 96 bytes smaller, from `popcnt`. No workload calls
+  `fma`, `product_error` or a count of ones, so the rest built the same
+  bytes.
 - **Elapsed and processor time are unusable on a busy machine.** They
   reported programs 50% to 80% slower whose instructions had not changed.
   Only interleaved runs, asked for both, agreed.

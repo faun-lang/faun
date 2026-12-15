@@ -20,19 +20,22 @@ pub struct X86_64Windows {
 }
 
 /// As `--help` shows the default target: by name, with any level but the
-/// baseline.
+/// default.
 impl std::fmt::Debug for X86_64Windows {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("X86_64Windows")?;
-        if self.level != Level::V1 {
+        if self.level != Level::DEFAULT {
             write!(f, " at {}", self.level.name())?;
         }
         Ok(())
     }
 }
 
-/// The target at the baseline level, which every x86-64 processor runs.
-pub const X86_64_WINDOWS: X86_64Windows = X86_64Windows { level: Level::V1 };
+/// The target at the default level, x86-64-v3. A processor older than
+/// that runs an image built with `--level x86-64-v1`.
+pub const X86_64_WINDOWS: X86_64Windows = X86_64Windows {
+    level: Level::DEFAULT,
+};
 
 const LEVELS: [&dyn Target; 4] = [
     &X86_64Windows { level: Level::V1 },

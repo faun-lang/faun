@@ -105,7 +105,7 @@ the saving across repetitions from the cost of one computation.
 
 **Spelling families** are probes named `family-spelling`, such as `count-fold` and `count-filter`: one computation written each way one naturally writes it, sharing their sizes and their twin. A family's **spread** on a target, its worst spelling's measure over its best's, is a cliff, a spelling that loses an optimisation another keeps, and is reported beside the probes.
 
-**A cell** is one program on one target. The targets are x86-64 Linux, wasm32 WASI and the 6502 under sim65. Each cell has four measures, and lower is better in each:
+**A cell** is one program on one target. The targets are x86-64 Linux, wasm32 WASI and the 6502 under sim65. Both compilers build x86-64 with `--level x86-64-v3`, the compiler's default, named so that a revision from before it was the default is measured at the same level. Each cell has four measures, and lower is better in each:
 
 | Metric  | x86-64 Linux            | wasm32 WASI    | 6502 sim65    |
 | ------- | ----------------------- | -------------- | ------------- |

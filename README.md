@@ -92,6 +92,8 @@ faun build examples/hello.fn    # build a binary
 faun test examples/squares.fn   # run the expectations
 ```
 
+On x86-64, programs are built for x86-64-v3, which Intel's processors have from Haswell (2013) and AMD's from Excavator (2015). For an older processor, or a budget Pentium, Celeron or Atom without AVX2, build with `--level x86-64-v1`. A level changes only speed, never what a program computes.
+
 ## Why Faun
 
 I want code that's easy to read, and a compiler that figures out how to make it fast. I wrote C++, Rust and Python for 10 years, and too often I was spelling out implementation details that only tied the compiler's hands.
