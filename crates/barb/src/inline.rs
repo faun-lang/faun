@@ -42,8 +42,7 @@ impl InlineLimits {
 
 /// Only expanding rewrites need call-graph analysis, copy costs and budgets.
 pub(super) struct Inlining {
-    /// The definitions a call of is never expanded, which keeps every
-    /// expansion finite.
+    /// Calls that break cycles unless the caller can bound the recursion.
     breakers: Vec<bool>,
     /// The definitions called from one place only, in a breaker they call
     /// back, which is never copied: expanding that call moves the definition
@@ -83,8 +82,12 @@ impl Inlining {
         self.function_left = self.limits.per_function;
     }
 
+    pub(super) fn breaks_cycle(&self, called: FnId) -> bool {
+        self.breakers[called.index()] && !self.moved[called.index()]
+    }
+
     /// A permitted expansion, charged before the rewriter copies its body.
-    /// The caller protects recognized arithmetic definitions separately.
+    /// The caller protects recognized definitions and checks cycles.
     pub(super) fn callee(&mut self, program: &Program, called: FnId, depth: usize) -> Option<Body> {
         if self.moved[called.index()] && depth < self.limits.max_depth {
             self.moved[called.index()] = false;
@@ -95,7 +98,6 @@ impl Inlining {
             || cost > self.limits.max_callee
             || (cost > self.function_left && cost > self.limits.small_callee)
             || cost > self.total_left
-            || self.breakers[called.index()]
         {
             return None;
         }

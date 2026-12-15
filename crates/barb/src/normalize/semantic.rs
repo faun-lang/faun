@@ -1,6 +1,7 @@
 //! Value identities applied before storage or instruction selection.
 use super::{Again, Atom, Called, Expr, FnId, Rewrite, Scope, Step};
 use crate::float::{Float, Format, Operation};
+use crate::sequence::{self, SequenceConstructors};
 
 impl Rewrite<'_> {
     /// Reverse a bounded constructor chain directly onto its destination.
@@ -12,10 +13,54 @@ impl Rewrite<'_> {
         scope: &mut Scope,
     ) -> Option<Atom> {
         let ty = self.program.params(called)[0];
-        let crate::sequence::SequenceConstructors {
+        let (seq, elements) = self.short_sequence(args[0], ty)?;
+        let SequenceConstructors {
             push, recursive, ..
-        } = super::super::sequence::sequence(self.program, ty)?;
-        let mut rest = args[0];
+        } = seq;
+        let mut result = args[1];
+        for element in elements {
+            let mut fields = [element; 2];
+            fields[recursive] = result;
+            let fields = self.store_operands(&fields);
+            result = self.push(Expr::Con(push, fields), scope);
+        }
+        Some(result)
+    }
+
+    /// The only recursive call consumes the next known cell. Inlining
+    /// each step still pays the normal cost and depth limits.
+    pub(super) fn short_fold(&self, called: FnId, args: &[Atom]) -> Option<()> {
+        let body = self.program.function(called).body()?;
+        let input = crate::walk::top_match(self.program, body)?;
+        let ty = self.program.params(called)[input.subject];
+        let (seq, _) = self.short_sequence(args[input.subject], ty)?;
+        let [done, step] = crate::walk::split_arms(self.program, input.arms, seq.empty, seq.push)?;
+        if !done.body.bindings.is_empty()
+            || !matches!(self.program.expr(done.body.tail), Expr::Atom(_))
+        {
+            return None;
+        }
+        let mut calls = crate::walk::within(self.program, step.body).filter_map(|id| {
+            match self.program.expr(id) {
+                Expr::Call(f, operands) if f == called => Some(self.program.atoms(operands)),
+                _ => None,
+            }
+        });
+        (calls.next()?[input.subject].0.index() == args.len() + seq.recursive
+            && calls.next().is_none())
+        .then_some(())
+    }
+
+    fn short_sequence(
+        &self,
+        mut rest: Atom,
+        ty: crate::TypeId,
+    ) -> Option<(SequenceConstructors, Vec<Atom>)> {
+        let seq = sequence::sequence(self.program, ty)?;
+        let SequenceConstructors {
+            push, recursive, ..
+        } = seq;
+
         let mut elements = Vec::new();
         while !self.empty(rest, ty) {
             if elements.len() == 4 {
@@ -31,14 +76,7 @@ impl Rewrite<'_> {
             elements.push(fields[1 - recursive]);
             rest = fields[recursive];
         }
-        let mut result = args[1];
-        for element in elements {
-            let mut fields = [element; 2];
-            fields[recursive] = result;
-            let fields = self.store_operands(&fields);
-            result = self.push(Expr::Con(push, fields), scope);
-        }
-        Some(result)
+        Some((seq, elements))
     }
 
     fn float_bits(&self, atom: Atom) -> Option<u64> {

@@ -677,7 +677,7 @@ impl Rewrite<'_> {
 
     fn inlined(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
-        let body = self.callee(called)?;
+        let body = self.callee(called, args)?;
         self.inline_depth += 1;
         let result = self.into(body, args.to_vec(), scope);
         self.inline_depth -= 1;
@@ -1371,9 +1371,12 @@ impl Rewrite<'_> {
         value
     }
 
-    fn callee(&mut self, called: FnId) -> Option<Body> {
+    fn callee(&mut self, called: FnId, args: &[Atom]) -> Option<Body> {
         if self.recognised.is_recognised(called) {
             return None;
+        }
+        if self.inlining.as_ref()?.breaks_cycle(called) {
+            self.short_fold(called, args)?;
         }
         self.inlining
             .as_mut()?
