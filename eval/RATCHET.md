@@ -4,6 +4,43 @@ The ratchet is a benchmark suite for the compiler: the frontend, Barb, the backe
 
 `just eval::compare [candidate] [incumbent]` builds both revisions' compilers, has each compile the suite's programs and the probes for every target, checks what each program prints against its twin, and measures them. The candidate defaults to this checkout and the incumbent to `origin/main`. The default measures are counts, so they can be compared on a busy machine. `just eval::compare --only NAME` measures only the programs whose names hold `NAME`, for a quick look.
 
+## Choosing an optimisation
+
+Start with a hot loop and ask what work a good hand-written version could
+leave out. Prefer removing a traversal, a copy or a large live buffer to
+tuning instruction placement. Multiply the saving per iteration by the
+iteration count. Look for the same pattern in other programs and
+keep the natural spelling fast.
+
+On x86-64 Linux, use the compiler under study and the
+[pinned benchmarks](#programs-from-faun-langbenchmarks) in Faun's Nix shell.
+
+```sh
+p="$FAUN_BENCHMARKS/suites/goose/sum/main.fn"
+faun census --code -o code.json "$p" -- 1000000
+faun census -o heap.json "$p" -- 1000000
+faun emit barb "$p"
+faun emit machine "$p"
+```
+
+The code census counts executed target IR operations, including branches.
+Use it to find hot functions. Read Barb for repeated traversals and
+intermediate values, then Machine IR for copies, checks and state carried
+round a loop. Use the heap census to separate allocation traffic from
+peak live bytes. Reusing one block can cut allocation
+traffic while leaving the peak unchanged. Check that the work disappears
+at the next tier.
+
+Run `just eval::compare` for the effect across targets and
+[measure the affected suite](#measuring-a-suite) for runtime. Report
+executed instructions, elapsed time, peak memory and image size together.
+Include regressions and any change in compiler cost. Time ordinary builds
+on a quiet machine. If counts and time disagree, repeat in alternating
+order and inspect the generated code. Fewer instructions can introduce a
+longer dependency chain. Moving an unchanged loop across a cache line
+can change its speed. [Goose sum](https://github.com/faun-lang/faun/pull/560)
+showed both fast and slow placements of the same 21 bytes.
+
 ## What is measured
 
 **The suite** is the programs `WORKLOADS` in [`eval/ratchet.py`](ratchet.py) names, each a `main.fn` beside a C twin `main.c`. The benchmarks, the benchmarks game's eight and MD5 and SHA-256, are read from [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks), as the next section says. The kernels are in [`eval/workloads`](workloads). They have no place there: they are small programs written for the ratchet, without floats where they can be, so that cc65 can build their twins and the programs fit the 6502, or round trips through this repository's example libraries (inflate, png, gzip, perft). Every program is plain Faun, written as one would teach the algorithm, and every twin is C as plain.
@@ -84,6 +121,31 @@ The twins are the C programs the benchmarks repository keeps beside its Faun pro
 Both compilers build the same programs, and a program either cannot build fails the run, as a wrong output does. A change to the compiler that breaks a program, such as a change of syntax, updates the program first: rewrite it, or remove it, on a branch of faun-lang/benchmarks, and pin the compiler's pull request to that branch's commit with `nix flake lock --override-input benchmarks github:faun-lang/benchmarks/COMMIT`. The tests and the ratchet both read the pinned commit.
 
 Removing syntax takes two compiler pull requests, since the incumbent must build every program too. The first accepts both the old spelling and the new; once it is merged, the programs in faun-lang/benchmarks move to the new spelling, which that compiler, now the incumbent, builds. The second removes the old spelling, once no program uses it. The ratchet has no special case for either.
+
+## Measuring a suite
+
+The ratchet covers selected workloads. For all of Goose, use one writable
+checkout of [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks)
+on x86-64 Linux. Its shell pins its own Faun. Set `before` and `after` to
+two full commit hashes available on faun-lang/faun. Run from the
+benchmarks root, keeping the suite, inputs, machine and CPU fixed.
+
+```sh
+for rev in "$before" "$after"
+do
+    nix develop --override-input faun "github:faun-lang/faun/$rev" -c \
+        python3 bench.py run --restart --only goose --languages faun \
+            -o "build/$rev.json"
+done
+nix develop -c just compare "build/$before.json" "build/$after.json"
+```
+
+The runner checks output and measures at full size. `--restart` takes
+fresh samples. Use `--only goose/sum --quick` in place of `--only goose`
+while investigating. Keep both JSON files and record the benchmarks
+commit with them. Compare individual programs with the
+[published results](https://github.com/faun-lang/benchmarks/blob/main/RESULTS.md)
+for context. Use the matched runs to judge the compiler change.
 
 ## Reading the report
 
