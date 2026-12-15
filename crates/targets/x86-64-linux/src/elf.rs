@@ -2,8 +2,8 @@
 //! describe.
 //!
 //! In a program with naturals, the data and the globals each start on a word,
-//! so an object in them has the even address a natural's must have. Nothing
-//! else is padded. Section headers and a `.symtab` are written only for
+//! so an object in them has the even address a natural's must have, and the
+//! data does where the code loads constants from it. Nothing else is padded. Section headers and a `.symtab` are written only for
 //! [`SymbolTable::Written`], so `perf` and `objdump -d` can name functions.
 //! Every address is a displacement within one mapping, so `ET_DYN` needs no
 //! `PT_DYNAMIC`, relocation processing or interpreter. An absolute immediate
@@ -308,13 +308,13 @@ impl Layout {
         let count = 1 + usize::from(writable);
         // The headers end on a word.
         let globals = usize::from(EHDR_LEN) + usize::from(PHDR_LEN) * count;
-        let aligned = |at: usize, len: usize| {
-            if len == 0 || !program.has_runtime_objects() {
-                at
-            } else {
-                at.next_multiple_of(ALIGN)
-            }
-        };
+        let alignment = code.data_alignment.max(if program.has_runtime_objects() {
+            ALIGN
+        } else {
+            1
+        });
+        let aligned =
+            |at: usize, len: usize| at.next_multiple_of(if len == 0 { 1 } else { alignment });
         let initialized = initialized_bytes(program.globals());
         let text = globals + initialized;
         let data = aligned(text + code.bytes.len(), program.data().len());
@@ -480,7 +480,7 @@ mod tests {
         let options = faun_x86_64::Options {
             frame_pointers: faun_x86_64::FramePointers::Omitted,
         };
-        let mut code = faun_x86_64::generate(&program, options, &mut linux).unwrap();
+        let mut code = faun_x86_64::generate(&mut program, options, &mut linux).unwrap();
         code.bytes.extend(std::iter::repeat_n(0x90, bytes));
         image(&code, &program, SymbolTable::Omitted)
     }

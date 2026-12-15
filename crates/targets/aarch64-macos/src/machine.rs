@@ -204,6 +204,10 @@ pub(crate) enum FloatOp {
     Mul,
     Div,
     Sqrt,
+    /// `fneg`, which flips the sign bit alone, even a NaN's.
+    Negate,
+    /// `fabs`, which clears the sign bit alone, even a NaN's.
+    Absolute,
     /// `fmadd`: the product of the operands plus `addend`, rounded once.
     MulAdd {
         addend: Reg,

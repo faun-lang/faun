@@ -30,7 +30,7 @@ pub use emitter::Emitter;
 pub use encode::encode;
 pub use features::{Level, fma_slot};
 pub use machine::{
-    Address, Allocated, Alu, Assembler, Condition, IndexedAddress, Inst, MemoryWidth, Reg,
+    Address, Allocated, Alu, Assembler, Bitwise, Condition, IndexedAddress, Inst, MemoryWidth, Reg,
     RegisterWidth, ScanDirection, ShiftDirection,
 };
 pub use selected::{CALL_ABI, FramePointers};
@@ -82,16 +82,19 @@ pub fn performs(routine: &str) -> bool {
     <selected::Opcode as selected::Described>::performing(routine).is_some()
 }
 
-/// `program` must be one the target accepts.
+/// `program` must be one the target accepts. The numbers the code loads
+/// are added to its data.
 ///
 /// # Errors
 /// Reports code that cannot be selected or placed, which is a compiler bug.
 pub fn generate(
-    program: &Program,
+    program: &mut Program,
     options: Options,
     system: &mut dyn System,
 ) -> Result<Code, String> {
-    Ok(encode(&allocate(program, options, system)?))
+    let mut allocated = allocate(program, options, system)?;
+    allocated.place_constants(program);
+    Ok(encode(&allocated))
 }
 
 /// The instructions of [`generate`], before they are bytes.
@@ -130,6 +133,9 @@ pub struct Code {
     pub relocs: Vec<Reloc>,
     /// Each function and where it starts, in order.
     pub functions: Vec<(FunctionId, usize)>,
+    /// What the program's data must start on, for the constants the code
+    /// loads from it.
+    pub data_alignment: usize,
 }
 
 /// Four bytes to fill with the distance from their end to some data.
