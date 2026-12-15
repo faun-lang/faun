@@ -37,12 +37,6 @@ impl Countdown {
             return None;
         };
         let args = p.atoms(args);
-        if !args
-            .iter()
-            .any(|a| matches!(scope[a.0.index()], Binding::Tree(_)))
-        {
-            return None;
-        }
         let input = walk::top_match(p, p.function(id).body()?)?;
         let count = input.subject;
         let (zero, succ) = arithmetic::natural(p, p.params(id)[count])?;
