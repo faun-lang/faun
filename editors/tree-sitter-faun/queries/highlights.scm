@@ -149,6 +149,8 @@
   "expect"
 ] @keyword
 
+"return" @keyword.control.return
+
 ; Operators and punctuation
 
 [
