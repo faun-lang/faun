@@ -4,7 +4,7 @@
 //! frame slots, and data references become bytes only here.
 
 use super::machine::{
-    Address, Allocated, Alu, Condition, IndexedAddress, Inst, MemoryWidth, Narrowing, Reg,
+    Address, Allocated, Alu, Bitwise, Condition, IndexedAddress, Inst, MemoryWidth, Narrowing, Reg,
     RegisterWidth, ScanDirection, ShiftDirection, SlotOffset, StringMove,
 };
 use super::{Code, Reloc};
@@ -15,6 +15,9 @@ use faun_machine::targets::code::{self, BranchWidth, Layout};
     clippy::too_many_lines,
     reason = "one exhaustive encoding arm per x86 target instruction"
 )]
+/// # Panics
+/// If the code loads a constant [`Allocated::place_constants`] has not put
+/// in the program's data.
 #[must_use]
 pub fn encode(program: &Allocated) -> Code {
     let mut asm = RawEncoder::default();
@@ -171,6 +174,25 @@ pub fn encode(program: &Allocated) -> Code {
                 left,
                 right,
             } => asm.float(float, dst, left, right),
+            Inst::FloatBits { op, dst, src } => asm.float_bits(op, dst, src),
+            Inst::LoadConstant { dst, .. } => {
+                let constant = inst.constant().expect("a load reads a constant");
+                let step =
+                    asm.rip_operand(&[if constant.bytes == 4 { 0xF3 } else { 0xF2 }], 0x10, dst);
+                data_references.push((step, program.constants().data(constant)));
+            }
+            Inst::FloatWithConstant { float, dst, .. } => {
+                let constant = inst.constant().expect("the operation reads a constant");
+                let prefix = if constant.bytes == 4 { 0xF3 } else { 0xF2 };
+                let step = asm.rip_operand(&[prefix], float_opcode(float.operation), dst);
+                data_references.push((step, program.constants().data(constant)));
+            }
+            Inst::FloatCompareConstant { left, bits, .. } => {
+                let constant = inst.constant().expect("the comparison reads a constant");
+                let prefix: &[u8] = if bits == 64 { &[0x66] } else { &[] };
+                let step = asm.rip_operand(prefix, 0x2E, left);
+                data_references.push((step, program.constants().data(constant)));
+            }
             Inst::Divide(width) => asm.divide(width),
             Inst::MultiplyWide => asm.multiply_wide(),
             Inst::Increment { dst } => {
@@ -266,6 +288,21 @@ pub fn encode(program: &Allocated) -> Code {
         bytes,
         relocs,
         functions,
+        data_alignment: program.constants().alignment(),
+    }
+}
+
+/// The second opcode byte of a scalar operation, after `0F`.
+fn float_opcode(operation: barb::float::Operation) -> u8 {
+    use barb::float::Operation;
+    match operation {
+        Operation::Add => 0x58,
+        Operation::Mul => 0x59,
+        Operation::Sub => 0x5C,
+        Operation::Div => 0x5E,
+        Operation::Sqrt => 0x51,
+        Operation::Fma | Operation::MulSub => unreachable!("a fused multiply-add is encoded alone"),
+        Operation::ProductError => unreachable!("machine lowering splits a product's error"),
     }
 }
 
@@ -972,17 +1009,7 @@ impl RawEncoder {
             self.rex(RegisterWidth::Low32, Some(dst), dst);
             self.emit(&[0x0F, 0xEF, modrm(dst, dst)]);
         }
-        let opcode = match float.operation {
-            Operation::Add => 0x58,
-            Operation::Mul => 0x59,
-            Operation::Sub => 0x5C,
-            Operation::Div => 0x5E,
-            Operation::Sqrt => 0x51,
-            Operation::Fma | Operation::MulSub => {
-                unreachable!("a fused multiply-add is encoded above")
-            }
-            Operation::ProductError => unreachable!("machine lowering splits a product's error"),
-        };
+        let opcode = float_opcode(float.operation);
         let source = right.unwrap_or(left);
         self.emit(&[if wide { 0xF2 } else { 0xF3 }]);
         self.rex(RegisterWidth::Low32, Some(dst), source);
@@ -1107,6 +1134,30 @@ impl RawEncoder {
         self.emit(&[0x8D, (dst.low() << 3) | 5]);
         self.emit(&[0; 4]);
         self.insts.len()
+    }
+
+    /// An SSE instruction `0F opcode` reading a RIP-relative address into
+    /// `reg`, after its mandatory prefix.
+    fn rip_operand(&mut self, prefix: &[u8], opcode: u8, reg: Reg) -> usize {
+        self.step();
+        self.emit(prefix);
+        self.rex(RegisterWidth::Low32, Some(reg), Reg::Rax);
+        self.emit(&[0x0F, opcode, (reg.low() << 3) | 5]);
+        self.emit(&[0; 4]);
+        self.insts.len()
+    }
+
+    /// The packed single forms are a byte shorter than the double ones, and
+    /// give the same bits.
+    fn float_bits(&mut self, op: Bitwise, dst: Reg, src: Reg) {
+        self.step();
+        self.rex(RegisterWidth::Low32, Some(dst), src);
+        let opcode = match op {
+            Bitwise::And => 0x54,
+            Bitwise::Or => 0x56,
+            Bitwise::Xor => 0x57,
+        };
+        self.emit(&[0x0F, opcode, modrm(dst, src)]);
     }
 
     /// A call has no short form, so its displacement is always full.
