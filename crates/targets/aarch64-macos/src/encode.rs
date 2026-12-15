@@ -31,7 +31,7 @@ pub(crate) struct Code {
     pub(crate) functions: Vec<FunctionStart>,
 }
 
-fn conditional(inst: Inst) -> Option<(Label, u32)> {
+const fn conditional(inst: Inst) -> Option<(Label, u32)> {
     match inst {
         Inst::TestBit { target, .. } => Some((target, 14)),
         Inst::JumpIf { target, .. } | Inst::JumpZero { target, .. } => Some((target, 19)),
@@ -90,8 +90,8 @@ fn layout(allocated: &Allocated) -> Layout {
     }
 }
 
-fn conditional_word(inst: Inst, offset: i64) -> u32 {
-    match inst {
+fn conditional_word(inst: Inst, offset: i64) -> Option<u32> {
+    Some(match inst {
         Inst::JumpIf { cond, .. } => 0x5400_0000 | field(offset, 19, 5) | cond.code(),
         Inst::JumpZero {
             reg, test, width, ..
@@ -110,77 +110,116 @@ fn conditional_word(inst: Inst, offset: i64) -> u32 {
                 | field(offset, 14, 5)
                 | reg.code()
         }
-        _ => unreachable!("conditional branch"),
+        _ => return None,
+    })
+}
+
+/// A conditional branch `distance` words from its target: one word in
+/// range, or else the inverse condition skipping an unconditional B.
+fn conditional_words(inst: Inst, target: Label, distance: i64, expand: bool, out: &mut Vec<u32>) {
+    match inst.inverted(target).filter(|_| expand) {
+        Some(inverse) => {
+            out.extend(conditional_word(inverse, 2));
+            // The B's displacement is from its own PC, a word further on.
+            out.push(0x1400_0000 | field(distance - 1, 26, 0));
+        }
+        None => out.extend(conditional_word(inst, distance)),
     }
 }
 
-pub(crate) fn encode(allocated: &Allocated) -> Code {
-    let insts = allocated.instructions();
-    let Layout { starts, expanded } = layout(allocated);
-    let end = starts[insts.len()];
-    let mut literals: Vec<u64> = Vec::new();
-    let mut literal_at = rustc_hash::FxHashMap::<u64, usize>::default();
-    for inst in insts {
-        if let Inst::LoadLiteral { value, .. } = *inst {
-            literal_at.entry(value).or_insert_with(|| {
-                literals.push(value);
-                literals.len() - 1
-            });
+/// The 64-bit constants the code loads, each once, in order of first use.
+#[derive(Default)]
+struct Literals {
+    values: Vec<u64>,
+    at: rustc_hash::FxHashMap<u64, usize>,
+}
+
+impl Literals {
+    fn of(insts: &[Inst]) -> Self {
+        let mut literals = Self::default();
+        for inst in insts {
+            if let Inst::LoadLiteral { value, .. } = *inst {
+                literals.at.entry(value).or_insert_with(|| {
+                    literals.values.push(value);
+                    literals.values.len() - 1
+                });
+            }
         }
+        literals
     }
-    // The literal pool follows the code and is aligned to eight bytes.
-    let pool = end.next_multiple_of(2);
-    let label_word = |label: Label| starts[allocated.label_position(label)];
-    let mut words_out = Vec::with_capacity(end);
-    let mut relocs = Vec::new();
-    for (index, inst) in insts.iter().enumerate() {
-        let here = starts[index];
-        let offset = |label: Label| displacement(label_word(label), here);
-        match *inst {
-            Inst::Jump { target } => words_out.push(0x1400_0000 | field(offset(target), 26, 0)),
-            Inst::Call { target } => words_out.push(0x9400_0000 | field(offset(target), 26, 0)),
+}
+
+/// Where everything goes once the layout is fixed.
+struct Placed<'a> {
+    allocated: &'a Allocated,
+    layout: Layout,
+    literals: Literals,
+    /// The literal pool's first word.
+    pool: usize,
+}
+
+impl Placed<'_> {
+    fn label_word(&self, label: Label) -> usize {
+        self.layout.starts[self.allocated.label_position(label)]
+    }
+
+    fn instruction(&self, index: usize, inst: Inst, out: &mut Vec<u32>, relocs: &mut Vec<Reloc>) {
+        let here = self.layout.starts[index];
+        let offset = |label: Label| displacement(self.label_word(label), here);
+        match inst {
+            Inst::Jump { target } => out.push(0x1400_0000 | field(offset(target), 26, 0)),
+            Inst::Call { target } => out.push(0x9400_0000 | field(offset(target), 26, 0)),
             Inst::JumpIf { target, .. }
             | Inst::JumpZero { target, .. }
             | Inst::TestBit { target, .. } => {
-                if expanded[index] {
-                    // Invert the condition and skip the next instruction.
-                    // The unconditional B's displacement is from its own PC.
-                    let inverse = inst.inverted(target).expect("conditional branch");
-                    words_out.push(conditional_word(inverse, 2));
-                    words_out.push(0x1400_0000 | field(offset(target) - 1, 26, 0));
-                } else {
-                    words_out.push(conditional_word(*inst, offset(target)));
-                }
+                let expand = self.layout.expanded[index];
+                conditional_words(inst, target, offset(target), expand, out);
             }
             Inst::LoadLiteral { dst, value } => {
-                let word = pool + 2 * literal_at[&value];
-                let distance =
-                    i64::try_from(word).expect("small") - i64::try_from(here).expect("small");
+                let word = self.pool + 2 * self.literals.at[&value];
                 let base = if dst.is_vector() {
                     0x5C00_0000
                 } else {
                     0x5800_0000
                 };
-                words_out.push(base | field(distance, 19, 5) | dst.code());
+                out.push(base | field(displacement(word, here), 19, 5) | dst.code());
             }
             Inst::Adr { dst, target } => {
                 let bytes = offset(target) * 4;
                 let low = u32::try_from(bytes & 3).expect("two bits");
-                words_out.push(0x1000_0000 | (low << 29) | field(bytes >> 2, 19, 5) | dst.code());
+                out.push(0x1000_0000 | (low << 29) | field(bytes >> 2, 19, 5) | dst.code());
             }
             Inst::DataAddress { data, .. } => {
                 relocs.push(Reloc {
-                    word: words_out.len(),
+                    word: out.len(),
                     data,
                 });
-                words_out.extend(words(*inst));
+                out.extend(words(inst));
             }
-            _ => words_out.extend(words(*inst)),
+            _ => out.extend(words(inst)),
         }
-        debug_assert_eq!(words_out.len(), starts[index + 1]);
     }
-    words_out.resize(pool, 0);
-    for value in literals {
+}
+
+pub(crate) fn encode(allocated: &Allocated) -> Code {
+    let insts = allocated.instructions();
+    let layout = layout(allocated);
+    let end = layout.starts[insts.len()];
+    let placed = Placed {
+        allocated,
+        literals: Literals::of(insts),
+        // The literal pool follows the code and is aligned to eight bytes.
+        pool: end.next_multiple_of(2),
+        layout,
+    };
+    let mut words_out = Vec::with_capacity(end);
+    let mut relocs = Vec::new();
+    for (index, &inst) in insts.iter().enumerate() {
+        placed.instruction(index, inst, &mut words_out, &mut relocs);
+        debug_assert_eq!(words_out.len(), placed.layout.starts[index + 1]);
+    }
+    words_out.resize(placed.pool, 0);
+    for &value in &placed.literals.values {
         words_out.push(u32::try_from(value & 0xFFFF_FFFF).expect("low half"));
         words_out.push(u32::try_from(value >> 32).expect("high half"));
     }
@@ -189,7 +228,7 @@ pub(crate) fn encode(allocated: &Allocated) -> Code {
         .iter()
         .map(|entry| FunctionStart {
             function: entry.function,
-            word: label_word(entry.label),
+            word: placed.label_word(entry.label),
         })
         .collect();
     Code {
@@ -619,7 +658,7 @@ mod tests {
     use crate::machine::ShiftKind;
 
     use crate::machine::Cond;
-    use faun_core::targets::code::Code as Instructions;
+    use faun_machine::targets::code::Code as Instructions;
 
     const NOP: Inst = Inst::Raw(0xD503_201F);
 
