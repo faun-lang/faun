@@ -28,6 +28,7 @@ use super::{
 
 pub(super) mod address;
 pub(super) mod division;
+pub(super) mod prefix;
 
 /// `source` with each loop's count of rounds left read from the count of
 /// rounds done, where nothing else reads it.
