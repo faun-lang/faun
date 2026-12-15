@@ -87,6 +87,7 @@ const fn revisited(count: usize) -> usize {
 struct Producer {
     list: usize,
     acc: usize,
+    exact: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -266,8 +267,11 @@ impl Fusion<'_> {
             arms,
         } = walk::top_match(self.program, body)?;
         let params = self.program.params(id);
-        let crate::sequence::SequenceConstructors { empty, push, .. } =
-            walked(self.program, params[list])?;
+        let crate::sequence::SequenceConstructors {
+            empty,
+            push,
+            recursive,
+        } = walked(self.program, params[list])?;
         let arity = params.len();
         let [nil_arm, push_arm] = walk::split_arms(self.program, arms, empty, push)?;
         let (mut acc, ended) = match self.program.expr(nil_arm.body.tail) {
@@ -329,6 +333,7 @@ impl Fusion<'_> {
         )?;
         let reversed =
             ended.is_some_and(|(reverse, _)| super::sequence::reverses(self.program, reverse));
+        let mut exact = ended.is_none() && stops.paths == 0;
         let mut append_paths = 0;
         for &RecursivePath {
             body: inner,
@@ -337,6 +342,7 @@ impl Fusion<'_> {
         } in &recursive_paths
         {
             let args = self.program.atoms(args);
+            exact &= args[list].0.index() == arity + recursive && args[acc].0.index() != acc;
             if args[acc].0.index() == acc {
                 continue;
             }
@@ -356,8 +362,11 @@ impl Fusion<'_> {
             }
         }
         let reads = self.reads(push_body, acc) + self.reads(nil_arm.body, acc);
-        (append_paths > 0 && reads == recursive_paths.len() + stops.paths + 1)
-            .then_some(Producer { list, acc })
+        (append_paths > 0 && reads == recursive_paths.len() + stops.paths + 1).then_some(Producer {
+            list,
+            acc,
+            exact,
+        })
     }
 
     fn recursive_paths(
@@ -678,7 +687,7 @@ impl Fusion<'_> {
     }
 
     fn declared(&mut self, producer: FnId, consumer: FnId) -> Pair {
-        let Producer { list, acc } = self.producers[&producer].expect("a producer");
+        let Producer { list, acc, .. } = self.producers[&producer].expect("a producer");
         let Consumer { list: taken, step } = self.consumers[&consumer].expect("a consumer");
         let mut params: Vec<_> = but(self.program.params(producer), acc).collect();
         let before = params.len();
@@ -898,7 +907,7 @@ impl Fusion<'_> {
     fn checked_length(
         &mut self,
         producer: FnId,
-        Producer { list, acc }: Producer,
+        Producer { list, acc, .. }: Producer,
         mapped: &mut [Atom],
         scope: &mut Scope,
     ) {
@@ -982,6 +991,56 @@ impl Fusion<'_> {
         self.close(scope, result.atom)
     }
 
+    /// A length query need not be a second reader. Follow walks which
+    /// consume one cell and always emit one, back to their starting count.
+    fn known_length(&mut self, body: Body, base: usize, id: ExprId) -> Option<Atom> {
+        let Expr::Call(length, args) = self.program.expr(id) else {
+            return None;
+        };
+        if self.recognised.sequences.get(length.index()) != Some(&Some(SequenceOperation::Length)) {
+            return None;
+        }
+        let mut value = self.program.atoms(args)[0];
+        // Leave a lone length query alone. The producer must still have
+        // a reader to carry the target length check through fusion.
+        if value.0.index() < base
+            || !self.has_consumer(body, base, value.0.index(), self.program.params(length)[0])
+        {
+            return None;
+        }
+        loop {
+            let binding = walk::bound(self.program, body, base, value.0.index())?;
+            let Expr::Call(f, args) = self.program.expr(binding) else {
+                return None;
+            };
+            let producer = self.seeded(f, body, base, |p, i| p.atoms(args)[i])?;
+            if !producer.exact {
+                return None;
+            }
+            value = self.program.atoms(args)[producer.list];
+            if self.program.params(f)[producer.list] == self.program.function(length).result {
+                return Some(value);
+            }
+        }
+    }
+
+    fn lengths(&mut self, body: Body, base: usize) -> Body {
+        let mut bindings = None;
+        for i in 0..body.bindings.len() {
+            let id = self.program.bindings(body.bindings)[i];
+            if let Some(count) = self.known_length(body, base, id) {
+                let updated =
+                    bindings.get_or_insert_with(|| self.program.bindings(body.bindings).to_vec());
+                updated[i] = self.program.terms.push(Expr::Atom(count));
+            }
+        }
+        if let Some(updated) = bindings {
+            self.program.terms.store_body(&updated, body.tail)
+        } else {
+            body
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one walk rewrites calls and rebuilds arms, sharing the deferred producers"
@@ -993,6 +1052,7 @@ impl Fusion<'_> {
         scope: &mut Scope,
     ) -> TypedAtom {
         let base = locals.atoms.len();
+        let body = self.lengths(body, base);
         let bindings = self.program.bindings(body.bindings).to_vec();
         let mut deferred: HashMap<usize, Deferred> = HashMap::default();
         let count = bindings.len();
@@ -1343,7 +1403,10 @@ impl Fusion<'_> {
         {
             return false;
         }
-        let built = self.program.function(call.callee).result;
+        self.has_consumer(body, base, level, self.program.function(call.callee).result)
+    }
+
+    fn has_consumer(&mut self, body: Body, base: usize, level: usize, built: TypeId) -> bool {
         let mut rest = self.program.bindings(body.bindings)[level + 1 - base..].to_vec();
         rest.push(body.tail);
         rest.into_iter()
