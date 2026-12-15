@@ -658,8 +658,8 @@ impl<'a> Lowering<'a> {
             (Opcode::Target(Extra::FloatConstant), Immediate::Integer(value)) => {
                 self.out.asm.float_constant(result()?, value);
             }
-            (Opcode::Target(Extra::FloatBits(op)), Immediate::Bits(_)) => {
-                self.out.asm.float_bits(op, result()?, reg(1)?);
+            (Opcode::Target(Extra::FloatBits(op) | Extra::VexBits(op)), Immediate::Bits(_)) => {
+                self.out.asm.float_bits(op, result()?, reg(0)?, reg(1)?);
             }
             (Opcode::Select, Immediate::None) => {
                 let (condition, then, otherwise) = (reg(0)?, reg(1)?, reg(2)?);

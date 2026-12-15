@@ -77,6 +77,7 @@ pub(crate) enum Extra {
     /// A bitwise operation of a float's pattern in a vector register with a
     /// constant, such as a negation's exclusive or with the sign bit.
     FloatBits(Bitwise),
+    VexBits(Bitwise),
     ScaledAdd,
     ByteMap(usize),
     RotateImmediate,
@@ -431,9 +432,9 @@ impl Placed for Inst {
         match self.opcode {
             Opcode::FloatNotAbove if role == Role::Use => XMMS,
             Opcode::Float
-            | Opcode::Target(Extra::FloatConstant | Extra::FloatBits(_) | Extra::FloatBinary) => {
-                XMMS
-            }
+            | Opcode::Target(
+                Extra::FloatConstant | Extra::FloatBits(_) | Extra::VexBits(_) | Extra::FloatBinary,
+            ) => XMMS,
             // Every scalar already fits a word, so this conversion emits no
             // instruction and must not force an otherwise floating chain
             // through the integer bank.
@@ -534,6 +535,7 @@ pub(crate) fn allocate(
                 {
                     Opcode::Target(Extra::FloatBinary)
                 }
+                (Opcode::Target(Extra::FloatBits(op)), _) => Opcode::Target(Extra::VexBits(op)),
                 (opcode, _) => opcode,
             };
         }
