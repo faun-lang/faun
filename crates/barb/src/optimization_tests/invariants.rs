@@ -102,8 +102,7 @@ fn keeps_changing_inputs_and_transitive_effects_in_the_loop() {
     }
 }
 
-#[test]
-fn product_matches_do_not_hide_a_fixed_input() {
+fn wrapped_walk() -> (Program, crate::TypeId, FnId, FnId) {
     let mut library = Library::new();
     let score = score(&mut library, Input::Fixed);
     let Library {
@@ -125,8 +124,8 @@ fn product_matches_do_not_hide_a_fixed_input() {
             let acc = b.con(wrap, &[args[1]]);
             b.match_(acc, wrapper, |b, _, a| {
                 let value = b.call(score, &[args[2]]);
-                let wrapped = b.con(wrap, &[value]);
-                b.match_(wrapped, wrapper, |b, _, v| {
+                let result = b.con(wrap, &[value]);
+                b.match_(result, wrapper, |b, _, v| {
                     let sum = b.call(add, &[a[0], v[0]]);
                     b.call(walk, &[fields[0], sum, args[2]])
                 })
@@ -134,6 +133,12 @@ fn product_matches_do_not_hide_a_fixed_input() {
         })
     });
     program.set_entry(walk);
+    (program, nat, walk, score)
+}
+
+#[test]
+fn product_matches_do_not_hide_a_fixed_input() {
+    let (mut program, nat, walk, score) = wrapped_walk();
     let original = program.clone();
     invariant::lift(&mut program);
     validate(&program).unwrap();

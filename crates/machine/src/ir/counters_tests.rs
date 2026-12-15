@@ -494,6 +494,16 @@ fn local_passes_reuse_storage_across_different_bodies() {
     assert_eq!(returned(&result, main), returned(&source, main));
 }
 
+fn minimum(x: &mut Builder, first: ValueId, second: ValueId) -> ValueId {
+    let below = x.compare(Relation::Less, first, second);
+    x.if_(
+        below,
+        &[Class::Word],
+        |x| x.yield_(&[first]),
+        |x| x.yield_(&[second]),
+    )[0]
+}
+
 fn prefix_walk(a: u64, b: u64, step: u64, clip: bool) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |x, _| {
@@ -501,14 +511,8 @@ fn prefix_walk(a: u64, b: u64, step: u64, clip: bool) -> Program {
         let first = x.constant(word, a);
         let second = x.constant(word, b);
         let zero = x.constant(word, 0);
-        let below = x.compare(Relation::Less, first, second);
         let end = if clip {
-            x.if_(
-                below,
-                &[word],
-                |x| x.yield_(&[first]),
-                |x| x.yield_(&[second]),
-            )[0]
+            minimum(x, first, second)
         } else {
             first
         };

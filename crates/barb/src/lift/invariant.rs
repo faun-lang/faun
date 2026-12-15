@@ -44,23 +44,7 @@ impl Plan {
     ) -> Option<Self> {
         let input = walk::top_match(program, body)?;
         let arms = program.arms(input.arms);
-        // Destructuring a product does not choose between paths. Follow
-        // these matches to the call that supplies the next iteration.
-        let (step, path, args) = arms.iter().enumerate().find_map(|(step, arm)| {
-            let mut path = vec![*arm];
-            let mut body = arm.body;
-            while let Expr::Match(_, arms) = program.expr(body.tail) {
-                let [only] = program.arms(arms) else {
-                    return None;
-                };
-                path.push(*only);
-                body = only.body;
-            }
-            let Expr::Call(f, args) = program.expr(body.tail) else {
-                return None;
-            };
-            (f == id).then(|| (step, path, program.atoms(args)))
-        })?;
+        let (step, path, args) = tail_path(program, id, arms)?;
         let base = args.len() + program.fields(arms[step].ctor).len();
         if !(args.len()..base).contains(&args[input.subject].0.index()) {
             return None;
@@ -95,23 +79,28 @@ impl Plan {
                     result,
                 });
             }
-            // A projection (for instance last().ok_or(default)) can
-            // consume the walk. Keep the projected value across rounds.
-            if let Some(saved) = &mut plan
-                && let Expr::Match(on, arms) = program.expr(arm.body.tail)
-                && let [only] = program.arms(arms)
-                && on.0.index() > saved.binding
-                && matches!(
-                    analysis.levels[on.0.index()],
-                    Level::Closed { given: true, expr, .. } if matches!(program.expr(expr), Expr::Match(..))
-                )
-                && walk::reads(program, walk::within(program, only.body), saved.binding) == 0
-            {
-                saved.binding = on.0.index();
-                saved.result = program.ctor(only.ctor).owner;
+            if let Some(saved) = &mut plan {
+                saved.project(program, &analysis, arm);
             }
         }
         plan
+    }
+
+    fn project(&mut self, program: &Program, analysis: &Analysis<'_>, arm: Arm) {
+        // A projection (for instance last().ok_or(default)) can
+        // consume the walk. Keep the projected value across rounds.
+        if let Expr::Match(on, arms) = program.expr(arm.body.tail)
+            && let [only] = program.arms(arms)
+            && on.0.index() > self.binding
+            && matches!(
+                analysis.levels[on.0.index()],
+                Level::Closed { given: true, expr, .. } if matches!(program.expr(expr), Expr::Match(..))
+            )
+            && walk::reads(program, walk::within(program, only.body), self.binding) == 0
+        {
+            self.binding = on.0.index();
+            self.result = program.ctor(only.ctor).owner;
+        }
     }
 
     fn apply(&self, program: &mut Program, id: FnId) {
@@ -157,7 +146,7 @@ impl Plan {
     ) -> Body {
         let saved = local(program.params(worker).len() - 1);
         let mut scope = Scope::at(locals.len() + usize::from(locals.len() <= self.binding));
-        for expr in program.bindings(body.bindings).to_vec().into_iter() {
+        for expr in program.bindings(body.bindings).to_vec() {
             let value = if locals.len() == self.binding {
                 saved
             } else {
@@ -227,4 +216,28 @@ fn closed_match(program: &Program, analysis: &Analysis<'_>, expr: ExprId) -> Lev
         }
     }
     Level::Closed { expr, work, given }
+}
+
+fn tail_path<'a>(
+    program: &'a Program,
+    id: FnId,
+    arms: &[Arm],
+) -> Option<(usize, Vec<Arm>, &'a [Atom])> {
+    // Destructuring a product does not choose between paths. Follow
+    // these matches to the call that supplies the next iteration.
+    arms.iter().enumerate().find_map(|(step, arm)| {
+        let mut path = vec![*arm];
+        let mut body = arm.body;
+        while let Expr::Match(_, arms) = program.expr(body.tail) {
+            let [only] = program.arms(arms) else {
+                return None;
+            };
+            path.push(*only);
+            body = only.body;
+        }
+        let Expr::Call(f, args) = program.expr(body.tail) else {
+            return None;
+        };
+        (f == id).then(|| (step, path, program.atoms(args)))
+    })
 }

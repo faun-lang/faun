@@ -176,6 +176,19 @@ fn join_calls(program: &mut Program, called: FnId, body: Body, base: usize) -> O
     };
     let mut a = args(left.body)?.to_vec();
     let b = args(right.body)?;
+    let (at, other) = varying(&a, b, level)?;
+    left.body.tail = program.terms.push(Expr::Atom(a[at]));
+    right.body.tail = program.terms.push(Expr::Atom(other));
+    let arms = program.terms.store_arms(&branches);
+    let mut bindings = program.bindings(body.bindings).to_vec();
+    bindings.push(program.terms.push(Expr::Match(on, arms)));
+    a[at] = Atom(Local::at(level));
+    let args = program.terms.store_atoms(a.into_iter());
+    let tail = program.terms.push(Expr::Call(called, args));
+    Some(program.terms.store_body(&bindings, tail))
+}
+
+fn varying(a: &[Atom], b: &[Atom], level: usize) -> Option<(usize, Atom)> {
     // Equal local numbers inside sibling branches can name different values.
     let mut changed = a
         .iter()
@@ -186,13 +199,5 @@ fn join_calls(program: &mut Program, called: FnId, body: Body, base: usize) -> O
     if changed.next().is_some() {
         return None;
     }
-    left.body.tail = program.terms.push(Expr::Atom(a[at]));
-    right.body.tail = program.terms.push(Expr::Atom(other));
-    let arms = program.terms.store_arms(&branches);
-    let mut bindings = program.bindings(body.bindings).to_vec();
-    bindings.push(program.terms.push(Expr::Match(on, arms)));
-    a[at] = Atom(Local::at(level));
-    let args = program.terms.store_atoms(a.into_iter());
-    let tail = program.terms.push(Expr::Call(called, args));
-    Some(program.terms.store_body(&bindings, tail))
+    Some((at, other))
 }

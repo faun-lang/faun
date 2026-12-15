@@ -36,7 +36,7 @@ pub(in crate::ir) fn remove(source: &Program) -> Option<Program> {
 }
 
 impl Reading<'_> {
-    fn redundant_exit(&self) -> Option<(ValueId, usize)> {
+    fn prefix_bound(&self) -> Option<(RegionId, ValueId)> {
         let p = self.source;
         let params = p.values(p.region(self.body).params);
         let slot = |value| params.iter().position(|&v| v == value);
@@ -64,8 +64,15 @@ impl Reading<'_> {
         } else {
             bound
         };
+        Some((active, length))
+    }
+
+    fn redundant_exit(&self) -> Option<(ValueId, usize)> {
+        let p = self.source;
+        let params = p.values(p.region(self.body).params);
+        let (active, length) = self.prefix_bound()?;
         let (left, next) = self.nonempty(active)?;
-        let remaining = slot(left)?;
+        let remaining = params.iter().position(|&v| v == left)?;
         if p.class(left) != Class::Word
             || self.stepped(remaining, Binary::Sub) != Some(1)
             || !self.clipped(length, self.initial[remaining])
