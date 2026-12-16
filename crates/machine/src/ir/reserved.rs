@@ -31,6 +31,7 @@ pub(super) struct Counted {
     pub(super) count: usize,
     pub(super) end: End,
     pub(super) shape: ShapeId,
+    pub(super) prefix: u8,
 }
 
 #[derive(Default)]
@@ -49,13 +50,30 @@ pub(super) fn reserved(
 ) -> Reserved {
     let mut found = Reserved::default();
     for body in source.functions().iter().filter_map(Function::body) {
-        for (op, _) in source.walk_within(body) {
+        let mut builders = HashMap::default();
+        for (op, results) in source.walk_within(body) {
             if let Op::Loop { body, .. } = *op
                 && let Some((counted, written)) = counted(source, body)
                 && plain(counted.shape)
             {
                 found.loops.insert(body, counted);
                 found.written.insert(written);
+                if batches && counted.end == End::Back {
+                    for &result in results {
+                        if matches!(source.class(result), Class::Buffer(_)) {
+                            builders.insert(result, (body, 0u8));
+                        }
+                    }
+                }
+            } else if let Op::BufferPush { operands, .. } = *op
+                && let Some(&(origin, before)) = builders.get(&source.values(operands)[0])
+            {
+                // Only a placement hint. Each push still checks ownership
+                // and space, even on another path or a different output.
+                let count = before.saturating_add(1);
+                let builder = found.loops.get_mut(&origin).expect("a counted loop");
+                builder.prefix = builder.prefix.max(count);
+                builders.insert(results[0], (origin, count));
             }
         }
     }
@@ -317,6 +335,7 @@ fn written(
             sequence,
             count,
             end,
+            prefix: 0,
             shape,
         };
         Some((counted, results[0]))

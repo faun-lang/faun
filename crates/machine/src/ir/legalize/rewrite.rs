@@ -1032,6 +1032,7 @@ impl Pass<'_> {
     /// holds with room for every element the loop is to write.
     fn reserved_on_entry(
         &self,
+        roots: &[ValueId],
         b: &mut Builder,
         body: RegionId,
         mut initial: Vec<ValueId>,
@@ -1041,6 +1042,7 @@ impl Pass<'_> {
         }
         let Some(&Counted {
             sequence: at,
+            prefix,
             count,
             end,
             shape,
@@ -1058,7 +1060,16 @@ impl Pass<'_> {
         let params = self.source.values(self.source.region(body).params);
         let element = self.element(params[at], shape);
         self.record(Storage::Reserve);
-        let [room, front] = sequences.reserved(b, element, sequence, count, end);
+        let fresh = end == End::Back
+            && prefix != 0
+            && b.constant_value(len) == Some(0)
+            && self.immortal.get_or_init(|| super::immortal(self.source))[roots[at].index()];
+        let [room, front] =
+            if fresh && let Some(room) = sequences.prefixed(b, element, count, prefix) {
+                room
+            } else {
+                sequences.reserved(b, element, sequence, count, end)
+            };
         initial[at] = room;
         initial[at + 1] = if b.class(initial[at + 1]) == Class::Word {
             front
@@ -2377,7 +2388,8 @@ impl Pass<'_> {
                     .collect();
                 self.carry_root_heads(initial_roots, body);
                 let initial = self.owned_on_entry(b, body, initial);
-                let initial = self.reserved_on_entry(b, body, initial);
+                let initial =
+                    self.reserved_on_entry(self.source.values(initial_roots), b, body, initial);
                 return b.loop_(&initial, &classes(), |b, params| {
                     self.region(b, body, params);
                 });

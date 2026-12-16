@@ -1092,6 +1092,27 @@ impl Library {
         [result[0], result[1]]
     }
 
+    /// Start a short, empty byte builder after the space its consumer
+    /// may need. Keep the ordinary growth path for larger reservations.
+    pub(super) fn prefixed(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        count: ValueId,
+        prefix: u8,
+    ) -> Option<[ValueId; 2]> {
+        if element.header() != Header::Scalar || element.packed.size != 1 {
+            return None;
+        }
+        let total = b.constant_value(count)?.checked_add(u64::from(prefix))?;
+        if total > runtime::SMALL_BYTES {
+            return None;
+        }
+        let capacity = number(b, total);
+        let buffer = self.runtime.byte_destination(b, capacity);
+        Some([buffer, number(b, u64::from(prefix))])
+    }
+
     pub(super) fn append_digits(
         &self,
         b: &mut Builder,
