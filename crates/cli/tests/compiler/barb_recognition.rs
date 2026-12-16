@@ -1236,3 +1236,47 @@ fn a_skipped_append_is_not_a_counted_builder() {
         .unwrap();
     assert_eq!(optimized.facts().counted_builder(collect), None);
 }
+
+#[test]
+fn indexed_overwrite_needs_the_original_suffix() {
+    for (at, placed) in [("i", true), ("i - 1", false)] {
+        let package = Package::new(
+            "indexed-overwrite",
+            &format!(
+                "
+            app(input) -> (
+              xs = input.stdin
+              n = xs.get(0).ok_or(0).to_nat()
+              ys = List.range(n).map(|i| if i % 2 == 0 then xs.get({at}).ok_or(99) else 42)
+              [ys, xs].to_str()
+            )
+            main!(host) -> host.run_stdin!(app)
+            "
+            ),
+        );
+        let optimized = optimize_package(&package);
+        let p = optimized.program();
+        assert_eq!(
+            p.function_ids()
+                .any(|id| p.name(p.function(id).name).contains(".overwrite")),
+            placed
+        );
+        let program = package.compile();
+        for xs in [&[][..], &[0], &[1], &[2, 3, 5], &[3, 8, 7], &[5, 9, 4]] {
+            let result = program.count_calls(xs);
+            let count = usize::from(xs.first().copied().unwrap_or(0));
+            let ys: Vec<_> = (0..count)
+                .map(|i| {
+                    let index = if placed { i } else { i.saturating_sub(1) };
+                    if i % 2 == 0 {
+                        *xs.get(index).unwrap_or(&99)
+                    } else {
+                        42
+                    }
+                })
+                .collect();
+            assert_eq!(result.status, 0);
+            assert_eq!(result.written.trim(), format!("[{ys:?}, {xs:?}]"));
+        }
+    }
+}

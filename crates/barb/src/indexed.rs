@@ -6,6 +6,7 @@
 //! twice. For existing lists, carry reads shared by successive iterations.
 
 mod columns;
+mod overwrite;
 mod window;
 
 use rustc_hash::FxHashMap as HashMap;
@@ -47,6 +48,7 @@ pub(crate) fn positions(program: &mut Program) {
     affected.dedup();
     super::normalize::resimplify(indexed.program, &affected);
     indexed.columns(count);
+    indexed.overwrite(count);
 }
 
 #[derive(Clone)]

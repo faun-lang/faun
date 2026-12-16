@@ -1,0 +1,223 @@
+//! A range map can overwrite an input read only at the current position.
+//! After i steps its suffix from i is unchanged. The entry test leaves
+//! mismatched lengths to the original builder.
+
+use super::{
+    Arm, Atom, Body, Comparison, ConstantView, Expr, ExprId, FnId, Indexed, Local, Operation,
+    Program, Scope, SequenceOperation, TypeShape, copy, scoped, type_shape, walk, window,
+};
+use crate::inplace::Operations;
+
+struct Map {
+    index: usize,
+    count: usize,
+    acc: usize,
+    list: usize,
+    append: ExprId,
+    equal: Comparison,
+}
+
+impl Indexed<'_> {
+    pub(super) fn overwrite(&mut self, count: usize) {
+        let mut plans = super::HashMap::default();
+        for id in (0..count).map(FnId::at) {
+            if let Some(plan) = self.overwrite_plan(id) {
+                plans.insert(id, plan);
+            }
+        }
+        if plans.is_empty() {
+            return;
+        }
+        let sites = entries(self.program, &self.recognised, &plans);
+        let mut copies = super::HashMap::default();
+        for (site, id) in sites {
+            let plan = &plans[&id];
+            let entry = copies.entry(id).or_insert_with(|| {
+                let list = self.program.params(id)[plan.list];
+                let ops = Operations::for_list(self.program, &self.recognised, list)?;
+                (ops.count == self.program.params(id)[plan.index])
+                    .then(|| plan.write(self.program, id, ops))
+            });
+            if let Some(f) = *entry
+                && let Expr::Call(_, args) = self.program.expr(site)
+            {
+                self.program.write(site, Expr::Call(f, args));
+            }
+        }
+    }
+
+    fn equality(&self, ty: crate::TypeId) -> Option<Comparison> {
+        self.recognised
+            .operations
+            .iter()
+            .enumerate()
+            .find_map(|(i, op)| {
+                let Some(Operation::Equals { yes, no }) = *op else {
+                    return None;
+                };
+                let callee = FnId::at(i);
+                (self.program.params(callee) == [ty, ty]).then_some(Comparison { callee, yes, no })
+            })
+    }
+
+    fn current_only(&self, id: FnId, body: Body, list: usize, index: usize) -> bool {
+        self.list_reads(id, body, list).is_some_and(|reads| {
+            !reads.drops.is_empty()
+                && reads
+                    .drops
+                    .iter()
+                    .all(|read| read.position.0.index() == index)
+        })
+    }
+
+    fn overwrite_plan(&self, id: FnId) -> Option<Map> {
+        let shape = self.find_producer(id)?;
+        let p = &*self.program;
+        let body = p.function(id).body()?;
+        let step = window::countdown(p, id, body)?;
+        let params = p.params(id);
+        let acc = shape.acc;
+        let count = shape.count;
+        let args = p.atoms(step.args);
+        let output = args[acc].0.index();
+        // The empty case may only return the accumulator. The append
+        // must feed the back edge alone.
+        if walk::reads(p, walk::within(p, body), acc) != 2
+            || output != params.len() + p.bindings(step.step.bindings).len()
+            || args.iter().filter(|arg| arg.0.index() == output).count() != 1
+        {
+            return None;
+        }
+        let append = walk::bound(p, step.step, params.len() + 1, output)?;
+        let index = shape.up.iter().position(|&up| up)?;
+        let list = (0..params.len()).find(|&i| {
+            if i == acc || params[i] != params[acc] || args[i].0.index() != i {
+                return false;
+            }
+            self.current_only(id, body, i, index)
+        })?;
+        let ty = params[index];
+        if ty != params[count] {
+            return None;
+        }
+        let equal = self.equality(ty)?;
+        Some(Map {
+            index,
+            count,
+            acc,
+            list,
+            append,
+            equal,
+        })
+    }
+}
+
+fn entries(
+    p: &Program,
+    recognised: &super::Recognised,
+    plans: &super::HashMap<FnId, Map>,
+) -> Vec<(ExprId, FnId)> {
+    let mut sites = Vec::new();
+    for id in p.function_ids() {
+        let Some(body) = p.function(id).body() else {
+            continue;
+        };
+        let mut locals = vec![None; p.params(id).len()];
+        scoped(p, body, &mut locals, &mut |e, bound| {
+            let Expr::Call(f, xs) = p.expr(e) else { return };
+            let Some(plan) = plans.get(&f) else { return };
+            let args = p.atoms(xs);
+            let value = |i: usize| bound[args[i].0.index()].map(|e| p.expr(e));
+            // A slice often shares a larger backing list and is unlikely
+            // to match the output length. Avoid cloning the loop for it.
+            if let Some(Expr::Call(g, _)) = value(plan.list)
+                && recognised.sequences.get(g.index()) == Some(&Some(SequenceOperation::Drop))
+            {
+                return;
+            }
+            let Some(Expr::Static(start)) = value(plan.index) else {
+                return;
+            };
+            if !matches!(p.constant(start).view(),ConstantView::Natural(n) if n.try_u64()==Ok(0)) {
+                return;
+            }
+            let TypeShape::Sequence { empty, .. } = type_shape(p, p.params(f)[plan.acc]) else {
+                return;
+            };
+            let nil = match value(plan.acc) {
+                Some(Expr::Static(k)) => p.constant(k).constructor() == empty,
+                Some(Expr::Con(c, _)) => c == empty,
+                _ => false,
+            };
+            if nil {
+                sites.push((e, f));
+            }
+        });
+    }
+    sites
+}
+
+impl Map {
+    fn write(&self, p: &mut Program, id: FnId, ops: Operations) -> FnId {
+        let inner = p.declare_variant(id, "overwrite", |params| {
+            params.remove(self.acc);
+        });
+        let entry = p.declare_variant(id, "destination", |_| {});
+        let n = p.params(id).len();
+        let args: Vec<_> = (0..n).map(|i| Atom(Local::at(i))).collect();
+        let mut s = Scope::at(n);
+        let input = p.terms.store_atoms(std::iter::once(args[self.list]));
+        let len = copy::push(p, &mut s, Expr::Call(ops.length, input));
+        let pair = p.terms.store_atoms([len, args[self.count]].into_iter());
+        let fits = copy::push(p, &mut s, Expr::Call(self.equal.callee, pair));
+        let mut arms = [self.equal.yes, self.equal.no].map(|ctor| {
+            let mut xs = args.clone();
+            let callee = if ctor == self.equal.yes {
+                xs.remove(self.acc);
+                inner
+            } else {
+                id
+            };
+            let inputs = p.terms.store_atoms(xs.into_iter());
+            let tail = p.terms.push(Expr::Call(callee, inputs));
+            Arm {
+                ctor,
+                body: p.terms.store_body(&[], tail),
+            }
+        });
+        arms.sort_by_key(|a| p.tag(a.ctor));
+        let arms = p.terms.store_arms(&arms);
+        let result = copy::push(p, &mut s, Expr::Match(fits, arms));
+        let body = copy::close(p, s, result);
+        p.replace_body(entry, body);
+        let body = self.placed(p, id, inner, ops.replace);
+        p.replace_body(inner, body);
+        entry
+    }
+
+    fn placed(&self, p: &mut Program, id: FnId, inner: FnId, replace: FnId) -> Body {
+        let param = |i| Atom(Local::at(i - usize::from(i > self.acc)));
+        let n = p.params(id).len();
+        let mut locals: Vec<_> = (0..n).map(param).collect();
+        locals[self.acc] = param(self.list);
+        let mut edit = |p: &mut Program, _: &mut Scope, e, expr| {
+            let Expr::Call(f, args) = expr else {
+                return expr;
+            };
+            if e == self.append {
+                let item = p.atoms(args)[1];
+                let xs = [param(self.list), param(self.index), item];
+                return Expr::Call(replace, p.terms.store_atoms(xs.into_iter()));
+            }
+            if f == id {
+                let mut xs = p.atoms(args).to_vec();
+                xs[self.list] = xs[self.acc];
+                xs.remove(self.acc);
+                return Expr::Call(inner, p.terms.store_atoms(xs.into_iter()));
+            }
+            expr
+        };
+        let body = p.function(id).body().expect("counted map");
+        copy::body(p, body, locals, n - 1, Some(&mut edit))
+    }
+}
