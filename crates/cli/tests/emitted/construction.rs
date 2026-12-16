@@ -1386,3 +1386,22 @@ fn seed_only_the_branch_that_builds_a_fresh_list() {
     let package = support::Package::new("seed-shared", &shared);
     assert_eq!(package.compile().run(b"ab").written, "abABAB");
 }
+
+#[test]
+fn ascii_check_includes_the_initial_bytes_of_a_constant_tuple() {
+    let source = r#"
+        main!(host) -> (
+          (bytes, _) = host.args.len().times(([65], 0), |(xs, n)| (
+            xs.append(U8.wrap(65 + n % 25)), n + 1
+          ))
+          host.println!(Str.from_ascii(bytes).ok_or("bad"))
+          host.exit!(0)
+        )
+    "#;
+    let checks = |source| {
+        let emitted = Emitted::of(Stage::Target, source);
+        emitted.function("main!").count_in_loops(Pattern::Uses(128))
+    };
+    assert_eq!(checks(source), 0);
+    assert!(checks(&source.replace("[65]", "[255]")) > 0);
+}

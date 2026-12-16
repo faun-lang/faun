@@ -8,8 +8,14 @@ mod tests;
 #[derive(Debug, Default)]
 pub(super) struct ListElements {
     pub(super) constructors: Vec<Option<usize>>,
-    pub(super) constants: Vec<Option<Bounds>>,
+    pub(super) constants: Vec<Option<Elements>>,
     pub(super) results: Vec<bool>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Elements {
+    List(Bounds),
+    Fields(Vec<Option<Bounds>>),
 }
 
 impl ListElements {
@@ -34,14 +40,38 @@ impl ListElements {
         }
         for (at, bounds) in result.constants.iter_mut().enumerate() {
             if let Expr::Static(id) = program.expr(ExprId::at(at)) {
-                let value = program.constant(id);
-                if lists[value.owner().index()].is_some() {
-                    *bounds = constant_elements(program, value);
-                }
+                *bounds = known_elements(program, program.constant(id), |ty| {
+                    lists[ty.index()].is_some()
+                });
             }
         }
         result
     }
+}
+
+fn known_elements(
+    program: &Program,
+    value: Constant<'_>,
+    tracked: impl Fn(TypeId) -> bool,
+) -> Option<Elements> {
+    if tracked(value.owner()) {
+        return constant_elements(program, value).map(Elements::List);
+    }
+    let ConstantView::Constructor(ctor) = value.view() else {
+        return None;
+    };
+    let fields = ctor.fields().into_iter().map(|field| {
+        if tracked(field.owner()) {
+            constant_elements(program, field)
+        } else {
+            None
+        }
+    });
+    let elements: Vec<_> = fields.collect();
+    elements
+        .iter()
+        .any(Option::is_some)
+        .then_some(Elements::Fields(elements))
 }
 
 fn tracked_list(program: &Program, ty: TypeId, numbers: bool) -> Option<(CtorId, CtorId, usize)> {

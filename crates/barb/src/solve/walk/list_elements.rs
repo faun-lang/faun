@@ -2,16 +2,35 @@ use std::rc::Rc;
 
 use crate::Bounds;
 use crate::facts::SequenceOperation;
-use crate::numeric::{Arm, Built, Field, Test, Var};
+use crate::list_elements::Elements;
+use crate::numeric::{Arm, Built, ConstructorBounds, Field, Test, Var};
 use crate::octagon::Domain;
 
 use super::{Defined, FunctionWalk, Record};
 
 impl<D: Domain> FunctionWalk<'_, D> {
-    pub(super) fn constant_elements(&mut self, expr: usize) {
-        if let Some(Some(bounds)) = self.numeric.list_elements.constants.get(expr) {
-            self.result_record = Some(Rc::new(Record::list(*bounds)));
-        }
+    pub(super) fn constant_record(
+        &self,
+        expr: usize,
+        record: Option<&ConstructorBounds>,
+    ) -> Option<Rc<Record>> {
+        let elements = self
+            .numeric
+            .list_elements
+            .constants
+            .get(expr)
+            .and_then(Option::as_ref);
+        Some(Rc::new(match elements {
+            Some(Elements::List(bounds)) => Record::list(*bounds),
+            Some(Elements::Fields(fields)) => {
+                let r = record?;
+                Record::of_fields(r.ctor, r.fields.clone(), fields.clone())
+            }
+            None => {
+                let r = record?;
+                Record::of(r.ctor, r.fields.clone())
+            }
+        }))
     }
 
     pub(super) fn built_record(&self, ctor: usize, built: &Built, args: &[Var]) -> Record {
