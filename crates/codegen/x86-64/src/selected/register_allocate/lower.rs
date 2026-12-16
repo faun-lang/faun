@@ -14,6 +14,7 @@ use crate::selected::{
     BlockId, EPOLL_WAIT, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86,
 };
 use crate::{Operation, Options, ProgramUses, System};
+use faun_machine::ir::byte_lanes::{Chunk, Step};
 use faun_machine::ir::{Direction, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::registers::SpillSlot;
@@ -78,6 +79,7 @@ struct Operand {
 /// Selected code, its allocation, and the order its blocks are written in.
 #[derive(Clone, Copy)]
 pub(super) struct Assignment<'a> {
+    pub(super) chunks: &'a [Chunk],
     pub(super) selected: &'a Selected,
     pub(super) liveness: &'a Liveness,
     pub(super) allocation: &'a Allocation,
@@ -96,6 +98,7 @@ pub(super) fn lower(
 }
 
 struct Lowering<'a> {
+    chunks: &'a [Chunk],
     selected: &'a Selected,
     liveness: &'a Liveness,
     allocation: &'a Allocation,
@@ -143,6 +146,7 @@ impl<'a> Lowering<'a> {
         let function_labels = function_labels(selected, &block_labels);
         Self {
             selected,
+            chunks: assignment.chunks,
             liveness: assignment.liveness,
             allocation: assignment.allocation,
             order: assignment.order,
@@ -617,6 +621,10 @@ impl<'a> Lowering<'a> {
             self.out.forget(reg);
         }
         match (inst.opcode, inst.immediate) {
+            (Opcode::Target(Extra::ByteMap(id)), Immediate::None) => {
+                let args = (0..uses.len()).map(reg).collect::<Result<Vec<_>, _>>()?;
+                self.byte_map(&self.chunks[id], &args)?;
+            }
             (Opcode::Constant, Immediate::Integer(value)) => {
                 // A constant that its one reader may fold is written afresh,
                 // so the reader can fold it back, rather than copied from a
@@ -1016,6 +1024,79 @@ impl<'a> Lowering<'a> {
             }
         }
         Ok(())
+    }
+
+    fn byte_map(&mut self, chunk: &Chunk, args: &[Reg]) -> Result<(), String> {
+        use crate::machine::Packed;
+        self.out.forget_all();
+        let asm = &mut self.out.asm;
+        let zero = Reg::Xmm10;
+        let wide = chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen;
+        if !wide {
+            asm.packed(Packed::Zero, zero, zero);
+        }
+        let addr = |base| IndexedAddress {
+            base,
+            index: args[0],
+            scale: 0,
+        };
+        let disp = displacement(chunk.offset)?;
+        let out = Self::byte_steps(asm, chunk, args, wide, disp);
+        if wide {
+            asm.packed(Packed::StoreWide(addr(args[1]), disp), out, out);
+        } else {
+            asm.packed(Packed::Pack, out, out);
+            asm.store_indexed(MemoryWidth::Word, out, addr(args[1]), disp);
+        }
+        Ok(())
+    }
+
+    fn byte_steps(
+        asm: &mut crate::Assembler,
+        chunk: &Chunk,
+        args: &[Reg],
+        wide: bool,
+        disp: i32,
+    ) -> Reg {
+        use crate::machine::Packed;
+        let addr = |base| IndexedAddress {
+            base,
+            index: args[0],
+            scale: 0,
+        };
+        let mut regs = Vec::with_capacity(chunk.steps.len());
+        let mut inputs = crate::selected::VECTORS.into_iter().zip(&args[2..]);
+        let add = if wide { Packed::AddWide } else { Packed::Add };
+        let shift = if wide {
+            Packed::ShiftWide
+        } else {
+            Packed::Shift
+        };
+        for &step in &chunk.steps {
+            let dst = match step {
+                Step::Load(_) => {
+                    let (r, &base) = inputs.next().expect("one register per load");
+                    if wide {
+                        asm.packed(Packed::LoadWide(addr(base), disp), r, r);
+                    } else {
+                        asm.load_indexed(MemoryWidth::Word, r, addr(base), disp);
+                        asm.packed(Packed::Extend, r, Reg::Xmm10);
+                    }
+                    r
+                }
+                Step::Add(a, b) => {
+                    asm.packed(add, regs[a], regs[b]);
+                    regs[a]
+                }
+                Step::Shift(dir, a, by) => {
+                    let shift = shift(dir, u8::try_from(by).unwrap());
+                    asm.packed(shift, regs[a], regs[a]);
+                    regs[a]
+                }
+            };
+            regs.push(dst);
+        }
+        regs[chunk.stored]
     }
 
     /// Expects `src` to be zero above its width; `dst` may be `src`.

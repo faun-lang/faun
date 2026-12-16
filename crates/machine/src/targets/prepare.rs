@@ -50,8 +50,10 @@ pub(crate) fn prepare_watching<T: Target + ?Sized>(
     watch("legalize", &legalized);
     let expanded = expand(target, legalized, watch);
     let prepared = optimize(target, &expanded, watch, local);
-    let prepared = if target.tuning().packed_bytes && target.instructions().select {
-        crate::ir::byte_lanes::widen(prepared)
+    let prepared = if let Some(batch) = target.tuning().packed_bytes
+        && target.instructions().select
+    {
+        crate::ir::byte_lanes::widen(prepared, batch)
     } else {
         prepared
     };

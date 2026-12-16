@@ -234,7 +234,24 @@ impl faun_regalloc::Register for Reg {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Packed {
+    LoadWide(IndexedAddress, i32),
+    StoreWide(IndexedAddress, i32),
+    AddWide,
+    ShiftWide(faun_machine::ir::Direction, u8),
+    Zero,
+    Extend,
+    Add,
+    Shift(faun_machine::ir::Direction, u8),
+    Pack,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Inst {
+    Packed {
+        op: Packed,
+        dst: Reg,
+        src: Reg,
+    },
     XorSelf {
         dst: Reg,
     },
@@ -529,7 +546,20 @@ impl Inst {
     fn has_valid_banks(self) -> bool {
         match self {
             Self::Exchange { left, right } => !left.is_xmm() && !right.is_xmm() && left != right,
-            Self::FloatBits { dst, src, .. } => dst.is_xmm() && src.is_xmm(),
+            Self::Packed {
+                op: Packed::LoadWide(a, _) | Packed::StoreWide(a, _),
+                dst,
+                src,
+            } => {
+                dst.is_xmm()
+                    && src.is_xmm()
+                    && !a.base.is_xmm()
+                    && !a.index.is_xmm()
+                    && a.index != Reg::Rsp
+            }
+            Self::Packed { dst, src, .. } | Self::FloatBits { dst, src, .. } => {
+                dst.is_xmm() && src.is_xmm()
+            }
             Self::LoadConstant { dst, .. } | Self::FloatWithConstant { dst, .. } => dst.is_xmm(),
             Self::FloatCompareConstant { left, bits, .. } => {
                 left.is_xmm() && matches!(bits, 32 | 64)
@@ -901,6 +931,10 @@ impl Assembler {
 
     pub fn mov_sext_imm32(&mut self, dst: Reg, value: i32) {
         self.push(Inst::MoveSignExtendedImmediate32 { dst, value });
+    }
+
+    pub fn packed(&mut self, op: Packed, dst: Reg, src: Reg) {
+        self.push(Inst::Packed { op, dst, src });
     }
 
     pub fn mov_imm64(&mut self, dst: Reg, value: u64) {

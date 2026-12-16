@@ -72,28 +72,29 @@ fn run(p: &Program) -> Evaluation {
 
 #[test]
 fn respects_overlaps_and_tail_lengths() {
-    for count in 1..=25 {
-        for dest in [0, 16, 17, 18, 19, 24, 25, 26, 68] {
-            let p = copy(Input::Adjacent, count, dest);
-            let original = run(&p);
-            let held = run(&widen(p));
-            assert_eq!(original.globals, held.globals, "{count} {dest}");
-            let safe = !(18..=25).contains(&dest);
-            assert_eq!(
-                held.counts.stores < count,
-                count > 8 && safe,
-                "{count} {dest}"
-            );
+    for batch in [Batch::Eight, Batch::Sixteen] {
+        for count in 1..=35 {
+            for dest in [0, 16, 17, 18, 19, 24, 25, 26, 32, 33, 34, 68] {
+                let p = copy(Input::Adjacent, count, dest);
+                let original = run(&p);
+                let held = run(&widen(p, batch));
+                assert_eq!(original.globals, held.globals, "{count} {dest}");
+                let safe = !(18..=17 + batch.bytes()).contains(&dest);
+                assert_eq!(
+                    held.counts.stores < count,
+                    count > batch.bytes() && safe,
+                    "{count} {dest}"
+                );
+            }
         }
     }
 }
-
 #[test]
 fn falls_back_for_wrapping_indices_and_carries_between_lanes() {
     for kind in [Input::Wrapped, Input::TooWide] {
         let p = copy(kind, 25, 68);
         let original = run(&p);
-        let held = run(&widen(p));
+        let held = run(&widen(p, Batch::Eight));
         assert_eq!(original.globals, held.globals);
         assert_eq!(original.counts.stores, held.counts.stores);
     }

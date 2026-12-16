@@ -60,6 +60,7 @@ const ALLOCATABLE_REGISTERS: [Reg; 29] = [
 
 pub(super) fn allocate(
     selected: &Selected,
+    chunks: &[faun_machine::ir::byte_lanes::Chunk],
     entry: FunctionId,
     options: Options,
     system: &mut dyn System,
@@ -70,6 +71,7 @@ pub(super) fn allocate(
     lower::lower(
         lower::Assignment {
             selected,
+            chunks,
             liveness: &liveness,
             allocation: &allocation,
             order: &order,

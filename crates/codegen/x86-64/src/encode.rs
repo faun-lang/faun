@@ -182,6 +182,7 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
                 left,
                 right,
             } => asm.float(float, dst, left, right),
+            Inst::Packed { op, dst, src } => asm.packed(op, dst, src),
             Inst::FloatBits { op, dst, src } => asm.float_bits(op, dst, src),
             Inst::LoadConstant { dst, .. } => {
                 let constant = inst.constant().expect("a load reads a constant");
@@ -751,6 +752,11 @@ impl RawEncoder {
             self.emit(&[0x40 | rex]);
         }
         self.emit(opcode);
+        self.indexed_operand(reg, address, disp);
+    }
+
+    fn indexed_operand(&mut self, reg: Reg, address: IndexedAddress, disp: i32) {
+        let IndexedAddress { base, index, scale } = address;
         // A base of `rbp` or `r13` has no form without a displacement.
         let bytes = disp.to_le_bytes();
         let (mode, displacement) = if disp == 0 && base.low() != 5 {
@@ -1231,6 +1237,58 @@ impl RawEncoder {
         }
     }
 
+    fn packed(&mut self, op: super::machine::Packed, dst: Reg, src: Reg) {
+        use super::machine::Packed;
+        self.step();
+        let high = |r: Reg| u8::from(r.is_extended());
+        let source = 0x7d ^ ((u8::from(dst) & 15) << 3);
+        let prefix = 0xe1 ^ (high(dst) << 7) ^ (high(src) << 5);
+        // Three-byte VEX encodes inverted register numbers. The left
+        // operand is dead at this step, so it also names the destination.
+        match op {
+            Packed::LoadWide(addr, disp) => {
+                let rex = (high(dst) << 7) | (high(addr.index) << 6) | (high(addr.base) << 5);
+                self.emit(&[0xc4, 0xe2 ^ rex, 0x7d, 0x30]);
+                self.indexed_operand(dst, addr, disp);
+            }
+            Packed::StoreWide(addr, disp) => {
+                // Pack within each half, then bring the two low words together.
+                self.emit(&[0xc4, prefix, source, 0x67, modrm(dst, dst)]);
+                self.emit(&[0xc4, prefix | 2, 0xfd, 0x00, modrm(dst, dst), 0xd8]);
+                self.emit(&[0xc5, 0xf8, 0x77, 0xf3]);
+                self.emit_indexed(&[0x0f, 0x7f], RegisterWidth::Low32, dst, addr, disp);
+            }
+            Packed::AddWide => {
+                self.emit(&[0xc4, prefix, source, 0xfd, modrm(dst, src)]);
+            }
+            Packed::ShiftWide(dir, by) | Packed::Shift(dir, by) => {
+                let sub = if dir == faun_machine::ir::Direction::Up {
+                    6
+                } else {
+                    2
+                };
+                if matches!(op, Packed::ShiftWide(..)) {
+                    self.emit(&[0xc4, prefix | 0x80, source]);
+                } else {
+                    self.emit(&[0x66]);
+                    self.rex(RegisterWidth::Low32, None, dst);
+                    self.emit(&[0x0f]);
+                }
+                self.emit(&[0x71, 0xc0 | (sub << 3) | dst.low(), by]);
+            }
+            Packed::Zero => self.packed_binary(0xef, dst, src),
+            Packed::Extend => self.packed_binary(0x60, dst, src),
+            Packed::Add => self.packed_binary(0xfd, dst, src),
+            Packed::Pack => self.packed_binary(0x67, dst, src),
+        }
+    }
+
+    fn packed_binary(&mut self, opcode: u8, dst: Reg, src: Reg) {
+        self.emit(&[0x66]);
+        self.rex(RegisterWidth::Low32, Some(dst), src);
+        self.emit(&[0x0f, opcode, modrm(dst, src)]);
+    }
+
     /// The packed single forms are a byte shorter than the double ones, and
     /// give the same bits.
     fn float_bits(&mut self, op: Bitwise, dst: Reg, src: Reg) {
@@ -1375,6 +1433,42 @@ mod tests {
         let mut instructions = Assembler::default();
         build(&mut instructions);
         encode(&instructions.finish().unwrap()).bytes
+    }
+
+    #[test]
+    fn byte_lanes_use_extended_registers_and_index() {
+        use crate::machine::Packed;
+        use faun_machine::ir::Direction::{Down, Up};
+        let r = Reg::Xmm8;
+        let address = IndexedAddress {
+            base: Reg::R12,
+            index: Reg::R9,
+            scale: 0,
+        };
+        let bytes = encoded(|a| {
+            a.packed(Packed::Zero, Reg::Xmm10, Reg::Xmm10);
+            a.packed(Packed::Extend, r, Reg::Xmm10);
+            a.packed(Packed::Add, r, Reg::Xmm7);
+            a.packed(Packed::Shift(Up, 3), r, r);
+            a.packed(Packed::Shift(Down, 4), r, r);
+            a.packed(Packed::Pack, r, r);
+            a.packed(Packed::LoadWide(address, 24), r, r);
+            a.packed(Packed::AddWide, r, Reg::Xmm9);
+            a.packed(Packed::ShiftWide(Up, 1), r, r);
+            a.packed(Packed::ShiftWide(Down, 2), r, r);
+            a.packed(Packed::StoreWide(address, 24), r, r);
+        });
+        assert_eq!(
+            bytes,
+            [
+                0x66, 0x45, 0x0f, 0xef, 0xd2, 0x66, 0x45, 0x0f, 0x60, 0xc2, 0x66, 0x44, 0x0f, 0xfd,
+                0xc7, 0x66, 0x41, 0x0f, 0x71, 0xf0, 3, 0x66, 0x41, 0x0f, 0x71, 0xd0, 4, 0x66, 0x45,
+                0x0f, 0x67, 0xc0, 0xc4, 2, 0x7d, 0x30, 0x44, 0x0c, 0x18, 0xc4, 0x41, 0x3d, 0xfd,
+                0xc1, 0xc4, 0xc1, 0x3d, 0x71, 0xf0, 1, 0xc4, 0xc1, 0x3d, 0x71, 0xd0, 2, 0xc4, 0x41,
+                0x3d, 0x67, 0xc0, 0xc4, 0x43, 0xfd, 0, 0xc0, 0xd8, 0xc5, 0xf8, 0x77, 0xf3, 0x47,
+                0x0f, 0x7f, 0x44, 0x0c, 0x18,
+            ]
+        );
     }
 
     #[test]
