@@ -124,8 +124,8 @@ impl Pass<'_> {
         self.exit(b, map.step, end);
     }
 
-    // A leaf returns the initial fold state and empty output. Test the
-    // length here before passing all the captures into a recursive call.
+    // A leaf returns the initial fold state and empty output without
+    // passing all the captures into a recursive call.
     fn map_child(
         &self,
         b: &mut Builder,
@@ -134,8 +134,10 @@ impl Pass<'_> {
         args: &[ValueId],
         results: &[ValueId],
     ) -> Vec<ValueId> {
-        let zero = b.constant(Class::Word, 0);
-        let empty = b.compare(Relation::Equal, self.value(args[2]), zero);
+        // The canonical empty buffer holds no claim. Other empty slices
+        // take the ordinary call, which releases their backing storage.
+        let vacant = self.shapes.empty(b, walk.map.shape);
+        let empty = b.compare(Relation::Equal, self.value(args[0]), vacant);
         let classes: Vec<_> = results
             .iter()
             .map(|&v| super::representation(self.source.class(v)))
@@ -144,7 +146,6 @@ impl Pass<'_> {
             empty,
             &classes,
             |b| {
-                b.when(walk.unique, |b| self.release_value(b, walk.map.child));
                 let values: Vec<_> = walk
                     .map
                     .outputs(args)
