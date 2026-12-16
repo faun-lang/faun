@@ -346,11 +346,7 @@ impl Indexed<'_> {
         let TypeShape::Sequence { empty, .. } = type_shape(self.program, acc_type) else {
             return false;
         };
-        match self.program.expr(start) {
-            Expr::Static(value) => self.program.constant(value).constructor() == empty,
-            Expr::Con(ctor, _) => ctor == empty,
-            Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => false,
-        }
+        self.program.constructor_of(start) == Some(empty)
     }
 
     fn producer(&mut self, id: FnId) -> Option<Producer> {

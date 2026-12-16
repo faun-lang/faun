@@ -324,7 +324,7 @@ impl Fusion<'_> {
                 || self.recognised.sequences.get(reverse.index())
                     == Some(&Some(SequenceOperation::Prepend));
             let onto = walk::bound(self.program, nil_arm.body, arity, onto.index())?;
-            if !ends || !self.empty_constant(onto, built.empty) {
+            if !ends || self.program.constructor_of(onto) != Some(built.empty) {
                 return None;
             }
         }
@@ -589,14 +589,6 @@ impl Fusion<'_> {
                         .unwrap_or(0)
             })
             .sum()
-    }
-
-    fn empty_constant(&self, expr: ExprId, empty: super::CtorId) -> bool {
-        match self.program.expr(expr) {
-            Expr::Con(ctor, _) => ctor == empty,
-            Expr::Static(value) => self.program.constant(value).constructor() == empty,
-            Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => false,
-        }
     }
 
     /// Every arm binds levels beyond this local, so its reads stay identifiable
@@ -970,7 +962,9 @@ impl Fusion<'_> {
         else {
             return false;
         };
-        if !self.empty_constant(onto, empty) || self.reads_after(body, base, level) != 1 {
+        if self.program.constructor_of(onto) != Some(empty)
+            || self.reads_after(body, base, level) != 1
+        {
             return false;
         }
         let mut rest = self.program.bindings(body.bindings)[level + 1 - base..].to_vec();
@@ -1407,8 +1401,7 @@ impl Fusion<'_> {
         let onto = walk::bound(self.program, body, base, seed.0.index())?;
         let sequence =
             super::sequence::sequence(self.program, self.program.params(id)[producer.acc])?;
-        self.empty_constant(onto, sequence.empty)
-            .then_some(producer)
+        (self.program.constructor_of(onto) == Some(sequence.empty)).then_some(producer)
     }
 
     fn defers(&mut self, call: &Deferred, body: Body, base: usize, level: usize) -> bool {

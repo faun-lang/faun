@@ -131,12 +131,9 @@ fn prepends(program: &Program, id: FnId, reversals: &[bool]) -> bool {
     let &[Atom(first), Atom(nothing)] = program.atoms(inner_args) else {
         return false;
     };
-    let is_empty =
-        bound(program, body, 2, nothing.index()).is_some_and(|expr| match program.expr(expr) {
-            Expr::Con(ctor, _) => ctor == empty,
-            Expr::Static(value) => program.constant(value).constructor() == empty,
-            Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => false,
-        });
+    let is_empty = bound(program, body, 2, nothing.index())
+        .and_then(|expr| program.constructor_of(expr))
+        == Some(empty);
     reversals[outer.index()]
         && reversals[inner_callee.index()]
         && first.index() == 0
@@ -180,8 +177,8 @@ fn appends(program: &Program, id: FnId, prepended: &[bool]) -> bool {
         && ctor == push
         && first.index() == 0
         && element.0.index() == 1
-        && bound(program, body, 2, rest.0.index())
-            .is_some_and(|expr| is_empty(program, expr, empty))
+        && bound(program, body, 2, rest.0.index()).and_then(|expr| program.constructor_of(expr))
+            == Some(empty)
 }
 
 #[expect(
@@ -218,14 +215,8 @@ fn drops(program: &Program, id: FnId) -> bool {
     let is = |body: Body, local: usize| {
         body.bindings.is_empty() && program.expr(body.tail) == Expr::Atom(Atom(Local::at(local)))
     };
-    let is_empty = |body: Body| {
-        body.bindings.is_empty()
-            && match program.expr(body.tail) {
-                Expr::Con(ctor, _) => ctor == empty,
-                Expr::Static(value) => program.constant(value).constructor() == empty,
-                Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => false,
-            }
-    };
+    let is_empty =
+        |body: Body| body.bindings.is_empty() && program.constructor_of(body.tail) == Some(empty);
     let again = |body: Body, rest: usize, fewer: usize| {
         let Expr::Call(callee, args) = program.expr(body.tail) else {
             return false;
@@ -289,7 +280,7 @@ fn takes(program: &Program, id: FnId, reversals: &[bool]) -> bool {
         && matches!(program.atoms(args), &[Atom(a), Atom(b), Atom(c)]
             if a.index() == 0 && b.index() == 1 && c.index() == 2)
         && program.bindings(body.bindings).len() == 1
-        && bound(program, body, 2, 2).is_some_and(|expr| is_empty(program, expr, empty))
+        && bound(program, body, 2, 2).and_then(|expr| program.constructor_of(expr)) == Some(empty)
         && program.params(walk) == [list, count, list]
         && taken_onto(program, walk, reversals)
 }
@@ -331,7 +322,8 @@ fn taken_onto(program: &Program, id: FnId, reversals: &[bool]) -> bool {
         };
         reversals[reversal.index()]
             && program.bindings(body.bindings).len() == 1
-            && bound(program, body, base, base).is_some_and(|expr| is_empty(program, expr, empty))
+            && bound(program, body, base, base).and_then(|expr| program.constructor_of(expr))
+                == Some(empty)
             && program.atoms(args) == [Atom(Local::at(2)), Atom(Local::at(base))]
     };
     let (head, rest) = (3 + (1 - recursive), 3 + recursive);
@@ -364,14 +356,6 @@ fn taken_onto(program: &Program, id: FnId, reversals: &[bool]) -> bool {
         && finished(done.body, 5)
         && pushed
         && again
-}
-
-fn is_empty(program: &Program, expr: ExprId, empty: CtorId) -> bool {
-    match program.expr(expr) {
-        Expr::Con(ctor, _) => ctor == empty,
-        Expr::Static(value) => program.constant(value).constructor() == empty,
-        Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => false,
-    }
 }
 
 /// Replacement leaves an empty sequence empty and preserves the original
