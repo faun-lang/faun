@@ -154,6 +154,7 @@ mod joins;
 mod parameter_counts;
 mod pending;
 mod precedence;
+mod private_fields;
 mod render;
 mod ty;
 mod unify;
@@ -222,6 +223,7 @@ fn appearance(ty: Ty, quantified: &[Ty], seen: &mut Vec<Ty>) {
     }
 }
 
+use private_fields::FieldUse;
 use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, substitute};
 use unimported::SuspectTag;
 

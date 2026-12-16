@@ -1,0 +1,5 @@
+export {Permute}
+Permute : {v: List(Nat), count: Nat}.(
+  of : List(Nat) -> Permute
+  of(v) -> Permute({v, count: 0})
+)

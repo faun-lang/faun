@@ -1,0 +1,7 @@
+error: type `Permute` has no visible constructors to export
+ --> a_sealed_type_is_not_reexported_with_its_constructors/main.fn:3:9
+  |
+3 | export {Permute.*}
+  |         ^^^^^^^
+  |
+  = help: remove the `.*`: `export {Permute}`

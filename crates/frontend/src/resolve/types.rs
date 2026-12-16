@@ -48,6 +48,23 @@ pub(super) fn resolve_data(
     else {
         return Err(errors);
     };
+    let exported = &names.modules[module.index()].public;
+    let wrapper = wrapper.map(|Wrapped { constructor, field }| {
+        let public = exported
+            .constructors
+            .values()
+            .flatten()
+            .any(|&found| found == constructor);
+        h::WrapperDecl {
+            constructor,
+            field,
+            fields: if public {
+                h::Fields::Public
+            } else {
+                h::Fields::Private
+            },
+        }
+    });
     Ok(h::DataDecl {
         span: data.span,
         name: binding.canonical,
@@ -60,7 +77,12 @@ pub(super) fn resolve_data(
 
 struct Representation {
     constructors: Vec<h::ConstructorDecl>,
-    wrapper: Option<h::WrapperDecl>,
+    wrapper: Option<Wrapped>,
+}
+
+struct Wrapped {
+    constructor: Symbol,
+    field: h::Type,
 }
 
 fn resolve_representation(
@@ -93,7 +115,7 @@ fn resolve_representation(
         }
         s::DataRepresentation::Wrapper(field) => {
             let name = symbols.intern(data.name.text(source));
-            let wrapper = h::WrapperDecl {
+            let wrapper = Wrapped {
                 constructor: binding.constructors[&name],
                 field: written_type(module, field, syntax, scope, symbols)?,
             };

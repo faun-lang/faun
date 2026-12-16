@@ -659,3 +659,91 @@ fn compares_no_returned_row_without_equals() {
         assert_eq!(checked_message(source), Err(message.to_owned()));
     }
 }
+
+const SEALED_COUNTER: &str = "Counter : {count: Nat, step: Nat}.(\n\
+    of : Nat -> Counter\n\
+    of(step) -> Counter({count: 0, step})\n\
+    \n\
+    count_of(counter) -> counter.count\n\
+    reset : Counter -> Counter\n\
+    reset(counter) -> Counter({count: 0, *counter})\n\
+    )\n";
+
+/// Whether a program whose `counter` module ends in `counter` and whose
+/// entry is `main` checks.
+fn checks_with_counter(counter: &str, main: &str) -> bool {
+    let fixture = Fixture::new("check");
+    fixture.write("counter.fn", counter);
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load(main);
+    crate::checked(program, &mut cx).is_ok()
+}
+
+#[test]
+fn reads_and_copies_fields_of_a_type_exported_with_its_constructors() {
+    let counter = format!("export {{Counter.*}}\n{SEALED_COUNTER}");
+    assert!(checks_with_counter(
+        &counter,
+        "import counter {Counter}\n\
+         count : Counter -> Nat\n\
+         count(counter) -> counter.count\n\
+         copied : Counter -> {count: Nat, step: Nat}\n\
+         copied(counter) -> {count: 1, *counter}\n\
+         read(value) -> value.step\n\
+         step : Counter -> Nat\n\
+         step(counter) -> read(counter)\n",
+    ));
+}
+
+#[test]
+fn reads_and_copies_fields_of_a_sealed_type_inside_its_module() {
+    let counter = format!(
+        "export {{Counter}}\n{SEALED_COUNTER}\
+         step : Counter -> Nat\n\
+         step(counter) -> counter.step\n\
+         copied : Counter -> {{count: Nat, step: Nat}}\n\
+         copied(counter) -> {{count: 1, *counter}}\n"
+    );
+    assert!(checks_with_counter(&counter, "import counter {Counter}\n"));
+}
+
+#[test]
+fn reads_a_sealed_type_s_field_through_its_own_module_s_definition() {
+    let counter = format!("export {{Counter}}\n{SEALED_COUNTER}");
+    assert!(checks_with_counter(
+        &counter,
+        "import counter {Counter}\n\
+         count : Counter -> Nat\n\
+         count(counter) -> Counter.count_of(counter)\n",
+    ));
+}
+
+#[test]
+fn refuses_a_sealed_type_s_field_outside_its_module() {
+    let counter = format!("export {{Counter}}\n{SEALED_COUNTER}");
+    assert!(!checks_with_counter(
+        &counter,
+        "import counter {Counter}\n\
+         count : Counter -> Nat\n\
+         count(counter) -> counter.count\n",
+    ));
+}
+
+#[test]
+fn calls_a_sealed_type_s_getter_where_its_field_is_hidden() {
+    let counter = "export {Counter}\n\
+        Counter : {count: Nat}.(\n\
+        of : Nat -> Counter\n\
+        of(count) -> Counter({count})\n\
+        count : Counter -> Nat\n\
+        count(counter) -> counter.count\n\
+        )\n";
+    assert!(checks_with_counter(
+        counter,
+        "import counter {Counter}\n\
+         count : Counter -> Nat\n\
+         count(counter) -> counter.count\n",
+    ));
+}

@@ -5,9 +5,10 @@ use super::{
     argument_at, counted, defect, extra_arguments, free_variables, given, missing_arguments, n,
     show, show_pair,
 };
+use crate::ModuleId;
 use crate::ast::Arrow;
 use crate::check::calls::PassedArguments;
-use crate::check::{Callee, Cause, Mismatch, NUMERAL_NOTE, TypedSpan};
+use crate::check::{Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, TypedSpan};
 use crate::spelling::closest;
 use crate::warnings::VisibleOwner;
 
@@ -694,6 +695,11 @@ impl Checker<'_> {
         let View::Named(owner, _) = receiver.view() else {
             return Vec::new();
         };
+        // A sealed type's field is not a candidate where it is hidden, so a
+        // method of the same name answers there.
+        if self.sealed_record(receiver, reader(pending)).is_some() {
+            return Vec::new();
+        }
         fields
             .iter()
             .filter(|field| field.owner == owner)
@@ -951,6 +957,9 @@ impl Checker<'_> {
         pending: &PendingMethod,
         scheme: &Scheme,
     ) -> Result<(), PassError> {
+        if let Some(error) = self.sealed_read(pending) {
+            return Err(error);
+        }
         apply_signature(&mut self.env.infer, pending, scheme, &self.names)
             .map_err(|misfit| self.misfit(pending, misfit, None))?;
         // A bound satisfied by a field needs no method at the original access.
@@ -958,6 +967,29 @@ impl Checker<'_> {
             self.work.checked.projections.insert(site, pending.name);
         }
         Ok(())
+    }
+
+    /// A field read of a sealed type where [`reader`] cannot see it.
+    fn sealed_read(&self, pending: &PendingMethod) -> Option<PassError> {
+        let at = ModuleSite {
+            module: pending.module,
+            span: pending.span,
+        };
+        let written = pending.origin.unwrap_or(at);
+        let data = self.sealed_record(pending.receiver, reader(pending))?;
+        let error = self.sealed_fields(data, at, FieldUse::Read(pending.name));
+        let error = self.explain_use(error, pending);
+        let error = if written == at {
+            error
+        } else {
+            let field = self.symbols.text(pending.name);
+            error.also(
+                written.module,
+                written.span,
+                format!("this reads `{field}`"),
+            )
+        };
+        Some(self.unseal(error, data))
     }
 
     /// Point at an ill-typed argument or operator operand, where the caller can
@@ -1260,4 +1292,12 @@ fn member_noun(pending: &PendingMethod) -> &'static str {
 fn names_member(pending: &PendingMethod) -> bool {
     let places = pending.places.as_ref();
     pending.reach == Reach::Bare || places.is_some_and(|places| places.member.is_some())
+}
+
+/// The module that wrote a member's use: for a bound, the definition that
+/// used it, and not the call that meets the bound.
+fn reader(pending: &PendingMethod) -> ModuleId {
+    pending
+        .origin
+        .map_or(pending.module, |origin| origin.module)
 }
