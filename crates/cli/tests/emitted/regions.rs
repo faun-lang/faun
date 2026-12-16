@@ -699,11 +699,13 @@ fn run_digit_forest(form: &str, input: &[u8]) -> support::Called {
 
 #[test]
 fn digit_scans_reuse_a_workspace_and_can_outgrow_it() {
-    let input = b"1 1111111111111111111111111111111111111111 2";
+    let input = b"1  1111111111111111111111111111111111111111  2";
     // Seed the fold from the length so the two reads cannot fuse.
     // Independent reads now eliminate the digit buffer altogether.
     let dependent = DIGIT_FORM.replace("digits.fold(0,", "digits.fold(digits.len() % 2,");
-    let called = run_digit_forest(&dependent, input);
+    // Skipping one separator shares the input. Skip two to exercise scratch.
+    let pair = dependent.replace("digits.len() + 1", "digits.len() + 2");
+    let called = run_digit_forest(&pair, input);
     assert_eq!(called.status, 0);
     assert_eq!(
         called.written.trim(),
@@ -711,8 +713,7 @@ fn digit_scans_reuse_a_workspace_and_can_outgrow_it() {
     );
     assert_eq!(called.calls_to("destination.scratch"), 3, "{called:?}");
 
-    let split = dependent.replace("digits.len() + 1", "digits.len()");
-    let shared = run_digit_forest(&split, input);
+    let shared = run_digit_forest(&dependent, input);
     assert_eq!(shared.status, 0);
     assert_eq!(shared.written, called.written);
     assert_eq!(shared.calls_to("destination.scratch"), 0, "{shared:?}");
