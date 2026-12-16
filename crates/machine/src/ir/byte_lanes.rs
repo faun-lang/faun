@@ -1,4 +1,4 @@
-//! Batch unit-stride byte maps and sums of narrow integers in 16-bit lanes.
+//! Batch unit-stride byte maps and sums of narrow integers in 8- or 16-bit lanes.
 //!
 //! Both the word expansion and target vector selection read the same steps.
 //! Each word holds even and odd bytes in separate groups of four lanes.
@@ -42,7 +42,7 @@ pub(crate) fn widen(p: Program, batch: Batch) -> Program {
                     width: Width::Byte,
                     ..
                 } | Op::Load {
-                    width: Width::Bits16,
+                    width: Width::Bits16 | Width::Byte,
                     ..
                 }
             )

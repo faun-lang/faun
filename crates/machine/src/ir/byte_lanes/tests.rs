@@ -163,3 +163,60 @@ fn packed_sums_keep_carries_out_of_neighbouring_lanes() {
         }
     }
 }
+
+fn count_flags(count: u64, step: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let data = p.global(&[1; 600]);
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let start = b.constant(W, 1);
+        let end = b.constant(W, count + 1);
+        let seed = b.constant(W, u64::MAX - 5);
+        let result = b.loop_(&[start, seed], &[W], |b, args| {
+            let base = b.convert(W, address);
+            let pos = b.binary(Binary::Add, base, args[0]);
+            let ptr = b.convert(Class::Address, pos);
+            let flag = b.load_as(Width::Byte, ptr, Offset::Bytes(2), Class::fixed(1));
+            let zero = b.constant(W, 0);
+            let clear = b.compare(Relation::Equal, flag, zero);
+            let clear = b.convert(Class::fixed(1), clear);
+            let amount = b.constant(W, step);
+            let added = b.binary(Binary::Add, args[1], amount);
+            let total = b.select(clear, args[1], added);
+            let one = b.constant(W, 1);
+            let next = b.binary(Binary::Add, args[0], one);
+            let done = b.compare(Relation::Equal, next, end);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[total]),
+                |b| b.continue_(&[next, total]),
+            );
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn counts_flags_without_carries_at_batch_boundaries() {
+    for count in [1, 127, 128, 129, 255, 256, 257, 513] {
+        for step in [1, 2] {
+            let p = count_flags(count, step);
+            let expected = run(&p);
+            let wide = widen(p, Batch::Eight);
+            assert_eq!(run(&wide).returned(), expected.returned());
+            assert_eq!(
+                wide.ops.iter().any(|op| matches!(
+                    op,
+                    Op::Load {
+                        width: Width::Word,
+                        ..
+                    }
+                )),
+                step == 1
+            );
+        }
+    }
+}
