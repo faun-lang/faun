@@ -412,9 +412,35 @@ fn equal(b: &mut Builder<'_>, runs: [ValueId; 2], bytes: ValueId, words: Words) 
         return equal_run(b, runs, [zero, bytes], Width::Byte, 1);
     };
     let step = words.bytes();
-    let whole = whole_words(b, bytes, step);
-    let same = equal_run(b, runs, [zero, whole], Width::Word, step);
-    b.both(same, |b| equal_run(b, runs, [whole, bytes], Width::Byte, 1))
+    let word = b.constant(Class::Word, step);
+    let short = b.compare(Relation::Less, bytes, word);
+    b.if_(
+        short,
+        &[Class::Word],
+        |b| {
+            let result = equal_run(b, runs, [zero, bytes], Width::Byte, 1);
+            b.yield_(&[result]);
+        },
+        |b| {
+            // The final word can overlap its predecessor. Both loads
+            // stay in bounds and read only bytes of the given runs.
+            let last = b.binary(Binary::Sub, bytes, word);
+            let one = b.constant(Class::Word, 1);
+            let before_end = b.binary(Binary::Sub, bytes, one);
+            let end = whole_words(b, before_end, step);
+            let same = equal_run(b, runs, [zero, end], Width::Word, step);
+            let result = b.both(same, |b| equal_at(b, runs, last, Width::Word));
+            b.yield_(&[result]);
+        },
+    )[0]
+}
+
+fn equal_at(b: &mut Builder<'_>, runs: [ValueId; 2], at: ValueId, width: Width) -> ValueId {
+    let [left, right] = runs.map(|base| {
+        let address = offset(b, base, at);
+        b.load(width, address, Offset::Words(0))
+    });
+    b.compare(Relation::Equal, left, right)
 }
 
 fn equal_run(
@@ -431,11 +457,7 @@ fn equal_run(
             let yes = b.constant(Class::Word, 1);
             b.break_(&[yes]);
         });
-        let [left, right] = runs.map(|base| {
-            let address = offset(b, base, at);
-            b.load(width, address, Offset::Words(0))
-        });
-        let same = b.compare(Relation::Equal, left, right);
+        let same = equal_at(b, runs, at, width);
         b.exit_unless(same, |b| {
             let no = b.constant(Class::Word, 0);
             b.break_(&[no]);
