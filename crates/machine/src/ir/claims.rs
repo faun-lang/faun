@@ -412,17 +412,17 @@ impl Placing<'_> {
                 );
                 continue;
             }
-            // Exit releases owned values from the scopes it leaves.
-            let once = leaving.iter().filter(|&&value| value == old).count() == 1;
+            // Transfer the existing claim to the first owning occurrence.
+            // Further occurrences find it gone and acquire their own.
             let claim = scopes[start..].iter_mut().find_map(|scope| {
                 let at = scope.claim.iter().position(|&value| value == old)?;
                 Some((scope, at))
             });
             match claim {
-                Some((scope, at)) if once => {
+                Some((scope, at)) => {
                     scope.claim.remove(at);
                 }
-                _ => self.claim(b, old),
+                None => self.claim(b, old),
             }
         }
         for scope in scopes[start..].iter().rev() {
