@@ -325,3 +325,23 @@ fn in_place(
 fn b_zero(b: &mut Builder) -> ValueId {
     b.constant(Class::Word, 0)
 }
+
+/// The bounded decimal appends left after joining chains of pieces.
+pub(super) struct DecimalAppends {
+    pub magnitudes: HashMap<ValueId, ValueId>,
+    pub length: super::FunctionId,
+}
+
+impl DecimalAppends {
+    pub(super) fn plan(source: &Program, output: &mut Program, bits: u16) -> Option<Self> {
+        // The decimal length routine reads a table of 64-bit powers of ten.
+        if bits != 64 {
+            return None;
+        }
+        let magnitudes = joins::decimal_appends(source);
+        (!magnitudes.is_empty()).then(|| Self {
+            magnitudes,
+            length: decimal::define_length(output),
+        })
+    }
+}

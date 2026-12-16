@@ -88,6 +88,7 @@ pub(super) struct Pass<'a> {
     pub(super) fields: RefCell<BTreeMap<ValueId, Field>>,
     pub(super) source: &'a Program,
     pub(super) library: Library,
+    pub(super) digits: Option<crate::ir::fronts::DecimalAppends>,
     pub(super) take_sum: Option<FunctionId>,
     pub(super) cells: Option<CellLibrary>,
     pub(super) shapes: Shapes,
@@ -1237,7 +1238,7 @@ impl Pass<'_> {
             if deferred.remove(&at) || self.checked_words.is_immediate_claim(region, *op) {
                 continue;
             }
-            if let Some(count) = self.write_sum(b, &self.source.ops(region)[at..], results) {
+            if let Some(count) = self.write_run(b, region, &ops, at) {
                 deferred.extend(at + 1..=at + count);
                 continue;
             }
@@ -1264,6 +1265,57 @@ impl Pass<'_> {
         if let Some(terminator) = old.terminator {
             self.exit(b, region, terminator);
         }
+    }
+
+    fn write_run(
+        &self,
+        b: &mut Builder,
+        region: RegionId,
+        ops: &[(&Op, &[ValueId])],
+        at: usize,
+    ) -> Option<usize> {
+        if self.write_digits(b, &ops[at..]) {
+            return Some(1);
+        }
+        self.write_sum(b, &self.source.ops(region)[at..], ops[at].1)
+    }
+
+    fn write_digits(&self, b: &mut Builder, ops: &[(&Op, &[ValueId])]) -> bool {
+        let Some(plan) = &self.digits else {
+            return false;
+        };
+        let [
+            (_, [buffer, _, len]),
+            (Op::BufferExtend { operands, shape }, [out, start]),
+            ..,
+        ] = ops
+        else {
+            return false;
+        };
+        let Some(&magnitude) = plan.magnitudes.get(buffer) else {
+            return false;
+        };
+        let values = self.source.values(*operands);
+        let element = self.element(values[0], *shape);
+        if element.form != super::ListForm::Slice || element.packed.size != 1 {
+            return false;
+        }
+        let number = word(b, self.value(magnitude));
+        let digits = b.call_one(plan.length, &[number]);
+        let first = BufferSlice::new(
+            self.value(values[0]),
+            word(b, self.value(values[1])),
+            word(b, self.value(values[2])),
+        );
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("a byte join needs sequence helpers");
+        let [fresh, at] = sequences.append_digits(b, element, first, number, digits);
+        self.mapped(*len, digits);
+        self.mapped(*out, fresh);
+        self.mapped(*start, at);
+        true
     }
 
     fn write_sum(&self, b: &mut Builder, ops: &[Op], results: &[ValueId]) -> Option<usize> {
