@@ -60,13 +60,9 @@ pub(super) fn is_empty(program: &Program, origins: &[Origin], atom: Atom) -> boo
     let Origin::Binding(wrote) = origins[atom.0.index()] else {
         return false;
     };
-    match program.expr(wrote) {
-        Expr::Con(ctor, _) => program.fields(ctor).is_empty(),
-        Expr::Static(value) => program
-            .fields(program.constant(value).constructor())
-            .is_empty(),
-        Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => false,
-    }
+    program
+        .constructor_of(wrote)
+        .is_some_and(|ctor| program.fields(ctor).is_empty())
 }
 
 /// Whether an arm of `arms`, the arms of a match that takes level `level`,

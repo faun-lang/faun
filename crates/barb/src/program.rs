@@ -326,6 +326,15 @@ impl Program {
         self.terms.expr(id)
     }
 
+    /// The outer constructor of a direct construction or constant.
+    pub(super) fn constructor_of(&self, id: ExprId) -> Option<CtorId> {
+        match self.expr(id) {
+            Expr::Con(ctor, _) => Some(ctor),
+            Expr::Static(value) => Some(self.constant(value).constructor()),
+            Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => None,
+        }
+    }
+
     #[must_use]
     pub const fn exprs_count(&self) -> usize {
         self.terms.exprs_count()

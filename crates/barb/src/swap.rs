@@ -115,11 +115,7 @@ impl Swap {
 
     /// Whether an arm is the value passed and an empty list.
     fn leaves_empty(&self, program: &Program, arm: Arm, value: usize) -> bool {
-        let is_empty = |expr: ExprId| match program.expr(expr) {
-            Expr::Con(ctor, _) => ctor == self.shape.empty,
-            Expr::Static(known) => program.constant(known).constructor() == self.shape.empty,
-            _ => false,
-        };
+        let is_empty = |expr: ExprId| program.constructor_of(expr) == Some(self.shape.empty);
         let same = arm.body.bindings.is_empty() && self.is_pair(program, arm.body.tail, value, 0);
         same || self.pairs(program, arm, 3, value, is_empty)
     }

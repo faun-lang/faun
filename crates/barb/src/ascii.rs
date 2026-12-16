@@ -158,11 +158,7 @@ impl Ascii<'_> {
         if !body.bindings.is_empty() {
             return None;
         }
-        let ctor = match self.program.expr(body.tail) {
-            Expr::Static(value) => self.program.constant(value).constructor(),
-            Expr::Con(ctor, _) => ctor,
-            _ => return None,
-        };
+        let ctor = self.program.constructor_of(body.tail)?;
         self.program.fields(ctor).is_empty().then_some(ctor)
     }
 
