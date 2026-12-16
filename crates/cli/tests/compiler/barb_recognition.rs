@@ -1084,6 +1084,9 @@ fn composed_tree(extra: &str, scale: &str, answer: u32) -> Package {
 #[test]
 fn recursive_transform_fold_keeps_seed_and_sibling_order() {
     for (i, (step, answer, fused)) in [
+        ("children.map(score).sum()", 22, true),
+        ("children.map(score).fold(1, |a, x| a + x)", 26, true),
+        ("children.map(score).sum() * 2", 45, true),
         ("digits(children.map(score))", 170, true),
         ("children.map(score).fold(1, |a, x| a * 10 + x)", 170, true),
         ("digits(children.map(score)) + children.len()", 173, false),
@@ -1104,6 +1107,44 @@ fn recursive_transform_fold_keeps_seed_and_sibling_order() {
         assert_eq!(run.status, 0);
         assert_eq!(run.written, format!("{answer}\n"));
     }
+}
+
+#[test]
+fn signed_tree_sum_passes_one_total_through_children() {
+    let package = Package::new(
+        "signed-tree-sum",
+        r"
+        Tree : {children: List(Tree), n: Nat}
+        bump : Tree -> Tree
+        bump(Tree({children, n})) -> Tree({children: children.map(bump), n: n + 1})
+        score : Tree -> Int
+        score(Tree({children, n})) -> (if n == 2 then -1 else Int.of_nat(n)) + children.map(score).sum()
+        build : (Tree, Nat) -> Tree
+        build(t, 0) -> t
+        build(t, k) -> Tree({children: [build(t, k - 1), t], n: k})
+        main!(host) -> (
+          tree = bump(build(Tree({children: [], n: 4}), host.args.len()))
+          s = score(tree)
+          host.println!(s.to_str())
+          host.println!(tree.children.len().to_str())
+          host.exit!(0)
+        )
+    ",
+    );
+    let optimized = optimize_package(&package);
+    let p = optimized.program();
+    let worker = p
+        .function_ids()
+        .find(|&id| {
+            p.name(p.function(id).name)
+                .starts_with("transform_fold_children")
+        })
+        .unwrap();
+    let expressions = collect_expressions(p, p.function(worker).body().unwrap());
+    assert!(expressions.iter().any(|e| matches!(*e, barb::Expr::Call(id,args) if id == worker && p.atoms(args)[1].0.index() == 1)));
+    let run = support::run_file(&package.entry(), &[]);
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "9\n2\n");
 }
 
 fn scoring_tree(index: usize, step: &str) -> Package {
