@@ -108,3 +108,40 @@ fn expanding_a_search_keeps_the_result_and_later_values() {
     );
     assert_eq!(returned(&expanded, 64), BigUint::from(6_u8));
 }
+
+#[test]
+fn equal_compares_the_final_partial_word_without_reading_past_the_end() {
+    use super::Class;
+    use super::block::{Block, BlockKind};
+
+    for len in [0_usize, 1, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 32, 33] {
+        for changed in [0, len / 2, len.saturating_sub(1), len] {
+            let (mut program, main) = Program::new("main");
+            let mut bytes = vec![42; len];
+            let left = program.global(&bytes);
+            if changed < len {
+                bytes[changed] = 7;
+            }
+            let right = program.global(&bytes);
+            program.define(main, |b, _| {
+                let first = b.address_of(left);
+                let second = b.address_of(right);
+                let count = b.constant(Class::Word, u64::try_from(len).unwrap());
+                let equal = b
+                    .block(Block::new(BlockKind::Equal), &[first, second, count])
+                    .unwrap();
+                b.ret(&[equal]);
+            });
+            for word_bits in [32, 64] {
+                let expanded =
+                    expand_blocks(&program, Native::Nothing, Words::Anywhere { word_bits });
+                super::validate(&expanded).unwrap();
+                assert_eq!(
+                    returned(&expanded, word_bits),
+                    BigUint::from(u8::from(changed == len)),
+                    "{word_bits} bits, {len} bytes, changed {changed}"
+                );
+            }
+        }
+    }
+}
