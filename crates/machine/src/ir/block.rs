@@ -564,7 +564,7 @@ fn scan_words(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, word_bits: u16) -
     let zero = b.constant(Class::Word, 0);
     b.loop_(&[zero], &[Class::Word], |b, state| {
         let at = state[0];
-        let rest = b.binary(Binary::Sub, bytes, at);
+        let rest = b.binary_at(Class::Word, Binary::Sub, bytes, at);
         let whole = b.constant(Class::Word, word);
         let short = b.compare(Relation::Less, rest, whole);
         b.exit_if(short, |b| b.break_(&[at]));
