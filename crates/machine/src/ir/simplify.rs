@@ -5,6 +5,7 @@ mod equality;
 mod float_order;
 mod float_sign;
 mod guarded;
+mod interval;
 mod prepend;
 
 mod arithmetic;
@@ -357,6 +358,7 @@ impl rewrite::Pass for Simplify<'_> {
                 else_region,
             } => {
                 self.taken(rebuild, b, condition, [then_region, else_region], results)
+                    || self.interval(rebuild, b, condition, [then_region, else_region], results)
                     || self.branching(rebuild, b, condition, [then_region, else_region], results)
             }
             Op::Compare {
@@ -712,6 +714,27 @@ impl<'a> Wrote<'a> {
         }
     }
 
+    /// A comparison narrowed to a one-bit tag still answers the branch.
+    fn comparison_tag(&self, tag: ValueId, expected: u64) -> Option<BranchTest> {
+        let Op::Convert { value } = self.op(tag)? else {
+            return None;
+        };
+        if self.source.class(tag) != Class::fixed(1)
+            || !matches!(self.op(value), Some(Op::Compare { .. }))
+        {
+            return None;
+        }
+        let order = match expected {
+            0 => ArmOrder::Reversed,
+            1 => ArmOrder::Same,
+            _ => return None,
+        };
+        Some(BranchTest {
+            condition: value,
+            order,
+        })
+    }
+
     /// When each arm returns a distinct constant, its result identifies the
     /// arm.
     fn asks(&self, source: &Program, condition: ValueId) -> Option<BranchTest> {
@@ -724,6 +747,9 @@ impl<'a> Wrote<'a> {
             return None;
         };
         let expected = self.number(right)?;
+        if let Some(test) = self.comparison_tag(left, expected) {
+            return Some(test);
+        }
         let (
             Op::If {
                 condition: test,
