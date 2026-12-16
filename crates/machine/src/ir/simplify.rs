@@ -269,6 +269,7 @@ impl rewrite::Pass for Simplify<'_> {
                 }
                 let class = rebuild.source().class(results[0]);
                 self.converted(rebuild, b, class, value, results[0])
+                    || self.scaled(rebuild, b, class, value, results[0])
                     || self.cleared(rebuild, class, value, results[0])
                     || self.wrapping(rebuild, b, class, value, results[0])
                     || self.widened(rebuild, b, class, value, results[0])

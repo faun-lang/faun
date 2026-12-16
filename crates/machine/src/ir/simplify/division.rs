@@ -6,7 +6,9 @@
 //! extra bit. Its high product is then added to the dividend before
 //! shifting, using an average to avoid overflow.
 
-use super::{Binary, Bounds, Builder, Class, Direction, Relation, Simplify, ValueId, rewrite};
+use super::{
+    Binary, Bounds, Builder, Class, Direction, Op, Program, Relation, Simplify, ValueId, rewrite,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reciprocal {
@@ -325,6 +327,88 @@ impl Simplify<'_> {
         )[0];
         let computed = b.convert(Class::Natural, computed);
         rebuild.stands_for(result, computed);
+        true
+    }
+}
+
+impl Simplify<'_> {
+    fn product_ratio(&self, source: &Program, quotient: ValueId) -> Option<[ValueId; 3]> {
+        let (
+            Op::Binary {
+                op: Binary::Div,
+                left: product,
+                right: divisor,
+            },
+            Class::Natural,
+        ) = self.wrote.typed(quotient)?
+        else {
+            return None;
+        };
+        let (
+            Op::Binary {
+                op: Binary::Mul,
+                left: x,
+                right: y,
+            },
+            Class::Natural,
+        ) = self.wrote.typed(product)?
+        else {
+            return None;
+        };
+        if self.uses[quotient.index()] != 1 || self.uses[product.index()] != 1 {
+            return None;
+        }
+        let [x, y, divisor] = [x, y, divisor].map(|a| self.widened_word(source, a));
+        let inputs = [x?, y?, divisor?];
+        inputs
+            .iter()
+            .all(|&v| source.class(v).fits(Class::Word, self.word))
+            .then_some(inputs)
+    }
+
+    /// A single-use natural product divided back down to a word. If
+    /// both factors fit in half a word the product is exact. Keep all
+    /// conversions to natural numbers inside the fallback.
+    pub(super) fn scaled(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        class: Class,
+        value: ValueId,
+        result: ValueId,
+    ) -> bool {
+        if !matches!(class, Class::Bounded(_)) || !class.fits(Class::Word, self.word) {
+            return false;
+        }
+        let Some(inputs) = self.product_ratio(rebuild.source(), value) else {
+            return false;
+        };
+        let [x, y, divisor] = inputs.map(|v| rebuild.value(v));
+        let limit = b.constant(Class::Word, 1u64 << (self.word.bits() / 2));
+        let either = if x == y {
+            x
+        } else {
+            b.binary_at(Class::Word, Binary::Or, x, y)
+        };
+        let fast = b.compare(Relation::Less, either, limit);
+        let answer = b.if_(
+            fast,
+            &[class],
+            |b| {
+                let product = b.binary_at(Class::Word, Binary::Mul, x, y);
+                let quotient = b.binary_at(Class::Word, Binary::Div, product, divisor);
+                let out = b.convert(class, quotient);
+                b.yield_(&[out]);
+            },
+            |b| {
+                let [x, y, divisor] = [x, y, divisor].map(|v| b.convert(Class::Natural, v));
+                let product = b.binary_at(Class::Natural, Binary::Mul, x, y);
+                let quotient = b.binary_at(Class::Natural, Binary::Div, product, divisor);
+                let out = b.convert(class, quotient);
+                b.yield_(&[out]);
+            },
+        )[0];
+        rebuild.stands_for(result, answer);
         true
     }
 }
