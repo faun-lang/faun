@@ -219,13 +219,23 @@ fn bounded_decimals_are_written_in_the_join() {
 }
 
 #[test]
-fn writes_a_decimal_with_a_folded_length_in_the_join() {
-    let source = DECIMAL.replace("input % 1000", "input % 10");
+fn short_pieces_and_a_single_digit_need_no_descriptor_table() {
+    let source = DECIMAL.replace("input % 1000", "input % 10").replace(
+        "input = Nat.from_utf8(host.args.get(1)",
+        "read = host.stdin.read_to_end!()\n      input = Nat.from_utf8(read",
+    );
     let emitted = Emitted::of(Stage::Target, &source);
     let main = emitted.function("main!");
     assert_eq!(main.calls("seq.decimal_length"), 0);
     assert_eq!(main.calls("nat_decimal_onto"), 0);
-    assert_eq!(main.calls("seq.concat_bytes"), 1);
+    assert_eq!(main.calls("seq.concat_bytes"), 0);
+    let package = support::Package::new("fixed-pieces", &source);
+    let program = package.compile();
+    for n in 0..10 {
+        let ran = program.run(n.to_string().as_bytes());
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, format!("[{n} kg; {} units]", n + 1001));
+    }
 }
 
 #[test]
