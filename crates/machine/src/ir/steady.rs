@@ -20,6 +20,8 @@
 //! same constant written afresh on each edge. Removing one parameter can
 //! expose another, so repeat until nothing changes.
 
+mod ahead;
+
 use rustc_hash::FxHashMap as HashMap;
 
 use super::rewrite::{self, Pass, Rebuild};
@@ -45,6 +47,7 @@ pub(super) fn plan(
     }
     Some(Steady {
         dropped: found.dropped,
+        advance: found.advance,
         loops: Vec::new(),
     })
 }
@@ -57,6 +60,7 @@ struct LoopEntry {
 /// Loop parameters that can be replaced by their initial values.
 struct Found {
     dropped: HashMap<RegionId, Vec<bool>>,
+    advance: HashMap<RegionId, ahead::Advance>,
     same: Vec<Option<ValueId>>,
 }
 
@@ -64,6 +68,7 @@ impl Found {
     fn of(source: &Program, roots: impl Iterator<Item = RegionId>) -> Self {
         let mut found = Self {
             dropped: HashMap::default(),
+            advance: HashMap::default(),
             same: vec![None; source.values_count()],
         };
         let loops: Vec<LoopEntry> = roots
@@ -87,6 +92,18 @@ impl Found {
                 found.settle(source, entry, rounds) || changed
             })
         {}
+        let uses = std::cell::OnceCell::new();
+        for (entry, rounds) in loops.iter().zip(&rounds) {
+            if let Some(plan) = ahead::find(source, entry.body, rounds, &uses) {
+                let dropped = found
+                    .dropped
+                    .entry(entry.body)
+                    .or_insert_with(|| vec![false; entry.initial.len()]);
+                if !dropped[plan.at] {
+                    found.advance.insert(entry.body, plan);
+                }
+            }
+        }
         found
     }
 
@@ -159,12 +176,22 @@ pub(super) fn continues(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
 /// its body reads from before it.
 struct Steady {
     dropped: HashMap<RegionId, Vec<bool>>,
+    advance: HashMap<RegionId, ahead::Advance>,
     /// What each loop being written keeps, innermost last.
-    loops: Vec<Option<Vec<bool>>>,
+    loops: Vec<Option<(Vec<bool>, Option<ahead::Advance>)>>,
 }
 
 impl Pass for Steady {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+        if let Some(Some((_, Some(plan)))) = self.loops.last()
+            && let &[v] = results
+            && plan.chain.iter().any(|&(_, x)| x == v)
+        {
+            if v == plan.first {
+                rebuild.stands_for(v, rebuild.value(plan.param));
+            }
+            return true;
+        }
         let Op::Loop { initial, body } = op else {
             return false;
         };
@@ -174,9 +201,17 @@ impl Pass for Steady {
             self.loops.pop();
             return true;
         };
-        let before = started(rebuild, b, initial, body);
+        let mut before = started(rebuild, b, initial, body);
+        let advance = self.advance.remove(&body);
+        if let Some(plan) = &advance {
+            rebuild.stands_for(plan.param, before[plan.at]);
+            for &(op, v) in &plan.chain {
+                rebuild.copy(b, op, &[v], self);
+            }
+            before[plan.at] = rebuild.value(plan.first);
+        }
         let start: Vec<ValueId> = kept(&before, &dropped);
-        self.loops.push(Some(dropped.clone()));
+        self.loops.push(Some((dropped.clone(), advance)));
         let fresh = b.loop_(&start, &rebuild.classes(results), |b, now| {
             let own = within(&before, &dropped, now);
             rebuild.region(b, body, &own, self);
@@ -192,10 +227,14 @@ impl Pass for Steady {
         if terminator.exit != Exit::Continue {
             return false;
         }
-        let Some(Some(dropped)) = self.loops.last() else {
+        let Some(Some((dropped, advance))) = self.loops.last() else {
             return false;
         };
-        b.continue_(&kept(&rebuild.args(terminator.values), dropped));
+        let mut args = rebuild.args(terminator.values);
+        if let Some(plan) = advance {
+            args[plan.at] = rebuild.value(plan.second);
+        }
+        b.continue_(&kept(&args, dropped));
         true
     }
 }
