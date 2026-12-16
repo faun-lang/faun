@@ -805,6 +805,29 @@ impl Library {
         }
     }
 
+    pub(super) fn paired(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        first: BufferSlice,
+        parts: [BufferSlice; 2],
+    ) -> [ValueId; 2] {
+        let count = b.binary(Binary::Add, parts[0].len, parts[1].len);
+        let [room, start] = self.reserved(b, element, first, count, super::reserved::End::Back);
+        let end = b.binary(Binary::Add, start, first.len);
+        let mut into = element.address(b, room, end, self.word_bits);
+        for part in parts {
+            let address = element.address(b, part.buffer, part.start, self.word_bits);
+            self.moving.copy(
+                b,
+                BufferMove::new(address, part.len, into),
+                Overlap::Disjoint,
+            );
+            into = byte_offset(b, into, part.len);
+        }
+        [room, start]
+    }
+
     // Copy both ends. A one-byte slice writes the same byte twice.
     // The source is immortal and cannot alias the writable destination.
     fn append_short(

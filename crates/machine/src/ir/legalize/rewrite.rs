@@ -20,6 +20,13 @@ use rustc_hash::FxHashMap as HashMap;
 
 mod map;
 
+struct Piece<'a> {
+    values: &'a [ValueId],
+    results: &'a [ValueId],
+    shape: ShapeId,
+    borrowed: bool,
+}
+
 struct Sum {
     left: ValueId,
     right: ValueId,
@@ -88,6 +95,7 @@ pub(super) struct Pass<'a> {
     pub(super) fields: RefCell<BTreeMap<ValueId, Field>>,
     pub(super) source: &'a Program,
     pub(super) library: Library,
+    pub(super) uses: std::cell::OnceCell<Vec<usize>>,
     pub(super) immortal: std::cell::OnceCell<Vec<bool>>,
     pub(super) digits: Option<crate::ir::fronts::DecimalAppends>,
     pub(super) take_sum: Option<FunctionId>,
@@ -1315,7 +1323,131 @@ impl Pass<'_> {
         if self.write_digits(b, &ops[at..]) {
             return Some(1);
         }
-        self.write_sum(b, &self.source.ops(region)[at..], ops[at].1)
+        self.write_pair(b, region, &ops[at..])
+            .or_else(|| self.write_sum(b, &self.source.ops(region)[at..], ops[at].1))
+    }
+
+    // A separator and a piece appended on the same back edge need only
+    // one capacity check. A slice claimed solely to give it to the join
+    // can be borrowed through the copy, since no other operation intervenes.
+    fn write_pair(
+        &self,
+        b: &mut Builder,
+        region: RegionId,
+        ops: &[(&Op, &[ValueId])],
+    ) -> Option<usize> {
+        // Three slice lengths fit in one word on 64-bit targets.
+        if self.source.word().bits() != 64
+            || self.forest.is_some()
+            || !matches!(ops[0].0, Op::Claim { .. } | Op::BufferExtend { .. })
+            || self.source.region(region).terminator?.exit != Exit::Continue
+        {
+            return None;
+        }
+        let mut at = 0;
+        let first = self.piece(ops, &mut at)?;
+        let (
+            Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            },
+            [sum],
+        ) = ops.get(at)?
+        else {
+            return None;
+        };
+        at += 1;
+        let last = self.piece(ops, &mut at)?;
+        let [x, y] = [first.values[2], first.values[5]];
+        if ![[x, y], [y, x]].contains(&[*left, *right])
+            || !self.can_pair(region, &first, &last, *sum)
+        {
+            return None;
+        }
+        self.record(Storage::Join);
+        let [x, y] = [x, y].map(|v| word(b, self.value(v)));
+        let length = b.binary(Binary::Add, x, y);
+        self.mapped(*sum, length);
+        self.emit_pair(b, first, last);
+        Some(at - 1)
+    }
+
+    fn piece<'a>(&'a self, ops: &[(&Op, &'a [ValueId])], at: &mut usize) -> Option<Piece<'a>> {
+        let claim = if let (Op::Claim { value }, _) = ops.get(*at)? {
+            *at += 1;
+            Some(*value)
+        } else {
+            None
+        };
+        let (Op::BufferExtend { operands, shape }, results) = ops.get(*at)? else {
+            return None;
+        };
+        *at += 1;
+        let values = self.source.values(*operands);
+        if claim.is_some_and(|v| v != values[3]) {
+            return None;
+        }
+        Some(Piece {
+            values,
+            results,
+            shape: *shape,
+            borrowed: claim.is_some(),
+        })
+    }
+
+    fn can_pair(&self, region: RegionId, first: &Piece, last: &Piece, sum: ValueId) -> bool {
+        let p = self.source;
+        let short = |v| {
+            p.constant_value(v)
+                .is_some_and(|n| n != 0 && crate::ir::block::is_short(n, p.word().bits()))
+        };
+        let a = first.values;
+        let b = last.values;
+        // Prefer an inline reserve for a separator followed by a piece,
+        // or when appending a borrowed slice with a short suffix.
+        if !(short(a[5]) || first.borrowed && short(b[5]))
+            || a[0] == a[3]
+            || a[0] == b[3]
+            || first.shape != last.shape
+            || !self.shapes.plain(first.shape)
+            || self.shapes.packed(first.shape).size != 1
+            || self.list_form(a[0]) != super::ListForm::Slice
+            || p.class(sum) != Class::Word
+            || b[2] != sum
+            || b[..2] != *first.results
+            || !p.outgoing(region).windows(2).any(|v| v == last.results)
+        {
+            return false;
+        }
+        let uses = self.uses.get_or_init(|| p.use_counts());
+        first.results.iter().all(|v| uses[v.index()] == 1)
+    }
+
+    fn emit_pair(&self, b: &mut Builder, first: Piece, last: Piece) {
+        let s = self.sequences.as_ref().expect("sequence helpers");
+        let slice = |b: &mut Builder, v: &[ValueId]| {
+            BufferSlice::new(
+                self.value(v[0]),
+                word(b, self.value(v[1])),
+                word(b, self.value(v[2])),
+            )
+        };
+        let base = slice(b, first.values);
+        let parts = [slice(b, &first.values[3..]), slice(b, &last.values[3..])];
+        let element = self.element(first.values[0], first.shape);
+        let out = s.paired(b, element, base, parts);
+        for (&old, new) in last.results.iter().zip(out) {
+            self.mapped(old, new);
+        }
+        for piece in [first, last] {
+            let value = piece.values[3];
+            if !piece.borrowed
+                && !self.immortal.get_or_init(|| super::immortal(self.source))[value.index()]
+            {
+                self.release_value(b, value);
+            }
+        }
     }
 
     fn write_digits(&self, b: &mut Builder, ops: &[(&Op, &[ValueId])]) -> bool {
