@@ -86,7 +86,7 @@ impl Arm {
             match op {
                 Op::BufferEmpty { .. } => empty = Some(results[0]),
                 Op::Call { function, args }
-                    if source.function(function).contract.prepends_decimal =>
+                    if source.function(function).contract.prepends_decimal() =>
                 {
                     let &[number, seed, at, len] = source.values(args) else {
                         return None;

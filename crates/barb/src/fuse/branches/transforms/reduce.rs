@@ -155,7 +155,7 @@ fn reduction(
         map,
         fold,
         seed,
-        combine: (!super::additive::carries(p, known, inner, level, fold, seed, combine))
+        combine: (!crate::additive::carries(p, known, inner, level, fold, seed, combine))
             .then_some(combine),
     })
 }

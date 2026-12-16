@@ -10,6 +10,7 @@
 //! The machine tier chooses representations.
 
 mod absorbing;
+mod additive;
 mod affine;
 mod arithmetic;
 mod ascii;
