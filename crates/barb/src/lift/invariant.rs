@@ -2,8 +2,8 @@
 //! call passes an invariant result to the remaining iterations. This keeps
 //! the empty path and the order of effects even if a pure call diverges.
 
+use super::periodic::Window;
 use super::{Analysis, Level};
-use crate::copy::{self, Scope};
 use crate::fuse::Saved;
 use crate::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, calls, inline, parameter, walk,
@@ -41,6 +41,7 @@ struct Plan {
     step: usize,
     binding: usize,
     result: TypeId,
+    window: Window,
 }
 
 impl Plan {
@@ -53,43 +54,74 @@ impl Plan {
     ) -> Option<Self> {
         let input = walk::top_match(program, body)?;
         let arms = program.arms(input.arms);
-        let (step, path, args) = tail_path(program, id, arms)?;
+        let [back] = *crate::flow::calls_of(program, body, id).as_slice() else {
+            return None;
+        };
+        let (step, path) = tail_path(program, back, arms)?;
+        let args = arguments(program, path.last()?.body);
         let base = args.len() + program.fields(arms[step].ctor).len();
         if !(args.len()..base).contains(&args[input.subject].0.index()) {
             return None;
         }
         let mut analysis = Analysis::new(pure, args.len(), |at| args[at] == local(at));
+        let plan = Self::candidate(program, &mut analysis, &path, walks, input, step, back)?;
+        (walk::within(program, body)
+            .filter(|&e| e == plan.window.call)
+            .count()
+            == 1)
+            .then_some(plan)
+    }
+
+    fn candidate(
+        program: &Program,
+        analysis: &mut Analysis<'_>,
+        path: &[Arm],
+        walks: &[bool],
+        input: walk::TopMatch,
+        step: usize,
+        back: ExprId,
+    ) -> Option<Self> {
         let mut plan = None;
         // Carry at most one result. Prefer the last traversal in a chain
         // so a reduction can release its intermediate collection.
-        for arm in path {
+        for &arm in path {
             analysis
                 .levels
                 .extend(program.fields(arm.ctor).iter().map(|_| Level::Open));
             for &expr in program.bindings(arm.body.bindings) {
                 let binding = analysis.levels.len();
                 let level = if matches!(program.expr(expr), Expr::Match(..)) {
-                    closed_match(program, &analysis, expr)
+                    closed_match(program, analysis, expr)
                 } else {
                     analysis.closed(program, expr)
                 };
                 analysis.levels.push(level);
-                if !matches!(level, Level::Closed { given: true, .. }) {
+                let Level::Closed { given, .. } = level else {
                     continue;
-                }
+                };
                 let result = match program.expr(expr) {
-                    Expr::Call(f, _) if f != id && walks[f.index()] => program.function(f).result,
+                    Expr::Call(f, _) if walks[f.index()] => program.function(f).result,
                     _ => continue,
                 };
+                // A fresh constant list can be the destination of an
+                // in-place update. Saving it would force a copy each time.
+                if !given && crate::sequence::sequence(program, result).is_some() {
+                    continue;
+                }
                 plan = Some(Self {
                     input,
                     step,
                     binding,
                     result,
+                    window: Window {
+                        call: expr,
+                        back,
+                        period: 1,
+                    },
                 });
             }
             if let Some(saved) = &mut plan {
-                saved.project(program, &analysis, arm);
+                saved.project(program, analysis, arm);
             }
         }
         plan
@@ -101,12 +133,11 @@ impl Plan {
         if let Expr::Match(on, arms) = program.expr(arm.body.tail)
             && let [only] = program.arms(arms)
             && on.0.index() > self.binding
-            && matches!(
-                analysis.levels[on.0.index()],
-                Level::Closed { given: true, expr, .. } if matches!(program.expr(expr), Expr::Match(..))
-            )
+            && let Level::Closed { expr, .. } = analysis.levels[on.0.index()]
+            && matches!(program.expr(expr), Expr::Match(..))
             && walk::reads(program, walk::within(program, only.body), self.binding) == 0
         {
+            self.window.call = expr;
             self.binding = on.0.index();
             self.result = program.ctor(only.ctor).owner;
         }
@@ -117,20 +148,11 @@ impl Plan {
         let worker = program.declare_variant(id, "invariant", |params| {
             params.push(parameter("saved".to_owned(), self.result));
         });
-        let mut entry = program.arms(self.input.arms).to_vec();
-        let mut arms = entry.clone();
-        for (i, arm) in arms.iter_mut().enumerate() {
-            let fields = program.fields(arm.ctor).len();
-            let locals = (0..n).chain(n + 1..n + 1 + fields).map(local).collect();
-            if i == self.step {
-                entry[i].body = self.first(program, worker, arm.body);
-                arm.body = self.remaining(program, worker, arm.body, locals);
-            } else {
-                arm.body = copy::body(program, arm.body, locals, n + 1 + fields, None);
-            }
-        }
-        self.define(program, worker, &arms);
-        self.define(program, id, &entry);
+        let body = program.function(id).body().expect("loop body");
+        let entry = self.window.copy(program, body, worker, 0, n);
+        let remaining = self.window.copy(program, body, worker, 1, n);
+        program.replace_body(worker, remaining);
+        program.replace_body(id, entry);
         worker
     }
 
@@ -145,7 +167,8 @@ impl Plan {
         let at = list.0.index();
         let ty = *p.params(entry).get(at)?;
         let empty = crate::sequence::sequence(p, ty)?.empty;
-        let (_, _, next) = tail_path(p, entry, p.arms(self.input.arms))?;
+        let (_, path) = tail_path(p, self.window.back, p.arms(self.input.arms))?;
+        let next = arguments(p, path.last()?.body);
         // The worker only hands this list back to itself. Its first call
         // can take an empty list once the caller supplies the answer.
         if next[at] != list || walk::reads(p, walk::within(p, p.function(worker).body()?), at) != 1
@@ -171,62 +194,6 @@ impl Plan {
             step: step.ctor,
         })
     }
-
-    fn first(&self, program: &mut Program, worker: FnId, mut body: Body) -> Body {
-        body.tail = if let Expr::Match(on, arms) = program.expr(body.tail) {
-            let mut arm = program.arms(arms)[0];
-            arm.body = self.first(program, worker, arm.body);
-            let arms = program.terms.store_arms(&[arm]);
-            program.terms.push(Expr::Match(on, arms))
-        } else {
-            let args = arguments(program, body).to_vec();
-            call(program, worker, args, local(self.binding))
-        };
-        body
-    }
-
-    fn remaining(
-        &self,
-        program: &mut Program,
-        worker: FnId,
-        body: Body,
-        mut locals: Vec<Atom>,
-    ) -> Body {
-        let saved = local(program.params(worker).len() - 1);
-        let mut scope = Scope::at(locals.len() + usize::from(locals.len() <= self.binding));
-        for expr in program.bindings(body.bindings).to_vec() {
-            let value = if locals.len() == self.binding {
-                saved
-            } else {
-                copy::expr(program, expr, &locals, &mut scope, None)
-            };
-            locals.push(value);
-        }
-        if let Expr::Match(on, arms) = program.expr(body.tail) {
-            let mut arm = program.arms(arms)[0];
-            let on = locals[on.0.index()];
-            locals.extend((0..program.fields(arm.ctor).len()).map(|i| local(scope.level + i)));
-            arm.body = self.remaining(program, worker, arm.body, locals);
-            let arms = program.terms.store_arms(&[arm]);
-            let tail = program.terms.push(Expr::Match(on, arms));
-            return program.terms.store_body(&scope.bindings, tail);
-        }
-        let args = arguments(program, body)
-            .iter()
-            .map(|arg| locals[arg.0.index()])
-            .collect();
-        let tail = call(program, worker, args, saved);
-        program.terms.store_body(&scope.bindings, tail)
-    }
-
-    fn define(&self, program: &mut Program, id: FnId, arms: &[Arm]) {
-        let arms = program.terms.store_arms(arms);
-        let tail = program
-            .terms
-            .push(Expr::Match(local(self.input.subject), arms));
-        let body = program.terms.store_body(&[], tail);
-        program.replace_body(id, body);
-    }
 }
 
 fn arguments(program: &Program, body: Body) -> &[Atom] {
@@ -238,12 +205,6 @@ fn arguments(program: &Program, body: Body) -> &[Atom] {
 
 fn local(i: usize) -> Atom {
     Atom(Local::at(i))
-}
-
-fn call(program: &mut Program, id: FnId, mut args: Vec<Atom>, saved: Atom) -> ExprId {
-    args.push(saved);
-    let args = program.terms.store_atoms(args.into_iter());
-    program.terms.push(Expr::Call(id, args))
 }
 
 fn closed_match(program: &Program, analysis: &Analysis<'_>, expr: ExprId) -> Level {
@@ -266,26 +227,23 @@ fn closed_match(program: &Program, analysis: &Analysis<'_>, expr: ExprId) -> Lev
     Level::Closed { expr, work, given }
 }
 
-fn tail_path<'a>(
-    program: &'a Program,
-    id: FnId,
-    arms: &[Arm],
-) -> Option<(usize, Vec<Arm>, &'a [Atom])> {
-    // Destructuring a product does not choose between paths. Follow
-    // these matches to the call that supplies the next iteration.
-    arms.iter().enumerate().find_map(|(step, arm)| {
-        let mut path = vec![*arm];
-        let mut body = arm.body;
-        while let Expr::Match(_, arms) = program.expr(body.tail) {
-            let [only] = program.arms(arms) else {
-                return None;
-            };
-            path.push(*only);
-            body = only.body;
+// A single recursive edge can sit behind guards. The other arms
+// still run in the worker and can leave the loop at any iteration.
+fn tail_path(program: &Program, back: ExprId, arms: &[Arm]) -> Option<(usize, Vec<Arm>)> {
+    let mut path = Vec::new();
+    let mut choices = arms;
+    loop {
+        let arm = choices
+            .iter()
+            .find(|arm| walk::within(program, arm.body).any(|e| e == back))?;
+        path.push(*arm);
+        if arm.body.tail == back {
+            let step = arms.iter().position(|a| a.ctor == path[0].ctor)?;
+            return Some((step, path));
         }
-        let Expr::Call(f, args) = program.expr(body.tail) else {
+        let Expr::Match(_, nested) = program.expr(arm.body.tail) else {
             return None;
         };
-        (f == id).then(|| (step, path, program.atoms(args)))
-    })
+        choices = program.arms(nested);
+    }
 }

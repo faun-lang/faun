@@ -142,12 +142,33 @@ impl Plan {
                     }
                 })
             };
-            let out = self.copy(p, body, next, saved, p.params(id).len());
+            let window = Window {
+                call: self.call,
+                back: self.back,
+                period: self.period,
+            };
+            let out = window.copy(p, body, next, saved, p.params(id).len());
             p.replace_body(current, out);
             current = next;
         }
     }
-    fn copy(&self, p: &mut Program, body: Body, next: FnId, saved: usize, n: usize) -> Body {
+}
+
+pub(super) struct Window {
+    pub call: ExprId,
+    pub back: ExprId,
+    pub period: usize,
+}
+
+impl Window {
+    pub(super) fn copy(
+        &self,
+        p: &mut Program,
+        body: Body,
+        next: FnId,
+        saved: usize,
+        n: usize,
+    ) -> Body {
         let full = saved == self.period;
 
         let local = |i| Atom(Local::at(i));
@@ -173,13 +194,19 @@ impl Plan {
             }
             expr
         };
-        copy::body(
+        let out = copy::body(
             p,
             body,
             (0..n).map(local).collect(),
             n + saved,
             Some(&mut edit),
-        )
+        );
+        // Inline the saved alias so later passes see the parameter directly.
+        if full {
+            let count = n + saved;
+            return copy::body(p, out, (0..count).map(local).collect(), count, None);
+        }
+        out
     }
 }
 
