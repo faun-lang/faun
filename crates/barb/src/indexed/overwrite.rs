@@ -88,7 +88,7 @@ impl Indexed<'_> {
         {
             return None;
         }
-        let append = walk::bound(p, step.step, params.len() + 1, output)?;
+
         let index = shape.up.iter().position(|&up| up)?;
         let list = (0..params.len()).find(|&i| {
             if i == acc || params[i] != params[acc] || args[i].0.index() != i {
@@ -106,7 +106,7 @@ impl Indexed<'_> {
             count,
             acc,
             list,
-            append,
+            append: shape.append,
             equal,
         })
     }

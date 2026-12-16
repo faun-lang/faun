@@ -63,7 +63,7 @@ impl Indexed<'_> {
     fn total_elements(&self, producer: FnId, shape: &super::Producer) -> Option<()> {
         let p = &*self.program;
         let params = p.params(producer);
-        let step = super::step_of(p, producer, params[shape.count]);
+        let step = shape.step;
         let mut fixed = shape.up.iter().map(|up| !up).collect::<Vec<_>>();
         fixed[shape.acc] = false;
         fixed[shape.count] = false;
@@ -109,18 +109,11 @@ impl Indexed<'_> {
     ) -> Option<()> {
         let p = &*self.program;
         let source = p.function(producer).body()?;
-        let params = p.params(producer);
-        let step = super::step_of(p, producer, params[shape.count]);
-        let Expr::Call(_, args) = p.expr(step.tail) else {
-            return None;
-        };
-        let output = p.atoms(args)[shape.acc];
-        let append = walk::bound(p, step, params.len() + 1, output.0.index())?;
         walk::within(p, source)
             .all(|e| match p.expr(e) {
                 Expr::Call(f, args) => {
-                    e == step.tail
-                        || e == append
+                    e == shape.step.tail
+                        || e == shape.append
                         || matches!(self.recognised.operations.get(f.index()), Some(Some(_)))
                         || nested(e, f, args)
                 }
