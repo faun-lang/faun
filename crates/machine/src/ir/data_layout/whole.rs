@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 // A shape can serve unrelated types. Reject it if even one writer
 // can put a partial slice there, regardless of the type name.
-pub(super) fn shapes(p: &Program) -> BTreeSet<ShapeId> {
+pub(super) fn shapes(p: &Program, maps: &reuse::Maps) -> BTreeSet<ShapeId> {
     let mut candidates = super::shapes_of(p, |op| {
         let Op::BufferAppend { shape, operands } = op else {
             return None;
@@ -17,7 +17,7 @@ pub(super) fn shapes(p: &Program) -> BTreeSet<ShapeId> {
     if candidates.is_empty() {
         return candidates;
     }
-    let steps = whole_steps(p);
+    let steps = whole_steps(p, maps);
     for (region, r) in p.regions.iter_enumerated() {
         for &op in &p.ops[r.ops.range()] {
             match op {
@@ -46,8 +46,7 @@ fn recursive(p: &Program, shape: ShapeId, operands: crate::ir::Range) -> bool {
 // A recognized map reads exactly this child slice, recurses on it
 // and writes back the result. Both copying and in-place reuse preserve
 // a whole slice. The builders below establish it in the first place.
-fn whole_steps(p: &Program) -> BTreeSet<RegionId> {
-    let maps = reuse::maps(p);
+fn whole_steps(p: &Program, maps: &reuse::Maps) -> BTreeSet<RegionId> {
     p.functions
         .iter_enumerated()
         .filter_map(|(id, f)| {

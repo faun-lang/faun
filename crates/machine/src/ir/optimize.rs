@@ -80,9 +80,8 @@ pub(crate) fn optimize_runtime(
     let optimization = Optimization::Legalized {
         constant_division_bits,
     };
-    let fronted = super::fronts::fronts(program, None, None);
-    watch("final-fronts", &fronted);
-    let simplified = simplify::simplify(&fronted, optimization);
+    // Legalization has already lowered the buffer operations fronts matches.
+    let simplified = simplify::simplify(program, optimization);
     watch("final-simplify", &simplified);
     let shared = common::common(simplified);
     watch("final-common", &shared);

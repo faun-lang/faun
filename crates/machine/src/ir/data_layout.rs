@@ -123,8 +123,8 @@ const fn regions_unavailable(word_bits: u16, heap: Heap) -> Option<Cause> {
 }
 
 /// Every shape a program holds laid out.
-pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
-    pack_shapes(source, word_bits, None)
+pub(super) fn packed(source: &Program, word_bits: u16, maps: &super::reuse::Maps) -> Vec<Packed> {
+    pack_shapes(source, word_bits, maps, None)
 }
 
 // A field needed while constructing an element need not survive in its
@@ -187,6 +187,7 @@ const fn written_shape(op: Op) -> Option<ShapeId> {
 fn pack_shapes(
     source: &Program,
     word_bits: u16,
+    maps: &super::reuse::Maps,
     mut choices: Option<&mut Vec<Packing>>,
 ) -> Vec<Packed> {
     // Small numbers are packed by their bits only in the elements of a
@@ -195,7 +196,7 @@ fn pack_shapes(
     // in bytes of its own, read with nothing to undo.
     let built = shapes_of(source, written_shape);
     let mut projected = projected_shapes(source, &built);
-    let whole = whole::shapes(source);
+    let whole = whole::shapes(source, maps);
     for (&shape, classes) in &mut projected {
         if whole.contains(&shape) {
             classes[1..3].fill(Class::fixed(0));
@@ -315,9 +316,15 @@ pub(super) struct CellPlan {
 }
 
 impl CellPlan {
-    pub(super) fn of(source: &Program, config: Config, reporting: bool) -> Self {
+    pub(super) fn of(
+        source: &Program,
+        config: Config,
+        reporting: bool,
+        maps: &super::reuse::Maps,
+    ) -> Self {
         let mut packing = Vec::new();
-        let packed = pack_shapes(source, config.word_bits, reporting.then_some(&mut packing));
+        let choices = reporting.then_some(&mut packing);
+        let packed = pack_shapes(source, config.word_bits, maps, choices);
         let owned = super::contract::owned_parameters(source);
         let candidates = region::Candidates {
             packed: &packed,

@@ -2262,7 +2262,7 @@ fn a_buffer_keeps_only_observed_scalar_fields() {
             b.ret(&[sum]);
         });
         for bits in [16, 32, 64] {
-            let packed = data_layout::packed(&p, bits);
+            let packed = data_layout::packed(&p, bits, &reuse::maps(&p));
             let layout = &packed[shape.index()];
             assert_eq!(layout.size, if expose { 3 } else { 2 });
             assert_eq!(layout.leaves[1].width.is_some(), expose);

@@ -32,7 +32,7 @@ fn passing(p: &Program, function: FunctionId) -> Vec<Option<Passing>> {
 fn deciding_passing_makes_only_an_owning_function_observable() {
     let (p, keep, read) = keeping_and_reading();
     assert_eq!(passing(&p, keep), [None]);
-    let decided = decide_passing(&p);
+    let decided = decide_passing(&p, &ownership::owned_parameters(&p));
     assert_eq!(passing(&decided, keep), [Some(Passing::Owned)]);
     assert_eq!(passing(&decided, read), [Some(Passing::Borrowed)]);
     assert_eq!(decided.function(keep).contract.effects, Effects::Observable);
@@ -43,7 +43,7 @@ fn deciding_passing_makes_only_an_owning_function_observable() {
 #[test]
 fn rejects_an_inert_function_owning_a_parameter() {
     let (p, keep, _) = keeping_and_reading();
-    let mut decided = decide_passing(&p);
+    let mut decided = decide_passing(&p, &ownership::owned_parameters(&p));
     decided.mark_inert(keep);
     let error = validate(&decided).unwrap_err();
     assert!(error.contains("owns a parameter"), "{error}");

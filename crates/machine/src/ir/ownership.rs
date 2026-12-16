@@ -157,7 +157,11 @@ impl Liveness {
 /// Which parameters of each function are owned, by function and position.
 /// External declarations own nothing.
 pub(super) fn owned_parameters(source: &Program) -> Vec<Vec<bool>> {
-    let mut owned = initial_passing(source);
+    owned_with_maps(source, &super::reuse::maps(source))
+}
+
+pub(super) fn owned_with_maps(source: &Program, maps: &super::reuse::Maps) -> Vec<Vec<bool>> {
+    let mut owned = initial_passing(source, maps);
     let wanted = super::reuse::wanted(source);
     let cycles = super::tail::cycles(source);
     loop {
@@ -193,13 +197,13 @@ pub(super) fn owned_parameters(source: &Program) -> Vec<Vec<bool>> {
     }
 }
 
-fn initial_passing(source: &Program) -> Vec<Vec<bool>> {
+fn initial_passing(source: &Program, maps: &super::reuse::Maps) -> Vec<Vec<bool>> {
     let mut owned: Vec<Vec<bool>> = source
         .functions()
         .iter()
         .map(|function| owned_at_first(source, function))
         .collect();
-    for id in super::reuse::maps(source).keys() {
+    for id in maps.keys() {
         owned[id.index()][0] = true;
     }
     owned
