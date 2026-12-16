@@ -341,8 +341,13 @@ impl Run {
         let room = b.binary_at(class, Binary::Sub, last, column);
         let remaining = b.binary_at(class, Binary::Sub, r.value(self.end), index);
         let short = b.compare(Relation::Less, room, remaining);
-        let short = b.convert(Class::fixed(1), short);
-        let count = b.select(short, room, remaining);
+        // Select expansion has already run on targets without that instruction.
+        let count = b.if_(
+            short,
+            &[class],
+            |b| b.yield_(&[room]),
+            |b| b.yield_(&[remaining]),
+        )[0];
         let end = b.binary_at(class, Binary::Add, index, count);
         let x = b.binary_at(class, Binary::Add, column, count);
         let saved = self.converted.map(|id| (id, r.value(id)));
