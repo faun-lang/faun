@@ -34,7 +34,10 @@ names each one it takes.
 
 - **A module exports only what `export {…}` lists.**
 - **A type exported as `T`** takes its methods with it and keeps its
-  constructors private. Exported as `T.*`, its constructors are public.
+  constructors private, and with them its record's fields. Exported as
+  `T.*`, its constructors and fields are public
+  ([records](../values/records.md)). An import or a re-export of such a
+  type writes `T`, since `T.*` names constructors it cannot see.
 - **A private constructor cannot be forged.** Qualifying it,
   `Failure.NotFound`, does not reach it, and a structural tag of the same
   spelling is not one.
@@ -205,10 +208,13 @@ A helper is private until the export list says otherwise, and the list is
 the module's whole interface. A type's constructors are a second decision,
 `T` or `T.*`, because exposing a representation is not the same as exposing
 a type. `Str` is exported without its wrapper, so other modules build text
-only through literals and `Str`'s own methods.
+only through literals and `Str`'s own methods. A record's fields are part
+of its representation, so they follow the constructor: a field that could
+be read outside would publish what `T` keeps.
 
 The cost is keeping the list in step with the module, and writing a method
-for anything a caller needs that a hidden constructor would have provided.
+for anything a caller needs that a hidden constructor would have provided,
+a getter for a field included.
 
 ### Why does exporting a module make it public?
 
@@ -401,6 +407,8 @@ name, and an example's own call already says what it shows.
 - **2026-11-27:** a library came to divide into a module for each type.
 - **2026-12-06:** the constructors of `Nat`, `Int` and `List` left the
   prelude.
+- **2026-12-16:** a type exported as `T` keeps its record's fields in its
+  module.
 
 ## Related
 

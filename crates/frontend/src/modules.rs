@@ -1095,6 +1095,13 @@ fn exports(
                 }
                 .at(file, export.name.0));
             }
+            if export.constructors && !binding.alias && binding.constructors.is_empty() {
+                return Err(LoadError::SealedConstructors {
+                    name: export.name.text(source).to_owned(),
+                    module: None,
+                }
+                .at(file, export.name.0));
+            }
             let mut visible = binding.clone();
             if !export.constructors {
                 visible.constructors.clear();
@@ -1313,6 +1320,13 @@ fn expose_import(
     let source = file.text();
     let import = item.declaration();
     let tree = &item.syntax.tree;
+    let module_path = || {
+        tree[import.path]
+            .iter()
+            .map(|part| part.text(source))
+            .collect::<Vec<_>>()
+            .join(".")
+    };
     let exposures = match import.imported {
         Imported::Names(exposures) => exposures,
         Imported::Module => {
@@ -1362,6 +1376,13 @@ fn expose_import(
             {
                 return Err(imported_twice(Namespace::Type));
             }
+            if exposure.constructors && !imported.alias && imported.constructors.is_empty() {
+                return Err(LoadError::SealedConstructors {
+                    name: exposure.exported.text(source).to_owned(),
+                    module: Some(module_path()),
+                }
+                .at(file, exposure.exported.0));
+            }
             if exposure.constructors {
                 for (&name, &canonical) in &imported.constructors {
                     claim(&mut scope.constructors, name, canonical);
@@ -1381,11 +1402,7 @@ fn expose_import(
             found = true;
         }
         if !found {
-            let module = tree[import.path]
-                .iter()
-                .map(|part| part.text(source))
-                .collect::<Vec<_>>()
-                .join(".");
+            let module = module_path();
             let has = |names: &Interface| {
                 names.values.contains_key(&exported) || names.types.contains_key(&exported)
             };

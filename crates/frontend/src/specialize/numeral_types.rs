@@ -111,6 +111,7 @@ impl Specializer<'_> {
             }
             View::Named(name, arguments)
                 if bound.reach == Reach::Bare
+                    && !self.has_bare_method(name, bound.member)
                     && let Some(field) = self.wrapped_field(name, bound.member) =>
             {
                 let field = match field {

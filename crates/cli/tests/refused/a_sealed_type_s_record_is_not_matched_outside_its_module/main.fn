@@ -1,0 +1,4 @@
+import counter {Counter}
+
+count : Counter -> Nat
+count(Counter({count, *})) -> count

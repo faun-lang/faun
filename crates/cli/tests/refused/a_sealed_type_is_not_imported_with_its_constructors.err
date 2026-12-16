@@ -1,0 +1,8 @@
+error: type `Permute` has no visible constructors to import
+ --> a_sealed_type_is_not_imported_with_its_constructors/main.fn:1:14
+  |
+1 | import perm {Permute.*}
+  |              ^^^^^^^
+  |
+  = note: `perm` exports `Permute` without its constructors
+  = help: remove the `.*`: `import perm {Permute}`

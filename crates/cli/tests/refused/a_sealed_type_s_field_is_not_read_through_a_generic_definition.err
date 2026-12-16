@@ -1,0 +1,12 @@
+error: type `Counter` has no visible field `count`
+ --> a_sealed_type_s_field_is_not_read_through_a_generic_definition/main.fn:6:19
+  |
+3 | count_of(value) -> value.count
+  |                    ----------- this reads `count`
+...
+6 | count(counter) -> count_of(counter)
+  |                   ^^^^^^^^
+  |
+  = note: `count_of` needs `count`
+  = note: the module of `Counter` does not export its constructors, so its fields are private to that module
+  = help: use a method of `Counter`, or export the constructors: `export {Counter.*}`

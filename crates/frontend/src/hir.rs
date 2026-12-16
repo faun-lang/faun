@@ -55,6 +55,17 @@ pub struct DataDecl {
 pub struct WrapperDecl {
     pub constructor: Symbol,
     pub field: Type,
+    pub fields: Fields,
+}
+
+/// Who reads a wrapped record's fields. They follow the constructor: a
+/// module that exports `T.*` publishes them, and one that exports `T` keeps
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fields {
+    Public,
+    /// Only the declaring module reads them.
+    Private,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
