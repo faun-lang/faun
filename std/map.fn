@@ -71,7 +71,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # Takes constant expected time. See also `contains`.
   get : (Map(k, v), k) -> Result(v, [Missing]) where Hashable(k)
   get(Map({seed, slots, index, *}), key) -> (
-    position = slot_of(seed, index, slots, key).err_as(Missing)?
+    position = slot_of(seed, index, slots, key)?
     value_at(slots, position)
   )
   expect Map.of_list([("a", 1)]).get("a") == Ok(1)
@@ -125,7 +125,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   update_or : (Map(k, v), k, v, v -> v) -> Map(k, v) where Hashable(k)
   update_or(Map({seed, slots, index, size}), key, missing, change) -> slot_of(seed, index, slots, key) is (
     Ok(position) then Map({seed: seed, slots: edited(slots, position, key, change), index: index, size: size})
-    Err(free) then added(free, seed, slots, index, size, key, change(missing))
+    Err(_) then added(seed, slots, index, size, key, change(missing))
   )
   expect Map.of_list([("a", 1)]).update_or("a", 0, |n| n + 1).update_or("b", 0, |n| n + 1).to_list() == [("a", 2), ("b", 1)]
   expect (
@@ -260,11 +260,10 @@ digest_of(seed, key) -> mixer_finish(key.hash_into(mixer_seeded(seed)))
 index_mask : Nat -> U64
 index_mask(room) -> U64.wrap(room - 1)
 
-# A miss gives the first free place and the digest bits to store there,
-# so an insertion need not probe again.
-Vacancy = {at: Nat, tag: U64}
-
-slot_of : (U64, List(U64), List(Slot(k, v)), k) -> Result(Nat, Vacancy) where Hashable(k)
+# The position of `key`'s slot: `Ok` when a place from the one its hash
+# names, before a free one, names a slot holding an equal key; otherwise
+# `Err(Missing)`.
+slot_of : (U64, List(U64), List(Slot(k, v)), k) -> Result(Nat, [Missing]) where Hashable(k)
 slot_of(seed, index, slots, key) -> (
   mask = index_mask(index.len())
   digest = digest_of(seed, key)
@@ -272,10 +271,10 @@ slot_of(seed, index, slots, key) -> (
 )
 
 # A quarter of the index at least is free, so a lookup reaches a free place.
-position_in : (List(U64), U64, U64, U64, List(Slot(k, v)), k) -> Result(Nat, Vacancy) where Equatable(k)
+position_in : (List(U64), U64, U64, U64, List(Slot(k, v)), k) -> Result(Nat, [Missing]) where Equatable(k)
 position_in(index, mask, at, tag, slots, key) -> (
   entry = index.get(at.to_nat()).ok_or(0)
-  if entry == 0 return Err({at: at.to_nat(), tag})
+  if entry == 0 return Err(Missing)
   position = (entry & mask).to_nat() - 1
   found = if (entry & !mask) == tag then holds(slots.get(position).ok_or(Removed), key) else False
   if found return Ok(position)
@@ -288,7 +287,7 @@ expect (
   slots = [Filled(1, 0), Removed, Filled(2, 0), Filled(3, 0)]
   index = [0x22, 0x23, 0x24, 0, 0, 0, 0, 0x11]
   position_in(index, 7, 7, 0x20, slots, 3) == Ok(3)
-    & position_in(index, 7, 7, 0x20, slots, 4) == Err({at: 3, tag: 0x20})
+    & position_in(index, 7, 7, 0x20, slots, 4) == Err(Missing)
 )
 
 # The first free place from the one the key's hash names.
@@ -338,24 +337,24 @@ filled(Removed) -> []
 
 # An insert lands on the key's existing slot or opens a new one. Each list
 # is held once, so each `put` writes it where it lies.
-replaced : (Result(Nat, Vacancy), U64, List(Slot(k, v)), List(U64), Nat, k, v) -> Map(k, v) where
+replaced : (Result(Nat, [Missing]), U64, List(Slot(k, v)), List(U64), Nat, k, v) -> Map(k, v) where
   k.hash_into : (k, Mixer) -> Mixer
 replaced(Ok(position), seed, slots, index, size, key, value) ->
   Map({seed: seed, slots: slots.put(position, Filled(key, value)), index: index, size: size})
-replaced(Err(free), seed, slots, index, size, key, value) -> added(free, seed, slots, index, size, key, value)
+replaced(Err(_), seed, slots, index, size, key, value) -> added(seed, slots, index, size, key, value)
 
 # The map with a slot for `key`, which it does not hold, at the end: named at
 # the first free place from its own, with the index grown once three quarters
 # of it name slots.
-added : (Vacancy, U64, List(Slot(k, v)), List(U64), Nat, k, v) -> Map(k, v) where
+added : (U64, List(Slot(k, v)), List(U64), Nat, k, v) -> Map(k, v) where
   k.hash_into : (k, Mixer) -> Mixer
-added({at, tag}, seed, slots, index, size, key, value) -> (
+added(seed, slots, index, size, key, value) -> (
   position = slots.len()
   resized(
     Map({
       seed: seed,
       slots: slots.append(Filled(key, value)),
-      index: index.put(at, tag | U64.wrap(position + 1)),
+      index: placed(index, index.len(), digest_of(seed, key), position),
       size: size + 1,
     }),
   )
