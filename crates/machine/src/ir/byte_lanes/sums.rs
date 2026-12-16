@@ -31,17 +31,19 @@ impl Sum {
         {
             return None;
         }
-        let Op::Binary {
-            op: Binary::Add,
-            left,
-            right: item,
-        } = d.op(sum)?
-        else {
-            return None;
+        let item = match d.op(sum)? {
+            Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            } if left == total => right,
+            Op::Select {
+                condition,
+                then,
+                otherwise,
+            } if then == total => counted_bit(p, d, condition, total, otherwise)?,
+            _ => return None,
         };
-        if left != total {
-            return None;
-        }
         Self::items(p, d, body, [index, total], end, item)
     }
 
@@ -64,13 +66,13 @@ impl Sum {
         };
         // At least eight word loads must fit between horizontal sums.
         let bits = p.class(item).width()?;
-        if !(9..=12).contains(&bits)
+        if !(matches!(bits, 9..=12) || (bits == 1 && transform.is_none()))
             || !p.class(load).fits(Class::fixed(bits), p.word())
             || !Self::safe(p, body, load)
         {
             return None;
         }
-        let (base, offset) = address(p, d, load, index)?;
+        let (base, offset) = address(p, d, load, index, bits == 1)?;
         let local = |v| v == index || v == total || p.walk(body).any(|(_, vs)| vs.contains(&v));
         if local(base)
             || local(end)
@@ -96,6 +98,7 @@ impl Sum {
                 Op::Constant { .. }
                 | Op::Convert { .. }
                 | Op::Shift { .. }
+                | Op::Select { .. }
                 | Op::Compare { .. }
                 | Op::Binary {
                     op: Binary::Add | Binary::Or | Binary::Xor | Binary::And,
@@ -117,9 +120,7 @@ impl Sum {
         let end = r.value(self.end);
         let base = b.convert(W, r.value(self.base));
         let span = b.binary(Binary::Monus, end, start);
-        // Four lanes per load. Reserve one bit for adding pairs after
-        // the loop, so neither a lane nor a pair can reach 65536.
-        let group = 4 << (15 - self.bits);
+        let group = self.group_size();
         let mask = b.constant(W, !(group - 1));
         let one = b.constant(W, 1);
         let last = b.binary(Binary::Monus, span, one);
@@ -158,6 +159,18 @@ impl Sum {
         vec![limit, result[0]]
     }
 
+    const fn group_size(&self) -> u64 {
+        if self.bits == 1 {
+            // Eight flags per load. The whole sum must fit in one byte
+            // for multiplication by repeated ones to collect it.
+            128
+        } else {
+            // Four lanes per load. Reserve one bit for adding pairs
+            // so neither a lane nor a pair can reach 65536.
+            4 << (15 - self.bits)
+        }
+    }
+
     fn group(
         &self,
         b: &mut Builder,
@@ -167,13 +180,22 @@ impl Sum {
         scalar: Option<(Binary, ValueId)>,
     ) -> ValueId {
         let zero = b.constant(W, 0);
-        let stride = b.constant(W, 4);
+        let bytes = self.bits == 1;
+        let stride = b.constant(W, if bytes { 8 } else { 4 });
         let mask = b.constant(
             W,
-            word_limit(Class::fixed(self.bits)) * 0x0001_0001_0001_0001,
+            if bytes {
+                0x0101_0101_0101_0101
+            } else {
+                word_limit(Class::fixed(self.bits)) * 0x0001_0001_0001_0001
+            },
         );
         let lanes = b.loop_(&[start, zero], &[W], |b, args| {
-            let pos = b.shift(W, Direction::Up, args[0], 1);
+            let pos = if bytes {
+                args[0]
+            } else {
+                b.shift(W, Direction::Up, args[0], 1)
+            };
             let addr = b.binary(Binary::Add, base, pos);
             let ptr = b.convert(Class::Address, addr);
             let mut word = b.load(Width::Word, ptr, self.offset);
@@ -191,6 +213,14 @@ impl Sum {
                 |b| b.continue_(&[next, sum]),
             );
         })[0];
+        self.horizontal_sum(b, lanes, mask)
+    }
+
+    fn horizontal_sum(&self, b: &mut Builder, lanes: ValueId, mask: ValueId) -> ValueId {
+        if self.bits == 1 {
+            let sum = b.binary(Binary::Mul, lanes, mask);
+            return b.shift(W, Direction::Down, sum, 56);
+        }
         let high = b.shift(W, Direction::Down, lanes, 32);
         let pair = b.binary(Binary::Add, lanes, high);
         let low = b.constant(W, 0xffff);
@@ -206,9 +236,10 @@ fn address(
     d: &Definitions<'_>,
     load: ValueId,
     index: ValueId,
+    bytes: bool,
 ) -> Option<(ValueId, Offset)> {
     let Op::Load {
-        width: Width::Bits16,
+        width,
         address,
         offset,
     } = d.op(load)?
@@ -236,6 +267,48 @@ fn address(
     {
         return None;
     }
+    if bytes {
+        return (width == Width::Byte && right == index).then_some((base, offset));
+    }
+    if width != Width::Bits16 {
+        return None;
+    }
     matches!(d.op(right),Some(Op::Shift{direction:Direction::Up,value,by:1}) if value==index)
         .then_some((base, offset))
+}
+
+fn counted_bit(
+    p: &Program,
+    d: &Definitions<'_>,
+    condition: ValueId,
+    total: ValueId,
+    increment: ValueId,
+) -> Option<ValueId> {
+    let Op::Binary {
+        op: Binary::Add,
+        left,
+        right,
+    } = d.op(increment)?
+    else {
+        return None;
+    };
+    if left != total
+        || p.constant_value(right) != Some(1)
+        || !p.class(total).fits(p.class(increment), p.word())
+    {
+        return None;
+    }
+    let condition = match d.op(condition)? {
+        Op::Convert { value } => value,
+        _ => condition,
+    };
+    let Op::Compare {
+        relation: Relation::Equal,
+        left,
+        right,
+    } = d.op(condition)?
+    else {
+        return None;
+    };
+    (p.constant_value(right) == Some(0) && p.class(left).width() == Some(1)).then_some(left)
 }
