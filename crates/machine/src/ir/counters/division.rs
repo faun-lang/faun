@@ -2,6 +2,8 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+mod runs;
+
 use super::Reading;
 use crate::ir::rewrite::{self, Pass, Rebuild};
 use crate::ir::steady::{continues, started};
@@ -48,6 +50,7 @@ pub(in crate::ir) fn plan(source: &Program) -> Option<impl Pass> {
 }
 
 struct Plan {
+    run: Option<runs::Run>,
     start: Option<usize>,
     outputs: [ValueId; 2],
     divisor: Invariant,
@@ -89,6 +92,7 @@ fn find(reading: &Reading<'_>) -> Option<Plan> {
                 }
                 plan.start = Some(at);
             }
+            plan.run = runs::find(&invariant, &plan, region, counter);
             return Some(plan);
         }
     }
@@ -130,6 +134,7 @@ fn candidate(read: &ReadInvariant<'_, '_>, region: RegionId, counter: ValueId) -
     for (&op, values) in source.walk(region) {
         if let Some((outputs, divisor)) = guarded(read, op, values, counter) {
             return Some(Plan {
+                run: None,
                 start: None,
                 outputs,
                 divisor,
@@ -146,6 +151,7 @@ fn candidate(read: &ReadInvariant<'_, '_>, region: RegionId, counter: ValueId) -
             && let Some(divisor) = read.value(divisor, 6)
         {
             return Some(Plan {
+                run: None,
                 start: None,
                 outputs: [remainder, quotient],
                 divisor,
@@ -412,6 +418,7 @@ struct Carry {
 
 #[derive(Clone, Copy)]
 struct Round {
+    run: Option<runs::Run>,
     outputs: [ValueId; 2],
     state: [ValueId; 2],
     divisor: ValueId,
@@ -425,6 +432,11 @@ impl Pass for Carry {
         let Some(round) = self.active else {
             return false;
         };
+        if let Some(run) = round.run
+            && run.apply(round, rebuild, b, op, results)
+        {
+            return true;
+        }
         if !results.iter().any(|v| round.outputs.contains(v)) {
             return false;
         }
@@ -475,6 +487,7 @@ impl Carry {
         start.extend(coordinates);
         let fresh = b.loop_(&start, &rebuild.classes(results), |b, values| {
             self.active = Some(Round {
+                run: plan.run,
                 outputs: plan.outputs,
                 state: [values[count], values[count + 1]],
                 divisor,
