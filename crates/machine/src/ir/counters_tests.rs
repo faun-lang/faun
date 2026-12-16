@@ -587,9 +587,9 @@ enum Row {
     Wrap,
 }
 
-fn guarded_row(width: u64, end: u64, kind: Row) -> Program {
+fn guarded_row(width: u64, end: u64, kind: Row, word_bits: u16) -> Program {
     let (mut p, main) = Program::new("main");
-    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    p.bind_layout(Layout { word_bits }).unwrap();
     let cell = p.global(&[0; 8]);
     p.define(main, |b, _| {
         let address = b.address_of(cell);
@@ -673,18 +673,32 @@ fn runs_stop_on_both_row_and_input_boundaries() {
                 Row::Read,
                 Row::Wrap,
             ] {
-                let p = guarded_row(width, end, kind);
-                let value = counters(&p);
-                validate(&value).unwrap();
-                assert_eq!(
-                    carried(&value).len(),
-                    if matches!(kind, Row::Plain(_)) { 2 } else { 1 }
-                );
-                assert_eq!(
-                    returned(&value, value.entry()),
-                    returned(&p, p.entry()),
-                    "{width} {end} {kind:?}"
-                );
+                for word_bits in [32, 64] {
+                    let p = guarded_row(width, end, kind, word_bits);
+                    let value = counters(&p);
+                    validate(&value).unwrap();
+                    assert!(!value.ops.iter().any(|op| matches!(op, Op::Select { .. })));
+                    assert_eq!(
+                        carried(&value).len(),
+                        if matches!(kind, Row::Plain(_)) { 2 } else { 1 }
+                    );
+                    let run = |p: &Program| {
+                        use super::evaluate::{Config, RejectHost, evaluate};
+                        evaluate(
+                            p,
+                            p.entry(),
+                            &[],
+                            Config {
+                                word_bits,
+                                ..Config::default()
+                            },
+                            &mut RejectHost,
+                        )
+                        .unwrap()
+                        .outcome
+                    };
+                    assert_eq!(run(&value), run(&p), "{width} {end} {kind:?} {word_bits}");
+                }
             }
         }
     }
