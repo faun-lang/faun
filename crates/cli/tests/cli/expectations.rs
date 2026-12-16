@@ -237,24 +237,54 @@ fn generic_field_read_across_modules() {
 }
 
 #[test]
-fn bare_read_prefers_field() {
+fn bare_read_prefers_method() {
     let package = Package::new(
         "bare-read",
         "Both : {a: Nat}.(
            of(a) -> Both({a})
-           a(Both({a})) -> a * 100
+           a(Both(record)) -> record.a * 100
            twice(Both({a})) -> a * 2
+           inside : Both -> Nat
+           inside(both) -> both.a
          )
 
          read(v) -> v.a
          called(v) -> v.a()
          doubled(v) -> v.twice
+         field(Both({a})) -> a
 
-         expect Both.of(2).a == 2 & read(Both.of(2)) == 2
-         expect called(Both.of(2)) == 200
-         expect doubled(Both.of(4)) == 8",
+         expect Both.of(2).a == 200 & read(Both.of(2)) == 200
+         expect called(Both.of(2)) == 200 & Both.inside(Both.of(2)) == 200
+         expect doubled(Both.of(4)) == 8 & field(Both.of(2)) == 2",
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
+}
+
+/// A library's getter answers a bare read inside and outside its module,
+/// and through a generic read in either.
+#[test]
+fn getter_answers_a_bare_read_across_modules() {
+    let package = Package::new(
+        "getter-modules",
+        "import counter {Counter, count_of}
+
+         read(v) -> v.count
+
+         expect Counter.of(3).count == 103 & read(Counter.of(3)) == 103
+         expect count_of(Counter.of(3)) == 103 & Counter.of(3).inside() == 103",
+    );
+    fs::write(
+        package.entry().with_file_name("counter.fn"),
+        "export {Counter, count_of}\n\n\
+         Counter : {count: Nat}.(\n  \
+           of(count) -> Counter({count})\n  \
+           count(Counter(record)) -> record.count + 100\n  \
+           inside(counter) -> counter.count\n\
+         )\n\n\
+         count_of(v) -> v.count\n",
+    )
+    .unwrap();
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
 /// The expected strings follow Ori: a record's fields in the order of their

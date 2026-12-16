@@ -29,11 +29,12 @@ builders.
   ([sealed and open types](tags.md#constructor-visibility)). Outside the
   module, a sealed type's fields cannot be read, copied by an update, or
   taken apart by a pattern. Its module exports methods for what callers
-  need, such as a getter `count(p) -> p.count`.
+  need, such as a getter `count(Counter(r)) -> r.count`.
 - **A field read `r.name`** in an unsigned definition is a bound, met by
   any value with the field: a record with any other fields, or a declared
   type whose record has it, where the module that wrote the read sees that
-  type's fields. So a module's own `x_of(v) -> v.x` reads its sealed
+  type's fields. A type with a method of that name meets it with the method
+  ([methods](../forms/methods.md#type-blocks)). So a module's own `x_of(v) -> v.x` reads its sealed
   type's `x` for any caller, and an importer's does not. A signature that
   writes a record,
   `{x: Nat, *}`, requires a record, so it does not accept a declared type.

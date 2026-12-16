@@ -687,19 +687,22 @@ impl Checker<'_> {
                 Vec::new()
             };
         }
-        let Some(fields) = self.env.fields.get(&pending.name) else {
-            return Vec::new();
-        };
         // A field on an unrelated declared type must not change how an unknown
         // receiver is inferred.
         let View::Named(owner, _) = receiver.view() else {
             return Vec::new();
         };
-        // A sealed type's field is not a candidate where it is hidden, so a
-        // method of the same name answers there.
-        if self.sealed_record(receiver, reader(pending)).is_some() {
+        // A method named like a field answers a bare read, so a getter reads
+        // the same everywhere. A sealed type's field is no candidate where it
+        // is hidden either.
+        if self.has_bare_method(pending, owner)
+            || self.sealed_record(receiver, reader(pending)).is_some()
+        {
             return Vec::new();
         }
+        let Some(fields) = self.env.fields.get(&pending.name) else {
+            return Vec::new();
+        };
         fields
             .iter()
             .filter(|field| field.owner == owner)
@@ -710,6 +713,15 @@ impl Checker<'_> {
             })
             .map(|field| field.scheme.clone())
             .collect()
+    }
+
+    /// Whether `owner` has a method of the pending name that takes only the
+    /// receiver.
+    fn has_bare_method(&mut self, pending: &PendingMethod, owner: Symbol) -> bool {
+        let methods = self.owned_methods(pending);
+        methods
+            .iter()
+            .any(|method| method.owner == owner && self.fits(pending, method))
     }
 
     pub(in crate::check) fn declared_field(&self, pending: &PendingMethod) -> Option<Scheme> {

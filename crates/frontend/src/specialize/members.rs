@@ -40,8 +40,14 @@ impl Specializer<'_> {
     }
 
     /// The type of `owner`'s field `name`, where it is a record having it
-    /// or a declared type whose record does.
+    /// or a declared type whose record does, and no method of the type
+    /// answers a bare `.name` first.
     pub(super) fn field_type(&self, owner: Type, name: Symbol) -> Result<Option<Type>, Defect> {
+        if let TypeKind::Named(type_name, _) = owner.kind()
+            && self.has_bare_method(*type_name, name)
+        {
+            return Ok(None);
+        }
         let record = match owner.kind() {
             TypeKind::Record(_) => Some(owner),
             _ => owner.wrapped(&self.data, self.symbols)?,
@@ -51,6 +57,17 @@ impl Specializer<'_> {
         };
         let field = fields.iter().find(|(field, _)| *field == name);
         Ok(field.map(|(_, ty)| *ty))
+    }
+
+    /// Whether the type has a method `name` that takes only the receiver,
+    /// which a bare `.name` calls in place of reading a field.
+    pub(super) fn has_bare_method(&self, owner: Symbol, name: Symbol) -> bool {
+        self.members
+            .get(&(owner, name))
+            .and_then(|target| self.definitions.get(target))
+            .is_some_and(|method| {
+                matches!(method.scheme.ty.view(), View::Function(parameters, _) if parameters.len() == 1)
+            })
     }
 
     /// The method `target` calls, as specialized here.
