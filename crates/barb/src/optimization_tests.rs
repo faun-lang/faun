@@ -2,6 +2,7 @@ mod branches;
 mod cleanup;
 mod invariants;
 mod sequences;
+mod spine;
 
 use super::budget::{Budget, LimitExceeded};
 use super::constant::OwnedConstant;
@@ -1467,4 +1468,30 @@ fn keeps_a_pair_a_recursion_only_passes_on() {
     super::fixture::enter(&mut p, &[walk, pass]);
     super::unpack::products(&mut p);
     assert_eq!(p.params(named(&p, "pass")).len(), 2, "{}", p.render());
+}
+
+#[test]
+fn allows_extra_fields_to_offset_a_call() {
+    let (mut p, ty, _, _) = super::tests::types();
+    let wide = p.declare_type("Triple");
+    p.define_type(wide, &[constructor("Triple", &[ty, ty, ty])]);
+    let effect = p.declare("effect!", &[], ty);
+    for arg in [wide, ty] {
+        let helper = p.declare("helper", &[wide, arg], ty);
+        p.define(helper, |b, _| {
+            b.call(effect, &[]);
+            b.call(effect, &[])
+        });
+        let mut policy = super::inline::Inlining::new(
+            &p,
+            InlineLimits {
+                per_function: 1,
+                small_callee: 1,
+                ..InlineLimits::default()
+            },
+        )
+        .unwrap();
+        policy.begin_function();
+        assert_eq!(policy.callee(&p, helper, 0).is_some(), arg == wide);
+    }
 }

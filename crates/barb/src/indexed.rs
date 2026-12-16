@@ -3,7 +3,11 @@
 //!
 //! The producer must be pure because some elements may be evaluated later or
 //! skipped. The reader must advance its position so no element is evaluated
-//! twice.
+//! twice. For existing lists, carry reads shared by successive iterations.
+
+mod columns;
+mod overwrite;
+mod window;
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -28,6 +32,7 @@ pub(crate) fn positions(program: &mut Program) {
         readers: HashMap::default(),
         elements: HashMap::default(),
         copies: HashMap::default(),
+        loops: Vec::new(),
         program,
     };
     let count = indexed.program.functions().len();
@@ -35,16 +40,21 @@ pub(crate) fn positions(program: &mut Program) {
         .map(FnId::at)
         .filter(|&id| indexed.rewrite(id))
         .collect();
-    let copies: Vec<FnId> = indexed.copies.values().copied().collect();
+    let mut copies: Vec<FnId> = indexed.copies.values().copied().collect();
+    copies.append(&mut indexed.loops);
     super::normalize::reinline(indexed.program, &copies);
     affected.extend(copies);
     affected.sort_unstable();
     affected.dedup();
     super::normalize::resimplify(indexed.program, &affected);
+    indexed.columns(count);
+    indexed.overwrite(count);
 }
 
 #[derive(Clone)]
 struct Producer {
+    step: Body,
+    append: ExprId,
     count: usize,
     acc: usize,
     up: Vec<bool>,
@@ -68,6 +78,7 @@ struct ListReads {
 }
 
 struct DropRead {
+    expr: ExprId,
     level: usize,
     position: Atom,
 }
@@ -211,17 +222,8 @@ fn replace_argument<T: Copy>(args: &[T], at: usize, replacement: &[T]) -> Vec<T>
     updated_args
 }
 
-fn step_of(program: &Program, producer: FnId, nat: super::TypeId) -> Body {
-    let body = program.function(producer).body().expect("a producer");
-    let walk::TopMatch { arms, .. } = walk::top_match(program, body).expect("a producer's match");
-    let TypeShape::Natural { empty, push, .. } = type_shape(program, nat) else {
-        unreachable!("a producer counts a number");
-    };
-    let [_, step] = walk::split_arms(program, arms, empty, push).expect("a producer's arms");
-    step.body
-}
-
 struct Site {
+    window: Option<window::Window>,
     call: ExprId,
     reader: FnId,
     list: usize,
@@ -237,6 +239,7 @@ struct Indexed<'a> {
     producers: HashMap<FnId, Option<Producer>>,
     readers: HashMap<(FnId, usize), Option<Reader>>,
     elements: HashMap<FnId, Element>,
+    loops: Vec<FnId>,
     copies: HashMap<(FnId, usize, FnId), FnId>,
 }
 
@@ -321,7 +324,16 @@ impl Indexed<'_> {
             .atoms(args)
             .iter()
             .position(|atom| atom.0.index() == level)?;
-        self.reader(reader, list)?;
+        let direct = call == body.tail || later.contains(&call);
+        let window = if self.reader(reader, list).is_some() {
+            None
+        } else {
+            // Both lengths and the starting index must be in this scope.
+            if !direct {
+                return None;
+            }
+            Some(self.window(body, base, expr, call, list)?)
+        };
         let producer_inputs = producer_inputs
             .iter()
             .enumerate()
@@ -329,6 +341,7 @@ impl Indexed<'_> {
             .map(|(_, &atom)| atom)
             .collect();
         Some(Site {
+            window,
             call,
             reader,
             list,
@@ -382,17 +395,13 @@ impl Indexed<'_> {
         if acc >= arity || acc == count {
             return None;
         }
-        let up = self.stepped(id, step.body, count, acc)?;
+        let producer = self.stepped(id, step.body, count, acc)?;
         // No other use of the accumulator, rest, or count is permitted.
         let reads = |level| walk::reads(program, walk::within(program, step.body), level);
-        (reads(acc) == 1 && reads(arity) == 1 && reads(count) == 0).then_some(Producer {
-            count,
-            acc,
-            up,
-        })
+        (reads(acc) == 1 && reads(arity) == 1 && reads(count) == 0).then_some(producer)
     }
 
-    fn stepped(&self, id: FnId, body: Body, count: usize, acc: usize) -> Option<Vec<bool>> {
+    fn stepped(&self, id: FnId, body: Body, count: usize, acc: usize) -> Option<Producer> {
         let program = &*self.program;
         let arity = program.params(id).len();
         let base = arity + 1;
@@ -422,35 +431,54 @@ impl Indexed<'_> {
             }
             up[at] = true;
         }
-        Some(up)
+        Some(Producer {
+            step: body,
+            append: appended,
+            count,
+            acc,
+            up,
+        })
     }
 
     fn one_more(&self, body: Body, base: usize, arg: Atom, at: usize) -> bool {
-        let Some(bound) = walk::bound(self.program, body, base, arg.0.index()) else {
-            return false;
-        };
-        let Expr::Call(add, operands) = self.program.expr(bound) else {
-            return false;
-        };
-        if self.recognised.operations.get(add.index()) != Some(&Some(Operation::Add)) {
-            return false;
-        }
-        let one = |atom: Atom| {
-            walk::bound(self.program, body, base, atom.0.index())
-                .is_some_and(|expr| self.is_one(expr))
-        };
-        match *self.program.atoms(operands) {
-            [a, b] => (a == Atom(Local::at(at)) && one(b)) || (b == Atom(Local::at(at)) && one(a)),
-            _ => false,
-        }
+        self.offset(body, base, arg, Atom(Local::at(at))) == Some(1)
     }
 
-    fn is_one(&self, expr: ExprId) -> bool {
-        let Expr::Static(value) = self.program.expr(expr) else {
-            return false;
+    fn offset(&self, body: Body, base: usize, arg: Atom, start: Atom) -> Option<u64> {
+        if arg == start {
+            return Some(0);
+        }
+        self.distance(start, arg, |a| {
+            walk::bound(self.program, body, base, a.0.index())
+        })
+        .map(|(n, _)| n)
+    }
+
+    fn distance(
+        &self,
+        start: Atom,
+        value: Atom,
+        bound: impl Fn(Atom) -> Option<ExprId>,
+    ) -> Option<(u64, FnId)> {
+        let p = &*self.program;
+        let Expr::Call(add, operands) = p.expr(bound(value)?) else {
+            return None;
         };
-        matches!(self.program.constant(value).view(),
-            ConstantView::Natural(natural) if natural.try_u64() == Ok(1))
+        if self.recognised.operations.get(add.index()) != Some(&Some(Operation::Add)) {
+            return None;
+        }
+        let delta = match *p.atoms(operands) {
+            [a, b] if a == start => b,
+            [a, b] if b == start => a,
+            _ => return None,
+        };
+        let Expr::Static(value) = p.expr(bound(delta)?) else {
+            return None;
+        };
+        let ConstantView::Natural(n) = p.constant(value).view() else {
+            return None;
+        };
+        Some((n.try_u64().ok()?, add))
     }
 
     fn reader(&mut self, id: FnId, list: usize) -> Option<Reader> {
@@ -572,6 +600,7 @@ impl Indexed<'_> {
                         && args[1].0.index() != list;
                     drop = Some(callee);
                     drops.push(DropRead {
+                        expr,
                         level: bound.len(),
                         position: args[1],
                     });
@@ -647,7 +676,7 @@ impl Indexed<'_> {
         };
         let name = format!("{}.at", program.name(program.function(producer).name));
         let id = program.declare(&name, &types, element);
-        let step = step_of(program, producer, nat);
+        let step = shape.step;
         let position = Atom(Local::at(kept.len()));
         let mut scope = Scope::at(kept.len() + 1);
         let mut locals = vec![UNREAD; params.len() + 1];
@@ -702,9 +731,12 @@ impl Indexed<'_> {
         if let Some(&known) = self.copies.get(&key) {
             return Some(known);
         }
-        let reader = self.reader(site.reader, site.list)?;
+        let reader = self.reader(site.reader, site.list);
         let shape = self.producer(site.producer)?;
-        let less = self.less_than(self.program.params(site.producer)[shape.count])?;
+        let less = self.less_than(self.program.params(site.producer)[shape.count]);
+        if site.window.is_none() && less.is_none() {
+            return None;
+        }
         let element = self.element(site.producer);
         let program = &mut *self.program;
         let made_types: Vec<_> = program
@@ -730,18 +762,32 @@ impl Indexed<'_> {
         locals.push(UNREAD);
         locals.extend_from_slice(&all[site.list + made_types.len()..]);
         let count_at = shape.count - usize::from(shape.acc < shape.count);
+        let kept = producer_inputs
+            .iter()
+            .enumerate()
+            .filter(|&(at, _)| at != count_at)
+            .map(|(_, &atom)| atom)
+            .collect();
+        if let Some(window) = &site.window {
+            let inputs = window::Inputs {
+                id,
+                element,
+                locals,
+                kept,
+                count: producer_inputs[count_at],
+            };
+            let loop_id = window.build(program, site, &inputs);
+            self.loops.push(loop_id);
+            return Some(id);
+        }
+        let reader = reader?;
         let read = Read {
             copy: id,
             count: producer_inputs[count_at],
-            kept: producer_inputs
-                .iter()
-                .enumerate()
-                .filter(|&(at, _)| at != count_at)
-                .map(|(_, &atom)| atom)
-                .collect(),
+            kept,
             producer_inputs,
             element,
-            less,
+            less: less?,
             item,
         };
         let mut dropped: HashMap<usize, Atom> = HashMap::default();

@@ -234,7 +234,24 @@ impl faun_regalloc::Register for Reg {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Packed {
+    LoadWide(IndexedAddress, i32),
+    StoreWide(IndexedAddress, i32),
+    AddWide,
+    ShiftWide(faun_machine::ir::Direction, u8),
+    Zero,
+    Extend,
+    Add,
+    Shift(faun_machine::ir::Direction, u8),
+    Pack,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Inst {
+    Packed {
+        op: Packed,
+        dst: Reg,
+        src: Reg,
+    },
     XorSelf {
         dst: Reg,
     },
@@ -529,7 +546,20 @@ impl Inst {
     fn has_valid_banks(self) -> bool {
         match self {
             Self::Exchange { left, right } => !left.is_xmm() && !right.is_xmm() && left != right,
-            Self::FloatBits { dst, src, .. } => dst.is_xmm() && src.is_xmm(),
+            Self::Packed {
+                op: Packed::LoadWide(a, _) | Packed::StoreWide(a, _),
+                dst,
+                src,
+            } => {
+                dst.is_xmm()
+                    && src.is_xmm()
+                    && !a.base.is_xmm()
+                    && !a.index.is_xmm()
+                    && a.index != Reg::Rsp
+            }
+            Self::Packed { dst, src, .. } | Self::FloatBits { dst, src, .. } => {
+                dst.is_xmm() && src.is_xmm()
+            }
             Self::LoadConstant { dst, .. } | Self::FloatWithConstant { dst, .. } => dst.is_xmm(),
             Self::FloatCompareConstant { left, bits, .. } => {
                 left.is_xmm() && matches!(bits, 32 | 64)
@@ -901,6 +931,10 @@ impl Assembler {
 
     pub fn mov_sext_imm32(&mut self, dst: Reg, value: i32) {
         self.push(Inst::MoveSignExtendedImmediate32 { dst, value });
+    }
+
+    pub fn packed(&mut self, op: Packed, dst: Reg, src: Reg) {
+        self.push(Inst::Packed { op, dst, src });
     }
 
     pub fn mov_imm64(&mut self, dst: Reg, value: u64) {
@@ -1552,13 +1586,15 @@ impl Assembler {
             _ => false,
         };
         let end = insts.len() - insts.iter().rev().take_while(|inst| past(inst)).count();
-        if self.code.labelled_from(end.saturating_sub(1)) {
-            return None;
-        }
         let WrittenConstant {
             instructions: written,
             immediate,
         } = written_constant(&insts[..end], src, bits)?;
+        // A jump to the first instruction still enters the replacement.
+        // A jump into or past the materialization could skip the constant.
+        if self.code.labelled_from(end - written + 1) {
+            return None;
+        }
         for at in (end - written..end).rev() {
             self.code.remove(at);
         }
@@ -2048,6 +2084,36 @@ mod tests {
                 Inst::StoreFrame { src: Reg::R10, .. },
             ]
         ));
+    }
+
+    #[test]
+    fn folds_a_multiplier_at_loop_entry() {
+        let mut builder = Assembler::default();
+        let entry = builder.label();
+        builder.bind(entry);
+        builder.mov_imm32(Reg::Rcx, 52_429);
+        builder.mov_reg(Reg::Rax, Reg::Rdx, RegisterWidth::Word);
+        assert!(builder.fold_multiply_immediate(Reg::Rax, Reg::Rcx, 64));
+        let program = builder.finish().unwrap();
+        assert_eq!(program.label_position(entry), 0);
+        assert!(matches!(
+            program.instructions(),
+            [Inst::MultiplyImmediate {
+                dst: Reg::Rax,
+                src: Reg::Rdx,
+                immediate: 52_429,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn keeps_a_multiplier_a_jump_can_skip() {
+        let mut builder = Assembler::default();
+        let multiply = builder.label();
+        builder.mov_imm32(Reg::Rcx, 52_429);
+        builder.bind(multiply);
+        assert!(!builder.fold_multiply_immediate(Reg::Rax, Reg::Rcx, 64));
     }
 
     #[test]

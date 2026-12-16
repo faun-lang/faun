@@ -250,19 +250,19 @@ fn prepare_pass<'a>(
     }: Preparation,
 ) -> Result<Pass<'a>, String> {
     let destination = forest.as_ref().map(|forest| forest.cell);
-    let ManagedRuntime { cells, sequences } = managed_runtime(
-        output,
-        source,
-        &library,
-        config,
-        shapes.cells(&families, forest.as_ref()),
-    );
+    let storage = shapes.cells(&families, forest.as_ref());
+    let ManagedRuntime { cells, sequences } =
+        managed_runtime(output, source, &library, config, storage);
     let forest = ForestStorage::for_plan(output, &library, forest, cells.as_ref());
     Ok(Pass {
+        digits: super::fronts::DecimalAppends::plan(source, output, config.word_bits),
+        uses: std::cell::OnceCell::new(),
+        immortal: std::cell::OnceCell::new(),
         sites: None,
         take_sum: None,
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
         reuse: reuse(source, &library, &shapes, &plan, destination, maps),
+        reserved: super::reserved::reserved(source, |s| shapes.plain(s), forest.is_none()),
         forest,
         blocks: RefCell::default(),
         tags: RefCell::default(),
@@ -281,7 +281,6 @@ fn prepare_pass<'a>(
         source,
         library,
         cells,
-        reserved: super::reserved::reserved(source, &|shape| shapes.plain(shape)),
         shapes,
         families,
         word_bytes: u64::from(config.word_bits / 8),

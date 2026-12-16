@@ -1084,6 +1084,9 @@ fn composed_tree(extra: &str, scale: &str, answer: u32) -> Package {
 #[test]
 fn recursive_transform_fold_keeps_seed_and_sibling_order() {
     for (i, (step, answer, fused)) in [
+        ("children.map(score).sum()", 22, true),
+        ("children.map(score).fold(1, |a, x| a + x)", 26, true),
+        ("children.map(score).sum() * 2", 45, true),
         ("digits(children.map(score))", 170, true),
         ("children.map(score).fold(1, |a, x| a * 10 + x)", 170, true),
         ("digits(children.map(score)) + children.len()", 173, false),
@@ -1104,6 +1107,44 @@ fn recursive_transform_fold_keeps_seed_and_sibling_order() {
         assert_eq!(run.status, 0);
         assert_eq!(run.written, format!("{answer}\n"));
     }
+}
+
+#[test]
+fn signed_tree_sum_passes_one_total_through_children() {
+    let package = Package::new(
+        "signed-tree-sum",
+        r"
+        Tree : {children: List(Tree), n: Nat}
+        bump : Tree -> Tree
+        bump(Tree({children, n})) -> Tree({children: children.map(bump), n: n + 1})
+        score : Tree -> Int
+        score(Tree({children, n})) -> (if n == 2 then -1 else Int.of_nat(n)) + children.map(score).sum()
+        build : (Tree, Nat) -> Tree
+        build(t, 0) -> t
+        build(t, k) -> Tree({children: [build(t, k - 1), t], n: k})
+        main!(host) -> (
+          tree = bump(build(Tree({children: [], n: 4}), host.args.len()))
+          s = score(tree)
+          host.println!(s.to_str())
+          host.println!(tree.children.len().to_str())
+          host.exit!(0)
+        )
+    ",
+    );
+    let optimized = optimize_package(&package);
+    let p = optimized.program();
+    let worker = p
+        .function_ids()
+        .find(|&id| {
+            p.name(p.function(id).name)
+                .starts_with("transform_fold_children")
+        })
+        .unwrap();
+    let expressions = collect_expressions(p, p.function(worker).body().unwrap());
+    assert!(expressions.iter().any(|e| matches!(*e, barb::Expr::Call(id,args) if id == worker && p.atoms(args)[1].0.index() == 1)));
+    let run = support::run_file(&package.entry(), &[]);
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "9\n2\n");
 }
 
 fn scoring_tree(index: usize, step: &str) -> Package {
@@ -1235,4 +1276,128 @@ fn a_skipped_append_is_not_a_counted_builder() {
         .find(|&id| program.name(program.function(id).name) == "collect")
         .unwrap();
     assert_eq!(optimized.facts().counted_builder(collect), None);
+}
+
+#[test]
+fn indexed_overwrite_needs_the_original_suffix() {
+    for (at, placed) in [("i", true), ("i - 1", false)] {
+        let package = Package::new(
+            "indexed-overwrite",
+            &format!(
+                "
+            app(input) -> (
+              xs = input.stdin
+              n = xs.get(0).ok_or(0).to_nat()
+              ys = List.range(n).map(|i| if i % 2 == 0 then xs.get({at}).ok_or(99) else 42)
+              [ys, xs].to_str()
+            )
+            main!(host) -> host.run_stdin!(app)
+            "
+            ),
+        );
+        let optimized = optimize_package(&package);
+        let p = optimized.program();
+        assert_eq!(
+            p.function_ids()
+                .any(|id| p.name(p.function(id).name).contains(".overwrite")),
+            placed
+        );
+        let program = package.compile();
+        for xs in [&[][..], &[0], &[1], &[2, 3, 5], &[3, 8, 7], &[5, 9, 4]] {
+            let result = program.count_calls(xs);
+            let count = usize::from(xs.first().copied().unwrap_or(0));
+            let ys: Vec<_> = (0..count)
+                .map(|i| {
+                    let index = if placed { i } else { i.saturating_sub(1) };
+                    if i % 2 == 0 {
+                        *xs.get(index).unwrap_or(&99)
+                    } else {
+                        42
+                    }
+                })
+                .collect();
+            assert_eq!(result.status, 0);
+            assert_eq!(result.written.trim(), format!("[{ys:?}, {xs:?}]"));
+        }
+    }
+}
+
+const PRIVATE_TREE: &str = r#"
+        Tree : [Leaf(U8), Group(Tree), Branch(Tree, Tree)].(
+          folded : Tree -> Result(Nat, [Left, Right, Short])
+          folded(Leaf(0)) -> Err(Left)
+          folded(Leaf(1)) -> Err(Right)
+          folded(Leaf(n)) -> Ok(n.to_nat())
+          folded(Group(inner)) -> inner.folded()
+          folded(Branch(a, b)) -> Ok(a.folded()? + b.folded()?)
+        )
+        parse : List(U8) -> Result((Tree, List(U8)), [Left, Right, Short])
+        parse([]) -> Err(Short)
+        parse([254, *xs]) -> (
+          (a, xs) = parse(xs)?
+          Ok((Group(a), xs))
+        )
+        parse([255, *xs]) -> (
+          (a, xs) = parse(xs)?
+          (b, xs) = parse(xs)?
+          Ok((Branch(a, b), xs))
+        )
+        parse([n, *xs]) -> Ok((Leaf(n), xs))
+
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          result = parse(read.ok_or([])) is (
+            Ok((tree, [])) then tree.folded().to_str()
+            _ then "bad"
+          )
+          host.print!(result)
+          host.exit!(0)
+        )
+    "#;
+
+#[test]
+fn private_tree_fold_preserves_parser_and_child_error_order() {
+    let package = Package::new("private-fold", PRIVATE_TREE);
+    let optimized = optimize_package(&package);
+    let p = optimized.program();
+    assert!(
+        p.function_ids()
+            .any(|id| p.name(p.function(id).name) == "parse.fold")
+    );
+    assert!(
+        !p.function_ids()
+            .any(|id| p.name(p.function(id).name) == "Tree.folded.Group")
+    );
+    let program = package.compile();
+    for (bytes, expected) in [
+        (&[][..], "bad"),
+        (&[3], "Ok(3)"),
+        (&[254, 254, 3], "Ok(3)"),
+        (&[254, 1], "Err(Right)"),
+        (&[255, 0, 1], "Err(Left)"),
+        (&[255, 1, 0], "Err(Right)"),
+        (&[255, 0], "bad"),
+        (&[255, 2, 255, 4, 5], "Ok(11)"),
+        (&[255, 0, 1, 2], "bad"),
+    ] {
+        let ran = program.run(bytes);
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, expected);
+    }
+}
+
+#[test]
+fn a_second_tree_match_keeps_the_original_tree() {
+    let source = PRIVATE_TREE.replace(
+        "tree.folded().to_str()",
+        "(if tree is Leaf(_) then \"leaf\" else tree.folded().to_str())",
+    );
+    let package = Package::new("second-reader", &source);
+    let optimized = optimize_package(&package);
+    let p = optimized.program();
+    assert!(
+        !p.function_ids()
+            .any(|id| p.name(p.function(id).name) == "parse.fold")
+    );
+    assert_eq!(package.compile().run(&[3]).written, "leaf");
 }

@@ -91,7 +91,7 @@ impl Target for X86_64Linux {
     }
 
     fn tuning(&self) -> Tuning {
-        faun_x86_64::TUNING
+        faun_x86_64::tuning(self.level)
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {

@@ -241,3 +241,121 @@ fn a_local_increment_must_be_independent_of_every_changing_value() {
         }
     }
 }
+
+fn periodic_walk(input: Input, period: u64) -> Program {
+    let mut l = Library::new();
+    let score = score(&mut l, input);
+    let one = l.number(1);
+    let modulus = l.number(period);
+    let (mut p, ty) = (l.program, l.nat);
+    let sample = p.declare("sample", &[ty], ty);
+    p.define(sample, |b, args| {
+        let step = b.known(one);
+        let offset = b.call(l.add, &[args[0], step]);
+        let m = b.known(modulus);
+        let at = b.call(l.modulo, &[offset, m]);
+        let result = b.call(score, &[at]);
+        if matches!(input, Input::Changing) {
+            b.call(l.add, &[result, args[0]])
+        } else {
+            result
+        }
+    });
+    let tick = p.declare("before!", &[], ty);
+    let walk = p.declare("sample_loop", &[ty, ty, ty], ty);
+    p.define(walk, |b, args| {
+        b.match_(args[0], ty, |b, ctor, fields| {
+            if ctor == l.zero {
+                return args[1];
+            }
+            b.call(tick, &[]);
+            let value = b.call(sample, &[args[2]]);
+            let total = b.call(l.add, &[args[1], value]);
+            let step = b.known(one);
+            let next = b.call(l.add, &[args[2], step]);
+            b.call(walk, &[fields[0], total, next])
+        })
+    });
+    p.set_entry(walk);
+    p
+}
+
+#[test]
+fn reuses_periodic_calls_only_after_the_first_cycle() {
+    for period in 2..=4 {
+        let mut p = periodic_walk(Input::Fixed, period);
+        let before = p.clone();
+        crate::lift::periodic::lift(&mut p);
+        validate(&p).unwrap();
+        let worker = named(&p, &format!("sample_loop.periodic{period}"));
+        assert_eq!(calls_to(&p, worker, named(&p, "sample")), 0);
+        assert_eq!(calls_to(&p, worker, worker), 1);
+        let ty = p.params(p.entry())[0];
+        for trips in 0..=10 {
+            let args = vec![nat(&p, ty, trips), nat(&p, ty, 0), nat(&p, ty, 5)];
+            let mut expected = Vec::new();
+            let mut actual = Vec::new();
+            assert_eq!(
+                run(&before, before.entry(), args.clone(), &mut expected),
+                run(&p, p.entry(), args, &mut actual)
+            );
+            assert_eq!(expected, actual);
+        }
+    }
+}
+
+#[test]
+fn declines_effects_unreduced_inputs_and_large_periods() {
+    for (input, period) in [
+        (Input::Effectful, 3),
+        (Input::Changing, 2),
+        (Input::Fixed, 5),
+    ] {
+        let mut p = periodic_walk(input, period);
+        let count = p.functions().len();
+        crate::lift::periodic::lift(&mut p);
+        assert_eq!(p.functions().len(), count);
+    }
+}
+
+#[test]
+fn saves_a_constant_walk_but_keeps_a_changing_exit_and_its_effects() {
+    let mut library = Library::new();
+    let score = score(&mut library, Input::Fixed);
+    let (ty, zero, add) = (library.nat, library.zero, library.add);
+    let mut program = library.program;
+    let two = program.intern_number(ty, 2).unwrap();
+    let tick = program.declare("tick!", &[], ty);
+    let walk = program.declare("guarded", &[ty, ty, ty], ty);
+    program.define(walk, |b, args| {
+        b.match_(args[0], ty, |b, ctor, rest| {
+            if ctor == zero {
+                return args[2];
+            }
+            let input = b.known(two);
+            let value = b.call(score, &[input]);
+            b.call(tick, &[]);
+            b.match_(args[1], ty, |b, guard, remaining| {
+                if guard == zero {
+                    return value;
+                }
+                let sum = b.call(add, &[args[2], value]);
+                b.call(walk, &[rest[0], remaining[0], sum])
+            })
+        })
+    });
+    program.set_entry(walk);
+    let original = program.clone();
+    invariant::lift(&mut program);
+    validate(&program).unwrap();
+    let worker = named(&program, "guarded.invariant");
+    assert_eq!(calls_to(&program, worker, score), 0);
+    for (trips, limit) in [(0, 1), (3, 0), (5, 2), (5, 6)] {
+        let args = [trips, limit, 1].map(|n| nat(&program, ty, n)).to_vec();
+        let mut trace = Vec::new();
+        let expected = run(&original, walk, args.clone(), &mut trace);
+        let mut observed = Vec::new();
+        assert_eq!(run(&program, walk, args, &mut observed), expected);
+        assert_eq!(observed, trace);
+    }
+}

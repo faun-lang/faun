@@ -20,6 +20,13 @@ use rustc_hash::FxHashMap as HashMap;
 
 mod map;
 
+struct Piece<'a> {
+    values: &'a [ValueId],
+    results: &'a [ValueId],
+    shape: ShapeId,
+    borrowed: bool,
+}
+
 struct Sum {
     left: ValueId,
     right: ValueId,
@@ -88,6 +95,9 @@ pub(super) struct Pass<'a> {
     pub(super) fields: RefCell<BTreeMap<ValueId, Field>>,
     pub(super) source: &'a Program,
     pub(super) library: Library,
+    pub(super) uses: std::cell::OnceCell<Vec<usize>>,
+    pub(super) immortal: std::cell::OnceCell<Vec<bool>>,
+    pub(super) digits: Option<crate::ir::fronts::DecimalAppends>,
     pub(super) take_sum: Option<FunctionId>,
     pub(super) cells: Option<CellLibrary>,
     pub(super) shapes: Shapes,
@@ -256,6 +266,9 @@ impl Pass<'_> {
             self.cell_form.set(CellForm::in_function(&self.plan, id));
             let entry = id == self.source.entry();
             output.define(id, |b, params| {
+                if signed_pair(self.source, id) {
+                    signed_sum(b, params);
+                }
                 if entry {
                     self.shapes.statics.relocate(b);
                 }
@@ -432,6 +445,32 @@ impl Pass<'_> {
             sequence::acquire_input(b, storage.data, storage.capacity, fresh)
         } else {
             fresh(b)
+        }
+    }
+
+    fn join_buffer(&self, operands: &[ValueId], shape: ShapeId) -> sequence::JoinBuffer {
+        let views = [0, 3].map(|i| self.byte_borrows.contains(operands[i]));
+        match views {
+            [true, true] => return sequence::JoinBuffer::BothViews,
+            [true, false] => return sequence::JoinBuffer::FirstView,
+            [false, true] => return sequence::JoinBuffer::LastView,
+            _ => {}
+        }
+        if operands[0] == operands[3] {
+            sequence::JoinBuffer::Shared
+        } else if matches!(
+            self.source.class(operands[5]),
+            Class::Bounded(barb::Bounds {
+                low: 1,
+                high: Some(2)
+            })
+        ) && self.element(operands[0], shape).packed.size == 1
+            && self.list_form(operands[0]) == super::ListForm::Slice
+            && self.immortal.get_or_init(|| super::immortal(self.source))[operands[3].index()]
+        {
+            sequence::JoinBuffer::ShortStatic
+        } else {
+            sequence::JoinBuffer::Separate
         }
     }
 
@@ -1011,6 +1050,7 @@ impl Pass<'_> {
     /// holds with room for every element the loop is to write.
     fn reserved_on_entry(
         &self,
+        roots: &[ValueId],
         b: &mut Builder,
         body: RegionId,
         mut initial: Vec<ValueId>,
@@ -1020,6 +1060,8 @@ impl Pass<'_> {
         }
         let Some(&Counted {
             sequence: at,
+            prefix,
+            minimum,
             count,
             end,
             shape,
@@ -1037,13 +1079,19 @@ impl Pass<'_> {
         let params = self.source.values(self.source.region(body).params);
         let element = self.element(params[at], shape);
         self.record(Storage::Reserve);
-        let [room, front] = sequences.reserved(b, element, sequence, count, end);
+        let fresh = end == End::Back
+            && (prefix != 0 || minimum != 0)
+            && b.constant_value(len) == Some(0)
+            && self.immortal.get_or_init(|| super::immortal(self.source))[roots[at].index()];
+        let [room, front] =
+            if fresh && let Some(room) = sequences.prefixed(b, element, count, prefix, minimum) {
+                self.reserved.prefixed.borrow_mut().insert(body);
+                room
+            } else {
+                sequences.reserved(b, element, sequence, count, end)
+            };
         initial[at] = room;
-        initial[at + 1] = if b.class(initial[at + 1]) == Class::Word {
-            front
-        } else {
-            b.convert(b.class(initial[at + 1]), front)
-        };
+        initial[at + 1] = b.convert(b.class(initial[at + 1]), front);
         initial
     }
 
@@ -1053,6 +1101,7 @@ impl Pass<'_> {
         operands: crate::ir::Range,
         shape: ShapeId,
         dynamic: u32,
+        result: ValueId,
     ) -> ValueId {
         let operands = self.source.values(operands);
         let element = self.element(operands[0], shape);
@@ -1066,10 +1115,18 @@ impl Pass<'_> {
                 )
             })
             .collect();
-        self.sequences
+        let sequences = self
+            .sequences
             .as_ref()
-            .expect("buffer helpers were requested")
-            .concat_bytes(b, element, &parts, dynamic)
+            .expect("buffer helpers were requested");
+        if let Some(&(body, index)) = self.reserved.pieces.get(&result)
+            && self.reserved.prefixed.borrow().contains(&body)
+            && let Some(buffer) = sequences.wrap(b, element, &parts, index)
+        {
+            self.reserved.transferred.set(Some(operands[3 * index]));
+            return buffer;
+        }
+        sequences.concat_bytes(b, element, &parts, dynamic)
     }
 
     /// One element written at `end` of a sequence a counted loop made room
@@ -1237,7 +1294,7 @@ impl Pass<'_> {
             if deferred.remove(&at) || self.checked_words.is_immediate_claim(region, *op) {
                 continue;
             }
-            if let Some(count) = self.write_sum(b, &self.source.ops(region)[at..], results) {
+            if let Some(count) = self.write_run(b, region, &ops, at) {
                 deferred.extend(at + 1..=at + count);
                 continue;
             }
@@ -1264,6 +1321,182 @@ impl Pass<'_> {
         if let Some(terminator) = old.terminator {
             self.exit(b, region, terminator);
         }
+    }
+
+    fn write_run(
+        &self,
+        b: &mut Builder,
+        region: RegionId,
+        ops: &[(&Op, &[ValueId])],
+        at: usize,
+    ) -> Option<usize> {
+        if self.write_digits(b, &ops[at..]) {
+            return Some(1);
+        }
+        self.write_pair(b, region, &ops[at..])
+            .or_else(|| self.write_sum(b, &self.source.ops(region)[at..], ops[at].1))
+    }
+
+    // A separator and a piece appended on the same back edge need only
+    // one capacity check. A slice claimed solely to give it to the join
+    // can be borrowed through the copy, since no other operation intervenes.
+    fn write_pair(
+        &self,
+        b: &mut Builder,
+        region: RegionId,
+        ops: &[(&Op, &[ValueId])],
+    ) -> Option<usize> {
+        // Three slice lengths fit in one word on 64-bit targets.
+        if self.source.word().bits() != 64
+            || self.forest.is_some()
+            || !matches!(ops[0].0, Op::Claim { .. } | Op::BufferExtend { .. })
+            || self.source.region(region).terminator?.exit != Exit::Continue
+        {
+            return None;
+        }
+        let mut at = 0;
+        let first = self.piece(ops, &mut at)?;
+        let (
+            Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            },
+            [sum],
+        ) = ops.get(at)?
+        else {
+            return None;
+        };
+        at += 1;
+        let last = self.piece(ops, &mut at)?;
+        let [x, y] = [first.values[2], first.values[5]];
+        if ![[x, y], [y, x]].contains(&[*left, *right])
+            || !self.can_pair(region, &first, &last, *sum)
+        {
+            return None;
+        }
+        self.record(Storage::Join);
+        let [x, y] = [x, y].map(|v| word(b, self.value(v)));
+        let length = b.binary(Binary::Add, x, y);
+        self.mapped(*sum, length);
+        self.emit_pair(b, first, last);
+        Some(at - 1)
+    }
+
+    fn piece<'a>(&'a self, ops: &[(&Op, &'a [ValueId])], at: &mut usize) -> Option<Piece<'a>> {
+        let claim = if let (Op::Claim { value }, _) = ops.get(*at)? {
+            *at += 1;
+            Some(*value)
+        } else {
+            None
+        };
+        let (Op::BufferExtend { operands, shape }, results) = ops.get(*at)? else {
+            return None;
+        };
+        *at += 1;
+        let values = self.source.values(*operands);
+        if claim.is_some_and(|v| v != values[3]) {
+            return None;
+        }
+        Some(Piece {
+            values,
+            results,
+            shape: *shape,
+            borrowed: claim.is_some(),
+        })
+    }
+
+    fn can_pair(&self, region: RegionId, first: &Piece, last: &Piece, sum: ValueId) -> bool {
+        let p = self.source;
+        let short = |v| {
+            p.constant_value(v)
+                .is_some_and(|n| n != 0 && crate::ir::block::is_short(n, p.word().bits()))
+        };
+        let a = first.values;
+        let b = last.values;
+        // Prefer an inline reserve for a separator followed by a piece,
+        // or when appending a borrowed slice with a short suffix.
+        if !(short(a[5]) || (first.borrowed || self.byte_borrows.contains(a[3])) && short(b[5]))
+            || self.byte_borrows.contains(a[0])
+            || a[0] == a[3]
+            || a[0] == b[3]
+            || first.shape != last.shape
+            || !self.shapes.plain(first.shape)
+            || self.shapes.packed(first.shape).size != 1
+            || self.list_form(a[0]) != super::ListForm::Slice
+            || p.class(sum) != Class::Word
+            || b[2] != sum
+            || b[..2] != *first.results
+            || !p.outgoing(region).windows(2).any(|v| v == last.results)
+        {
+            return false;
+        }
+        let uses = self.uses.get_or_init(|| p.use_counts());
+        first.results.iter().all(|v| uses[v.index()] == 1)
+    }
+
+    fn emit_pair(&self, b: &mut Builder, first: Piece, last: Piece) {
+        let s = self.sequences.as_ref().expect("sequence helpers");
+        let slice = |b: &mut Builder, v: &[ValueId]| {
+            BufferSlice::new(
+                self.value(v[0]),
+                word(b, self.value(v[1])),
+                word(b, self.value(v[2])),
+            )
+        };
+        let base = slice(b, first.values);
+        let parts = [slice(b, &first.values[3..]), slice(b, &last.values[3..])];
+        let element = self.element(first.values[0], first.shape);
+        let out = s.place(b, element, base, parts, End::Back);
+        for (&old, new) in last.results.iter().zip(out) {
+            self.mapped(old, new);
+        }
+        for piece in [first, last] {
+            let value = piece.values[3];
+            if !piece.borrowed
+                && !self.immortal.get_or_init(|| super::immortal(self.source))[value.index()]
+            {
+                self.release_value(b, value);
+            }
+        }
+    }
+
+    fn write_digits(&self, b: &mut Builder, ops: &[(&Op, &[ValueId])]) -> bool {
+        let Some(plan) = &self.digits else {
+            return false;
+        };
+        let [
+            (_, [buffer, _, len]),
+            (Op::BufferExtend { operands, shape }, [out, start]),
+            ..,
+        ] = ops
+        else {
+            return false;
+        };
+        let Some(&magnitude) = plan.magnitudes.get(buffer) else {
+            return false;
+        };
+        let values = self.source.values(*operands);
+        let element = self.element(values[0], *shape);
+        if element.form != super::ListForm::Slice || element.packed.size != 1 {
+            return false;
+        }
+        let number = word(b, self.value(magnitude));
+        let digits = b.call_one(plan.length, &[number]);
+        let first = BufferSlice::new(
+            self.value(values[0]),
+            word(b, self.value(values[1])),
+            word(b, self.value(values[2])),
+        );
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("a byte join needs sequence helpers");
+        let [fresh, at] = sequences.append_digits(b, element, first, number, digits);
+        self.mapped(*len, digits);
+        self.mapped(*out, fresh);
+        self.mapped(*start, at);
+        true
     }
 
     fn write_sum(&self, b: &mut Builder, ops: &[Op], results: &[ValueId]) -> Option<usize> {
@@ -1904,7 +2137,9 @@ impl Pass<'_> {
                 return Vec::new();
             }
             Op::Release { value } => {
-                self.release_value(b, value);
+                if self.reserved.transferred.take() != Some(value) {
+                    self.release_value(b, value);
+                }
                 return Vec::new();
             }
             Op::BufferPush { operands, shape } => {
@@ -1924,7 +2159,7 @@ impl Pass<'_> {
                 ) {
                     return placed;
                 }
-                if self.reserved.written.contains(&results[0]) {
+                if self.reserved.written.contains(&results[0]) || self.reserved.front(results[0]) {
                     let sequence = BufferSlice::new(buffer, start, len);
                     return self.write_reserved(
                         b,
@@ -1956,6 +2191,24 @@ impl Pass<'_> {
                     &claimed,
                 ) {
                     return placed;
+                }
+                if let Some(&count) = self.reserved.batches.get(&results[0]) {
+                    let sequence = BufferSlice::new(buffer, start, len);
+                    let element = self.element(old.buffer, shape);
+                    let count = b.constant(Class::Word, u64::from(count));
+                    self.record(Storage::Reserve);
+                    let sequences = self
+                        .sequences
+                        .as_ref()
+                        .expect("buffer helpers were requested");
+                    let [room, front] = sequences.reserved(b, element, sequence, count, End::Back);
+                    return self.write_reserved(
+                        b,
+                        BufferSlice::new(room, front, len),
+                        End::Back,
+                        (shape, self.list_form(old.buffer)),
+                        &claimed,
+                    );
                 }
                 let scratch = self.scratch_append(results[0]);
                 if !scratch && self.reserved.written.contains(&results[0]) {
@@ -2044,7 +2297,7 @@ impl Pass<'_> {
                 ..
             } => {
                 self.record(Storage::Concat);
-                return vec![self.concat(b, operands, shape, format.dynamic())];
+                return vec![self.concat(b, operands, shape, format.dynamic(), results[0])];
             }
             Op::BufferExtend { operands, shape } => {
                 self.record(Storage::Join);
@@ -2061,11 +2314,7 @@ impl Pass<'_> {
                         self.element(operands[0], shape),
                         BufferSlice::new(first, first_start, first_len),
                         BufferSlice::new(then, then_start, then_len),
-                        if operands[0] == operands[3] {
-                            sequence::JoinBuffer::Shared
-                        } else {
-                            sequence::JoinBuffer::Separate
-                        },
+                        self.join_buffer(operands, shape),
                     )
                     .to_vec();
             }
@@ -2291,7 +2540,8 @@ impl Pass<'_> {
                     .collect();
                 self.carry_root_heads(initial_roots, body);
                 let initial = self.owned_on_entry(b, body, initial);
-                let initial = self.reserved_on_entry(b, body, initial);
+                let initial =
+                    self.reserved_on_entry(self.source.values(initial_roots), b, body, initial);
                 return b.loop_(&initial, &classes(), |b, params| {
                     self.region(b, body, params);
                 });
@@ -2299,4 +2549,44 @@ impl Pass<'_> {
         };
         vec![one]
     }
+}
+
+// Parameter and result pruning may have changed the calling convention.
+fn signed_pair(p: &Program, id: FunctionId) -> bool {
+    let f = p.function(id);
+    let [tag, magnitude] = [Class::fixed(1), Class::Natural];
+    f.contract.numeric == crate::ir::contract::NumericRole::SignedAdd
+        && p.word().bits() == 64
+        && p.signature(f.params) == [tag, magnitude, tag, magnitude]
+        && p.signature(f.returns.classes()) == [tag, magnitude]
+}
+
+// The low bit marks heap naturals. Clear top bits leave one extra
+// signed bit for the sum. A negative successor is the bitwise complement
+// of its payload. Only immediates reach the return, so no claim is owed.
+fn signed_sum(b: &mut Builder, params: &[ValueId]) {
+    use crate::ir::Direction::{Down, Up};
+    let word = Class::Word;
+    let [left, right] = [params[1], params[3]].map(|v| b.convert(word, v));
+    let either = b.binary(Binary::Or, left, right);
+    let guard = b.constant(word, (1u64 << 63) | 1);
+    let tags = b.binary(Binary::And, either, guard);
+    let zero = b.constant(word, 0);
+    let small = b.compare(Relation::Equal, tags, zero);
+    b.exit_if(small, |b| {
+        let [x, y] = [(params[0], left), (params[2], right)].map(|(sign, v)| {
+            let bit = b.convert(word, sign);
+            let mask = b.binary(Binary::Sub, zero, bit);
+            let value = b.shift(word, Down, v, 1);
+            b.binary(Binary::Xor, mask, value)
+        });
+        let sum = b.binary(Binary::Add, x, y);
+        let sign = b.shift(word, Down, sum, 63);
+        let mask = b.binary(Binary::Sub, zero, sign);
+        let magnitude = b.binary(Binary::Xor, mask, sum);
+        let tagged = b.shift(word, Up, magnitude, 1);
+        let tag = b.convert(Class::fixed(1), sign);
+        let value = b.convert(Class::Address, tagged);
+        b.ret(&[tag, value]);
+    });
 }

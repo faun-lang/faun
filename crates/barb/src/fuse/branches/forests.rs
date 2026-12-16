@@ -172,7 +172,31 @@ pub(super) fn fuse(p: &mut Program) {
             }
         }
     }
-    normalize::resimplify(p, &changed);
+    if summarize(p, &workers, &folds) {
+        crate::sweep::sweep(p);
+    } else {
+        normalize::resimplify(p, &changed);
+    }
+}
+
+// An additive worker is still in its canonical form here. Try it
+// before simplification distributes its tail call through matches.
+fn summarize(p: &mut Program, workers: &Workers, folds: &[Option<Fold>]) -> bool {
+    let mut options = workers
+        .iter()
+        .filter_map(|(inputs, worker)| {
+            let (reader, result) = (*worker)?;
+            if inputs.iter().any(|i| i.state == State::Separate) {
+                return None;
+            }
+            let fold = folds[inputs[0].read.id.index()]?;
+            Some((reader, result, fold))
+        })
+        .collect::<Vec<_>>();
+    options.sort_by_key(|x| x.0);
+    options.into_iter().any(|(reader, result, fold)| {
+        super::private::summary::apply(p, reader, result, fold.combine, fold.empty, fold.push)
+    })
 }
 
 fn expand(p: &mut Program, id: FnId, body: Body, calls: &[bool]) -> bool {

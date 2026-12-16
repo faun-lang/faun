@@ -54,7 +54,7 @@ pub(crate) fn fuse(p: &mut Program) {
         });
     }
     apply(p, sites, &transforms, &mut limits);
-    reduce::fuse(p, &reductions, limits);
+    reduce::fuse(p, &reductions, limits, &known);
 }
 
 fn apply(

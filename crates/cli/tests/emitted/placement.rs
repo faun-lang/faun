@@ -267,6 +267,8 @@ fn two_lists_in_a_record_from_a_call_are_built_once() {
 
 #[test]
 fn tagged_result_from_a_call_is_stored_once_in_its_slot() {
+    // Keep the printed fields the same width in both runs so that
+    // the difference in stores measures only the added slots.
     let cost = StepCost::of(&format!(
         "{PARSED}
         results : (List(Parsed), Nat) -> List(Parsed)
@@ -283,11 +285,11 @@ fn tagged_result_from_a_call_is_stored_once_in_its_slot() {
         app : {{stdin: List(U8), *}} -> Str
         app(input) -> (
           items = results([], input.stdin.len())
-          \"${{weigh(items, items.len() / 3)}} ${{weigh(items, items.len() / 2)}} ${{weigh(items, 7)}}\"
+          \"${{100000 + weigh(items, items.len() / 3)}} ${{100000 + weigh(items, items.len() / 2)}} ${{100000 + weigh(items, 7)}}\"
         )
         "
     ));
-    assert_eq!(cost.printed(), "1 909 8327");
+    assert_eq!(cost.printed(), "100001 100909 108327");
     assert!(cost.calls_to("try_parse") >= STEPS, "{cost:?}");
     assert_stored_once(&cost, 10);
 }

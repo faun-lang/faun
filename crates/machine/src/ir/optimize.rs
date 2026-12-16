@@ -87,8 +87,9 @@ pub(crate) fn optimize_runtime(
     watch("final-common", &shared);
     // Legalization can test the same natural's tag to compute a sum and
     // again to release its operands. Merge before pruning the dead tests.
-    let merged = super::merge_ifs(&shared, transfers, word_bits);
+    let mut merged = super::merge_ifs(&shared, transfers, word_bits);
     watch("final-merge-ifs", &merged);
+    super::sink::sink(&mut merged);
     merged
 }
 

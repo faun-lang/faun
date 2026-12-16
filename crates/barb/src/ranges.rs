@@ -11,6 +11,7 @@ use super::solve::{Solution, solve, solve_fields};
 use super::{Shape, shape};
 use crate::Bounds;
 
+pub(super) mod growth;
 pub(super) mod sums;
 
 #[expect(
@@ -35,6 +36,7 @@ pub(super) struct Ranges {
     pub called: Vec<bool>,
     pub result_bounds: Vec<Bounds>,
     pub fields: Vec<Bounds>,
+    pub forwarded: Vec<Option<u16>>,
     pub exact_differences: Vec<bool>,
 }
 
@@ -45,6 +47,7 @@ pub(super) fn analyze(
 ) -> Ranges {
     let mut numeric = numeric(program, recognised, assumed, true);
     if assumed.word.is_some_and(|bits| bits >= 32) {
+        numeric.growth = growth::infer(program, &numeric);
         numeric.reductions = sums::recognize(program, &numeric);
     }
     let mut ranges = mapped(program, numeric_ranges(&numeric));
@@ -130,6 +133,7 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
         called,
         result_bounds: solution.result_bounds.into_iter().map(anything).collect(),
         fields: field_bounds(program, solution.slots),
+        forwarded: solution.forwarded,
         exact_differences: solution.exact_differences,
     }
 }

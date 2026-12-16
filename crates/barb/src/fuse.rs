@@ -6,6 +6,7 @@
 
 pub(super) mod branches;
 mod saved;
+mod spine;
 mod together;
 mod total;
 pub(super) use saved::Saved;
@@ -22,6 +23,7 @@ use super::{
 
 /// Fusion requires the producer's result to have exactly one reader.
 pub(crate) fn fuse(program: &mut Program) {
+    spine::fuse(program);
     apply(program, None, Fusion::rewrite_function);
 }
 

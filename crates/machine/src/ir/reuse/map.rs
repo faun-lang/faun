@@ -79,6 +79,56 @@ impl Map {
         map_outputs(state, self.carried).expect("the map returns its state and output slice")
     }
 
+    // No nonempty buffer of this recursive type ever gains a second
+    // owner. Only empty lists, fresh rooms and appends can create one.
+    // The sole permitted claim is the child this very map transfers
+    // directly from its slot when the parent is unique.
+    pub(in crate::ir) fn private(&self, p: &Program, owned: &[Vec<bool>]) -> bool {
+        isolated(p, p.class(self.child)) && self.transfers_only(p, owned)
+    }
+
+    fn transfers_only(&self, p: &Program, owned: &[Vec<bool>]) -> bool {
+        let tree = |v| p.class(v) == p.class(self.child);
+        let transfers = |id: FunctionId, args| {
+            p.function(id).body().is_some()
+                && p.values(args)
+                    .iter()
+                    .enumerate()
+                    .all(|(at, &v)| !tree(v) || owned[id.index()][at])
+        };
+        for region in &p.regions {
+            if let Some(end) = region.terminator
+                && let Exit::TailCall(id) = end.exit
+                && p.values(end.values).iter().copied().any(tree)
+                && !transfers(id, end.values)
+            {
+                return false;
+            }
+        }
+        p.bodies()
+            .flat_map(|id| p.walk_within(id))
+            .all(|(&op, results)| {
+                let produces = results.iter().copied().any(tree);
+                if !produces && !p.operands(&op).any(tree) {
+                    return true;
+                }
+                match op {
+                    Op::Claim { value } => value == self.child,
+                    Op::Release { .. } | Op::Loop { .. } | Op::If { .. } => true,
+                    Op::BufferField { buffer, shape, .. } => {
+                        tree(buffer)
+                            && shape == self.shape
+                            && (!produces || results == [self.child])
+                    }
+                    Op::BufferAppend { shape, .. }
+                    | Op::BufferEmpty { shape }
+                    | Op::BufferRoom { shape, .. } => shape == self.shape && tree(results[0]),
+                    Op::Call { function, args } => transfers(function, args),
+                    _ => false,
+                }
+            })
+    }
+
     fn of(source: &Program, id: FunctionId, body: RegionId) -> Option<Self> {
         input(source, source.values(source.region(body).params))?;
         let round = tail_loop(source, body)?;
@@ -86,6 +136,15 @@ impl Map {
         let (step, carried) = map_step(source, round, input)?;
         Step::of(source, id, round, step, carried)
     }
+}
+
+// A slot can pass a buffer under a different type at a call or join.
+// Exact class checks are sufficient only outside such families.
+fn isolated(p: &Program, class: Class) -> bool {
+    let Class::Buffer(ty) = class else {
+        return false;
+    };
+    p.type_(ty).members.is_empty() && !p.type_ids().any(|id| p.type_(id).members.contains(&ty))
 }
 
 pub(in crate::ir) fn tail_loop(source: &Program, body: RegionId) -> Option<RegionId> {
@@ -370,11 +429,7 @@ impl<'a> Step<'a> {
 
     fn branches(&mut self, arms: [RegionId; 2], results: &[ValueId]) -> bool {
         for arm in arms {
-            if !self
-                .source
-                .region(arm)
-                .terminator
-                .is_some_and(|end| end.exit == Exit::Yield)
+            if self.source.yielded(arm).is_none()
                 || !self
                     .source
                     .walk(arm)
@@ -514,4 +569,24 @@ impl<'a> Step<'a> {
 struct Recursive<'a> {
     args: &'a [ValueId],
     results: &'a [ValueId],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{Holds, ListForm};
+
+    #[test]
+    fn a_buffer_can_gain_another_owner_through_a_slot() {
+        let (mut p, _) = Program::new("main");
+        let lists = Holds::Elements(ListForm::Slice);
+        let a = p.declare_type("A", lists);
+        let b = p.declare_type("B", lists);
+        let other = p.declare_type("C", lists);
+        assert!(isolated(&p, Class::Buffer(a)));
+        let slot = p.declare_slot(&[a, b]);
+        assert!(!isolated(&p, Class::Buffer(a)));
+        assert!(!isolated(&p, Class::Buffer(slot)));
+        assert!(isolated(&p, Class::Buffer(other)));
+    }
 }

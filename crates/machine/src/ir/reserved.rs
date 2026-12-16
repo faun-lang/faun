@@ -1,4 +1,4 @@
-//! Room for every element a counted loop adds, made once before it. Enter
+//! Room for every element a counted loop or straight run adds. Enter
 //! through [`reserved`].
 //!
 //! A loop counting down to zero that puts one element on its list each
@@ -13,7 +13,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::{Binary, Class, Exit, Function, Op, Program, RegionId, Relation, ShapeId, ValueId};
+use super::{Binary, Class, Exit, Op, Program, RegionId, Relation, ShapeId, ValueId};
 
 /// Which end of its list a loop writes at.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,29 +31,260 @@ pub(super) struct Counted {
     pub(super) count: usize,
     pub(super) end: End,
     pub(super) shape: ShapeId,
+    pub(super) prefix: u8,
+    // Room for a bounded concatenation around the result, including its prefix.
+    pub(super) minimum: u8,
 }
 
 #[derive(Default)]
 pub(super) struct Reserved {
+    /// Consecutive appends, keyed by the first result buffer.
+    pub(super) batches: HashMap<ValueId, u8>,
     pub(super) loops: HashMap<RegionId, Counted>,
     /// The buffer each such loop's write answers, which needs no asking.
     pub(super) written: HashSet<ValueId>,
+    // Which part of a concatenation can supply its destination.
+    pub(super) pieces: HashMap<ValueId, (RegionId, usize)>,
+    // A successful transfer consumes the immediately following release.
+    pub(super) transferred: std::cell::Cell<Option<ValueId>>,
+    fronts: HashMap<ValueId, RegionId>,
+    // Only entries for which lowering actually provided fresh front room.
+    pub(super) prefixed: std::cell::RefCell<HashSet<RegionId>>,
 }
 
-pub(super) fn reserved(source: &Program, plain: &dyn Fn(ShapeId) -> bool) -> Reserved {
+pub(super) fn reserved(
+    source: &Program,
+    plain: impl Fn(ShapeId) -> bool,
+    batches: bool,
+) -> Reserved {
     let mut found = Reserved::default();
-    for body in source.functions().iter().filter_map(Function::body) {
-        for (op, _) in source.walk_within(body) {
-            if let Op::Loop { body, .. } = *op
-                && let Some((counted, written)) = counted(source, body)
-                && plain(counted.shape)
+    // Forest scratch buffers and arena cells have their own growth rules.
+    let uses = std::cell::OnceCell::new();
+    for region in source.regions.ids() {
+        found.builders(source, region, &plain, batches.then_some(&uses));
+    }
+    if batches {
+        found.batches(source, plain, &uses);
+    }
+    found
+}
+
+impl Reserved {
+    fn builders(
+        &mut self,
+        source: &Program,
+        region: RegionId,
+        plain: impl Fn(ShapeId) -> bool,
+        batches: Option<&std::cell::OnceCell<Vec<usize>>>,
+    ) {
+        // A push consumes one slot only if it takes the exact buffer and start
+        // returned by a fresh builder. Stay in one region, so no nested loop
+        // can spend the same slot more than once.
+        let mut room = HashMap::default();
+        let mut walk = source.walk(region).peekable();
+        while let Some((&op, results)) = walk.next() {
+            if let Op::Loop { body, .. } = op
+                && let Some(c) = countdown(source, body)
+                && let Some((plan, written)) = counted(source, body, &c)
+                && plain(plan.shape)
             {
-                found.loops.insert(body, counted);
-                found.written.insert(written);
+                self.loops.insert(body, plan);
+                self.written.insert(written);
+                if batches.is_some()
+                    && plan.end == End::Back
+                    && results.len() == 2
+                    && returns_builder(source, body, c.done, plan.sequence)
+                {
+                    room.insert(results[0], (results[1], body));
+                }
+            } else if let Some(uses) = batches
+                && !room.is_empty()
+            {
+                let uses = uses.get_or_init(|| source.use_counts());
+                if let Op::BufferPush { operands, shape } = op
+                    && let [buffer, from, ..] = source.values(operands)
+                    && let Some(&(start, body)) = room.get(buffer)
+                    && *from == start
+                    && uses[buffer.index()] == 1
+                    && self.reserve_front(results[0], body, shape)
+                {
+                    room.insert(results[0], (results[1], body));
+                } else if let Op::BufferConcat { .. } = op
+                    && let Some((&Op::Release { value }, _)) = walk.peek().copied()
+                    && let Some(&(start, body)) = room.get(&value)
+                    && uses[value.index()] == 2
+                {
+                    self.surround(source, op, results[0], body, [value, start]);
+                }
             }
         }
     }
-    found
+
+    fn reserve_front(&mut self, output: ValueId, body: RegionId, shape: ShapeId) -> bool {
+        let plan = self.loops.get_mut(&body).expect("a counted loop");
+        if plan.shape != shape || plan.prefix == u8::MAX {
+            return false;
+        }
+        plan.prefix += 1;
+        self.fronts.insert(output, body);
+        true
+    }
+
+    pub(super) fn front(&self, result: ValueId) -> bool {
+        self.fronts
+            .get(&result)
+            .is_some_and(|body| self.prefixed.borrow().contains(body))
+    }
+
+    // Reserve the whole result when the private slice will be at its final
+    // offset. The other parts may follow it with variable lengths.
+    fn surround(
+        &mut self,
+        p: &Program,
+        op: Op,
+        result: ValueId,
+        body: RegionId,
+        slice: [ValueId; 2],
+    ) {
+        let Op::BufferConcat {
+            operands,
+            shape,
+            format,
+        } = op
+        else {
+            return;
+        };
+        let counted = self.loops.get_mut(&body).expect("a counted loop");
+        if shape == counted.shape
+            && format.dynamic() == 0
+            && let Some(limit) = format.short_limit()
+            && let Some((piece, before)) = placement(p, p.values(operands), slice[0], slice[1])
+            && let Some(offset) = counted.prefix.checked_add(before)
+        {
+            counted.prefix = offset;
+            counted.minimum = limit;
+            self.pieces.insert(result, (body, piece));
+        }
+    }
+}
+
+fn placement(
+    p: &Program,
+    parts: &[ValueId],
+    buffer: ValueId,
+    start: ValueId,
+) -> Option<(usize, u8)> {
+    let mut prefix = 0u8;
+    for (index, part) in parts.chunks_exact(3).enumerate() {
+        if part[0] == buffer {
+            return (part[1] == start).then_some((index, prefix));
+        }
+        prefix = prefix.checked_add(u8::try_from(p.constant_value(part[2])?).ok()?)?;
+    }
+    None
+}
+
+fn returns_builder(p: &Program, body: RegionId, done: RegionId, at: usize) -> bool {
+    let params = p.values(p.region(body).params);
+    let Some((_, results)) = p.walk(body).last() else {
+        return false;
+    };
+    if p.class(params[at + 1]) != Class::Word {
+        return false;
+    }
+    p.yielded(done) == Some(&params[at..at + 2])
+        && p.region(body)
+            .terminator
+            .is_some_and(|t| t.exit == Exit::Break)
+        && p.outgoing(body) == results
+}
+
+struct Run {
+    first: ValueId,
+    count: u8,
+    output: [ValueId; 2],
+    len: ValueId,
+    shape: ShapeId,
+}
+
+/// A run may share one capacity check if every intermediate buffer goes
+/// straight to the next append. Only scalar calculations may intervene.
+/// Limit each reservation to 255 extra elements even on small targets.
+impl Reserved {
+    fn batches(
+        &mut self,
+        source: &Program,
+        plain: impl Fn(ShapeId) -> bool,
+        uses: &std::cell::OnceCell<Vec<usize>>,
+    ) {
+        let definitions = std::cell::OnceCell::new();
+        let single = |v: &ValueId| uses.get_or_init(|| source.use_counts())[v.index()] == 1;
+        let defs = || definitions.get_or_init(|| source.definitions());
+        for region in source.regions.ids() {
+            let mut run: Option<Run> = None;
+            for (op, results) in source.walk(region) {
+                if scalar_step(op) {
+                    continue;
+                }
+                let Op::BufferAppend { operands, shape } = *op else {
+                    run = None;
+                    continue;
+                };
+                let args = source.values(operands);
+                let eligible = plain(shape) && !self.written.contains(&results[0]);
+                let (first, count) = if eligible
+                    && let Some(prev) = run
+                    && prev.shape == shape
+                    && args[..2] == prev.output
+                    && prev.output.iter().all(single)
+                    && let Some(count) = prev.count.checked_add(1)
+                    && successor(source, defs(), args[2], prev.len)
+                {
+                    self.batches.insert(prev.first, count);
+                    self.written.insert(results[0]);
+                    (prev.first, count)
+                } else {
+                    (results[0], 1)
+                };
+                run = eligible.then_some(Run {
+                    first,
+                    count,
+                    output: [results[0], results[1]],
+                    len: args[2],
+                    shape,
+                });
+            }
+        }
+    }
+}
+
+const fn scalar_step(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Constant { .. }
+            | Op::Binary {
+                op: Binary::Add,
+                ..
+            }
+    )
+}
+
+fn successor(
+    source: &Program,
+    defs: &super::definitions::Definitions<'_>,
+    value: ValueId,
+    len: ValueId,
+) -> bool {
+    let Some(Op::Binary {
+        op: Binary::Add,
+        left,
+        right,
+    }) = defs.op(value)
+    else {
+        return false;
+    };
+    let step = |x, y| x == len && matches!(defs.op(y), Some(Op::Constant { value: 1 }));
+    source.class(value) == Class::Word && (step(left, right) || step(right, left))
 }
 
 const fn nests(op: &Op) -> bool {
@@ -75,8 +306,8 @@ fn reckons(source: &Program, op: &Op) -> bool {
             else_region,
             ..
         } => [then_region, else_region].into_iter().all(|region| {
-            let yields = source.region(region).terminator.map(|end| end.exit) == Some(Exit::Yield);
-            yields && source.walk(region).all(|(op, _)| reckons(source, op))
+            source.yielded(region).is_some()
+                && source.walk(region).all(|(op, _)| reckons(source, op))
         }),
         _ => false,
     }
@@ -137,14 +368,14 @@ impl<'a> Flat<'a> {
 /// The body asks last whether the count is zero. Where it is, the loop is
 /// left; where it is not, one element is written to the list, which nothing
 /// else in the loop reads, and the loop continues with one fewer to come.
-fn counted(source: &Program, body: RegionId) -> Option<(Counted, ValueId)> {
+fn counted(source: &Program, body: RegionId, c: &Countdown<'_>) -> Option<(Counted, ValueId)> {
     let params = source.values(source.region(body).params);
     let Countdown {
-        asked,
+        ref asked,
         count,
         done,
         step,
-    } = countdown(source, body)?;
+    } = *c;
     let leaves = |region: RegionId| source.region(region).terminator.map(|end| end.exit);
     if leaves(done) == Some(Exit::Continue) || leaves(step) != Some(Exit::Continue) {
         return None;
@@ -230,6 +461,8 @@ fn written(
             sequence,
             count,
             end,
+            prefix: 0,
+            minimum: 0,
             shape,
         };
         Some((counted, results[0]))

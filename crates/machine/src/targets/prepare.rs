@@ -5,7 +5,7 @@ use crate::ir::natural::{ReferenceCounts, WordAccess};
 use crate::ir::{Layout, Program, RegisterShifts, Watch};
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 19] = [
+pub const PREPARATION_PASSES: [&str; 20] = [
     "shifts",
     "split",
     "fit",
@@ -25,6 +25,7 @@ pub const PREPARATION_PASSES: [&str; 19] = [
     "steady",
     "counters",
     "rotate",
+    "byte-lanes",
 ];
 
 pub(crate) fn prepare_watching<T: Target + ?Sized>(
@@ -49,7 +50,15 @@ pub(crate) fn prepare_watching<T: Target + ?Sized>(
     watch("legalize", &legalized);
     let expanded = expand(target, legalized, watch);
     let prepared = optimize(target, &expanded, watch, local);
-    crate::ir::validate(&prepared).map_err(|error| format!("after rotating loops: {error}"))?;
+    let prepared = if let Some(batch) = target.tuning().packed_bytes
+        && target.instructions().select
+    {
+        crate::ir::byte_lanes::widen(prepared, batch)
+    } else {
+        prepared
+    };
+    watch("byte-lanes", &prepared);
+    crate::ir::validate(&prepared).map_err(|error| format!("after preparing loops: {error}"))?;
     target.accepts(&prepared)?;
     Ok(prepared)
 }

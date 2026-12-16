@@ -107,12 +107,42 @@ fn reads_a_fixed_cell_field_as_a_view() {
 fn stores_two_lengths_in_one_slot() {
     let source = format!("{NAMES}{LENGTHS}");
     let report = layout(&source);
-    assert_eq!(
-        report.contains("bounded, 7 bytes, length at most 6"),
-        ENABLED
-    );
+    assert!(report.contains("bounded, 7 bytes, length at most 6"));
     assert!(!Emitted::of(Stage::Target, &source).has("bounded.own"));
     assert_runs(&source, "33\n6\n");
+}
+
+#[test]
+fn joins_copy_from_a_live_slot_at_either_end() {
+    for (join, expected) in [
+        ("text.concat(word)", "redforestredforestredforest"),
+        ("word.concat(text)", "forestredforestredforestred"),
+        (
+            r#"text.concat(word.concat("!"))"#,
+            "red!forest!red!forest!red!forest!!",
+        ),
+        (
+            "text.concat(word.concat(word))",
+            "redredforestforestredredforestforestredredforestforest",
+        ),
+    ] {
+        let source = format!(
+            r#"{NAMES}
+            main!(host) -> (
+              items = names(host.argument_count + 5)
+              out = List.range(items.len() + 1).fold("", |text, i| (
+                word = items.get(i).ok_or("")
+                {join}
+              ))
+              host.println!(out)
+              host.exit!(0)
+            )
+        "#
+        );
+        let target = Emitted::of(Stage::Target, &source);
+        assert_eq!(target.calls("bounded.own"), 0, "{join}");
+        assert_runs(&source, &format!("{expected}\n"));
+    }
 }
 
 #[test]
@@ -129,20 +159,14 @@ fn keeps_slices_when_a_longer_value_reaches_the_store() {
 #[test]
 fn copies_a_field_that_outlives_its_holder() {
     let source = format!("{NAMES}{ESCAPES}");
-    assert_eq!(
-        Emitted::of(Stage::Target, &source).has("bounded.own"),
-        ENABLED
-    );
+    assert!(Emitted::of(Stage::Target, &source).has("bounded.own"));
     assert_runs(&source, "7\nforest\nred\n");
 }
 
 #[test]
 fn lets_an_empty_field_outlive_its_holder() {
     let source = format!("{NAMES}{ESCAPES}").replace("forest", "");
-    assert_eq!(
-        Emitted::of(Stage::Target, &source).has("bounded.own"),
-        ENABLED
-    );
+    assert!(Emitted::of(Stage::Target, &source).has("bounded.own"));
     assert_runs(&source, "7\n\nred\n");
 }
 
@@ -164,10 +188,7 @@ fn passes_a_view_to_a_borrowed_byte_reader() {
 #[test]
 fn compares_bounded_fields_without_owning_them() {
     let source = include_str!("../../../../eval/probes/strsort/main.fn");
-    assert_eq!(
-        layout(source).contains("2 borrowed calls, 0 owned copies"),
-        ENABLED
-    );
+    assert!(layout(source).contains("2 borrowed calls, 0 owned copies"));
     assert_eq!(Emitted::of(Stage::Target, source).calls("bounded.own"), 0);
 }
 
@@ -202,7 +223,13 @@ fn passes_a_view_to_the_shared_byte_writer() {
 
 #[test]
 fn keeps_the_abi_of_flat_values_without_a_storage_slot() {
-    let source = include_str!("../../../../eval/probes/parsed/main.fn");
+    // Inspect the tree as well as folding it. A single reader lets
+    // Barb fuse the fold into the parser and removes this ABI entirely.
+    let parsed = include_str!("../../../../eval/probes/parsed/main.fn").replace(
+        "Ok((expr, [])) then value(expr)",
+        "Ok((Number(n), [])) then n\n  Ok((expr, [])) then value(expr)",
+    );
+    let source = parsed.as_str();
     let target = Emitted::of(Stage::Target, source);
     assert_eq!(
         target.function("factor").returns(),
@@ -283,10 +310,7 @@ main!(host) -> (
 "
     );
     let report = layout(&source);
-    assert_eq!(
-        report.contains("bounded, 7 bytes, length at most 6"),
-        ENABLED
-    );
+    assert!(report.contains("bounded, 7 bytes, length at most 6"));
     assert_runs(&source, "blue forest\n");
 }
 

@@ -174,7 +174,7 @@ impl Runtime {
         Destination { fresh, capacity }
     }
 
-    fn byte_destination(self, b: &mut Builder<'_>, count: ValueId) -> ValueId {
+    pub(super) fn byte_destination(self, b: &mut Builder<'_>, count: ValueId) -> ValueId {
         let (fresh, capacity) = if let Some(small) = self.small {
             let maximum = number(b, SMALL_BYTES);
             let result = b.call(small, &[count, count, maximum]);
@@ -386,7 +386,7 @@ fn write_sign(
     )
 }
 
-fn write_decimal(b: &mut Builder<'_>, cursor: ValueId, len: ValueId, value: ValueId) {
+pub(super) fn write_decimal(b: &mut Builder<'_>, cursor: ValueId, len: ValueId, value: ValueId) {
     let end = byte_offset(b, cursor, len);
     let one = number(b, 1);
     let ten = number(b, 10);
@@ -395,14 +395,15 @@ fn write_decimal(b: &mut Builder<'_>, cursor: ValueId, len: ValueId, value: Valu
         let [at, n] = [state[0], state[1]];
         let done = b.compare(Relation::Equal, at, cursor);
         b.exit_if(done, |b| b.break_(&[]));
-        let quotient = b.binary(Binary::Div, n, ten);
+        let quotient = b.binary_at(W, Binary::Div, n, ten);
         let tens = b.binary(Binary::Mul, quotient, ten);
-        let digit = b.binary(Binary::Sub, n, tens);
+        let digit = b.binary_at(W, Binary::Sub, n, tens);
         let byte = b.binary(Binary::Add, digit, zero);
         let address = b.convert(W, at);
         let previous = b.binary(Binary::Sub, address, one);
         let previous = b.convert(A, previous);
         b.store(Width::Byte, previous, Offset::Bytes(0), byte);
+        let quotient = b.convert(b.class(n), quotient);
         b.continue_(&[previous, quotient]);
     });
 }
@@ -557,7 +558,7 @@ pub(super) fn in_place(
     )[0]
 }
 
-const SMALL_BYTES: u64 = 256;
+pub(super) const SMALL_BYTES: u64 = 256;
 const SCALAR_BUFFERS: u64 = 3;
 
 /// A bounded alternative to arena growth for short scalar sequences.

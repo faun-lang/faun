@@ -40,6 +40,7 @@ pub(super) struct Numeric {
     pub all_below: Vec<Option<(u64, u64)>>,
     pub text_lengths: bool,
     pub external_records: Vec<Option<ConstructorBounds>>,
+    pub growth: Vec<Option<super::ranges::growth::Growth>>,
     pub reductions: Vec<Option<super::ranges::sums::Reduction>>,
     /// The limit applies if length arithmetic fits in the target word.
     pub pushed: Option<Bounds>,
@@ -331,6 +332,7 @@ pub(super) fn extract(
         all_below: Vec::new(),
         text_lengths: false,
         external_records: Vec::new(),
+        growth: Vec::new(),
         reductions: Vec::new(),
         pushed: assumed.forwarded_length_bound.and(assumed.length),
         terms: program.exprs_count(),

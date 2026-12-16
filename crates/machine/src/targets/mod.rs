@@ -80,6 +80,8 @@ impl Default for Instructions {
 /// Which rewrites pay for themselves on this target.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tuning {
+    /// Pack independent byte operations on targets with cheap unaligned word access.
+    pub packed_bytes: Option<crate::ir::byte_lanes::Batch>,
     /// Replace cheap branches with a conditional select.
     pub prefer_select: bool,
     /// Compute a remainder from a quotient by multiplying and subtracting.

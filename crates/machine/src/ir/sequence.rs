@@ -148,17 +148,7 @@ impl Writer {
         Self { function, format }
     }
 
-    fn call(
-        &self,
-        b: &mut Builder,
-        descriptors: ValueId,
-        bytes: ValueId,
-        parts: &[BufferSlice],
-        dynamic: u32,
-    ) -> ValueId {
-        if self.format.checked {
-            return b.call_one(self.function, &[descriptors, bytes]);
-        }
+    fn total(&self, b: &mut Builder, parts: &[BufferSlice], dynamic: u32) -> ValueId {
         // The sum fits a word. Expose it to constant folding and reuse
         // instead of loading the lengths back from the descriptor table.
         let mut total = number(b, 0);
@@ -170,7 +160,7 @@ impl Writer {
             };
             total = b.binary(Binary::Add, total, len);
         }
-        b.call_one(self.function, &[descriptors, bytes, total])
+        total
     }
 }
 
@@ -197,6 +187,12 @@ struct Copies {
 
 #[derive(Clone, Copy)]
 pub(super) enum JoinBuffer {
+    /// An inline slice has no header to inspect or claim to transfer.
+    BothViews,
+    FirstView,
+    LastView,
+    /// The second slice is one or two bytes of immutable static data.
+    ShortStatic,
     Separate,
     Shared,
 }
@@ -792,8 +788,24 @@ impl Library {
         then: BufferSlice,
         join: JoinBuffer,
     ) -> [ValueId; 2] {
-        match self.routines.get(&(Growth::Join, key(element))) {
-            Some(&routine) if matches!(join, JoinBuffer::Separate) => {
+        match join {
+            JoinBuffer::BothViews => {
+                let len = b.binary(Binary::Add, first.len, then.len);
+                let buffer = self.fixed_pieces(b, element, &[first, then], len);
+                [buffer, number(b, 0)]
+            }
+            JoinBuffer::FirstView => {
+                self.place(b, element, then, [first], super::reserved::End::Front)
+            }
+            JoinBuffer::LastView => {
+                self.place(b, element, first, [then], super::reserved::End::Back)
+            }
+            JoinBuffer::ShortStatic => self.append_short(b, element, first, then),
+            JoinBuffer::Shared => self.extended(b, element, first, then, Joining::Run),
+            JoinBuffer::Separate => {
+                let Some(&routine) = self.routines.get(&(Growth::Join, key(element))) else {
+                    return self.extended(b, element, first, then, Joining::After);
+                };
                 let args = [
                     first.buffer,
                     first.start,
@@ -805,13 +817,152 @@ impl Library {
                 let joined = b.call(routine, &args);
                 [joined[0], joined[1]]
             }
-            _ => {
-                let joining = match join {
-                    JoinBuffer::Shared => Joining::Run,
-                    JoinBuffer::Separate => Joining::After,
-                };
-                self.extended(b, element, first, then, joining)
+        }
+    }
+
+    /// Reserve at the writable end of the owned slice before copying
+    /// borrowed byte ranges. The holder lives through the copy.
+    pub(super) fn place<const N: usize>(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        first: BufferSlice,
+        parts: [BufferSlice; N],
+        end: super::reserved::End,
+    ) -> [ValueId; 2] {
+        let mut count = parts[0].len;
+        for part in &parts[1..] {
+            count = b.binary(Binary::Add, count, part.len);
+        }
+        let [room, start] = self.reserved(b, element, first, count, end);
+        let (start, offset) = match end {
+            super::reserved::End::Back => (start, b.binary(Binary::Add, start, first.len)),
+            super::reserved::End::Front => {
+                let at = b.binary(Binary::Sub, start, count);
+                (at, at)
             }
+        };
+        let mut into = element.address(b, room, offset, self.word_bits);
+        for part in parts {
+            let address = element.address(b, part.buffer, part.start, self.word_bits);
+            self.moving.copy(
+                b,
+                BufferMove::new(address, part.len, into),
+                Overlap::Disjoint,
+            );
+            into = byte_offset(b, into, part.len);
+        }
+        [room, start]
+    }
+
+    // Copy both ends. A one-byte slice writes the same byte twice.
+    // The source is immortal and cannot alias the writable destination.
+    fn append_short(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        first: BufferSlice,
+        then: BufferSlice,
+    ) -> [ValueId; 2] {
+        let [room, start] = self.reserved(b, element, first, then.len, super::reserved::End::Back);
+        let end = b.binary(Binary::Add, start, first.len);
+        let one = b.constant(W, 1);
+        let last = b.binary(Binary::Sub, then.len, one);
+        let tail = b.binary(Binary::Add, then.start, last);
+        let dest = b.binary(Binary::Add, end, last);
+        for (from, to) in [(then.start, end), (tail, dest)] {
+            let src = element.address(b, then.buffer, from, self.word_bits);
+            let into = element.address(b, room, to, self.word_bits);
+            let byte = b.load(Width::Byte, src, Offset::Bytes(0));
+            b.store(Width::Byte, into, Offset::Bytes(0), byte);
+        }
+        [room, start]
+    }
+
+    /// A short native copy becomes loads and stores. A longer template
+    /// saves enough descriptor stores to pay for a second decimal loop
+    /// and up to two variable copies alongside the short pieces.
+    fn short_pieces(&self, b: &Builder, parts: &[BufferSlice]) -> bool {
+        if matches!(self.moving, Mover::Routine(_)) {
+            return false;
+        }
+        let mut loops = 0;
+        let mut copies = 0;
+        for part in parts {
+            let len = b.constant_value(part.len);
+            if b.class(part.buffer).is_number() {
+                loops += usize::from(len != Some(1));
+            } else if !len.is_some_and(|n| super::block::is_short(n, self.word_bits)) {
+                copies += 1;
+            }
+        }
+        (loops <= 1 && copies == 0)
+            || (loops <= 2 && copies <= 2 && parts.len() >= loops + copies + 4)
+    }
+
+    fn fixed_pieces(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        parts: &[BufferSlice],
+        total: ValueId,
+    ) -> ValueId {
+        let fresh = self.runtime.byte_destination(b, total);
+        self.fill_pieces(b, element, parts, fresh, None);
+        fresh
+    }
+
+    pub(super) fn wrap(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        parts: &[BufferSlice],
+        index: usize,
+    ) -> Option<ValueId> {
+        if !self.short_pieces(b, parts) {
+            return None;
+        }
+        let buffer = parts[index].buffer;
+        self.fill_pieces(b, element, parts, buffer, Some(index));
+        Some(buffer)
+    }
+
+    fn fill_pieces(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        parts: &[BufferSlice],
+        fresh: ValueId,
+        skip: Option<usize>,
+    ) {
+        let header = number(b, Header::Scalar.words() * u64::from(self.word_bits / 8));
+        let mut cursor = byte_offset(b, fresh, header);
+        for (index, part) in parts.iter().enumerate() {
+            if Some(index) == skip {
+                cursor = byte_offset(b, cursor, part.len);
+                continue;
+            }
+            if b.class(part.buffer).is_number() {
+                if b.constant_value(part.len) == Some(1) {
+                    let zero = number(b, u64::from(b'0'));
+                    let digit = b.binary(Binary::Add, zero, part.buffer);
+                    b.store(Width::Byte, cursor, Offset::Bytes(0), digit);
+                } else {
+                    // Each quotient is at most the input, but may be zero.
+                    let class = b.class(part.buffer).down_to_zero();
+                    let class = if class.fits(W, b.word()) { class } else { W };
+                    let value = b.convert(class, part.buffer);
+                    runtime::write_decimal(b, cursor, part.len, value);
+                }
+            } else {
+                let address = element.address(b, part.buffer, part.start, self.word_bits);
+                self.moving.copy(
+                    b,
+                    BufferMove::new(address, part.len, cursor),
+                    Overlap::Disjoint,
+                );
+            }
+            cursor = byte_offset(b, cursor, part.len);
         }
     }
 
@@ -822,6 +973,14 @@ impl Library {
         parts: &[BufferSlice],
         dynamic: u32,
     ) -> ValueId {
+        let writer = self
+            .concat
+            .as_ref()
+            .expect("byte concatenation was requested");
+        if dynamic == 0 && !writer.format.checked && self.short_pieces(b, parts) {
+            let total = writer.total(b, parts, dynamic);
+            return self.fixed_pieces(b, element, parts, total);
+        }
         let word_bytes = u32::from(self.word_bits / 8);
         let words = u32::try_from(parts.len() * 2).expect("the piece table fits a frame");
         let align = Alignment::new(word_bytes).expect("words are a power of two bytes");
@@ -848,10 +1007,12 @@ impl Library {
             b.store(Width::Word, descriptors, Offset::Words(at + 1), len);
         }
         let bytes = number(b, u64::from(words * word_bytes));
-        self.concat
-            .as_ref()
-            .expect("byte concatenation was requested")
-            .call(b, descriptors, bytes, parts, dynamic)
+        if writer.format.checked {
+            b.call_one(writer.function, &[descriptors, bytes])
+        } else {
+            let total = writer.total(b, parts, dynamic);
+            b.call_one(writer.function, &[descriptors, bytes, total])
+        }
     }
 
     /// [`Library::extend`] written out, `joining` saying how two sequences
@@ -1014,6 +1175,45 @@ impl Library {
         )[0];
         let result = b.if_(crowded, &[A, W], moved, |b| b.yield_(&[buffer, start]));
         [result[0], result[1]]
+    }
+
+    /// Start a short, empty byte builder after the space its consumer
+    /// may need. Keep the ordinary growth path for larger reservations.
+    pub(super) fn prefixed(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        count: ValueId,
+        prefix: u8,
+        minimum: u8,
+    ) -> Option<[ValueId; 2]> {
+        if element.header() != Header::Scalar || element.packed.size != 1 {
+            return None;
+        }
+        let total = b.constant_value(count)?.checked_add(u64::from(prefix))?;
+        if total > runtime::SMALL_BYTES {
+            return None;
+        }
+        let capacity = number(b, total.max(u64::from(minimum)));
+        let buffer = self.runtime.byte_destination(b, capacity);
+        Some([buffer, number(b, u64::from(prefix))])
+    }
+
+    pub(super) fn append_digits(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        first: BufferSlice,
+        value: ValueId,
+        digits: ValueId,
+    ) -> [ValueId; 2] {
+        let after = self.routines[&(Growth::Extend, key(element))];
+        let room = b.call_one(after, &[first.buffer, first.start, first.len, digits]);
+        let start = kept_start(b, first.buffer, room, first.start);
+        let end = b.binary(Binary::Add, start, first.len);
+        let into = element.address(b, room, end, self.word_bits);
+        runtime::write_decimal(b, into, digits, value);
+        [room, start]
     }
 
     /// Two sequences neither of which is empty, joined as

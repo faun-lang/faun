@@ -113,3 +113,16 @@ fn hashed_keep_insertion_order() {
         Checked::all_passed(27)
     );
 }
+
+#[test]
+fn counts_repeated_keys_across_index_growth() {
+    let package = Package::new(
+        "counts-repeated-keys",
+        "expect (
+           keys = List.range(100)
+           counts = Map.counted(keys.concat(keys))
+           keys.all(|key| counts.get(key) == Ok(2))
+         )",
+    );
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(1));
+}

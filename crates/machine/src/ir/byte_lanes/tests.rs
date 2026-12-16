@@ -1,0 +1,222 @@
+use super::*;
+use crate::ir::{
+    Layout,
+    evaluate::{Config, Evaluation, RejectHost, evaluate},
+    validate,
+};
+
+#[derive(Clone, Copy, Debug)]
+enum Input {
+    Adjacent,
+    Wrapped,
+    TooWide,
+}
+
+fn copy(input: Input, count: u64, dest: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let bytes: [u8; 128] = std::array::from_fn(|i| u8::try_from(i).unwrap().wrapping_mul(197));
+    let data = p.global(&bytes);
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let base = b.convert(W, address);
+        let from = b.constant(W, 17);
+        let to = b.constant(W, dest);
+        let read = b.binary(Binary::Add, base, from);
+        let write = b.binary(Binary::Add, base, to);
+        let zero = b.constant(W, 0);
+        let one = b.constant(W, 1);
+        let limit = b.constant(W, count);
+        b.loop_(&[zero], &[], |b, args| {
+            let at = args[0];
+            let next = b.binary(Binary::Add, at, one);
+            let value = average(b, read, at, input);
+            let pointer = b.binary(Binary::Add, write, at);
+            let pointer = b.convert(Class::Address, pointer);
+            b.store(Width::Byte, pointer, Offset::Bytes(0), value);
+            let done = b.compare(Relation::Equal, next, limit);
+            b.if_(done, &[], |b| b.break_(&[]), |b| b.continue_(&[next]));
+        });
+        b.ret(&[zero]);
+    });
+    p
+}
+
+fn average(b: &mut Builder, read: ValueId, at: ValueId, input: Input) -> ValueId {
+    let index = if matches!(input, Input::Wrapped) {
+        b.convert(Class::fixed(3), at)
+    } else {
+        at
+    };
+    let address = b.binary(Binary::Add, read, index);
+    let one = b.constant(W, 1);
+    let second = b.binary(Binary::Add, address, one);
+    let [a, c] = [address, second].map(|word| {
+        let ptr = b.convert(Class::Address, word);
+        b.load(Width::Byte, ptr, Offset::Bytes(0))
+    });
+    let sum = b.binary(Binary::Add, a, c);
+    let shift = if matches!(input, Input::TooWide) {
+        8
+    } else {
+        1
+    };
+    let twice = b.shift(W, Direction::Up, sum, shift);
+    b.shift(W, Direction::Down, twice, shift + 1)
+}
+
+fn run(p: &Program) -> Evaluation {
+    validate(p).unwrap();
+    evaluate(p, p.entry(), &[], Config::default(), &mut RejectHost).unwrap()
+}
+
+#[test]
+fn respects_overlaps_and_tail_lengths() {
+    for batch in [Batch::Eight, Batch::Sixteen] {
+        for count in 1..=35 {
+            for dest in [0, 16, 17, 18, 19, 24, 25, 26, 32, 33, 34, 68] {
+                let p = copy(Input::Adjacent, count, dest);
+                let original = run(&p);
+                let held = run(&widen(p, batch));
+                assert_eq!(original.globals, held.globals, "{count} {dest}");
+                let safe = !(18..=17 + batch.bytes()).contains(&dest);
+                assert_eq!(
+                    held.counts.stores < count,
+                    count > batch.bytes() && safe,
+                    "{count} {dest}"
+                );
+            }
+        }
+    }
+}
+#[test]
+fn falls_back_for_wrapping_indices_and_carries_between_lanes() {
+    for kind in [Input::Wrapped, Input::TooWide] {
+        let p = copy(kind, 25, 68);
+        let original = run(&p);
+        let held = run(&widen(p, Batch::Eight));
+        assert_eq!(original.globals, held.globals);
+        assert_eq!(original.counts.stores, held.counts.stores);
+    }
+}
+
+fn sum(count: u64, bits: u16, change: Option<Binary>) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let mask = (1_u16 << bits) - 1;
+    let data = p.global(&mask.to_le_bytes().repeat(600));
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let start = b.constant(W, 1);
+        let end = b.constant(W, count + 1);
+        let seed = b.constant(W, u64::MAX - 5);
+        let mix = b.constant(Class::fixed(bits), 3);
+        let result = b.loop_(&[start, seed], &[W], |b, args| {
+            let step = b.shift(W, Direction::Up, args[0], 1);
+            let base = b.convert(W, address);
+            let pos = b.binary(Binary::Add, base, step);
+            let ptr = b.convert(Class::Address, pos);
+            let x = b.load_as(Width::Bits16, ptr, Offset::Bytes(2), Class::fixed(bits));
+            let item = change.map_or(x, |op| b.binary(op, x, mix));
+            let total = b.binary(Binary::Add, args[1], item);
+            let one = b.constant(W, 1);
+            let next = b.binary(Binary::Add, args[0], one);
+            let done = b.compare(Relation::Equal, next, end);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[total]),
+                |b| b.continue_(&[next, total]),
+            );
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn packed_sums_keep_carries_out_of_neighbouring_lanes() {
+    for bits in [9, 10, 11, 12, 13] {
+        let group = 4 << (15 - bits);
+        for count in [1, group - 1, group, group + 1, 2 * group + 3] {
+            for op in [None, Some(Binary::Xor), Some(Binary::Or), Some(Binary::And)] {
+                let p = sum(count, bits, op);
+                let original = run(&p);
+                let wide = widen(p, Batch::Eight);
+                let packed = run(&wide);
+                assert_eq!(
+                    packed.returned(),
+                    original.returned(),
+                    "{bits} {count} {op:?}"
+                );
+                assert_eq!(
+                    wide.ops.iter().any(|op| matches!(
+                        op,
+                        Op::Load {
+                            width: Width::Word,
+                            ..
+                        }
+                    )),
+                    bits <= 12
+                );
+            }
+        }
+    }
+}
+
+fn count_flags(count: u64, step: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let data = p.global(&[1; 600]);
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let start = b.constant(W, 1);
+        let end = b.constant(W, count + 1);
+        let seed = b.constant(W, u64::MAX - 5);
+        let result = b.loop_(&[start, seed], &[W], |b, args| {
+            let base = b.convert(W, address);
+            let pos = b.binary(Binary::Add, base, args[0]);
+            let ptr = b.convert(Class::Address, pos);
+            let flag = b.load_as(Width::Byte, ptr, Offset::Bytes(2), Class::fixed(1));
+            let zero = b.constant(W, 0);
+            let clear = b.compare(Relation::Equal, flag, zero);
+            let clear = b.convert(Class::fixed(1), clear);
+            let amount = b.constant(W, step);
+            let added = b.binary(Binary::Add, args[1], amount);
+            let total = b.select(clear, args[1], added);
+            let one = b.constant(W, 1);
+            let next = b.binary(Binary::Add, args[0], one);
+            let done = b.compare(Relation::Equal, next, end);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[total]),
+                |b| b.continue_(&[next, total]),
+            );
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn counts_flags_without_carries_at_batch_boundaries() {
+    for count in [1, 127, 128, 129, 255, 256, 257, 513] {
+        for step in [1, 2] {
+            let p = count_flags(count, step);
+            let expected = run(&p);
+            let wide = widen(p, Batch::Eight);
+            assert_eq!(run(&wide).returned(), expected.returned());
+            assert_eq!(
+                wide.ops.iter().any(|op| matches!(
+                    op,
+                    Op::Load {
+                        width: Width::Word,
+                        ..
+                    }
+                )),
+                step == 1
+            );
+        }
+    }
+}

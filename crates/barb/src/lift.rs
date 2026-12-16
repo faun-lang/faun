@@ -6,6 +6,7 @@
 //! pass decides how to evaluate the resulting definitions.
 
 pub(super) mod invariant;
+pub(super) mod periodic;
 
 use super::program::FunctionBody;
 use std::collections::HashMap;
@@ -18,6 +19,7 @@ const TRIES: usize = 64;
 const DEPTH: usize = 3;
 
 pub(super) fn lift(program: &mut Program) {
+    periodic::lift(program);
     let entry = program.entry();
     let reached = super::sweep::reached(program, entry).functions;
     let once = super::once::find_single_calls(program, entry, &reached);

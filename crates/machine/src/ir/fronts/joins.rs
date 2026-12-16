@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap as HashMap;
 use super::super::rewrite::Rebuild;
 use super::super::{
     Binary, BufferSlice, Builder, Class, Effects, FunctionId, Known, KnownLeaves, Op, Program,
-    RegionId, ShapeId, TypeId, ValueId,
+    RegionId, Relation, ShapeId, TypeId, ValueId,
 };
 use super::decimal::{self, Decimal};
 use super::signed::Signed;
@@ -17,6 +17,7 @@ pub(super) struct Joins {
     joined: HashMap<ValueId, Concat>,
     removed: HashMap<ValueId, ValueId>,
     decimals: HashMap<ValueId, Decimal>,
+    short: HashMap<ValueId, Short>,
     decimal_length: Option<FunctionId>,
     prepared: HashMap<ValueId, BufferSlice>,
 }
@@ -83,11 +84,15 @@ impl Joins {
         b: &mut Builder<'_>,
         results: &[ValueId],
     ) -> bool {
-        let &[buffer, _, len] = results else {
+        let &[buffer, start, len] = results else {
             return false;
         };
         let Some(&decimal) = self.decimals.get(&buffer) else {
-            return false;
+            let Some(short) = self.short.get(&buffer) else {
+                return false;
+            };
+            short.replace(b, rebuild, BufferSlice::new(buffer, start, len));
+            return true;
         };
         let value = |old| rebuild.value(old);
         let length = match decimal {
@@ -121,7 +126,7 @@ impl Joins {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.joined.is_empty()
+        self.joined.is_empty() && self.short.is_empty()
     }
 
     pub(super) fn covers(&self, value: ValueId) -> bool {
@@ -215,26 +220,20 @@ impl Joins {
         sequence_limit: Option<u64>,
         decimal_words: bool,
     ) {
-        if source
-            .walk(region)
-            .filter(|(op, _)| matches!(op, Op::BufferExtend { .. }))
-            .take(2)
-            .count()
-            < 2
-        {
+        let mut extends = 0;
+        if !source.walk(region).any(|(op, _)| match op {
+            Op::BufferExtend { .. } => {
+                extends += 1;
+                extends == 2
+            }
+            Op::Call { function, .. } => source.function(*function).contract.prepends_decimal(),
+            _ => false,
+        }) {
             return;
         }
-        let mut scan = Scan {
-            source,
-            uses,
-            wrote: HashMap::default(),
-            decimals: HashMap::default(),
-            decimal_words,
-            ends: Vec::new(),
-            run: 0,
-        };
+        let mut scan = Scan::new(source, uses, decimal_words);
         for (&op, results) in source.walk(region) {
-            scan.note(op, results);
+            scan.note(op, results, &mut self.short);
         }
         for end in scan.ends.iter().rev() {
             if self.removed.contains_key(&end.buffer) {
@@ -349,6 +348,54 @@ impl Piece {
     }
 }
 
+/// A bounded decimal can borrow its digits even when it isn't part of a join.
+struct Short {
+    value: ValueId,
+    ty: TypeId,
+    shape: ShapeId,
+    digits: Option<u64>,
+}
+
+impl Short {
+    fn replace(&self, b: &mut Builder<'_>, rebuild: &Rebuild<'_>, old: BufferSlice) {
+        let part = self.write(b, rebuild.value(self.value));
+        rebuild.stands_for(old.buffer, part.buffer);
+        rebuild.stands_for(old.start, part.start);
+        rebuild.stands_for(old.len, part.len);
+    }
+
+    fn write(&self, b: &mut Builder<'_>, value: ValueId) -> BufferSlice {
+        let n = b.convert(Class::Word, value);
+        let one = b.constant(Class::Word, 1);
+        if self.digits == Some(1) {
+            let table = literal(b, self.ty, self.shape, b"0123456789");
+            return BufferSlice::new(table.buffer, n, one);
+        }
+        let pairs: Vec<_> = (0..100u8)
+            .flat_map(|i| [b'0' + i / 10, b'0' + i % 10])
+            .collect();
+        let table = literal(b, self.ty, self.shape, &pairs);
+        let offset = b.binary(Binary::Add, n, n);
+        let two = b.constant(Class::Word, 2);
+        if self.digits == Some(2) {
+            return BufferSlice::new(table.buffer, offset, two);
+        }
+        // Skip the leading zero for single digits, including zero itself.
+        let ten = b.constant(Class::Word, 10);
+        let skip = b.compare(Relation::Less, n, ten);
+        let start = b.binary(Binary::Add, offset, skip);
+        let len = b.binary(Binary::Sub, two, skip);
+        let len = b.convert(
+            Class::Bounded(barb::Bounds {
+                low: 1,
+                high: Some(2),
+            }),
+            len,
+        );
+        BufferSlice::new(table.buffer, start, len)
+    }
+}
+
 fn literal(b: &mut Builder<'_>, ty: TypeId, shape: ShapeId, bytes: &[u8]) -> BufferSlice {
     let count = u32::try_from(bytes.len()).expect("a short literal");
     let buffer = b.known(
@@ -397,8 +444,20 @@ struct WrittenDecimal {
     run: usize,
 }
 
-impl Scan<'_> {
-    fn note(&mut self, op: Op, results: &[ValueId]) {
+impl<'a> Scan<'a> {
+    fn new(source: &'a Program, uses: &'a [usize], decimal_words: bool) -> Self {
+        Self {
+            source,
+            uses,
+            wrote: HashMap::default(),
+            decimals: HashMap::default(),
+            decimal_words,
+            ends: Vec::new(),
+            run: 0,
+        }
+    }
+
+    fn note(&mut self, op: Op, results: &[ValueId], short: &mut HashMap<ValueId, Short>) {
         match op {
             Op::BufferExtend { operands, shape } if super::byte_shape(self.source, shape) => {
                 let inputs = self.source.values(operands);
@@ -412,13 +471,7 @@ impl Scan<'_> {
             _ if observable(self.source, op) => self.run += 1,
             _ => {}
         }
-        if self.decimal_words
-            && let Op::Call { function, args } = op
-            && self.source.function(function).contract.prepends_decimal
-            && let Some(written) = self.decimal_call(function, args, results)
-        {
-            self.decimals.insert(written.bytes.buffer, written);
-        }
+        self.note_call(op, results, short);
         if self.decimal_words
             && let Op::If {
                 then_region,
@@ -438,6 +491,44 @@ impl Scan<'_> {
             );
         }
         self.wrote.extend(results.iter().map(|&value| (value, op)));
+    }
+
+    fn note_call(&mut self, op: Op, results: &[ValueId], short: &mut HashMap<ValueId, Short>) {
+        if let Op::Call { function, args } = op
+            && self.source.function(function).contract.prepends_decimal()
+            && let Some(written) = self.decimal_call(function, args, results)
+        {
+            if let Some(piece) = self.short(&written, args) {
+                short.insert(written.bytes.buffer, piece);
+            }
+            if self.decimal_words {
+                self.decimals.insert(written.bytes.buffer, written);
+            }
+        }
+    }
+
+    fn short(&self, written: &WrittenDecimal, args: super::super::Range) -> Option<Short> {
+        let Decimal::Word {
+            value,
+            high: 0..=99,
+            ..
+        } = written.decimal
+        else {
+            return None;
+        };
+        let Class::Buffer(ty) = self.source.class(written.bytes.buffer) else {
+            return None;
+        };
+        let seed = self.source.values(args)[1];
+        let &Op::BufferEmpty { shape } = self.wrote.get(&seed)? else {
+            return None;
+        };
+        super::byte_shape(self.source, shape).then_some(Short {
+            value,
+            ty,
+            shape,
+            digits: written.decimal.exact(),
+        })
     }
 
     fn decimal_call(
@@ -672,4 +763,49 @@ fn effect_here(source: &Program, op: Op) -> bool {
         Op::Store { .. } | Op::Claim { .. } | Op::Release { .. } => true,
         _ => false,
     }
+}
+
+/// A decimal immediately consumed in full by an append. Check again after
+/// claims so neither its buffer nor its start has another user. Its length
+/// may still be read. Limit this to immediate magnitudes so skipping the
+/// formatter cannot drop an obligation to release a large natural.
+pub(super) fn decimal_appends(source: &Program) -> HashMap<ValueId, ValueId> {
+    let mut found = HashMap::default();
+    let formats = |op: &Op| matches!(*op, Op::Call {function, ..} if source.function(function).contract.prepends_decimal());
+    if !source
+        .functions()
+        .iter()
+        .any(|f| f.contract.prepends_decimal())
+    {
+        return found;
+    }
+    let uses = source.use_counts();
+    for (region, _) in source.regions.iter_enumerated() {
+        if !source.walk(region).any(|(op, _)| formats(op)) {
+            continue;
+        }
+        let mut scan = Scan::new(source, &uses, true);
+        let mut last = None;
+        for (op, results) in source.walk(region) {
+            if let Op::BufferExtend { operands, shape } = *op
+                && super::byte_shape(source, shape)
+                && let part = BufferSlice::read(&source.values(operands)[3..])
+                && last == Some(part.buffer)
+                && let Some(Decimal::Word { value, high, .. }) = scan.decimal(part, scan.run)
+                && i64::try_from(high).is_ok()
+            {
+                found.insert(part.buffer, value);
+            }
+            last = None;
+            if let Op::Call { function, args } = *op
+                && formats(op)
+                && let Some(written) = scan.decimal_call(function, args, results)
+            {
+                last = Some(written.bytes.buffer);
+                scan.decimals.insert(written.bytes.buffer, written);
+            }
+            scan.wrote.extend(results.iter().map(|&v| (v, *op)));
+        }
+    }
+    found
 }

@@ -1,5 +1,5 @@
 //! Keep the transformed tree and compute a second result on the same walk.
-//! Each sibling list starts its own fold, preserving its seed and order.
+//! Keep sibling folds separate unless an exact sum can pass through the tree.
 
 use super::super::projection;
 use super::{
@@ -13,7 +13,8 @@ struct Reduction {
     map: ExprId,
     fold: ExprId,
     seed: Expr,
-    combine: FnId,
+    // None when the recursive call already includes the incoming state.
+    combine: Option<FnId>,
 }
 
 pub(super) struct Site {
@@ -56,7 +57,12 @@ pub(super) fn site(
     (walk::reads(p, expressions, level - 1) > 0).then_some(Site { start, end, read })
 }
 
-pub(super) fn fuse(p: &mut Program, sites: &[(FnId, Site)], mut limits: InlineLimits) {
+pub(super) fn fuse(
+    p: &mut Program,
+    sites: &[(FnId, Site)],
+    mut limits: InlineLimits,
+    known: &crate::facts::Recognised,
+) {
     let mut workers = HashMap::default();
     for group in sites.chunk_by(|a, b| a.0 == b.0) {
         let id = group[0].0;
@@ -68,7 +74,7 @@ pub(super) fn fuse(p: &mut Program, sites: &[(FnId, Site)], mut limits: InlineLi
             };
             let worker = workers.entry((f, *read)).or_insert_with(|| {
                 let t = transform(p, f)?;
-                let r = reduction(p, t, *read)?;
+                let r = reduction(p, t, *read, known)?;
                 let cost = inline::cost(p, t.arm.body) + inline::cost(p, r.body);
                 if cost > limits.total.min(limits.per_function) {
                     return None;
@@ -107,7 +113,12 @@ fn rewrite(p: &mut Program, id: FnId, edits: &HashMap<ExprId, (ExprId, FnId, Cto
     p.replace_body(id, new);
 }
 
-fn reduction(p: &Program, t: Transform, id: FnId) -> Option<Reduction> {
+fn reduction(
+    p: &Program,
+    t: Transform,
+    id: FnId,
+    known: &crate::facts::Recognised,
+) -> Option<Reduction> {
     let body = p.function(id).body()?;
     let input = walk::top_match(p, body)?;
     let &[arm] = p.arms(input.arms) else {
@@ -124,7 +135,18 @@ fn reduction(p: &Program, t: Transform, id: FnId) -> Option<Reduction> {
     }
     let (inner, level, i) = child_map(p, id, arm.body, base, child)?;
     let map = p.bindings(inner.bindings)[i];
-    if walk::reads(p, walk::within(p, inner), level + i) != 1 {
+    if walk::reads(
+        p,
+        walk::nested(
+            p,
+            p.bindings(inner.bindings)[i + 1..]
+                .iter()
+                .copied()
+                .chain([inner.tail]),
+        ),
+        level + i,
+    ) != 1
+    {
         return None;
     }
     let (fold, seed, combine) = following_fold(p, inner, level, i, p.function(id).result)?;
@@ -133,7 +155,8 @@ fn reduction(p: &Program, t: Transform, id: FnId) -> Option<Reduction> {
         map,
         fold,
         seed,
-        combine,
+        combine: (!crate::additive::carries(p, known, inner, level, fold, seed, combine))
+            .then_some(combine),
     })
 }
 
@@ -223,15 +246,45 @@ fn worker(p: &mut Program, t: Transform, read: FnId, r: &Reduction) -> (FnId, Ct
     let state = p.function(read).result;
     let result = pair(p, state, params[0]);
     let ctor = p.ctor_at(result, 0);
-    let node = p.declare("transform_fold", &params, result);
+    let root = p.declare("transform_fold", &params, result);
+    let index = params.len();
+    let (node, seed) = if r.combine.is_none() {
+        params.push(state);
+        let node = p.declare("transform_step", &params, result);
+        params.pop();
+        (node, Expr::Atom(local(index)))
+    } else {
+        (root, r.seed)
+    };
     params[0] = p.fields(t.arm.ctor)[t.child];
     params.insert(1, state);
     let list = pair(p, state, params[0]);
     let children = p.declare("transform_fold_children", &params, list);
     mapper(p, children, node, r.combine, result, list);
-    let base = params.len() - 1 + p.fields(t.arm.ctor).len();
+    step(p, t, r, node, children, list, seed);
+    if root != node {
+        let start = p.terms.push(r.seed);
+        let args = p.terms.store_atoms((0..p.params(node).len()).map(local));
+        let end = p.terms.push(Expr::Call(node, args));
+        let body = p.terms.store_body(&[start], end);
+        p.replace_body(root, body);
+    }
+    (root, ctor)
+}
+
+fn step(
+    p: &mut Program,
+    t: Transform,
+    r: &Reduction,
+    node: FnId,
+    children: FnId,
+    list: TypeId,
+    seed: Expr,
+) {
+    let ctor = p.ctor_at(p.function(node).result, 0);
+    let base = p.params(node).len() + p.fields(t.arm.ctor).len();
     let mut scope = copy::Scope::at(base);
-    let (tree, sum) = update(p, t, children, list, r.seed, &mut scope);
+    let (tree, sum) = update(p, t, children, list, seed, &mut scope);
     let mut replace = |_: &mut Program, _: &mut copy::Scope, e, expr| {
         if e == r.map || e == r.fold {
             Expr::Atom(sum)
@@ -250,7 +303,6 @@ fn worker(p: &mut Program, t: Transform, read: FnId, r: &Reduction) -> (FnId, Ct
     let tail = p.terms.push(Expr::Match(local(0), arms));
     let body = p.terms.store_body(&[], tail);
     p.replace_body(node, body);
-    (node, ctor)
 }
 
 fn update(
@@ -282,14 +334,24 @@ fn update(
     let tree = copy::into(
         p,
         t.arm.body,
-        (0..base).map(local).collect(),
+        (0..base)
+            .filter(|&i| !matches!(seed,Expr::Atom(a) if local(i)==a))
+            .map(local)
+            .collect(),
         scope,
         Some(&mut edit),
     );
     (tree, sum.expect("the transformation maps its children"))
 }
 
-fn mapper(p: &mut Program, id: FnId, node: FnId, combine: FnId, result: TypeId, list: TypeId) {
+fn mapper(
+    p: &mut Program,
+    id: FnId,
+    node: FnId,
+    combine: Option<FnId>,
+    result: TypeId,
+    list: TypeId,
+) {
     let input = p.params(id)[0];
     let seq = sequence::sequence(p, input).unwrap();
     let pair = p.ctor_at(list, 0);
@@ -301,11 +363,14 @@ fn mapper(p: &mut Program, id: FnId, node: FnId, combine: FnId, result: TypeId, 
             }
             let mut a = vec![fields[1 - seq.recursive]];
             a.extend_from_slice(&args[2..]);
+            if combine.is_none() {
+                a.push(args[1]);
+            }
             let first = b.call(node, &a);
             b.match_(first, result, |b, _, head| {
                 let mut next = args.to_vec();
                 next[0] = fields[seq.recursive];
-                next[1] = b.call(combine, &[args[1], head[0]]);
+                next[1] = combine.map_or(head[0], |f| b.call(f, &[args[1], head[0]]));
                 let rest = b.call(id, &next);
                 b.match_(rest, list, |b, _, tail| {
                     let mut fields = [head[1]; 2];

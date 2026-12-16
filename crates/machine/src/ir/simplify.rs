@@ -5,6 +5,8 @@ mod equality;
 mod float_order;
 mod float_sign;
 mod guarded;
+mod interval;
+mod lookup;
 mod prepend;
 
 mod arithmetic;
@@ -48,6 +50,7 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
     let uses = source.use_counts();
     let mut pass = Simplify {
         immediate_bits: lowered_for.or(word_bits),
+        comparisons: HashMap::default(),
         pushes: temporary_pushes(source, &uses),
         pieces: Pieces::of(source, &wrote, &uses),
         wrote,
@@ -66,6 +69,9 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
 
 struct Simplify<'a> {
     wrote: Wrote<'a>,
+    /// Tags just emitted by this pass and the word comparisons behind them.
+    /// Both IDs belong to the output, including in duplicated regions.
+    comparisons: HashMap<ValueId, ValueId>,
     pushes: HashMap<ValueId, Pushed>,
     pieces: Pieces,
     steps: Vec<Option<Step>>,
@@ -263,6 +269,7 @@ impl rewrite::Pass for Simplify<'_> {
                 }
                 let class = rebuild.source().class(results[0]);
                 self.converted(rebuild, b, class, value, results[0])
+                    || self.scaled(rebuild, b, class, value, results[0])
                     || self.cleared(rebuild, class, value, results[0])
                     || self.wrapping(rebuild, b, class, value, results[0])
                     || self.widened(rebuild, b, class, value, results[0])
@@ -357,6 +364,8 @@ impl rewrite::Pass for Simplify<'_> {
                 else_region,
             } => {
                 self.taken(rebuild, b, condition, [then_region, else_region], results)
+                    || self.interval(rebuild, b, condition, [then_region, else_region], results)
+                    || self.lookup(rebuild, b, condition, [then_region, else_region], results)
                     || self.branching(rebuild, b, condition, [then_region, else_region], results)
             }
             Op::Compare {
@@ -493,21 +502,23 @@ impl Simplify<'_> {
             }
             return true;
         }
-        let Some(BranchTest {
-            condition: test,
-            order,
-        }) = self.wrote.asks(rebuild.source(), condition)
-        else {
+        let tag = self.wrote.tested_tag(condition);
+        let emitted = tag.as_ref().and_then(|test| {
+            self.comparisons
+                .get(&rebuild.value(test.condition))
+                .map(|&value| (value, test.order.arms(arms)))
+        });
+        let (test, [then_region, else_region]) = if let Some(pair) = emitted {
+            pair
+        } else if let Some(test) = self.wrote.asks(rebuild.source(), condition, tag) {
+            let arms = test.order.arms(arms);
+            if self.threading(rebuild, b, test.condition, arms, results) {
+                return true;
+            }
+            (rebuild.value(test.condition), arms)
+        } else {
             return self.threading(rebuild, b, condition, arms, results);
         };
-        let [then_region, else_region] = match order {
-            ArmOrder::Same => arms,
-            ArmOrder::Reversed => [arms[1], arms[0]],
-        };
-        if self.threading(rebuild, b, test, [then_region, else_region], results) {
-            return true;
-        }
-        let test = rebuild.value(test);
         let fresh = rebuild.if_(b, test, results, then_region, else_region, self);
         for (&was, now) in results.iter().zip(fresh) {
             rebuild.stands_for(was, now);
@@ -601,9 +612,19 @@ struct Branch {
     results: Range,
 }
 
+#[derive(Clone, Copy)]
 enum ArmOrder {
     Same,
     Reversed,
+}
+
+impl ArmOrder {
+    const fn arms(self, arms: [RegionId; 2]) -> [RegionId; 2] {
+        match self {
+            Self::Same => arms,
+            Self::Reversed => [arms[1], arms[0]],
+        }
+    }
 }
 
 struct BranchTest {
@@ -618,7 +639,28 @@ struct Wrote<'a> {
     branches: HashMap<ValueId, Vec<Branch>>,
 }
 
+struct Choice {
+    test: ValueId,
+    yes: ValueId,
+    no: ValueId,
+}
+
 impl<'a> Wrote<'a> {
+    fn scalar_choice(&self, source: &Program, value: ValueId) -> Option<Choice> {
+        let Op::If {
+            condition: test,
+            then_region,
+            else_region,
+        } = self.op(value)?
+        else {
+            return None;
+        };
+        let (&[yes], &[no]) = (source.yielded(then_region)?, source.yielded(else_region)?) else {
+            return None;
+        };
+        Some(Choice { test, yes, no })
+    }
+
     fn of(source: &'a Program) -> Self {
         let mut definitions = Definitions::empty(source);
         let mut branches: HashMap<ValueId, Vec<Branch>> = HashMap::default();
@@ -712,9 +754,7 @@ impl<'a> Wrote<'a> {
         }
     }
 
-    /// When each arm returns a distinct constant, its result identifies the
-    /// arm.
-    fn asks(&self, source: &Program, condition: ValueId) -> Option<BranchTest> {
+    fn equals_constant(&self, condition: ValueId) -> Option<(ValueId, u64)> {
         let Op::Compare {
             relation: Relation::Equal,
             left,
@@ -723,7 +763,45 @@ impl<'a> Wrote<'a> {
         else {
             return None;
         };
-        let expected = self.number(right)?;
+        Some((left, self.number(right)?))
+    }
+
+    /// A test of a one-bit tag can branch on its comparison directly,
+    /// whether the comparison existed in the source or was just emitted.
+    fn tested_tag(&self, condition: ValueId) -> Option<BranchTest> {
+        let (left, expected) = self.equals_constant(condition)?;
+        if self.source.class(left) != Class::fixed(1) {
+            return None;
+        }
+        let order = match expected {
+            0 => ArmOrder::Reversed,
+            1 => ArmOrder::Same,
+            _ => return None,
+        };
+        Some(BranchTest {
+            condition: left,
+            order,
+        })
+    }
+
+    /// When each arm returns a distinct constant, its result identifies the
+    /// arm.
+    fn asks(
+        &self,
+        source: &Program,
+        condition: ValueId,
+        tag: Option<BranchTest>,
+    ) -> Option<BranchTest> {
+        if let Some(tag) = tag
+            && let Some(Op::Convert { value }) = self.op(tag.condition)
+            && matches!(self.op(value), Some(Op::Compare { .. }))
+        {
+            return Some(BranchTest {
+                condition: value,
+                order: tag.order,
+            });
+        }
+        let (left, expected) = self.equals_constant(condition)?;
         let (
             Op::If {
                 condition: test,
@@ -759,11 +837,7 @@ impl<'a> Wrote<'a> {
         at: usize,
         expected: u64,
     ) -> Option<bool> {
-        let terminator = source.region(region).terminator?;
-        if terminator.exit != Exit::Yield {
-            return None;
-        }
-        let &value = source.values(terminator.values).get(at)?;
+        let &value = source.yielded(region)?.get(at)?;
         if let Some(number) = self.number(value) {
             return Some(number == expected);
         }
