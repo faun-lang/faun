@@ -44,6 +44,23 @@ const SINGLETON: &str = "
     ";
 
 #[test]
+fn prepending_to_a_counted_byte_builder_uses_one_buffer() {
+    let cost = StepCost::of(
+        "
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> input.stdin.fold(0, |sum, byte| (
+          suffix = List.range(5).map(|i| U8.wrap(i + sum))
+          bytes = [byte, 'a', 'b', *suffix]
+          (sum + bytes.get(sum % 8).ok_or(0).to_nat() + 1) % 1009
+        )).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "253");
+    assert_eq!(cost.allocations(), STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("seq.reserve"), 0, "{cost:?}");
+}
+
+#[test]
 fn a_byte_joined_to_the_end_is_appended_without_a_temporary() {
     let emitted = Emitted::of(Stage::Claims, SINGLETON);
     let main = emitted.function("main!");

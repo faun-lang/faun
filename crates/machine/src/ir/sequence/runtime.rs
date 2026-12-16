@@ -557,7 +557,7 @@ pub(super) fn in_place(
     )[0]
 }
 
-const SMALL_BYTES: u64 = 256;
+pub(super) const SMALL_BYTES: u64 = 256;
 const SCALAR_BUFFERS: u64 = 3;
 
 /// A bounded alternative to arena growth for short scalar sequences.
