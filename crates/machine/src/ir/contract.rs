@@ -55,10 +55,9 @@ pub enum Passing {
 /// `source` with each parameter's passing decided. A call nothing reads
 /// that would be given a claim still gives it up, so a function owning a
 /// parameter is no longer inert.
-pub(super) fn decide_passing(source: &Program) -> Program {
-    let owned = super::ownership::owned_parameters(source);
+pub(super) fn decide_passing(source: &Program, owned: &[Vec<bool>]) -> Program {
     let mut decided = source.clone();
-    for (function, owned) in decided.functions.iter_mut().zip(&owned) {
+    for (function, owned) in decided.functions.iter_mut().zip(owned) {
         for (parameter, &owned) in decided.parameters[function.parameters.range()]
             .iter_mut()
             .zip(owned)

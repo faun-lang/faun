@@ -48,7 +48,7 @@ const W: Class = Class::Word;
 use super::data_layout::CAPACITY;
 pub(super) use super::data_layout::Header;
 const LOW: i32 = 3;
-const HIGH: i32 = 4;
+pub(super) const HIGH: i32 = 4;
 const VARIANT: i32 = 5;
 pub(super) const DECIMAL_TAG: u64 = 1 << 63;
 pub(super) const NEGATIVE_TAG: u64 = 1 << 62;
@@ -278,6 +278,30 @@ fn key(element: Element<'_>) -> Key {
 }
 
 impl Library {
+    /// Reserve a managed buffer. Its initialized interval starts empty.
+    pub(super) fn empty_room(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        count: ValueId,
+    ) -> ValueId {
+        let fresh = self
+            .runtime
+            .destination(
+                b,
+                count,
+                ElementLayout {
+                    element,
+                    walkers: None,
+                },
+            )
+            .fresh;
+        let zero = number(b, 0);
+        b.store(Width::Word, fresh, Offset::Words(LOW), zero);
+        b.store(Width::Word, fresh, Offset::Words(HIGH), zero);
+        fresh
+    }
+
     /// What gives up a buffer of `family` holding elements of `shape`, and
     /// what they hold.
     ///

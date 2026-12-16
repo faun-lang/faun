@@ -398,6 +398,43 @@ impl Pass<'_> {
             .of(family)
     }
 
+    fn empty_buffer(
+        &self,
+        b: &mut Builder,
+        result: ValueId,
+        count: ValueId,
+        shape: ShapeId,
+    ) -> ValueId {
+        self.record(Storage::Room);
+        let allocate = self
+            .cells
+            .as_ref()
+            .expect("cell helpers were requested")
+            .allocate;
+        let size = self.shapes.packed(shape).size;
+        let storage = self
+            .read_room
+            .as_ref()
+            .filter(|room| size == 1 && room.bounds.contains_key(&count));
+        let count = word(b, self.value(count));
+        if self.shapes.packed(shape).managed().next().is_some() {
+            let element = self.element(result, shape);
+            return self
+                .sequences
+                .as_ref()
+                .expect("buffer helpers")
+                .empty_room(b, element, count);
+        }
+        let stride = b.constant(Class::Word, size);
+        let fresh =
+            |b: &mut Builder| sequence::allocate(b, allocate, stride, count, self.word_bytes);
+        if let Some(storage) = storage {
+            sequence::acquire_input(b, storage.data, storage.capacity, fresh)
+        } else {
+            fresh(b)
+        }
+    }
+
     /// What the elements of `shape` are in the buffer `old`.
     fn element(&self, old: ValueId, shape: ShapeId) -> sequence::Element<'_> {
         let sequences = self
@@ -715,6 +752,12 @@ impl Pass<'_> {
         let index = usize::try_from(index).expect("checked leaf index");
         if let Some(value) = packed.read_stored(b, object, at, index) {
             return value;
+        }
+        if packed.whole_child && index == 2 {
+            let offset = i32::try_from(at + packed.leaves[0].offset).expect("checked offset");
+            let child = b.load(Width::Word, object, Offset::Bytes(offset));
+            let child = b.convert(Class::Address, child);
+            return b.load(Width::Word, child, Offset::Words(sequence::HIGH));
         }
         let leaf = packed.leaves[index];
         let represented = representation(class);
@@ -1820,29 +1863,7 @@ impl Pass<'_> {
                 let fields: Vec<_> = operands[1..].iter().map(|&field| v(field)).collect();
                 self.repeat(b, count, &fields, (shape, self.list_form(results[0])))
             }
-            Op::BufferRoom { count, shape } => {
-                self.record(Storage::Room);
-                let allocate = self
-                    .cells
-                    .as_ref()
-                    .expect("cell helpers were requested")
-                    .allocate;
-                let size = self.shapes.packed(shape).size;
-                let storage = self
-                    .read_room
-                    .as_ref()
-                    .filter(|room| size == 1 && room.bounds.contains_key(&count));
-                let count = word(b, v(count));
-                let stride = b.constant(Class::Word, size);
-                let fresh = |b: &mut Builder| {
-                    sequence::allocate(b, allocate, stride, count, self.word_bytes)
-                };
-                if let Some(storage) = storage {
-                    sequence::acquire_input(b, storage.data, storage.capacity, fresh)
-                } else {
-                    fresh(b)
-                }
-            }
+            Op::BufferRoom { count, shape } => self.empty_buffer(b, results[0], count, shape),
             Op::BufferAt {
                 buffer,
                 start,

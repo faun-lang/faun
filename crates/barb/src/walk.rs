@@ -136,3 +136,37 @@ pub(super) fn live_reads(program: &Program, body: Body, base: usize) -> Vec<usiz
     }
     reads
 }
+
+/// Whether two bodies say the same thing, term for term. Known values
+/// are compared by what they are, since equal ones are held apart.
+pub(super) fn same_body(program: &Program, a: Body, b: Body) -> bool {
+    let (left, right) = (program.bindings(a.bindings), program.bindings(b.bindings));
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(&x, &y)| same_expr(program, x, y))
+        && same_expr(program, a.tail, b.tail)
+}
+
+pub(super) fn same_expr(program: &Program, a: ExprId, b: ExprId) -> bool {
+    match (program.expr(a), program.expr(b)) {
+        (Expr::Atom(x), Expr::Atom(y)) => x == y,
+        (Expr::Static(x), Expr::Static(y)) => {
+            let (x, y) = (program.constant(x), program.constant(y));
+            x.owner() == y.owner() && x.encoded() == y.encoded()
+        }
+        (Expr::Con(x, xs), Expr::Con(y, ys)) => x == y && program.atoms(xs) == program.atoms(ys),
+        (Expr::Call(x, xs), Expr::Call(y, ys)) => x == y && program.atoms(xs) == program.atoms(ys),
+        (Expr::Match(x, xs), Expr::Match(y, ys)) => {
+            let (xs, ys) = (program.arms(xs), program.arms(ys));
+            x == y
+                && xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys)
+                    .all(|(l, r)| l.ctor == r.ctor && same_body(program, l.body, r.body))
+        }
+        _ => false,
+    }
+}

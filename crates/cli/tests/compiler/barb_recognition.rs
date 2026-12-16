@@ -951,3 +951,288 @@ fn a_scalar_choice_can_combine_children_but_must_not_skip_them() {
         assert_eq!(built, keeps_tree, "{combine}");
     }
 }
+
+#[test]
+fn recursive_folds_share_a_walk_with_fixed_keys() {
+    let pair = "xs.map(.score(2)).sum() + 3 * xs.map(.score(5)).sum()";
+    let counted = "List.range(3).map(|i| xs.map(.score(i)).sum()).sum()";
+    for (key, expression, width, answer) in [
+        ("key", pair, Some(2), 32),
+        ("key", counted, Some(3), 25),
+        ("key + 1", pair, None, 40),
+    ] {
+        let package = Package::new(
+            &format!("forest-{answer}"),
+            &format!(
+                r"
+                Node : [Leaf(Nat), Fork(List(Node))].(
+                  score : (Node, Nat) -> Nat
+                  score(Leaf(x), key) -> x.xor(key)
+                  score(Fork(xs), key) -> 1 + xs.map(.score({key})).sum()
+                )
+                main!(host) -> (
+                  xs = host.args.map(|_| Fork([Leaf(host.args.len()), Fork([Leaf(4)])]))
+                  host.exit!(U8.wrap({expression}))
+                )
+                "
+            ),
+        );
+        let optimized = optimize_package(&package);
+        let p = optimized.program();
+        assert_eq!(
+            p.function_ids()
+                .find(|&id| p.name(p.function(id).name) == "forest")
+                .map(|id| p.params(id).len() - 1),
+            width
+        );
+        assert_eq!(package.run(), answer);
+    }
+}
+
+#[test]
+fn recursive_sums_keep_each_seed_once() {
+    // Both the child and its caller must use the result as a summand.
+    for (child, caller, width, answer) in [
+        ("1 +", "", 1, 76),
+        ("2 *", "", 3, 203),
+        ("1 +", "2 *", 3, 152),
+    ] {
+        let package = Package::new(
+            &format!("recursive-sum-{answer}"),
+            &format!(
+                r"
+                Node : [Leaf(Nat), Fork(List(Node))].(
+                  score : (Node, Nat) -> Nat
+                  score(Leaf(x), key) -> x.xor(key)
+                  score(Fork(xs), key) -> {child} xs.map(.score(key)).fold(7, |a, n| a + n)
+                )
+                main!(host) -> (
+                  xs = host.args.map(|_| Fork([Leaf(host.args.len()), Fork([Leaf(4)])]))
+                  sum = List.range(3).map(|i| {caller} xs.map(.score(i)).fold(3, |a, n| a + n)).sum()
+                  host.println!(sum.to_str())
+                  host.exit!(0)
+                )
+                "
+            ),
+        );
+        let optimized = optimize_package(&package);
+        let p = optimized.program();
+        let worker = p
+            .function_ids()
+            .find(|&id| p.name(p.function(id).name) == "forest")
+            .unwrap();
+        assert_eq!(p.params(worker).len() - 1, width);
+        let run = support::run_file(&package.entry(), &[]);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, format!("{answer}\n"));
+    }
+}
+
+#[test]
+fn recursive_maps_compose_only_through_private_children() {
+    for (extra, scale, answer, fused) in [
+        ("0", "n * k", 92, true),
+        ("0", "n * k + children.map(total).sum()", 100, false),
+        ("total(a)", "n * k", 105, false),
+        ("total(tree)", "n * k", 97, true),
+    ] {
+        let package = composed_tree(extra, scale, answer);
+        let optimized = optimize_package(&package);
+        let p = optimized.program();
+        let combined = p.function_ids().any(|id| {
+            p.name(p.function(id).name)
+                .starts_with("transform_children")
+        });
+        assert_eq!(combined, fused, "{answer}");
+        let run = support::run_file(&package.entry(), &[]);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, format!("{answer}\n"));
+    }
+}
+
+fn composed_tree(extra: &str, scale: &str, answer: u32) -> Package {
+    Package::new(
+        &format!("compose-{answer}"),
+        &format!(
+            r"
+            Tree : {{children: List(Tree), n: Nat}}
+            grow : (Tree, Nat) -> Tree
+            grow(Tree({{children, n}}), k) -> (
+              next = k + 1
+              Tree({{children: children.map(|c| grow(c, next)), n: n + k}})
+            )
+            scale : (Tree, Nat) -> Tree
+            scale(Tree({{children, n}}), k) -> (
+              next = n + k
+              Tree({{children: children.map(|c| scale(c, next)), n: {scale}}})
+            )
+            total : Tree -> Nat
+            total(Tree({{children, n}})) -> n + children.map(total).sum()
+            main!(host) -> (
+              leaf = Tree({{children: [], n: host.args.len()}})
+              tree = Tree({{children: [leaf, leaf], n: 3}})
+              a = grow(tree, 2)
+              b = scale(a, 4)
+              host.println!((total(b) + {extra}).to_str())
+              host.exit!(0)
+            )
+            "
+        ),
+    )
+}
+
+#[test]
+fn recursive_transform_fold_keeps_seed_and_sibling_order() {
+    for (i, (step, answer, fused)) in [
+        ("digits(children.map(score))", 170, true),
+        ("children.map(score).fold(1, |a, x| a * 10 + x)", 170, true),
+        ("digits(children.map(score)) + children.len()", 173, false),
+        ("children.map(score).fold(n, |a, x| a * 10 + x)", 303, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let package = scoring_tree(i, step);
+        let optimized = optimize_package(&package);
+        let p = optimized.program();
+        let combined = p.function_ids().any(|id| {
+            p.name(p.function(id).name)
+                .starts_with("transform_fold_children")
+        });
+        assert_eq!(combined, fused, "{step}");
+        let run = support::run_file(&package.entry(), &[]);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, format!("{answer}\n"));
+    }
+}
+
+fn scoring_tree(index: usize, step: &str) -> Package {
+    Package::new(
+        &format!("score-{index}"),
+        &format!(
+            r"
+        Tree : {{children: List(Tree), n: Nat}}
+        bump : Tree -> Tree
+        bump(Tree({{children, n}})) -> Tree({{children: children.map(bump), n: n + 1}})
+        digits : List(Nat) -> Nat
+        digits(xs) -> xs.fold(1, |acc, x| acc * 10 + x)
+        score : Tree -> Nat
+        score(Tree({{children, n}})) -> n + {step}
+        total : Tree -> Nat
+        total(Tree({{children, n}})) -> n + children.map(total).sum()
+        build : (Tree, Nat) -> Tree
+        build(t, 0) -> t
+        build(t, k) -> Tree({{children: [build(t, k - 1)], n: k}})
+        main!(host) -> (
+          a = Tree({{children: [], n: 2}})
+          b = Tree({{children: [], n: 3}})
+          tree = Tree({{children: [a, b], n: host.args.len()}})
+          next = bump(build(tree, host.args.len()))
+          s = score(next)
+          host.println!((s + total(next)).to_str())
+          host.exit!(0)
+        )
+    "
+        ),
+    )
+}
+
+const RECURSIVE_CHILDREN: &str = r"
+        Tree : {children: List(Tree), n: Nat}
+        build : (Nat,Nat) -> (Nat,Tree)
+        build(depth,n) -> (
+          width = if depth == 0 then 0 else 1 + n % 3
+          (after, children) = List.range(width).map_accum(n + 1, |i, x| build(depth - 1, i + x))
+          (after, Tree({children, n}))
+        )
+        score : Tree -> Nat
+        score(Tree({children, n})) -> n + children.map(score).sum()
+        main!(host) -> (
+          (n, tree) = build(host.args.len(), 1)
+          host.println!((n + score(tree)).to_str())
+          host.exit!(0)
+        )
+    ";
+
+#[test]
+fn only_whole_child_lists_can_use_the_header_length() {
+    for (stored, whole) in [
+        ("children", true),
+        ("children.drop(1)", false),
+        ("children.take(1)", false),
+        ("if n % 2 == 0 then children else children.drop(1)", false),
+    ] {
+        let source = RECURSIVE_CHILDREN
+            .replace("host.args.len()", "host.args.len() + 3")
+            .replace(
+                "(after, Tree({children, n}))",
+                &format!("(after, Tree({{children: {stored}, n}}))"),
+            );
+        let package = Package::new("child-slice", &source);
+        let entry = package.entry();
+        let report = support::faun(&["report", "--runtime"], &entry, &[], b"");
+        assert_eq!(report.status, Some(0), "{}", report.stderr);
+        assert_eq!(
+            report.stdout.contains("whole child buffer"),
+            whole,
+            "{stored}"
+        );
+        let expected = support::run_file(&entry, &[]);
+        assert_eq!(expected.status, 0);
+        for target in ["x86_64-linux", "wasm32-wasi"] {
+            let run = support::faun(&["run", "--target", target], &entry, &[], b"");
+            assert_eq!(run.status, Some(0), "{}", run.stderr);
+            assert_eq!(run.stdout, expected.written, "{stored} on {target}");
+        }
+    }
+}
+
+#[test]
+fn recursive_children_keep_their_own_count() {
+    let package = Package::new("recursive-count", RECURSIVE_CHILDREN);
+    let optimized = optimize_package(&package);
+    let (program, facts) = (optimized.program(), optimized.facts());
+    let tree = program
+        .types()
+        .iter()
+        .position(|ty| program.name(ty.name) == "Tree")
+        .unwrap();
+    let ctor = program.ctor_at(<barb::TypeId as barb::index::Id>::at(tree), 0);
+    assert_eq!(
+        facts.field_bounds(program, ctor, 0),
+        barb::Bounds {
+            low: 0,
+            high: Some(3)
+        }
+    );
+    assert!(
+        program
+            .function_ids()
+            .any(|id| facts.counted_builder(id).is_some())
+    );
+}
+
+#[test]
+fn a_skipped_append_is_not_a_counted_builder() {
+    let package = Package::new(
+        "skipped-append",
+        r"
+        collect : (Nat, Nat, List(Nat)) -> (Nat, List(Nat))
+        collect(0, n, xs) -> (n, xs)
+        collect(k, n, xs) -> if n % 2 == 0 then collect(k - 1, n + 1, xs)
+          else collect(k - 1, n + 1, xs.append(n))
+        main!(host) -> (
+          (n, xs) = collect(host.args.len(), 0, [])
+          host.println!((n + xs.sum()).to_str())
+          host.exit!(0)
+        )
+    ",
+    );
+    let optimized = optimize_package(&package);
+    let program = optimized.program();
+    let collect = program
+        .function_ids()
+        .find(|&id| program.name(program.function(id).name) == "collect")
+        .unwrap();
+    assert_eq!(optimized.facts().counted_builder(collect), None);
+}

@@ -5,7 +5,7 @@ use crate::ir::natural::{ReferenceCounts, WordAccess};
 use crate::ir::{Layout, Program, RegisterShifts, Watch};
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 20] = [
+pub const PREPARATION_PASSES: [&str; 19] = [
     "shifts",
     "split",
     "fit",
@@ -16,7 +16,6 @@ pub const PREPARATION_PASSES: [&str; 20] = [
     "high-products",
     "digit-shifts",
     "blocks",
-    "final-fronts",
     "final-simplify",
     "final-common",
     "final-merge-ifs",

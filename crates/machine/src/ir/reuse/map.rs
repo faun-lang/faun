@@ -7,6 +7,7 @@ use crate::ir::{
 };
 
 pub(in crate::ir) struct Map {
+    carried: usize,
     pub(in crate::ir) round: RegionId,
     pub(in crate::ir) step: RegionId,
     pub(in crate::ir) shape: ShapeId,
@@ -74,16 +75,22 @@ fn keep_empty_entries(source: &Program, maps: &mut HashMap<FunctionId, Map>) {
 }
 
 impl Map {
+    pub(in crate::ir) fn outputs(&self, state: &[ValueId]) -> Vec<ValueId> {
+        map_outputs(state, self.carried).expect("the map returns its state and output slice")
+    }
+
     fn of(source: &Program, id: FunctionId, body: RegionId) -> Option<Self> {
-        let round = map_loop(source, body)?;
+        input(source, source.values(source.region(body).params))?;
+        let round = tail_loop(source, body)?;
         let input = source.values(source.region(body).params)[0];
-        Step::of(source, id, round, map_step(source, round, input)?)
+        let (step, carried) = map_step(source, round, input)?;
+        Step::of(source, id, round, step, carried)
     }
 }
 
-fn map_loop(source: &Program, body: RegionId) -> Option<RegionId> {
+pub(in crate::ir) fn tail_loop(source: &Program, body: RegionId) -> Option<RegionId> {
     let params = source.values(source.region(body).params);
-    input(source, params)?;
+
     let mut ops = source.walk(body);
     let (
         &Op::Loop {
@@ -105,22 +112,41 @@ fn map_loop(source: &Program, body: RegionId) -> Option<RegionId> {
     Some(round)
 }
 
-fn map_step(source: &Program, round: RegionId, input: ValueId) -> Option<RegionId> {
+pub(in crate::ir) fn is_step(
+    source: &Program,
+    region: RegionId,
+    value: ValueId,
+    operation: Binary,
+    before: ValueId,
+) -> bool {
+    let Some(right) = source.walk(region).find_map(|(op, results)| match *op {
+        Op::Binary { op, left, right }
+            if results == [value] && op == operation && left == before =>
+        {
+            Some(right)
+        }
+        _ => None,
+    }) else {
+        return false;
+    };
+    source
+        .walk(region)
+        .any(|(op, results)| results == [right] && *op == Op::Constant { value: 1 })
+}
+
+fn map_step(source: &Program, round: RegionId, input: ValueId) -> Option<(RegionId, usize)> {
     let state = source.values(source.region(round).params);
     let mut walk = source.walk(round);
     let (&Op::Constant { value: 0 }, &[zero]) = walk.next()? else {
         return None;
     };
-    let (
-        &Op::Compare {
-            relation: Relation::Equal,
-            left: remaining,
-            right: limit,
-        },
-        &[done],
-    ) = walk.next()?
-    else {
+    let (test, &[done]) = walk.next()? else {
         return None;
+    };
+    let expected = Op::Compare {
+        relation: Relation::Equal,
+        left: state[2],
+        right: zero,
     };
     let (
         &Op::If {
@@ -133,19 +159,28 @@ fn map_step(source: &Program, round: RegionId, input: ValueId) -> Option<RegionI
     else {
         return None;
     };
+    let carried = results.len().checked_sub(3)?;
+    let outputs = map_outputs(state, carried)?;
     let release = walk.next();
     if release.is_some_and(|(op, _)| *op != Op::Release { value: input })
         || walk.next().is_some()
-        || remaining != state[2]
-        || limit != zero
+        || *test != expected
         || condition != done
         || !source.ops(then_region).is_empty()
-        || !exits(source, then_region, Exit::Yield, &tail(state))
+        || !exits(source, then_region, Exit::Yield, &outputs)
         || !exits(source, round, Exit::Return, results)
     {
         return None;
     }
-    Some(else_region)
+    Some((else_region, carried))
+}
+
+// A map with a reduction returns the scalar state just after the
+// input slice, followed by the output slice at the end of the loop state.
+fn map_outputs(state: &[ValueId], carried: usize) -> Option<Vec<ValueId>> {
+    let mut out = state[..state.len() - 3].get(3..3 + carried)?.to_vec();
+    out.extend(tail(state));
+    Some(out)
 }
 
 fn input(source: &Program, params: &[ValueId]) -> Option<ValueId> {
@@ -164,7 +199,7 @@ fn input(source: &Program, params: &[ValueId]) -> Option<ValueId> {
             .all(|v| source.class(v) == Class::Word)
         && rest[..rest.len() - 3]
             .iter()
-            .all(|&v| matches!(source.class(v), Class::Word | Class::Bounded(_))))
+            .all(|&v| scalar(source.class(v))))
     .then_some(input)
 }
 
@@ -188,6 +223,7 @@ fn tail(values: &[ValueId]) -> [ValueId; 3] {
 struct Step<'a> {
     source: &'a Program,
     state: &'a [ValueId],
+    carried: usize,
     region: RegionId,
     shape: ShapeId,
     reads: Vec<Option<ValueId>>,
@@ -195,7 +231,13 @@ struct Step<'a> {
 }
 
 impl<'a> Step<'a> {
-    fn of(source: &'a Program, id: FunctionId, round: RegionId, step: RegionId) -> Option<Map> {
+    fn of(
+        source: &'a Program,
+        id: FunctionId,
+        round: RegionId,
+        step: RegionId,
+        carried: usize,
+    ) -> Option<Map> {
         let state = source.values(source.region(round).params);
         let (&Op::BufferAppend { operands, shape }, written) = source
             .walk(step)
@@ -215,6 +257,7 @@ impl<'a> Step<'a> {
         let mut scan = Self {
             source,
             state,
+            carried,
             region: step,
             shape,
             reads: vec![None; leaves.len()],
@@ -238,31 +281,23 @@ impl<'a> Step<'a> {
         end.exit == Exit::Continue
             && next.len() == self.state.len()
             && next[0] == self.state[0]
-            && next[3..at] == self.state[3..at]
+            && next[3 + self.carried..at] == self.state[3 + self.carried..at]
             && next[at..at + 2] == *written
-            && self.is_step(next[1], Binary::Add, self.state[1])
-            && self.is_step(next[2], Binary::Sub, self.state[2])
-            && self.is_step(next[at + 2], Binary::Add, len)
-    }
-
-    fn is_step(&self, value: ValueId, operation: Binary, before: ValueId) -> bool {
-        let Some(right) = self
-            .source
-            .walk(self.region)
-            .find_map(|(op, results)| match *op {
-                Op::Binary { op, left, right }
-                    if results == [value] && op == operation && left == before =>
-                {
-                    Some(right)
-                }
-                _ => None,
-            })
-        else {
-            return false;
-        };
-        self.source
-            .walk(self.region)
-            .any(|(op, results)| results == [right] && *op == Op::Constant { value: 1 })
+            && is_step(
+                self.source,
+                self.region,
+                next[1],
+                Binary::Add,
+                self.state[1],
+            )
+            && is_step(
+                self.source,
+                self.region,
+                next[2],
+                Binary::Sub,
+                self.state[2],
+            )
+            && is_step(self.source, self.region, next[at + 2], Binary::Add, len)
     }
 
     fn read_step(&mut self, id: FunctionId) -> Option<Recursive<'a>> {
@@ -287,6 +322,15 @@ impl<'a> Step<'a> {
                         results,
                     });
                 }
+                // A scalar helper cannot keep the child or share the input.
+                // Only the recursive call takes ownership of a child.
+                Op::Call { args, .. }
+                    if self
+                        .source
+                        .values(args)
+                        .iter()
+                        .chain(results)
+                        .all(|&v| scalar(self.source.class(v))) => {}
                 Op::BufferEmpty { shape } if shape == self.shape => {}
                 Op::BufferAppend { shape, .. } if shape == self.shape && !appended => {
                     appended = true;
@@ -339,10 +383,7 @@ impl<'a> Step<'a> {
                 return false;
             }
         }
-        if results
-            .iter()
-            .any(|&v| self.source.class(v) == Class::Natural)
-        {
+        if !results.iter().all(|&v| scalar(self.source.class(v))) {
             return false;
         }
         for ((&left, &right), &result) in self
@@ -368,7 +409,7 @@ impl<'a> Step<'a> {
         let [child, start, len] = <[ValueId; 3]>::try_from(recursive.args.get(..3)?).ok()?;
         if self.source.class(child) != self.source.class(self.state[0])
             || self.reads[..3] != [Some(child), Some(start), Some(len)]
-            || fields[..3] != *recursive.results
+            || fields[..3] != tail(recursive.results)
         {
             return None;
         }
@@ -382,6 +423,7 @@ impl<'a> Step<'a> {
         self.check_uses(child, &retained)?;
         let fallback_reads = self.fallback_reads(fields, &retained);
         Some(Map {
+            carried: self.carried,
             round,
             step: self.region,
             shape: self.shape,
@@ -446,6 +488,15 @@ impl<'a> Step<'a> {
                     if !accepts {
                         return None;
                     }
+                }
+                Op::Call { args, .. }
+                    if self
+                        .source
+                        .values(args)
+                        .iter()
+                        .any(|v| retained.contains(v)) =>
+                {
+                    return None;
                 }
                 Op::Release { value } | Op::Convert { value }
                     if transfers(value) || value == input =>
