@@ -99,3 +99,67 @@ fn falls_back_for_wrapping_indices_and_carries_between_lanes() {
         assert_eq!(original.counts.stores, held.counts.stores);
     }
 }
+
+fn sum(count: u64, bits: u16, change: Option<Binary>) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let mask = (1_u16 << bits) - 1;
+    let data = p.global(&mask.to_le_bytes().repeat(600));
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let start = b.constant(W, 1);
+        let end = b.constant(W, count + 1);
+        let seed = b.constant(W, u64::MAX - 5);
+        let mix = b.constant(Class::fixed(bits), 3);
+        let result = b.loop_(&[start, seed], &[W], |b, args| {
+            let step = b.shift(W, Direction::Up, args[0], 1);
+            let base = b.convert(W, address);
+            let pos = b.binary(Binary::Add, base, step);
+            let ptr = b.convert(Class::Address, pos);
+            let x = b.load_as(Width::Bits16, ptr, Offset::Bytes(2), Class::fixed(bits));
+            let item = change.map_or(x, |op| b.binary(op, x, mix));
+            let total = b.binary(Binary::Add, args[1], item);
+            let one = b.constant(W, 1);
+            let next = b.binary(Binary::Add, args[0], one);
+            let done = b.compare(Relation::Equal, next, end);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[total]),
+                |b| b.continue_(&[next, total]),
+            );
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn packed_sums_keep_carries_out_of_neighbouring_lanes() {
+    for bits in [9, 10, 11, 12, 13] {
+        let group = 4 << (15 - bits);
+        for count in [1, group - 1, group, group + 1, 2 * group + 3] {
+            for op in [None, Some(Binary::Xor), Some(Binary::Or), Some(Binary::And)] {
+                let p = sum(count, bits, op);
+                let original = run(&p);
+                let wide = widen(p, Batch::Eight);
+                let packed = run(&wide);
+                assert_eq!(
+                    packed.returned(),
+                    original.returned(),
+                    "{bits} {count} {op:?}"
+                );
+                assert_eq!(
+                    wide.ops.iter().any(|op| matches!(
+                        op,
+                        Op::Load {
+                            width: Width::Word,
+                            ..
+                        }
+                    )),
+                    bits <= 12
+                );
+            }
+        }
+    }
+}
