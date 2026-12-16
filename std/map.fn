@@ -26,9 +26,9 @@ Slot(k, v) : [Filled(k, v), Removed].(
 # A persistent map keyed by hash. Entries live in a list in insertion order
 # and an index points into it by position, so every observation is in
 # insertion order and the hash decides only where a key is looked up. The
-# index is open addressed: each place holds a slot's position and one, or
-# zero where it is free, and a key is looked for from the place its hash
-# names, a place at a time, until its slot or a free place. A removed
+# index is open addressed. Each occupied place holds one plus a slot's
+# position and the high bits of its hash. Zero marks a free place. Lookup
+# walks from the place the hash names until a match or a free place. A removed
 # entry's place still names its slot, which holds no key, so a lookup goes
 # past it. The index doubles once three quarters of it name slots, and
 # removed entries are compacted away when it does. The map carries the seed
@@ -228,6 +228,11 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # `ok_or(0)` reads its count. See also `grouped`.
   counted : List(k) -> Map(k, Nat) where Hashable(k)
   counted(values) -> values.fold(empty, |tally, value| update_or(tally, value, 0, |count| count + 1))
+  expect (
+    keys = List.range(100)
+    counts = Map.counted(keys.concat(keys))
+    keys.all(|key| counts.get(key) == Ok(2))
+  )
   expect Map.counted(["a", "b", "a"]).to_list() == [("a", 2), ("b", 1)]
   expect Map.counted([0].drop(1)).is_empty()
   expect Map.counted(["a"]).get("z").ok_or(0) == 0
@@ -249,30 +254,46 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
 digest_of : (U64, k) -> U64 where k.hash_into : (k, Mixer) -> Mixer
 digest_of(seed, key) -> mixer_finish(key.hash_into(mixer_seeded(seed)))
 
-bucket_of : (U64, Nat) -> Nat
-bucket_of(digest, room) -> digest.to_nat() % room
+# The index starts at sixteen places and only doubles. A slot's position
+# plus one fits in the low bits even on the insertion that triggers growth.
+# Use the other bits for the digest to reject collisions before reading keys.
+index_mask : Nat -> U64
+index_mask(room) -> U64.wrap(room - 1)
 
 # The position of `key`'s slot: `Ok` when a place from the one its hash
 # names, before a free one, names a slot holding an equal key; otherwise
 # `Err(Missing)`.
 slot_of : (U64, List(U64), List(Slot(k, v)), k) -> Result(Nat, [Missing]) where Hashable(k)
 slot_of(seed, index, slots, key) -> (
-  room = index.len()
-  position_in(index, room, bucket_of(digest_of(seed, key), room), slots, key)
+  mask = index_mask(index.len())
+  digest = digest_of(seed, key)
+  position_in(index, mask, digest & mask, digest & !mask, slots, key)
 )
 
 # A quarter of the index at least is free, so a lookup reaches a free place.
-position_in : (List(U64), Nat, Nat, List(Slot(k, v)), k) -> Result(Nat, [Missing]) where Equatable(k)
-position_in(index, room, at, slots, key) -> (
-  named = index.get(at).ok_or(0).to_nat()
-  if named == 0 return Err(Missing)
-  if holds(slots.get(named - 1).ok_or(Removed), key) return Ok(named - 1)
-  position_in(index, room, (at + 1) % room, slots, key)
+position_in : (List(U64), U64, U64, U64, List(Slot(k, v)), k) -> Result(Nat, [Missing]) where Equatable(k)
+position_in(index, mask, at, tag, slots, key) -> (
+  entry = index.get(at.to_nat()).ok_or(0)
+  if entry == 0 return Err(Missing)
+  position = (entry & mask).to_nat() - 1
+  found = if (entry & !mask) == tag then holds(slots.get(position).ok_or(Removed), key) else False
+  if found return Ok(position)
+  position_in(index, mask, (at + 1) & mask, tag, slots, key)
 )
 
-# The first free place of `index`, of `room` places, from `at` on.
-free_from : (List(U64), Nat, Nat) -> Nat
-free_from(index, room, at) -> if index.get(at).ok_or(0) == 0 then at else free_from(index, room, (at + 1) % room)
+# Start at the last place. Skip a different hash, a removed slot and a
+# different key with the same hash before reaching the matching key.
+expect (
+  slots = [Filled(1, 0), Removed, Filled(2, 0), Filled(3, 0)]
+  index = [0x22, 0x23, 0x24, 0, 0, 0, 0, 0x11]
+  position_in(index, 7, 7, 0x20, slots, 3) == Ok(3)
+    & position_in(index, 7, 7, 0x20, slots, 4) == Err(Missing)
+)
+
+# The first free place from the one the key's hash names.
+free_from : (List(U64), U64, U64) -> Nat
+free_from(index, mask, at) ->
+  if index.get(at.to_nat()).ok_or(0) == 0 then at.to_nat() else free_from(index, mask, (at + 1) & mask)
 
 holds : (Slot(k, v), k) -> Bool where Equatable(k)
 holds(Filled(found, _), key) -> found == key
@@ -372,5 +393,8 @@ indexed([Removed, *rest], position, index, room, seed) -> indexed(rest, position
 # `index`, of `room` places, naming the slot at `position` at the first
 # free place from the one `digest` names.
 placed : (List(U64), Nat, U64, Nat) -> List(U64)
-placed(index, room, digest, position) ->
-  index.put(free_from(index, room, bucket_of(digest, room)), U64.wrap(position + 1))
+placed(index, room, digest, position) -> (
+  mask = index_mask(room)
+  entry = (digest & !mask) | U64.wrap(position + 1)
+  index.put(free_from(index, mask, digest & mask), entry)
+)
