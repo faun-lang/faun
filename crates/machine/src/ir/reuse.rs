@@ -17,7 +17,7 @@ use rustc_hash::FxHashMap as HashMap;
 use super::{Exit, FunctionId, Op, Program, RegionId, ShapeId, ValueId};
 
 mod map;
-pub(in crate::ir) use map::{Map, maps};
+pub(in crate::ir) use map::{Map, is_step, maps, tail_loop};
 
 /// Where a cell is given up: a region, and the instruction's place in it.
 pub(super) type Site = (RegionId, usize);

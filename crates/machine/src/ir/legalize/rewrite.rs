@@ -753,6 +753,12 @@ impl Pass<'_> {
         if let Some(value) = packed.read_stored(b, object, at, index) {
             return value;
         }
+        if packed.whole_child && index == 2 {
+            let offset = i32::try_from(at + packed.leaves[0].offset).expect("checked offset");
+            let child = b.load(Width::Word, object, Offset::Bytes(offset));
+            let child = b.convert(Class::Address, child);
+            return b.load(Width::Word, child, Offset::Words(sequence::HIGH));
+        }
         let leaf = packed.leaves[index];
         let represented = representation(class);
         let Some(width) = leaf.width else {

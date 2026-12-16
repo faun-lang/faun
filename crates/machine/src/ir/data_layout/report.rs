@@ -898,6 +898,14 @@ fn fields(packed: &Packed, word_bits: u16) -> Vec<String> {
         .iter()
         .enumerate()
         .filter_map(|(index, leaf)| {
+            if packed.whole_child && index < 3 {
+                return (index == 0).then(|| {
+                    format!(
+                        "whole child buffer at byte {} (start zero, length from header)",
+                        leaf.offset
+                    )
+                });
+            }
             for (at, offset, form) in packed.stored_slots() {
                 if at == index {
                     return Some(format!(
@@ -909,26 +917,30 @@ fn fields(packed: &Packed, word_bits: u16) -> Vec<String> {
                     return None;
                 }
             }
-            let Some(width) = leaf.width else {
-                return Some("erased".to_owned());
-            };
-            let kind = match leaf.kind {
-                BUFFER => "buffer",
-                CELL => "cell",
-                NATURAL => "natural",
-                _ => "scalar",
-            };
-            let load = width.bytes(word_bits);
-            let shift = leaf.shift;
-            let mask = leaf
-                .mask
-                .map_or_else(String::new, |bits| format!(", {bits}-bit mask"));
-            Some(format!(
-                "{kind} at byte {} (load {load} bytes, shift {shift}{mask})",
-                leaf.offset
-            ))
+            Some(leaf_description(*leaf, word_bits))
         })
         .collect()
+}
+
+fn leaf_description(leaf: crate::ir::packing::Leaf, word_bits: u16) -> String {
+    let Some(width) = leaf.width else {
+        return "erased".to_owned();
+    };
+    let kind = match leaf.kind {
+        BUFFER => "buffer",
+        CELL => "cell",
+        NATURAL => "natural",
+        _ => "scalar",
+    };
+    let load = width.bytes(word_bits);
+    let shift = leaf.shift;
+    let mask = leaf
+        .mask
+        .map_or_else(String::new, |bits| format!(", {bits}-bit mask"));
+    format!(
+        "{kind} at byte {} (load {load} bytes, shift {shift}{mask})",
+        leaf.offset
+    )
 }
 
 const fn list_name(form: ListForm) -> &'static str {

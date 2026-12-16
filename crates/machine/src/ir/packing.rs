@@ -124,6 +124,8 @@ impl Unit {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Packed {
+    /// The leading recursive list is stored as its buffer alone.
+    pub whole_child: bool,
     pub leaves: Vec<Leaf>,
     /// A zero-width leaf needs no store.
     pub units: Vec<Unit>,
@@ -305,6 +307,7 @@ impl Packed {
             units,
             size: offset.next_multiple_of(align),
             align,
+            whole_child: false,
             stored: Vec::new(),
         }
     }

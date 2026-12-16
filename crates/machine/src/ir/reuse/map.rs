@@ -80,16 +80,17 @@ impl Map {
     }
 
     fn of(source: &Program, id: FunctionId, body: RegionId) -> Option<Self> {
-        let round = map_loop(source, body)?;
+        input(source, source.values(source.region(body).params))?;
+        let round = tail_loop(source, body)?;
         let input = source.values(source.region(body).params)[0];
         let (step, carried) = map_step(source, round, input)?;
         Step::of(source, id, round, step, carried)
     }
 }
 
-fn map_loop(source: &Program, body: RegionId) -> Option<RegionId> {
+pub(in crate::ir) fn tail_loop(source: &Program, body: RegionId) -> Option<RegionId> {
     let params = source.values(source.region(body).params);
-    input(source, params)?;
+
     let mut ops = source.walk(body);
     let (
         &Op::Loop {
@@ -109,6 +110,28 @@ fn map_loop(source: &Program, body: RegionId) -> Option<RegionId> {
         return None;
     }
     Some(round)
+}
+
+pub(in crate::ir) fn is_step(
+    source: &Program,
+    region: RegionId,
+    value: ValueId,
+    operation: Binary,
+    before: ValueId,
+) -> bool {
+    let Some(right) = source.walk(region).find_map(|(op, results)| match *op {
+        Op::Binary { op, left, right }
+            if results == [value] && op == operation && left == before =>
+        {
+            Some(right)
+        }
+        _ => None,
+    }) else {
+        return false;
+    };
+    source
+        .walk(region)
+        .any(|(op, results)| results == [right] && *op == Op::Constant { value: 1 })
 }
 
 fn map_step(source: &Program, round: RegionId, input: ValueId) -> Option<(RegionId, usize)> {
@@ -260,29 +283,21 @@ impl<'a> Step<'a> {
             && next[0] == self.state[0]
             && next[3 + self.carried..at] == self.state[3 + self.carried..at]
             && next[at..at + 2] == *written
-            && self.is_step(next[1], Binary::Add, self.state[1])
-            && self.is_step(next[2], Binary::Sub, self.state[2])
-            && self.is_step(next[at + 2], Binary::Add, len)
-    }
-
-    fn is_step(&self, value: ValueId, operation: Binary, before: ValueId) -> bool {
-        let Some(right) = self
-            .source
-            .walk(self.region)
-            .find_map(|(op, results)| match *op {
-                Op::Binary { op, left, right }
-                    if results == [value] && op == operation && left == before =>
-                {
-                    Some(right)
-                }
-                _ => None,
-            })
-        else {
-            return false;
-        };
-        self.source
-            .walk(self.region)
-            .any(|(op, results)| results == [right] && *op == Op::Constant { value: 1 })
+            && is_step(
+                self.source,
+                self.region,
+                next[1],
+                Binary::Add,
+                self.state[1],
+            )
+            && is_step(
+                self.source,
+                self.region,
+                next[2],
+                Binary::Sub,
+                self.state[2],
+            )
+            && is_step(self.source, self.region, next[at + 2], Binary::Add, len)
     }
 
     fn read_step(&mut self, id: FunctionId) -> Option<Recursive<'a>> {

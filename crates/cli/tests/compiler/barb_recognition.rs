@@ -1137,11 +1137,7 @@ fn scoring_tree(index: usize, step: &str) -> Package {
     )
 }
 
-#[test]
-fn recursive_children_keep_their_own_count() {
-    let package = Package::new(
-        "recursive-count",
-        r"
+const RECURSIVE_CHILDREN: &str = r"
         Tree : {children: List(Tree), n: Nat}
         build : (Nat,Nat) -> (Nat,Tree)
         build(depth,n) -> (
@@ -1156,8 +1152,44 @@ fn recursive_children_keep_their_own_count() {
           host.println!((n + score(tree)).to_str())
           host.exit!(0)
         )
-    ",
-    );
+    ";
+
+#[test]
+fn only_whole_child_lists_can_use_the_header_length() {
+    for (stored, whole) in [
+        ("children", true),
+        ("children.drop(1)", false),
+        ("children.take(1)", false),
+        ("if n % 2 == 0 then children else children.drop(1)", false),
+    ] {
+        let source = RECURSIVE_CHILDREN
+            .replace("host.args.len()", "host.args.len() + 3")
+            .replace(
+                "(after, Tree({children, n}))",
+                &format!("(after, Tree({{children: {stored}, n}}))"),
+            );
+        let package = Package::new("child-slice", &source);
+        let entry = package.entry();
+        let report = support::faun(&["report", "--runtime"], &entry, &[], b"");
+        assert_eq!(report.status, Some(0), "{}", report.stderr);
+        assert_eq!(
+            report.stdout.contains("whole child buffer"),
+            whole,
+            "{stored}"
+        );
+        let expected = support::run_file(&entry, &[]);
+        assert_eq!(expected.status, 0);
+        for target in ["x86_64-linux", "wasm32-wasi"] {
+            let run = support::faun(&["run", "--target", target], &entry, &[], b"");
+            assert_eq!(run.status, Some(0), "{}", run.stderr);
+            assert_eq!(run.stdout, expected.written, "{stored} on {target}");
+        }
+    }
+}
+
+#[test]
+fn recursive_children_keep_their_own_count() {
+    let package = Package::new("recursive-count", RECURSIVE_CHILDREN);
     let optimized = optimize_package(&package);
     let (program, facts) = (optimized.program(), optimized.facts());
     let tree = program
