@@ -324,6 +324,7 @@ fn piece(bytes: u64, word: u64) -> Option<(Width, u64)> {
     ];
     widths
         .into_iter()
+        .rev()
         .filter(|&(_, piece)| piece <= word && piece <= bytes)
         .find(|&(_, piece)| 2 * piece >= bytes)
 }

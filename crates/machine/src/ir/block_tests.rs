@@ -145,3 +145,38 @@ fn equal_compares_the_final_partial_word_without_reading_past_the_end() {
         }
     }
 }
+
+#[test]
+fn copies_a_word_in_one_piece() {
+    use super::Class;
+    use super::block::{Block, BlockKind, Overlap};
+
+    for word_bits in [16, 32, 64] {
+        let (mut program, main) = Program::new("main");
+        let source = program.global(&[42; 8]);
+        let destination = program.global(&[0; 8]);
+        program.define(main, |b, _| {
+            let from = b.address_of(source);
+            let to = b.address_of(destination);
+            let bytes = b.constant(Class::Word, u64::from(word_bits / 8));
+            let copy = Block::new(BlockKind::Copy(Overlap::Disjoint));
+            b.block(copy, &[from, to, bytes]);
+            b.ret(&[bytes]);
+        });
+        let words = Words::Anywhere { word_bits };
+        let expanded = expand_blocks(&program, Native::Moves(Placement::Inline), words);
+        let ops = &expanded.ops;
+        assert_eq!(
+            ops.iter()
+                .filter(|op| matches!(op, Op::Load { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            ops.iter()
+                .filter(|op| matches!(op, Op::Store { .. }))
+                .count(),
+            1
+        );
+    }
+}
