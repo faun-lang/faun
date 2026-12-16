@@ -1,9 +1,10 @@
-//! Batch unit-stride byte maps whose intermediates fit in 16 bits.
+//! Batch unit-stride byte maps and sums of narrow integers in 16-bit lanes.
 //!
 //! Both the word expansion and target vector selection read the same steps.
 //! Each word holds even and odd bytes in separate groups of four lanes.
 //! Leave the tail and any unsafe overlap to the original scalar loop.
 
+mod sums;
 #[cfg(test)]
 mod tests;
 use super::definitions::Definitions;
@@ -34,57 +35,70 @@ impl Batch {
 
 pub(crate) fn widen(p: Program, batch: Batch) -> Program {
     if p.word().bits() != 64
-        || !p.ops.windows(3).any(|ops| {
+        || !p.ops.iter().any(|op| {
             matches!(
-                ops,
-                [
-                    Op::Store {
-                        width: Width::Byte,
-                        ..
-                    },
-                    Op::Compare {
-                        relation: Relation::Equal,
-                        ..
-                    },
-                    Op::If { .. }
-                ]
+                op,
+                Op::Store {
+                    width: Width::Byte,
+                    ..
+                } | Op::Load {
+                    width: Width::Bits16,
+                    ..
+                }
             )
         })
     {
         return p;
     }
     let defs = p.definitions();
-    let mut plans = HashMap::default();
+    let mut pass = Wide::default();
     for op in &p.ops {
-        if let Op::Loop { body, .. } = *op
-            && let Some(map) = Map::read(&p, &defs, body, batch)
-        {
-            plans.insert(body, map);
+        if let Op::Loop { body, .. } = *op {
+            if let Some(map) = Map::read(&p, &defs, body, batch) {
+                pass.maps.insert(body, map);
+            } else if let Some(sum) = sums::Sum::read(&p, &defs, body) {
+                pass.sums.insert(body, sum);
+            }
         }
     }
-    if plans.is_empty() {
+    if pass.maps.is_empty() && pass.sums.is_empty() {
         return p;
     }
-    let mut pass = Wide(plans, vec![]);
     let mut result = rewrite::rebuild(&p, &mut pass);
-    result.chunks = pass.1;
+    result.chunks = pass.chunks;
     result
 }
 
-struct Wide(HashMap<RegionId, Map>, Vec<Chunk>);
+#[derive(Default)]
+struct Wide {
+    maps: HashMap<RegionId, Map>,
+    sums: HashMap<RegionId, sums::Sum>,
+    chunks: Vec<Chunk>,
+}
+
 impl Pass for Wide {
     fn op(&mut self, r: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         let Op::Loop { body, initial } = op else {
             return false;
         };
+        if let [out] = results
+            && let Some(sum) = self.sums.remove(&body)
+        {
+            let args = r.args(initial);
+            let tail = sum.emit(r, b, args[0], args[1]);
+            let class = r.source().class(*out);
+            let value = b.loop_(&tail, &[class], |b, args| r.region(b, body, args, self));
+            r.stands_for(*out, value[0]);
+            return true;
+        }
         if !results.is_empty() {
             return false;
         }
-        let Some(map) = self.0.remove(&body) else {
+        let Some(map) = self.maps.remove(&body) else {
             return false;
         };
         let start = r.args(initial)[0];
-        let tail = map.emit(r, b, start, &mut self.1);
+        let tail = map.emit(r, b, start, &mut self.chunks);
         b.loop_(&[tail], &[], |b, args| r.region(b, body, args, self));
         true
     }
@@ -127,6 +141,9 @@ impl Walk {
         let [index] = *p.values(p.region(body).params) else {
             return None;
         };
+        let (end, []) = counted(p, defs, body, index)? else {
+            return None;
+        };
         let [
             ..,
             Op::Store {
@@ -135,70 +152,83 @@ impl Walk {
                 value,
                 offset,
             },
-            Op::Compare {
-                relation: Relation::Equal,
-                left,
-                right,
-            },
-            Op::If {
-                condition,
-                then_region,
-                else_region,
-            },
+            _,
+            _,
         ] = p.ops(body)
         else {
             return None;
         };
-
-        let test = p.region(body).ops.range().end - 2;
-        if p.values(p.results[test]) != [*condition]
-            || !p.class(*right).fits(p.class(index), p.word())
-            || !p.class(index).fits(W, p.word())
-        {
-            return None;
-        }
-        Self::unit_step(p, defs, index, *left, *then_region, *else_region)?;
         Some(Self {
             index,
-            end: *right,
+            end,
             dest: *address,
             stored: *value,
             offset: *offset,
         })
     }
+}
 
-    fn unit_step(
-        p: &Program,
-        defs: &Definitions<'_>,
-        index: ValueId,
-        step: ValueId,
-        then_region: RegionId,
-        else_region: RegionId,
-    ) -> Option<()> {
-        if !p.ops(then_region).is_empty() || !p.ops(else_region).is_empty() {
-            return None;
-        }
-        let done = p.region(then_region).terminator?;
-        let again = p.region(else_region).terminator?;
-        if done.exit != Exit::Break
-            || again.exit != Exit::Continue
-            || p.values(again.values) != [step]
-        {
-            return None;
-        }
-        let Op::Binary {
-            op: Binary::Add,
-            left,
-            right,
-        } = defs.op(step)?
-        else {
-            return None;
-        };
-        if left != index || !matches!(defs.op(right), Some(Op::Constant { value: 1 })) {
-            return None;
-        }
-        Some(())
+/// Post-tested unit stride. On the last step the loop returns exactly
+/// the state it would otherwise carry, apart from the index.
+fn counted<'a>(
+    p: &'a Program,
+    defs: &Definitions<'_>,
+    body: RegionId,
+    index: ValueId,
+) -> Option<(ValueId, &'a [ValueId])> {
+    let [
+        ..,
+        Op::Compare {
+            relation: Relation::Equal,
+            left: step,
+            right: end,
+        },
+        Op::If {
+            condition,
+            then_region,
+            else_region,
+        },
+    ] = p.ops(body)
+    else {
+        return None;
+    };
+    let test = p.region(body).ops.range().end - 2;
+    if p.values(p.results[test]) != [*condition]
+        || !p.class(*end).fits(p.class(index), p.word())
+        || p.class(index) == W && p.class(*step) != W
+        || !p.class(index).fits(W, p.word())
+        || !p.ops(*then_region).is_empty()
+        || !p.ops(*else_region).is_empty()
+    {
+        return None;
     }
+    let state = carried(p, *then_region, *else_region, *step)?;
+    let Op::Binary {
+        op: Binary::Add,
+        left,
+        right,
+    } = defs.op(*step)?
+    else {
+        return None;
+    };
+    (left == index && matches!(defs.op(right), Some(Op::Constant { value: 1 })))
+        .then_some((*end, state))
+}
+
+fn carried(
+    p: &Program,
+    then_region: RegionId,
+    else_region: RegionId,
+    step: ValueId,
+) -> Option<&[ValueId]> {
+    let done = p.region(then_region).terminator?;
+    let again = p.region(else_region).terminator?;
+    let (next, state) = p.values(again.values).split_first()?;
+    (done.exit == Exit::Break
+        && again.exit == Exit::Continue
+        && state == p.values(done.values)
+        && *next == step)
+        .then_some(state)
 }
 
 impl Kind {
