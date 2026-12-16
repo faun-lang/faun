@@ -2,6 +2,7 @@ mod branches;
 mod cleanup;
 mod invariants;
 mod sequences;
+mod spine;
 
 use super::budget::{Budget, LimitExceeded};
 use super::constant::OwnedConstant;
