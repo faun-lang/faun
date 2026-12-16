@@ -32,6 +32,8 @@ pub(super) struct Counted {
     pub(super) end: End,
     pub(super) shape: ShapeId,
     pub(super) prefix: u8,
+    // Room for a bounded concatenation around the result, including its prefix.
+    pub(super) minimum: u8,
 }
 
 #[derive(Default)]
@@ -41,6 +43,10 @@ pub(super) struct Reserved {
     pub(super) loops: HashMap<RegionId, Counted>,
     /// The buffer each such loop's write answers, which needs no asking.
     pub(super) written: HashSet<ValueId>,
+    // Which part of a concatenation can supply its destination.
+    pub(super) pieces: HashMap<ValueId, (RegionId, usize)>,
+    // A successful transfer consumes the immediately following release.
+    pub(super) transferred: std::cell::Cell<Option<ValueId>>,
     fronts: HashMap<ValueId, RegionId>,
     // Only entries for which lowering actually provided fresh front room.
     pub(super) prefixed: std::cell::RefCell<HashSet<RegionId>>,
@@ -99,16 +105,17 @@ impl Reserved {
     // returned by a fresh builder. Stay in one region, so no nested loop
     // can spend the same slot more than once.
     fn fronts(&mut self, p: &Program) {
-        if !self.loops.values().any(|c| c.prefix != 0) {
+        if self.loops.is_empty() {
             return;
         }
         let uses = p.use_counts();
         for region in p.regions.ids() {
             let mut room = HashMap::default();
-            for (&op, results) in p.walk(region) {
+            let mut walk = p.walk(region).peekable();
+            while let Some((&op, results)) = walk.next() {
                 if let Op::Loop { body, .. } = op
                     && let Some(c) = self.loops.get(&body)
-                    && c.prefix != 0
+                    && c.end == End::Back
                     && results.len() == 2
                     && returns_builder(p, body, c.sequence)
                 {
@@ -124,10 +131,63 @@ impl Reserved {
                         self.fronts.insert(results[0], body);
                         room.insert(results[0], (results[1], body, left - 1));
                     }
+                } else if let Op::BufferConcat { .. } = op
+                    && let Some((&Op::Release { value }, _)) = walk.peek().copied()
+                    && let Some(&(start, body, 0)) = room.get(&value)
+                    && uses[value.index()] == 2
+                {
+                    self.surround(p, op, results[0], body, [value, start]);
                 }
             }
         }
     }
+
+    // Reserve the whole result when the private slice will be at its final
+    // offset. The other parts may follow it with variable lengths.
+    fn surround(
+        &mut self,
+        p: &Program,
+        op: Op,
+        result: ValueId,
+        body: RegionId,
+        slice: [ValueId; 2],
+    ) {
+        let Op::BufferConcat {
+            operands,
+            shape,
+            format,
+        } = op
+        else {
+            return;
+        };
+        let counted = self.loops.get_mut(&body).expect("a counted loop");
+        if shape == counted.shape
+            && format.dynamic() == 0
+            && let Some(limit) = format.short_limit()
+            && let Some((piece, before)) = placement(p, p.values(operands), slice[0], slice[1])
+            && let Some(offset) = counted.prefix.checked_add(before)
+        {
+            counted.prefix = offset;
+            counted.minimum = limit;
+            self.pieces.insert(result, (body, piece));
+        }
+    }
+}
+
+fn placement(
+    p: &Program,
+    parts: &[ValueId],
+    buffer: ValueId,
+    start: ValueId,
+) -> Option<(usize, u8)> {
+    let mut prefix = 0u8;
+    for (index, part) in parts.chunks_exact(3).enumerate() {
+        if part[0] == buffer {
+            return (part[1] == start).then_some((index, prefix));
+        }
+        prefix = prefix.checked_add(u8::try_from(p.constant_value(part[2])?).ok()?)?;
+    }
+    None
 }
 
 fn returns_builder(p: &Program, body: RegionId, at: usize) -> bool {
@@ -403,6 +463,7 @@ fn written(
             count,
             end,
             prefix: 0,
+            minimum: 0,
             shape,
         };
         Some((counted, results[0]))
