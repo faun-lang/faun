@@ -42,11 +42,16 @@ pub fn is_short(bytes: u64, word_bits: u16) -> bool {
 #[must_use]
 pub fn expand_blocks(program: &Program, native: Native, words: Words) -> Program {
     let mut expanded = program.clone();
-    expand_owned(&mut expanded, native, words);
+    expand_owned(&mut expanded, native, words, barb::Counts::NONE);
     expanded
 }
 
-pub(crate) fn expand_owned(program: &mut Program, native: Native, words: Words) {
+pub(crate) fn expand_owned(
+    program: &mut Program,
+    native: Native,
+    words: Words,
+    counts: barb::Counts,
+) {
     let mut shared = SharedComparison::needed(program, words);
     let select = |p: &Program, op| {
         let Op::Block { block, operands } = op else {
@@ -73,6 +78,12 @@ pub(crate) fn expand_owned(program: &mut Program, native: Native, words: Words) 
         if let Some(bytes) = bytes {
             short(b, block, args, words, bytes);
             None
+        } else if let Some(found) = find_words(b, args, block.kind, words, counts) {
+            Some(found)
+        } else if block.kind == BlockKind::Equal
+            && let Some(same) = short_equality(b, args, words)
+        {
+            Some(same)
         } else if let Some(shared) = &mut shared
             && matches!(block.kind, BlockKind::Equal | BlockKind::Difference)
         {
@@ -436,6 +447,28 @@ fn equal(b: &mut Builder<'_>, runs: [ValueId; 2], bytes: ValueId, words: Words) 
     )[0]
 }
 
+// The first and last loads may overlap but neither crosses the end.
+fn short_equality(
+    b: &mut Builder<'_>,
+    [left, right, count]: [ValueId; 3],
+    words: Words,
+) -> Option<ValueId> {
+    let Words::Anywhere { word_bits: 32 | 64 } = words else {
+        return None;
+    };
+    let bytes = b.constant_value(count)?;
+    let (width, size) = piece(bytes, words.bytes())?;
+    let runs = [left, right];
+    let zero = b.constant(Class::Word, 0);
+    let first = equal_at(b, runs, zero, width);
+    if bytes == size {
+        return Some(first);
+    }
+    let end = b.constant(Class::Word, bytes - size);
+    let last = equal_at(b, runs, end, width);
+    Some(b.binary(Binary::And, first, last))
+}
+
 fn equal_at(b: &mut Builder<'_>, runs: [ValueId; 2], at: ValueId, width: Width) -> ValueId {
     let [left, right] = runs.map(|base| {
         let address = offset(b, base, at);
@@ -555,6 +588,88 @@ fn scan(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, words: Words) -> ValueI
     })[0]
 }
 
+// Every matching byte sets its high bit. In a little-endian word the
+// trailing zeros locate the first one. Overlap the last load only with
+// bytes already known to have missed.
+fn find_words(
+    b: &mut Builder<'_>,
+    [start, bytes, key]: [ValueId; 3],
+    block: BlockKind,
+    words: Words,
+    counts: barb::Counts,
+) -> Option<ValueId> {
+    let BlockKind::Find(kind) = block else {
+        return None;
+    };
+    let Words::Anywhere {
+        word_bits: bits @ (32 | 64),
+    } = words
+    else {
+        return None;
+    };
+    if !counts.has(barb::Count::TrailingZeros) {
+        return None;
+    }
+    Some(find_run(b, start, bytes, key, kind, bits))
+}
+fn find_run(
+    b: &mut Builder<'_>,
+    start: ValueId,
+    bytes: ValueId,
+    key: ValueId,
+    kind: Match,
+    bits: u16,
+) -> ValueId {
+    let step = b.constant(Class::Word, u64::from(bits / 8));
+    let short = b.compare(Relation::Less, bytes, step);
+    let search = Scan::Find(start, key, kind);
+    b.if_(
+        short,
+        &[Class::Word],
+        |b| {
+            let found = scan(b, search, bytes, Words::Aligned { word_bits: bits });
+            b.yield_(&[found]);
+        },
+        |b| {
+            let ones = (u64::MAX / 255) >> (64 - bits);
+            let pattern = repeated(b, search, ones).unwrap();
+            let last = b.binary_at(Class::Word, Binary::Sub, bytes, step);
+            let zero = b.constant(Class::Word, 0);
+            let found = b.loop_(&[zero], &[Class::Word], |b, state| {
+                let at = state[0];
+                let x = word_at(b, start, at);
+                let mask = matching_bytes(b, x, kind, pattern, ones);
+                let missed = b.compare(Relation::Equal, mask, zero);
+                b.exit_unless(missed, |b| {
+                    let offset = first_byte(b, mask, bits);
+                    let found = b.binary(Binary::Add, at, offset);
+                    b.break_(&[found]);
+                });
+                let done = b.compare(Relation::Equal, at, last);
+                b.exit_if(done, |b| b.break_(&[bytes]));
+                let next = b.binary(Binary::Add, at, step);
+                let past = b.compare(Relation::Less, last, next);
+                let past = b.convert(Class::fixed(1), past);
+                let next = b.select_at(Class::Word, past, last, next);
+                b.continue_(&[next]);
+            })[0];
+            b.yield_(&[found]);
+        },
+    )[0]
+}
+
+fn first_byte(b: &mut Builder<'_>, mask: ValueId, bits: u16) -> ValueId {
+    let mask = b.convert(Class::fixed(bits), mask);
+    let bit = b.count(
+        barb::BitCount {
+            count: barb::Count::TrailingZeros,
+            bits,
+        },
+        mask,
+    );
+    b.shift(Class::Word, super::Direction::Down, bit, 3)
+}
+
 /// The index of the first whole word where the scan might stop, or of the
 /// last bytes, fewer than a word.
 fn scan_words(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, word_bits: u16) -> ValueId {
@@ -564,7 +679,7 @@ fn scan_words(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, word_bits: u16) -
     let zero = b.constant(Class::Word, 0);
     b.loop_(&[zero], &[Class::Word], |b, state| {
         let at = state[0];
-        let rest = b.binary(Binary::Sub, bytes, at);
+        let rest = b.binary_at(Class::Word, Binary::Sub, bytes, at);
         let whole = b.constant(Class::Word, word);
         let short = b.compare(Relation::Less, rest, whole);
         b.exit_if(short, |b| b.break_(&[at]));
@@ -611,32 +726,41 @@ fn repeated(b: &mut Builder<'_>, scan: Scan, ones: u64) -> Option<ValueId> {
 /// Whether the word at `at` holds a byte where the scan stops.
 fn stops_in_word(b: &mut Builder<'_>, scan: Scan, at: ValueId, pattern: Pattern) -> ValueId {
     let zero = b.constant(Class::Word, 0);
-    let highs = b.constant(Class::Word, pattern.ones * 0x80);
     let none = match (scan, pattern.word) {
         (Scan::Difference(left, right), _) => {
             let left = word_at(b, left, at);
             let right = word_at(b, right, at);
             b.compare(Relation::Equal, left, right)
         }
-        // A byte of `x` is zero exactly where its high bit is clear in
-        // `(x & lows) + lows | x`.
-        (Scan::Find(start, _, Match::Equal), Some(repeated)) => {
+        (Scan::Find(start, _, kind), Some(key)) => {
             let x = word_at(b, start, at);
-            let x = b.binary(Binary::Xor, x, repeated);
-            let lows = b.constant(Class::Word, pattern.ones * 0x7f);
-            let marked = raised(b, x, lows, pattern.ones);
-            let high = b.binary(Binary::And, marked, highs);
-            b.compare(Relation::Equal, high, highs)
-        }
-        (Scan::Find(start, _, Match::Above), Some(gaps)) => {
-            let x = word_at(b, start, at);
-            let marked = raised(b, x, gaps, pattern.ones);
-            let high = b.binary(Binary::And, marked, highs);
-            b.compare(Relation::Equal, high, zero)
+            let mask = matching_bytes(b, x, kind, key, pattern.ones);
+            b.compare(Relation::Equal, mask, zero)
         }
         (Scan::Find(..), None) => unreachable!("a search has a pattern"),
     };
     b.compare(Relation::Equal, none, zero)
+}
+
+// A zero byte has its high bit clear in (x & lows) + lows | x.
+fn matching_bytes(
+    b: &mut Builder<'_>,
+    x: ValueId,
+    kind: Match,
+    pat: ValueId,
+    ones: u64,
+) -> ValueId {
+    let highs = b.constant(Class::Word, ones * 128);
+    let mask = match kind {
+        Match::Equal => {
+            let x = b.binary(Binary::Xor, x, pat);
+            let lows = b.constant(Class::Word, ones * 127);
+            let marked = raised(b, x, lows, ones);
+            b.binary(Binary::Xor, marked, highs)
+        }
+        Match::Above => raised(b, x, pat, ones),
+    };
+    b.binary(Binary::And, mask, highs)
 }
 
 /// `(x & 0x7f7f…) + added | x`, where no byte of `added` is above 0x7f, so

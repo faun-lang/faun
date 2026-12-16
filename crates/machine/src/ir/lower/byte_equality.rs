@@ -212,6 +212,24 @@ impl Lowering<'_> {
         if lengths.contains(&Some(1)) {
             return compare_one(b, runs, shape);
         }
+        if self.word_bytes >= 4
+            && lengths
+                .into_iter()
+                .flatten()
+                .any(|n| n <= 2 * self.word_bytes)
+        {
+            let runs = if lengths[0].is_some() {
+                runs
+            } else {
+                [right, left]
+            };
+            return compare(b, runs, shape);
+        }
+        // In a loop, reject different lengths before passing two
+        // three-word slices to a shared routine.
+        if self.word_bytes == 8 && lengths == [None, None] && !self.looping.borrow().is_empty() {
+            return compare(b, runs, shape);
+        }
         if runs.iter().any(|run| b.class(run.buffer) == Class::Address) {
             return compare_views(b, runs, shape);
         }

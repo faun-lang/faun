@@ -43,6 +43,9 @@ const AT_FDCWD: u64 = (-100i64).cast_unsigned();
 const RESOLVE_BENEATH: i8 = 0x08;
 const OPEN_HOW_BYTES: u64 = 24;
 const SYS_MMAP: u64 = 9;
+const SYS_MADVISE: u64 = 28;
+const MADV_HUGEPAGE: u64 = 14;
+const HUGE_PAGE_BYTES: i32 = 2 * 1024 * 1024;
 const SYS_RT_SIGACTION: u64 = 13;
 const SIGPIPE: u64 = 13;
 const SIGSET_BYTES: u64 = 8;
@@ -198,6 +201,7 @@ impl System for Linux {
                 out.asm.syscall();
                 out.asm.pop(Reg::R10);
                 out.forget_all();
+                huge_pages(out, Reg::Rdx);
             }
             Operation::Numbered(FILE_SIZE) => {
                 // `fstat` fills a `struct stat` on the stack, and the routine
@@ -290,6 +294,7 @@ impl System for Linux {
                 out.materialize(Reg::R9, 0);
                 out.asm.syscall();
                 out.forget_all();
+                huge_pages(out, Reg::Rsi);
             }
         }
     }
@@ -304,6 +309,34 @@ impl System for Linux {
     fn fma_slot(&self) -> Option<DataId> {
         self.fma
     }
+}
+
+// Advise before the first write, including when a small mapping grows.
+// Linux preserves the arguments across the syscall. Return the mapping
+// even if the kernel declines the hint.
+fn huge_pages(out: &mut Emitter, size: Reg) {
+    let done = out.asm.label();
+    out.asm
+        .alu_immediate(Alu::Compare, size, HUGE_PAGE_BYTES, 64);
+    out.asm.jump_if(Condition::Below, done);
+    out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+    out.asm.jump_if(Condition::Sign, done);
+    for r in [Reg::Rdi, Reg::Rsi, Reg::Rdx] {
+        out.asm.push_reg(r);
+    }
+    out.asm.mov_reg(Reg::Rdi, Reg::Rax, RegisterWidth::Word);
+    if size != Reg::Rsi {
+        out.asm.mov_reg(Reg::Rsi, size, RegisterWidth::Word);
+    }
+    out.materialize(Reg::Rdx, MADV_HUGEPAGE);
+    out.materialize(Reg::Rax, SYS_MADVISE);
+    out.asm.syscall();
+    out.asm.mov_reg(Reg::Rax, Reg::Rdi, RegisterWidth::Word);
+    for r in [Reg::Rdx, Reg::Rsi, Reg::Rdi] {
+        out.asm.pop(r);
+    }
+    out.asm.bind(done);
+    out.forget_all();
 }
 
 /// Ignoring `SIGPIPE` makes a write to a pipe nobody reads return `EPIPE`.

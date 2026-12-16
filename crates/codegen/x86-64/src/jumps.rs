@@ -28,11 +28,57 @@ pub(crate) fn thread(code: &mut Code<Inst>) {
             break;
         }
     }
-    // Dropping a branch leaves only a jump or two to fold and nothing to
-    // copy, because each copied run is already in place.
-    if drop_repeated_compares(code) {
+    if copy_loop_tests(code) | drop_repeated_compares(code) {
         simplify(code);
     }
+}
+
+// Several arms can jump to a common loop test. Copy it once per edge so
+// the next iteration needs just the conditional branch. The exit must
+// transfer control too, since the copy has a different successor.
+fn copy_loop_tests(code: &mut Code<Inst>) -> bool {
+    let mut runs = Vec::new();
+    for (at, &inst) in code.insts().iter().enumerate() {
+        let Inst::Jump {
+            condition: None,
+            target,
+        } = inst
+        else {
+            continue;
+        };
+        if let Some(run) = loop_test(code, target, at) {
+            runs.push((at, run));
+        }
+    }
+    code.copy_runs(&runs);
+    !runs.is_empty()
+}
+
+fn loop_test(code: &Code<Inst>, label: Label, at: usize) -> Option<Range<usize>> {
+    let start = code.position(label)?;
+    let insts = code.insts();
+    compared_registers(*insts.get(start)?)?;
+    let Inst::Jump {
+        condition: Some(_),
+        target,
+    } = *insts.get(start + 1)?
+    else {
+        return None;
+    };
+    if code.position(target)? >= start.min(at) {
+        return None;
+    }
+    let mut exit = start + 2;
+    if matches!(insts.get(exit), Some(Inst::Move { .. })) {
+        exit += 1;
+    }
+    let Inst::Jump {
+        condition: None, ..
+    } = insts.get(exit)?
+    else {
+        return None;
+    };
+    Some(start..exit + 1)
 }
 
 /// The most instructions before a return that are copied, however many
@@ -561,6 +607,43 @@ mod tests {
 
     fn jump(condition: Option<Condition>, target: Label) -> Inst {
         Inst::Jump { condition, target }
+    }
+
+    #[test]
+    fn copies_a_loop_test_only_with_its_exit_jump() {
+        for closed in [false, true] {
+            let mut code = Code::default();
+            let (head, test, exit) = (code.label(), code.label(), code.label());
+            code.bind(head);
+            code.push(Inst::XorSelf { dst: Reg::Rcx });
+            code.push(jump(None, test));
+            code.bind(test);
+            let compare = Inst::AluImmediate {
+                op: Alu::Compare,
+                dst: Reg::Rax,
+                immediate: 1,
+                bits: 64,
+            };
+            code.push(compare);
+            code.push(jump(Some(Condition::Below), head));
+            if closed {
+                code.push(jump(None, exit));
+            }
+            code.bind(exit);
+            code.push(Inst::Return);
+            assert_eq!(copy_loop_tests(&mut code), closed);
+            if closed {
+                assert_eq!(
+                    &code.insts()[1..4],
+                    &[
+                        compare,
+                        jump(Some(Condition::Below), head),
+                        jump(None, exit)
+                    ]
+                );
+                assert_eq!(code.position(exit), Some(7));
+            }
+        }
     }
 
     #[test]

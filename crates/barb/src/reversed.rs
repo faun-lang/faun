@@ -12,6 +12,7 @@
 //! reverses nothing. Started from an empty accumulator it returns the same
 //! list, and every caller must start it so. Enter through [`unreversed`].
 
+mod bounded;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::facts::Recognised;
@@ -33,6 +34,11 @@ pub(crate) fn unreversed(program: &mut Program) {
         .filter_map(|(id, at)| Walk::of(program, &recognised, &callers, id, at))
         .collect();
     for walk in walks {
+        if let Some(caller) = callers.outside(walk.id)
+            && bounded::fuse(program, caller, &walk)
+        {
+            continue;
+        }
         let Some(append) = append(program, &recognised, &walk) else {
             continue;
         };

@@ -220,6 +220,7 @@ fn lowering<'a>(
         takes: demand.takes,
         callees,
         byte_equalities: std::cell::RefCell::default(),
+        byte_tables: std::cell::RefCell::default(),
         stored,
         dense_tags: demand.dense_tags,
         byte_owners: std::cell::RefCell::default(),
@@ -1037,6 +1038,7 @@ struct Lowering<'a> {
     takes: Vec<Vec<bool>>,
     callees: Vec<Callee>,
     byte_equalities: std::cell::RefCell<BTreeMap<super::TypeId, FunctionId>>,
+    byte_tables: std::cell::RefCell<BTreeMap<[u8; 256], super::DataId>>,
     stored: &'a super::data_layout::StoredLists,
     dense_tags: tagged_text::DenseTags,
     byte_views: std::cell::RefCell<BTreeMap<ValueId, stored::ViewOwner>>,
@@ -1290,6 +1292,7 @@ impl Lowering<'_> {
                 })
             })
             .collect();
+        self.skip_misses(b, id, &mut locals);
         if self.facts.skips_common_prefix(id) {
             self.skip_common_prefix(b, self.barb.params(id)[0], &mut locals);
         }

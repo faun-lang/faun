@@ -114,6 +114,7 @@ Str : List(U8).(
   # No bytes give `""`. See `is_utf8` for what fails, and `to_utf8` for the
   # conversion back.
   from_utf8 : List(U8) -> Result(Str, [InvalidUtf8])
+  from_utf8(bytes) if Str.is_ascii(bytes) then Ok(Str(bytes))
   from_utf8(bytes) -> if utf8(bytes, 0, 128, 191) then Ok(Str(bytes)) else Err(InvalidUtf8)
   expect Str.from_utf8([0xc3, 0xa9]) == Ok("é")
   expect Str.from_utf8([0xff]) == Err(InvalidUtf8)

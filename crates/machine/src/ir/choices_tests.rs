@@ -255,3 +255,39 @@ fn chooses_both_limits_of_a_loaded_byte() {
         assert_eq!(returned(&chosen, &[x]), returned(&p, &[x]));
     }
 }
+
+#[test]
+fn selects_a_full_word_product_but_keeps_division_guarded() {
+    for op in [Binary::Mul, Binary::Div] {
+        let (mut p, main) = Program::new_with_params("main", &[("at", Class::Word)]);
+        let table = p.global(&every_byte());
+        p.bind_word(WordWidth::new(64)).unwrap();
+        let class = Class::fixed(64);
+        p.define(main, |b, args| {
+            let result = looped(b, Class::Word, |b| {
+                let x = loaded(b, table, args[0]);
+                let zero = b.constant(Class::fixed(8), 0);
+                let positive = b.compare(Relation::Less, zero, x);
+                let x = b.convert(class, x);
+                let large = b.constant(class, u64::MAX);
+                let chosen = b.if_(
+                    positive,
+                    &[class],
+                    |b| {
+                        let y = b.binary_at(class, op, large, x);
+                        b.yield_(&[y]);
+                    },
+                    |b| b.yield_(&[x]),
+                );
+                b.convert(Class::Word, chosen[0])
+            });
+            b.ret(&[result]);
+        });
+        let chosen = choose(&p);
+        validate(&chosen).unwrap();
+        assert_eq!(selects(&chosen), usize::from(op == Binary::Mul));
+        for x in [0, 2, 255] {
+            assert_eq!(returned(&chosen, &[x]), returned(&p, &[x]));
+        }
+    }
+}

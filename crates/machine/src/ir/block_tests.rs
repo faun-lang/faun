@@ -86,7 +86,7 @@ fn expanding_a_search_keeps_the_result_and_later_values() {
     let bytes = program.global(&[1, 2, 3]);
     program.define(main, |b, _| {
         let start = b.address_of(bytes);
-        let count = b.constant(Class::Word, 3);
+        let count = b.constant(Class::fixed(8), 3);
         let byte = b.constant(Class::fixed(8), 2);
         let found = b
             .block(
@@ -178,5 +178,47 @@ fn copies_a_word_in_one_piece() {
                 .count(),
             1
         );
+    }
+}
+
+#[test]
+fn word_search_finds_the_first_match_including_the_overlapping_tail() {
+    use super::{
+        Class, WordWidth,
+        block::{Block, BlockKind, Match, expand_owned},
+    };
+    for word_bits in [32, 64] {
+        for (kind, bound) in [(Match::Above, 127), (Match::Equal, 255)] {
+            for len in 1..=17 {
+                for first in 0..=len {
+                    let (mut p, main) = Program::new("main");
+                    p.bind_word(WordWidth::new(word_bits)).unwrap();
+                    let mut bytes = vec![42; len];
+                    bytes[first..].fill(255);
+                    let data = p.global(&bytes);
+                    p.define(main, |b, _| {
+                        let start = b.address_of(data);
+                        let count = b.constant(Class::fixed(8), u64::try_from(len).unwrap());
+                        let key = b.constant(Class::fixed(8), bound);
+                        let found = b
+                            .block(Block::new(BlockKind::Find(kind)), &[start, count, key])
+                            .unwrap();
+                        b.ret(&[found]);
+                    });
+                    expand_owned(
+                        &mut p,
+                        Native::Nothing,
+                        Words::Anywhere { word_bits },
+                        barb::Counts::ALL,
+                    );
+                    super::validate(&p).unwrap();
+                    assert_eq!(
+                        returned(&p, word_bits),
+                        BigUint::from(first),
+                        "{kind:?} {word_bits} {len}"
+                    );
+                }
+            }
+        }
     }
 }

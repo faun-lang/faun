@@ -3,7 +3,7 @@
 use barb::{Arm, Atom, Body, CtorId, Expr, ExprId, Operation};
 
 use super::{Callee, Locals, LoweredValue, Lowering, ValueId};
-use crate::ir::Builder;
+use crate::ir::{Binary, Builder, Class, Offset, Width};
 
 const END: u128 = u128::MAX;
 const MAX_TESTS: usize = 24;
@@ -63,7 +63,7 @@ struct ReadDecision<'a, 'b> {
 
 pub(super) fn search(
     lower: &Lowering<'_>,
-    b: &Builder,
+    b: &mut Builder,
     body: Body,
     locals: &Locals,
 ) -> Option<Search> {
@@ -85,7 +85,16 @@ pub(super) fn search(
         has_order: false,
         segments: Vec::new(),
     };
-    read.decision(body, &[Interval { start: 0, end: END }], MAX_TESTS)?;
+    let (choices, arms) = read.question(body, MAX_TESTS)?;
+    if let Some(table) = read.table(b, locals, &choices, &arms) {
+        return Some(table);
+    }
+    read.branches(
+        &choices,
+        arms,
+        &[Interval { start: 0, end: END }],
+        MAX_TESTS,
+    )?;
     let Some(LoweredValue::One(subject)) = locals[read.subject?].as_ref() else {
         return None;
     };
@@ -130,18 +139,87 @@ impl ReadDecision<'_, '_> {
         let Some((choices, arms)) = self.question(body, remaining) else {
             return self.leaf(Leaf { body, level }, within);
         };
+        self.branches(&choices, arms, within, remaining)?;
+        self.bindings.truncate(level - self.base);
+        Some(())
+    }
+
+    // A byte predicate with several disjoint ranges can select either
+    // arm with one load. Only the decision is pure. Keep both arm bodies
+    // behind the branch, including effects and calls back into the loop.
+    fn table(
+        &self,
+        b: &mut Builder,
+        locals: &Locals,
+        choices: &[Choice],
+        arms: &[Arm; 2],
+    ) -> Option<Search> {
+        if choices.len() < 5 || choices.last()?.start > u128::from(u8::MAX) {
+            return None;
+        }
+        let Some(LoweredValue::One(subject)) = locals[self.subject?].as_ref() else {
+            return None;
+        };
+        let level = self.base + self.bindings.len();
+        if !b.class(*subject).fits(Class::fixed(8), b.word())
+            || arms
+                .iter()
+                .any(|arm| self.reads_removed(arm.body, self.base..level))
+        {
+            return None;
+        }
+        let mut bytes = [0u8; 256];
+        for choice in choices {
+            bytes[usize::try_from(choice.start).ok()?..].fill(u8::from(choice.tag == arms[1].ctor));
+        }
+        let subject = self.lookup(b, *subject, bytes);
+        let segments = (0..)
+            .zip(arms)
+            .map(|(start, &Arm { body, .. })| Segment {
+                start,
+                leaf: Leaf { body, level },
+            })
+            .collect();
+        Some(Search {
+            subject,
+            segments,
+            first_split: None,
+        })
+    }
+
+    fn lookup(&self, b: &mut Builder, subject: ValueId, bytes: [u8; 256]) -> ValueId {
+        let data = *self
+            .lower
+            .byte_tables
+            .borrow_mut()
+            .entry(bytes)
+            .or_insert_with(|| b.data(&bytes));
+        let addr = b.address_of(data);
+        let base = b.convert(Class::Word, addr);
+        let index = b.convert(Class::Word, subject);
+        let ptr = b.binary(Binary::Add, base, index);
+        let at = b.convert(Class::Address, ptr);
+        b.load(Width::Byte, at, Offset::Bytes(0))
+    }
+
+    fn branches(
+        &mut self,
+        choices: &[Choice],
+        arms: [Arm; 2],
+        within: &[Interval],
+        remaining: usize,
+    ) -> Option<()> {
         let limit = within.len() + choices.len();
         if limit > MAX_TESTS || self.tests > MAX_TESTS {
             return None;
         }
         // The incoming intervals already exclude every earlier arm that won.
         for arm in arms {
-            let reached = intersect(within, &choices, arm.ctor);
+            let reached = intersect(within, choices, arm.ctor);
             if !reached.is_empty() {
                 self.decision(arm.body, &reached, remaining - 1)?;
             }
         }
-        self.bindings.truncate(level - self.base);
         Some(())
     }
 

@@ -80,7 +80,7 @@ fn step_of(p: &Program, known: &Recognised, id: FnId, step: Arm) -> Option<(Expr
         return None;
     };
     let args = p.atoms(args);
-    if !exhaustive(p, arms)
+    if !super::exhaustive(p, arms)
         || head != local(n)
         || next != id
         || args[0] != local(n + 1)
@@ -109,7 +109,7 @@ fn check(
     let mut descends = false;
     for e in walk::within(p, arm.body) {
         match p.expr(e) {
-            Expr::Match(_, arms) if !exhaustive(p, arms) => return None,
+            Expr::Match(_, arms) if !super::exhaustive(p, arms) => return None,
             Expr::Call(f, args)
                 if known.operations[f.index()].is_none()
                     && known.sequences[f.index()] != Some(SequenceOperation::Length) =>
@@ -130,12 +130,6 @@ fn check(
         }
     }
     Some(())
-}
-
-fn exhaustive(p: &Program, arms: Range) -> bool {
-    p.arms(arms)
-        .first()
-        .is_some_and(|arm| p.ctors(p.ctor(arm.ctor).owner).len() == arms.len())
 }
 
 pub(super) fn fuse(p: &mut Program) {

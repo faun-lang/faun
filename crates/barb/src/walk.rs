@@ -170,3 +170,11 @@ pub(super) fn same_expr(program: &Program, a: ExprId, b: ExprId) -> bool {
         _ => false,
     }
 }
+
+/// Check the possible results reached through tail matches.
+pub(super) fn tails(p: &Program, e: ExprId, test: &mut impl FnMut(ExprId) -> bool) -> bool {
+    match p.expr(e) {
+        Expr::Match(_, arms) => p.arms(arms).iter().all(|a| tails(p, a.body.tail, test)),
+        _ => test(e),
+    }
+}
