@@ -626,6 +626,8 @@ fn composed_recursive_maps_reuse_the_child_slots() {
         "
     ));
     assert_eq!(cost.printed(), "6720");
+    // Only the seven internal nodes have children to visit.
+    assert_eq!(cost.calls_to("transform_children"), 7 * STEPS, "{cost:?}");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
