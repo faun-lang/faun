@@ -5,9 +5,7 @@
 use super::periodic::Window;
 use super::{Analysis, Level};
 use crate::fuse::Saved;
-use crate::{
-    Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, calls, inline, parameter, walk,
-};
+use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, calls, inline, walk};
 use rustc_hash::FxHashMap;
 
 pub(crate) fn lift(program: &mut Program) {
@@ -25,7 +23,7 @@ pub(crate) fn lift(program: &mut Program) {
             && let Some(plan) = Plan::find(program, id, body, &pure, &walks)
             && inline::cost(program, body) <= limit
         {
-            let worker = plan.apply(program, id);
+            let worker = plan.window.apply(program, id, body, plan.result);
             if let Some(reader) = plan.reader(program, id, worker) {
                 readers.insert(id, reader);
             }
@@ -65,11 +63,7 @@ impl Plan {
         }
         let mut analysis = Analysis::new(pure, args.len(), |at| args[at] == local(at));
         let plan = Self::candidate(program, &mut analysis, &path, walks, input, step, back)?;
-        (walk::within(program, body)
-            .filter(|&e| e == plan.window.call)
-            .count()
-            == 1)
-            .then_some(plan)
+        plan.window.is_unique(program, body).then_some(plan)
     }
 
     fn candidate(
@@ -141,19 +135,6 @@ impl Plan {
             self.binding = on.0.index();
             self.result = program.ctor(only.ctor).owner;
         }
-    }
-
-    fn apply(&self, program: &mut Program, id: FnId) -> FnId {
-        let n = program.params(id).len();
-        let worker = program.declare_variant(id, "invariant", |params| {
-            params.push(parameter("saved".to_owned(), self.result));
-        });
-        let body = program.function(id).body().expect("loop body");
-        let entry = self.window.copy(program, body, worker, 0, n);
-        let remaining = self.window.copy(program, body, worker, 1, n);
-        program.replace_body(worker, remaining);
-        program.replace_body(id, entry);
-        worker
     }
 
     fn reader(&self, p: &Program, entry: FnId, worker: FnId) -> Option<Saved> {
