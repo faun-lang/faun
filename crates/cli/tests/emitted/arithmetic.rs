@@ -175,6 +175,33 @@ fn bounded_terms_over_a_list_are_added_as_machine_numbers() {
 }
 
 #[test]
+fn a_sum_returned_beside_a_list_keeps_its_bound() {
+    let source = r#"
+        total : (List(Nat), Nat, List(Nat)) -> (List(Nat), Nat)
+        total([], sum, seen) -> (seen, sum)
+        total([term, *rest], sum, seen) -> total(rest, sum + term.xor(7), seen.append(term))
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          terms = input.stdin.map(.to_nat())
+          (seen, result) = total(terms, 0, [])
+          "${seen.len()} ${result}"
+        )
+        main!(host) -> host.run_stdin!(app)
+    "#;
+    let emitted = Emitted::of(Stage::Target, source);
+    assert_eq!(emitted.calls("nat.add"), 0);
+    let package = support::Package::new("sum-and-list", source);
+    let run = package.compile().run(&[0, 1, 127, 255]);
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "4 381\n");
+
+    let growing = source.replace("term.xor(7)", "sum + term");
+    let emitted = Emitted::of(Stage::Target, &growing);
+    assert!(emitted.calls("nat.add") > 0);
+}
+
+#[test]
 fn list_sum_with_an_unbounded_initial_value_keeps_exact_addition() {
     let source = BYTE_SUM.replace(
         "total(terms, 0).to_str()",

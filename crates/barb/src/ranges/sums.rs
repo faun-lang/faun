@@ -135,14 +135,31 @@ impl Reduction {
             return None;
         }
         let (empty, nonempty) = counted_arms(arms)?;
-        let Kind::Copy(total) = empty.body.tail.kind else {
-            return None;
+        // Fusion can return the total beside another accumulator. Only
+        // the candidate's own updates and the decreasing count matter.
+        let outputs = match &empty.body.tail.kind {
+            Kind::Copy(total) => std::slice::from_ref(total),
+            Kind::Build { args, .. } => args.as_slice(),
+            _ => return None,
         };
-        if total == *count || !counts.get(total).copied()? {
+        outputs
+            .iter()
+            .find_map(|&total| Self::candidate(id, body, counts, nonempty, *count, total))
+    }
+
+    fn candidate(
+        id: usize,
+        body: &Block,
+        counts: &[bool],
+        nonempty: &Arm,
+        count: Var,
+        total: Var,
+    ) -> Option<Self> {
+        if total == count || !counts.get(total).copied()? {
             return None;
         }
         let mut sum = Self {
-            count: *count,
+            count,
             count_limit: Bounds::ANY,
             total,
             steps: Vec::new(),
