@@ -73,6 +73,10 @@ pub(crate) fn expand_owned(program: &mut Program, native: Native, words: Words) 
         if let Some(bytes) = bytes {
             short(b, block, args, words, bytes);
             None
+        } else if block.kind == BlockKind::Equal
+            && let Some(same) = short_equality(b, args, words)
+        {
+            Some(same)
         } else if let Some(shared) = &mut shared
             && matches!(block.kind, BlockKind::Equal | BlockKind::Difference)
         {
@@ -434,6 +438,28 @@ fn equal(b: &mut Builder<'_>, runs: [ValueId; 2], bytes: ValueId, words: Words) 
             b.yield_(&[result]);
         },
     )[0]
+}
+
+// The first and last loads may overlap but neither crosses the end.
+fn short_equality(
+    b: &mut Builder<'_>,
+    [left, right, count]: [ValueId; 3],
+    words: Words,
+) -> Option<ValueId> {
+    let Words::Anywhere { word_bits: 32 | 64 } = words else {
+        return None;
+    };
+    let bytes = b.constant_value(count)?;
+    let (width, size) = piece(bytes, words.bytes())?;
+    let runs = [left, right];
+    let zero = b.constant(Class::Word, 0);
+    let first = equal_at(b, runs, zero, width);
+    if bytes == size {
+        return Some(first);
+    }
+    let end = b.constant(Class::Word, bytes - size);
+    let last = equal_at(b, runs, end, width);
+    Some(b.binary(Binary::And, first, last))
 }
 
 fn equal_at(b: &mut Builder<'_>, runs: [ValueId; 2], at: ValueId, width: Width) -> ValueId {
