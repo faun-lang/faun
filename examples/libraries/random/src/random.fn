@@ -69,7 +69,7 @@ walk : (List(a), Nat, Pcg32) -> (List(a), Pcg32)
 walk(xs, 0, state) -> (xs, state)
 walk(xs, count, state) -> (
   (value, next) = state.next()
-  walk(xs.exchange(count - 1, value.to_nat() % count).ok_or(xs), count - 1, next)
+  walk(xs.swap(count - 1, value.to_nat() % count), count - 1, next)
 )
 
 # Drawing with replacement: `count` choices from `xs`, each from the state

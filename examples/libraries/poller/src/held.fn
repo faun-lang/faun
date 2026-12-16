@@ -8,14 +8,14 @@ Held(a) = List(Result(a, [Missing]))
 
 # The value at `key`, where there is one, and the rest.
 take : (Held(a), Nat) -> (Result(a, [Missing]), Held(a))
-take(values, key) -> values.swap(key, Err(Missing))
+take(values, key) -> values.replace(key, Err(Missing))
 expect take([Ok("a"), Ok("b")], 1) == (Ok("b"), [Ok("a"), Err(Missing)])
 expect take([Ok("a")], 5) == (Err(Missing), [Ok("a")])
 
 # `values` with `value` at `key`. Anything there before it is closed.
 put! : (Held(a), Nat, a) => Held(a) where a.close! : a => {}
 put!(values, key, value) -> (
-  (earlier, kept) = with_room(values, key + 1).swap(key, Ok(value))
+  (earlier, kept) = with_room(values, key + 1).replace(key, Ok(value))
   close_one!(earlier)
   kept
 )
