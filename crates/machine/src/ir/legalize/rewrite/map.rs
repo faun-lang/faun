@@ -197,6 +197,7 @@ impl Pass<'_> {
                 for &value in &map.retained {
                     self.retained(b, self.source.class(value), value);
                 }
+                let saved = self.reload_unchanged(b, walk, slot, &old[3..]);
                 let appended = self.op(
                     b,
                     Op::BufferAppend {
@@ -205,9 +206,40 @@ impl Pass<'_> {
                     },
                     results,
                 );
+                for (value, previous) in saved.into_iter().rev() {
+                    self.values[value.index()].set(Some(previous));
+                }
                 b.yield_(&appended);
             },
         )
+    }
+
+    // Unchanged scalar fields may be needed before recursion and again
+    // only on the copy path. Reload there instead of keeping them live
+    // across every call. The shared source slot cannot be overwritten.
+    fn reload_unchanged(
+        &self,
+        b: &mut Builder,
+        walk: &Walk,
+        slot: Payload,
+        fields: &[ValueId],
+    ) -> Vec<(ValueId, ValueId)> {
+        let layout = self.shapes.packed(walk.map.shape);
+        let mut saved = Vec::new();
+        for (at, &value) in fields.iter().enumerate().skip(3) {
+            if walk.map.unchanged[at]
+                && walk.deferred[at].is_none()
+                && self.source.class(value).is_number()
+            {
+                let index = u32::try_from(at).expect("checked leaf index");
+                let loaded = self.load_leaf(b, value, slot, PackedField { layout, index });
+                let previous = self.values[value.index()]
+                    .replace(Some(loaded))
+                    .expect("a mapped field");
+                saved.push((value, previous));
+            }
+        }
+        saved
     }
 
     fn map_read_deferred(&self, b: &mut Builder, walk: &Walk, slot: Payload) {
