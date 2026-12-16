@@ -41,12 +41,28 @@ pub(super) fn written_where_called(demand: &Demand<'_>, entry: barb::FnId) -> Ve
     program
         .function_ids()
         .zip(hosts)
-        .map(|(id, site)| site.is_some_and(|(caller, _)| !needs_decimal_call(demand, caller, id)))
+        .map(|(id, site)| site.is_some_and(|site| !needs_decimal_call(demand, site, id)))
         .collect()
 }
 
-fn needs_decimal_call(demand: &Demand<'_>, host: barb::FnId, formatter: barb::FnId) -> bool {
-    if demand.routines.word() != 64 || !demand.facts.prepends_decimal(demand.program, formatter) {
+fn needs_decimal_call(
+    demand: &Demand<'_>,
+    (host, expr): (barb::FnId, barb::ExprId),
+    formatter: barb::FnId,
+) -> bool {
+    if !matches!(demand.routines.word(), 32 | 64)
+        || !demand.facts.prepends_decimal(demand.program, formatter)
+    {
+        return false;
+    }
+    // Keep the formatter visible until fronts can replace a short decimal
+    // with a slice of static digits, even if this is its only caller.
+    if let [number, _] = demand.facts.argument_bounds(expr)
+        && matches!(number.high, Some(0..=99))
+    {
+        return true;
+    }
+    if demand.routines.word() != 64 {
         return false;
     }
     let program = demand.program;
