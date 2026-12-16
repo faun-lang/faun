@@ -119,6 +119,13 @@ impl Lowering<'_> {
                 b.constant(self.width(expr), u64::from(self.barb.tag(tag))),
             ));
         }
+        if !self.is_loop_back_edge(expr)
+            && !self.onward.borrow().contains(&expr)
+            && self.width(expr) == Class::fixed(1)
+            && let Some(result) = self.byte_limit_test(b, function, arguments, locals)
+        {
+            return ReturnValue::Value(result);
+        }
         if let Some(result) = self.direct_byte_equality(b, expr, function, arguments, locals) {
             return ReturnValue::Value(result);
         }
