@@ -748,10 +748,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             } => {
                 self.found.built.extend_from_slice(stores);
                 self.found.resets.extend_from_slice(resets);
-                self.result_record = record
-                    .as_ref()
-                    .map(|record| Rc::new(Record::of(record.ctor, record.fields.clone())));
-                self.constant_elements(term.expr);
+                self.result_record = self.constant_record(term.expr, record.as_ref());
                 *value
             }
             Kind::Build {
