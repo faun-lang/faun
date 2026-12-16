@@ -11,15 +11,23 @@ use super::{Code, Reloc};
 use barb::index::Range;
 use faun_machine::targets::code::{self, BranchWidth, Layout};
 
+/// Encode instructions starting on a cache line.
+#[must_use]
+pub fn encode(program: &Allocated) -> Code {
+    encode_at(program, 0)
+}
+
+/// Encode with the image offset of the first instruction.
+///
+/// # Panics
+/// If the code loads a constant [`Allocated::place_constants`] has not put
+/// in the program's data.
 #[expect(
     clippy::too_many_lines,
     reason = "one exhaustive encoding arm per x86 target instruction"
 )]
-/// # Panics
-/// If the code loads a constant [`Allocated::place_constants`] has not put
-/// in the program's data.
 #[must_use]
-pub fn encode(program: &Allocated) -> Code {
+pub fn encode_at(program: &Allocated, base: usize) -> Code {
     let mut asm = RawEncoder::default();
     let mut positions = Vec::with_capacity(program.instructions().len() + 1);
     let mut branches = Vec::new();
@@ -177,21 +185,21 @@ pub fn encode(program: &Allocated) -> Code {
             Inst::FloatBits { op, dst, src } => asm.float_bits(op, dst, src),
             Inst::LoadConstant { dst, .. } => {
                 let constant = inst.constant().expect("a load reads a constant");
-                let step =
+                let rip =
                     asm.rip_operand(&[if constant.bytes == 4 { 0xF3 } else { 0xF2 }], 0x10, dst);
-                data_references.push((step, program.constants().data(constant)));
+                data_references.push((rip, program.constants().data(constant)));
             }
             Inst::FloatWithConstant { float, dst, .. } => {
                 let constant = inst.constant().expect("the operation reads a constant");
                 let prefix = if constant.bytes == 4 { 0xF3 } else { 0xF2 };
-                let step = asm.rip_operand(&[prefix], float_opcode(float.operation), dst);
-                data_references.push((step, program.constants().data(constant)));
+                let rip = asm.rip_operand(&[prefix], float_opcode(float.operation), dst);
+                data_references.push((rip, program.constants().data(constant)));
             }
             Inst::FloatCompareConstant { left, bits, .. } => {
                 let constant = inst.constant().expect("the comparison reads a constant");
                 let prefix: &[u8] = if bits == 64 { &[0x66] } else { &[] };
-                let step = asm.rip_operand(prefix, 0x2E, left);
-                data_references.push((step, program.constants().data(constant)));
+                let rip = asm.rip_operand(prefix, 0x2E, left);
+                data_references.push((rip, program.constants().data(constant)));
             }
             Inst::Divide(width) => asm.divide(width),
             Inst::MultiplyWide => asm.multiply_wide(),
@@ -247,8 +255,8 @@ pub fn encode(program: &Allocated) -> Code {
                 src,
             } => asm.move_if(condition_code(condition), dst, src),
             Inst::LoadDataAddress { dst, data } => {
-                let step = asm.lea_rip(dst);
-                data_references.push((step, data));
+                let rip = asm.lea_rip(dst);
+                data_references.push((rip, data));
             }
             Inst::Call { target } => {
                 let hole = asm.call();
@@ -271,16 +279,17 @@ pub fn encode(program: &Allocated) -> Code {
     let Encoding {
         bytes,
         offsets: raw_positions,
-    } = asm.finish();
+    } = asm.finish(base);
     let functions = program
         .functions()
         .map(|(function, at)| (function, raw_positions[positions[at]]))
         .collect();
     let relocs = data_references
         .into_iter()
-        .map(|(step, data)| Reloc {
-            // The displacement is the last four bytes of the instruction.
-            offset: raw_positions[step + 1] - 4,
+        .map(|(rip, data)| Reloc {
+            // Measured from the instruction's own start: the next one may
+            // have padding before it.
+            offset: raw_positions[rip.step] + rip.at,
             data,
         })
         .collect();
@@ -367,6 +376,52 @@ impl RawInst {
     }
 }
 
+// A short conditional back edge and a straight-line body have fixed size.
+// Keep the branch and its fallthrough address on the header's cache line.
+// The six-step limit is a size heuristic. Padding longer copy and startup
+// loops shifts unrelated code without a consistent throughput gain.
+fn short_loops(insts: &[RawInst]) -> Vec<u8> {
+    let mut lengths = vec![0; insts.len()];
+    let mut start = 0;
+    for (id, inst) in insts.iter().enumerate() {
+        if let RawInst::Jump {
+            cc: Some(_),
+            to: Some(to),
+        } = *inst
+            && (start..id).contains(&to)
+            && id - to < 6
+        {
+            let len = insts[to..=id]
+                .iter()
+                .map(|i| i.len(BranchWidth::Short))
+                .sum::<usize>();
+            if let Ok(len @ ..=32) = u8::try_from(len) {
+                lengths[to] = len;
+            }
+        }
+        if !matches!(inst, RawInst::Fixed(_)) {
+            start = id + 1;
+        }
+    }
+    lengths
+}
+
+fn pad(bytes: &mut Vec<u8>, end: usize) {
+    const NOPS: [&[u8]; 8] = [
+        &[0x90],
+        &[0x66, 0x90],
+        &[0x0f, 0x1f, 0],
+        &[0x0f, 0x1f, 0x40, 0],
+        &[0x0f, 0x1f, 0x44, 0, 0],
+        &[0x66, 0x0f, 0x1f, 0x44, 0, 0],
+        &[0x0f, 0x1f, 0x80, 0, 0, 0, 0],
+        &[0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0],
+    ];
+    while bytes.len() < end {
+        bytes.extend_from_slice(NOPS[(end - bytes.len()).min(NOPS.len()) - 1]);
+    }
+}
+
 #[derive(Default)]
 struct RawEncoder {
     insts: Vec<RawInst>,
@@ -377,6 +432,14 @@ struct RawEncoder {
 struct Encoding {
     bytes: Vec<u8>,
     offsets: Vec<usize>,
+}
+
+/// A step that addresses data relative to RIP, and how far into it the
+/// displacement is.
+#[derive(Clone, Copy)]
+struct RipOperand {
+    step: usize,
+    at: usize,
 }
 
 impl RawEncoder {
@@ -399,12 +462,13 @@ impl RawEncoder {
     ///
     /// The widths are then measured again. A jump only ever widens, so this
     /// settles.
-    fn finish(mut self) -> Encoding {
+    fn finish(mut self, base: usize) -> Encoding {
         self.close();
-        let layout = self.settle_widths();
+        let layout = self.settle_widths(base);
         let at = layout.offsets();
         let mut bytes = Vec::with_capacity(at.last().copied().unwrap_or(0));
         for (id, inst) in self.insts.iter().enumerate() {
+            pad(&mut bytes, at[id]);
             match *inst {
                 RawInst::Fixed(span) => bytes.extend_from_slice(&self.pool[span.range()]),
                 RawInst::Call { to } => {
@@ -432,9 +496,18 @@ impl RawEncoder {
         }
     }
 
-    fn settle_widths(&self) -> Layout {
+    fn settle_widths(&self, base: usize) -> Layout {
+        let loops = short_loops(&self.insts);
+        let align = |id: usize, offset: usize| {
+            let remaining = 64 - base.wrapping_add(offset) % 64;
+            if remaining <= usize::from(loops[id]) {
+                offset + remaining
+            } else {
+                offset
+            }
+        };
         let len = |id: usize, width| self.insts[id].len(width);
-        code::settle(self.insts.len(), len, |at, id| {
+        code::settle_aligned(self.insts.len(), align, len, |at, id| {
             let RawInst::Jump { to, .. } = self.insts[id] else {
                 return false;
             };
@@ -1126,25 +1199,36 @@ impl RawEncoder {
 
     /// The layout fills the displacement, not [`RawEncoder::patch`], so the
     /// caller keeps the returned step.
-    fn lea_rip(&mut self, dst: Reg) -> usize {
+    fn lea_rip(&mut self, dst: Reg) -> RipOperand {
         self.step();
+        let start = self.pool.len();
         // Without `REX.W` the address truncates to 32 bits, which ASLR makes
         // fatal.
         self.rex(RegisterWidth::Word, Some(dst), Reg::Rax);
         self.emit(&[0x8D, (dst.low() << 3) | 5]);
-        self.emit(&[0; 4]);
-        self.insts.len()
+        self.displacement(start)
     }
 
     /// An SSE instruction `0F opcode` reading a RIP-relative address into
     /// `reg`, after its mandatory prefix.
-    fn rip_operand(&mut self, prefix: &[u8], opcode: u8, reg: Reg) -> usize {
+    fn rip_operand(&mut self, prefix: &[u8], opcode: u8, reg: Reg) -> RipOperand {
         self.step();
+        let start = self.pool.len();
         self.emit(prefix);
         self.rex(RegisterWidth::Low32, Some(reg), Reg::Rax);
         self.emit(&[0x0F, opcode, (reg.low() << 3) | 5]);
+        self.displacement(start)
+    }
+
+    /// Ends the step begun at `start` with a RIP-relative displacement for
+    /// the linker to fill in, and says where it is.
+    fn displacement(&mut self, start: usize) -> RipOperand {
+        let at = self.pool.len() - start;
         self.emit(&[0; 4]);
-        self.insts.len()
+        RipOperand {
+            step: self.insts.len(),
+            at,
+        }
     }
 
     /// The packed single forms are a byte shorter than the double ones, and
@@ -1291,6 +1375,90 @@ mod tests {
         let mut instructions = Assembler::default();
         build(&mut instructions);
         encode(&instructions.finish().unwrap()).bytes
+    }
+
+    #[test]
+    fn pads_before_the_header_and_after_the_relocation() {
+        let mut a = Assembler::default();
+        a.load_data_address(Reg::Rax, faun_machine::ir::DataId::at(0));
+        let header = a.label();
+        a.bind(header);
+        a.xor_self(Reg::Rcx);
+        a.jump_if(Condition::NotEqual, header);
+        let program = a.finish().unwrap();
+        let body = [0x31, 0xc9, 0x75, 0xfc];
+        for base in 0..64 {
+            let code = encode_at(&program, base);
+            assert_eq!(code.relocs[0].offset, 3);
+            let start = code.bytes.len() - body.len();
+            let at = (base + 7) % 64;
+            assert_eq!(start, if at >= 60 { 7 + 64 - at } else { 7 });
+            assert_eq!(code.bytes[start..], body);
+        }
+    }
+
+    #[test]
+    fn finds_each_displacement_within_its_own_instruction() {
+        let mut asm = RawEncoder::default();
+        let lea = asm.lea_rip(Reg::Rax);
+        let movsd = asm.rip_operand(&[0xF2], 0x10, Reg::Xmm9);
+        let ucomisd = asm.rip_operand(&[0x66], 0x2E, Reg::Xmm1);
+        let header = asm.here();
+        asm.fixed(&[0x31, 0xc9]);
+        let back = asm.branch(Some(5));
+        asm.patch(back, header);
+        // `lea` is REX.W, 8D, ModR/M; `movsd` adds its prefix and a REX for
+        // xmm9 before 0F 10; `ucomisd` has its prefix but no REX.
+        assert_eq!((lea.at, movsd.at, ucomisd.at), (3, 5, 4));
+        // The loads end at 37 + 24, so the loop is padded onto the next line
+        // and none of them ends where the next instruction starts.
+        let code = asm.finish(37);
+        assert_eq!(code.offsets[header], 27);
+        for rip in [lea, movsd, ucomisd] {
+            let at = code.offsets[rip.step] + rip.at;
+            assert_eq!(code.bytes[at..at + 4], [0; 4]);
+        }
+        assert_eq!(
+            code.bytes[code.offsets[movsd.step]..][..5],
+            [0xF2, 0x44, 0x0F, 0x10, 0x0D]
+        );
+    }
+
+    #[test]
+    fn padding_can_widen_an_enclosing_jump() {
+        let mut asm = RawEncoder::default();
+        let outer = asm.branch(None);
+        asm.fixed(&[0x90; 123]);
+        let header = asm.here();
+        asm.fixed(&[0x31, 0xc9]);
+        let back = asm.branch(Some(5));
+        asm.patch(back, header);
+        let end = asm.here();
+        asm.patch(outer, end);
+        // With a short jump the header would be at 125, requiring padding.
+        // Widening the jump puts it at 128 without any padding.
+        let code = asm.finish(0);
+        assert_eq!(code.bytes[..5], [0xe9, 127, 0, 0, 0]);
+        assert_eq!(code.offsets[header], 128);
+        assert_eq!(code.bytes[128..], [0x31, 0xc9, 0x75, 0xfc]);
+    }
+
+    #[test]
+    fn leaves_larger_and_branching_loops_unpadded() {
+        for count in [1, 6] {
+            let mut asm = RawEncoder::default();
+            let header = asm.here();
+            for _ in 0..count {
+                asm.fixed(&[0x90]);
+            }
+            if count == 1 {
+                let inner = asm.branch(Some(4));
+                asm.patch(inner, inner + 1);
+            }
+            let back = asm.branch(Some(5));
+            asm.patch(back, header);
+            assert_eq!(asm.finish(63).offsets[header], 0);
+        }
     }
 
     #[test]

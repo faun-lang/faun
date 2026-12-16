@@ -5,9 +5,10 @@
 
 Writes site/data.json, which is not committed: the examples, from the
 everyday suite of faun-lang/benchmarks, the flake's `benchmarks` input,
-named in FAUN_BENCHMARKS; and the history, from the counts in
-target/counts. The pages themselves are in site/content, and the standard
-library's are `faun docs`' own, which the justfile writes beside them."""
+named in FAUN_BENCHMARKS; the home page's samples, from this repository's
+examples; and the history, from the counts in target/counts. The pages
+themselves are in site/content, and the standard library's are `faun
+docs`' own, which the justfile writes beside them."""
 
 import json
 import re
@@ -28,6 +29,8 @@ REPOSITORY = "https://github.com/faun-lang/faun"
 BENCHMARKS_SITE = "https://faun-lang.github.io/benchmarks"
 BENCHMARKS_REPOSITORY = "https://github.com/faun-lang/benchmarks"
 SUITE = "everyday"
+# The examples the home page shows, whole and in this order.
+SAMPLES = ("greeting", "fizzbuzz")
 LINK = re.compile(r"(\]\()(?!https?:|#|mailto:)([^)\s]+)(\))")
 
 
@@ -78,6 +81,18 @@ def examples():
     ]
 
 
+def samples():
+    """The home page's programs, from examples/."""
+    return [
+        {
+            "name": f"{name}.fn",
+            "html": highlighted((FAUN / "examples" / f"{name}.fn").read_text(), "faun"),
+            "source": f"{REPOSITORY}/blob/main/examples/{name}.fn",
+        }
+        for name in SAMPLES
+    ]
+
+
 def main():
     if len(sys.argv) != 1:
         raise SystemExit(__doc__)
@@ -90,6 +105,7 @@ def main():
         "repository": REPOSITORY,
         "benchmarks": BENCHMARKS_SITE,
         "examples": examples(),
+        "samples": samples(),
         "history": history(programs),
     }
     (SITE / "data.json").write_text(json.dumps(data, indent=1) + "\n")

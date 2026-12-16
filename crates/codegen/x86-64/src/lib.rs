@@ -27,7 +27,7 @@ use faun_machine::ir::{DataId, FunctionId, Program, RegisterShifts, block};
 use faun_machine::targets::{Instructions, Tuning};
 
 pub use emitter::Emitter;
-pub use encode::encode;
+pub use encode::{encode, encode_at};
 pub use features::{Level, fma_slot};
 pub use machine::{
     Address, Allocated, Alu, Assembler, Bitwise, Condition, IndexedAddress, Inst, MemoryWidth, Reg,
@@ -92,9 +92,23 @@ pub fn generate(
     options: Options,
     system: &mut dyn System,
 ) -> Result<Code, String> {
+    generate_at(program, options, system, 0)
+}
+
+/// [`generate`] for code whose first instruction is at `base` in the image,
+/// so that tiny loops are placed by where they will sit in memory.
+///
+/// # Errors
+/// As [`generate`].
+pub fn generate_at(
+    program: &mut Program,
+    options: Options,
+    system: &mut dyn System,
+    base: usize,
+) -> Result<Code, String> {
     let mut allocated = allocate(program, options, system)?;
     allocated.place_constants(program);
-    Ok(encode(&allocated))
+    Ok(encode_at(&allocated, base))
 }
 
 /// The instructions of [`generate`], before they are bytes.

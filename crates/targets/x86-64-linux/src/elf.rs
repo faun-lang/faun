@@ -300,14 +300,23 @@ fn initialized_bytes(data: &[u8]) -> usize {
         .map_or(0, |at| at + 1)
 }
 
+fn globals_offset(program: &Program) -> usize {
+    // What is only read shares one mapping with the code and the headers.
+    // What is written needs its own, which exists only when something is.
+    let writable = !program.globals().is_empty();
+    let count = 1 + usize::from(writable);
+    // The headers end on a word.
+    usize::from(EHDR_LEN) + usize::from(PHDR_LEN) * count
+}
+
+pub(crate) fn text_offset(program: &Program) -> usize {
+    globals_offset(program) + initialized_bytes(program.globals())
+}
+
 impl Layout {
     fn new(code: &Code, program: &Program) -> Self {
-        // What is only read shares one mapping with the code and the headers.
-        // What is written needs its own, which exists only when something is.
+        let globals = globals_offset(program);
         let writable = !program.globals().is_empty();
-        let count = 1 + usize::from(writable);
-        // The headers end on a word.
-        let globals = usize::from(EHDR_LEN) + usize::from(PHDR_LEN) * count;
         let alignment = code.data_alignment.max(if program.has_runtime_objects() {
             ALIGN
         } else {
@@ -341,7 +350,7 @@ impl Layout {
                 vaddr: len32(globals_at),
             });
         }
-        debug_assert_eq!(segments.len(), count);
+        debug_assert_eq!(segments.len(), 1 + usize::from(writable));
 
         Self {
             text,

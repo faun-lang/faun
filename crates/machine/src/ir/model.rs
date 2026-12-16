@@ -303,7 +303,7 @@ pub enum Direction {
 }
 
 /// Loads zero-extend, and stores write the low bytes of the value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Width {
     Byte,
     Bits16,
