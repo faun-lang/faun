@@ -134,10 +134,13 @@ impl Indexed<'_> {
         let body = p.function(reader).body()?;
         let params = p.params(reader);
         let arity = params.len();
-        let Countdown { count, step, args } = countdown(p, reader, list, body)?;
+        let Countdown { count, step, args } = countdown(p, reader, body)?;
         let args = p.atoms(args);
         let reads = self.list_reads(reader, body, list)?;
-        if reads.reader.length.is_some() || !(2..=3).contains(&reads.drops.len()) {
+        if args[list].0.index() != list
+            || reads.reader.length.is_some()
+            || !(2..=3).contains(&reads.drops.len())
+        {
             return None;
         }
         let start = reads
@@ -183,13 +186,13 @@ fn uninterrupted(p: &Program, body: Body, made: ExprId, call: ExprId) -> bool {
     })
 }
 
-struct Countdown {
-    count: usize,
-    step: Body,
-    args: crate::Range,
+pub(super) struct Countdown {
+    pub count: usize,
+    pub step: Body,
+    pub args: crate::Range,
 }
 
-fn countdown(p: &Program, reader: FnId, list: usize, body: Body) -> Option<Countdown> {
+pub(super) fn countdown(p: &Program, reader: FnId, body: Body) -> Option<Countdown> {
     let params = p.params(reader);
     let arity = params.len();
     let walk::TopMatch {
@@ -212,7 +215,6 @@ fn countdown(p: &Program, reader: FnId, list: usize, body: Body) -> Option<Count
     let args = p.atoms(actual);
     if f != reader
         || args[count].0.index() != arity
-        || args[list].0.index() != list
         || walk::within(p, body)
             .any(|e| e != tail && matches!(p.expr(e),Expr::Call(id,_) if id==reader))
     {
