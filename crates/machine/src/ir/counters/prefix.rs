@@ -90,12 +90,10 @@ impl Reading<'_> {
         let (Op::If { condition, .. }, results) = p.walk(active).last()? else {
             return None;
         };
-        let exit = p.region(active).terminator?;
         if *condition != test
             || self.uses[test.index()] != 1
             || results.is_empty()
-            || exit.exit != Exit::Yield
-            || p.values(exit.values) != results
+            || p.yielded(active)? != results
             || p.region(next).terminator?.exit != Exit::Continue
         {
             return None;
@@ -146,12 +144,7 @@ impl Reading<'_> {
         else {
             return false;
         };
-        let yields = |region, value| {
-            self.source
-                .region(region)
-                .terminator
-                .is_some_and(|t| t.exit == Exit::Yield && self.source.values(t.values) == [value])
-        };
+        let yields = |region, value| self.source.yielded(region) == Some(&[value][..]);
         (limit == left || limit == right) && yields(then_region, left) && yields(else_region, right)
     }
 }

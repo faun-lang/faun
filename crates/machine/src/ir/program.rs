@@ -12,6 +12,7 @@ use barb::index::{Pool, append_range};
 /// The first function must have a body and one word result.
 #[derive(Clone, Debug, Default)]
 pub struct Program {
+    pub(super) chunks: Vec<super::byte_lanes::Chunk>,
     pub(super) layout: Option<super::Layout>,
     /// The target's word, from lowering for one target on; none for a
     /// program built for every target.
@@ -323,6 +324,12 @@ impl Program {
         self.region(region)
             .terminator
             .map_or(&[], |term| self.values(term.values))
+    }
+
+    /// Only a yielding arm supplies values to the enclosing branch.
+    pub(super) fn yielded(&self, region: RegionId) -> Option<&[ValueId]> {
+        let end = self.region(region).terminator?;
+        (end.exit == Exit::Yield).then(|| self.values(end.values))
     }
 
     #[must_use]

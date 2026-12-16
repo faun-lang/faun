@@ -464,10 +464,7 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     let header: Vec<_> = ops.map(|(op, results)| (*op, results.to_vec())).collect();
     let constants = constants(source, &header, arms.step)?;
     let header = without_step_constants(source, &header, condition, arms.exit);
-    let leaves = source
-        .region(arms.step)
-        .terminator
-        .is_some_and(|exit| exit.exit == Exit::Yield);
+    let leaves = source.yielded(arms.step).is_some();
     // A step that neither iterates nor returns ends the program, and the
     // loop written again would have nowhere to leave from.
     if !leaves && !continues(source, arms.step) {
@@ -489,19 +486,12 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
 /// first.
 fn arms(source: &Program, then_region: RegionId, else_region: RegionId) -> Option<LoopArms> {
     let results = |arm: RegionId| {
-        let region = source.region(arm);
-        region
-            .terminator
-            .is_some_and(|exit| exit.exit == Exit::Yield)
-            && region.ops.len() <= MAX_EXIT_OPS
+        source.yielded(arm).is_some()
+            && source.ops(arm).len() <= MAX_EXIT_OPS
             && source.walk(arm).all(|(op, _)| !contains_region(*op))
     };
     let goes_round = |arm: RegionId| {
-        source
-            .region(arm)
-            .terminator
-            .is_none_or(|exit| exit.exit != Exit::Yield)
-            || source.walk(arm).any(|(op, _)| contains_region(*op))
+        source.yielded(arm).is_none() || source.walk(arm).any(|(op, _)| contains_region(*op))
     };
     if results(then_region) && goes_round(else_region) {
         Some(LoopArms {

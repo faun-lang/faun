@@ -432,3 +432,37 @@ fn releases_slot_another_return_fills() {
     assert_eq!(counted(&placed), (0, 2));
     assert_eq!(returned(&placed, placed.entry()), [7u8.into()]);
 }
+
+#[test]
+fn a_repeated_loop_result_moves_one_claim_and_acquires_the_other() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let word = b.shape(&[Class::Word]);
+        let zero = b.constant(Class::Word, 0);
+        let classes = [Class::Buffer(BUFFERS), Class::Buffer(BUFFERS), Class::Word];
+        let result = b.loop_(&[], &classes, |b, _| {
+            let empty = b.buffer_empty(BUFFERS, word);
+            let seven = b.constant(Class::Word, 7);
+            let [list, at] = b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[seven]);
+            b.break_(&[list, list, at]);
+        });
+        let [left, right] = [0, 1].map(|i| {
+            b.buffer_field(
+                Class::Word,
+                word,
+                BufferPosition::new(result[i], result[2]),
+                0,
+            )
+        });
+        let sum = b.binary(Binary::Add, left, right);
+        b.ret(&[sum]);
+    });
+    let placed = place(
+        &p,
+        64,
+        super::natural::Heap::Requested { first_bytes: 1024 },
+    );
+    validate(&placed).unwrap();
+    assert_eq!(counted(&placed), (1, 2));
+    assert_eq!(returned(&placed, placed.entry()), [14u8.into()]);
+}

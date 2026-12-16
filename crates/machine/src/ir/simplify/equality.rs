@@ -5,7 +5,7 @@
 //! being below answers what being different does, the first question adds
 //! nothing, and a processor can seldom guess its answer.
 
-use super::{Exit, Op, Program, RegionId, Relation, Simplify, ValueId};
+use super::{Op, Program, RegionId, Relation, Simplify, ValueId};
 
 impl Simplify<'_> {
     /// The second of `arms`, where a branch on `condition` can always take it:
@@ -44,7 +44,7 @@ impl Simplify<'_> {
                     ..
                 } if asked(condition)
                     && different.is_none()
-                    && yielded(source, not_below) == Some(results) =>
+                    && source.yielded(not_below) == Some(results) =>
                 {
                     different = Some(else_region);
                 }
@@ -60,12 +60,7 @@ impl Simplify<'_> {
         let only_constants = source
             .walk(region)
             .all(|(op, _)| matches!(op, Op::Constant { .. }));
-        let values = yielded(source, region).filter(|_| only_constants)?;
+        let values = source.yielded(region).filter(|_| only_constants)?;
         values.iter().map(|&value| self.number(value)).collect()
     }
-}
-
-fn yielded(source: &Program, region: RegionId) -> Option<&[ValueId]> {
-    let terminator = source.region(region).terminator?;
-    (terminator.exit == Exit::Yield).then(|| source.values(terminator.values))
 }

@@ -44,6 +44,81 @@ const SINGLETON: &str = "
     ";
 
 #[test]
+fn prepending_to_a_counted_byte_builder_uses_one_buffer() {
+    let cost = StepCost::of(
+        "
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> input.stdin.fold(0, |sum, byte| (
+          suffix = List.range(5).map(|i| U8.wrap(i + sum))
+          bytes = [byte, 'a', 'b', *suffix]
+          (sum + bytes.get(sum % 8).ok_or(0).to_nat() + 1) % 1009
+        )).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "253");
+    assert_eq!(cost.allocations(), STEPS, "{cost:?}");
+    assert_eq!(cost.calls_to("seq.reserve"), 0, "{cost:?}");
+}
+
+#[test]
+fn prepends_spend_reserved_slots_only_on_a_private_suffix() {
+    let source = r#"
+        main!(host) -> (
+          n = host.args.len()
+          digits = List.range(5).map(|i| '0' + U8.wrap((i + n) % 10))
+          code = ['a', 'b', *digits]
+          host.println!(Str.from_ascii(code).ok_or(""))
+          host.exit!(0)
+        )
+    "#;
+    let shared = source.replace(
+        "host.exit!",
+        r#"host.println!(Str.from_ascii(['z', *digits]).ok_or(""))
+          host.exit!"#,
+    );
+    let reserve = Pattern::CallPrefix("seq.reserve.");
+    for (text, expected) in [
+        (source, "ab12345\n"),
+        (shared.as_str(), "ab12345\nz12345\n"),
+    ] {
+        let emitted = Emitted::of(Stage::Target, text);
+        assert_eq!(
+            emitted.function("main!").count(reserve) == 0,
+            text == source
+        );
+        let package = support::Package::new("prepend", text);
+        let run = support::run_file(&package.entry(), &[]);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, expected);
+    }
+}
+
+#[test]
+fn short_interpolation_can_wrap_a_counted_builder_in_its_own_buffer() {
+    let source = r#"
+        main!(host) -> (
+          n = host.args.len()
+          digits = List.range(5).map(|i| '0' + U8.wrap((i + n) % 10))
+          code = Str.from_ascii(digits).ok_or("")
+          host.println!("[${code}] sample!")
+          host.exit!(0)
+        )
+    "#;
+    let prefixed = source.replace("ascii(digits)", "ascii(['a', 'b', *digits])");
+    for (text, expected) in [
+        (source, "[12345] sample!\n"),
+        (prefixed.as_str(), "[ab12345] sample!\n"),
+    ] {
+        let emitted = Emitted::of(Stage::Target, text);
+        assert_eq!(emitted.function("main!").calls("seq.small"), 1);
+        let package = support::Package::new("wrapped", text);
+        let run = support::run_file(&package.entry(), &[]);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, expected);
+    }
+}
+
+#[test]
 fn a_byte_joined_to_the_end_is_appended_without_a_temporary() {
     let emitted = Emitted::of(Stage::Claims, SINGLETON);
     let main = emitted.function("main!");
@@ -154,10 +229,90 @@ fn a_join_appends_both_slices_after_the_first_piece() {
 }
 
 #[test]
+fn a_join_reserves_for_the_slice_and_its_separator_together() {
+    for source in [
+        MAPPED_SLICES.replace(r#""!""#, r#""::""#),
+        MAPPED_SLICES.replace(
+            r#".concat("!".to_utf8())).join([])"#,
+            r#").join("::".to_utf8())"#,
+        ),
+    ] {
+        let emitted = Emitted::of(Stage::Target, &source);
+        // At most the initial piece needs the general join helper.
+        let main = emitted.function("main!");
+        let join = Pattern::CallPrefix("seq.join.");
+        assert!(main.count(join) <= 1);
+        let narrow = Emitted::of_target(Stage::Target, "wasm32-wasi", &source);
+        assert!(narrow.function("main!").count(join) >= 2);
+        let program = support::Package::new("separator", &source);
+        let run = program.compile().run(b"\x02\x04ab");
+        assert_eq!(run.status, 0);
+        let expected = if source.contains(".concat(") {
+            "ab::::::::"
+        } else {
+            "ab::::::"
+        };
+        assert_eq!(run.written, expected);
+    }
+}
+
+#[test]
 fn a_join_keeps_a_shortened_piece() {
     let source = MAPPED_SLICES.replace(")).join", ").take(2)).join");
     let code = Emitted::of(Stage::Claims, &source);
     assert_eq!(code.function("main!").count(Pattern::BufferExtend), 2);
+}
+
+const APPEND_DECIMAL: &str = r"
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          bytes = read.ok_or([])
+          n = Nat.from_utf8(bytes).ok_or(0) % 100000
+          digits = n.to_str().to_utf8()
+          joined = bytes.concat(digits)
+          host.stdout.write_all!(joined) is Ok(_) else return host.exit!(1)
+          host.println!(bytes.len().to_str())
+          host.exit!(0)
+        )
+    ";
+
+#[test]
+fn appends_both_widths_of_a_short_decimal() {
+    let source = APPEND_DECIMAL
+        .replace("100000", "100")
+        .replace("println!", "print!");
+    let emitted = Emitted::of(Stage::Target, &source);
+    let main = emitted.function("main!");
+    assert_eq!(main.count(Pattern::CallPrefix("seq.join.")), 0);
+    let package = support::Package::new("short-decimal-append", &source);
+    let program = package.compile();
+    for n in 0..100 {
+        let text = n.to_string();
+        let ran = program.run(text.as_bytes());
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, format!("{text}{text}{}", text.len()));
+    }
+}
+
+#[test]
+fn appends_only_a_whole_decimal_directly() {
+    let source = APPEND_DECIMAL;
+    let emitted = Emitted::of(Stage::Target, source);
+    assert_eq!(emitted.function("main!").calls("seq.decimal_length"), 1);
+    let prefix = source.replace("concat(digits)", "concat(digits.take(1))");
+    let shortened = Emitted::of(Stage::Target, &prefix);
+    assert_eq!(shortened.function("main!").calls("seq.decimal_length"), 0);
+    let package = support::Package::new("appended-decimals", source);
+    let program = package.compile();
+    for n in [0, 9, 10, 99, 100, 999, 1000, 9999, 10000, 99999, 100_000] {
+        let text = n.to_string();
+        let ran = program.run(text.as_bytes());
+        assert_eq!(ran.status, 0);
+        assert_eq!(
+            ran.written,
+            format!("{text}{}{}\n", n % 100_000, text.len())
+        );
+    }
 }
 
 #[test]
@@ -170,18 +325,56 @@ fn bounded_decimals_are_written_in_the_join() {
 }
 
 #[test]
-fn writes_a_decimal_with_a_folded_length_in_the_join() {
-    let source = DECIMAL.replace("input % 1000", "input % 10");
+fn short_pieces_and_a_single_digit_need_no_descriptor_table() {
+    let source = DECIMAL.replace("input % 1000", "input % 10").replace(
+        "input = Nat.from_utf8(host.args.get(1)",
+        "read = host.stdin.read_to_end!()\n      input = Nat.from_utf8(read",
+    );
     let emitted = Emitted::of(Stage::Target, &source);
     let main = emitted.function("main!");
     assert_eq!(main.calls("seq.decimal_length"), 0);
     assert_eq!(main.calls("nat_decimal_onto"), 0);
-    assert_eq!(main.calls("seq.concat_bytes"), 1);
+    assert_eq!(main.calls("seq.concat_bytes"), 0);
+    let package = support::Package::new("fixed-pieces", &source);
+    let program = package.compile();
+    for n in 0..10 {
+        let ran = program.run(n.to_string().as_bytes());
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, format!("[{n} kg; {} units]", n + 1001));
+    }
+}
+
+#[test]
+fn small_decimals_can_share_and_slice_their_digits() {
+    let source = r#"
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          n = Nat.from_utf8(read.ok_or([])).ok_or(0) % 100
+          digits = n.to_str()
+          host.print!(digits)
+          host.print!(Str.from_utf8(digits.to_utf8().take(1)).ok_or(""))
+          host.exit!(0)
+        )
+    "#;
+    for target in ["wasm32-wasi", "x86_64-linux"] {
+        let emitted = Emitted::of_target(Stage::Target, target, source);
+        let main = emitted.function("main!");
+        assert_eq!(main.calls("nat_decimal_onto"), 0);
+        assert_eq!(main.count(Pattern::CallPrefix("seq.reserve.")), 0);
+    }
+    let package = support::Package::new("small-decimals", source);
+    let program = package.compile();
+    for n in 0..100 {
+        let text = n.to_string();
+        let ran = program.run(text.as_bytes());
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, format!("{text}{}", &text[..1]));
+    }
 }
 
 #[test]
 fn a_prefix_shorter_than_the_decimal_keeps_its_formatter() {
-    let source = DECIMAL.replace("input % 1000", "10 + input % 10").replace(
+    let source = DECIMAL.replace("input % 1000", "100 + input % 10").replace(
         "piece = n.to_str()",
         "piece = Str.from_utf8(n.to_str().to_utf8().take(1)).ok_or(\"\")",
     );
@@ -328,6 +521,41 @@ fn a_digit_buffer_with_unproved_bytes_keeps_the_ascii_test() {
         "#,
     );
     assert!(emitted.function("main!").calls("List.all") > 0);
+}
+
+#[test]
+fn a_long_template_copies_repeated_slices_and_writes_two_numbers_directly() {
+    let source = r#"
+        main!(host) -> (
+          seen = host.stdin.read_to_end!()
+          bytes = seen.ok_or([])
+          name = Str.from_utf8(bytes).ok_or("")
+          n = bytes.len() % 1000
+          m = n + 17
+          host.print!("name=${name}, n=${n}, again=${name}, m=${m}.")
+          host.exit!(0)
+        )
+    "#;
+    let emitted = Emitted::of(Stage::Target, source);
+    assert_eq!(emitted.function("main!").calls("seq.concat_bytes"), 0);
+    let package = support::Package::new("mixed-template", source);
+    let compiled = package.compile();
+    for input in ["", "Alice", &"x".repeat(1024)] {
+        let run = compiled.run(input.as_bytes());
+        let length = input.len() % 1000;
+        assert_eq!(run.status, 0);
+        assert_eq!(
+            run.written,
+            format!(
+                "name={input}, n={length}, again={input}, m={}.",
+                length + 17
+            )
+        );
+    }
+
+    let more = source.replace("m=${m}.", "m=${m}. Another ${name}.");
+    let emitted = Emitted::of(Stage::Target, &more);
+    assert_eq!(emitted.function("main!").calls("seq.concat_bytes"), 1);
 }
 
 #[test]
@@ -889,20 +1117,22 @@ fn piece_joined_to_text_with_room_is_written_in_place() {
     assert!(cost.calls_to("seq.after") < STEPS / 10, "{cost:?}");
 }
 
-/// A list of strings holds claims to them, which the routine for room
-/// after it takes for each joined.
 #[test]
-fn list_of_strings_joined_asks_for_room_each_step() {
-    let cost = StepCost::of(
-        "
+fn only_strings_too_long_for_the_slot_need_a_claim_per_step() {
+    let source = r#"
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
-          words = List.range(input.stdin.len()).map(|i| [\"${i % 10}\"])
-          words.fold([], |all, word| all.concat(word)).join(\",\")
+          words = List.range(input.stdin.len()).map(|i| ["${i % 10}"])
+          words.fold([], |all, word| all.concat(word)).join(",")
         )
-        ",
-    );
-    assert!(cost.calls_to("seq.after") >= STEPS, "{cost:?}");
+    "#;
+    let inline = StepCost::of(source);
+    assert!(inline.calls_to("seq.after") < STEPS / 10, "{inline:?}");
+    assert_eq!(inline.calls_to("bounded.own"), 0, "{inline:?}");
+
+    let long = source.replace("${i % 10}", "0123456789abcde${i % 10}");
+    let slices = StepCost::of(&long);
+    assert!(slices.calls_to("seq.after") >= STEPS, "{slices:?}");
 }
 
 #[test]
@@ -958,6 +1188,19 @@ fn splitting_at_a_forward_prefix_shares_the_input() {
     let library = PREFIX.replace("prefix(text, [])", "text.take_while(|x| x != '!')");
     for source in [PREFIX, &library] {
         let package = support::Package::new("prefix", source);
+        let result = support::faun(
+            &["emit", "barb", "--after=slices"],
+            &package.entry(),
+            &[],
+            b"",
+        );
+        assert_eq!(result.status, Some(0));
+        assert!(
+            result
+                .stdout
+                .lines()
+                .any(|line| { line.contains(".prefix_length(") && line.ends_with(" -> Nat =") })
+        );
         for (input, expected) in [
             ("", "\n\n"),
             ("!a", "\n!a\n"),
@@ -1284,4 +1527,157 @@ fn a_private_string_builder_starts_with_its_callers_prefix() {
         assert_eq!(run.status, 0);
         assert_eq!(run.written, expected);
     }
+}
+
+#[test]
+fn seed_only_the_branch_that_builds_a_fresh_list() {
+    let source = r#"
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          input = read.ok_or([])
+          part = if input.len() % 2 == 0 then
+            List.range(input.len()).map(|i| U8.wrap(i + 65))
+          else input.drop(1)
+          host.print!(Str.from_ascii(input.concat(part)).ok_or(""))
+          host.exit!(0)
+        )
+    "#;
+    let package = support::Package::new("seed-branch", source);
+    let program = package.compile();
+    for (input, expected) in [("", ""), ("ab", "abAB"), ("xyz", "xyzyz")] {
+        let ran = program.count_calls(input.as_bytes());
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, expected);
+        if input.len().is_multiple_of(2) {
+            assert_eq!(ran.calls_to("seq.join"), 0);
+        }
+    }
+    let shared = source.replace(
+        "host.exit!",
+        "host.print!(Str.from_ascii(part).ok_or(\"\"))\n          host.exit!",
+    );
+    let package = support::Package::new("seed-shared", &shared);
+    assert_eq!(package.compile().run(b"ab").written, "abABAB");
+}
+
+#[test]
+fn ascii_check_includes_the_initial_bytes_of_a_constant_tuple() {
+    let source = r#"
+        main!(host) -> (
+          (bytes, _) = host.args.len().times(([65], 0), |(xs, n)| (
+            xs.append(U8.wrap(65 + n % 25)), n + 1
+          ))
+          host.println!(Str.from_ascii(bytes).ok_or("bad"))
+          host.exit!(0)
+        )
+    "#;
+    let checks = |source| {
+        let emitted = Emitted::of(Stage::Target, source);
+        emitted.function("main!").count_in_loops(Pattern::Uses(128))
+    };
+    assert_eq!(checks(source), 0);
+    assert!(checks(&source.replace("[65]", "[255]")) > 0);
+}
+
+const PROJECTED_FIELDS: &str = r"
+        Counter : {key: Nat, count: Nat}
+        tick : Counter -> Counter
+        tick(Counter({key, count})) -> Counter({key, count: count + (key % 7)})
+        main!(host) -> (
+          n = host.args.len()
+          xs = List.range(n).map(|k| Counter({key: k + 8, count: 0}))
+          ys = List.range(n).fold(xs, |xs, _| xs.map(tick))
+          host.println!(ys.map(|c| c.count + (c.key % 7)).sum().to_str())
+          host.exit!(0)
+        )
+    ";
+
+#[test]
+fn projects_carried_fields_only_for_agreeing_readers() {
+    for (text, op, calls, answer) in [
+        (PROJECTED_FIELDS.to_owned(), "Nat.mod(", 3, "2\n"),
+        (PROJECTED_FIELDS.replace("% 7", "& 3"), "Nat.and(", 3, "0\n"),
+        (
+            PROJECTED_FIELDS.replace("c.key % 7", "c.key % 5"),
+            "Nat.mod(",
+            2,
+            "4\n",
+        ),
+        (
+            PROJECTED_FIELDS.replace("c.key % 7", "c.key"),
+            "Nat.mod(",
+            1,
+            "9\n",
+        ),
+    ] {
+        let package = support::Package::new("project-field", &text);
+        let result = support::faun(
+            &["emit", "barb", "--after=observed"],
+            &package.entry(),
+            &[],
+            b"",
+        );
+        assert_eq!(result.status, Some(0));
+        let sites = result
+            .stdout
+            .lines()
+            .filter(|line| {
+                line.contains(op)
+                    && (line.ends_with(", 7)") || line.ends_with(", 5)") || line.ends_with(", 3)"))
+            })
+            .count();
+        assert_eq!(sites, calls, "{text}");
+        let run = support::run_file(&package.entry(), &[]);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, answer);
+    }
+}
+
+#[test]
+fn only_skips_the_scan_whose_input_survives() {
+    let package = support::Package::new(
+        "check-forward",
+        r#"
+        clean : Str -> Str
+        clean(s) -> s.split("x").join("y")
+        main!(host) -> (
+          n = host.args.len()
+          digits = List.range(6).map(|k| '0' + U8.wrap((k + n) % 10))
+          code = Str.from_ascii(digits).ok_or("")
+          host.println!(clean(code))
+          host.println!(clean(host.args.get(1).and_then(Str.from_utf8).ok_or("axb")))
+          host.exit!(0)
+        )
+    "#,
+    );
+    let result = support::faun(&["emit", "machine"], &package.entry(), &[], b"");
+    assert_eq!(result.status, Some(0));
+    assert_eq!(result.stdout.matches("call split_into.").count(), 1);
+    let run = support::run_file(&package.entry(), &[]);
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "123456\nayb\n");
+}
+
+#[test]
+fn returning_an_argument_still_runs_effects() {
+    let package = support::Package::new(
+        "effect-forward",
+        r#"
+        import std.host {Host}
+        count! : (Host, Nat, Str) => Str
+        count!(_, 0, text) -> text
+        count!(host, n, text) -> (
+          host.print!("+")
+          count!(host, n - 1, text)
+        )
+        main!(host) -> (
+          result = count!(host, 3, host.args.len().to_str())
+          host.println!(result)
+          host.exit!(0)
+        )
+    "#,
+    );
+    let run = support::run_file(&package.entry(), &[]);
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "+++1\n");
 }

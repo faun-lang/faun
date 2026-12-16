@@ -1702,3 +1702,44 @@ fn a_list_limits_the_walk_even_when_the_caller_lost_its_length() {
     program.functions[0].entry_inputs.as_mut().unwrap()[0] = Bounds::ANY;
     assert_eq!(most(&program), Some(255));
 }
+
+/// x * (x % (d % 256)) / d, with x a full word.
+fn scaled_remainder(denominator: Bounds) -> Bounds {
+    let mut terms = Terms(0);
+    let width = terms.constant(256);
+    let divisor = terms.call(1, vec![1, 2], Some(Operation::Mod));
+    let remainder = terms.call(1, vec![0, 3], Some(Operation::Mod));
+    let product = terms.call(2, vec![4, 0], Some(Operation::Mul));
+    let quotient = terms.call(3, vec![5, 1], Some(Operation::Div));
+    let mut program = remainder_check(denominator);
+    let word = Bounds {
+        low: 0,
+        high: Some(u64::MAX),
+    };
+    program.functions[0].entry_inputs = Some(vec![word, denominator]);
+    program.functions[0].evaluation = Evaluation::Body(Block {
+        statements: statements(vec![width, divisor, remainder, product, quotient], 2),
+        tail: terms.term(Kind::Copy(6)),
+    });
+    program.functions[2].evaluation =
+        Evaluation::Operation(Operation::Mul, ComparisonTags::default());
+    program.functions.push(Function {
+        counts: vec![true, true],
+        entry_inputs: None,
+        evaluation: Evaluation::Operation(Operation::Div, ComparisonTags::default()),
+    });
+    program.terms = terms.0;
+    solve::<Differences<true>>(&program).result_bounds[0].unwrap()
+}
+
+#[test]
+fn scaling_by_a_remainder_needs_the_same_divisor() {
+    let small = Bounds {
+        low: 0,
+        high: Some(255),
+    };
+    assert_eq!(scaled_remainder(small).high, Some(u64::MAX));
+    // When d wraps to zero, x % 0 gives x, so the product may
+    // still be wider than one word after division by d.
+    assert_eq!(scaled_remainder(Bounds::at(256)).high, None);
+}

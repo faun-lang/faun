@@ -96,6 +96,41 @@ struct Walk {
 }
 
 impl Walk {
+    /// For a single run returned on every exit, the caller already
+    /// has its start. Return only the count and take the slice there.
+    fn single(&self, program: &Program) -> bool {
+        if self
+            .changes
+            .values()
+            .any(|c| matches!(c, Change::Restart | Change::Emptiness))
+        {
+            return false;
+        }
+        let body = program.function(self.id).body().expect("a walk has a body");
+        let answer = |id: &ExprId| matches!(self.changes.get(id), Some(Change::Run | Change::Step));
+        let tails = super::flow::tails(program, body);
+        tails.iter().all(answer)
+            && super::walk::within(program, body).filter(answer).count() == tails.len()
+    }
+
+    fn declare(&self, program: &mut Program, count: TypeId) -> (FnId, bool) {
+        let single = self.single(program);
+        let function = if single {
+            let mut params = program.params(self.id).to_vec();
+            params[self.accumulator] = count;
+            let name = format!(
+                "{}.prefix_length",
+                program.name(program.function(self.id).name)
+            );
+            program.declare(&name, &params, count)
+        } else {
+            program.declare_variant(self.id, "counted_runs", |params| {
+                params.push(crate::parameter("taken".to_owned(), count));
+            })
+        };
+        (function, single)
+    }
+
     fn of(program: &Program, recognised: &Recognised, id: FnId) -> Option<Self> {
         let body = program.function(id).body()?;
         let params = program.params(id);
@@ -313,6 +348,7 @@ struct Matched {
 
 /// The walk counting its runs, and what it counts with.
 struct Counted {
+    single: bool,
     function: FnId,
     take: FnId,
     zero: CtorId,
@@ -320,8 +356,8 @@ struct Counted {
 }
 
 impl Counted {
-    /// Declares the counting walk: the walk with where the run starts in
-    /// place of the accumulator, and how many elements it has after them.
+    /// A prefix needs only its count. Multiple runs also carry the start
+    /// of the current run so the walk can take each slice at its end.
     fn for_walk(program: &mut Program, recognised: &Recognised, walk: &Walk) -> Option<Self> {
         let list = walk.list;
         let lengths = recognised.sequence_over(program, SequenceOperation::Length, &[list]);
@@ -349,10 +385,9 @@ impl Counted {
                 )?;
                 Some(super::sequence::write_take(program, list, count, reverse))
             })?;
-        let function = program.declare_variant(walk.id, "counted_runs", |params| {
-            params.push(crate::parameter("taken".to_owned(), count));
-        });
+        let (function, single) = walk.declare(program, count);
         Some(Self {
+            single,
             function,
             take,
             zero,
@@ -364,7 +399,13 @@ impl Counted {
         let arity = program.params(walk.id).len();
         let body = program.function(walk.id).body().expect("a walk has a body");
         let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
-        self.body(program, walk, body, locals, arity + 1)
+        self.body(
+            program,
+            walk,
+            body,
+            locals,
+            program.params(self.function).len(),
+        )
     }
 
     /// Copies `body` of the walk as a body whose first binding takes
@@ -387,6 +428,15 @@ impl Counted {
         copy::close(program, scope, result)
     }
 
+    fn counter(&self, program: &Program, walk: &Walk) -> Atom {
+        let at = if self.single {
+            walk.accumulator
+        } else {
+            program.params(walk.id).len()
+        };
+        Atom(Local::at(at))
+    }
+
     fn expr(
         &self,
         program: &mut Program,
@@ -395,10 +445,12 @@ impl Counted {
         locals: &[Atom],
         scope: &mut Scope,
     ) -> Atom {
-        let arity = program.params(walk.id).len();
         let start = Atom(Local::at(walk.accumulator));
-        let taken = Atom(Local::at(arity));
+        let taken = self.counter(program, walk);
         if matches!(walk.changes.get(&expr), Some(Change::Run)) {
+            if self.single {
+                return taken;
+            }
             let run = self.run(program, start, taken);
             return copy::push(program, scope, run);
         }
@@ -419,6 +471,9 @@ impl Counted {
                 Expr::Con(self.succ, program.terms.store_atoms(std::iter::once(taken)))
             }
             (Some(Change::Step), Expr::Call(_, args)) => {
+                if self.single {
+                    return Expr::Call(self.function, args);
+                }
                 let mut args = program.atoms(args).to_vec();
                 let count = std::mem::replace(&mut args[walk.accumulator], start);
                 args.push(count);
@@ -510,6 +565,13 @@ impl Counted {
     ) -> Expr {
         let none = program.terms.store_atoms(std::iter::empty());
         let zero = copy::push(program, scope, Expr::Con(self.zero, none));
+        if self.single {
+            let start = args[walk.source];
+            args[walk.accumulator] = zero;
+            let call = Expr::Call(self.function, program.terms.store_atoms(args.into_iter()));
+            let taken = copy::push(program, scope, call);
+            return self.run(program, start, taken);
+        }
         args[walk.accumulator] = args[walk.source];
         args.push(zero);
         Expr::Call(self.function, program.terms.store_atoms(args.into_iter()))

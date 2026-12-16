@@ -10,6 +10,7 @@
 //! The machine tier chooses representations.
 
 mod absorbing;
+mod additive;
 mod affine;
 mod arithmetic;
 mod ascii;
@@ -55,6 +56,7 @@ pub mod list_flow;
 mod model;
 mod normalize;
 mod numeric;
+mod observed;
 mod octagon;
 mod once;
 mod optimize;

@@ -55,6 +55,19 @@ fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
     registers.get(use_at).copied()
 }
 
+const VECTORS: [Reg; 10] = [
+    Reg::Xmm0,
+    Reg::Xmm1,
+    Reg::Xmm2,
+    Reg::Xmm3,
+    Reg::Xmm4,
+    Reg::Xmm5,
+    Reg::Xmm6,
+    Reg::Xmm7,
+    Reg::Xmm8,
+    Reg::Xmm9,
+];
+
 /// Operations selected only on x86-64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Extra {
@@ -65,6 +78,7 @@ pub(crate) enum Extra {
     /// constant, such as a negation's exclusive or with the sign bit.
     FloatBits(Bitwise),
     ScaledAdd,
+    ByteMap(usize),
     /// One where the processor has FMA3, from the byte the start wrote.
     FmaAvailable,
 }
@@ -93,6 +107,38 @@ impl Machine for X86<'_> {
     const SCALARS: RegSet = SCALARS;
     const INDEX_DISPLACEMENT: bool = true;
     const SCALED_ADD: Option<Extra> = Some(Extra::ScaledAdd);
+
+    fn byte_map(s: &mut Selector<'_, Self>, block: BlockId, id: usize) -> bool {
+        use faun_machine::ir::byte_lanes::Step;
+        let chunk = &s.source.byte_chunks()[id];
+        let mut args = vec![chunk.index, chunk.dest];
+        // Expand the batch as one instruction so 128- and 256-bit temporaries
+        // cannot be spilled into word slots. Fall back to word operations if
+        // an intermediate would be overwritten before its last read.
+        let mut seen = vec![false; chunk.steps.len()];
+        seen[chunk.stored] = true;
+        for &step in &chunk.steps {
+            let mut repeated = |i: usize| std::mem::replace(&mut seen[i], true);
+            match step {
+                Step::Load(v) => args.push(v),
+                Step::Add(a, b) if repeated(a) || repeated(b) => return false,
+                Step::Shift(_, a, _) if repeated(a) => return false,
+                _ => {}
+            }
+        }
+        // Each load gets one vector. The arithmetic consumes its inputs.
+        if args.len() > VECTORS.len() + 2 || seen.contains(&false) {
+            return false;
+        }
+        s.emit(
+            block,
+            Opcode::Target(Extra::ByteMap(id)),
+            None,
+            &args,
+            Immediate::None,
+        );
+        true
+    }
 
     fn drafted(selector: &mut Selector<'_, Self>) {
         selector
@@ -261,6 +307,7 @@ impl Described for Opcode {
         match self {
             Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
             Self::MultiplyHigh => RegSet::of(&[Reg::Rax]),
+            Self::Target(Extra::ByteMap(_)) => XMMS,
             Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
             Self::Block => RegSet::of(&BLOCK_CLOBBERS),
             // A clock read may call the vDSO's `clock_gettime`, which follows
@@ -282,6 +329,7 @@ impl Described for Opcode {
             Self::OpenAt => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10]),
             Self::Exit => RegSet::of(&[Reg::Rax]),
             Self::Grow => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9]),
+            Self::Target(Extra::ByteMap(_)) => XMMS,
             Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
             Self::Block => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10, Reg::R11]),
             _ => RegSet::EMPTY,
@@ -463,7 +511,13 @@ pub(crate) fn allocate(
     system: &mut dyn System,
 ) -> Result<crate::machine::Allocated, String> {
     let selected = selection::select(source, X86 { system: &*system })?.selected;
-    register_allocate::allocate(&selected, owner_of(source.entry()), options, system)
+    register_allocate::allocate(
+        &selected,
+        source.byte_chunks(),
+        owner_of(source.entry()),
+        options,
+        system,
+    )
 }
 
 #[cfg(test)]

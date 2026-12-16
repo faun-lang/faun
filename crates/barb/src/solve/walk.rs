@@ -20,6 +20,7 @@ use super::{
     Propagation, SPECIALIZATION_BUDGET, WalkResult, started,
 };
 
+mod forwarded;
 mod grid;
 mod list_elements;
 pub(super) use grid::{has_coordinates, reads_coordinates};
@@ -83,6 +84,7 @@ pub(super) fn walk<D: Domain>(
         implied: vec![None; count],
         records: entry.records.iter().map(Shape::record).collect(),
         result_record: None,
+        forwarded: None,
         destructured: Vec::new(),
         result_bounds: &stored.result_shape,
         defined: vec![None; count],
@@ -101,6 +103,7 @@ pub(super) fn walk<D: Domain>(
 #[derive(Clone, Copy, Debug)]
 enum Defined {
     Rest(Var),
+    Element(usize),
     Copy(Var),
     Operation(Operation, Var, Var),
 }
@@ -220,6 +223,8 @@ struct FunctionWalk<'a, D> {
     /// A record is available only when all paths construct it alike.
     records: Vec<Option<Rc<Record>>>,
     result_record: Option<Rc<Record>>,
+    // The identity observed by the current term, consumed by record.
+    forwarded: Option<u16>,
     destructured: Vec<Destructured>,
     result_bounds: &'a [Shape],
     defined: Vec<Option<Defined>>,
@@ -562,6 +567,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                         self.between(level, args[1], None, Some(-1));
                     }
                     (Some(Operation::Div), _) if D::DIRECT_FACTS => {
+                        if let Some(factor) = self.scale_limit(args) {
+                            self.between(level, factor, None, Some(0));
+                        }
                         if let Some((low, high)) = self.midpoint(args) {
                             self.between(level, low, Some(0), None);
                             self.between(level, high, None, Some(-1));
@@ -694,6 +702,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     fn record(&mut self, expr: usize, stored: Bounds) {
         if self.record_terms {
             self.found.written.push(RecordedBounds::Term {
+                from: self.forwarded.take(),
                 expr,
                 bounds: stored,
             });
@@ -747,10 +756,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             } => {
                 self.found.built.extend_from_slice(stores);
                 self.found.resets.extend_from_slice(resets);
-                self.result_record = record
-                    .as_ref()
-                    .map(|record| Rc::new(Record::of(record.ctor, record.fields.clone())));
-                self.constant_elements(term.expr);
+                self.result_record = self.constant_record(term.expr, record.as_ref());
                 *value
             }
             Kind::Build {
@@ -760,6 +766,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 built,
             } => {
                 for (at, &arg) in args.iter().enumerate() {
+                    // Copying an item back to the same field adds no values.
+                    // Counting it again would keep a widened bound alive.
+                    if matches!(self.defined[arg], Some(Defined::Element(source)) if source == slots + at)
+                    {
+                        continue;
+                    }
                     self.found.built.push(SlotBounds {
                         slot: slots + at,
                         bounds: self.state.values[arg],
@@ -995,18 +1007,16 @@ impl<D: Domain> FunctionWalk<'_, D> {
         // propagate them unchanged.
         if called == self.id && self.context.is_none() {
             inputs.from_itself = true;
-            let values = &mut inputs.values;
+
             for (at, &atom) in atoms.iter().enumerate() {
                 // A recursive walk on its own tail introduces no new
                 // elements. Only the other callers supply their range.
                 if matches!(self.defined[atom], Some(Defined::Rest(source)) if source == at)
                     && self.numeric.functions[called].entry_inputs.is_none()
                 {
-                    if inputs.records.len() <= at {
-                        inputs.records.resize(at + 1, None);
-                    }
-                    inputs.records[at] = Some(Rc::new(Record::list(Bounds::NOTHING)));
+                    inputs.set_elements(at, Bounds::NOTHING);
                 }
+                let values = &mut inputs.values;
                 if atom == at {
                     values[at] = Bounds::NOTHING;
                 } else if self.no_more(atom, at) && !values[at].is_nothing() {
@@ -1021,6 +1031,17 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     );
                 }
             }
+        }
+        if let Some(Some(growth)) = self.numeric.growth.get(called) {
+            let at = growth.list;
+            let elements = if inputs.from_itself {
+                Bounds::NOTHING
+            } else {
+                self.elements(atoms[at])
+                    .and_then(|seed| growth.bound(&inputs.values, seed, self.numeric.length))
+                    .unwrap_or(Bounds::ANY)
+            };
+            inputs.set_elements(at, elements);
         }
         inputs
     }
@@ -1146,6 +1167,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             implied: vec![None; count],
             records: entry.records.iter().map(Shape::record).collect(),
             result_record: None,
+            forwarded: None,
             destructured: Vec::new(),
             result_bounds: self.result_bounds,
             defined: vec![None; count],
@@ -1163,6 +1185,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             .bound_ordered_parameters(callee, &entry, &mut taken);
         let WalkResult { computed, found } = walk.finish(body);
         let kept = Rc::new(Kept {
+            forwarded: forwarded::input(body, args.len(), &found.written),
             callee,
             entry,
             read,
@@ -1175,6 +1198,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn record_specialization(&mut self, kept: &Rc<Kept<D>>) -> (Bounds, Option<Rc<Record>>) {
+        self.forwarded = kept.forwarded;
         self.found.parts.push(Rc::clone(kept));
         (kept.computed, kept.found.result_shape.clone())
     }
@@ -1258,6 +1282,40 @@ impl<D: Domain> FunctionWalk<'_, D> {
         })
     }
 
+    // Scaling by a fraction at most one cannot increase a number,
+    // even if the intermediate product overflows a word. A zero
+    // denominator gives zero.
+    fn scale_limit(&self, args: &[Var]) -> Option<Var> {
+        let Some(Defined::Operation(Operation::Mul, a, b)) = self.defined[args[0]] else {
+            return None;
+        };
+        [(a, b), (b, a)].into_iter().find_map(|(numerator, value)| {
+            (self.difference(numerator, args[1]) <= 0 || self.reduced_by(numerator, args[1]))
+                .then_some(value)
+        })
+    }
+
+    // A remainder is below its divisor, and division by zero gives
+    // zero. Look through a wrapping conversion of the denominator
+    // only when its bounds rule out any change, including wrap to zero.
+    fn reduced_by(&self, value: Var, denominator: Var) -> bool {
+        let Some(Defined::Operation(Operation::Mod, _, modulus)) = self.defined[value] else {
+            return false;
+        };
+        if modulus == denominator {
+            return true;
+        }
+        let Some(Defined::Operation(Operation::Mod, original, width)) = self.defined[modulus]
+        else {
+            return false;
+        };
+        original == denominator
+            && self.state.values[original]
+                .high
+                .zip(self.exact[width])
+                .is_some_and(|(high, limit)| u128::from(high) < limit)
+    }
+
     fn midpoint(&self, args: &[Var]) -> Option<(Var, Var)> {
         if self.exact[args[1]] != Some(2) {
             return None;
@@ -1310,7 +1368,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     offset = total;
                     source = from;
                 }
-                Defined::Operation(..) | Defined::Rest(_) => break,
+                Defined::Operation(..) | Defined::Rest(_) | Defined::Element(_) => break,
             }
         }
         (source, offset)
@@ -1394,6 +1452,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let operation = arithmetic.map(|recognized| recognized.operation);
         let bounds = match (operation, sequence) {
             (Some(Operation::Div), _) => {
+                if let Some(factor) = self.scale_limit(args) {
+                    return stored.and(Bounds {
+                        low: 0,
+                        high: self.state.values[factor].high,
+                    });
+                }
                 let Some((low, high)) = self.midpoint(args) else {
                     return stored;
                 };
@@ -1468,6 +1532,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn sequence(&mut self, op: SequenceOperation, stored: &[Bounds]) -> Bounds {
+        if op == SequenceOperation::Take
+            && self.context.is_some()
+            && stored[0].high.is_some_and(|len| len <= stored[1].low)
+        {
+            self.forwarded = Some(0);
+        }
         let counted = match op {
             SequenceOperation::Length | SequenceOperation::Replace => stored[0],
             SequenceOperation::Append => stored[0].up(),
@@ -1708,7 +1778,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     .is_none_or(|bounds| {
                         self.narrow(a, bounds.first) && self.narrow(b, bounds.second)
                     }),
-                    None | Some(Defined::Rest(_)) => true,
+                    None | Some(Defined::Rest(_) | Defined::Element(_)) => true,
                 };
                 if !holds {
                     return false;
@@ -1750,7 +1820,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.implied.resize(self.state.values.len(), None);
         self.records.resize(self.state.values.len(), None);
         self.defined.resize(self.state.values.len(), None);
-        self.remember_tail(on, arm, level);
+        self.remember_list(on, arm, level);
         self.exact.resize(self.state.values.len(), None);
         // Only a tag-valued bound distinguishes constructors.
         match arm.test {

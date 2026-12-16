@@ -194,6 +194,7 @@ const CLEANUP: &[Pass] = &[
     ("unreverse", super::reversed::unreversed),
     ("products", super::unpack::products),
     ("cleanup", super::cleanup::cleanup),
+    ("observed", super::observed::project),
     ("reread", super::normalize::reread),
 ];
 

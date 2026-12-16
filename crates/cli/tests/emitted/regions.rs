@@ -273,6 +273,14 @@ const PARSER: &str = "
     value(Group(inner)) -> value(inner)
     value(Add(a, b)) -> value(a) + value(b)
 
+    # The weight depends on the path from the root, so the parser must
+    # return a tree before this reader can evaluate it.
+    weighted : (Expr, U32) -> U32
+    weighted(Number(n), by) -> n * by
+    weighted(Negate(inner), by) -> 100 - weighted(inner, by + 1)
+    weighted(Group(inner), by) -> weighted(inner, by)
+    weighted(Add(a, b), by) -> weighted(a, by) + weighted(b, by)
+
     app : {stdin: List(U8), *} -> Str
     app(input) -> input.stdin.fold(0, |sum, byte| sum + step(byte)).to_str()
 ";
@@ -290,7 +298,7 @@ fn parsed_tree_is_built_in_a_region() {
         "
         step : U8 -> U32
         step(byte) -> sum({WHOLE}) is (
-          Ok((expr, [])) then value(expr)
+          Ok((expr, [])) then weighted(expr, 1)
           _ then 0
         )
         "
@@ -298,7 +306,31 @@ fn parsed_tree_is_built_in_a_region() {
     assert_eq!(cost.calls_to("region.bump"), 9 * STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("region.release"), STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("cell.release"), 0, "{cost:?}");
-    assert_eq!(cost.printed(), "20000");
+    assert_eq!(cost.printed(), "19000");
+}
+
+/// With only the fold reading the result, even a failed parse
+/// needs no region for a partial tree.
+#[test]
+fn single_reader_fuses_the_parse_and_fold() {
+    for (text, expected) in [
+        (WHOLE, "20000"),
+        ("[byte + '1', '+', '-', '(', '2', '+', '3']", "200"),
+    ] {
+        let cost = parser_program(&format!(
+            "
+            step : U8 -> U32
+            step(byte) -> sum({text}) is (
+              Ok((expr, [])) then value(expr)
+              _ then 1
+            )
+            "
+        ));
+        assert_eq!(cost.printed(), expected);
+        assert_eq!(cost.calls_to("region.bump"), 0, "{cost:?}");
+        assert_eq!(cost.calls_to("cell.release"), 0, "{cost:?}");
+        assert!(cost.calls_to("factor.fold") >= STEPS, "{cost:?}");
+    }
 }
 
 /// The text ends inside the group, after four nodes are built. The caller
@@ -309,7 +341,7 @@ fn failed_parse_frees_its_partial_tree() {
         "
         step : U8 -> U32
         step(byte) -> sum([byte + '1', '+', '-', '(', '2', '+', '3']) is (
-          Ok((expr, _)) then value(expr)
+          Ok((expr, _)) then weighted(expr, 1)
           Err(_) then 1
         )
         ",
@@ -681,4 +713,68 @@ fn digit_scan_read_twice_keeps_ordinary_storage() {
     assert_eq!(called.status, 0);
     assert_eq!(called.written.trim(), "165");
     assert_eq!(called.calls_to("destination.scratch"), 0, "{called:?}");
+}
+
+fn two_folds() -> String {
+    format!(
+        r"{FOREST}
+        size : Form -> Nat
+        size(Number(_)) -> 1
+        size(Nested(xs)) -> 1 + xs.map(size).sum()
+
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          text = read.ok_or([])
+          forest(text, []) is Ok(forms) else return host.exit!(1)
+          host.println!(forms.map(size).sum().to_str())
+          host.println!(forms.len().to_str())
+          host.println!(forms.map(weight).sum().to_str())
+          host.exit!(0)
+        )
+        "
+    )
+}
+
+#[test]
+fn private_forest_computes_both_sums_and_the_top_level_length() {
+    let program = support::Package::new("forest-sums", &two_folds());
+    let compiled = program.compile();
+    for (text, expected) in [
+        ("", "0\n0\n0\n"),
+        ("()", "1\n1\n1\n"),
+        ("(a(b))c", "5\n2\n296\n"),
+        ("a()b", "3\n3\n196\n"),
+    ] {
+        let called = compiled.count_calls(text.as_bytes());
+        assert_eq!(called.status, 0);
+        assert_eq!(called.written, expected);
+        assert_eq!(called.calls_to("destination.bump"), 0, "{called:?}");
+        assert_eq!(called.calls_to("cell.take"), 0, "{called:?}");
+    }
+    let failed = compiled.count_calls(b"a(b");
+    assert_eq!(failed.status, 1);
+    assert_eq!(failed.written, "");
+    assert_eq!(failed.calls_to("destination.bump"), 0);
+}
+
+#[test]
+fn extra_forest_observations_still_see_the_original_items() {
+    let source = two_folds();
+    let first = source.replace(
+        "host.exit!(0)",
+        r"
+          first = forms.first() is (
+            Ok(Number(n)) then n
+            _ then 0
+          )
+          host.println!(first.to_str())
+          host.exit!(0)",
+    );
+    let lengths = source.replace("1 + xs.map(size).sum()", "xs.len() + xs.map(size).sum()");
+    for (program, expected) in [(first, "5\n2\n296\n97\n"), (lengths, "6\n2\n296\n")] {
+        let package = support::Package::new("observed-forest", &program);
+        let called = support::run_counting_calls(&package.entry(), b"a(b(c))");
+        assert_eq!(called.status, 0);
+        assert_eq!(called.written, expected);
+    }
 }

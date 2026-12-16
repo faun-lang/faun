@@ -411,6 +411,12 @@ impl ConcatFormat {
         self.0 & Self::SIGNED != 0
     }
 
+    /// Upper bound for a result shorter than 256 bytes.
+    pub(super) fn short_limit(self) -> Option<u8> {
+        let bits = self.0 >> Self::WIDTH_SHIFT;
+        (bits <= u8::BITS).then(|| u8::MAX >> (u8::BITS - bits))
+    }
+
     pub(super) fn needs_length_check(self, bits: u16) -> bool {
         self.0 >> Self::WIDTH_SHIFT > u32::from(bits)
     }

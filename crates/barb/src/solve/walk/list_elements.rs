@@ -2,16 +2,35 @@ use std::rc::Rc;
 
 use crate::Bounds;
 use crate::facts::SequenceOperation;
-use crate::numeric::{Arm, Built, Field, Test, Var};
+use crate::list_elements::Elements;
+use crate::numeric::{Arm, Built, ConstructorBounds, Field, Test, Var};
 use crate::octagon::Domain;
 
 use super::{Defined, FunctionWalk, Record};
 
 impl<D: Domain> FunctionWalk<'_, D> {
-    pub(super) fn constant_elements(&mut self, expr: usize) {
-        if let Some(Some(bounds)) = self.numeric.list_elements.constants.get(expr) {
-            self.result_record = Some(Rc::new(Record::list(*bounds)));
-        }
+    pub(super) fn constant_record(
+        &self,
+        expr: usize,
+        record: Option<&ConstructorBounds>,
+    ) -> Option<Rc<Record>> {
+        let elements = self
+            .numeric
+            .list_elements
+            .constants
+            .get(expr)
+            .and_then(Option::as_ref);
+        Some(Rc::new(match elements {
+            Some(Elements::List(bounds)) => Record::list(*bounds),
+            Some(Elements::Fields(fields)) => {
+                let r = record?;
+                Record::of_fields(r.ctor, r.fields.clone(), fields.clone())
+            }
+            None => {
+                let r = record?;
+                Record::of(r.ctor, r.fields.clone())
+            }
+        }))
     }
 
     pub(super) fn built_record(&self, ctor: usize, built: &Built, args: &[Var]) -> Record {
@@ -88,7 +107,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    pub(super) fn remember_tail(&mut self, on: Var, arm: &Arm, level: usize) {
+    pub(super) fn remember_list(&mut self, on: Var, arm: &Arm, level: usize) {
         if let Test::Step(rest) = arm.test
             && self
                 .numeric
@@ -98,6 +117,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 .is_some_and(Option::is_some)
         {
             self.defined[level + rest] = Some(Defined::Rest(on));
+            let item = 1 - rest;
+            if let Field::Slot { slot, .. } = arm.fields[item].field {
+                self.defined[level + item] = Some(Defined::Element(slot));
+            }
         }
     }
 
@@ -130,5 +153,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
         } else {
             self.elements(local)
         }
+    }
+}
+
+impl<D> super::CallInputs<D> {
+    pub(super) fn set_elements(&mut self, at: usize, elements: Bounds) {
+        if self.records.len() <= at {
+            self.records.resize(at + 1, None);
+        }
+        self.records[at] = Some(Rc::new(Record::list(elements)));
     }
 }

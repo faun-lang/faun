@@ -578,11 +578,7 @@ const fn pure(op: &Op) -> bool {
 /// work, and leaves only to what follows it.
 fn is_pure(source: &Program, op: &Op) -> bool {
     let answers = |region: RegionId| {
-        source
-            .region(region)
-            .terminator
-            .is_some_and(|leaving| leaving.exit == Exit::Yield)
-            && source.ops(region).iter().all(|op| is_pure(source, op))
+        source.yielded(region).is_some() && source.ops(region).iter().all(|op| is_pure(source, op))
     };
     match *op {
         Op::If {

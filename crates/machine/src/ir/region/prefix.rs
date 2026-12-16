@@ -226,11 +226,10 @@ impl Scan<'_> {
         regions(p, self.body)
             .filter(|id| !checked.contains(id))
             .all(|id| {
-                p.region(id).terminator.is_some_and(|t| {
-                    t.exit == Exit::Yield
-                        && p.values(t.values)
-                            .iter()
-                            .all(|&v| p.class(v).is_number() && v != first && v != append[1])
+                p.yielded(id).is_some_and(|values| {
+                    values
+                        .iter()
+                        .all(|&v| p.class(v).is_number() && v != first && v != append[1])
                 })
             })
             && !p

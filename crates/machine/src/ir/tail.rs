@@ -320,12 +320,7 @@ impl Lent {
     /// A branch's result is lent where every arm yielding one yields a lent
     /// value in its place.
     fn branch(&mut self, p: &Program, arms: [RegionId; 2], results: &[ValueId]) {
-        let yielded: Vec<&[ValueId]> = arms
-            .into_iter()
-            .filter_map(|arm| p.region(arm).terminator)
-            .filter(|t| t.exit == Exit::Yield)
-            .map(|t| p.values(t.values))
-            .collect();
+        let yielded: Vec<&[ValueId]> = arms.into_iter().filter_map(|arm| p.yielded(arm)).collect();
         for (place, &result) in results.iter().enumerate() {
             self.0[result.index()] =
                 !yielded.is_empty() && yielded.iter().all(|values| self.is(values[place]));

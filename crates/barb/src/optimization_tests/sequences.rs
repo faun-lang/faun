@@ -2103,3 +2103,102 @@ fn a_later_fold_can_use_a_literal_seed_but_cannot_depend_on_the_write() {
         }
     }
 }
+
+#[test]
+fn leaves_only_the_last_write_at_the_same_position() {
+    for (second, keep_clear) in [(1, false), (2, false), (1, true)] {
+        let (mut p, w) = walks();
+        let put = crate::sequence::write_replace(&mut p, w.list, w.nat);
+        let update = p.declare("update", &[w.list, w.nat, w.nat], w.list);
+        p.define(update, |b, args| {
+            let cleared = b.call(put, &[args[0], args[1], args[2]]);
+            let value = if keep_clear {
+                b.call(w.total, &[args[0], args[2]])
+            } else {
+                b.call(w.add, &[args[1], args[2]])
+            };
+            b.call(put, &[cleared, args[second], value])
+        });
+        crate::fixture::enter(&mut p, &[update]);
+        validate(&p).unwrap();
+        crate::normalize::simplify(&mut p);
+        crate::cleanup::cleanup(&mut p);
+        validate(&p).unwrap();
+        let writes = callees(&p, update)
+            .into_iter()
+            .filter(|&f| f == put)
+            .count();
+        assert_eq!(writes, if second == 1 && !keep_clear { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn keeps_the_clear_before_growing_the_old_element() {
+    let (mut p, w) = walks();
+    let groups = p.declare_type("Groups");
+    p.define_type(
+        groups,
+        &[
+            constructor("Empty", &[]),
+            constructor("More", &[w.list, groups]),
+        ],
+    );
+    let put = crate::sequence::write_replace(&mut p, groups, w.nat);
+    let update = p.declare("update", &[groups, w.nat], groups);
+    p.define(update, |b, args| {
+        b.match_(args[0], groups, |b, _, fields| {
+            if fields.is_empty() {
+                return args[0];
+            }
+            let zero = b.con(w.zero, &[]);
+            let empty = b.con(w.nil, &[]);
+            let cleared = b.call(put, &[args[0], zero, empty]);
+            let grown = b.con(w.cons, &[args[1], fields[0]]);
+            b.call(put, &[cleared, zero, grown])
+        })
+    });
+    crate::fixture::enter(&mut p, &[update]);
+    validate(&p).unwrap();
+    crate::normalize::simplify(&mut p);
+    crate::cleanup::cleanup(&mut p);
+    validate(&p).unwrap();
+    assert_eq!(callees(&p, update), [put, put]);
+}
+
+#[test]
+fn reversals_are_eliminated_independently_for_each_empty_seed() {
+    for seeded in [false, true] {
+        let (mut p, w) = walks();
+        let pair = p.declare_type("Pair");
+        p.define_type(pair, &[constructor("Pair", &[w.list, w.list])]);
+        let both = p.ctor_at(pair, 0);
+        let build = p.declare("build", &[w.list; 3], pair);
+        p.define(build, |b, args| {
+            b.match_(args[0], w.list, |b, c, f| {
+                if c == w.nil {
+                    let empty = b.con(w.nil, &[]);
+                    let left = b.call(w.reverse, &[args[1], empty]);
+                    let right = b.call(w.reverse, &[args[2], empty]);
+                    return b.con(both, &[left, right]);
+                }
+                let left = b.con(w.cons, &[f[0], args[1]]);
+                let right = b.con(w.cons, &[f[0], args[2]]);
+                b.call(build, &[f[1], left, right])
+            })
+        });
+        let entry = p.declare("start", &[w.list], pair);
+        p.define(entry, |b, x| {
+            let empty = b.con(w.nil, &[]);
+            let seed = if seeded { x[0] } else { empty };
+            b.call(build, &[x[0], empty, seed])
+        });
+        p.set_entry(entry);
+        let original = p.clone();
+        crate::reversed::unreversed(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(super::calls_to(&p, build, w.reverse), usize::from(seeded));
+        let input = vec![w.list_of(&p, &[1, 3, 2])];
+        let expected = run(&original, entry, input.clone(), &mut vec![]);
+        assert_eq!(run(&p, entry, input, &mut vec![]), expected);
+    }
+}

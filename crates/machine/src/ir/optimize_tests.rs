@@ -1631,3 +1631,151 @@ fn nonempty_suffix_proves_the_write_index_is_in_bounds() {
         assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
     }
 }
+
+fn between(x: u64, trace: bool, ask: Option<u64>) -> Program {
+    let (mut p, main) = test_support::program("main");
+    let note = p.external("note", &[Class::Word], Returns::Values(&[]));
+    p.define(main, |b, _| {
+        let value = opaque(b, x);
+        let first = b.constant(Class::Word, 48);
+        let below = b.compare(Relation::Less, value, first);
+        let no = b.constant(BIT, 0);
+        let yes = b.constant(BIT, 1);
+        let result = b.if_(
+            below,
+            &[BIT],
+            |b| b.yield_(&[no]),
+            |b| {
+                if trace {
+                    b.call(note, &[value]);
+                }
+                let last = b.constant(Class::Word, 57);
+                let above = b.compare(Relation::Less, last, value);
+                let inside = b.if_(above, &[BIT], |b| b.yield_(&[no]), |b| b.yield_(&[yes]));
+                b.yield_(&inside);
+            },
+        );
+        let answer = if let Some(expected) = ask {
+            let tag = b.constant(BIT, expected);
+            let test = b.compare(Relation::Equal, result[0], tag);
+            arms(b, test)
+        } else {
+            b.convert(Class::Word, result[0])
+        };
+        b.ret(&[answer]);
+    });
+    p
+}
+
+#[test]
+fn interval_keeps_endpoints_and_guarded_effects() {
+    for n in [0, 47, 48, 49, 57, 58, 255] {
+        let held = settled(&between(n, false, None));
+        assert_eq!(count(&held, is_if), 0);
+        assert_eq!(
+            returns(&held),
+            BigUint::from(u8::from((48..=57).contains(&n)))
+        );
+    }
+    let kept = optimize(&between(49, true, None));
+    assert_eq!(count(&kept, |op| matches!(op, Op::Call { .. })), 1);
+    assert!(count(&kept, is_if) > 0);
+}
+
+#[test]
+fn branches_on_the_new_interval_in_one_pass() {
+    for n in [47, 48, 57, 58] {
+        for tag in [0, 1] {
+            let p = between(n, false, Some(tag));
+            let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+            let held = super::prune::prune(&held);
+            assert_eq!(returns(&held), returns(&p));
+            assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
+        }
+    }
+}
+
+fn choice(index: u64, width: u16, traced: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    let note = p.external("note", &[], Returns::Values(&[]));
+    p.define(main, |b, _| {
+        let ty = Class::fixed(width);
+        let held = opaque(b, index);
+        let key = b.convert(Class::fixed(2), held);
+        let answers = [11, 4, 0, 9].map(|x| b.constant(ty, x));
+        let [zero, one, two] = [0, 1, 2].map(|n| b.constant(Class::Word, n));
+        let first = b.compare(Relation::Equal, key, zero);
+        let value = b.if_(
+            first,
+            &[ty],
+            |b| b.yield_(&answers[..1]),
+            |b| {
+                if traced {
+                    b.call(note, &[]);
+                }
+                let second = b.compare(Relation::Equal, key, one);
+                let value = b.if_(
+                    second,
+                    &[ty],
+                    |b| b.yield_(&answers[1..2]),
+                    |b| {
+                        let third = b.compare(Relation::Equal, key, two);
+                        let value = b.if_(
+                            third,
+                            &[ty],
+                            |b| b.yield_(&answers[2..3]),
+                            |b| b.yield_(&answers[3..]),
+                        );
+                        b.yield_(&value);
+                    },
+                );
+                b.yield_(&value);
+            },
+        );
+        let answer = b.convert(Class::Word, value[0]);
+        b.ret(&[answer]);
+    });
+    p
+}
+
+#[test]
+fn packs_only_pure_choices_that_fit_a_word() {
+    for index in 0..4 {
+        for width in [1, 4] {
+            let held = settled(&choice(index, width, false));
+            assert_eq!(count(&held, is_if), 0);
+        }
+    }
+    let wide = settled(&choice(1, 8, false));
+    assert!(count(&wide, is_if) > 0);
+    let traced = optimize(&choice(0, 4, true));
+    assert_eq!(count(&traced, |op| matches!(op, Op::Call { .. })), 1);
+}
+
+#[test]
+fn forwards_only_unchanged_scalar_fields() {
+    for cond in [0, 1] {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let flag = b.constant(Class::Word, cond);
+            let x = b.constant(Class::Word, 7);
+            let y = b.constant(Class::Word, 9);
+            let pair = b.if_(
+                flag,
+                &[Class::Word; 2],
+                |b| b.yield_(&[x, y]),
+                |b| b.yield_(&[x, x]),
+            );
+            let sum = b.binary(Binary::Add, pair[0], pair[1]);
+            b.ret(&[sum]);
+        });
+        let result = super::prune::prune(&p);
+        assert_eq!(returns(&result), returns(&p));
+        let body = result.function(main).body().unwrap();
+        let (_, outputs) = result
+            .walk(body)
+            .find(|(op, _)| matches!(op, Op::If { .. }))
+            .unwrap();
+        assert_eq!(outputs.len(), 1);
+    }
+}

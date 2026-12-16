@@ -81,6 +81,7 @@ pub(super) struct Solution {
     pub result_bounds: Vec<Option<Bounds>>,
     pub slots: Vec<Option<Bounds>>,
     pub exact_differences: Vec<bool>,
+    pub forwarded: Vec<Option<u16>>,
     /// Visits are counted during widening.
     #[cfg(test)]
     pub walks: Vec<usize>,
@@ -213,9 +214,8 @@ fn finished<D: Domain>(
     last: LastWalk,
 ) -> Option<Solution> {
     let mut arguments = vec![Vec::new(); numeric.terms];
-    let mut apart = Vec::new();
-    let mut differences = vec![None; numeric.terms];
-    let mut fresh = Vec::new();
+    let (mut apart, mut fresh) = (Vec::new(), Vec::new());
+    let mut proofs = vec![Proof::default(); numeric.terms];
     for at in 0..numeric.functions.len() {
         let cached = plan.final_walk(at, stored, last);
         let walked;
@@ -238,7 +238,7 @@ fn finished<D: Domain>(
         if last == LastWalk::Checked && !stored.holds(plan, at, result.computed, &result.found) {
             return None;
         }
-        record_differences(&mut differences, &result.found.written);
+        record_proofs(&mut proofs, &result.found.written);
     }
     let (parameter_bounds, result_bounds) = summaries(plan, stored, apart);
     Some(Solution {
@@ -248,7 +248,8 @@ fn finished<D: Domain>(
         parameter_bounds,
         result_bounds,
         slots: std::mem::take(&mut stored.fields),
-        exact_differences: exact_differences(differences),
+        exact_differences: proofs.iter().map(|p| p.difference == Some(true)).collect(),
+        forwarded: proofs.iter().map(|p| p.from).collect(),
         #[cfg(test)]
         walks: plan.walks.take(),
     })
@@ -270,17 +271,31 @@ fn record_arguments(arguments: &mut [Vec<Bounds>], passed: &[Argument]) {
     }
 }
 
-fn exact_differences(differences: Vec<Option<bool>>) -> Vec<bool> {
-    differences
-        .into_iter()
-        .map(|fact| fact == Some(true))
-        .collect()
+#[derive(Clone, Copy, Default)]
+struct Proof {
+    difference: Option<bool>,
+    seen: bool,
+    from: Option<u16>,
 }
-
-fn record_differences(stored: &mut [Option<bool>], found: &[RecordedBounds]) {
+// Keep an identity only when every context that reaches the same
+// expression proves the same argument. A general call counts too.
+fn record_proofs(proofs: &mut [Proof], found: &[RecordedBounds]) {
     for &record in found {
-        if let RecordedBounds::Difference { expr, exact } = record {
-            stored[expr] = Some(stored[expr].unwrap_or(true) && exact);
+        match record {
+            RecordedBounds::Difference { expr, exact } => {
+                let fact = &mut proofs[expr].difference;
+                *fact = Some(fact.unwrap_or(true) && exact);
+            }
+            RecordedBounds::Term { expr, from, .. } => {
+                let proof = &mut proofs[expr];
+                if !proof.seen {
+                    proof.from = from;
+                    proof.seen = true;
+                } else if proof.from != from {
+                    proof.from = None;
+                }
+            }
+            RecordedBounds::Scrutinee { .. } => {}
         }
     }
 }
@@ -875,6 +890,7 @@ impl Uses {
 }
 
 struct Kept<D> {
+    forwarded: Option<u16>,
     callee: usize,
     entry: Entry,
     read: Read,
@@ -1064,7 +1080,7 @@ fn replay(written: &[RecordedBounds], terms: &mut [Bounds], matched: &mut [Bound
     for &record in written {
         let (into, stored) = match record {
             RecordedBounds::Scrutinee { expr, bounds } => (&mut matched[expr], bounds),
-            RecordedBounds::Term { expr, bounds } => (&mut terms[expr], bounds),
+            RecordedBounds::Term { expr, bounds, .. } => (&mut terms[expr], bounds),
             RecordedBounds::Difference { .. } => continue,
         };
         *into = into.or(stored);
@@ -1717,7 +1733,7 @@ impl<D: Domain> Propagation<D> {
         passed
             && built
             && found.written.iter().all(|record| match *record {
-                RecordedBounds::Term { expr, bounds } => bounds.within(self.terms[expr]),
+                RecordedBounds::Term { expr, bounds, .. } => bounds.within(self.terms[expr]),
                 RecordedBounds::Scrutinee { expr, bounds } => bounds.within(self.matched[expr]),
                 RecordedBounds::Difference { .. } => true,
             })
@@ -2059,9 +2075,19 @@ struct SpecializedCall {
 
 #[derive(Clone, Copy)]
 enum RecordedBounds {
-    Term { expr: usize, bounds: Bounds },
-    Scrutinee { expr: usize, bounds: Bounds },
-    Difference { expr: usize, exact: bool },
+    Term {
+        expr: usize,
+        bounds: Bounds,
+        from: Option<u16>,
+    },
+    Scrutinee {
+        expr: usize,
+        bounds: Bounds,
+    },
+    Difference {
+        expr: usize,
+        exact: bool,
+    },
 }
 
 /// What one walk forwards.

@@ -61,11 +61,19 @@ pub const fn instructions(level: Level) -> Instructions {
 
 /// Using `cmov` in the sieve cut mispredicted branches from 83,000 per
 /// million to 800 and reduced instructions by 0.3%.
-pub const TUNING: Tuning = Tuning {
-    prefer_select: true,
-    reuse_quotient: true,
-    constant_division_bits: WORD_BITS,
-};
+#[must_use]
+pub const fn tuning(level: Level) -> Tuning {
+    use faun_machine::ir::byte_lanes::Batch;
+    Tuning {
+        packed_bytes: Some(match level {
+            Level::V1 | Level::V2 => Batch::Eight,
+            Level::V3 | Level::V4 => Batch::Sixteen,
+        }),
+        prefer_select: true,
+        reuse_quotient: true,
+        constant_division_bits: WORD_BITS,
+    }
+}
 
 /// The width of every class except a fixed one.
 pub const WORD_BITS: u16 = 64;

@@ -175,6 +175,33 @@ fn bounded_terms_over_a_list_are_added_as_machine_numbers() {
 }
 
 #[test]
+fn a_sum_returned_beside_a_list_keeps_its_bound() {
+    let source = r#"
+        total : (List(Nat), Nat, List(Nat)) -> (List(Nat), Nat)
+        total([], sum, seen) -> (seen, sum)
+        total([term, *rest], sum, seen) -> total(rest, sum + term.xor(7), seen.append(term))
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          terms = input.stdin.map(.to_nat())
+          (seen, result) = total(terms, 0, [])
+          "${seen.len()} ${result}"
+        )
+        main!(host) -> host.run_stdin!(app)
+    "#;
+    let emitted = Emitted::of(Stage::Target, source);
+    assert_eq!(emitted.calls("nat.add"), 0);
+    let package = support::Package::new("sum-and-list", source);
+    let run = package.compile().run(&[0, 1, 127, 255]);
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "4 381\n");
+
+    let growing = source.replace("term.xor(7)", "sum + term");
+    let emitted = Emitted::of(Stage::Target, &growing);
+    assert!(emitted.calls("nat.add") > 0);
+}
+
+#[test]
 fn list_sum_with_an_unbounded_initial_value_keeps_exact_addition() {
     let source = BYTE_SUM.replace(
         "total(terms, 0).to_str()",
@@ -811,4 +838,111 @@ fn term_of_a_wide_sum_is_held_at_its_own_width() {
 fn loop_dividing_two_words_makes_room_before_it() {
     let grown = |letter| spelled(Stage::Target, letter).count(Pattern::CallPrefix("seq.after"));
     assert_eq!(grown(DIVIDED), grown("'a'"));
+}
+
+fn repeated_update(index: &str, item: &str, next: &str) -> usize {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+            bump : (List(Nat), Nat) -> List(Nat)
+            bump(xs, i) -> xs.drop(i) is (
+              [x, *_] then bump(xs.put({index}, {item}), {next})
+              _ then xs
+            )
+            main!(host) -> (
+              xs = List.range(host.args.len() + 5)
+              result = host.args.fold(xs, |row, _| bump(row, 0))
+              host.print_lines!([result.to_str()])
+              host.exit!(0)
+            )
+            "
+        ),
+    )
+    .calls("nat.add")
+}
+
+#[test]
+fn each_pass_raises_each_element_at_most_once() {
+    assert_eq!(repeated_update("i", "x + 3", "i + 1"), 0);
+    assert_eq!(repeated_update("i", "(i * i).min(x + 3)", "i + 1"), 0);
+}
+
+#[test]
+fn repeated_updates_need_both_progress_and_a_limit() {
+    assert!(repeated_update("i + 1", "x + 3", "i + 1") > 0);
+    assert!(repeated_update("i", "x + 3", "i") > 0);
+    assert!(repeated_update("i", "(i * i).max(x + 3)", "i + 1") > 0);
+    assert!(repeated_update("i", "x + 18446744073709551615", "i + 1") > 0);
+}
+
+#[test]
+fn a_bounded_quotient_has_a_word_path_and_a_wide_product_fallback() {
+    let emitted = Emitted::of(
+        Stage::Target,
+        "
+        main!(host) -> (
+          a = U64.wrap(Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)).to_nat()
+          d = U64.wrap(Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(0)).to_nat()
+          host.exit!(U8.wrap((a % d) * a / d))
+        )
+        ",
+    );
+    let main = emitted.function("main!");
+    assert!(main.count(Pattern::Uses(1 << 32)) > 0, "{main:?}");
+    assert_eq!(main.count(Pattern::CallPrefix("nat.mul")), 1, "{main:?}");
+}
+
+#[test]
+fn signed_addition_needs_both_mixed_sign_equations() {
+    // Keep the adder out of line so its caller-independent proof is exercised.
+    let prints = "host.println!(plus(a, b).to_str())\n".repeat(12);
+    let source = format!(
+        r"
+        import std {{Pos, NegSucc, Succ}}
+
+        gap : (Nat, Nat) -> Int
+        gap(a, 0) -> Pos(a)
+        gap(0, Succ(b)) -> NegSucc(b)
+        gap(Succ(a), Succ(b)) -> gap(a, b)
+
+        plus : (Int, Int) -> Int
+        plus(Pos(a), Pos(b)) -> Pos(a + b)
+        plus(NegSucc(a), NegSucc(b)) -> NegSucc(a + b + 1)
+        plus(Pos(a), NegSucc(b)) -> gap(a, Succ(b))
+        plus(NegSucc(a), Pos(b)) -> gap(b, Succ(a))
+
+        main!(host) -> (
+          a = host.args.get(1).and_then(Int.from_utf8).ok_or(0)
+          b = host.args.get(2).and_then(Int.from_utf8).ok_or(0)
+          {prints}
+          host.exit!(0)
+        )
+        "
+    );
+    let guard = Pattern::Uses(1 << 63 | 1);
+    let emitted = Emitted::of(Stage::Target, &source);
+    assert_eq!(emitted.function("plus").count(guard), 1);
+    let different = source.replace("gap(b, Succ(a))", "gap(a, Succ(b))");
+    let emitted = Emitted::of(Stage::Target, &different);
+    assert_eq!(emitted.function("plus").count(guard), 0);
+    check_signed_sums(&source);
+}
+
+fn check_signed_sums(source: &str) {
+    let program = support::Package::new("signed-add", source);
+    let bound = 1_i128 << 62;
+    for (a, b) in [
+        (bound - 1, bound - 1),
+        (-bound, -bound),
+        (17, -17),
+        (-17, 16),
+        (bound, -bound - 1),
+        (1 << 80, -9),
+    ] {
+        let args: [&str; 2] = [&a.to_string(), &b.to_string()];
+        let run = support::faun(&["run"], &program.entry(), &args, b"");
+        assert_eq!(run.status, Some(0), "{}", run.stderr);
+        assert_eq!(run.stdout, format!("{}\n", a + b).repeat(12));
+    }
 }

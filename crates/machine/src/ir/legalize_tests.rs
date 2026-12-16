@@ -2274,3 +2274,46 @@ fn a_buffer_keeps_only_observed_scalar_fields() {
         }
     }
 }
+
+/// Keep an alias of the original buffer live. Reading an intermediate
+/// buffer also breaks the run, but the following appends may still batch.
+#[test]
+fn consecutive_appends_reserve_only_an_unobserved_run() {
+    for interrupted in [false, true] {
+        let (mut p, main) = test_support::program("main");
+        let shape = p.shape(&[Class::Word]);
+        p.define(main, |b, _| {
+            let [zero, one, five, six] = [0, 1, 5, 6].map(|n| b.constant(Class::Word, n));
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let [base, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[five]);
+            let [first, from] = b.buffer_append(BufferSlice::new(base, start, one), shape, &[six]);
+            let next = if interrupted {
+                b.buffer_field(Class::Word, shape, [first, from].into(), 0)
+            } else {
+                six
+            };
+            let two = b.binary(Binary::Add, one, one);
+            let [second, middle] =
+                b.buffer_append(BufferSlice::new(first, from, two), shape, &[next]);
+            let three = b.binary(Binary::Add, one, two);
+            let [third, front] =
+                b.buffer_append(BufferSlice::new(second, middle, three), shape, &[next]);
+            let at = b.binary(Binary::Add, front, three);
+            let last = b.buffer_field(Class::Word, shape, [third, at].into(), 0);
+            let kept = b.buffer_field(Class::Word, shape, [base, start].into(), 0);
+            let sum = b.binary(Binary::Add, last, kept);
+            b.ret(&[sum]);
+        });
+        let found = reserved::reserved(&p, |_| true, true);
+        let count = if interrupted { 2 } else { 3 };
+        assert_eq!(found.batches.values().copied().collect::<Vec<_>>(), [count]);
+        for bits in [16, 32, 64] {
+            let config = fixed_heap(bits, 512);
+            let legalized = legalize(&p, config).unwrap();
+            let evaluation = run(&legalized, main, &[], bits);
+            let answer = if interrupted { 10u8 } else { 11 };
+            assert_eq!(evaluation.returned(), Some(&[BigUint::from(answer)][..]));
+            no_live_objects(&legalized, &evaluation, config);
+        }
+    }
+}

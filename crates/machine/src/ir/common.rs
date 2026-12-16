@@ -104,7 +104,7 @@ struct Common {
 }
 
 /// Whether `op` leaves memory as it was, and so what a load read.
-const fn keeps_memory(op: Op) -> bool {
+pub(super) const fn keeps_memory(op: Op) -> bool {
     matches!(
         op,
         Op::Constant { .. }

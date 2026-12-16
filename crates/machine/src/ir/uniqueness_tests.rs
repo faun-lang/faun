@@ -157,3 +157,51 @@ fn keeps_fields_read_from_the_element_replaced() {
         );
     }
 }
+
+fn optional_append(alias: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let shape = b.shape(&[Class::Word]);
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let [zero, one, two] = [0, 1, 2].map(|n| b.constant(Class::Word, n));
+        let result = b.loop_(&[empty, zero, zero, two, empty], &[Class::Word], |b, x| {
+            let done = b.compare(Relation::Equal, x[3], zero);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[x[2]]),
+                |b| {
+                    let next = b.binary(Binary::Sub, x[3], one);
+                    let skip = b.compare(Relation::Equal, next, zero);
+                    b.if_(
+                        skip,
+                        &[],
+                        |b| {
+                            let second = if alias { x[0] } else { x[4] };
+                            b.continue_(&[x[0], x[1], x[2], next, second]);
+                        },
+                        |b| {
+                            let seq = BufferSlice::new(x[0], x[1], x[2]);
+                            let [data, start] = b.buffer_append(seq, shape, &[x[3]]);
+                            let len = b.binary(Binary::Add, x[2], one);
+                            b.continue_(&[data, start, len, next, x[4]]);
+                        },
+                    );
+                },
+            );
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn skipping_a_write_preserves_only_an_exclusive_transfer() {
+    for alias in [false, true] {
+        let p = optional_append(alias);
+        validate(&p).unwrap();
+        let found = unique(&p, &ownership::owned_parameters(&p), &|_| true);
+        assert_eq!(found.appended.len(), usize::from(!alias));
+        assert!(found.owned.is_empty());
+    }
+}

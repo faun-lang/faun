@@ -2,6 +2,8 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+mod runs;
+
 use super::Reading;
 use crate::ir::rewrite::{self, Pass, Rebuild};
 use crate::ir::steady::{continues, started};
@@ -48,6 +50,8 @@ pub(in crate::ir) fn plan(source: &Program) -> Option<impl Pass> {
 }
 
 struct Plan {
+    run: Option<runs::Run>,
+    start: Option<usize>,
     outputs: [ValueId; 2],
     divisor: Invariant,
     class: Class,
@@ -78,11 +82,17 @@ fn find(reading: &Reading<'_>) -> Option<Plan> {
         locals: &locals,
     };
     for (at, &counter) in params.iter().enumerate() {
-        if reading.is_zero(reading.initial[at])
-            && reading.is_exact(at)
+        if reading.is_exact(at)
             && reading.stepped(at, Binary::Add) == Some(1)
-            && let Some(plan) = candidate(&invariant, region, counter)
+            && let Some(mut plan) = candidate(&invariant, region, counter)
         {
+            if !reading.is_zero(reading.initial[at]) {
+                if !plan.can_seed(source) {
+                    continue;
+                }
+                plan.start = Some(at);
+            }
+            plan.run = runs::find(&invariant, &plan, region, counter);
             return Some(plan);
         }
     }
@@ -124,6 +134,8 @@ fn candidate(read: &ReadInvariant<'_, '_>, region: RegionId, counter: ValueId) -
     for (&op, values) in source.walk(region) {
         if let Some((outputs, divisor)) = guarded(read, op, values, counter) {
             return Some(Plan {
+                run: None,
+                start: None,
                 outputs,
                 divisor,
                 class,
@@ -139,6 +151,8 @@ fn candidate(read: &ReadInvariant<'_, '_>, region: RegionId, counter: ValueId) -
             && let Some(divisor) = read.value(divisor, 6)
         {
             return Some(Plan {
+                run: None,
+                start: None,
                 outputs: [remainder, quotient],
                 divisor,
                 class,
@@ -190,10 +204,10 @@ fn arms(
     let [first, second] = *values else {
         return None;
     };
-    let [a, b] = *yielded(r.source, then_region)? else {
+    let [a, b] = *r.source.yielded(then_region)? else {
         return None;
     };
-    let [other_a, other_b] = *yielded(r.source, else_region)? else {
+    let [other_a, other_b] = *r.source.yielded(else_region)? else {
         return None;
     };
     let first_part = part(r, a, counter)?;
@@ -226,11 +240,6 @@ fn safe_arm(source: &Program, region: RegionId) -> bool {
         } => source.class(results[0]).fits(Class::Word, source.word()),
         _ => false,
     })
-}
-
-fn yielded(source: &Program, region: RegionId) -> Option<&[ValueId]> {
-    let end = source.region(region).terminator?;
-    (end.exit == Exit::Yield).then(|| source.values(end.values))
 }
 
 struct Part {
@@ -343,10 +352,10 @@ impl ReadInvariant<'_, '_> {
                 then_region,
                 else_region,
             } => {
-                let [then] = *yielded(self.reading.source, then_region)? else {
+                let [then] = *self.reading.source.yielded(then_region)? else {
                     return None;
                 };
-                let [otherwise] = *yielded(self.reading.source, else_region)? else {
+                let [otherwise] = *self.reading.source.yielded(else_region)? else {
                     return None;
                 };
                 Some(Invariant::Branch {
@@ -404,6 +413,7 @@ struct Carry {
 
 #[derive(Clone, Copy)]
 struct Round {
+    run: Option<runs::Run>,
     outputs: [ValueId; 2],
     state: [ValueId; 2],
     divisor: ValueId,
@@ -417,6 +427,11 @@ impl Pass for Carry {
         let Some(round) = self.active else {
             return false;
         };
+        if let Some(run) = round.run
+            && run.apply(round, rebuild, b, op, results)
+        {
+            return true;
+        }
         if !results.iter().any(|v| round.outputs.contains(v)) {
             return false;
         }
@@ -463,10 +478,11 @@ impl Carry {
         let divisor = plan.divisor.emit(rebuild, b);
         let mut start = started(rebuild, b, initial, body);
         let count = start.len();
-        let zero = b.constant(plan.class, 0);
-        start.extend([zero; 2]);
+        let coordinates = plan.coordinates(b, &start, divisor);
+        start.extend(coordinates);
         let fresh = b.loop_(&start, &rebuild.classes(results), |b, values| {
             self.active = Some(Round {
+                run: plan.run,
                 outputs: plan.outputs,
                 state: [values[count], values[count + 1]],
                 divisor,
@@ -478,6 +494,26 @@ impl Carry {
             rebuild.stands_for(was, now);
         }
         true
+    }
+}
+
+impl Plan {
+    // Seeding happens even for an empty loop. A divisor guarded only
+    // inside the loop may be zero at entry.
+    fn can_seed(&self, source: &Program) -> bool {
+        matches!(self.divisor, Invariant::Outside(width)
+            if matches!(source.class(width), Class::Bounded(bounds) if bounds.low > 0))
+    }
+
+    fn coordinates(&self, b: &mut Builder, start: &[ValueId], divisor: ValueId) -> [ValueId; 2] {
+        let Some(at) = self.start else {
+            return [b.constant(self.class, 0); 2];
+        };
+        let index = start[at];
+        let row = b.binary_at(self.class, Binary::Div, index, divisor);
+        let base = b.binary_at(self.class, Binary::Mul, row, divisor);
+        let column = b.binary_at(self.class, Binary::Sub, index, base);
+        [column, row]
     }
 }
 

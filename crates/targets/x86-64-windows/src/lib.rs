@@ -81,7 +81,7 @@ impl Target for X86_64Windows {
     }
 
     fn tuning(&self) -> Tuning {
-        faun_x86_64::TUNING
+        faun_x86_64::tuning(self.level)
     }
 
     fn limits(&self, program: &Program) -> Result<(), String> {

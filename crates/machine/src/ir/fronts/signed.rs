@@ -1,8 +1,8 @@
 //! A sign branch whose two answers are decimal bytes.
 
 use super::super::{
-    Binary, BufferSlice, Builder, Class, Direction, Exit, FunctionId, KnownLeaves, Op, Program,
-    RegionId, Relation, ShapeId, ValueId, rewrite,
+    Binary, BufferSlice, Builder, Class, Direction, FunctionId, KnownLeaves, Op, Program, RegionId,
+    Relation, ShapeId, ValueId, rewrite,
 };
 use super::decimal;
 use crate::ir::program::Convertible;
@@ -86,7 +86,7 @@ impl Arm {
             match op {
                 Op::BufferEmpty { .. } => empty = Some(results[0]),
                 Op::Call { function, args }
-                    if source.function(function).contract.prepends_decimal =>
+                    if source.function(function).contract.prepends_decimal() =>
                 {
                     let &[number, seed, at, len] = source.values(args) else {
                         return None;
@@ -128,20 +128,15 @@ impl Arm {
             .skip(1)
     }
 
-    fn yielded(self, source: &Program) -> Option<&[ValueId]> {
-        let end = source.region(self.region).terminator?;
-        (end.exit == Exit::Yield).then(|| source.values(end.values))
-    }
-
     fn yields_digits(self, source: &Program) -> bool {
-        self.yielded(source) == Some(self.digits.operands().as_slice())
+        source.yielded(self.region) == Some(self.digits.operands().as_slice())
             && self
                 .after(source)
                 .all(|(op, _)| matches!(op, Op::Constant { .. }))
     }
 
     fn minus(self, source: &Program, uses: &[usize]) -> Option<(ValueId, ShapeId)> {
-        let &[buffer, front, len] = self.yielded(source)? else {
+        let &[buffer, front, len] = source.yielded(self.region)? else {
             return None;
         };
         let mut literal = None;

@@ -5,11 +5,18 @@ struct Walk<'a> {
     map: &'a Map,
     input: BufferSlice,
     unique: ValueId,
+    private: bool,
     deferred: Vec<Option<ValueId>>,
 }
 
 impl<'a> Walk<'a> {
-    fn new(map: &'a Map, input: BufferSlice, unique: ValueId, packed: &Packed) -> Self {
+    fn new(
+        map: &'a Map,
+        input: BufferSlice,
+        unique: ValueId,
+        private: bool,
+        packed: &Packed,
+    ) -> Self {
         let written = |index| {
             packed
                 .units
@@ -26,6 +33,7 @@ impl<'a> Walk<'a> {
             map,
             input,
             unique,
+            private,
             deferred,
         }
     }
@@ -50,13 +58,27 @@ impl Pass<'_> {
         let input = BufferSlice::read(params);
         let zero = b.constant(Class::Word, 0);
         let empty = b.compare(Relation::Equal, input.len, zero);
-        let outputs = map.outputs(params);
+        let private = map.private(source, &self.owned);
+        let mut outputs = map.outputs(params);
+        // Keep even a backed empty slice in its slot. A private recursive
+        // call always returns its input descriptor, so the parent need
+        // only store the changed scalar fields.
+        if private {
+            let end = outputs.len();
+            outputs[end - 3..].copy_from_slice(&params[..3]);
+        }
         b.exit_if(empty, |b| {
-            self.release_value(b, old[0]);
+            if !private {
+                self.release_value(b, old[0]);
+            }
             b.ret(&outputs);
         });
-        let unique = Self::held_once(b, input.buffer);
-        let walk = Walk::new(map, input, unique, self.shapes.packed(map.shape));
+        let unique = if private {
+            b.constant(Class::Word, 1)
+        } else {
+            Self::held_once(b, input.buffer)
+        };
+        let walk = Walk::new(map, input, unique, private, self.shapes.packed(map.shape));
         let classes: Vec<_> = outputs.iter().map(|&v| b.class(v)).collect();
         let result = b.loop_(params, &classes, |b, state| {
             self.map_round(b, &walk, state);
@@ -124,8 +146,8 @@ impl Pass<'_> {
         self.exit(b, map.step, end);
     }
 
-    // A leaf returns the initial fold state and empty output. Test the
-    // length here before passing all the captures into a recursive call.
+    // A leaf returns the initial fold state and empty output without
+    // passing all the captures into a recursive call.
     fn map_child(
         &self,
         b: &mut Builder,
@@ -134,8 +156,10 @@ impl Pass<'_> {
         args: &[ValueId],
         results: &[ValueId],
     ) -> Vec<ValueId> {
-        let zero = b.constant(Class::Word, 0);
-        let empty = b.compare(Relation::Equal, self.value(args[2]), zero);
+        // The canonical empty buffer holds no claim. Other empty slices
+        // take the ordinary call, which releases their backing storage.
+        let vacant = self.shapes.empty(b, walk.map.shape);
+        let empty = b.compare(Relation::Equal, self.value(args[0]), vacant);
         let classes: Vec<_> = results
             .iter()
             .map(|&v| super::representation(self.source.class(v)))
@@ -144,7 +168,6 @@ impl Pass<'_> {
             empty,
             &classes,
             |b| {
-                b.when(walk.unique, |b| self.release_value(b, walk.map.child));
                 let values: Vec<_> = walk
                     .map
                     .outputs(args)
@@ -184,10 +207,9 @@ impl Pass<'_> {
             walk.unique,
             &[Class::Address, Class::Word],
             |b| {
-                let units = packed
-                    .units
-                    .iter()
-                    .filter(|unit| !unit.all(|leaf| map.unchanged[leaf]));
+                let units = packed.units.iter().filter(|unit| {
+                    !unit.all(|leaf| map.unchanged[leaf] || walk.private && leaf < 3)
+                });
                 Self::store_units(b, slot, units, |index| self.value(old[3 + index]));
                 b.yield_(&[walk.input.buffer, walk.input.start]);
             },
@@ -196,6 +218,7 @@ impl Pass<'_> {
                 for &value in &map.retained {
                     self.retained(b, self.source.class(value), value);
                 }
+                let saved = self.reload_unchanged(b, walk, slot, &old[3..]);
                 let appended = self.op(
                     b,
                     Op::BufferAppend {
@@ -204,9 +227,40 @@ impl Pass<'_> {
                     },
                     results,
                 );
+                for (value, previous) in saved.into_iter().rev() {
+                    self.values[value.index()].set(Some(previous));
+                }
                 b.yield_(&appended);
             },
         )
+    }
+
+    // Unchanged scalar fields may be needed before recursion and again
+    // only on the copy path. Reload there instead of keeping them live
+    // across every call. The shared source slot cannot be overwritten.
+    fn reload_unchanged(
+        &self,
+        b: &mut Builder,
+        walk: &Walk,
+        slot: Payload,
+        fields: &[ValueId],
+    ) -> Vec<(ValueId, ValueId)> {
+        let layout = self.shapes.packed(walk.map.shape);
+        let mut saved = Vec::new();
+        for (at, &value) in fields.iter().enumerate().skip(3) {
+            if walk.map.unchanged[at]
+                && walk.deferred[at].is_none()
+                && self.source.class(value).is_number()
+            {
+                let index = u32::try_from(at).expect("checked leaf index");
+                let loaded = self.load_leaf(b, value, slot, PackedField { layout, index });
+                let previous = self.values[value.index()]
+                    .replace(Some(loaded))
+                    .expect("a mapped field");
+                saved.push((value, previous));
+            }
+        }
+        saved
     }
 
     fn map_read_deferred(&self, b: &mut Builder, walk: &Walk, slot: Payload) {
