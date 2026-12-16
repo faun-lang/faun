@@ -27,7 +27,10 @@ pub(crate) fn unreversed(program: &mut Program) {
     let walks: Vec<Walk> = program
         .function_ids()
         .filter(|&id| !recognised.is_recognised(id) && callers.calls_itself(id))
-        .filter_map(|id| Walk::of(program, &recognised, &callers, id))
+        // Each accumulator can only feed its own parameter. Their
+        // pushes and reversals are disjoint even within one branch.
+        .flat_map(|id| (0..program.params(id).len()).map(move |at| (id, at)))
+        .filter_map(|(id, at)| Walk::of(program, &recognised, &callers, id, at))
         .collect();
     for walk in walks {
         let Some(append) = append(program, &recognised, &walk) else {
@@ -89,36 +92,40 @@ struct Walk {
 }
 
 impl Walk {
-    fn of(program: &Program, recognised: &Recognised, callers: &Callers, id: FnId) -> Option<Self> {
+    fn of(
+        program: &Program,
+        recognised: &Recognised,
+        callers: &Callers,
+        id: FnId,
+        accumulator: usize,
+    ) -> Option<Self> {
         let body = program.function(id).body()?;
         let params = program.params(id);
-        (0..params.len()).find_map(|accumulator| {
-            let shape = super::sequence::sequence(program, params[accumulator])?;
-            let mut reader = Reader {
-                program,
-                recognised,
-                id,
-                accumulator,
-                shape,
-                changes: HashMap::default(),
-                holds: true,
-            };
-            scoped::visit(
-                program,
-                body,
-                &mut scoped::parameters(program, id),
-                &mut |expr, origins| reader.read(expr, origins),
-            );
-            let has = |wanted: fn(&Change) -> bool| reader.changes.values().any(wanted);
-            (reader.holds
-                && has(|change| matches!(change, Change::Append { .. }))
-                && has(|change| matches!(change, Change::Built))
-                && callers.always_empty(program, recognised, id, accumulator))
-            .then_some(Self {
-                id,
-                accumulator,
-                changes: reader.changes,
-            })
+        let shape = super::sequence::sequence(program, params[accumulator])?;
+        let mut reader = Reader {
+            program,
+            recognised,
+            id,
+            accumulator,
+            shape,
+            changes: HashMap::default(),
+            holds: true,
+        };
+        scoped::visit(
+            program,
+            body,
+            &mut scoped::parameters(program, id),
+            &mut |expr, origins| reader.read(expr, origins),
+        );
+        let has = |wanted: fn(&Change) -> bool| reader.changes.values().any(wanted);
+        (reader.holds
+            && has(|change| matches!(change, Change::Append { .. }))
+            && has(|change| matches!(change, Change::Built))
+            && callers.always_empty(program, recognised, id, accumulator))
+        .then_some(Self {
+            id,
+            accumulator,
+            changes: reader.changes,
         })
     }
 }
