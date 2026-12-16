@@ -84,6 +84,10 @@ impl Map {
     // The sole permitted claim is the child this very map transfers
     // directly from its slot when the parent is unique.
     pub(in crate::ir) fn private(&self, p: &Program, owned: &[Vec<bool>]) -> bool {
+        isolated(p, p.class(self.child)) && self.transfers_only(p, owned)
+    }
+
+    fn transfers_only(&self, p: &Program, owned: &[Vec<bool>]) -> bool {
         let tree = |v| p.class(v) == p.class(self.child);
         let transfers = |id: FunctionId, args| {
             p.function(id).body().is_some()
@@ -132,6 +136,15 @@ impl Map {
         let (step, carried) = map_step(source, round, input)?;
         Step::of(source, id, round, step, carried)
     }
+}
+
+// A slot can pass a buffer under a different type at a call or join.
+// Exact class checks are sufficient only outside such families.
+fn isolated(p: &Program, class: Class) -> bool {
+    let Class::Buffer(ty) = class else {
+        return false;
+    };
+    p.type_(ty).members.is_empty() && !p.type_ids().any(|id| p.type_(id).members.contains(&ty))
 }
 
 pub(in crate::ir) fn tail_loop(source: &Program, body: RegionId) -> Option<RegionId> {
@@ -560,4 +573,24 @@ impl<'a> Step<'a> {
 struct Recursive<'a> {
     args: &'a [ValueId],
     results: &'a [ValueId],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{Holds, ListForm};
+
+    #[test]
+    fn a_buffer_can_gain_another_owner_through_a_slot() {
+        let (mut p, _) = Program::new("main");
+        let lists = Holds::Elements(ListForm::Slice);
+        let a = p.declare_type("A", lists);
+        let b = p.declare_type("B", lists);
+        let other = p.declare_type("C", lists);
+        assert!(isolated(&p, Class::Buffer(a)));
+        let slot = p.declare_slot(&[a, b]);
+        assert!(!isolated(&p, Class::Buffer(a)));
+        assert!(!isolated(&p, Class::Buffer(slot)));
+        assert!(isolated(&p, Class::Buffer(other)));
+    }
 }
