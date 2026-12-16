@@ -122,10 +122,7 @@ struct Map {
 }
 
 fn word_limit(c: Class) -> u64 {
-    match c.width() {
-        Some(bits) if bits < 64 => (1u64 << bits) - 1,
-        _ => u64::MAX,
-    }
+    super::model::wrap(c, u64::MAX)
 }
 
 struct Walk {
