@@ -20,6 +20,7 @@ U32 : Nat.(
   wrap : a -> U32 where a.to_nat : a -> Nat
   wrap(value) -> U32(value.to_nat() % 4294967296)
   expect U32.wrap(4294967300) == 4
+  expect U32.wrap(U64.wrap(0x1122334455667788)) == 0x55667788
   expect U32.wrap(4294967296) == 0
 
   # Returns the word's value as a natural.
