@@ -86,7 +86,7 @@ fn expanding_a_search_keeps_the_result_and_later_values() {
     let bytes = program.global(&[1, 2, 3]);
     program.define(main, |b, _| {
         let start = b.address_of(bytes);
-        let count = b.constant(Class::Word, 3);
+        let count = b.constant(Class::fixed(8), 3);
         let byte = b.constant(Class::fixed(8), 2);
         let found = b
             .block(
