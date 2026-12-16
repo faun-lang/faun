@@ -412,6 +412,8 @@ name, and an example's own call already says what it shows.
 
 ## Related
 
+- [Visibility](visibility.md): an overview of what each part of a program
+  sees
 - [Methods](methods.md): what exporting a type exports of it
 - [Tags](../values/tags.md): constructors, structural tags, and why a tag
   cannot forge a sealed type
