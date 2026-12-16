@@ -447,31 +447,33 @@ impl Indexed<'_> {
     }
 
     fn one_more(&self, body: Body, base: usize, arg: Atom, at: usize) -> bool {
-        let Some(bound) = walk::bound(self.program, body, base, arg.0.index()) else {
-            return false;
-        };
-        let Expr::Call(add, operands) = self.program.expr(bound) else {
-            return false;
-        };
-        if self.recognised.operations.get(add.index()) != Some(&Some(Operation::Add)) {
-            return false;
-        }
-        let one = |atom: Atom| {
-            walk::bound(self.program, body, base, atom.0.index())
-                .is_some_and(|expr| self.is_one(expr))
-        };
-        match *self.program.atoms(operands) {
-            [a, b] => (a == Atom(Local::at(at)) && one(b)) || (b == Atom(Local::at(at)) && one(a)),
-            _ => false,
-        }
+        self.offset(body, base, arg, Atom(Local::at(at))) == Some(1)
     }
 
-    fn is_one(&self, expr: ExprId) -> bool {
-        let Expr::Static(value) = self.program.expr(expr) else {
-            return false;
+    fn offset(&self, body: Body, base: usize, arg: Atom, start: Atom) -> Option<u64> {
+        if arg == start {
+            return Some(0);
+        }
+        let p = &*self.program;
+        let bound = |a: Atom| walk::bound(p, body, base, a.0.index()).map(|e| p.expr(e));
+        let Expr::Call(add, operands) = bound(arg)? else {
+            return None;
         };
-        matches!(self.program.constant(value).view(),
-            ConstantView::Natural(natural) if natural.try_u64() == Ok(1))
+        if self.recognised.operations.get(add.index()) != Some(&Some(Operation::Add)) {
+            return None;
+        }
+        let delta = match *p.atoms(operands) {
+            [a, b] if a == start => b,
+            [a, b] if b == start => a,
+            _ => return None,
+        };
+        let Expr::Static(value) = bound(delta)? else {
+            return None;
+        };
+        let ConstantView::Natural(n) = p.constant(value).view() else {
+            return None;
+        };
+        n.try_u64().ok()
     }
 
     fn reader(&mut self, id: FnId, list: usize) -> Option<Reader> {

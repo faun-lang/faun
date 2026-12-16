@@ -366,3 +366,70 @@ fn adjacent_positions_keep_the_last_fallback() {
         assert_eq!(called.written.trim(), expected);
     }
 }
+
+#[test]
+fn three_positions_shift_in_index_order() {
+    let cost = crate::support::step_cost::StepCost::of(
+        r"
+        app(input) -> List.range(input.stdin.len()).fold(0, |sum, n| (
+          xs = List.range(n + 2).map(|i| i + 1)
+          List.range(n).fold(sum, |s, i|
+            s + xs.get(i + 2).ok_or(0) * 3
+              + xs.get(i).ok_or(0) + xs.get(i + 1).ok_or(0) * 2
+          )
+        )).to_str()
+        ",
+    );
+    let expected: usize = (0..200).map(|n| n * (3 * n + 11)).sum();
+    assert_eq!(cost.printed(), expected.to_string());
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+}
+
+#[test]
+fn a_window_can_return_rows_it_still_needs() {
+    let package = Package::new(
+        "retained-rows",
+        r"
+        app(input) -> (
+          n = input.stdin.len()
+          rows = List.range(n + 2).map(|y| List.range(n + 1).map(|x| y * 10 + x))
+          List.range(n).map(|y| [
+            rows.get(y).ok_or([]),
+            rows.get(y + 1).ok_or([]),
+            rows.get(y + 2).ok_or([])
+          ]).reverse().to_str()
+        )
+        main!(host) -> host.run_stdin!(app)
+        ",
+    );
+    let program = package.compile();
+    for n in [0, 1, 2, 9] {
+        let result = program.count_calls(&vec![0; n]);
+        let rows: Vec<Vec<_>> = (0..n + 2)
+            .map(|y| (0..=n).map(|x| y * 10 + x).collect())
+            .collect();
+        let expected = rows.windows(3).rev().collect::<Vec<_>>();
+        assert_eq!(result.status, 0);
+        assert_eq!(result.written.trim(), format!("{expected:?}"));
+    }
+}
+
+#[test]
+fn a_gap_in_three_positions_keeps_the_fallback() {
+    let package = Package::new(
+        "gapped-positions",
+        r"
+        app(input) -> (
+          n = input.stdin.len()
+          xs = List.range(n + 2).map(|i| i * 2)
+          List.range(n).fold(0, |s, i|
+            s + xs.get(i).ok_or(0) + xs.get(i + 1).ok_or(0) + xs.get(i + 3).ok_or(99)
+          ).to_str()
+        )
+        main!(host) -> host.run_stdin!(app)
+        ",
+    );
+    let result = package.compile().count_calls(&[0, 0]);
+    assert_eq!(result.status, 0);
+    assert_eq!(result.written.trim(), "113");
+}
