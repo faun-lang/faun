@@ -5,6 +5,8 @@
 //! skipped. The reader must advance its position so no element is evaluated
 //! twice.
 
+mod window;
+
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
@@ -28,6 +30,7 @@ pub(crate) fn positions(program: &mut Program) {
         readers: HashMap::default(),
         elements: HashMap::default(),
         copies: HashMap::default(),
+        loops: Vec::new(),
         program,
     };
     let count = indexed.program.functions().len();
@@ -35,7 +38,8 @@ pub(crate) fn positions(program: &mut Program) {
         .map(FnId::at)
         .filter(|&id| indexed.rewrite(id))
         .collect();
-    let copies: Vec<FnId> = indexed.copies.values().copied().collect();
+    let mut copies: Vec<FnId> = indexed.copies.values().copied().collect();
+    copies.extend(indexed.loops);
     super::normalize::reinline(indexed.program, &copies);
     affected.extend(copies);
     affected.sort_unstable();
@@ -68,6 +72,7 @@ struct ListReads {
 }
 
 struct DropRead {
+    expr: ExprId,
     level: usize,
     position: Atom,
 }
@@ -222,6 +227,7 @@ fn step_of(program: &Program, producer: FnId, nat: super::TypeId) -> Body {
 }
 
 struct Site {
+    window: Option<window::Window>,
     call: ExprId,
     reader: FnId,
     list: usize,
@@ -237,6 +243,7 @@ struct Indexed<'a> {
     producers: HashMap<FnId, Option<Producer>>,
     readers: HashMap<(FnId, usize), Option<Reader>>,
     elements: HashMap<FnId, Element>,
+    loops: Vec<FnId>,
     copies: HashMap<(FnId, usize, FnId), FnId>,
 }
 
@@ -321,7 +328,16 @@ impl Indexed<'_> {
             .atoms(args)
             .iter()
             .position(|atom| atom.0.index() == level)?;
-        self.reader(reader, list)?;
+        let direct = call == body.tail || later.contains(&call);
+        let window = if self.reader(reader, list).is_some() {
+            None
+        } else {
+            // Both lengths and the starting index must be in this scope.
+            if !direct {
+                return None;
+            }
+            Some(self.window(body, base, expr, call, list)?)
+        };
         let producer_inputs = producer_inputs
             .iter()
             .enumerate()
@@ -329,6 +345,7 @@ impl Indexed<'_> {
             .map(|(_, &atom)| atom)
             .collect();
         Some(Site {
+            window,
             call,
             reader,
             list,
@@ -576,6 +593,7 @@ impl Indexed<'_> {
                         && args[1].0.index() != list;
                     drop = Some(callee);
                     drops.push(DropRead {
+                        expr,
                         level: bound.len(),
                         position: args[1],
                     });
@@ -706,9 +724,12 @@ impl Indexed<'_> {
         if let Some(&known) = self.copies.get(&key) {
             return Some(known);
         }
-        let reader = self.reader(site.reader, site.list)?;
+        let reader = self.reader(site.reader, site.list);
         let shape = self.producer(site.producer)?;
-        let less = self.less_than(self.program.params(site.producer)[shape.count])?;
+        let less = self.less_than(self.program.params(site.producer)[shape.count]);
+        if site.window.is_none() && less.is_none() {
+            return None;
+        }
         let element = self.element(site.producer);
         let program = &mut *self.program;
         let made_types: Vec<_> = program
@@ -734,18 +755,32 @@ impl Indexed<'_> {
         locals.push(UNREAD);
         locals.extend_from_slice(&all[site.list + made_types.len()..]);
         let count_at = shape.count - usize::from(shape.acc < shape.count);
+        let kept = producer_inputs
+            .iter()
+            .enumerate()
+            .filter(|&(at, _)| at != count_at)
+            .map(|(_, &atom)| atom)
+            .collect();
+        if let Some(window) = &site.window {
+            let inputs = window::Inputs {
+                id,
+                element,
+                locals,
+                kept,
+                count: producer_inputs[count_at],
+            };
+            let loop_id = window.build(program, site, &inputs);
+            self.loops.push(loop_id);
+            return Some(id);
+        }
+        let reader = reader?;
         let read = Read {
             copy: id,
             count: producer_inputs[count_at],
-            kept: producer_inputs
-                .iter()
-                .enumerate()
-                .filter(|&(at, _)| at != count_at)
-                .map(|(_, &atom)| atom)
-                .collect(),
+            kept,
             producer_inputs,
             element,
-            less,
+            less: less?,
             item,
         };
         let mut dropped: HashMap<usize, Atom> = HashMap::default();

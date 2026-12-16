@@ -327,3 +327,42 @@ fn mapped_range_indexed() {
         ",
     );
 }
+
+#[test]
+fn adjacent_positions_carry_the_previous_element() {
+    let cost = crate::support::step_cost::StepCost::of(
+        r"
+        app(input) -> List.range(input.stdin.len()).fold(0, |sum, n| (
+          xs = List.range(n + 1).map(|i| i * i + n)
+          List.range(n).fold(sum, |s, i|
+            s + (xs.get(i + 1).ok_or(0) - xs.get(i).ok_or(0))
+          )
+        )).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "2646700");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+}
+
+#[test]
+fn adjacent_positions_keep_the_last_fallback() {
+    let package = Package::new(
+        "short-window",
+        r"
+        app(input) -> (
+          n = input.stdin.len()
+          xs = List.range(n).map(|i| i * 2)
+          List.range(n).fold(0, |s, i|
+            s + xs.get(i).ok_or(0) + xs.get(i + 1).ok_or(13)
+          ).to_str()
+        )
+        main!(host) -> host.run_stdin!(app)
+        ",
+    );
+    let program = package.compile();
+    for (n, expected) in [(0, "0"), (1, "13"), (4, "37")] {
+        let called = program.count_calls(&vec![0; n]);
+        assert_eq!(called.status, 0);
+        assert_eq!(called.written.trim(), expected);
+    }
+}
