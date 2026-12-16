@@ -687,16 +687,8 @@ impl Checker<'_> {
                 self.length(start)?;
                 self.leaf(results, index, shape)?;
             }
-            Op::BufferRoom { count, shape } => {
+            Op::BufferRoom { count, .. } => {
                 self.length(count)?;
-                if self
-                    .program
-                    .shaped(shape)
-                    .iter()
-                    .any(|&leaf| super::ownership::managed(leaf))
-                {
-                    return Err("a buffer to be written from outside holds only scalars".into());
-                }
                 self.object(results, Class::is_buffer)?;
             }
             Op::BufferAt { buffer, start, .. } => {

@@ -50,19 +50,17 @@ impl Pass<'_> {
         let input = BufferSlice::read(params);
         let zero = b.constant(Class::Word, 0);
         let empty = b.compare(Relation::Equal, input.len, zero);
+        let outputs = map.outputs(params);
         b.exit_if(empty, |b| {
             self.release_value(b, old[0]);
-            b.ret(&params[params.len() - 3..]);
+            b.ret(&outputs);
         });
         let unique = Self::held_once(b, input.buffer);
         let walk = Walk::new(map, input, unique, self.shapes.packed(map.shape));
-        let result = b.loop_(
-            params,
-            &[Class::Address, Class::Word, Class::Word],
-            |b, state| {
-                self.map_round(b, &walk, state);
-            },
-        );
+        let classes: Vec<_> = outputs.iter().map(|&v| b.class(v)).collect();
+        let result = b.loop_(params, &classes, |b, state| {
+            self.map_round(b, &walk, state);
+        });
         b.unless(unique, |b| self.release_value(b, old[0]));
         b.ret(&result);
     }
@@ -76,8 +74,7 @@ impl Pass<'_> {
         }
         let zero = b.constant(Class::Word, 0);
         let done = b.compare(Relation::Equal, state[2], zero);
-        let acc = state.len() - 3;
-        b.exit_if(done, |b| b.break_(&state[acc..]));
+        b.exit_if(done, |b| b.break_(&walk.map.outputs(state)));
         let packed = self.shapes.packed(walk.map.shape);
         let form = self.list_form(original[0]);
         let address = form.read(b, state[0], packed, state[1], self.word_bits());
@@ -105,9 +102,10 @@ impl Pass<'_> {
                 Op::Claim { value } if value == map.child || map.retained.contains(&value) => {
                     continue;
                 }
-                Op::Call { .. } => {
-                    self.claim_child_for_copy(b, walk);
-                    self.op(b, *op, results)
+                Op::Call { args, function }
+                    if self.source.values(args).first() == Some(&map.child) =>
+                {
+                    self.map_child(b, walk, function, self.source.values(args), results)
                 }
                 Op::BufferAppend { operands, .. } => {
                     self.map_write(b, walk, slot, operands, results)
@@ -124,6 +122,43 @@ impl Pass<'_> {
             .terminator
             .expect("a map step continues");
         self.exit(b, map.step, end);
+    }
+
+    // A leaf returns the initial fold state and empty output. Test the
+    // length here before passing all the captures into a recursive call.
+    fn map_child(
+        &self,
+        b: &mut Builder,
+        walk: &Walk,
+        function: FunctionId,
+        args: &[ValueId],
+        results: &[ValueId],
+    ) -> Vec<ValueId> {
+        let zero = b.constant(Class::Word, 0);
+        let empty = b.compare(Relation::Equal, self.value(args[2]), zero);
+        let classes: Vec<_> = results
+            .iter()
+            .map(|&v| super::representation(self.source.class(v)))
+            .collect();
+        b.if_(
+            empty,
+            &classes,
+            |b| {
+                b.when(walk.unique, |b| self.release_value(b, walk.map.child));
+                let values: Vec<_> = walk
+                    .map
+                    .outputs(args)
+                    .into_iter()
+                    .map(|v| self.value(v))
+                    .collect();
+                b.yield_(&values);
+            },
+            |b| {
+                self.claim_child_for_copy(b, walk);
+                let values = self.call(b, function, args, results);
+                b.yield_(&values);
+            },
+        )
     }
 
     fn claim_child_for_copy(&self, b: &mut Builder, walk: &Walk) {

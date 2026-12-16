@@ -465,10 +465,23 @@ const LIST_TREE: &str = "
     bump(Branch({children, fixed, key})) -> Branch({children: children.map(bump), fixed, key: key + 1})
 ";
 
+// Keep a scalar call in the loop even when the mapper is inlined.
+fn list_tree_with_helper() -> String {
+    let tree = LIST_TREE.replace("key: key + 1", "key: advance(key, key % 3)");
+    format!(
+        "{tree}
+        advance : (U32, U32) -> U32
+        advance(key, 0) -> key + 1
+        advance(key, left) -> advance(key, left - 1)
+        "
+    )
+}
+
 #[test]
 fn recursive_list_map_reuses_slots() {
     for tree in [
         LIST_TREE.to_owned(),
+        list_tree_with_helper(),
         LIST_TREE
             .replace("fixed: U32", "fixed: Nat")
             .replace(
@@ -497,8 +510,14 @@ fn check_recursive_list_map_reuse(tree: &str) {
 
 #[test]
 fn recursive_list_map_copies_when_the_caller_keeps_the_tree() {
+    for tree in [LIST_TREE.to_owned(), list_tree_with_helper()] {
+        check_recursive_list_map_copy(&tree);
+    }
+}
+
+fn check_recursive_list_map_copy(tree: &str) {
     let cost = StepCost::of(&format!(
-        "{LIST_TREE}
+        "{tree}
         rounds : (Branch, Nat, U32) -> U32
         rounds(tree, 0, sum) -> sum + weigh(tree)
         rounds(tree, left, sum) ->
@@ -593,6 +612,68 @@ fn recursive_list_map_can_change_a_constructor() {
         ",
     );
     assert_eq!(cost.printed(), "2418");
+}
+
+#[test]
+fn composed_recursive_maps_reuse_the_child_slots() {
+    let cost = StepCost::of(&format!(
+        "{LIST_TREE}
+        rounds : (Branch, Nat) -> Branch
+        rounds(tree, 0) -> tree
+        rounds(tree, left) -> rounds(bump(bump(tree)), left - 1)
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> weigh(rounds(build(3, 1), input.stdin.len())).to_str()
+        "
+    ));
+    assert_eq!(cost.printed(), "6720");
+    // Only the seven internal nodes have children to visit.
+    assert_eq!(cost.calls_to("transform_children"), 7 * STEPS, "{cost:?}");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+}
+
+#[test]
+fn recursive_map_and_fold_reuse_only_private_slots() {
+    for (extra, expected, copy) in [("0", "449220", false), ("weigh(tree)", "891720", true)] {
+        let cost = StepCost::of(&format!(
+            "{LIST_TREE}
+            rounds : (Branch, Nat, U32) -> U32
+            rounds(tree, 0, sum) -> sum + weigh(tree)
+            rounds(tree, left, sum) -> (
+              next = bump(tree)
+              weight = weigh(next)
+              rounds(next, left - 1, sum + weight + {extra})
+            )
+            app : {{stdin: List(U8), *}} -> Str
+            app(input) -> rounds(build(3, 1), input.stdin.len(), 0).to_str()
+            "
+        ));
+        assert_eq!(cost.printed(), expected);
+        assert_eq!(cost.allocations() > 0, copy, "{cost:?}");
+    }
+}
+
+#[test]
+fn counted_tree_builders_allocate_once_per_nonempty_list() {
+    let cost = StepCost::of(
+        "
+        Tree : {children: List(Tree), n: Nat}
+        build : (Nat, Nat) -> (Nat, Tree)
+        build(depth, n) -> (
+          width = if depth == 0 then 0 else 10
+          (after, children) = List.range(width).map_accum(n + 1, |i, _| build(depth - 1, i))
+          (after, Tree({children, n}))
+        )
+        score : Tree -> Nat
+        score(Tree({children, n})) -> n + children.map(score).sum()
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> List.range(input.stdin.len()).fold(0, |sum, i| (
+          (after, tree) = build(1, i)
+          sum + after + score(tree)
+        )).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "252000");
+    assert_eq!(cost.allocations(), STEPS, "{cost:?}");
 }
 
 /// Records of three bytes packed in a word, each updated in one field of

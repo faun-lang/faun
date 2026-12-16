@@ -2239,3 +2239,38 @@ fn few_sums_or_compact_code_need_no_extra_routine() {
         assert_eq!(routines(&scalar, "nat.take_sum"), 0);
     }
 }
+
+#[test]
+fn a_buffer_keeps_only_observed_scalar_fields() {
+    for expose in [false, true] {
+        let (mut p, main) = test_support::program("main");
+        let byte = Class::fixed(8);
+        let shape = p.shape(&[byte, byte, byte]);
+        p.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let fields = [11, 22, 33].map(|n| b.constant(byte, n));
+            let pair = b.buffer_append(BufferSlice::new(empty, zero, zero), shape, &fields);
+            if expose {
+                b.buffer_at(pair.into(), shape);
+            }
+            let first = b.buffer_field(byte, shape, pair.into(), 0);
+            let last = b.buffer_field(byte, shape, pair.into(), 2);
+            let x = b.convert(Class::Word, first);
+            let y = b.convert(Class::Word, last);
+            let sum = b.binary(Binary::Add, x, y);
+            b.ret(&[sum]);
+        });
+        for bits in [16, 32, 64] {
+            let packed = data_layout::packed(&p, bits, &reuse::maps(&p));
+            let layout = &packed[shape.index()];
+            assert_eq!(layout.size, if expose { 3 } else { 2 });
+            assert_eq!(layout.leaves[1].width.is_some(), expose);
+            let config = fixed_heap(bits, 1024);
+            let placed = legalize(&p, config).unwrap();
+            let evaluation = run(&placed, main, &[], bits);
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(44u8)]);
+            no_live_objects(&placed, &evaluation, config);
+        }
+    }
+}

@@ -652,51 +652,14 @@ impl Rewrite<'_> {
         if let Some((first, rest)) = found.split_first()
             && self.program.fields(first.ctor).is_empty()
             && rest.iter().all(|arm| {
-                self.program.fields(arm.ctor).is_empty() && self.same_body(first.body, arm.body)
+                self.program.fields(arm.ctor).is_empty()
+                    && crate::walk::same_body(self.program, first.body, arm.body)
             })
         {
             return Matched::Same(first.body);
         }
         let arms = self.program.terms.store_arms(&found);
         Matched::Rebuilt(Expr::Match(locals[value.0.index()], arms))
-    }
-
-    /// Whether two bodies say the same thing, term for term. Known values
-    /// are compared by what they are, since equal ones are held apart.
-    fn same_body(&self, a: Body, b: Body) -> bool {
-        let (left, right) = (
-            self.program.bindings(a.bindings),
-            self.program.bindings(b.bindings),
-        );
-        left.len() == right.len()
-            && left.iter().zip(right).all(|(&x, &y)| self.same_expr(x, y))
-            && self.same_expr(a.tail, b.tail)
-    }
-
-    fn same_expr(&self, a: ExprId, b: ExprId) -> bool {
-        match (self.program.expr(a), self.program.expr(b)) {
-            (Expr::Atom(x), Expr::Atom(y)) => x == y,
-            (Expr::Static(x), Expr::Static(y)) => {
-                let (x, y) = (self.program.constant(x), self.program.constant(y));
-                x.owner() == y.owner() && x.encoded() == y.encoded()
-            }
-            (Expr::Con(x, xs), Expr::Con(y, ys)) => {
-                x == y && self.program.atoms(xs) == self.program.atoms(ys)
-            }
-            (Expr::Call(x, xs), Expr::Call(y, ys)) => {
-                x == y && self.program.atoms(xs) == self.program.atoms(ys)
-            }
-            (Expr::Match(x, xs), Expr::Match(y, ys)) => {
-                let (xs, ys) = (self.program.arms(xs), self.program.arms(ys));
-                x == y
-                    && xs.len() == ys.len()
-                    && xs
-                        .iter()
-                        .zip(ys)
-                        .all(|(l, r)| l.ctor == r.ctor && self.same_body(l.body, r.body))
-            }
-            _ => false,
-        }
     }
 }
 

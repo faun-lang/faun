@@ -3,6 +3,8 @@
 //! share its results.
 
 mod countdown;
+mod forests;
+pub(crate) mod transforms;
 
 use super::together::projection;
 use super::{Atom, Body, Expr, ExprId, FnId, HashMap, Local, Program, Recognised, copy, walk};
@@ -10,6 +12,7 @@ use crate::{ConstId, CtorId, InlineLimits, Range, TreeRole, inline, normalize, t
 
 pub(crate) fn fuse(p: &mut Program) {
     rewrite(p, InlineLimits::for_program(p).max_callee);
+    forests::fuse(p);
 }
 
 pub(crate) fn compact(p: &mut Program) {
@@ -152,67 +155,53 @@ enum Binding {
     Other,
     Constant(ConstId),
     Tree(usize),
+    Group(usize),
 }
 
-struct Scan<'a> {
-    builds: &'a [bool],
-    caller: FnId,
+struct Scan {
     sites: Vec<Option<Site>>,
     loops: HashMap<ExprId, countdown::Countdown>,
     budget: usize,
 }
 
-impl<'a> Scan<'a> {
-    fn find(p: &Program, builds: &'a [bool], caller: FnId, budget: usize) -> Self {
+impl Scan {
+    fn find(p: &Program, builds: &[bool], caller: FnId, budget: usize) -> Self {
         let mut scan = Self {
-            builds,
-            caller,
             sites: Vec::new(),
             loops: HashMap::default(),
             budget,
         };
         let mut scope = vec![Binding::Other; p.params(caller).len()];
-        scan.body(p, p.function(caller).body().unwrap(), &mut scope);
-        scan
-    }
-
-    fn body(&mut self, p: &Program, body: Body, scope: &mut Vec<Binding>) {
-        let base = scope.len();
-        let bindings = p.bindings(body.bindings);
-        for &start in bindings.iter().chain([&body.tail]) {
-            self.record(p, start, scope);
-            let level = scope.len();
-            let binding = match p.expr(start) {
-                Expr::Match(_, arms) => {
-                    for arm in p.arms(arms) {
-                        scope.resize(level + p.fields(arm.ctor).len(), Binding::Other);
-                        self.body(p, arm.body, scope);
-                        scope.truncate(level);
-                    }
-                    Binding::Other
-                }
-                Expr::Call(build, args) if self.builds[build.index()] && start != body.tail => {
-                    let value = Atom(Local::at(level));
-                    self.sites.push(Some(Site {
-                        caller: self.caller,
+        visit(
+            p,
+            p.function(caller).body().unwrap(),
+            &mut scope,
+            &mut |start, scope, body, _| {
+                scan.record(p, start, scope);
+                if let Expr::Call(build, args) = p.expr(start)
+                    && builds[build.index()]
+                    && start != body.tail
+                {
+                    let value = Atom(Local::at(scope.len()));
+                    scan.sites.push(Some(Site {
+                        caller,
                         start,
                         build,
                         args,
                         value,
                         uses: Vec::new(),
                     }));
-                    Binding::Tree(self.sites.len() - 1)
+                    return Binding::Tree(scan.sites.len() - 1);
                 }
-                Expr::Static(c) => Binding::Constant(c),
-                _ => Binding::Other,
-            };
-            scope.push(binding);
-        }
-        scope.truncate(base);
+                Binding::Other
+            },
+        );
+        scan
     }
 
     fn record(&mut self, p: &Program, start: ExprId, scope: &[Binding]) {
         if self.budget > 0
+            && walk::operands(p, start).any(|a| matches!(scope[a.0.index()], Binding::Tree(_)))
             && let Some(loop_) = countdown::Countdown::read(p, start, scope)
             && let Some(left) = self.budget.checked_sub(loop_.cost(p))
         {
@@ -232,6 +221,32 @@ impl<'a> Scan<'a> {
             }
         }
     }
+}
+
+fn visit(
+    p: &Program,
+    body: Body,
+    scope: &mut Vec<Binding>,
+    record: &mut impl FnMut(ExprId, &[Binding], Body, usize) -> Binding,
+) {
+    let base = scope.len();
+    for &e in p.bindings(body.bindings).iter().chain([&body.tail]) {
+        let level = scope.len();
+        let binding = record(e, scope, body, base);
+        match p.expr(e) {
+            Expr::Match(_, arms) => {
+                for arm in p.arms(arms) {
+                    scope.resize(level + p.fields(arm.ctor).len(), Binding::Other);
+                    visit(p, arm.body, scope, record);
+                    scope.truncate(level);
+                }
+                scope.push(binding);
+            }
+            Expr::Static(c) => scope.push(Binding::Constant(c)),
+            _ => scope.push(binding),
+        }
+    }
+    scope.truncate(base);
 }
 
 fn read(p: &Program, end: ExprId, scope: &[Binding], value: Atom) -> Option<Use> {

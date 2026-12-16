@@ -27,7 +27,7 @@ fn local(at: usize) -> Atom {
     Atom(Local::at(at))
 }
 
-fn call(p: &Program, expr: ExprId, expected: &[Atom]) -> Option<FnId> {
+pub(super) fn call(p: &Program, expr: ExprId, expected: &[Atom]) -> Option<FnId> {
     let Expr::Call(f, args) = p.expr(expr) else {
         return None;
     };
@@ -68,27 +68,42 @@ fn mapped_item(p: &Program, mut map: FnId, seq: sequence::SequenceConstructors) 
     {
         map = f;
     }
+    call(p, map_step(p, map, seq)?, &[local(2 - seq.recursive)])
+}
+
+// A pointwise map passes its captures unchanged to the tail. The caller
+// checks which transformation it applies to the head.
+pub(super) fn map_step(
+    p: &Program,
+    map: FnId,
+    seq: sequence::SequenceConstructors,
+) -> Option<ExprId> {
     let input = walk::top_match(p, p.function(map).body()?)?;
+    let output = sequence::sequence(p, p.function(map).result)?;
     let [nil, cons] = walk::split_arms(p, input.arms, seq.empty, seq.push)?;
     if input.subject != 0
         || !nil.body.bindings.is_empty()
-        || !matches!(p.expr(nil.body.tail), Expr::Con(c, _) if c == seq.empty)
+        || !matches!(p.expr(nil.body.tail), Expr::Con(c, _) if c == output.empty)
     {
         return None;
     }
     let &[item, rest] = p.bindings(cons.body.bindings) else {
         return None;
     };
-    let step = call(p, item, &[local(2 - seq.recursive)])?;
-    if call(p, rest, &[local(1 + seq.recursive)])? != map {
+    let n = p.params(map).len();
+    let mut args: Vec<_> = (0..n).map(local).collect();
+    args[0] = local(n + seq.recursive);
+    if call(p, rest, &args)? != map {
         return None;
     }
     let Expr::Con(c, fields) = p.expr(cons.body.tail) else {
         return None;
     };
     let fields = p.atoms(fields);
-    (c == seq.push && fields[seq.recursive] == local(4) && fields[1 - seq.recursive] == local(3))
-        .then_some(step)
+    (c == output.push
+        && fields[output.recursive] == local(n + 3)
+        && fields[1 - output.recursive] == local(n + 2))
+    .then_some(item)
 }
 
 fn rewrite(p: &mut Program, id: FnId, step: FnId) {

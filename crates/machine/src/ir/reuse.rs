@@ -17,14 +17,16 @@ use rustc_hash::FxHashMap as HashMap;
 use super::{Exit, FunctionId, Op, Program, RegionId, ShapeId, ValueId};
 
 mod map;
-pub(in crate::ir) use map::{Map, maps};
+pub(in crate::ir) use map::{Map, is_step, maps, tail_loop};
 
 /// Where a cell is given up: a region, and the instruction's place in it.
 pub(super) type Site = (RegionId, usize);
 
+pub(super) type Maps = HashMap<FunctionId, Map>;
+
 #[derive(Default)]
 pub(super) struct Reuse {
-    pub(super) maps: HashMap<FunctionId, Map>,
+    pub(super) maps: Maps,
     /// The shape of each cell given up whose block is kept.
     pub(super) kept: HashMap<Site, ShapeId>,
     /// The block each of these cells is built in.

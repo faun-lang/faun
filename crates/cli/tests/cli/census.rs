@@ -100,13 +100,7 @@ fn a_fold_stops_at_the_first_decisive_element() {
           host.exit!(0)
         )",
     );
-    let branches = |input: &[u8], expected| {
-        let result = crate::support::faun(&["census", "--code"], &package.entry(), &[], input);
-        assert_eq!(result.status, Some(0));
-        assert_eq!(result.stdout, expected);
-        let report: serde_json::Value = serde_json::from_str(&result.stderr).unwrap();
-        report["operations"]["branch"].as_u64().unwrap()
-    };
+    let branches = |input: &[u8], expected| count_branches(&package, &[], input, expected);
     let mut bytes = vec![b'x'; 8192];
     let miss = branches(&bytes, "False\n8192\n");
     bytes[0] = b'!';
@@ -114,4 +108,124 @@ fn a_fold_stops_at_the_first_decisive_element() {
     bytes.reverse();
     let last = branches(&bytes, "True\n33\n");
     assert!(first * 10 < miss.min(last));
+}
+
+#[test]
+fn a_fused_range_stops_at_the_first_decisive_element() {
+    let package = Package::new(
+        "range-search",
+        r"
+        main!(host) -> (
+          host.args.get(1).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          found = List.range(8192).fold(False, |seen, x| seen | x == at)
+          answer = List.range(8192).fold(Ok(0), |state, x| state is (
+            Err(e) then Err(e)
+            Ok(n) then (if x == at then Err(x) else Ok(n + 1))
+          ))
+          host.println!(found.to_str())
+          host.println!(answer is (
+            Err(e) then e.to_str()
+            Ok(n) then n.to_str()
+          ))
+          host.exit!(0)
+        )",
+    );
+    let first = count_branches(&package, &["0"], b"", "True\n0\n");
+    let last = count_branches(&package, &["8191"], b"", "True\n8191\n");
+    let miss = count_branches(&package, &["8192"], b"", "False\n8192\n");
+    assert!(first * 10 < miss.min(last));
+}
+
+#[test]
+fn a_decisive_update_needs_no_next_element() {
+    let package = Package::new(
+        "cases-search",
+        r#"
+        Search : [Looking, Hit(Nat), Past]
+
+        main!(host) -> (
+          host.args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+          host.args.get(2).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          found = List.range(n).filter(|x| x < 8).fold(True, |ok, x| ok & x != at)
+          answer = List.range(n).filter(|x| x < 8).fold(Looking, |state, x| state is (
+            Hit(i) then Hit(i)
+            Past then Past
+            Looking then (if x == at then Hit(x + 10) if x == 7 then Past else Looking)
+          ))
+          host.println!(found.to_str())
+          host.println!(answer is (
+            Hit(i) then i.to_str()
+            Past then "past"
+            Looking then "miss"
+          ))
+          host.exit!(0)
+        )"#,
+    );
+    let search = |n, at, expected| count_branches(&package, &[n, at], b"", expected);
+    search("0", "7", "True\nmiss\n");
+    search("7", "7", "True\nmiss\n");
+    search("8", "9", "True\npast\n");
+    let short = search("8", "7", "False\n17\n");
+    let long = search("100000", "7", "False\n17\n");
+    assert!(long < short * 2);
+}
+
+#[test]
+fn distinct_continuing_states_survive_until_the_exit() {
+    let package = Package::new(
+        "progress-search",
+        r#"
+        State : [Start, Pending, Found(Nat)]
+
+        main!(host) -> (
+          host.args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+          answer = List.range(n).filter(|x| x < 8).fold(Start, |state, x| state is (
+            Start then (if x == 6 then Pending else Start)
+            Pending then (if x == 7 then Found(x) else Start)
+            Found(i) then Found(i)
+          ))
+          host.println!(answer is (
+            Start then "start"
+            Pending then "pending"
+            Found(i) then i.to_str()
+          ))
+          host.exit!(0)
+        )"#,
+    );
+    let search = |n, expected| count_branches(&package, &[n], b"", expected);
+    search("6", "start\n");
+    search("7", "pending\n");
+    let short = search("8", "7\n");
+    let long = search("100000", "7\n");
+    assert!(long < short * 2);
+}
+
+fn count_branches(package: &Package, args: &[&str], input: &[u8], expected: &str) -> u64 {
+    let result = crate::support::faun(&["census", "--code"], &package.entry(), args, input);
+    assert_eq!(result.status, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, expected);
+    let report: serde_json::Value = serde_json::from_str(&result.stderr).unwrap();
+    report["operations"]["branch"].as_u64().unwrap()
+}
+
+#[test]
+fn a_search_and_a_sum_still_share_their_producer() {
+    let package = Package::new(
+        "shared-search",
+        r"
+        main!(host) -> (
+          host.args.get(1).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          xs = List.range(8192).map(|n| (n * 7) % 8192)
+          found = xs.fold(False, |seen, x| seen | x == at)
+          host.println!(found.to_str())
+          host.println!(xs.sum().to_str())
+          host.exit!(0)
+        )",
+    );
+    let result = crate::support::faun(&["census"], &package.entry(), &["0"], b"");
+    assert_eq!(result.status, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, "True\n33550336\n");
+    let report: serde_json::Value = serde_json::from_str(&result.stderr).unwrap();
+    // Even a byte per element would need the whole length.
+    assert!(report["peak_live"]["live"].as_u64().unwrap() < 8192);
 }

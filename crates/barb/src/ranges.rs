@@ -26,6 +26,7 @@ const RELATIONAL_DOMAIN: RelationalDomain = RelationalDomain::Pentagons;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Ranges {
+    pub builders: Vec<Option<(usize, usize)>>,
     pub terms: Vec<Bounds>,
     pub matched: Vec<Bounds>,
     pub arguments: Vec<Vec<Bounds>>,
@@ -46,7 +47,13 @@ pub(super) fn analyze(
     if assumed.word.is_some_and(|bits| bits >= 32) {
         numeric.reductions = sums::recognize(program, &numeric);
     }
-    mapped(program, numeric_ranges(&numeric))
+    let mut ranges = mapped(program, numeric_ranges(&numeric));
+    ranges.builders = numeric
+        .returned_lengths
+        .iter()
+        .map(super::returned_lengths::Lengths::builder)
+        .collect();
+    ranges
 }
 
 fn numeric_ranges(numeric: &super::numeric::Numeric) -> Solution {
@@ -85,7 +92,8 @@ fn numeric(
         // The 16-bit emitter spent more cycles on the additional conversions.
         numeric.text_lengths = assumed.word.is_none_or(|word| word >= 32);
         if numeric.text_lengths {
-            numeric.returned_lengths = super::returned_lengths::infer(program, &numeric.slices);
+            numeric.returned_lengths =
+                super::returned_lengths::infer(program, &numeric.slices, recognised);
             numeric.list_elements = super::list_elements::ListElements::new(program, numbers);
             if numbers {
                 numeric.all_below = super::ascii::all_below(program, &recognised.operations);
@@ -114,6 +122,7 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
         })
         .collect();
     Ranges {
+        builders: Vec::new(),
         terms: known(solution.terms),
         matched: known(solution.matched),
         arguments: solution.arguments.into_iter().map(known).collect(),

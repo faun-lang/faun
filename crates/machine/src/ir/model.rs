@@ -543,7 +543,7 @@ pub enum Op {
         operands: Range,
         shape: ShapeId,
     },
-    /// Reserves empty storage for an external writer.
+    /// Reserves storage with no initialized elements.
     BufferRoom {
         count: ValueId,
         shape: ShapeId,

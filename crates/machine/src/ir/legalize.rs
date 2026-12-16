@@ -27,7 +27,7 @@ use super::natural::{self, Config, Helper, Inline, Library, Needs};
 use super::ownership::managed;
 use super::packing::{Packed, Unit};
 use super::region::{self, Chunks, Destination, Forest, Plan};
-use super::reuse::Reuse;
+use super::reuse::{Maps, Reuse};
 use super::sequence::{self, ByteConcat, Growth, Library as SequenceLibrary};
 use super::word_comparisons::{Word, word_values};
 use super::{
@@ -117,7 +117,10 @@ fn legalize_objects(
         mut report,
     }: Legalization<'_>,
 ) -> Result<Program, String> {
-    let cells = CellPlan::of(source, config, report.is_some());
+    // Recognition names regions in this exact program. Share it within
+    // legalization, after claim placement has rebuilt the regions.
+    let maps = super::reuse::maps(source);
+    let cells = CellPlan::of(source, config, report.is_some(), &maps);
     let forest = forest(source, &cells, config.word_bits);
     if let Some(report) = report.as_deref_mut() {
         report.objects(source, &cells, config);
@@ -135,6 +138,7 @@ fn legalize_objects(
     let runs = sweep.map(|sweep| cells.runs(&mut output, &library, sweep, config.word_bits));
     let planned = cells.lay_out(source, &mut output, config.word_bits, runs)?;
     let prepared = Preparation {
+        maps,
         config,
         divisors,
         planned,
@@ -174,6 +178,7 @@ fn forest(source: &Program, cells: &CellPlan, word_bits: u16) -> Option<Forest> 
 }
 
 struct Preparation {
+    maps: Maps,
     config: Config,
     divisors: BTreeMap<ValueId, Word>,
     planned: Planned,
@@ -231,6 +236,7 @@ fn prepare_pass<'a>(
     output: &mut Program,
     library: Library,
     Preparation {
+        maps,
         config,
         divisors,
         forest,
@@ -256,7 +262,7 @@ fn prepare_pass<'a>(
         sites: None,
         take_sum: None,
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),
-        reuse: reuse(source, &library, &shapes, &plan, destination),
+        reuse: reuse(source, &library, &shapes, &plan, destination, maps),
         forest,
         blocks: RefCell::default(),
         tags: RefCell::default(),
@@ -294,8 +300,8 @@ fn reuse(
     shapes: &Shapes,
     plan: &Plan,
     destination: Option<super::TypeId>,
+    maps: Maps,
 ) -> Reuse {
-    let maps = super::reuse::maps(source);
     if library.counting.is_none() {
         return Reuse {
             maps,

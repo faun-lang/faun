@@ -13,13 +13,14 @@ pub(super) use list::{ByteView, StoredList};
 pub(super) use list::{CAPACITY, Header, element_at};
 pub(super) use stored::StoredLists;
 mod switches;
+mod whole;
 
 pub(super) use report::describe_values;
 pub use report::{FunctionReport, MemoryEffect, Report, StorageSite};
 pub(super) use switches::TAG_IN_ADDRESS;
 
 use barb::peeled;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::cell;
 use super::natural::{self, Config, Heap};
@@ -122,20 +123,53 @@ const fn regions_unavailable(word_bits: u16, heap: Heap) -> Option<Cause> {
 }
 
 /// Every shape a program holds laid out.
-pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
-    pack_shapes(source, word_bits, None)
+pub(super) fn packed(source: &Program, word_bits: u16, maps: &super::reuse::Maps) -> Vec<Packed> {
+    pack_shapes(source, word_bits, maps, None)
 }
 
-fn pack_shapes(
-    source: &Program,
-    word_bits: u16,
-    mut choices: Option<&mut Vec<Packing>>,
-) -> Vec<Packed> {
-    // Small numbers are packed by their bits only in the elements of a
-    // sequence the program builds as it runs, where room is what every
-    // copy moves; a cell, or a table laid out in the image, keeps each
-    // in bytes of its own, read with nothing to undo.
-    let built = shapes_of(source, |op| match op {
+// A field needed while constructing an element need not survive in its
+// buffer. Only omit scalar leaves when every read names an individual field.
+// A shape can also describe a cell, a static object or an addressable slice.
+fn projected_shapes(source: &Program, built: &BTreeSet<ShapeId>) -> BTreeMap<ShapeId, Vec<Class>> {
+    let mut projected = BTreeMap::new();
+    let mut whole: BTreeSet<_> = source.known.pool.iter().map(|k| k.shape).collect();
+    for &op in &source.ops {
+        match op {
+            Op::BufferField { shape, index, .. } => {
+                let classes = source.shaped(shape);
+                if classes.len() < 2 || !built.contains(&shape) {
+                    continue;
+                }
+                let packed = projected.entry(shape).or_insert_with(|| {
+                    classes
+                        .iter()
+                        .map(|&c| match c {
+                            Class::Bounded(_) => Class::fixed(0),
+                            other => other,
+                        })
+                        .collect::<Vec<_>>()
+                });
+                let at = usize::try_from(index).expect("checked leaf index");
+                packed[at] = classes[at];
+            }
+            Op::Cell { shape, .. }
+            | Op::CellField { shape, .. }
+            | Op::BufferAt { shape, .. }
+            | Op::BufferDifference { shape, .. }
+            | Op::BufferConcat { shape, .. } => {
+                whole.insert(shape);
+            }
+            _ => {}
+        }
+    }
+    projected.retain(|shape, fields| {
+        !whole.contains(shape) && fields.iter().any(|c| c.width() != Some(0))
+    });
+    projected
+}
+
+const fn written_shape(op: Op) -> Option<ShapeId> {
+    match op {
         Op::BufferPush { shape, .. }
         | Op::BufferAppend { shape, .. }
         | Op::BufferPrepend { shape, .. }
@@ -147,13 +181,39 @@ fn pack_shapes(
         | Op::BufferRoom { shape, .. }
         | Op::BufferRepeat { shape, .. } => Some(shape),
         _ => None,
-    });
+    }
+}
+
+fn pack_shapes(
+    source: &Program,
+    word_bits: u16,
+    maps: &super::reuse::Maps,
+    mut choices: Option<&mut Vec<Packing>>,
+) -> Vec<Packed> {
+    // Small numbers are packed by their bits only in the elements of a
+    // sequence the program builds as it runs, where room is what every
+    // copy moves; a cell, or a table laid out in the image, keeps each
+    // in bytes of its own, read with nothing to undo.
+    let built = shapes_of(source, written_shape);
+    let mut projected = projected_shapes(source, &built);
+    let whole = whole::shapes(source, maps);
+    for (&shape, classes) in &mut projected {
+        if whole.contains(&shape) {
+            classes[1..3].fill(Class::fixed(0));
+        }
+    }
     source
         .shape_ids()
         .map(|shape| {
             let classes = source.shaped(shape);
-            let (packed, choice) = source.stored_lists.get(&shape).map_or_else(
-                || pack_shape(classes, word_bits, built.contains(&shape)),
+            let (mut packed, choice) = source.stored_lists.get(&shape).map_or_else(
+                || {
+                    pack_shape(
+                        projected.get(&shape).map_or(classes, Vec::as_slice),
+                        word_bits,
+                        built.contains(&shape),
+                    )
+                },
                 |stored| {
                     (
                         Packed::storing(classes, word_bits, stored),
@@ -161,6 +221,9 @@ fn pack_shapes(
                     )
                 },
             );
+            packed.whole_child = whole.contains(&shape)
+                && projected.contains_key(&shape)
+                && !source.stored_lists.contains_key(&shape);
             if let Some(choices) = &mut choices {
                 choices.push(choice);
             }
@@ -253,9 +316,15 @@ pub(super) struct CellPlan {
 }
 
 impl CellPlan {
-    pub(super) fn of(source: &Program, config: Config, reporting: bool) -> Self {
+    pub(super) fn of(
+        source: &Program,
+        config: Config,
+        reporting: bool,
+        maps: &super::reuse::Maps,
+    ) -> Self {
         let mut packing = Vec::new();
-        let packed = pack_shapes(source, config.word_bits, reporting.then_some(&mut packing));
+        let choices = reporting.then_some(&mut packing);
+        let packed = pack_shapes(source, config.word_bits, maps, choices);
         let owned = super::contract::owned_parameters(source);
         let candidates = region::Candidates {
             packed: &packed,

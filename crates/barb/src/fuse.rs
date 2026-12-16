@@ -626,7 +626,14 @@ impl Fusion<'_> {
 
     fn fuse_pair(&mut self, producer: FnId, consumer: FnId, pair: &mut Pair) {
         let p_body = self.program.function(producer).body().expect("a producer");
-        let step = self.consumers[&consumer].expect("a consumer").step;
+        let mut step = self.consumers[&consumer].expect("a consumer").step;
+        // The producer can put work before the state test. Expose the exit
+        // on this copy only, so other readers can still pair the full fold.
+        if let Some(item) =
+            super::absorbing::branch(self.program, consumer, pair.taken, step.empty, step.item, 2)
+        {
+            step.item = item;
+        }
         let walk::TopMatch { arms: p_arms, .. } =
             walk::top_match(self.program, p_body).expect("a producer's match");
         let crate::sequence::SequenceConstructors { empty, push, .. } =
