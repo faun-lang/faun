@@ -39,7 +39,8 @@ impl StoredLists {
         length_limit: Option<u64>,
         report: Option<&mut super::Report>,
     ) -> Self {
-        let enabled = switches::BOUNDED_TEXT && word_bits == 64;
+        let elements = short_elements(program, facts, carries, word_bits);
+        let enabled = word_bits == 64 && (switches::BOUNDED_TEXT || !elements.is_empty());
         if !enabled && report.is_none() {
             return Self::default();
         }
@@ -54,6 +55,9 @@ impl StoredLists {
         let flat = stored_flat_types(program, carries);
         let mut choices = BTreeMap::new();
         for (position, bound) in stores.positions {
+            if !switches::BOUNDED_TEXT && !elements.contains(&position) {
+                continue;
+            }
             if !byte_stored(
                 program,
                 facts,
@@ -127,6 +131,42 @@ impl StoredLists {
             })
             .collect()
     }
+}
+
+// Limit the default to direct elements. Their inline bytes replace a
+// three-word slice without changing the value passed between functions.
+// Skip tracing the whole program unless Barb found a possible short store.
+fn short_elements(
+    program: &Program,
+    facts: &Facts,
+    carries: &[Storage],
+    word_bits: u16,
+) -> BTreeSet<(CtorId, usize)> {
+    let mut elements = BTreeSet::new();
+    if word_bits != 64 || switches::BOUNDED_TEXT {
+        return elements;
+    }
+    for (index, storage) in carries.iter().enumerate() {
+        if !matches!(storage, Storage::Seq(_)) {
+            continue;
+        }
+        let ty = <TypeId as barb::index::Id>::at(index);
+        if let TypeShape::Sequence {
+            push,
+            recursive,
+            element,
+            ..
+        } = barb::type_shape(program, ty)
+            && facts
+                .field_bounds(program, push, 1 - recursive)
+                .high
+                .is_some_and(|max| StoredList::bounded(max, false).is_some())
+            && byte_stored(program, facts, carries, element)
+        {
+            elements.insert((push, 1 - recursive));
+        }
+    }
+    elements
 }
 
 fn decide(

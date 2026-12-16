@@ -1079,20 +1079,22 @@ fn piece_joined_to_text_with_room_is_written_in_place() {
     assert!(cost.calls_to("seq.after") < STEPS / 10, "{cost:?}");
 }
 
-/// A list of strings holds claims to them, which the routine for room
-/// after it takes for each joined.
 #[test]
-fn list_of_strings_joined_asks_for_room_each_step() {
-    let cost = StepCost::of(
-        "
+fn only_strings_too_long_for_the_slot_need_a_claim_per_step() {
+    let source = r#"
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
-          words = List.range(input.stdin.len()).map(|i| [\"${i % 10}\"])
-          words.fold([], |all, word| all.concat(word)).join(\",\")
+          words = List.range(input.stdin.len()).map(|i| ["${i % 10}"])
+          words.fold([], |all, word| all.concat(word)).join(",")
         )
-        ",
-    );
-    assert!(cost.calls_to("seq.after") >= STEPS, "{cost:?}");
+    "#;
+    let inline = StepCost::of(source);
+    assert!(inline.calls_to("seq.after") < STEPS / 10, "{inline:?}");
+    assert_eq!(inline.calls_to("bounded.own"), 0, "{inline:?}");
+
+    let long = source.replace("${i % 10}", "0123456789abcde${i % 10}");
+    let slices = StepCost::of(&long);
+    assert!(slices.calls_to("seq.after") >= STEPS, "{slices:?}");
 }
 
 #[test]

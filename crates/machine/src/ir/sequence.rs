@@ -187,6 +187,10 @@ struct Copies {
 
 #[derive(Clone, Copy)]
 pub(super) enum JoinBuffer {
+    /// An inline slice has no header to inspect or claim to transfer.
+    BothViews,
+    FirstView,
+    LastView,
     /// The second slice is one or two bytes of immutable static data.
     ShortStatic,
     Separate,
@@ -785,6 +789,17 @@ impl Library {
         join: JoinBuffer,
     ) -> [ValueId; 2] {
         match join {
+            JoinBuffer::BothViews => {
+                let len = b.binary(Binary::Add, first.len, then.len);
+                let buffer = self.fixed_pieces(b, element, &[first, then], len);
+                [buffer, number(b, 0)]
+            }
+            JoinBuffer::FirstView => {
+                self.place(b, element, then, [first], super::reserved::End::Front)
+            }
+            JoinBuffer::LastView => {
+                self.place(b, element, first, [then], super::reserved::End::Back)
+            }
             JoinBuffer::ShortStatic => self.append_short(b, element, first, then),
             JoinBuffer::Shared => self.extended(b, element, first, then, Joining::Run),
             JoinBuffer::Separate => {
@@ -805,17 +820,29 @@ impl Library {
         }
     }
 
-    pub(super) fn paired(
+    /// Reserve at the writable end of the owned slice before copying
+    /// borrowed byte ranges. The holder lives through the copy.
+    pub(super) fn place<const N: usize>(
         &self,
         b: &mut Builder,
         element: Element<'_>,
         first: BufferSlice,
-        parts: [BufferSlice; 2],
+        parts: [BufferSlice; N],
+        end: super::reserved::End,
     ) -> [ValueId; 2] {
-        let count = b.binary(Binary::Add, parts[0].len, parts[1].len);
-        let [room, start] = self.reserved(b, element, first, count, super::reserved::End::Back);
-        let end = b.binary(Binary::Add, start, first.len);
-        let mut into = element.address(b, room, end, self.word_bits);
+        let mut count = parts[0].len;
+        for part in &parts[1..] {
+            count = b.binary(Binary::Add, count, part.len);
+        }
+        let [room, start] = self.reserved(b, element, first, count, end);
+        let (start, offset) = match end {
+            super::reserved::End::Back => (start, b.binary(Binary::Add, start, first.len)),
+            super::reserved::End::Front => {
+                let at = b.binary(Binary::Sub, start, count);
+                (at, at)
+            }
+        };
+        let mut into = element.address(b, room, offset, self.word_bits);
         for part in parts {
             let address = element.address(b, part.buffer, part.start, self.word_bits);
             self.moving.copy(

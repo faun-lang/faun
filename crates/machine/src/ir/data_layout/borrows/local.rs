@@ -214,7 +214,9 @@ impl Read<'_> {
         match op {
             Op::Claim { .. } | Op::Release { .. } | Op::Keep { .. } => true,
             Op::BufferField { buffer, shape, .. } => aliases.contains(&buffer) && byte(p, shape),
-            Op::BufferDifference { shape, .. } | Op::BufferConcat { shape, .. } => byte(p, shape),
+            Op::BufferDifference { shape, .. }
+            | Op::BufferConcat { shape, .. }
+            | Op::BufferExtend { shape, .. } => byte(p, shape),
             Op::Call { function, args } => p
                 .values(args)
                 .iter()

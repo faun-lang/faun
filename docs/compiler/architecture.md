@@ -203,7 +203,11 @@ does neither.
   calls and stored fields. Machine lowering requests this evidence when
   choosing bounded text layouts or explaining choices in a report.
   Machine layout assessment combines it with physical strides and buffer
-  uses. Normal builds skip this traversal when bounded text is unavailable.
+  uses. On 64-bit targets, a list can store byte strings of at most 15
+  bytes directly in its slots. Barb's field bounds screen candidates before
+  Machine IR checks every store. A join can borrow a slot through the copy
+  when its holder stays live and unchanged. Escaping values need their own
+  buffer. Inline fields in records still require `FAUN_BOUNDED_TEXT`.
 - `machine/src/ir/lower.rs` discovers demand and builds each machine
   contract once. Reporting reads result paths directly from optimized
   Barb without changing the contracts.

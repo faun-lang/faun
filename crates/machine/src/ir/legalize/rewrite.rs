@@ -446,6 +446,13 @@ impl Pass<'_> {
     }
 
     fn join_buffer(&self, operands: &[ValueId], shape: ShapeId) -> sequence::JoinBuffer {
+        let views = [0, 3].map(|i| self.byte_borrows.contains(operands[i]));
+        match views {
+            [true, true] => return sequence::JoinBuffer::BothViews,
+            [true, false] => return sequence::JoinBuffer::FirstView,
+            [false, true] => return sequence::JoinBuffer::LastView,
+            _ => {}
+        }
         if operands[0] == operands[3] {
             sequence::JoinBuffer::Shared
         } else if matches!(
@@ -1406,7 +1413,8 @@ impl Pass<'_> {
         let b = last.values;
         // Prefer an inline reserve for a separator followed by a piece,
         // or when appending a borrowed slice with a short suffix.
-        if !(short(a[5]) || first.borrowed && short(b[5]))
+        if !(short(a[5]) || (first.borrowed || self.byte_borrows.contains(a[3])) && short(b[5]))
+            || self.byte_borrows.contains(a[0])
             || a[0] == a[3]
             || a[0] == b[3]
             || first.shape != last.shape
@@ -1436,7 +1444,7 @@ impl Pass<'_> {
         let base = slice(b, first.values);
         let parts = [slice(b, &first.values[3..]), slice(b, &last.values[3..])];
         let element = self.element(first.values[0], first.shape);
-        let out = s.paired(b, element, base, parts);
+        let out = s.place(b, element, base, parts, End::Back);
         for (&old, new) in last.results.iter().zip(out) {
             self.mapped(old, new);
         }
