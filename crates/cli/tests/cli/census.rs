@@ -45,12 +45,14 @@ fn code_counts_bulk_bytes_and_skips_the_continuation_on_early_exit() {
         main!(host) -> (
             host.args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(0)
             bytes = List.repeat(U8.wrap(n), n)
+            sum = bytes.fold(0, |total, byte| total + byte.to_nat())
+            if sum != n * U8.wrap(n).to_nat() return host.exit!(1)
             host.println!(Str.from_ascii(bytes).ok_or(""))
             host.exit!(0)
         )"#,
     );
-    // 577 wraps to ASCII A. The byte must be unknown at compile time
-    // so the census has a validation loop to count.
+    // 577 wraps to ASCII A. Count the fold separately from the bulk
+    // fill. ASCII validation can scan a word at a time.
     for size in [None, Some("577")] {
         let output = Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["census", "--code"])
