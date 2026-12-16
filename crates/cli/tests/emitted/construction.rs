@@ -986,6 +986,19 @@ fn splitting_at_a_forward_prefix_shares_the_input() {
     let library = PREFIX.replace("prefix(text, [])", "text.take_while(|x| x != '!')");
     for source in [PREFIX, &library] {
         let package = support::Package::new("prefix", source);
+        let result = support::faun(
+            &["emit", "barb", "--after=slices"],
+            &package.entry(),
+            &[],
+            b"",
+        );
+        assert_eq!(result.status, Some(0));
+        assert!(
+            result
+                .stdout
+                .lines()
+                .any(|line| { line.contains(".prefix_length(") && line.ends_with(" -> Nat =") })
+        );
         for (input, expected) in [
             ("", "\n\n"),
             ("!a", "\n!a\n"),
