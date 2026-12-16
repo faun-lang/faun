@@ -122,8 +122,11 @@ file a type belongs in is in
 
 A type exported without its constructors keeps its record's fields in its
 module ([records](../values/records.md)). A field that callers need is
-read through a getter named like it, `count(p) -> p.count`, called as
-`p.count()` or `p.count`. A copy with one field changed is `with_` and the
+read through a getter named like it, `count(Counter(r)) -> r.count`, called
+as `p.count()` or `p.count`. A method named like a field answers `p.count`
+in place of the field ([methods](methods.md#type-blocks)), so it returns
+that field and nothing else. Anything computed from the fields takes
+another name. A copy with one field changed is `with_` and the
 field's name, `with_count(p, n) -> Permute({count: n, *p})`, which takes
 the place of the update `{count: n, *p}` outside the module. A getter or a
 setter is written only where a caller needs it.

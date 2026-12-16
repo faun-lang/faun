@@ -732,13 +732,13 @@ fn refuses_a_sealed_type_s_field_outside_its_module() {
 }
 
 #[test]
-fn calls_a_sealed_type_s_getter_where_its_field_is_hidden() {
+fn calls_a_sealed_type_s_getter_by_its_field_s_name() {
     let counter = "export {Counter}\n\
         Counter : {count: Nat}.(\n\
         of : Nat -> Counter\n\
         of(count) -> Counter({count})\n\
         count : Counter -> Nat\n\
-        count(counter) -> counter.count\n\
+        count(Counter(record)) -> record.count\n\
         )\n";
     assert!(checks_with_counter(
         counter,
