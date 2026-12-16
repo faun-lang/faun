@@ -13,6 +13,7 @@ pub(super) use list::{ByteView, StoredList};
 pub(super) use list::{CAPACITY, Header, element_at};
 pub(super) use stored::StoredLists;
 mod switches;
+mod whole;
 
 pub(super) use report::describe_values;
 pub use report::{FunctionReport, MemoryEffect, Report, StorageSite};
@@ -162,23 +163,13 @@ fn projected_shapes(source: &Program, built: &BTreeSet<ShapeId>) -> BTreeMap<Sha
         }
     }
     projected.retain(|shape, fields| {
-        !whole.contains(shape)
-            && fields != source.shaped(*shape)
-            && fields.iter().any(|c| c.width() != Some(0))
+        !whole.contains(shape) && fields.iter().any(|c| c.width() != Some(0))
     });
     projected
 }
 
-fn pack_shapes(
-    source: &Program,
-    word_bits: u16,
-    mut choices: Option<&mut Vec<Packing>>,
-) -> Vec<Packed> {
-    // Small numbers are packed by their bits only in the elements of a
-    // sequence the program builds as it runs, where room is what every
-    // copy moves; a cell, or a table laid out in the image, keeps each
-    // in bytes of its own, read with nothing to undo.
-    let built = shapes_of(source, |op| match op {
+const fn written_shape(op: Op) -> Option<ShapeId> {
+    match op {
         Op::BufferPush { shape, .. }
         | Op::BufferAppend { shape, .. }
         | Op::BufferPrepend { shape, .. }
@@ -190,13 +181,31 @@ fn pack_shapes(
         | Op::BufferRoom { shape, .. }
         | Op::BufferRepeat { shape, .. } => Some(shape),
         _ => None,
-    });
-    let projected = projected_shapes(source, &built);
+    }
+}
+
+fn pack_shapes(
+    source: &Program,
+    word_bits: u16,
+    mut choices: Option<&mut Vec<Packing>>,
+) -> Vec<Packed> {
+    // Small numbers are packed by their bits only in the elements of a
+    // sequence the program builds as it runs, where room is what every
+    // copy moves; a cell, or a table laid out in the image, keeps each
+    // in bytes of its own, read with nothing to undo.
+    let built = shapes_of(source, written_shape);
+    let mut projected = projected_shapes(source, &built);
+    let whole = whole::shapes(source);
+    for (&shape, classes) in &mut projected {
+        if whole.contains(&shape) {
+            classes[1..3].fill(Class::fixed(0));
+        }
+    }
     source
         .shape_ids()
         .map(|shape| {
             let classes = source.shaped(shape);
-            let (packed, choice) = source.stored_lists.get(&shape).map_or_else(
+            let (mut packed, choice) = source.stored_lists.get(&shape).map_or_else(
                 || {
                     pack_shape(
                         projected.get(&shape).map_or(classes, Vec::as_slice),
@@ -211,6 +220,9 @@ fn pack_shapes(
                     )
                 },
             );
+            packed.whole_child = whole.contains(&shape)
+                && projected.contains_key(&shape)
+                && !source.stored_lists.contains_key(&shape);
             if let Some(choices) = &mut choices {
                 choices.push(choice);
             }

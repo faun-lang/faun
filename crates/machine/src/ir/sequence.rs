@@ -48,7 +48,7 @@ const W: Class = Class::Word;
 use super::data_layout::CAPACITY;
 pub(super) use super::data_layout::Header;
 const LOW: i32 = 3;
-const HIGH: i32 = 4;
+pub(super) const HIGH: i32 = 4;
 const VARIANT: i32 = 5;
 pub(super) const DECIMAL_TAG: u64 = 1 << 63;
 pub(super) const NEGATIVE_TAG: u64 = 1 << 62;
