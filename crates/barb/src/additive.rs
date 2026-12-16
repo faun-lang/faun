@@ -1,13 +1,16 @@
-//! A child fold can inherit the sibling accumulator if the node adds
-//! its own contribution to the child sum. Check the zero and addition
-//! equations, including both signs of an unbounded integer.
+//! Addition equations shared by recursive fold fusion and machine lowering.
+//! A child fold also needs a proof that its initial value is zero.
 
-use super::{Body, Expr, ExprId, FnId, Program, local, walk};
+use super::{Atom, Body, Expr, ExprId, FnId, Local, Program, walk};
 use crate::{
     ConstantView, CtorId, Operation, arithmetic, descent, facts::Recognised, interchange::call,
 };
 
-pub(super) fn carries(
+fn local(i: usize) -> Atom {
+    Atom(Local::at(i))
+}
+
+pub(crate) fn carries(
     p: &Program,
     known: &Recognised,
     body: Body,
@@ -78,6 +81,26 @@ fn signed_zero(p: &Program, seed: Expr) -> Option<(CtorId, CtorId)> {
 
 fn signed(p: &Program, known: &Recognised, f: FnId, seed: Expr) -> Option<bool> {
     let (pos, succ) = signed_zero(p, seed)?;
+    equations(p, known, f, pos, succ)
+}
+
+/// After the simultaneous descent has become two saturating subtractions,
+/// the same equations still identify addition. Require the positive tag
+/// first so the backend knows which payload is the complement.
+pub(crate) fn signed_add(p: &Program, known: &Recognised, f: FnId) -> Option<bool> {
+    let ty = p.function(f).result;
+    if p.params(f) != [ty, ty] || p.ctors(ty).len() != 2 {
+        return None;
+    }
+    let pos = p.ctor_at(ty, 0);
+    let &[nat] = p.fields(pos) else {
+        return None;
+    };
+    let (_, succ) = arithmetic::natural(p, nat)?;
+    equations(p, known, f, pos, succ)
+}
+
+fn equations(p: &Program, known: &Recognised, f: FnId, pos: CtorId, succ: CtorId) -> Option<bool> {
     let outer = walk::top_match(p, p.function(f).body()?)?;
     let &[first, second] = p.arms(outer.arms) else {
         return None;
@@ -101,6 +124,12 @@ fn signed(p: &Program, known: &Recognised, f: FnId, seed: Expr) -> Option<bool> 
     let [pp, pn] = split(left.body)?;
     let [np, nn] = split(right.body)?;
     let mixed = |body: Body, x, y| {
+        if let &[step, difference] = p.bindings(body.bindings) {
+            return Some(
+                wraps(p, step, succ, y)
+                    && lowered_difference(p, known, difference, body.tail, x, [pos, neg])?,
+            );
+        }
         let &[step] = p.bindings(body.bindings) else {
             return None;
         };
@@ -135,5 +164,37 @@ fn same_sign(
             && literal(p, p.expr(one), 1)
             && adds(last, 4, 5)?
             && wraps(p, nn.tail, neg, 6),
+    )
+}
+
+// x - (y + 1) is positive or zero if (y + 1) - x saturates.
+// Otherwise the negative payload is the predecessor of that difference.
+fn lowered_difference(
+    p: &Program,
+    known: &Recognised,
+    difference: ExprId,
+    tail: ExprId,
+    x: usize,
+    [pos, neg]: [CtorId; 2],
+) -> Option<bool> {
+    let monus = |expr, a, b| {
+        let f = call(p, expr, &[local(a), local(b)])?;
+        Some(known.operations.get(f.index()) == Some(&Some(Operation::Monus)))
+    };
+    let Expr::Match(on, arms) = p.expr(tail) else {
+        return None;
+    };
+    let (zero, succ) = arithmetic::natural(p, p.fields(pos)[0])?;
+    let [positive, negative] = walk::split_arms(p, arms, zero, succ)?;
+    let &[reverse] = p.bindings(positive.body.bindings) else {
+        return None;
+    };
+    Some(
+        on == local(5)
+            && monus(difference, 4, x)?
+            && monus(reverse, x, 4)?
+            && wraps(p, positive.body.tail, pos, 6)
+            && negative.body.bindings.is_empty()
+            && wraps(p, negative.body.tail, neg, 6),
     )
 }

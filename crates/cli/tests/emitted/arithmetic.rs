@@ -892,3 +892,57 @@ fn a_bounded_quotient_has_a_word_path_and_a_wide_product_fallback() {
     assert!(main.count(Pattern::Uses(1 << 32)) > 0, "{main:?}");
     assert_eq!(main.count(Pattern::CallPrefix("nat.mul")), 1, "{main:?}");
 }
+
+#[test]
+fn signed_addition_needs_both_mixed_sign_equations() {
+    // Keep the adder out of line so its caller-independent proof is exercised.
+    let prints = "host.println!(plus(a, b).to_str())\n".repeat(12);
+    let source = format!(
+        r#"
+        import std {{Pos, NegSucc, Succ}}
+
+        gap : (Nat, Nat) -> Int
+        gap(a, 0) -> Pos(a)
+        gap(0, Succ(b)) -> NegSucc(b)
+        gap(Succ(a), Succ(b)) -> gap(a, b)
+
+        plus : (Int, Int) -> Int
+        plus(Pos(a), Pos(b)) -> Pos(a + b)
+        plus(NegSucc(a), NegSucc(b)) -> NegSucc(a + b + 1)
+        plus(Pos(a), NegSucc(b)) -> gap(a, Succ(b))
+        plus(NegSucc(a), Pos(b)) -> gap(b, Succ(a))
+
+        main!(host) -> (
+          a = host.args.get(1).and_then(Int.from_utf8).ok_or(0)
+          b = host.args.get(2).and_then(Int.from_utf8).ok_or(0)
+          {prints}
+          host.exit!(0)
+        )
+        "#
+    );
+    let guard = Pattern::Uses(1 << 63 | 1);
+    let emitted = Emitted::of(Stage::Target, &source);
+    assert_eq!(emitted.function("plus").count(guard), 1);
+    let different = source.replace("gap(b, Succ(a))", "gap(a, Succ(b))");
+    let emitted = Emitted::of(Stage::Target, &different);
+    assert_eq!(emitted.function("plus").count(guard), 0);
+    check_signed_sums(&source);
+}
+
+fn check_signed_sums(source: &str) {
+    let program = support::Package::new("signed-add", source);
+    let bound = 1_i128 << 62;
+    for (a, b) in [
+        (bound - 1, bound - 1),
+        (-bound, -bound),
+        (17, -17),
+        (-17, 16),
+        (bound, -bound - 1),
+        (1 << 80, -9),
+    ] {
+        let args: [&str; 2] = [&a.to_string(), &b.to_string()];
+        let run = support::faun(&["run"], &program.entry(), &args, b"");
+        assert_eq!(run.status, Some(0), "{}", run.stderr);
+        assert_eq!(run.stdout, format!("{}\n", a + b).repeat(12));
+    }
+}

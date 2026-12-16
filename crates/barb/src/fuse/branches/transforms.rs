@@ -1,7 +1,6 @@
 //! Compose two private tree walks before forward construction hides the
 //! recursive map. Each node can pass different arguments to its children.
 
-mod additive;
 mod reduce;
 
 use super::{

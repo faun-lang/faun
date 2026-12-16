@@ -201,6 +201,12 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// Both sign cases implement addition on positive and complemented naturals.
+    #[must_use]
+    pub fn signed_add(&self, program: &Program, id: FnId) -> bool {
+        crate::additive::signed_add(program, &self.recognised, id) == Some(true)
+    }
+
     /// A call proven to return an argument unchanged, up to single-field
     /// wrappers. Only for a terminating path with no effects.
     #[must_use]
