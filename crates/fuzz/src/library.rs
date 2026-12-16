@@ -375,9 +375,14 @@ fn partitioned(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
     Some(vec![value(list), test])
 }
 
-fn swapped(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
+fn taken_out(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
     let (element, list) = pair_of(wanted)?;
     (element_of(list)? == element).then(|| vec![value(list), Slot::Index, value(element)])
+}
+
+fn swapped(wanted: &Ty, _: &mut Types<'_>) -> Option<Vec<Slot>> {
+    element_of(wanted)?;
+    Some(vec![value(wanted), Slot::Index, Slot::Index])
 }
 
 fn value_of(wanted: &Ty) -> Option<&Ty> {
@@ -595,6 +600,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{0}.enumerate()", enumerated),
     entry("{0}.split_at({1})", split),
     entry("{0}.partition({1})", partitioned),
+    replacing("{0}.replace({1}, {2})", taken_out),
     replacing("{0}.swap({1}, {2})", swapped),
     entry("{0}.map_ok({1})", mapped_ok),
     entry("{0}.and_then({1})", chained),

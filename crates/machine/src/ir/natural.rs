@@ -299,7 +299,7 @@ impl Counting {
     }
 
     /// [`Self::give`] for a leaf a list or cell held, which may be a value
-    /// laid out before the program runs, as the `Bottom` a swap leaves is:
+    /// laid out before the program runs, as the `Bottom` a `replace` leaves is:
     /// its count, the immortal one, is left as it is without a call.
     pub(super) fn give_held(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
         self.count_through(b, object.at, object.count, Claim::Give, |b| {

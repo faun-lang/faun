@@ -1,5 +1,5 @@
 # `n` numbers, each appended to one of 64 cells' lists, the cell taken out
-# with `swap` and put back, so the list of cells never holds it while it
+# with `replace` and put back, so the list of cells never holds it while it
 # changes.
 package {}
 
@@ -13,7 +13,7 @@ main!(host) -> (
   cells = List.range(64).map(|at| {seen: [], first: at})
   cells = List.range(n).fold(cells, |cells, i| (
     at = i * 7919 % 64
-    (cell, cells) = cells.swap(at, {seen: [], first: 0})
+    (cell, cells) = cells.replace(at, {seen: [], first: 0})
     cells.put(at, {seen: cell.seen.append(i), *cell})
   ))
   host.println!("${cells.fold(0, |h, cell| (h * 31 + cell.seen.len() + cell.seen.fold(cell.first, |s, x| (s + x) % 65521)) % 1000003)}")
