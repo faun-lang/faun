@@ -180,8 +180,36 @@ fn writes_a_decimal_with_a_folded_length_in_the_join() {
 }
 
 #[test]
+fn small_decimals_can_share_and_slice_their_digits() {
+    let source = r#"
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          n = Nat.from_utf8(read.ok_or([])).ok_or(0) % 100
+          digits = n.to_str()
+          host.print!(digits)
+          host.print!(Str.from_utf8(digits.to_utf8().take(1)).ok_or(""))
+          host.exit!(0)
+        )
+    "#;
+    for target in ["wasm32-wasi", "x86_64-linux"] {
+        let emitted = Emitted::of_target(Stage::Target, target, source);
+        let main = emitted.function("main!");
+        assert_eq!(main.calls("nat_decimal_onto"), 0);
+        assert_eq!(main.count(Pattern::CallPrefix("seq.reserve.")), 0);
+    }
+    let package = support::Package::new("small-decimals", source);
+    let program = package.compile();
+    for n in 0..100 {
+        let text = n.to_string();
+        let ran = program.run(text.as_bytes());
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, format!("{text}{}", &text[..1]));
+    }
+}
+
+#[test]
 fn a_prefix_shorter_than_the_decimal_keeps_its_formatter() {
-    let source = DECIMAL.replace("input % 1000", "10 + input % 10").replace(
+    let source = DECIMAL.replace("input % 1000", "100 + input % 10").replace(
         "piece = n.to_str()",
         "piece = Str.from_utf8(n.to_str().to_utf8().take(1)).ok_or(\"\")",
     );
