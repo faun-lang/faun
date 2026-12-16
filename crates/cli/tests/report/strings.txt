@@ -3,10 +3,10 @@ Types
 List<Str>: three words (buffer, start, length), 24 bytes
   Barb: Cons field 1 (Str): 1..2
   Why: slices share a buffer
-  heap element holds 24 bytes, header 48 bytes: block size, count, capacity and flag, first live slot, end of live slots, variant
+  heap element holds 3 bytes, header 24 bytes: block size, count, capacity
     Why: fields have independent byte positions
     Skipped bit packing: bit packing leaves the stride unchanged
-  image element holds 24 bytes, header 48 bytes: block size, count, capacity and flag, first live slot, end of live slots, variant
+  image element holds 3 bytes, header 24 bytes: block size, count, capacity
     Why: fields have independent byte positions
     Skipped bit packing: bit packing leaves the stride unchanged
 List<U8>: three words (buffer, start, length), 24 bytes
@@ -15,6 +15,9 @@ List<U8>: three words (buffer, start, length), 24 bytes
   image element holds 1 byte, header 24 bytes: block size, count, capacity
     Why: fields have independent byte positions
     Skipped bit packing: no runtime writes to this shape
+  heap element holds 1 byte, header 24 bytes: block size, count, capacity
+    Why: fields have independent byte positions
+    Skipped bit packing: bit packing leaves the stride unchanged
 Nat: scalar
   Why: scalar width follows the value's bounds
 Result<Str, [OutOfBounds]>: tag and shared fields, 25 bytes. Tag comes first
@@ -27,6 +30,9 @@ Str: three words (buffer, start, length), 24 bytes
   image element holds 1 byte, header 24 bytes: block size, count, capacity
     Why: fields have independent byte positions
     Skipped bit packing: no runtime writes to this shape
+  heap element holds 1 byte, header 24 bytes: block size, count, capacity
+    Why: fields have independent byte positions
+    Skipped bit packing: bit packing leaves the stride unchanged
 U8: scalar
   Barb: U8 field 1 (Nat): 0..2
   Why: scalar width follows the value's bounds
@@ -35,10 +41,10 @@ Functions
 main!
   result 1: word (copied at program entry), by value
   Faun heap allocation: possible
-  Mutation: reuse buffer if unique with room
-  Buffer copies: if shared, possible on growth
+  Mutation: in place on unique buffer
+  Buffer copies: possible on growth, from stored text
   Host effects: unknown via argument_count
-  Storage: extend buffer, may reuse storage or allocate (1 site)
+  Storage: append to unique buffer, may grow (1 site)
 texts
   Barb: pure, parameter v1: length 0..140737488355327, result: length 1..140737488355327
   result can be built in the region of parameter 2
@@ -52,8 +58,15 @@ Family 1
   First join: strings.fn:11, definition of start main!
   Stored length: at most 2
   Distinct constants: 2
+  Read or written by index: strings.fn:11, definition of start main!
   Unique: skipped — ownership could not be proved for every stored value (strings.fn:11, definition of start main!)
   Slices of one source: skipped — the slices do not have one outer list to hold their source (strings.fn:11, definition of start main!)
   Bounded: eligible
   Fixed: skipped — stored lengths are not always equal (strings.fn:11, definition of start main!)
   Interned: eligible
+
+Stored text layouts
+List<Str>.Cons field 1: bounded, 3 bytes, length at most 2 (strings.fn:8)
+
+Stored text access sites
+start main!: 2 view addresses, 2 lengths, 0 borrowed calls, 2 owned copies
