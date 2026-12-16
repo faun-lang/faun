@@ -61,6 +61,39 @@ fn prepending_to_a_counted_byte_builder_uses_one_buffer() {
 }
 
 #[test]
+fn prepends_spend_reserved_slots_only_on_a_private_suffix() {
+    let source = r#"
+        main!(host) -> (
+          n = host.args.len()
+          digits = List.range(5).map(|i| '0' + U8.wrap((i + n) % 10))
+          code = ['a', 'b', *digits]
+          host.println!(Str.from_ascii(code).ok_or(""))
+          host.exit!(0)
+        )
+    "#;
+    let shared = source.replace(
+        "host.exit!",
+        r#"host.println!(Str.from_ascii(['z', *digits]).ok_or(""))
+          host.exit!"#,
+    );
+    let reserve = Pattern::CallPrefix("seq.reserve.");
+    for (text, expected) in [
+        (source, "ab12345\n"),
+        (shared.as_str(), "ab12345\nz12345\n"),
+    ] {
+        let emitted = Emitted::of(Stage::Target, text);
+        assert_eq!(
+            emitted.function("main!").count(reserve) == 0,
+            text == source
+        );
+        let package = support::Package::new("prepend", text);
+        let run = support::run_file(&package.entry(), &[]);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, expected);
+    }
+}
+
+#[test]
 fn a_byte_joined_to_the_end_is_appended_without_a_temporary() {
     let emitted = Emitted::of(Stage::Claims, SINGLETON);
     let main = emitted.function("main!");

@@ -1066,16 +1066,13 @@ impl Pass<'_> {
             && self.immortal.get_or_init(|| super::immortal(self.source))[roots[at].index()];
         let [room, front] =
             if fresh && let Some(room) = sequences.prefixed(b, element, count, prefix) {
+                self.reserved.prefixed.borrow_mut().insert(body);
                 room
             } else {
                 sequences.reserved(b, element, sequence, count, end)
             };
         initial[at] = room;
-        initial[at + 1] = if b.class(initial[at + 1]) == Class::Word {
-            front
-        } else {
-            b.convert(b.class(initial[at + 1]), front)
-        };
+        initial[at + 1] = b.convert(b.class(initial[at + 1]), front);
         initial
     }
 
@@ -2007,7 +2004,7 @@ impl Pass<'_> {
                 ) {
                     return placed;
                 }
-                if self.reserved.written.contains(&results[0]) {
+                if self.reserved.written.contains(&results[0]) || self.reserved.front(results[0]) {
                     let sequence = BufferSlice::new(buffer, start, len);
                     return self.write_reserved(
                         b,

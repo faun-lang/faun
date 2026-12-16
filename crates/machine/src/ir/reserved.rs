@@ -41,6 +41,9 @@ pub(super) struct Reserved {
     pub(super) loops: HashMap<RegionId, Counted>,
     /// The buffer each such loop's write answers, which needs no asking.
     pub(super) written: HashSet<ValueId>,
+    fronts: HashMap<ValueId, RegionId>,
+    // Only entries for which lowering actually provided fresh front room.
+    pub(super) prefixed: std::cell::RefCell<HashSet<RegionId>>,
 }
 
 pub(super) fn reserved(
@@ -68,8 +71,8 @@ pub(super) fn reserved(
             } else if let Op::BufferPush { operands, .. } = *op
                 && let Some(&(origin, before)) = builders.get(&source.values(operands)[0])
             {
-                // Only a placement hint. Each push still checks ownership
-                // and space, even on another path or a different output.
+                // A placement hint only. Check the actual chain separately
+                // before letting a push spend a reserved slot.
                 let count = before.saturating_add(1);
                 let builder = found.loops.get_mut(&origin).expect("a counted loop");
                 builder.prefix = builder.prefix.max(count);
@@ -79,9 +82,73 @@ pub(super) fn reserved(
     }
     // Forest scratch buffers and arena cells have their own growth rules.
     if batches {
+        found.fronts(source);
         found.batches(source, plain);
     }
     found
+}
+
+impl Reserved {
+    pub(super) fn front(&self, result: ValueId) -> bool {
+        self.fronts
+            .get(&result)
+            .is_some_and(|body| self.prefixed.borrow().contains(body))
+    }
+
+    // A push consumes one slot only if it takes the exact buffer and start
+    // returned by a fresh builder. Stay in one region, so no nested loop
+    // can spend the same slot more than once.
+    fn fronts(&mut self, p: &Program) {
+        if !self.loops.values().any(|c| c.prefix != 0) {
+            return;
+        }
+        let uses = p.use_counts();
+        for region in p.regions.ids() {
+            let mut room = HashMap::default();
+            for (&op, results) in p.walk(region) {
+                if let Op::Loop { body, .. } = op
+                    && let Some(c) = self.loops.get(&body)
+                    && c.prefix != 0
+                    && results.len() == 2
+                    && returns_builder(p, body, c.sequence)
+                {
+                    room.insert(results[0], (results[1], body, c.prefix));
+                } else if let Op::BufferPush { operands, shape } = op {
+                    let args = p.values(operands);
+                    if let Some(&(start, body, left)) = room.get(&args[0])
+                        && left > 0
+                        && args[1] == start
+                        && self.loops[&body].shape == shape
+                        && uses[args[0].index()] == 1
+                    {
+                        self.fronts.insert(results[0], body);
+                        room.insert(results[0], (results[1], body, left - 1));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn returns_builder(p: &Program, body: RegionId, at: usize) -> bool {
+    let Some(c) = countdown(p, body) else {
+        return false;
+    };
+    let params = p.values(p.region(body).params);
+    let Some((_, results)) = p.walk(body).last() else {
+        return false;
+    };
+    if p.class(params[at + 1]) != Class::Word {
+        return false;
+    }
+    p.region(c.done)
+        .terminator
+        .is_some_and(|t| t.exit == Exit::Yield)
+        && p.outgoing(c.done) == &params[at..at + 2]
+        && p.region(body)
+            .terminator
+            .is_some_and(|t| t.exit == Exit::Break)
+        && p.outgoing(body) == results
 }
 
 /// A run may share one capacity check if every intermediate buffer goes
