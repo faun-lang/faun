@@ -471,15 +471,12 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn initial(&self, body: RegionId) -> Transfer {
+    fn initial(&self, body: RegionId, index: usize) -> (ValueId, Site) {
         let Instruction { op, site, .. } = &self.ops[self.loops[&body]];
         let Op::Loop { initial, .. } = *op else {
             unreachable!("a loop's body belongs to a loop");
         };
-        Transfer {
-            site: *site,
-            values: self.source.values(initial).to_vec(),
-        }
+        (self.source.values(initial)[index], *site)
     }
 
     fn shape(&self, buffer: ValueId) -> Option<ShapeId> {
@@ -524,11 +521,7 @@ impl<'a> Walk<'a> {
         }
         let mut known = Fresh::default();
         for &(body, index) in &carried {
-            let Transfer {
-                site,
-                values: initial,
-            } = self.initial(body);
-            let entered = initial[index];
+            let (entered, site) = self.initial(body, index);
             if self.fresh(entered, &carried, &mut known) && self.moved(entered, site) {
                 continue;
             }
@@ -762,7 +755,9 @@ impl<'a> Walk<'a> {
                 if makes_empty_list(self.source, self.ops[at].op))
     }
 
-    /// A read-only loop cannot benefit from copying its input on entry.
+    // An optional append can pass its list straight through. Starting
+    // empty needs no entry copy, even if the loop never writes. On the
+    // unchanged edge require the same exclusive transfer as on a write.
     fn carries_its_own(
         &self,
         body: RegionId,
@@ -773,7 +768,9 @@ impl<'a> Walk<'a> {
         let param = self.source.values(self.source.region(body).params)[index];
         self.continues.get(&body).is_none_or(|rounds| {
             rounds.iter().all(|Transfer { values, site }| {
-                values[index] != param
+                (values[index] != param
+                    || (self.is_empty_list(self.initial(body, index).0)
+                        && self.rewrite(param) == Rewrite::Appending))
                     && self.fresh(values[index], carried, known)
                     && self.moved(values[index], *site)
             })
