@@ -1,6 +1,12 @@
 use barb::{CtorId, Expr, ExprId, FnId, Range};
 
-use super::{Fact, Lowering};
+use super::{
+    Binary, BufferPosition, BufferSlice, Class, Fact, Locals, LoweredValue, Lowering, Relation,
+};
+use crate::ir::{
+    Builder,
+    block::{Block, BlockKind, Match},
+};
 
 impl Lowering<'_> {
     pub(super) fn ascii_built(&self, expr: ExprId, statics: &[Option<Fact>]) -> bool {
@@ -21,6 +27,97 @@ impl Lowering<'_> {
                     .and_then(Fact::bytes)
                     .is_some_and(|known| self.barb.constant(known.value).constructor() == empty)
         })
+    }
+
+    // Stop before the first match. The original loop still handles the
+    // match and exhaustion, including any effects on those paths.
+    pub(super) fn skip_misses(
+        &self,
+        b: &mut Builder,
+        id: FnId,
+        locals: &mut [Option<LoweredValue>],
+    ) {
+        let [Some(seq), Some(LoweredValue::One(count))] = locals else {
+            return;
+        };
+        let ty = self.barb.params(id)[0];
+        if self.word_bytes < 4
+            || !self.is_byte_sequence(ty)
+            || !b.class(*count).fits(Class::Word, b.word())
+        {
+            return;
+        }
+        let Some(byte) = self.facts.counted_search(self.barb, id) else {
+            return;
+        };
+        let run = b.list_slice(seq.values());
+        let shape = self.sequence_shape(b, ty);
+        let at = b.buffer_at(BufferPosition::new(run.buffer, run.start), shape);
+        let key = b.constant(Class::fixed(8), u64::from(byte));
+        let skip = b
+            .block(
+                Block::new(BlockKind::Find(Match::Equal)),
+                &[at, run.len, key],
+            )
+            .expect("a search returns an index");
+        let value = b.convert(Class::Word, *count);
+        let total = b.binary(Binary::Add, value, skip);
+        *count = b.convert(b.class(*count), total);
+        let start = b.binary_at(Class::Word, Binary::Add, run.start, skip);
+        let len = b.binary_at(Class::Word, Binary::Sub, run.len, skip);
+        *seq = LoweredValue::list(
+            seq.leaves(),
+            b.list_form(run.buffer),
+            BufferSlice { start, len, ..run },
+        );
+    }
+
+    pub(super) fn byte_limit_test(
+        &self,
+        b: &mut Builder,
+        function: FnId,
+        args: Range,
+        locals: &Locals,
+    ) -> Option<LoweredValue> {
+        let &[ty] = self.barb.params(function) else {
+            return None;
+        };
+        if self.word_bytes < 4 || !self.is_byte_sequence(ty) {
+            return None;
+        }
+        let limit = self.facts.byte_limit(self.barb, function)?;
+        let &[arg] = self.barb.atoms(args) else {
+            return None;
+        };
+        let values = locals[arg.0.index()].as_ref()?.values();
+        let run = b.list_slice(values);
+        let shape = self.sequence_shape(b, ty);
+        if b.constant_value(run.len) == Some(1) && self.element_classes(ty) == [Class::fixed(8)] {
+            let byte = b.buffer_field(
+                Class::fixed(8),
+                shape,
+                BufferPosition::new(run.buffer, run.start),
+                0,
+            );
+            let bound = b.constant(Class::fixed(8), limit);
+            let yes = b.compare(Relation::Less, byte, bound);
+            return Some(LoweredValue::One(b.convert(Class::fixed(1), yes)));
+        }
+        if b.constant_value(run.len)
+            .is_some_and(|n| n < self.word_bytes)
+        {
+            return None;
+        }
+        let at = b.buffer_at(BufferPosition::new(run.buffer, run.start), shape);
+        let max = b.constant(Class::fixed(8), limit - 1);
+        let index = b
+            .block(
+                Block::new(BlockKind::Find(Match::Above)),
+                &[at, run.len, max],
+            )
+            .expect("a search returns an index");
+        let yes = b.compare(Relation::Equal, index, run.len);
+        Some(LoweredValue::One(b.convert(Class::fixed(1), yes)))
     }
 
     pub(super) fn ascii_test(

@@ -520,7 +520,7 @@ fn a_digit_buffer_with_unproved_bytes_keeps_the_ascii_test() {
         )
         "#,
     );
-    assert!(emitted.function("main!").calls("List.all") > 0);
+    assert!(emitted.count(Pattern::Find(faun_machine::ir::block::Match::Above)) > 0);
 }
 
 #[test]
@@ -1215,12 +1215,6 @@ fn splitting_at_a_forward_prefix_shares_the_input() {
     let changed = PREFIX.replace("built.append(head)", "built.append(42)");
     let offset = PREFIX.replace("drop(part.len())", "drop(part.len() + 1)");
     let unrelated = PREFIX.replace("drop(part.len())", "drop(1)");
-    let package = support::Package::new("delimiter", &offset);
-    for (input, expected) in [("ab!c", "ab\nc\n"), ("ab", "ab\n\n"), ("!", "\n\n")] {
-        let result = support::run_file(&package.entry(), input.as_bytes());
-        assert_eq!(result.status, 0);
-        assert_eq!(result.written, expected);
-    }
     for target in ["mos6502-sim65", "wasm32-wasi", "x86_64-linux"] {
         let appends = |s| Emitted::of_target(Stage::Claims, target, s).count(Pattern::BufferAppend);
         let shared = appends(PREFIX);
@@ -1228,6 +1222,17 @@ fn splitting_at_a_forward_prefix_shares_the_input() {
         assert_eq!(appends(&changed), shared + 1, "{target}");
         assert_eq!(appends(&offset), shared, "{target}");
         assert_eq!(appends(&unrelated), shared + 1, "{target}");
+    }
+}
+
+#[test]
+fn skipping_a_delimiter_preserves_the_prefix_at_end_of_input() {
+    let offset = PREFIX.replace("drop(part.len())", "drop(part.len() + 1)");
+    let package = support::Package::new("delimiter", &offset);
+    for (input, expected) in [("ab!c", "ab\nc\n"), ("ab", "ab\n\n"), ("!", "\n\n")] {
+        let result = support::run_file(&package.entry(), input.as_bytes());
+        assert_eq!(result.status, 0);
+        assert_eq!(result.written, expected);
     }
 }
 
@@ -1580,8 +1585,8 @@ fn ascii_check_includes_the_initial_bytes_of_a_constant_tuple() {
         )
     "#;
     let checks = |source| {
-        let emitted = Emitted::of(Stage::Target, source);
-        emitted.function("main!").count_in_loops(Pattern::Uses(128))
+        let emitted = Emitted::of(Stage::Claims, source);
+        emitted.count(Pattern::Find(faun_machine::ir::block::Match::Above))
     };
     assert_eq!(checks(source), 0);
     assert!(checks(&source.replace("[65]", "[255]")) > 0);

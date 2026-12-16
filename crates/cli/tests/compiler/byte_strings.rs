@@ -3,7 +3,9 @@
 //! whose ranges are wider than a byte: its result is the sum of two parts,
 //! each bounded alone.
 
+use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, Ran, faun};
+use faun_machine::ir::block::Match;
 
 /// The fuzzer's program, as its shrinker left it: a list of rotated bytes
 /// under a condition, beside the arguments that `stop` would report.
@@ -142,11 +144,15 @@ fn skips_ascii_validation_only_when_every_byte_fits() {
         ("128", "0 340", true),
         ("0", "41 240", false),
     ] {
-        let package = Package::new("element-bounds", &source.replace("127", byte));
+        let source = source.replace("127", byte);
+        let package = Package::new("element-bounds", &source);
         let result = crate::support::run_counting_calls(&package.entry(), &[0; 40]);
         assert_eq!(result.status, 0);
         assert_eq!(result.written.trim_end(), expected);
-        assert_eq!(result.calls_to("List.all") > 0, checked);
+        assert_eq!(
+            Emitted::of(Stage::Claims, &source).count(Pattern::Find(Match::Above)),
+            usize::from(checked)
+        );
     }
 }
 
@@ -162,11 +168,75 @@ fn a_shared_validator_still_checks_unknown_input() {
         )
         main!(host) -> host.run_stdin!(app)
     "#;
+    assert_eq!(
+        Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Above)),
+        1
+    );
     let package = Package::new("shared-validator", source);
     for (byte, expected) in [(127, "40 40"), (128, "40 0")] {
         let result = crate::support::run_counting_calls(&package.entry(), &[byte; 40]);
         assert_eq!(result.status, 0);
         assert_eq!(result.written.trim_end(), expected);
-        assert_eq!(result.calls_to("List.all"), 1);
+        assert_eq!(result.calls_to("List.all"), 0);
     }
+}
+
+#[test]
+fn only_unit_steps_can_skip_to_the_first_matching_byte() {
+    let source = r#"
+        index : (List(U8), Nat) -> Nat
+        index([], at) -> at
+        index(['!', *_], at) -> at
+        index([_, *rest], at) -> index(rest, at + 1)
+        main!(host) -> (
+          text = host.stdin.read_to_end!()
+          host.println!("${index(text.ok_or([]), 7)}")
+          host.exit!(0)
+        )
+    "#;
+    for step in [1, 2] {
+        let source = source.replace("at + 1", &format!("at + {step}"));
+        let emitted = Emitted::of(Stage::Claims, &source);
+        assert_eq!(
+            emitted.count(Pattern::Find(Match::Equal)),
+            usize::from(step == 1)
+        );
+        let program = Package::new("search", &source).compile();
+        for n in [0, 1, 7, 8, 9, 15, 16, 17, 33] {
+            let mut data = vec![b'x'; n];
+            for tail in [b"".as_slice(), b"!more!"] {
+                data.extend_from_slice(tail);
+                let result = program.run(&data);
+                assert_eq!(result.status, 0);
+                assert_eq!(result.written, format!("{}\n", 7 + n * step));
+            }
+        }
+    }
+}
+
+#[test]
+fn singleton_bytes_survive_validation_and_a_decimal_suffix() {
+    let source = r#"
+        show : List(U8) -> Str
+        show([]) -> ""
+        show([byte, *rest]) -> (
+          first = Str.from_ascii([byte]).ok_or("?")
+          "${first}${rest.len()}${show(rest)}"
+        )
+        main!(host) -> (
+          bytes = host.stdin.read_to_end!()
+          host.print!(show(bytes.ok_or([])))
+          host.exit!(0)
+        )
+    "#;
+    let program = Package::new("singles", source).compile();
+    let input: Vec<u8> = (0..=255).collect();
+    let result = program.run(&input);
+    let mut expected = String::new();
+    for (i, &byte) in input.iter().enumerate() {
+        expected.push(if byte < 128 { char::from(byte) } else { '?' });
+        expected.push_str(&(255 - i).to_string());
+    }
+    assert_eq!(result.status, 0);
+    assert_eq!(result.written, expected);
 }

@@ -1290,6 +1290,7 @@ impl Lowering<'_> {
                 })
             })
             .collect();
+        self.skip_misses(b, id, &mut locals);
         if self.facts.skips_common_prefix(id) {
             self.skip_common_prefix(b, self.barb.params(id)[0], &mut locals);
         }

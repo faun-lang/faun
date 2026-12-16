@@ -1,4 +1,4 @@
-//! Recognise an upper-bound check over a list, including ASCII validation.
+//! Recognise scans that compare each item of a list with a constant.
 
 use crate::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Operation, Range, TypeShape};
 
@@ -32,6 +32,52 @@ impl Facts {
             .get(writer.seed)
             .is_some_and(|bounds| bounds.high == Some(0));
         (empty || known(seed, writer.list.empty)) && writer.proves()
+    }
+
+    /// The item a walk looks for when each miss just advances the index.
+    #[must_use]
+    pub fn counted_search(&self, program: &Program, function: FnId) -> Option<u8> {
+        let analysis = Ascii {
+            program,
+            operations: &self.recognised().operations,
+        };
+        let [_, _] = program.params(function) else {
+            return None;
+        };
+        let scan = analysis.scan(function)?;
+        let Operation::Equals { no, yes } = scan.operation else {
+            return None;
+        };
+        let [miss, _] = analysis.ascii_arms(scan.branch, local(scan.base + 1), [no, yes])?;
+        let &[one, step] = program.bindings(miss.bindings) else {
+            return None;
+        };
+        let Expr::Call(add, args) = program.expr(step) else {
+            return None;
+        };
+        if analysis.operations[add.index()] != Some(Operation::Add)
+            || program.atoms(args) != [local(1), local(scan.base + 2)]
+            || literal(program, one)? != 1
+            || !matches!(program.expr(miss.tail), Expr::Call(id, args)
+                if id == function && program.atoms(args) == [scan.rest, local(scan.base + 3)])
+        {
+            return None;
+        }
+        scan.limit.try_into().ok()
+    }
+
+    /// Recognise a two-tag predicate that tests every element against a limit.
+    #[must_use]
+    pub fn byte_limit(&self, program: &Program, function: FnId) -> Option<u64> {
+        let (limit, yes) = Ascii {
+            program,
+            operations: &self.recognised().operations,
+        }
+        .test(function)?;
+        (program.ctors(program.function(function).result).len() == 2
+            && program.tag(yes) == 1
+            && (1..=128).contains(&limit))
+        .then_some(limit)
     }
 
     /// The success constructor of a proved test of every element.
@@ -80,12 +126,62 @@ struct Ascii<'a> {
     operations: &'a [Option<Operation>],
 }
 
+struct Scan {
+    empty: Body,
+    rest: Atom,
+    base: usize,
+    operation: Operation,
+    limit: u64,
+    branch: Body,
+}
+
 impl Ascii<'_> {
-    fn test(&self, function: FnId) -> Option<(u64, CtorId)> {
-        let &[ty] = self.program.params(function) else {
+    // Match the list and any wrapper around its head. Only the comparison
+    // and its threshold can precede the branch, so skipping a step is pure.
+    fn scan(&self, function: FnId) -> Option<Scan> {
+        let p = self.program;
+        let params = p.params(function);
+        let (list, wrapper) = self.number_list(*params.first()?)?;
+        let top = p.function(function).body()?;
+        let [empty, cons] = self.ascii_arms(top, local(0), [list.empty, list.push])?;
+        let head = local(params.len() + 1 - list.recursive);
+        let rest = local(params.len() + list.recursive);
+        let fields = params.len() + 2;
+        let (body, item, base) = if let Some(ctor) = wrapper {
+            (
+                self.ascii_arms(cons, head, [ctor])?[0],
+                local(fields),
+                fields + 1,
+            )
+        } else {
+            (cons, head, fields)
+        };
+        let &[limit, test] = p.bindings(body.bindings) else {
             return None;
         };
-        let (list, wrapper) = self.number_list(ty)?;
+        let Expr::Call(compare, args) = p.expr(test) else {
+            return None;
+        };
+        if p.atoms(args) != [item, local(base)] {
+            return None;
+        }
+        Some(Scan {
+            empty,
+            rest,
+            base,
+            operation: self.operations[compare.index()]?,
+            limit: literal(p, limit)?,
+            branch: Body {
+                bindings: Range::of(0, 0),
+                tail: body.tail,
+            },
+        })
+    }
+
+    fn test(&self, function: FnId) -> Option<(u64, CtorId)> {
+        let [_] = self.program.params(function) else {
+            return None;
+        };
         let result = self.program.function(function).result;
         if self
             .program
@@ -95,63 +191,21 @@ impl Ascii<'_> {
         {
             return None;
         }
-        let top = self.program.function(function).body()?;
-        let [nil, cons] = self.ascii_arms(top, local(0), [list.empty, list.push])?;
-        let yes = self.ascii_tag(nil)?;
-        let child = local(2 - list.recursive);
-        let (body, item) = if let Some(ctor) = wrapper {
-            let [inner] = self.ascii_arms(cons, child, [ctor])?;
-            (inner, local(3))
-        } else {
-            (cons, child)
-        };
-        self.below_step(body, function, local(1 + list.recursive), yes, item)
-            .map(|limit| (limit, yes))
-    }
-
-    fn below_step(
-        &self,
-        body: Body,
-        function: FnId,
-        rest: Atom,
-        yes: CtorId,
-        item: Atom,
-    ) -> Option<u64> {
-        let &[limit, test] = self.program.bindings(body.bindings) else {
-            return None;
-        };
-        let Expr::Static(limit) = self.program.expr(limit) else {
-            return None;
-        };
-        let crate::ConstantView::Natural(limit) = self.program.constant(limit).view() else {
-            return None;
-        };
-        let limit = limit.try_u64().ok()?;
-        let Expr::Call(compare, args) = self.program.expr(test) else {
-            return None;
-        };
-        let Some(Operation::LessThan {
+        let scan = self.scan(function)?;
+        let yes = self.ascii_tag(scan.empty)?;
+        let Operation::LessThan {
             yes: below,
             no: above,
-        }) = self.operations[compare.index()]
+        } = scan.operation
         else {
             return None;
         };
-        // Three locals precede the threshold, plus the optional unwrapped item.
-        let base = 3 + usize::from(item == local(3));
-        if self.program.atoms(args) != [item, local(base)] {
-            return None;
-        }
-        let plain = Body {
-            bindings: Range::of(0, 0),
-            tail: body.tail,
-        };
-        let [keep, reject] = self.ascii_arms(plain, local(base + 1), [below, above])?;
+        let [keep, reject] = self.ascii_arms(scan.branch, local(scan.base + 1), [below, above])?;
         (keep.bindings.is_empty()
             && matches!(self.program.expr(keep.tail),
-                Expr::Call(callee, args) if callee == function && self.program.atoms(args) == [rest])
+                Expr::Call(callee, args) if callee == function && self.program.atoms(args) == [scan.rest])
             && self.ascii_tag(reject).is_some_and(|tag| tag != yes))
-            .then_some(limit)
+            .then_some((scan.limit,yes))
     }
 
     fn ascii_tag(&self, body: Body) -> Option<CtorId> {
@@ -329,4 +383,14 @@ impl<'a, 'b> Writer<'a, 'b> {
 
 fn local(index: usize) -> Atom {
     Atom(<Local as crate::index::Id>::at(index))
+}
+
+fn literal(program: &Program, expr: ExprId) -> Option<u64> {
+    let Expr::Static(value) = program.expr(expr) else {
+        return None;
+    };
+    let crate::ConstantView::Natural(n) = program.constant(value).view() else {
+        return None;
+    };
+    n.try_u64().ok()
 }
