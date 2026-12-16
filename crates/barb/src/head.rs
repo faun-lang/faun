@@ -376,7 +376,7 @@ impl Finder<'_> {
         else {
             return false;
         };
-        constructor(self.program, bound) == Some(empty)
+        self.program.constructor_of(bound) == Some(empty)
     }
 
     fn walker(&mut self, walk: FnId, list: usize) -> Option<Reader> {
@@ -474,7 +474,7 @@ fn folded(program: &Program, recognised: &Recognised, walk: FnId, list: usize) -
 
 fn searched_nothing(program: &Program, walk: FnId, list: usize) -> Option<CtorId> {
     let WalkArms { empty, step, rest } = walk_arms(program, walk, list)?;
-    let nothing = constructor(program, empty.body.tail)?;
+    let nothing = program.constructor_of(empty.body.tail)?;
     let search = Steps {
         program,
         recognised: &Recognised::default(),
@@ -578,21 +578,14 @@ impl Steps<'_> {
             }),
             Expr::Atom(Atom(local)) => written
                 .get(&local.index())
-                .and_then(|&bound| constructor(self.program, bound))
+                .and_then(|&bound| self.program.constructor_of(bound))
                 .is_some_and(|ctor| ctor != nothing),
-            Expr::Con(..) | Expr::Static(_) => {
-                constructor(self.program, tail).is_some_and(|ctor| ctor != nothing)
-            }
+            Expr::Con(..) | Expr::Static(_) => self
+                .program
+                .constructor_of(tail)
+                .is_some_and(|ctor| ctor != nothing),
             Expr::Call(..) => false,
         }
-    }
-}
-
-fn constructor(program: &Program, expr: ExprId) -> Option<CtorId> {
-    match program.expr(expr) {
-        Expr::Con(ctor, _) => Some(ctor),
-        Expr::Static(value) => Some(program.constant(value).constructor()),
-        Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => None,
     }
 }
 
