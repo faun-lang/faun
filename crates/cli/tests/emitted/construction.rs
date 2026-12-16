@@ -1313,3 +1313,34 @@ fn a_private_string_builder_starts_with_its_callers_prefix() {
         assert_eq!(run.written, expected);
     }
 }
+
+#[test]
+fn seed_only_the_branch_that_builds_a_fresh_list() {
+    let source = r#"
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          input = read.ok_or([])
+          part = if input.len() % 2 == 0 then
+            List.range(input.len()).map(|i| U8.wrap(i + 65))
+          else input.drop(1)
+          host.print!(Str.from_ascii(input.concat(part)).ok_or(""))
+          host.exit!(0)
+        )
+    "#;
+    let package = support::Package::new("seed-branch", source);
+    let program = package.compile();
+    for (input, expected) in [("", ""), ("ab", "abAB"), ("xyz", "xyzyz")] {
+        let ran = program.count_calls(input.as_bytes());
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, expected);
+        if input.len().is_multiple_of(2) {
+            assert_eq!(ran.calls_to("seq.join"), 0);
+        }
+    }
+    let shared = source.replace(
+        "host.exit!",
+        "host.print!(Str.from_ascii(part).ok_or(\"\"))\n          host.exit!",
+    );
+    let package = support::Package::new("seed-shared", &shared);
+    assert_eq!(package.compile().run(b"ab").written, "abABAB");
+}
