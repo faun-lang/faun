@@ -88,6 +88,7 @@ pub(super) struct Pass<'a> {
     pub(super) fields: RefCell<BTreeMap<ValueId, Field>>,
     pub(super) source: &'a Program,
     pub(super) library: Library,
+    pub(super) immortal: std::cell::OnceCell<Vec<bool>>,
     pub(super) digits: Option<crate::ir::fronts::DecimalAppends>,
     pub(super) take_sum: Option<FunctionId>,
     pub(super) cells: Option<CellLibrary>,
@@ -433,6 +434,25 @@ impl Pass<'_> {
             sequence::acquire_input(b, storage.data, storage.capacity, fresh)
         } else {
             fresh(b)
+        }
+    }
+
+    fn join_buffer(&self, operands: &[ValueId], shape: ShapeId) -> sequence::JoinBuffer {
+        if operands[0] == operands[3] {
+            sequence::JoinBuffer::Shared
+        } else if matches!(
+            self.source.class(operands[5]),
+            Class::Bounded(barb::Bounds {
+                low: 1,
+                high: Some(2)
+            })
+        ) && self.element(operands[0], shape).packed.size == 1
+            && self.list_form(operands[0]) == super::ListForm::Slice
+            && self.immortal.get_or_init(|| super::immortal(self.source))[operands[3].index()]
+        {
+            sequence::JoinBuffer::ShortStatic
+        } else {
+            sequence::JoinBuffer::Separate
         }
     }
 
@@ -2131,11 +2151,7 @@ impl Pass<'_> {
                         self.element(operands[0], shape),
                         BufferSlice::new(first, first_start, first_len),
                         BufferSlice::new(then, then_start, then_len),
-                        if operands[0] == operands[3] {
-                            sequence::JoinBuffer::Shared
-                        } else {
-                            sequence::JoinBuffer::Separate
-                        },
+                        self.join_buffer(operands, shape),
                     )
                     .to_vec();
             }

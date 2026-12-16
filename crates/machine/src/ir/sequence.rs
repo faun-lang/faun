@@ -197,6 +197,8 @@ struct Copies {
 
 #[derive(Clone, Copy)]
 pub(super) enum JoinBuffer {
+    /// The second slice is one or two bytes of immutable static data.
+    ShortStatic,
     Separate,
     Shared,
 }
@@ -792,8 +794,13 @@ impl Library {
         then: BufferSlice,
         join: JoinBuffer,
     ) -> [ValueId; 2] {
-        match self.routines.get(&(Growth::Join, key(element))) {
-            Some(&routine) if matches!(join, JoinBuffer::Separate) => {
+        match join {
+            JoinBuffer::ShortStatic => self.append_short(b, element, first, then),
+            JoinBuffer::Shared => self.extended(b, element, first, then, Joining::Run),
+            JoinBuffer::Separate => {
+                let Some(&routine) = self.routines.get(&(Growth::Join, key(element))) else {
+                    return self.extended(b, element, first, then, Joining::After);
+                };
                 let args = [
                     first.buffer,
                     first.start,
@@ -805,14 +812,31 @@ impl Library {
                 let joined = b.call(routine, &args);
                 [joined[0], joined[1]]
             }
-            _ => {
-                let joining = match join {
-                    JoinBuffer::Shared => Joining::Run,
-                    JoinBuffer::Separate => Joining::After,
-                };
-                self.extended(b, element, first, then, joining)
-            }
         }
+    }
+
+    // Copy both ends. A one-byte slice writes the same byte twice.
+    // The source is immortal and cannot alias the writable destination.
+    fn append_short(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        first: BufferSlice,
+        then: BufferSlice,
+    ) -> [ValueId; 2] {
+        let [room, start] = self.reserved(b, element, first, then.len, super::reserved::End::Back);
+        let end = b.binary(Binary::Add, start, first.len);
+        let one = b.constant(W, 1);
+        let last = b.binary(Binary::Sub, then.len, one);
+        let tail = b.binary(Binary::Add, then.start, last);
+        let dest = b.binary(Binary::Add, end, last);
+        for (from, to) in [(then.start, end), (tail, dest)] {
+            let src = element.address(b, then.buffer, from, self.word_bits);
+            let into = element.address(b, room, to, self.word_bits);
+            let byte = b.load(Width::Byte, src, Offset::Bytes(0));
+            b.store(Width::Byte, into, Offset::Bytes(0), byte);
+        }
+        [room, start]
     }
 
     pub(super) fn concat_bytes(
