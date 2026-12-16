@@ -185,7 +185,10 @@ mod tests {
                 .range()],
             [Location::Register(Reg::Rax), Location::Register(Reg::Rcx)]
         );
-        assert!(!allocation.operand_moves[divide].is_empty());
+        let uses = selected.instructions[registers::InstId::at(divide)]
+            .operands
+            .range();
+        assert_ne!(allocation.sources[uses.clone()], allocation.operands[uses]);
     }
 
     #[test]

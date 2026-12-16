@@ -1,0 +1,211 @@
+//! A tied operand can take its result's register. An argument can take
+//! its parameter's. Collect these links once, before propagating requests
+//! and the registers that would be clobbered along the way.
+
+use super::{
+    Code, Constraint, Inst, Liveness, PassedAs, RegSet, Register, Terminator, VReg, edges,
+};
+
+pub(super) struct Preferences<R> {
+    pub(super) registers: Vec<Option<R>>,
+    pub(super) hazards: Vec<RegSet>,
+    pub(super) passed: Vec<Vec<PassedAs>>,
+}
+
+#[derive(Clone, Copy)]
+struct Link {
+    input: VReg,
+    result: VReg,
+}
+
+impl<R: Register> Preferences<R> {
+    pub(super) fn new(code: &Code<R>, live: &Liveness) -> Self {
+        let mut passed = vec![Vec::new(); code.values];
+        let mut preferences = Vec::new();
+        let mut hazards = Vec::new();
+        for block in &code.blocks {
+            for (target, args) in edges(block.terminator) {
+                let params = &code.block_params[code.blocks[target].params.range()];
+                let entering = live.live(live.blocks[target.index()].entry);
+                for (&arg, &param) in code.operands[args.range()].iter().zip(params) {
+                    passed[arg.index()].push(PassedAs { target, param });
+                    let link = Link {
+                        input: arg,
+                        result: param,
+                    };
+                    preferences.push(link);
+                    if arg != param && !entering.contains(arg) {
+                        hazards.push(link);
+                    }
+                }
+            }
+        }
+        Self {
+            passed,
+            registers: preferred_registers(code, preferences),
+            hazards: clobbers(code, live, hazards),
+        }
+    }
+}
+
+/// Every pass changes at least one value or finishes. The first preference
+/// wins, so visit parameters first and ties in reverse instruction order.
+fn propagate(links: &[Link], mut learn: impl FnMut(usize, usize) -> bool) {
+    loop {
+        let mut changed = false;
+        for link in links {
+            changed |= learn(link.input.index(), link.result.index());
+        }
+        if !changed {
+            return;
+        }
+    }
+}
+
+fn first_tie<R: Register>(code: &Code<R>, inst: &Inst) -> Option<Link> {
+    let result = inst.result?;
+    let &input = code.operands[inst.operands.range()].first()?;
+    (code.spec(inst, 1)?.constraint == Constraint::Tied(0)).then_some(Link { input, result })
+}
+
+fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec<Option<R>> {
+    // A disagreement cancels the direct request. A tie can still supply one.
+    let mut requested = vec![None; code.values];
+    let mut request = |value: VReg, reg: R| {
+        let entry = &mut requested[value.index()];
+        *entry = match *entry {
+            None => Some(Some(reg)),
+            Some(before) if before == Some(reg) => Some(before),
+            Some(_) => Some(None),
+        };
+    };
+    for inst in code.instructions.iter().rev() {
+        links.extend(first_tie(code, inst));
+        let uses = &code.specs[inst.specs.range()][usize::from(inst.result.is_some())..];
+        for (&value, spec) in code.operands[inst.operands.range()].iter().zip(uses) {
+            if let Constraint::Fixed(reg) = spec.constraint {
+                request(value, reg);
+            }
+        }
+    }
+    for block in &code.blocks {
+        if let Terminator::Return {
+            values, registers, ..
+        } = block.terminator
+        {
+            for (&value, &reg) in code.operands[values.range()].iter().zip(registers) {
+                request(value, reg);
+            }
+        }
+    }
+    let mut preferred: Vec<_> = requested.into_iter().map(Option::flatten).collect();
+    propagate(&links, |input, result| {
+        if preferred[input].is_none() && preferred[result].is_some() {
+            preferred[input] = preferred[result];
+            return true;
+        }
+        false
+    });
+    preferred
+}
+
+fn clobbers<R: Register>(code: &Code<R>, live: &Liveness, mut links: Vec<Link>) -> Vec<RegSet> {
+    let mut hazards = vec![RegSet::EMPTY; code.values];
+    for layout in live.blocks.iter().rev() {
+        for points in layout.instructions.iter().rev() {
+            let inst = &code.instructions[points.instruction];
+            let after = live.live(points.late);
+            if let Some(link) = first_tie(code, inst)
+                && !after.contains(link.input)
+            {
+                links.push(link);
+            }
+            let mut disturbed = inst.clobbers.0 | inst.scratch.0;
+            for spec in &code.specs[inst.specs.range()] {
+                if let Constraint::Fixed(reg) = spec.constraint {
+                    disturbed |= RegSet::of(&[reg]).0;
+                }
+            }
+            if disturbed == 0 {
+                continue;
+            }
+            // Liveness removes only the result between the late and early points.
+            for value in after.iter() {
+                if Some(value) != inst.result {
+                    hazards[value.index()].0 |= disturbed;
+                }
+            }
+        }
+    }
+    propagate(&links, |input, result| {
+        let before = hazards[input].0;
+        hazards[input].0 |= hazards[result].0;
+        hazards[input].0 != before
+    });
+    hazards
+}
+
+/// Where uses disagree, keep the defining bank and transfer at the uses.
+pub(super) fn preferred_sets<R: Register>(code: &Code<R>) -> Vec<RegSet> {
+    let file = RegSet::of(&code.registers);
+    let mut homes = vec![file; code.values];
+    let mut uses = vec![file; code.values];
+    let mut ties = Vec::new();
+    for (&value, spec) in code.block_params.iter().zip(&code.block_param_specs) {
+        homes[value.index()].0 &= spec.allowed.0;
+    }
+    for inst in code.instructions.iter().rev() {
+        let mut specs = code.specs[inst.specs.range()].iter();
+        if let Some(value) = inst.result {
+            homes[value.index()].0 &= specs.next().expect("result spec").allowed.0;
+        }
+        for (&input, spec) in code.operands[inst.operands.range()].iter().zip(specs) {
+            uses[input.index()].0 &= spec.allowed.0;
+            if spec.constraint == Constraint::Tied(0) {
+                ties.push(Link {
+                    input,
+                    result: inst.result.expect("verified tie"),
+                });
+            }
+        }
+    }
+    for block in &code.blocks {
+        if let Terminator::Branch {
+            condition, allowed, ..
+        } = block.terminator
+        {
+            uses[condition.index()].0 &= allowed.0;
+        }
+    }
+    for (home, used) in homes.iter_mut().zip(uses) {
+        if home.0 & used.0 != 0 {
+            home.0 &= used.0;
+        }
+    }
+    narrow_ties(code, &mut ties, &mut homes);
+    homes
+}
+
+fn narrow_ties<R: Register>(code: &Code<R>, ties: &mut Vec<Link>, homes: &mut [RegSet]) {
+    if ties.is_empty() {
+        return;
+    }
+    let mut reads = vec![0u8; code.values];
+    for &value in &code.operands {
+        reads[value.index()] = reads[value.index()].saturating_add(1);
+    }
+    for block in &code.blocks {
+        if let Terminator::Branch { condition, .. } = block.terminator {
+            reads[condition.index()] = reads[condition.index()].saturating_add(1);
+        }
+    }
+    ties.retain(|link| reads[link.input.index()] == 1);
+    propagate(ties, |input, result| {
+        let common = homes[input].0 & homes[result].0;
+        if common != 0 && common != homes[input].0 {
+            homes[input].0 = common;
+            return true;
+        }
+        false
+    });
+}

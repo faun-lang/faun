@@ -174,6 +174,11 @@ Four more rules make a count of one more common:
   only for elements that contain no counts. A walk that builds a list as
   long as the one it reads, as `map` does, replaces each element where it
   lies.
+- **A replaced element is written only where it changes.** A field read
+  from the element it replaces, with nothing written to the list since, is
+  already there, in place or in the copy a shared list gets. A word of only
+  such fields is not written, and in a word of fields packed together the
+  others are written over it, as `update` does to one field of a record.
 - **A cell is built in the block of a cell of the same size that was just
   given up,** as each node on the path down a tree is when a key is
   inserted. Only its changed fields are written. A parameter
