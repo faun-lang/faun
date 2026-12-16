@@ -19,7 +19,7 @@ pub use report::{FunctionReport, MemoryEffect, Report, StorageSite};
 pub(super) use switches::TAG_IN_ADDRESS;
 
 use barb::peeled;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::cell;
 use super::natural::{self, Config, Heap};
@@ -126,6 +126,49 @@ pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
     pack_shapes(source, word_bits, None)
 }
 
+// A field needed while constructing an element need not survive in its
+// buffer. Only omit scalar leaves when every read names an individual field.
+// A shape can also describe a cell, a static object or an addressable slice.
+fn projected_shapes(source: &Program, built: &BTreeSet<ShapeId>) -> BTreeMap<ShapeId, Vec<Class>> {
+    let mut projected = BTreeMap::new();
+    let mut whole: BTreeSet<_> = source.known.pool.iter().map(|k| k.shape).collect();
+    for &op in &source.ops {
+        match op {
+            Op::BufferField { shape, index, .. } => {
+                let classes = source.shaped(shape);
+                if classes.len() < 2 || !built.contains(&shape) {
+                    continue;
+                }
+                let packed = projected.entry(shape).or_insert_with(|| {
+                    classes
+                        .iter()
+                        .map(|&c| match c {
+                            Class::Bounded(_) => Class::fixed(0),
+                            other => other,
+                        })
+                        .collect::<Vec<_>>()
+                });
+                let at = usize::try_from(index).expect("checked leaf index");
+                packed[at] = classes[at];
+            }
+            Op::Cell { shape, .. }
+            | Op::CellField { shape, .. }
+            | Op::BufferAt { shape, .. }
+            | Op::BufferDifference { shape, .. }
+            | Op::BufferConcat { shape, .. } => {
+                whole.insert(shape);
+            }
+            _ => {}
+        }
+    }
+    projected.retain(|shape, fields| {
+        !whole.contains(shape)
+            && fields != source.shaped(*shape)
+            && fields.iter().any(|c| c.width() != Some(0))
+    });
+    projected
+}
+
 fn pack_shapes(
     source: &Program,
     word_bits: u16,
@@ -148,12 +191,19 @@ fn pack_shapes(
         | Op::BufferRepeat { shape, .. } => Some(shape),
         _ => None,
     });
+    let projected = projected_shapes(source, &built);
     source
         .shape_ids()
         .map(|shape| {
             let classes = source.shaped(shape);
             let (packed, choice) = source.stored_lists.get(&shape).map_or_else(
-                || pack_shape(classes, word_bits, built.contains(&shape)),
+                || {
+                    pack_shape(
+                        projected.get(&shape).map_or(classes, Vec::as_slice),
+                        word_bits,
+                        built.contains(&shape),
+                    )
+                },
                 |stored| {
                     (
                         Packed::storing(classes, word_bits, stored),
