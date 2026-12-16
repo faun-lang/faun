@@ -1136,3 +1136,71 @@ fn scoring_tree(index: usize, step: &str) -> Package {
         ),
     )
 }
+
+#[test]
+fn recursive_children_keep_their_own_count() {
+    let package = Package::new(
+        "recursive-count",
+        r"
+        Tree : {children: List(Tree), n: Nat}
+        build : (Nat,Nat) -> (Nat,Tree)
+        build(depth,n) -> (
+          width = if depth == 0 then 0 else 1 + n % 3
+          (after, children) = List.range(width).map_accum(n + 1, |i, x| build(depth - 1, i + x))
+          (after, Tree({children, n}))
+        )
+        score : Tree -> Nat
+        score(Tree({children, n})) -> n + children.map(score).sum()
+        main!(host) -> (
+          (n, tree) = build(host.args.len(), 1)
+          host.println!((n + score(tree)).to_str())
+          host.exit!(0)
+        )
+    ",
+    );
+    let optimized = optimize_package(&package);
+    let (program, facts) = (optimized.program(), optimized.facts());
+    let tree = program
+        .types()
+        .iter()
+        .position(|ty| program.name(ty.name) == "Tree")
+        .unwrap();
+    let ctor = program.ctor_at(<barb::TypeId as barb::index::Id>::at(tree), 0);
+    assert_eq!(
+        facts.field_bounds(program, ctor, 0),
+        barb::Bounds {
+            low: 0,
+            high: Some(3)
+        }
+    );
+    assert!(
+        program
+            .function_ids()
+            .any(|id| facts.counted_builder(id).is_some())
+    );
+}
+
+#[test]
+fn a_skipped_append_is_not_a_counted_builder() {
+    let package = Package::new(
+        "skipped-append",
+        r"
+        collect : (Nat, Nat, List(Nat)) -> (Nat, List(Nat))
+        collect(0, n, xs) -> (n, xs)
+        collect(k, n, xs) -> if n % 2 == 0 then collect(k - 1, n + 1, xs)
+          else collect(k - 1, n + 1, xs.append(n))
+        main!(host) -> (
+          (n, xs) = collect(host.args.len(), 0, [])
+          host.println!((n + xs.sum()).to_str())
+          host.exit!(0)
+        )
+    ",
+    );
+    let optimized = optimize_package(&package);
+    let program = optimized.program();
+    let collect = program
+        .function_ids()
+        .find(|&id| program.name(program.function(id).name) == "collect")
+        .unwrap();
+    assert_eq!(optimized.facts().counted_builder(collect), None);
+}

@@ -651,3 +651,27 @@ fn recursive_map_and_fold_reuse_only_private_slots() {
         assert_eq!(cost.allocations() > 0, copy, "{cost:?}");
     }
 }
+
+#[test]
+fn counted_tree_builders_allocate_once_per_nonempty_list() {
+    let cost = StepCost::of(
+        "
+        Tree : {children: List(Tree), n: Nat}
+        build : (Nat, Nat) -> (Nat, Tree)
+        build(depth, n) -> (
+          width = if depth == 0 then 0 else 10
+          (after, children) = List.range(width).map_accum(n + 1, |i, _| build(depth - 1, i))
+          (after, Tree({children, n}))
+        )
+        score : Tree -> Nat
+        score(Tree({children, n})) -> n + children.map(score).sum()
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> List.range(input.stdin.len()).fold(0, |sum, i| (
+          (after, tree) = build(1, i)
+          sum + after + score(tree)
+        )).to_str()
+        ",
+    );
+    assert_eq!(cost.printed(), "252000");
+    assert_eq!(cost.allocations(), STEPS, "{cost:?}");
+}

@@ -346,6 +346,13 @@ impl Facts {
         self.ranges.called.get(id.index()).copied().unwrap_or(true)
     }
 
+    /// Parameter indices of the output accumulator and the natural or list
+    /// driving one append per step, for a list returned beside other state.
+    #[must_use]
+    pub fn counted_builder(&self, id: FnId) -> Option<(usize, usize)> {
+        self.ranges.builders.get(id.index()).copied().flatten()
+    }
+
     #[must_use]
     pub fn parameter_bounds(&self, id: FnId) -> &[Bounds] {
         self.ranges

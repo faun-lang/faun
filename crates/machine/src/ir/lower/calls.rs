@@ -344,7 +344,17 @@ impl Lowering<'_> {
             }
             Callee::Function(callee) => {
                 let callee = *callee;
-                let mut args = self.call_arguments(function, arguments, locals);
+                let reserve = self.reserve_builder(
+                    b,
+                    expr,
+                    CallSite {
+                        function,
+                        arguments,
+                    },
+                    locals,
+                );
+                let mut args =
+                    self.arguments_with_buffer(function, arguments, locals, reserve.as_ref());
                 for (at, arg) in args.iter_mut().enumerate() {
                     let required = b.parameter_classes(callee)[at];
                     *arg = met(b, *arg, required);
@@ -781,21 +791,99 @@ impl Lowering<'_> {
         args: barb::Range,
         locals: &Locals,
     ) -> Vec<ValueId> {
+        self.arguments_with_buffer(function, args, locals, None)
+    }
+
+    fn arguments_with_buffer(
+        &self,
+        function: barb::FnId,
+        args: barb::Range,
+        locals: &Locals,
+        reserve: Option<&(usize, LoweredValue)>,
+    ) -> Vec<ValueId> {
         let mut values = Vec::new();
-        for ((atom, _), _) in self
+        for (at, ((atom, ty), &used)) in self
             .barb
             .atoms(args)
             .iter()
             .zip(self.barb.params(function))
             .zip(&self.takes[function.index()])
-            .filter(|((_, ty), used)| **used && self.carries[ty.index()].carried())
+            .enumerate()
         {
-            let lowered = locals[atom.0.index()]
-                .as_ref()
-                .expect("a demanded call argument to carry a value");
-            values.extend_from_slice(lowered.values());
+            if !used || !self.carries[ty.index()].carried() {
+                continue;
+            }
+            if let Some((index, slice)) = reserve
+                && *index == at
+            {
+                values.extend_from_slice(slice.values());
+            } else {
+                let lowered = locals[atom.0.index()]
+                    .as_ref()
+                    .expect("a demanded call argument to carry a value");
+                values.extend_from_slice(lowered.values());
+            }
         }
         values
+    }
+
+    // A bounded countdown can start with its final buffer. Leave walks
+    // over lists to in-place reuse, which may need no allocation at all.
+    fn reserve_builder(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        call: CallSite,
+        locals: &Locals,
+    ) -> Option<(usize, LoweredValue)> {
+        let (output, count) = self.facts.counted_builder(call.function)?;
+        let bounds = self.facts.argument_bounds(expr);
+        let params = self.barb.params(call.function);
+        let list = params[output];
+        // Avoid speculatively allocating a large result before the first step.
+        if bounds.get(output)?.high != Some(0)
+            || !matches!(bounds.get(count)?.high, Some(1..=255))
+            || !self.takes[call.function.index()][output]
+            || !matches!(
+                barb::type_shape(self.barb, params[count]),
+                barb::TypeShape::Natural { .. }
+            )
+        {
+            return None;
+        }
+        let super::Storage::Seq(leaves) = self.carries[list.index()] else {
+            return None;
+        };
+        let atom = self.barb.atoms(call.arguments)[count];
+        let LoweredValue::One(len) = locals[atom.0.index()].as_ref()? else {
+            return None;
+        };
+        let slice = self.initial_buffer(b, list, *len);
+        Some((
+            output,
+            LoweredValue::list(leaves, b.list_form(slice.buffer), slice),
+        ))
+    }
+
+    fn initial_buffer(&self, b: &mut Builder, list: barb::TypeId, len: ValueId) -> BufferSlice {
+        let shape = self.sequence_shape(b, list);
+        let len = b.convert(Class::Word, len);
+        let ty = self.buffer(list);
+        let zero = b.constant(Class::Word, 0);
+        let empty = b.compare(Relation::Equal, len, zero);
+        let buffer = b.if_(
+            empty,
+            &[Class::Buffer(ty)],
+            |b| {
+                let buffer = b.buffer_empty(ty, shape);
+                b.yield_(&[buffer]);
+            },
+            |b| {
+                let buffer = b.buffer_room(ty, len, shape);
+                b.yield_(&[buffer]);
+            },
+        )[0];
+        BufferSlice::new(buffer, zero, zero)
     }
 
     fn fit_loop_args(
