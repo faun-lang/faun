@@ -65,7 +65,7 @@ impl Target for Aarch64Macos {
 
     fn tuning(&self) -> Tuning {
         Tuning {
-            packed_bytes: false,
+            packed_bytes: None,
             prefer_select: false,
             reuse_quotient: true,
             constant_division_bits: WORD_BITS,

@@ -64,7 +64,7 @@ mod arithmetic;
 pub mod block;
 mod bounds;
 mod builder;
-pub(crate) mod byte_lanes;
+pub mod byte_lanes;
 mod cell;
 pub mod census;
 mod choices;

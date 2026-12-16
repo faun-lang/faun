@@ -65,6 +65,11 @@ pub trait Machine: Sized {
         (selector.vreg(base), offset)
     }
 
+    /// Select a packed map through its store, or keep the word operations.
+    fn byte_map(_s: &mut Selector<'_, Self>, _block: BlockId, _id: usize) -> bool {
+        false
+    }
+
     /// Called as each value is defined, by an instruction or as a block's
     /// parameter.
     fn defined(&mut self, value: VReg, block: BlockId, by: Option<InstId>) {
@@ -952,7 +957,19 @@ impl<M: Machine> Selector<'_, M> {
     ) -> Result<(), String> {
         let source = self.source;
         self.set_preheader(block, flow.preheader);
-        for (op, results) in source.walk(region) {
+        let mut operations = source.walk(region);
+        if !source.byte_chunks().is_empty()
+            && let [index] = source.values(source.region(region).params)
+            && let Some(id) = source.byte_chunks().iter().position(|c| c.index == *index)
+            && M::byte_map(self, block, id)
+        {
+            for _ in 0..source.byte_chunks()[id].batch.bytes() / 8 {
+                operations
+                    .find(|(op, _)| matches!(op, SourceOp::Store { .. }))
+                    .expect("map store");
+            }
+        }
+        for (op, results) in operations {
             if let [result] = *results {
                 if self.rotates.omitted.contains(&result) || self.indexed.absorbed.contains(&result)
                 {

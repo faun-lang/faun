@@ -171,6 +171,7 @@ pub(super) fn empty(
     regions: usize,
 ) -> Program {
     Program {
+        chunks: vec![],
         layout: source.layout,
         word: source.word,
         runtime_cells: source.runtime_cells,
@@ -677,6 +678,8 @@ impl Replacements {
 /// Region IDs need not be in storage order. Translate both ends of each
 /// instruction run using the number of survivors before each old position.
 fn compact(program: &mut Program, names: &[ValueId]) {
+    // A vector alternative refers to the original operands and instruction order.
+    program.chunks.clear();
     let mut starts = Vec::with_capacity(program.ops.len() + 1);
     let mut write = 0;
     for read in 0..program.ops.len() {

@@ -1,4 +1,7 @@
-//! Process eight bytes at a time as two sets of four 16-bit lanes.
+//! Batch unit-stride byte maps whose intermediates fit in 16 bits.
+//!
+//! Both the word expansion and target vector selection read the same steps.
+//! Each word holds even and odd bytes in separate groups of four lanes.
 //! Leave the tail and any unsafe overlap to the original scalar loop.
 
 #[cfg(test)]
@@ -12,7 +15,24 @@ use rustc_hash::FxHashMap as HashMap;
 const W: Class = Class::Word;
 const EVEN: u64 = 0x00ff_00ff_00ff_00ff;
 
-pub(crate) fn widen(p: Program) -> Program {
+/// Number of adjacent bytes whose reads can precede their writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Batch {
+    Eight,
+    Sixteen,
+}
+
+impl Batch {
+    #[must_use]
+    pub const fn bytes(self) -> u64 {
+        match self {
+            Self::Eight => 8,
+            Self::Sixteen => 16,
+        }
+    }
+}
+
+pub(crate) fn widen(p: Program, batch: Batch) -> Program {
     if p.word().bits() != 64
         || !p.ops.windows(3).any(|ops| {
             matches!(
@@ -37,7 +57,7 @@ pub(crate) fn widen(p: Program) -> Program {
     let mut plans = HashMap::default();
     for op in &p.ops {
         if let Op::Loop { body, .. } = *op
-            && let Some(map) = Map::read(&p, &defs, body)
+            && let Some(map) = Map::read(&p, &defs, body, batch)
         {
             plans.insert(body, map);
         }
@@ -45,10 +65,13 @@ pub(crate) fn widen(p: Program) -> Program {
     if plans.is_empty() {
         return p;
     }
-    rewrite::rebuild(&p, &mut Wide(plans))
+    let mut pass = Wide(plans, vec![]);
+    let mut result = rewrite::rebuild(&p, &mut pass);
+    result.chunks = pass.1;
+    result
 }
 
-struct Wide(HashMap<RegionId, Map>);
+struct Wide(HashMap<RegionId, Map>, Vec<Chunk>);
 impl Pass for Wide {
     fn op(&mut self, r: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         let Op::Loop { body, initial } = op else {
@@ -61,7 +84,7 @@ impl Pass for Wide {
             return false;
         };
         let start = r.args(initial)[0];
-        let tail = map.emit(r, b, start);
+        let tail = map.emit(r, b, start, &mut self.1);
         b.loop_(&[tail], &[], |b, args| r.region(b, body, args, self));
         true
     }
@@ -77,6 +100,7 @@ enum Kind {
 }
 
 struct Map {
+    batch: Batch,
     walk: Walk,
     lanes: Vec<(Op, ValueId)>,
     addresses: Vec<(Op, ValueId)>,
@@ -212,7 +236,7 @@ impl Kind {
 }
 
 impl Map {
-    fn read(p: &Program, defs: &Definitions<'_>, body: RegionId) -> Option<Self> {
+    fn read(p: &Program, defs: &Definitions<'_>, body: RegionId, batch: Batch) -> Option<Self> {
         let walk = Walk::read(p, defs, body)?;
         let mut kind = HashMap::from_iter([(walk.index, Kind::Index)]);
         let mut reads = vec![];
@@ -243,6 +267,7 @@ impl Map {
             return None;
         }
         Some(Self {
+            batch,
             walk,
             lanes,
             addresses,
@@ -250,7 +275,13 @@ impl Map {
         })
     }
 
-    fn emit(&self, r: &Rebuild<'_>, b: &mut Builder, start: ValueId) -> ValueId {
+    fn emit(
+        &self,
+        r: &Rebuild<'_>,
+        b: &mut Builder,
+        start: ValueId,
+        chunks: &mut Vec<Chunk>,
+    ) -> ValueId {
         let class = r.source().class(self.walk.index);
         let start = b.convert(class, start);
         r.stands_for(self.walk.index, start);
@@ -258,9 +289,9 @@ impl Map {
         let one = b.constant(W, 1);
         let zero = b.constant(W, 0);
         let bytes = b.binary_at(W, Binary::Sub, end, start);
-        // The original loop tests after the body. Leave one to eight iterations.
+        // The original loop tests after the body. Leave a nonempty tail.
         let last = b.binary(Binary::Sub, bytes, one);
-        let mask = b.constant(W, !7);
+        let mask = b.constant(W, !(self.batch.bytes() - 1));
         let len = b.binary(Binary::And, last, mask);
         let mut bad = b.compare(Relation::Less, end, start);
         let empty = b.compare(Relation::Equal, end, start);
@@ -270,11 +301,13 @@ impl Map {
         let n = b.select(fail, zero, len);
         let skip = b.compare(Relation::Equal, n, zero);
         b.unless(skip, |b| {
-            let eight = b.constant(W, 8);
+            let stride = b.constant(W, self.batch.bytes());
             b.loop_(&[zero], &[], |b, args| {
                 let i = args[0];
-                self.chunk(r, b, i, dest);
-                let next = b.binary(Binary::Add, i, eight);
+                let chunk = self.describe(r, i, dest);
+                chunk.emit(b);
+                chunks.push(chunk);
+                let next = b.binary(Binary::Add, i, stride);
                 let done = b.compare(Relation::Equal, next, n);
                 b.if_(done, &[], |b| b.break_(&[]), |b| b.continue_(&[next]));
             });
@@ -284,8 +317,8 @@ impl Map {
     }
 
     // The address of each access must advance without a narrow wrap.
-    // With equal strides and offsets, only a write one to seven bytes
-    // ahead of a read can change what that read sees in this group.
+    // With equal strides and offsets, only a write ahead of a read
+    // by less than a batch can change what that read sees in the batch.
     fn guard(
         &self,
         r: &Rebuild<'_>,
@@ -305,39 +338,45 @@ impl Map {
             }
         }
         let dest = b.convert(W, r.value(self.walk.dest));
-        let seven = b.constant(W, 7);
+        let limit = b.constant(W, self.batch.bytes() - 1);
         for &v in &self.reads {
             let from = b.convert(W, r.value(v));
             let distance = b.binary(Binary::Sub, dest, from);
             let minus = b.binary(Binary::Sub, distance, one);
-            let conflict = b.compare(Relation::Less, minus, seven);
+            let conflict = b.compare(Relation::Less, minus, limit);
             bad = b.binary(Binary::Or, bad, conflict);
         }
         (bad, dest)
     }
+}
 
-    fn chunk(&self, r: &Rebuild<'_>, b: &mut Builder, i: ValueId, dest: ValueId) {
-        let mut data: HashMap<ValueId, [ValueId; 2]> = HashMap::default();
+impl Chunk {
+    fn emit(&self, b: &mut Builder) {
+        self.word(b, self.index);
+        if self.batch == Batch::Sixteen {
+            let eight = b.constant(W, 8);
+            let high = b.binary(Binary::Add, self.index, eight);
+            self.word(b, high);
+        }
+    }
+
+    fn word(&self, b: &mut Builder, i: ValueId) {
+        let mut data: Vec<[ValueId; 2]> = Vec::with_capacity(self.steps.len());
         let mask = b.constant(W, EVEN);
-        for &(op, out) in &self.lanes {
+        for &op in &self.steps {
             let pair = match op {
-                Op::Load { address, .. } => {
-                    let base = b.convert(W, r.value(address));
+                Step::Load(address) => {
+                    let base = b.convert(W, address);
                     let ptr = b.binary(Binary::Add, base, i);
                     let ptr = b.convert(Class::Address, ptr);
-                    let word = b.load(Width::Word, ptr, self.walk.offset);
+                    let word = b.load(Width::Word, ptr, self.offset);
                     let hi = b.shift(W, Direction::Down, word, 8);
                     [word, hi].map(|v| b.binary(Binary::And, v, mask))
                 }
-                Op::Convert { value } => data[&value],
-                Op::Binary { left, right, .. } => {
-                    [0, 1].map(|j| b.binary(Binary::Add, data[&left][j], data[&right][j]))
+                Step::Add(left, right) => {
+                    [0, 1].map(|j| b.binary(Binary::Add, data[left][j], data[right][j]))
                 }
-                Op::Shift {
-                    direction,
-                    value,
-                    by,
-                } => data[&value].map(|v| {
+                Step::Shift(direction, value, by) => data[value].map(|v| {
                     let shifted = b.shift(W, direction, v, by);
                     if direction == Direction::Up {
                         return shifted;
@@ -345,15 +384,74 @@ impl Map {
                     let m = b.constant(W, 0x0001_0001_0001_0001 * (0xffff >> by));
                     b.binary(Binary::And, shifted, m)
                 }),
-                _ => unreachable!(),
             };
-            data.insert(out, pair);
+            data.push(pair);
         }
-        let [lo, hi] = data[&self.walk.stored];
+        let [lo, hi] = data[self.stored];
         let hi = b.shift(W, Direction::Up, hi, 8);
         let combined = b.binary(Binary::Or, lo, hi);
-        let dest = b.binary(Binary::Add, dest, i);
+        let dest = b.binary(Binary::Add, self.dest, i);
         let dest = b.convert(Class::Address, dest);
-        b.store(Width::Word, dest, self.walk.offset, combined);
+        b.store(Width::Word, dest, self.offset, combined);
+    }
+}
+
+/// Lane operations in evaluation order. Operands index earlier results.
+#[derive(Clone, Copy, Debug)]
+pub enum Step {
+    Load(ValueId),
+    Add(usize, usize),
+    Shift(Direction, usize, u16),
+}
+
+/// A vector equivalent of the word operations through the batch’s last store.
+/// The loop counter and the tail remain ordinary Machine IR.
+#[derive(Clone, Debug)]
+pub struct Chunk {
+    pub batch: Batch,
+    pub index: ValueId,
+    pub dest: ValueId,
+    pub offset: Offset,
+    pub steps: Vec<Step>,
+    pub stored: usize,
+}
+
+impl Program {
+    #[must_use]
+    pub fn byte_chunks(&self) -> &[Chunk] {
+        &self.chunks
+    }
+}
+
+impl Map {
+    fn describe(&self, r: &Rebuild<'_>, index: ValueId, dest: ValueId) -> Chunk {
+        let mut steps = vec![];
+        let mut ids = HashMap::default();
+        for &(op, out) in &self.lanes {
+            let step = match op {
+                Op::Load { address, .. } => Step::Load(r.value(address)),
+                Op::Binary { left, right, .. } => Step::Add(ids[&left], ids[&right]),
+                Op::Shift {
+                    direction,
+                    value,
+                    by,
+                } => Step::Shift(direction, ids[&value], by),
+                Op::Convert { value } => {
+                    ids.insert(out, ids[&value]);
+                    continue;
+                }
+                _ => unreachable!(),
+            };
+            ids.insert(out, steps.len());
+            steps.push(step);
+        }
+        Chunk {
+            batch: self.batch,
+            index,
+            dest,
+            offset: self.walk.offset,
+            steps,
+            stored: ids[&self.walk.stored],
+        }
     }
 }

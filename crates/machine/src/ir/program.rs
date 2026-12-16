@@ -12,6 +12,7 @@ use barb::index::{Pool, append_range};
 /// The first function must have a body and one word result.
 #[derive(Clone, Debug, Default)]
 pub struct Program {
+    pub(super) chunks: Vec<super::byte_lanes::Chunk>,
     pub(super) layout: Option<super::Layout>,
     /// The target's word, from lowering for one target on; none for a
     /// program built for every target.
