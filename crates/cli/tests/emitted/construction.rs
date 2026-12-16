@@ -1696,3 +1696,58 @@ fn returning_an_argument_still_runs_effects() {
     assert_eq!(run.status, 0);
     assert_eq!(run.written, "+++1\n");
 }
+
+const LINE_FOLD: &str = r#"
+main!(host) -> (
+  host.stdin.lines!() is Ok(lines) else return host.exit!(2)
+  sum = lines.try_fold(0, |total,line| (
+    line.split(":") is [_,value] else return Err(Bad)
+    Ok(total + value.len())
+  ))
+  host.println!("${sum.ok_or(99)}")
+  host.exit!(0)
+)
+"#;
+
+#[test]
+fn a_stopped_fold_still_reads_and_validates_the_rest() {
+    let package = support::Package::new("stream", LINE_FOLD);
+    let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+    assert!(
+        result.stdout.contains("lines_after!+List.try_fold("),
+        "{}",
+        result.stdout
+    );
+    assert!(result.stdout.contains("Prefix = "));
+    for (input, expected) in [
+        ("", "0\n"),
+        ("a:hi\r\nb:123", "5\n"),
+        ("x:\n:abc\n", "3\n"),
+        ("too:many:fields", "99\n"),
+        ("bad\nx:abc", "99\n"),
+    ] {
+        let result = support::run_file(&package.entry(), input.as_bytes());
+        assert_eq!(result.written, expected);
+    }
+    let mut invalid = b"bad\n".to_vec();
+    invalid.extend(vec![b'x'; 70000]);
+    invalid.push(255);
+    let result = support::run_file(&package.entry(), &invalid);
+    assert_eq!(result.status, 2);
+    assert!(result.written.is_empty());
+}
+
+#[test]
+fn streaming_needs_a_single_reader_and_a_terminating_step() {
+    let shared = LINE_FOLD.replace("  sum =", "  host.println!(lines.len().to_str())\n  sum =");
+    let divergent = format!(
+        "spin : Nat -> Nat\nspin(x) -> spin(x)\n{}",
+        LINE_FOLD.replace("total + value.len()", "spin(total + value.len())")
+    );
+    for source in [shared, divergent] {
+        let package = support::Package::new("retained", &source);
+        let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        assert!(!result.stdout.contains("lines_after!+List.try_fold("));
+    }
+}
