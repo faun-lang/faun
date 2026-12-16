@@ -2113,3 +2113,41 @@ fn keeps_the_clear_before_growing_the_old_element() {
     validate(&p).unwrap();
     assert_eq!(callees(&p, update), [put, put]);
 }
+
+#[test]
+fn reversals_are_eliminated_independently_for_each_empty_seed() {
+    for seeded in [false, true] {
+        let (mut p, w) = walks();
+        let pair = p.declare_type("Pair");
+        p.define_type(pair, &[constructor("Pair", &[w.list, w.list])]);
+        let both = p.ctor_at(pair, 0);
+        let build = p.declare("build", &[w.list; 3], pair);
+        p.define(build, |b, args| {
+            b.match_(args[0], w.list, |b, c, f| {
+                if c == w.nil {
+                    let empty = b.con(w.nil, &[]);
+                    let left = b.call(w.reverse, &[args[1], empty]);
+                    let right = b.call(w.reverse, &[args[2], empty]);
+                    return b.con(both, &[left, right]);
+                }
+                let left = b.con(w.cons, &[f[0], args[1]]);
+                let right = b.con(w.cons, &[f[0], args[2]]);
+                b.call(build, &[f[1], left, right])
+            })
+        });
+        let entry = p.declare("start", &[w.list], pair);
+        p.define(entry, |b, x| {
+            let empty = b.con(w.nil, &[]);
+            let seed = if seeded { x[0] } else { empty };
+            b.call(build, &[x[0], empty, seed])
+        });
+        p.set_entry(entry);
+        let original = p.clone();
+        crate::reversed::unreversed(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(super::calls_to(&p, build, w.reverse), usize::from(seeded));
+        let input = vec![w.list_of(&p, &[1, 3, 2])];
+        let expected = run(&original, entry, input.clone(), &mut vec![]);
+        assert_eq!(run(&p, entry, input, &mut vec![]), expected);
+    }
+}
