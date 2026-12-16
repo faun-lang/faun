@@ -53,6 +53,8 @@ pub(crate) fn positions(program: &mut Program) {
 
 #[derive(Clone)]
 struct Producer {
+    step: Body,
+    append: ExprId,
     count: usize,
     acc: usize,
     up: Vec<bool>,
@@ -218,16 +220,6 @@ fn replace_argument<T: Copy>(args: &[T], at: usize, replacement: &[T]) -> Vec<T>
     updated_args.extend_from_slice(replacement);
     updated_args.extend_from_slice(&args[at + 1..]);
     updated_args
-}
-
-fn step_of(program: &Program, producer: FnId, nat: super::TypeId) -> Body {
-    let body = program.function(producer).body().expect("a producer");
-    let walk::TopMatch { arms, .. } = walk::top_match(program, body).expect("a producer's match");
-    let TypeShape::Natural { empty, push, .. } = type_shape(program, nat) else {
-        unreachable!("a producer counts a number");
-    };
-    let [_, step] = walk::split_arms(program, arms, empty, push).expect("a producer's arms");
-    step.body
 }
 
 struct Site {
@@ -407,17 +399,13 @@ impl Indexed<'_> {
         if acc >= arity || acc == count {
             return None;
         }
-        let up = self.stepped(id, step.body, count, acc)?;
+        let producer = self.stepped(id, step.body, count, acc)?;
         // No other use of the accumulator, rest, or count is permitted.
         let reads = |level| walk::reads(program, walk::within(program, step.body), level);
-        (reads(acc) == 1 && reads(arity) == 1 && reads(count) == 0).then_some(Producer {
-            count,
-            acc,
-            up,
-        })
+        (reads(acc) == 1 && reads(arity) == 1 && reads(count) == 0).then_some(producer)
     }
 
-    fn stepped(&self, id: FnId, body: Body, count: usize, acc: usize) -> Option<Vec<bool>> {
+    fn stepped(&self, id: FnId, body: Body, count: usize, acc: usize) -> Option<Producer> {
         let program = &*self.program;
         let arity = program.params(id).len();
         let base = arity + 1;
@@ -447,7 +435,13 @@ impl Indexed<'_> {
             }
             up[at] = true;
         }
-        Some(up)
+        Some(Producer {
+            step: body,
+            append: appended,
+            count,
+            acc,
+            up,
+        })
     }
 
     fn one_more(&self, body: Body, base: usize, arg: Atom, at: usize) -> bool {
@@ -686,7 +680,7 @@ impl Indexed<'_> {
         };
         let name = format!("{}.at", program.name(program.function(producer).name));
         let id = program.declare(&name, &types, element);
-        let step = step_of(program, producer, nat);
+        let step = shape.step;
         let position = Atom(Local::at(kept.len()));
         let mut scope = Scope::at(kept.len() + 1);
         let mut locals = vec![UNREAD; params.len() + 1];
