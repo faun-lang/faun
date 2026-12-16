@@ -10,6 +10,7 @@ use crate::solve::Thresholds;
 pub(crate) struct Pair {
     pub(crate) first: usize,
     pub(crate) second: usize,
+    pub(super) limits: [Bounds; 2],
     left: Bound,
     right: Bound,
     upper_only: bool,
@@ -91,6 +92,7 @@ impl Pair {
         Some(Self {
             first,
             second,
+            limits: [Bounds::ANY; 2],
             left: Bound::from(left),
             right: Bound::from(right),
             upper_only: false,
@@ -118,6 +120,7 @@ impl Pair {
         Some(Self {
             first,
             second,
+            limits: [Bounds::ANY; 2],
             left: Bound::from(left),
             right: Bound::from(right),
             upper_only: true,
@@ -142,8 +145,10 @@ impl Pair {
         values: &[Bounds],
         relations: Option<&D>,
     ) -> Option<PairBounds> {
-        let a = values[self.first];
-        let b = values[self.second];
+        // A list crossing the call has a target length limit, even if
+        // the caller read it from a field with no known upper bound.
+        let a = values[self.first].and(self.limits[0]);
+        let b = values[self.second].and(self.limits[1]);
         if a.is_nothing() || b.is_nothing() {
             return None;
         }
