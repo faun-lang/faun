@@ -505,6 +505,7 @@ fn check_recursive_list_map_reuse(tree: &str) {
         "
     ));
     assert_eq!(cost.printed(), "3720");
+    assert_eq!(cost.calls_to("seq.release"), 0, "{cost:?}");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
