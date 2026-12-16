@@ -3,8 +3,9 @@
 //!
 //! The producer must be pure because some elements may be evaluated later or
 //! skipped. The reader must advance its position so no element is evaluated
-//! twice.
+//! twice. For existing lists, carry reads shared by successive iterations.
 
+mod columns;
 mod window;
 
 use rustc_hash::FxHashMap as HashMap;
@@ -39,12 +40,13 @@ pub(crate) fn positions(program: &mut Program) {
         .filter(|&id| indexed.rewrite(id))
         .collect();
     let mut copies: Vec<FnId> = indexed.copies.values().copied().collect();
-    copies.extend(indexed.loops);
+    copies.append(&mut indexed.loops);
     super::normalize::reinline(indexed.program, &copies);
     affected.extend(copies);
     affected.sort_unstable();
     affected.dedup();
     super::normalize::resimplify(indexed.program, &affected);
+    indexed.columns(count);
 }
 
 #[derive(Clone)]
@@ -454,9 +456,20 @@ impl Indexed<'_> {
         if arg == start {
             return Some(0);
         }
+        self.distance(start, arg, |a| {
+            walk::bound(self.program, body, base, a.0.index())
+        })
+        .map(|(n, _)| n)
+    }
+
+    fn distance(
+        &self,
+        start: Atom,
+        value: Atom,
+        bound: impl Fn(Atom) -> Option<ExprId>,
+    ) -> Option<(u64, FnId)> {
         let p = &*self.program;
-        let bound = |a: Atom| walk::bound(p, body, base, a.0.index()).map(|e| p.expr(e));
-        let Expr::Call(add, operands) = bound(arg)? else {
+        let Expr::Call(add, operands) = p.expr(bound(value)?) else {
             return None;
         };
         if self.recognised.operations.get(add.index()) != Some(&Some(Operation::Add)) {
@@ -467,13 +480,13 @@ impl Indexed<'_> {
             [a, b] if b == start => a,
             _ => return None,
         };
-        let Expr::Static(value) = bound(delta)? else {
+        let Expr::Static(value) = p.expr(bound(delta)?) else {
             return None;
         };
         let ConstantView::Natural(n) = p.constant(value).view() else {
             return None;
         };
-        n.try_u64().ok()
+        Some((n.try_u64().ok()?, add))
     }
 
     fn reader(&mut self, id: FnId, list: usize) -> Option<Reader> {

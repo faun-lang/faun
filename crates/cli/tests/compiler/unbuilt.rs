@@ -433,3 +433,35 @@ fn a_gap_in_three_positions_keeps_the_fallback() {
     assert_eq!(result.status, 0);
     assert_eq!(result.written.trim(), "113");
 }
+
+#[test]
+fn overlapping_reads_keep_their_own_fallbacks() {
+    for fallback in [7, 19] {
+        let package = Package::new(
+            "overlapping",
+            &format!(
+                "
+                app(input) -> (
+                  xs = input.stdin
+                  List.range(xs.len() + 2).fold(0, |s, i|
+                    s + xs.get(i + 2).ok_or(7).to_nat() * 3 + xs.get(i).ok_or({fallback}).to_nat()
+                  ).to_str()
+                )
+                main!(host) -> host.run_stdin!(app)
+                "
+            ),
+        );
+        let program = package.compile();
+        for xs in [&[][..], &[3], &[1, 2, 3, 4]] {
+            let result = program.count_calls(xs);
+            let expected: usize = (0..xs.len() + 2)
+                .map(|i| {
+                    3 * usize::from(*xs.get(i + 2).unwrap_or(&7))
+                        + usize::from(*xs.get(i).unwrap_or(&fallback))
+                })
+                .sum();
+            assert_eq!(result.status, 0);
+            assert_eq!(result.written.trim(), expected.to_string());
+        }
+    }
+}
