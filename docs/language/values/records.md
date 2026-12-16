@@ -23,17 +23,28 @@ builders.
   passed.
 - **A declared type contains no record with `*`**, since the type would
   contain a rest that no one chose.
+- **A declared type's fields follow its constructor.** A module that
+  exports `T.*` publishes the fields of `T`'s record, and one that exports
+  `T` keeps them, as it keeps the constructor
+  ([sealed and open types](tags.md#constructor-visibility)). Outside the
+  module, a sealed type's fields cannot be read, copied by an update, or
+  taken apart by a pattern. Its module exports methods for what callers
+  need, such as a getter `count(Counter(r)) -> r.count`.
 - **A field read `r.name`** in an unsigned definition is a bound, met by
   any value with the field: a record with any other fields, or a declared
-  type whose record has it. A signature that writes a record,
+  type whose record has it, where the module that wrote the read sees that
+  type's fields. A type with a method of that name meets it with the method
+  ([methods](../forms/methods.md#type-blocks)). So a module's own `x_of(v) -> v.x` reads its sealed
+  type's `x` for any caller, and an importer's does not. A signature that
+  writes a record,
   `{x: Nat, *}`, requires a record, so it does not accept a declared type.
   A signature cannot yet write a bound on a field alone
   ([types](../types.md)).
 - **An update `{x: e, *r}`** is `r` with `x` replaced. It adds no field
   and changes no field's type. It builds a record, never a declared type,
   since that would build the type without its constructor.
-- **An update may copy a wrapped record.** Where `r` is a
-  `Scheduler : {queued: Nat, held: Nat}`, `{queued: q + 1, *r}` reads the
+- **An update may copy a wrapped record** whose fields it sees. Where `r`
+  is a `Scheduler : {queued: Nat, held: Nat}`, `{queued: q + 1, *r}` reads the
   fields through the wrapper, as `r.queued` does, and is a plain record.
   The program wraps it again, `Scheduler({queued: q + 1, *r})`, which costs
   what `Scheduler(fields) = r` and an update of `fields` cost: a wrapper
@@ -155,13 +166,34 @@ not a record, and an expected type checks an identity and converts
 nothing. Accepting a `Point` where `{x: Nat, *}` is written would use the
 expected type to remove a constructor, a conversion the language has
 nowhere else. An unsigned field read, `x_of(v) -> v.x`, already accepts
-both. The cost is that a signature cannot yet say "anything with an `x`".
-The recourse is to leave that definition unsigned.
+both, where its module sees the type's fields. The cost is that a
+signature cannot yet say "anything with an `x`". The recourse is to leave
+that definition unsigned.
+
+### Why do fields follow the constructor?
+
+Reading or copying a field out of a sealed record is the record's version
+of matching a sealed tag, so both follow the form the export list chose:
+`T.*` opens the representation and `T` seals it
+([tags](tags.md#why-not-mark-visibility-at-the-declaration)). A field that
+could be read outside would let a caller depend on a representation the
+module did not publish, and an update would let it copy every field into a
+record of its own.
+
+Per-field markers such as `pub` were considered and rejected. They would
+add a third place to decide visibility, beside the export list and the
+declaration, for a case that is uncommon: a sealed type that wants one
+field read is given a getter. The cost is writing that getter. A third
+export form, `T.fields`, publishing the fields but not the constructor,
+could be added later if getters pile up.
 
 ## History
 
 - **2026-11-18:** fields and tags are kept in name order, not the order
   first seen.
+- **2026-12-16:** a declared type's fields follow its constructor. Before,
+  any module could read a sealed type's fields and copy them with an
+  update.
 
 ## Related
 

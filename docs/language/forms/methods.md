@@ -20,6 +20,15 @@ and values, as the top level has.
 - **`receiver.method(arguments)` calls the method with the receiver first.**
   The method is chosen while type-checking, by the receiver's type. There is
   no runtime dispatch.
+- **A method of one parameter may be called without parentheses,**
+  `p.count` for `p.count()`.
+- **A method wins over a field of the same name.** Where a type has a
+  method `count` of one parameter, `p.count` calls it, inside the module
+  and out, and so does a generic `v.count` that the type meets. Otherwise
+  `p.count` reads the field. A pattern still reaches the field, as the
+  getter itself does: `count(Counter(r)) -> r.count`. So a getter named
+  like its field reads the same everywhere, sealing a type and adding
+  getters changes no caller, and opening `T` to `T.*` changes nothing.
 - **A method of a value's type can be called** whether or not the caller
   imported the type.
 - **A type has one block, in its declaration.** No other module, and no
@@ -57,10 +66,18 @@ what the type contains.
 ## Visibility
 
 Exporting a type exports its methods; its constructors stay private unless
-it is exported as `T.*` ([modules](modules.md)). A method has no visibility
-of its own: whoever has a value can call every method of its type, even
-where the type itself is not exported. A helper that should stay private is
-a top-level definition that the module does not export.
+it is exported as `T.*` ([modules](modules.md)). A record wrapper's fields
+follow its constructors, so outside the module a sealed type's fields are
+reached through its methods: a getter named like the field,
+`count(Counter(r)) -> r.count`, and a `with_count` that returns a copy with one
+field changed, which takes the place of `{count: n, *p}`
+([naming](naming.md#getters-and-setters)). A derived `to_str` writes every
+field, so a sealed type that derives it publishes its fields as text.
+
+A method has no visibility of its own: whoever has a value can call every
+method of its type, even where the type itself is not exported. A helper
+that should stay private is a top-level definition that the module does
+not export.
 
 ## Rationale
 
@@ -149,6 +166,9 @@ NaN equals itself, and IEEE 754's comparison is the named `numeric_equals`
 
 - **2026-12-06:** a sum's name stopped standing for its constructors in a
   clause's parameters.
+- **2026-12-16:** a sealed type's fields became private to its module, and
+  are read outside it through methods. A method of one parameter now wins
+  over a field of the same name; before, `p.count` read the field.
 
 ## Related
 
