@@ -578,3 +578,114 @@ fn only_a_clipped_walk_can_skip_the_second_exit() {
     assert!(remove(&prefix_walk(4, 2, 1, false)).is_none());
     assert!(remove(&prefix_walk(4, 2, 2, true)).is_none());
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Row {
+    Plain(u64),
+    Write,
+    Read,
+    Wrap,
+}
+
+fn guarded_row(width: u64, end: u64, kind: Row) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let cell = p.global(&[0; 8]);
+    p.define(main, |b, _| {
+        let address = b.address_of(cell);
+        let class = Class::fixed(if matches!(kind, Row::Wrap) { 8 } else { 16 });
+        let margin = b.constant(
+            class,
+            match kind {
+                Row::Plain(n) => n,
+                _ => 2,
+            },
+        );
+        let width = b.constant(Class::fixed(8), width);
+        let stop = b.constant(class, end);
+        let zero = b.constant(class, 0);
+        let one = b.constant(class, 1);
+        b.loop_(&[zero], &[], |b, args| {
+            let at = args[0];
+            let done = b.compare(Relation::Equal, at, stop);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[]),
+                |b| {
+                    let next = b.binary(Binary::Add, at, one);
+                    let row = b.binary(Binary::Div, at, width);
+                    let column = b.binary(Binary::Mod, at, width);
+                    let following = b.binary(Binary::Add, column, margin);
+                    let within = b.compare(Relation::Less, following, width);
+                    let edge = b.compare(Relation::Equal, within, zero);
+                    write_sum(b, address, edge, next, row, kind);
+                    b.continue_(&[next]);
+                },
+            );
+        });
+        let answer = b.load(Width::Word, address, Offset::Bytes(0));
+        b.ret(&[answer]);
+    });
+    p
+}
+
+fn write_sum(
+    b: &mut Builder,
+    address: ValueId,
+    edge: ValueId,
+    next: ValueId,
+    row: ValueId,
+    kind: Row,
+) {
+    if matches!(kind, Row::Write) {
+        b.store(Width::Word, address, Offset::Bytes(0), row);
+    }
+    let next = if matches!(kind, Row::Read) {
+        b.load(Width::Word, address, Offset::Bytes(0))
+    } else {
+        next
+    };
+    let sum = b.if_(
+        edge,
+        &[Class::Word],
+        |b| {
+            let n = b.convert(Class::Word, row);
+            b.yield_(&[n]);
+        },
+        |b| {
+            let prior = b.load(Width::Word, address, Offset::Bytes(0));
+            let n = b.binary(Binary::Add, prior, next);
+            b.yield_(&[n]);
+        },
+    );
+    b.store(Width::Word, address, Offset::Bytes(0), sum[0]);
+}
+
+#[test]
+fn runs_stop_on_both_row_and_input_boundaries() {
+    for width in [0, 1, 2, 3, 7] {
+        for end in 0..=15 {
+            for kind in [
+                Row::Plain(1),
+                Row::Plain(2),
+                Row::Write,
+                Row::Read,
+                Row::Wrap,
+            ] {
+                let p = guarded_row(width, end, kind);
+                let value = counters(&p);
+                validate(&value).unwrap();
+                assert_eq!(
+                    carried(&value).len(),
+                    if matches!(kind, Row::Plain(_)) { 2 } else { 1 }
+                );
+                assert_eq!(
+                    returned(&value, value.entry()),
+                    returned(&p, p.entry()),
+                    "{width} {end} {kind:?}"
+                );
+            }
+        }
+    }
+}
