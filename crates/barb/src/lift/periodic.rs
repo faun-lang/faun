@@ -4,8 +4,8 @@
 
 use crate::facts::Recognised;
 use crate::{
-    Atom, Body, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, calls, copy, flow,
-    parameter,
+    Atom, Body, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, TypeId, calls, copy,
+    flow, parameter,
     scoped::{self, Origin},
     walk,
 };
@@ -31,7 +31,8 @@ pub(crate) fn lift(p: &mut Program) {
     let recursive = calls::recursive(p);
     for (id, body, plan) in plans {
         if pure[plan.callee.index()] && costly(p, plan.callee, &known, &recursive) {
-            plan.apply(p, id, body);
+            plan.window
+                .apply(p, id, body, p.function(plan.callee).result);
         }
     }
 }
@@ -48,10 +49,8 @@ fn costly(p: &Program, id: FnId, known: &Recognised, recursive: &[bool]) -> bool
 }
 
 struct Plan {
-    call: ExprId,
-    back: ExprId,
+    window: Window,
     callee: FnId,
-    period: usize,
 }
 
 fn binding(scope: &[Origin], atom: Atom) -> Option<ExprId> {
@@ -87,7 +86,7 @@ impl Plan {
             }
         });
         let plan = plan?;
-        (walk::within(p, body).filter(|x| *x == plan.call).count() == 1).then_some(plan)
+        plan.window.is_unique(p, body).then_some(plan)
     }
 
     fn at(p: &Program, back: ExprId, scope: &[Origin], known: &Recognised) -> Option<Self> {
@@ -116,44 +115,16 @@ impl Plan {
                 && let Some(period) = period(p, f, known)
             {
                 return Some(Self {
-                    call,
-                    back,
-                    period,
+                    window: Window { call, back, period },
                     callee: f,
                 });
             }
         }
         None
     }
-
-    // The first k steps have k saved arguments. Once all are present,
-    // the oldest replaces the call and moves to the back of the window.
-    fn apply(&self, p: &mut Program, id: FnId, body: Body) {
-        let result = p.function(self.callee).result;
-        let mut current = id;
-        for saved in 0..=self.period {
-            let full = saved == self.period;
-            let next = if full {
-                current
-            } else {
-                p.declare_variant(id, &format!("periodic{}", saved + 1), |params| {
-                    for i in 0..=saved {
-                        params.push(parameter(format!("saved{i}"), result));
-                    }
-                })
-            };
-            let window = Window {
-                call: self.call,
-                back: self.back,
-                period: self.period,
-            };
-            let out = window.copy(p, body, next, saved, p.params(id).len());
-            p.replace_body(current, out);
-            current = next;
-        }
-    }
 }
 
+// Invariant calls use the same worker with a period of one.
 pub(super) struct Window {
     pub call: ExprId,
     pub back: ExprId,
@@ -161,14 +132,35 @@ pub(super) struct Window {
 }
 
 impl Window {
-    pub(super) fn copy(
-        &self,
-        p: &mut Program,
-        body: Body,
-        next: FnId,
-        saved: usize,
-        n: usize,
-    ) -> Body {
+    pub(super) fn is_unique(&self, p: &Program, body: Body) -> bool {
+        walk::within(p, body).filter(|&e| e == self.call).count() == 1
+    }
+
+    // Each step saves one more result until the worker can rotate them.
+    pub(super) fn apply(&self, p: &mut Program, id: FnId, body: Body, result: TypeId) -> FnId {
+        let n = p.params(id).len();
+        let mut current = id;
+        for count in 1..=self.period {
+            let name = if self.period == 1 {
+                "invariant".to_owned()
+            } else {
+                format!("periodic{count}")
+            };
+            let next = p.declare_variant(id, &name, |params| {
+                for i in 0..count {
+                    params.push(parameter(format!("saved{i}"), result));
+                }
+            });
+            let entry = self.copy(p, body, next, count - 1, n);
+            p.replace_body(current, entry);
+            current = next;
+        }
+        let remaining = self.copy(p, body, current, self.period, n);
+        p.replace_body(current, remaining);
+        current
+    }
+
+    fn copy(&self, p: &mut Program, body: Body, next: FnId, saved: usize, n: usize) -> Body {
         let full = saved == self.period;
 
         let local = |i| Atom(Local::at(i));
