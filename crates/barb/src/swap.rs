@@ -11,9 +11,10 @@
 //!       (found, cons(head, rest))
 //! ```
 //!
-//! uses each element once, so a program may write it over open files and
-//! other values it may not copy. Once that is checked the list can be read
-//! twice, so it is written here with the operations that walk nothing:
+//! which is how std's `List.replace` is written, uses each element once, so
+//! a program may write it over open files and other values it may not copy.
+//! Once that is checked the list can be read twice, so it is written here
+//! with the operations that walk nothing:
 //!
 //! ```text
 //! swap(list, index, value) = match drop(list, index)

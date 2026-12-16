@@ -1,11 +1,11 @@
 # `n` numbers put in a list of 64, each taking out the one before it there,
-# by `List.swap`, which is written as a walk.
+# by `List.replace`, which is written as a walk.
 package {}
 
 import std.host {Host}
 
 swapped : (List(Nat), Nat, Nat) -> (Nat, List(Nat))
-swapped(values, index, value) -> values.swap(index, value)
+swapped(values, index, value) -> values.replace(index, value)
 
 main! : Host => []
 main!(host) -> (

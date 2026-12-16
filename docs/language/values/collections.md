@@ -20,9 +20,11 @@ Each file's signatures and `expect` lines state its methods.
 - **A lookup that can miss** returns a structural tag, `Err(OutOfBounds)`,
   `Err(Empty)`, `Err(NotFound)` or `Err(Missing)`, so a caller's own
   failures join it in one row ([tags](tags.md)).
-- **`swap(index, value)`** returns an element and stores `value` in its
+- **`replace(index, value)`** returns an element and stores `value` in its
   place. It consumes everything it is passed exactly once, so a list may
   contain open files or sockets and a program can still remove one.
+  `swap(i, j)` exchanges two elements, and gives the list unchanged when
+  either index is past the end.
 - **`Map(k, v)`** is a persistent hash map, and `Set(k)` is a map with
   empty values. Every observation of one is in insertion order. Inserting a
   key that is present changes its value and keeps its position. Two maps or
@@ -227,6 +229,14 @@ is a min-heap only, so a heap that returns the largest first wraps its
 keys. A wrapper suits a value that means something different everywhere, an
 `Email` and not a `Str`. For a comparison only one container needs, the undecided recourse
 is a policy.
+
+## History
+
+- **2026-12-16:** `List.swap(index, value)`, which takes an element out and
+  leaves a value in its place, became `List.replace`. `swap(i, j)` now
+  exchanges two elements, replacing `exchange`, which reported an index past
+  the end. A call written for the old `swap` no longer checks, since it now
+  returns a list, not a pair.
 
 ## Related
 

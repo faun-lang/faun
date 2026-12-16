@@ -122,8 +122,8 @@ rule about bindings.
   change, so `xs` names one value until it is bound again, and the frontend
   tells a shadow from the original. But `xs = xs.put(i, v)` keeps the
   length, and the rule would forget it unless it knows `put`, `update`,
-  `swap` and `map` keep lengths. That is a table of library facts in the
-  checker, or a contract language for libraries to state them.
+  `replace`, `swap` and `map` keep lengths. That is a table of library facts
+  in the checker, or a contract language for libraries to state them.
 - **Refactoring:** an index passed to a helper with the list loses its
   origin unless the signature says it, which is an indexed type (rule 4).
 - **Reach:** where the walk has both, `enumerate` and `zip` already give the
@@ -184,7 +184,7 @@ its own decision, with indexing as one use.
 
 ### b. Total APIs that need no index
 
-`enumerate`, `zip`, `map2`, `fold` with the element, and `swap` with `put`
+`enumerate`, `zip`, `map2`, `fold` with the element, and `replace` with `put`
 already replace an index where the walk holds the list. They do nothing for
 a handle stored in a record, which is the largest group.
 
