@@ -3,6 +3,8 @@
 //! calls. Each constructor computes the corresponding arm, and the final
 //! fold becomes the identity. No producer is skipped or reordered.
 
+pub(super) mod summary;
+
 use super::{Atom, Body, CtorId, Expr, FnId, HashMap, Local, Program, UseOfChildren, copy, walk};
 use crate::{Arm, TypeId, program::FunctionBody};
 
@@ -111,32 +113,48 @@ struct Rewrite {
 impl Rewrite {
     fn apply(p: &mut Program, reader: FnId, arms: &[Arm], carriers: &[TypeId]) {
         let original: Vec<_> = p.function_ids().filter(|&id| id != reader).collect();
-        let mut this = Self {
-            reader,
-            types: HashMap::default(),
-            steps: HashMap::default(),
-            workers: HashMap::default(),
-        };
         let result = p.function(reader).result;
-        this.types.insert(carriers[0], result);
-        for &ty in &carriers[1..] {
-            let new = p.copy_type(ty, ".fold", &mut |_, _, field, _| this.ty(field));
-            this.types.insert(ty, new);
-        }
+        let mut this = Self::new(p, reader, carriers, 1, result);
         for &arm in arms {
             let step = this.step(p, arm, result);
             this.steps.insert(arm.ctor, step);
         }
+        this.install(p, original);
+    }
+
+    // The roots become the fold result. Rebuild their enclosing
+    // records and variants in dependency order.
+    fn new(
+        p: &mut Program,
+        reader: FnId,
+        carriers: &[TypeId],
+        roots: usize,
+        result: TypeId,
+    ) -> Self {
+        let mut this = Self {
+            reader,
+            types: carriers[..roots].iter().map(|&ty| (ty, result)).collect(),
+            steps: HashMap::default(),
+            workers: HashMap::default(),
+        };
+        for &ty in &carriers[roots..] {
+            let new = p.copy_type(ty, ".fold", &mut |_, _, field, _| this.ty(field));
+            this.types.insert(ty, new);
+        }
+        this
+    }
+
+    fn install(&mut self, p: &mut Program, original: Vec<FnId>) {
         for &id in &original {
-            let params: Vec<_> = p.params(id).iter().map(|&t| this.ty(t)).collect();
+            let params: Vec<_> = p.params(id).iter().map(|&t| self.ty(t)).collect();
             let ty = p.function(id).result;
-            if params != p.params(id) || this.ty(ty) != ty {
+            if params != p.params(id) || self.ty(ty) != ty {
                 let name = format!("{}.fold", p.name(p.function(id).name));
-                let f = p.declare(&name, &params, this.ty(ty));
-                this.workers.insert(id, f);
+                let f = p.declare(&name, &params, self.ty(ty));
+                self.workers.insert(id, f);
             }
         }
-        this.publish(p, original);
+        self.publish(p, original);
     }
 
     fn publish(&self, p: &mut Program, original: Vec<FnId>) {
@@ -200,6 +218,32 @@ impl Rewrite {
         p.ctor_at(self.ty(p.ctor(c).owner), p.tag(c))
     }
 
+    fn construct(
+        &self,
+        p: &mut Program,
+        scope: &mut copy::Scope,
+        c: CtorId,
+        args: crate::Range,
+    ) -> Expr {
+        match self.steps.get(&c) {
+            // A fold arm that only returns a field or wraps fields
+            // in a constructor needs no worker at the call site.
+            Some(&f)
+                if let Some(step) = p.function(f).body()
+                    && step.bindings.is_empty()
+                    && matches!(
+                        p.expr(step.tail),
+                        Expr::Atom(_) | Expr::Con(..) | Expr::Static(_)
+                    ) =>
+            {
+                let actual = p.atoms(args).to_vec();
+                Expr::Atom(copy::expr(p, step.tail, &actual, scope, None))
+            }
+            Some(&f) => Expr::Call(f, args),
+            None => Expr::Con(self.ctor(p, c), args),
+        }
+    }
+
     fn body(&self, p: &mut Program, body: Body, arity: usize) -> Body {
         let locals = (0..arity).map(|i| Atom(Local::at(i))).collect();
         copy::body(
@@ -208,25 +252,17 @@ impl Rewrite {
             locals,
             arity,
             Some(&mut |p, scope, _, term| match term {
-                Expr::Call(f, args) if f == self.reader => Expr::Atom(p.atoms(args)[0]),
+                Expr::Call(f, args) if f == self.reader && !self.workers.contains_key(&f) => {
+                    Expr::Atom(p.atoms(args)[0])
+                }
                 Expr::Call(f, args) => Expr::Call(self.workers.get(&f).copied().unwrap_or(f), args),
-                Expr::Con(c, args) => match self.steps.get(&c) {
-                    // A fold arm that only returns a field or wraps fields
-                    // in a constructor needs no worker at the call site.
-                    Some(&f)
-                        if let Some(step) = p.function(f).body()
-                            && step.bindings.is_empty()
-                            && matches!(
-                                p.expr(step.tail),
-                                Expr::Atom(_) | Expr::Con(..) | Expr::Static(_)
-                            ) =>
-                    {
-                        let actual = p.atoms(args).to_vec();
-                        Expr::Atom(copy::expr(p, step.tail, &actual, scope, None))
-                    }
-                    Some(&f) => Expr::Call(f, args),
-                    None => Expr::Con(self.ctor(p, c), args),
-                },
+                Expr::Con(c, args) => self.construct(p, scope, c, args),
+                Expr::Static(v)
+                    if let Some(&empty) = self.steps.get(&p.constant(v).constructor())
+                        && p.fields(p.constant(v).constructor()).is_empty() =>
+                {
+                    Expr::Call(empty, crate::Range::default())
+                }
                 Expr::Static(v) if self.types.contains_key(&p.constant(v).owner()) => {
                     let ty = self.ty(p.constant(v).owner());
                     Expr::Static(p.retype_constant(v, ty))

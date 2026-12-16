@@ -714,3 +714,67 @@ fn digit_scan_read_twice_keeps_ordinary_storage() {
     assert_eq!(called.written.trim(), "165");
     assert_eq!(called.calls_to("destination.scratch"), 0, "{called:?}");
 }
+
+fn two_folds() -> String {
+    format!(
+        r#"{FOREST}
+        size : Form -> Nat
+        size(Number(_)) -> 1
+        size(Nested(xs)) -> 1 + xs.map(size).sum()
+
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          text = read.ok_or([])
+          forest(text, []) is Ok(forms) else return host.exit!(1)
+          host.println!(forms.map(size).sum().to_str())
+          host.println!(forms.len().to_str())
+          host.println!(forms.map(weight).sum().to_str())
+          host.exit!(0)
+        )
+        "#
+    )
+}
+
+#[test]
+fn private_forest_computes_both_sums_and_the_top_level_length() {
+    let program = support::Package::new("forest-sums", &two_folds());
+    let compiled = program.compile();
+    for (text, expected) in [
+        ("", "0\n0\n0\n"),
+        ("()", "1\n1\n1\n"),
+        ("(a(b))c", "5\n2\n296\n"),
+        ("a()b", "3\n3\n196\n"),
+    ] {
+        let called = compiled.count_calls(text.as_bytes());
+        assert_eq!(called.status, 0);
+        assert_eq!(called.written, expected);
+        assert_eq!(called.calls_to("destination.bump"), 0, "{called:?}");
+        assert_eq!(called.calls_to("cell.take"), 0, "{called:?}");
+    }
+    let failed = compiled.count_calls(b"a(b");
+    assert_eq!(failed.status, 1);
+    assert_eq!(failed.written, "");
+    assert_eq!(failed.calls_to("destination.bump"), 0);
+}
+
+#[test]
+fn extra_forest_observations_still_see_the_original_items() {
+    let source = two_folds();
+    let first = source.replace(
+        "host.exit!(0)",
+        r#"
+          first = forms.first() is (
+            Ok(Number(n)) then n
+            _ then 0
+          )
+          host.println!(first.to_str())
+          host.exit!(0)"#,
+    );
+    let lengths = source.replace("1 + xs.map(size).sum()", "xs.len() + xs.map(size).sum()");
+    for (program, expected) in [(first, "5\n2\n296\n97\n"), (lengths, "6\n2\n296\n")] {
+        let package = support::Package::new("observed-forest", &program);
+        let called = support::run_counting_calls(&package.entry(), b"a(b(c))");
+        assert_eq!(called.status, 0);
+        assert_eq!(called.written, expected);
+    }
+}
