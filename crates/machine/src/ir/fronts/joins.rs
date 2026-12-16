@@ -18,6 +18,7 @@ pub(super) struct Joins {
     removed: HashMap<ValueId, ValueId>,
     decimals: HashMap<ValueId, Decimal>,
     short: HashMap<ValueId, Short>,
+    singletons: HashMap<ValueId, ValueId>,
     decimal_length: Option<FunctionId>,
     prepared: HashMap<ValueId, BufferSlice>,
 }
@@ -125,8 +126,28 @@ impl Joins {
         true
     }
 
+    pub(super) fn singleton(
+        &self,
+        r: &Rebuild<'_>,
+        b: &mut Builder,
+        results: &[ValueId],
+        shape: ShapeId,
+    ) -> bool {
+        let Some(&byte) = self.singletons.get(&results[0]) else {
+            return false;
+        };
+        let Class::Buffer(ty) = r.source().class(results[0]) else {
+            return false;
+        };
+        let table = literal(b, ty, shape, &(0..=255u8).collect::<Vec<_>>());
+        let at = b.convert(Class::Word, r.value(byte));
+        r.stands_for(results[0], table.buffer);
+        r.stands_for(results[1], at);
+        true
+    }
+
     pub(super) fn is_empty(&self) -> bool {
-        self.joined.is_empty() && self.short.is_empty()
+        self.joined.is_empty() && self.short.is_empty() && self.singletons.is_empty()
     }
 
     pub(super) fn covers(&self, value: ValueId) -> bool {
@@ -220,12 +241,9 @@ impl Joins {
         sequence_limit: Option<u64>,
         decimal_words: bool,
     ) {
-        let mut extends = 0;
-        if !source.walk(region).any(|(op, _)| match op {
-            Op::BufferExtend { .. } => {
-                extends += 1;
-                extends == 2
-            }
+        if !source.walk(region).any(|(op, results)| match op {
+            Op::BufferExtend { .. } => true,
+            Op::BufferPush { .. } => uses[results[0].index()] > 1,
             Op::Call { function, .. } => source.function(*function).contract.prepends_decimal(),
             _ => false,
         }) {
@@ -233,6 +251,9 @@ impl Joins {
         }
         let mut scan = Scan::new(source, uses, decimal_words);
         for (&op, results) in source.walk(region) {
+            if let Some(byte) = scan.shared_byte(op, results) {
+                self.singletons.insert(results[0], byte);
+            }
             scan.note(op, results, &mut self.short);
         }
         for end in scan.ends.iter().rev() {
@@ -243,7 +264,15 @@ impl Joins {
             for part in end.inputs {
                 scan.collect(part, end.run, &mut joined);
             }
-            if joined.parts.len() >= 3 && scan.needs_destination(&joined.parts) {
+            if joined.parts.len() < 3 {
+                continue;
+            }
+            for part in &joined.parts {
+                if let Some(short) = scan.guarded.remove(&part.buffer) {
+                    self.short.insert(part.buffer, short);
+                }
+            }
+            if scan.needs_destination(&joined.parts) {
                 self.record(&scan, end, joined, sequence_limit);
             }
         }
@@ -354,11 +383,38 @@ struct Short {
     ty: TypeId,
     shape: ShapeId,
     digits: Option<u64>,
+    fallback: Option<Formatter>,
+}
+
+struct Formatter {
+    function: FunctionId,
+    args: super::super::Range,
 }
 
 impl Short {
     fn replace(&self, b: &mut Builder<'_>, rebuild: &Rebuild<'_>, old: BufferSlice) {
-        let part = self.write(b, rebuild.value(self.value));
+        let n = rebuild.value(self.value);
+        let part = if let Some(Formatter { function, args }) = &self.fallback {
+            let limit = b.constant(Class::Word, 100);
+            let small = b.compare(Relation::Less, n, limit);
+            let classes = [old.buffer, old.start, old.len].map(|v| rebuild.source().class(v));
+            let values = b.if_(
+                small,
+                &classes,
+                |b| {
+                    let piece = self.write(b, n);
+                    let len = b.convert(classes[2], piece.len);
+                    b.yield_(&[piece.buffer, piece.start, len]);
+                },
+                |b| {
+                    let long = b.call(*function, &rebuild.args(*args));
+                    b.yield_(&long);
+                },
+            );
+            BufferSlice::read(&values)
+        } else {
+            self.write(b, n)
+        };
         rebuild.stands_for(old.buffer, part.buffer);
         rebuild.stands_for(old.start, part.start);
         rebuild.stands_for(old.len, part.len);
@@ -434,6 +490,7 @@ struct Scan<'a> {
     wrote: HashMap<ValueId, Op>,
     decimals: HashMap<ValueId, WrittenDecimal>,
     decimal_words: bool,
+    guarded: HashMap<ValueId, Short>,
     ends: Vec<Join>,
     run: usize,
 }
@@ -452,9 +509,27 @@ impl<'a> Scan<'a> {
             wrote: HashMap::default(),
             decimals: HashMap::default(),
             decimal_words,
+            guarded: HashMap::default(),
             ends: Vec::new(),
             run: 0,
         }
+    }
+
+    // Private pushes are better written into their destination. Shared
+    // singletons can borrow one byte of an immutable table instead.
+    fn shared_byte(&self, op: Op, results: &[ValueId]) -> Option<ValueId> {
+        let Op::BufferPush { shape, operands } = op else {
+            return None;
+        };
+        let &[_, _, len, byte] = self.source.values(operands) else {
+            return None;
+        };
+        (self.uses[results[0].index()] > 1
+            && self.source.shaped(shape) == [Class::fixed(8)]
+            && self.number(len) == Some(0)
+            && self.source.class(byte) == Class::fixed(8)
+            && self.number(byte).is_none())
+        .then_some(byte)
     }
 
     fn note(&mut self, op: Op, results: &[ValueId], short: &mut HashMap<ValueId, Short>) {
@@ -498,8 +573,14 @@ impl<'a> Scan<'a> {
             && self.source.function(function).contract.prepends_decimal()
             && let Some(written) = self.decimal_call(function, args, results)
         {
-            if let Some(piece) = self.short(&written, args) {
-                short.insert(written.bytes.buffer, piece);
+            if let Some(piece) = self.short(&written, args, function) {
+                // A single append can already format straight into the output.
+                let table = if piece.fallback.is_some() {
+                    &mut self.guarded
+                } else {
+                    short
+                };
+                table.insert(written.bytes.buffer, piece);
             }
             if self.decimal_words {
                 self.decimals.insert(written.bytes.buffer, written);
@@ -507,15 +588,18 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn short(&self, written: &WrittenDecimal, args: super::super::Range) -> Option<Short> {
-        let Decimal::Word {
-            value,
-            high: 0..=99,
-            ..
-        } = written.decimal
-        else {
+    fn short(
+        &self,
+        written: &WrittenDecimal,
+        args: super::super::Range,
+        function: FunctionId,
+    ) -> Option<Short> {
+        let Decimal::Word { value, high, low } = written.decimal else {
             return None;
         };
+        if high > 99 && (low > 9 || !self.decimal_words) {
+            return None;
+        }
         let Class::Buffer(ty) = self.source.class(written.bytes.buffer) else {
             return None;
         };
@@ -528,6 +612,7 @@ impl<'a> Scan<'a> {
             ty,
             shape,
             digits: written.decimal.exact(),
+            fallback: (high > 99).then_some(Formatter { function, args }),
         })
     }
 

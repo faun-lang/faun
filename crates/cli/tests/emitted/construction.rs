@@ -183,11 +183,13 @@ const MAPPED_BYTE: &str = "
     ";
 
 #[test]
-fn a_mapped_byte_piece_is_appended_after_the_first_iteration() {
+fn a_mapped_byte_piece_is_borrowed_even_on_the_first_iteration() {
     let emitted = Emitted::of(Stage::Claims, MAPPED_BYTE);
     let main = emitted.function("main!");
-    assert_eq!(main.count(Pattern::BufferAppend), 3);
-    assert_eq!(main.count(Pattern::BufferExtend), 1);
+    // Only argv construction still pushes. The first piece borrows the
+    // byte table and later iterations extend by the separator and one byte.
+    assert_eq!(main.count(Pattern::BufferAppend), 2);
+    assert_eq!(main.count(Pattern::BufferExtend), 2);
 }
 
 #[test]
