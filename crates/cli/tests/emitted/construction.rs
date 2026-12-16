@@ -521,6 +521,38 @@ fn a_digit_buffer_with_unproved_bytes_keeps_the_ascii_test() {
 }
 
 #[test]
+fn a_long_template_copies_repeated_slices_and_writes_two_numbers_directly() {
+    let source = r#"
+        main!(host) -> (
+          seen = host.stdin.read_to_end!()
+          bytes = seen.ok_or([])
+          name = Str.from_utf8(bytes).ok_or("")
+          n = bytes.len() % 1000
+          m = n + 17
+          host.print!("name=${name}, n=${n}, again=${name}, m=${m}.")
+          host.exit!(0)
+        )
+    "#;
+    let emitted = Emitted::of(Stage::Target, source);
+    assert_eq!(emitted.function("main!").calls("seq.concat_bytes"), 0);
+    let package = support::Package::new("mixed-template", source);
+    let compiled = package.compile();
+    for name in ["", "Alice", &"x".repeat(1024)] {
+        let run = compiled.run(name.as_bytes());
+        let n = name.len() % 1000;
+        assert_eq!(run.status, 0);
+        assert_eq!(
+            run.written,
+            format!("name={name}, n={n}, again={name}, m={}.", n + 17)
+        );
+    }
+
+    let more = source.replace("m=${m}.", "m=${m}. Another ${name}.");
+    let emitted = Emitted::of(Stage::Target, &more);
+    assert_eq!(emitted.function("main!").calls("seq.concat_bytes"), 1);
+}
+
+#[test]
 fn interpolation_reserves_one_buffer() {
     let emitted = Emitted::of(Stage::Claims, INTERPOLATION);
     assert_eq!(emitted.count(Pattern::BufferConcat), 1);

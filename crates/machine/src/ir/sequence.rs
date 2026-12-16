@@ -879,23 +879,25 @@ impl Library {
         [room, start]
     }
 
-    /// A short native copy becomes loads and stores. Avoid a table
-    /// of descriptors where all copies can be expanded this way and
-    /// writing the numbers needs at most one loop, as in the shared writer.
+    /// A short native copy becomes loads and stores. A longer template
+    /// saves enough descriptor stores to pay for a second decimal loop
+    /// and up to two variable copies alongside the short pieces.
     fn short_pieces(&self, b: &Builder, parts: &[BufferSlice]) -> bool {
         if matches!(self.moving, Mover::Routine(_)) {
             return false;
         }
         let mut loops = 0;
+        let mut copies = 0;
         for part in parts {
             let len = b.constant_value(part.len);
             if b.class(part.buffer).is_number() {
                 loops += usize::from(len != Some(1));
             } else if !len.is_some_and(|n| super::block::is_short(n, self.word_bits)) {
-                return false;
+                copies += 1;
             }
         }
-        loops <= 1
+        (loops <= 1 && copies == 0)
+            || (loops <= 2 && copies <= 2 && parts.len() >= loops + copies + 4)
     }
 
     fn fixed_pieces(
