@@ -856,9 +856,40 @@ impl Library {
         total: ValueId,
     ) -> ValueId {
         let fresh = self.runtime.byte_destination(b, total);
+        self.fill_pieces(b, element, parts, fresh, None);
+        fresh
+    }
+
+    pub(super) fn wrap(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        parts: &[BufferSlice],
+        index: usize,
+    ) -> Option<ValueId> {
+        if !self.short_pieces(b, parts) {
+            return None;
+        }
+        let buffer = parts[index].buffer;
+        self.fill_pieces(b, element, parts, buffer, Some(index));
+        Some(buffer)
+    }
+
+    fn fill_pieces(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        parts: &[BufferSlice],
+        fresh: ValueId,
+        skip: Option<usize>,
+    ) {
         let header = number(b, Header::Scalar.words() * u64::from(self.word_bits / 8));
         let mut cursor = byte_offset(b, fresh, header);
-        for part in parts {
+        for (index, part) in parts.iter().enumerate() {
+            if Some(index) == skip {
+                cursor = byte_offset(b, cursor, part.len);
+                continue;
+            }
             if b.class(part.buffer).is_number() {
                 if b.constant_value(part.len) == Some(1) {
                     let zero = number(b, u64::from(b'0'));
@@ -878,7 +909,6 @@ impl Library {
             }
             cursor = byte_offset(b, cursor, part.len);
         }
-        fresh
     }
 
     pub(super) fn concat_bytes(
@@ -1100,6 +1130,7 @@ impl Library {
         element: Element<'_>,
         count: ValueId,
         prefix: u8,
+        minimum: u8,
     ) -> Option<[ValueId; 2]> {
         if element.header() != Header::Scalar || element.packed.size != 1 {
             return None;
@@ -1108,7 +1139,7 @@ impl Library {
         if total > runtime::SMALL_BYTES {
             return None;
         }
-        let capacity = number(b, total);
+        let capacity = number(b, total.max(u64::from(minimum)));
         let buffer = self.runtime.byte_destination(b, capacity);
         Some([buffer, number(b, u64::from(prefix))])
     }

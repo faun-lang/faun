@@ -1043,6 +1043,7 @@ impl Pass<'_> {
         let Some(&Counted {
             sequence: at,
             prefix,
+            minimum,
             count,
             end,
             shape,
@@ -1061,11 +1062,11 @@ impl Pass<'_> {
         let element = self.element(params[at], shape);
         self.record(Storage::Reserve);
         let fresh = end == End::Back
-            && prefix != 0
+            && (prefix != 0 || minimum != 0)
             && b.constant_value(len) == Some(0)
             && self.immortal.get_or_init(|| super::immortal(self.source))[roots[at].index()];
         let [room, front] =
-            if fresh && let Some(room) = sequences.prefixed(b, element, count, prefix) {
+            if fresh && let Some(room) = sequences.prefixed(b, element, count, prefix, minimum) {
                 self.reserved.prefixed.borrow_mut().insert(body);
                 room
             } else {
@@ -1082,6 +1083,7 @@ impl Pass<'_> {
         operands: crate::ir::Range,
         shape: ShapeId,
         dynamic: u32,
+        result: ValueId,
     ) -> ValueId {
         let operands = self.source.values(operands);
         let element = self.element(operands[0], shape);
@@ -1095,10 +1097,18 @@ impl Pass<'_> {
                 )
             })
             .collect();
-        self.sequences
+        let sequences = self
+            .sequences
             .as_ref()
-            .expect("buffer helpers were requested")
-            .concat_bytes(b, element, &parts, dynamic)
+            .expect("buffer helpers were requested");
+        if let Some(&(body, index)) = self.reserved.pieces.get(&result)
+            && self.reserved.prefixed.borrow().contains(&body)
+            && let Some(buffer) = sequences.wrap(b, element, &parts, index)
+        {
+            self.reserved.transferred.set(Some(operands[3 * index]));
+            return buffer;
+        }
+        sequences.concat_bytes(b, element, &parts, dynamic)
     }
 
     /// One element written at `end` of a sequence a counted loop made room
@@ -1984,7 +1994,9 @@ impl Pass<'_> {
                 return Vec::new();
             }
             Op::Release { value } => {
-                self.release_value(b, value);
+                if self.reserved.transferred.take() != Some(value) {
+                    self.release_value(b, value);
+                }
                 return Vec::new();
             }
             Op::BufferPush { operands, shape } => {
@@ -2142,7 +2154,7 @@ impl Pass<'_> {
                 ..
             } => {
                 self.record(Storage::Concat);
-                return vec![self.concat(b, operands, shape, format.dynamic())];
+                return vec![self.concat(b, operands, shape, format.dynamic(), results[0])];
             }
             Op::BufferExtend { operands, shape } => {
                 self.record(Storage::Join);

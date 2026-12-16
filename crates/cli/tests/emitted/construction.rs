@@ -94,6 +94,31 @@ fn prepends_spend_reserved_slots_only_on_a_private_suffix() {
 }
 
 #[test]
+fn short_interpolation_can_wrap_a_counted_builder_in_its_own_buffer() {
+    let source = r#"
+        main!(host) -> (
+          n = host.args.len()
+          digits = List.range(5).map(|i| '0' + U8.wrap((i + n) % 10))
+          code = Str.from_ascii(digits).ok_or("")
+          host.println!("[${code}] sample!")
+          host.exit!(0)
+        )
+    "#;
+    let prefixed = source.replace("ascii(digits)", "ascii(['a', 'b', *digits])");
+    for (text, expected) in [
+        (source, "[12345] sample!\n"),
+        (prefixed.as_str(), "[ab12345] sample!\n"),
+    ] {
+        let emitted = Emitted::of(Stage::Target, text);
+        assert_eq!(emitted.function("main!").calls("seq.small"), 1);
+        let package = support::Package::new("wrapped", text);
+        let run = support::run_file(&package.entry(), &[]);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, expected);
+    }
+}
+
+#[test]
 fn a_byte_joined_to_the_end_is_appended_without_a_temporary() {
     let emitted = Emitted::of(Stage::Claims, SINGLETON);
     let main = emitted.function("main!");
