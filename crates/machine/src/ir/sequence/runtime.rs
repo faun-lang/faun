@@ -395,14 +395,15 @@ pub(super) fn write_decimal(b: &mut Builder<'_>, cursor: ValueId, len: ValueId, 
         let [at, n] = [state[0], state[1]];
         let done = b.compare(Relation::Equal, at, cursor);
         b.exit_if(done, |b| b.break_(&[]));
-        let quotient = b.binary(Binary::Div, n, ten);
+        let quotient = b.binary_at(W, Binary::Div, n, ten);
         let tens = b.binary(Binary::Mul, quotient, ten);
-        let digit = b.binary(Binary::Sub, n, tens);
+        let digit = b.binary_at(W, Binary::Sub, n, tens);
         let byte = b.binary(Binary::Add, digit, zero);
         let address = b.convert(W, at);
         let previous = b.binary(Binary::Sub, address, one);
         let previous = b.convert(A, previous);
         b.store(Width::Byte, previous, Offset::Bytes(0), byte);
+        let quotient = b.convert(b.class(n), quotient);
         b.continue_(&[previous, quotient]);
     });
 }
