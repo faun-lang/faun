@@ -1435,3 +1435,51 @@ fn ascii_check_includes_the_initial_bytes_of_a_constant_tuple() {
     assert_eq!(checks(source), 0);
     assert!(checks(&source.replace("[65]", "[255]")) > 0);
 }
+
+#[test]
+fn projects_carried_fields_only_for_agreeing_readers() {
+    let source = r"
+        Counter : {key: Nat, count: Nat}
+        tick : Counter -> Counter
+        tick(Counter({key, count})) -> Counter({key, count: count + (key % 7)})
+        main!(host) -> (
+          n = host.args.len()
+          xs = List.range(n).map(|k| Counter({key: k + 8, count: 0}))
+          ys = List.range(n).fold(xs, |xs, _| xs.map(tick))
+          host.println!(ys.map(|c| c.count + (c.key % 7)).sum().to_str())
+          host.exit!(0)
+        )
+    ";
+    for (text, op, calls, answer) in [
+        (source.to_owned(), "Nat.mod(", 3, "2\n"),
+        (source.replace("% 7", "& 3"), "Nat.and(", 3, "0\n"),
+        (
+            source.replace("c.key % 7", "c.key % 5"),
+            "Nat.mod(",
+            2,
+            "4\n",
+        ),
+        (source.replace("c.key % 7", "c.key"), "Nat.mod(", 1, "9\n"),
+    ] {
+        let package = support::Package::new("project-field", &text);
+        let result = support::faun(
+            &["emit", "barb", "--after=observed"],
+            &package.entry(),
+            &[],
+            b"",
+        );
+        assert_eq!(result.status, Some(0));
+        let sites = result
+            .stdout
+            .lines()
+            .filter(|line| {
+                line.contains(op)
+                    && (line.ends_with(", 7)") || line.ends_with(", 5)") || line.ends_with(", 3)"))
+            })
+            .count();
+        assert_eq!(sites, calls, "{text}");
+        let run = support::run_file(&package.entry(), &[]);
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, answer);
+    }
+}
