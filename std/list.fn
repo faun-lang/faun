@@ -540,9 +540,11 @@ List(a) : [Nil, Cons(a, List(a))].(
   #
   # `complete` holds every whole block, in order, and `remainder` the elements
   # after them. Concatenating the blocks of `complete` and then `remainder`
-  # gives the list back. A size of zero gives no whole block, so every element
-  # is in `remainder`, as `Nat`'s division by zero gives zero and its remainder
-  # the number. See also `windows`.
+  # gives the list back, so to end on a short block, append `remainder` to
+  # `complete` when it is not empty. A size of zero gives no whole block, so
+  # every element is in `remainder`, as `Nat`'s division by zero gives zero and
+  # its remainder the number. See also `split_at`, which cuts once, and
+  # `windows`.
   blocks : (List(a), Nat) -> {complete: List(List(a)), remainder: List(a)}
   blocks(values, 0) -> {complete: [], remainder: values}
   blocks(values, size is Succ(width)) -> blocks_into(values, values, (size, width), [])
