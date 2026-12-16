@@ -106,6 +106,7 @@ mod selects;
 mod sequence;
 mod shifts;
 mod simplify;
+mod sink;
 mod split;
 mod statics;
 mod steady;
