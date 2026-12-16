@@ -200,7 +200,7 @@ F32 : U32.(
   # total projection and none exists here; and not `Int.from_f32`, because
   # only this module can read the fields it is computed from.
   integer_part : F32 -> Result(Int, [NotFinite])
-  integer_part(x) -> integer(binary32, unpack32(x))
+  integer_part(F32(word)) -> integer(binary32, U32.to_nat(word))
   expect F32.integer_part(-2.5) == Ok(-2)
   expect F32.nan.integer_part() == Err(NotFinite)
 
