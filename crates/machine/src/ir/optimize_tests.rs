@@ -1631,3 +1631,47 @@ fn nonempty_suffix_proves_the_write_index_is_in_bounds() {
         assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
     }
 }
+
+fn between(x: u64, trace: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    let note = p.external("note", &[Class::Word], Returns::Values(&[]));
+    p.define(main, |b, _| {
+        let value = opaque(b, x);
+        let first = b.constant(Class::Word, 48);
+        let below = b.compare(Relation::Less, value, first);
+        let no = b.constant(BIT, 0);
+        let yes = b.constant(BIT, 1);
+        let result = b.if_(
+            below,
+            &[BIT],
+            |b| b.yield_(&[no]),
+            |b| {
+                if trace {
+                    b.call(note, &[value]);
+                }
+                let last = b.constant(Class::Word, 57);
+                let above = b.compare(Relation::Less, last, value);
+                let inside = b.if_(above, &[BIT], |b| b.yield_(&[no]), |b| b.yield_(&[yes]));
+                b.yield_(&inside);
+            },
+        );
+        let answer = b.convert(Class::Word, result[0]);
+        b.ret(&[answer]);
+    });
+    p
+}
+
+#[test]
+fn interval_keeps_endpoints_and_guarded_effects() {
+    for n in [0, 47, 48, 49, 57, 58, 255] {
+        let held = settled(&between(n, false));
+        assert_eq!(count(&held, is_if), 0);
+        assert_eq!(
+            returns(&held),
+            BigUint::from(u8::from((48..=57).contains(&n)))
+        );
+    }
+    let kept = optimize(&between(49, true));
+    assert_eq!(count(&kept, |op| matches!(op, Op::Call { .. })), 1);
+    assert!(count(&kept, is_if) > 0);
+}
