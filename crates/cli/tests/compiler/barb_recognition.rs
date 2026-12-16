@@ -1282,15 +1282,20 @@ fn indexed_overwrite_needs_the_original_suffix() {
 }
 
 const PRIVATE_TREE: &str = r#"
-        Tree : [Leaf(U8), Branch(Tree, Tree)].(
+        Tree : [Leaf(U8), Group(Tree), Branch(Tree, Tree)].(
           folded : Tree -> Result(Nat, [Left, Right, Short])
           folded(Leaf(0)) -> Err(Left)
           folded(Leaf(1)) -> Err(Right)
           folded(Leaf(n)) -> Ok(n.to_nat())
+          folded(Group(inner)) -> inner.folded()
           folded(Branch(a, b)) -> Ok(a.folded()? + b.folded()?)
         )
         parse : List(U8) -> Result((Tree, List(U8)), [Left, Right, Short])
         parse([]) -> Err(Short)
+        parse([254, *xs]) -> (
+          (a, xs) = parse(xs)?
+          Ok((Group(a), xs))
+        )
         parse([255, *xs]) -> (
           (a, xs) = parse(xs)?
           (b, xs) = parse(xs)?
@@ -1318,10 +1323,16 @@ fn private_tree_fold_preserves_parser_and_child_error_order() {
         p.function_ids()
             .any(|id| p.name(p.function(id).name) == "parse.fold")
     );
+    assert!(
+        !p.function_ids()
+            .any(|id| p.name(p.function(id).name) == "Tree.folded.Group")
+    );
     let program = package.compile();
     for (bytes, expected) in [
         (&[][..], "bad"),
         (&[3], "Ok(3)"),
+        (&[254, 254, 3], "Ok(3)"),
+        (&[254, 1], "Err(Right)"),
         (&[255, 0, 1], "Err(Left)"),
         (&[255, 1, 0], "Err(Right)"),
         (&[255, 0], "bad"),

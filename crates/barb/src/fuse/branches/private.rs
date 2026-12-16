@@ -207,10 +207,23 @@ impl Rewrite {
             body,
             locals,
             arity,
-            Some(&mut |p, _, _, term| match term {
+            Some(&mut |p, scope, _, term| match term {
                 Expr::Call(f, args) if f == self.reader => Expr::Atom(p.atoms(args)[0]),
                 Expr::Call(f, args) => Expr::Call(self.workers.get(&f).copied().unwrap_or(f), args),
                 Expr::Con(c, args) => match self.steps.get(&c) {
+                    // A fold arm that only returns a field or wraps fields
+                    // in a constructor needs no worker at the call site.
+                    Some(&f)
+                        if let Some(step) = p.function(f).body()
+                            && step.bindings.is_empty()
+                            && matches!(
+                                p.expr(step.tail),
+                                Expr::Atom(_) | Expr::Con(..) | Expr::Static(_)
+                            ) =>
+                    {
+                        let actual = p.atoms(args).to_vec();
+                        Expr::Atom(copy::expr(p, step.tail, &actual, scope, None))
+                    }
                     Some(&f) => Expr::Call(f, args),
                     None => Expr::Con(self.ctor(p, c), args),
                 },
