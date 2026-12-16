@@ -88,7 +88,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    pub(super) fn remember_tail(&mut self, on: Var, arm: &Arm, level: usize) {
+    pub(super) fn remember_list(&mut self, on: Var, arm: &Arm, level: usize) {
         if let Test::Step(rest) = arm.test
             && self
                 .numeric
@@ -98,6 +98,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 .is_some_and(Option::is_some)
         {
             self.defined[level + rest] = Some(Defined::Rest(on));
+            let item = 1 - rest;
+            if let Field::Slot { slot, .. } = arm.fields[item].field {
+                self.defined[level + item] = Some(Defined::Element(slot));
+            }
         }
     }
 
@@ -130,5 +134,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
         } else {
             self.elements(local)
         }
+    }
+}
+
+impl<D> super::CallInputs<D> {
+    pub(super) fn set_elements(&mut self, at: usize, elements: Bounds) {
+        if self.records.len() <= at {
+            self.records.resize(at + 1, None);
+        }
+        self.records[at] = Some(Rc::new(Record::list(elements)));
     }
 }

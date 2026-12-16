@@ -812,3 +812,39 @@ fn loop_dividing_two_words_makes_room_before_it() {
     let grown = |letter| spelled(Stage::Target, letter).count(Pattern::CallPrefix("seq.after"));
     assert_eq!(grown(DIVIDED), grown("'a'"));
 }
+
+fn repeated_update(index: &str, item: &str, next: &str) -> usize {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+            bump : (List(Nat), Nat) -> List(Nat)
+            bump(xs, i) -> xs.drop(i) is (
+              [x, *_] then bump(xs.put({index}, {item}), {next})
+              _ then xs
+            )
+            main!(host) -> (
+              xs = List.range(host.args.len() + 5)
+              result = host.args.fold(xs, |row, _| bump(row, 0))
+              host.print_lines!([result.to_str()])
+              host.exit!(0)
+            )
+            "
+        ),
+    )
+    .calls("nat.add")
+}
+
+#[test]
+fn each_pass_raises_each_element_at_most_once() {
+    assert_eq!(repeated_update("i", "x + 3", "i + 1"), 0);
+    assert_eq!(repeated_update("i", "(i * i).min(x + 3)", "i + 1"), 0);
+}
+
+#[test]
+fn repeated_updates_need_both_progress_and_a_limit() {
+    assert!(repeated_update("i + 1", "x + 3", "i + 1") > 0);
+    assert!(repeated_update("i", "x + 3", "i") > 0);
+    assert!(repeated_update("i", "(i * i).max(x + 3)", "i + 1") > 0);
+    assert!(repeated_update("i", "x + 18446744073709551615", "i + 1") > 0);
+}
