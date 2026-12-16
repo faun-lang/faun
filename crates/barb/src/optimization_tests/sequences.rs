@@ -2052,3 +2052,64 @@ fn a_later_fold_can_use_a_literal_seed_but_cannot_depend_on_the_write() {
         }
     }
 }
+
+#[test]
+fn leaves_only_the_last_write_at_the_same_position() {
+    for (second, keep_clear) in [(1, false), (2, false), (1, true)] {
+        let (mut p, w) = walks();
+        let put = crate::sequence::write_replace(&mut p, w.list, w.nat);
+        let update = p.declare("update", &[w.list, w.nat, w.nat], w.list);
+        p.define(update, |b, args| {
+            let cleared = b.call(put, &[args[0], args[1], args[2]]);
+            let value = if keep_clear {
+                b.call(w.total, &[args[0], args[2]])
+            } else {
+                b.call(w.add, &[args[1], args[2]])
+            };
+            b.call(put, &[cleared, args[second], value])
+        });
+        crate::fixture::enter(&mut p, &[update]);
+        validate(&p).unwrap();
+        crate::normalize::simplify(&mut p);
+        crate::cleanup::cleanup(&mut p);
+        validate(&p).unwrap();
+        let writes = callees(&p, update)
+            .into_iter()
+            .filter(|&f| f == put)
+            .count();
+        assert_eq!(writes, if second == 1 && !keep_clear { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn keeps_the_clear_before_growing_the_old_element() {
+    let (mut p, w) = walks();
+    let groups = p.declare_type("Groups");
+    p.define_type(
+        groups,
+        &[
+            constructor("Empty", &[]),
+            constructor("More", &[w.list, groups]),
+        ],
+    );
+    let put = crate::sequence::write_replace(&mut p, groups, w.nat);
+    let update = p.declare("update", &[groups, w.nat], groups);
+    p.define(update, |b, args| {
+        b.match_(args[0], groups, |b, _, fields| {
+            if fields.is_empty() {
+                return args[0];
+            }
+            let zero = b.con(w.zero, &[]);
+            let empty = b.con(w.nil, &[]);
+            let cleared = b.call(put, &[args[0], zero, empty]);
+            let grown = b.con(w.cons, &[args[1], fields[0]]);
+            b.call(put, &[cleared, zero, grown])
+        })
+    });
+    crate::fixture::enter(&mut p, &[update]);
+    validate(&p).unwrap();
+    crate::normalize::simplify(&mut p);
+    crate::cleanup::cleanup(&mut p);
+    validate(&p).unwrap();
+    assert_eq!(callees(&p, update), [put, put]);
+}

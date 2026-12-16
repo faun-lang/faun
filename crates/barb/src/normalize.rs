@@ -876,9 +876,42 @@ impl Rewrite<'_> {
             ReverseOnto => return self.short_reverse(called, args, scope),
             Drop if self.small(args[1]) == Some(0) => args[0],
             Drop | Take | Replace if empty(0) => args[0],
+            Replace => return self.overwritten(called, args, scope),
             Length if empty(0) => self.number_of(called, 0, scope)?,
             _ => return None,
         })
+    }
+
+    /// Two writes to the same position have the effect of the last alone,
+    /// even out of bounds. Keep a deliberate clear across work that could
+    /// reuse the displaced element's buffer (as in `Map.update_or`).
+    fn overwritten(&mut self, called: FnId, args: &[Atom], scope: &mut Scope) -> Option<Atom> {
+        let &[list, at, value] = args else {
+            return None;
+        };
+        let Expr::Call(first, inputs) = self.program.expr(scope.wrote(list)?) else {
+            return None;
+        };
+        let &[original, place, _] = self.program.atoms(inputs) else {
+            return None;
+        };
+        if called != first || at != place {
+            return None;
+        }
+        for &id in &scope.bindings[list.0.index() - scope.base + 1..] {
+            match self.program.expr(id) {
+                Expr::Atom(_) | Expr::Static(_) => (),
+                Expr::Con(ctor, _) => {
+                    let owner = self.program.ctor(ctor).owner;
+                    if super::sequence::sequence(self.program, owner).is_some() {
+                        return None;
+                    }
+                }
+                Expr::Call(f, _) if self.op(f).is_some() => (),
+                _ => return None,
+            }
+        }
+        Some(self.emit(called, &[original, at, value], scope))
     }
 
     fn empty(&self, atom: Atom, ty: super::TypeId) -> bool {
