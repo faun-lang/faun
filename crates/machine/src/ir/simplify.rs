@@ -49,6 +49,7 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
     let uses = source.use_counts();
     let mut pass = Simplify {
         immediate_bits: lowered_for.or(word_bits),
+        comparisons: HashMap::default(),
         pushes: temporary_pushes(source, &uses),
         pieces: Pieces::of(source, &wrote, &uses),
         wrote,
@@ -67,6 +68,9 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
 
 struct Simplify<'a> {
     wrote: Wrote<'a>,
+    /// Tags just emitted by this pass and the word comparisons behind them.
+    /// Both IDs belong to the output, including in duplicated regions.
+    comparisons: HashMap<ValueId, ValueId>,
     pushes: HashMap<ValueId, Pushed>,
     pieces: Pieces,
     steps: Vec<Option<Step>>,
@@ -495,21 +499,23 @@ impl Simplify<'_> {
             }
             return true;
         }
-        let Some(BranchTest {
-            condition: test,
-            order,
-        }) = self.wrote.asks(rebuild.source(), condition)
-        else {
+        let tag = self.wrote.tested_tag(condition);
+        let emitted = tag.as_ref().and_then(|test| {
+            self.comparisons
+                .get(&rebuild.value(test.condition))
+                .map(|&value| (value, test.order.arms(arms)))
+        });
+        let (test, [then_region, else_region]) = if let Some(pair) = emitted {
+            pair
+        } else if let Some(test) = self.wrote.asks(rebuild.source(), condition, tag) {
+            let arms = test.order.arms(arms);
+            if self.threading(rebuild, b, test.condition, arms, results) {
+                return true;
+            }
+            (rebuild.value(test.condition), arms)
+        } else {
             return self.threading(rebuild, b, condition, arms, results);
         };
-        let [then_region, else_region] = match order {
-            ArmOrder::Same => arms,
-            ArmOrder::Reversed => [arms[1], arms[0]],
-        };
-        if self.threading(rebuild, b, test, [then_region, else_region], results) {
-            return true;
-        }
-        let test = rebuild.value(test);
         let fresh = rebuild.if_(b, test, results, then_region, else_region, self);
         for (&was, now) in results.iter().zip(fresh) {
             rebuild.stands_for(was, now);
@@ -603,9 +609,19 @@ struct Branch {
     results: Range,
 }
 
+#[derive(Clone, Copy)]
 enum ArmOrder {
     Same,
     Reversed,
+}
+
+impl ArmOrder {
+    const fn arms(self, arms: [RegionId; 2]) -> [RegionId; 2] {
+        match self {
+            Self::Same => arms,
+            Self::Reversed => [arms[1], arms[0]],
+        }
+    }
 }
 
 struct BranchTest {
@@ -714,30 +730,7 @@ impl<'a> Wrote<'a> {
         }
     }
 
-    /// A comparison narrowed to a one-bit tag still answers the branch.
-    fn comparison_tag(&self, tag: ValueId, expected: u64) -> Option<BranchTest> {
-        let Op::Convert { value } = self.op(tag)? else {
-            return None;
-        };
-        if self.source.class(tag) != Class::fixed(1)
-            || !matches!(self.op(value), Some(Op::Compare { .. }))
-        {
-            return None;
-        }
-        let order = match expected {
-            0 => ArmOrder::Reversed,
-            1 => ArmOrder::Same,
-            _ => return None,
-        };
-        Some(BranchTest {
-            condition: value,
-            order,
-        })
-    }
-
-    /// When each arm returns a distinct constant, its result identifies the
-    /// arm.
-    fn asks(&self, source: &Program, condition: ValueId) -> Option<BranchTest> {
+    fn equals_constant(&self, condition: ValueId) -> Option<(ValueId, u64)> {
         let Op::Compare {
             relation: Relation::Equal,
             left,
@@ -746,10 +739,45 @@ impl<'a> Wrote<'a> {
         else {
             return None;
         };
-        let expected = self.number(right)?;
-        if let Some(test) = self.comparison_tag(left, expected) {
-            return Some(test);
+        Some((left, self.number(right)?))
+    }
+
+    /// A test of a one-bit tag can branch on its comparison directly,
+    /// whether the comparison existed in the source or was just emitted.
+    fn tested_tag(&self, condition: ValueId) -> Option<BranchTest> {
+        let (left, expected) = self.equals_constant(condition)?;
+        if self.source.class(left) != Class::fixed(1) {
+            return None;
         }
+        let order = match expected {
+            0 => ArmOrder::Reversed,
+            1 => ArmOrder::Same,
+            _ => return None,
+        };
+        Some(BranchTest {
+            condition: left,
+            order,
+        })
+    }
+
+    /// When each arm returns a distinct constant, its result identifies the
+    /// arm.
+    fn asks(
+        &self,
+        source: &Program,
+        condition: ValueId,
+        tag: Option<BranchTest>,
+    ) -> Option<BranchTest> {
+        if let Some(tag) = tag
+            && let Some(Op::Convert { value }) = self.op(tag.condition)
+            && matches!(self.op(value), Some(Op::Compare { .. }))
+        {
+            return Some(BranchTest {
+                condition: value,
+                order: tag.order,
+            });
+        }
+        let (left, expected) = self.equals_constant(condition)?;
         let (
             Op::If {
                 condition: test,

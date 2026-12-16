@@ -7,7 +7,7 @@ use super::{
 
 impl Simplify<'_> {
     pub(super) fn interval(
-        &self,
+        &mut self,
         rebuild: &rewrite::Rebuild<'_>,
         b: &mut Builder<'_>,
         condition: ValueId,
@@ -35,7 +35,9 @@ impl Simplify<'_> {
         let delta = b.binary(Binary::Sub, x, low_value);
         let count = b.constant(Class::Word, high - low + 1);
         let inside = b.compare(Relation::Less, delta, count);
-        rebuild.stands_for(result, b.convert(class, inside));
+        let tag = b.convert(class, inside);
+        self.comparisons.insert(tag, inside);
+        rebuild.stands_for(result, tag);
         true
     }
 }
