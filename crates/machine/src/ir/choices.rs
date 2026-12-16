@@ -76,8 +76,9 @@ fn chosen(
                 condition,
                 then_region,
                 else_region,
-            } if is_unpredictable(defined, condition, 0)
-                && !results.iter().any(|result| tested.contains(result)) =>
+            } if !results.iter().any(|result| tested.contains(result))
+                && (is_unpredictable(defined, condition, 0)
+                    || follows_choice(program, defined, condition, [then_region, else_region])) =>
             {
                 Leaving::of(program, [then_region, else_region], results).map(|_| condition)
             }
@@ -116,15 +117,36 @@ fn looped(program: &Program, roots: impl Iterator<Item = RegionId>) -> Vec<Regio
 fn tested(program: &Program, defined: &Definitions<'_>) -> HashSet<ValueId> {
     let mut tested = HashSet::default();
     for op in &program.ops {
-        let Op::If { condition, .. } = *op else {
+        let Op::If {
+            condition,
+            then_region,
+            else_region,
+        } = *op
+        else {
             continue;
         };
         tested.insert(condition);
-        if let Some(Op::Compare { left, right, .. }) = defined.op(condition) {
+        if let Some(Op::Compare {
+            left,
+            right,
+            relation,
+        }) = defined.op(condition)
+        {
+            // A minimum or maximum uses both operands as data. Its arms
+            // have no control flow to thread a previous branch into.
+            if relation == Relation::Less
+                && picks_operands(program, [then_region, else_region], left, right)
+            {
+                continue;
+            }
             tested.extend([left, right]);
         }
     }
-    // What an arm yields is tested where the result it becomes is.
+    include_yields(program, tested)
+}
+
+// What an arm yields is tested where the result it becomes is.
+fn include_yields(program: &Program, mut tested: HashSet<ValueId>) -> HashSet<ValueId> {
     loop {
         let before = tested.len();
         for (op, results) in program.ops.iter().zip(&program.results) {
@@ -153,6 +175,39 @@ fn tested(program: &Program, defined: &Definitions<'_>) -> HashSet<ValueId> {
             return tested;
         }
     }
+}
+
+/// A bound applied to a data-dependent choice can be just as
+/// unpredictable as the choice itself.
+fn follows_choice(
+    program: &Program,
+    defined: &Definitions<'_>,
+    condition: ValueId,
+    arms: [RegionId; 2],
+) -> bool {
+    let Some(Op::Compare {
+        left,
+        right,
+        relation: Relation::Less,
+    }) = defined.op(condition)
+    else {
+        return false;
+    };
+    [left, right].into_iter().any(|v| {
+        matches!(defined.op(v), Some(Op::If { condition, .. }) if is_unpredictable(defined, condition, 0))
+    }) && picks_operands(program, arms, left, right)
+}
+
+fn picks_operands(program: &Program, arms: [RegionId; 2], left: ValueId, right: ValueId) -> bool {
+    let yields = arms.map(|arm| {
+        let region = program.region(arm);
+        let exit = region.terminator?;
+        let &[value] = program.values(exit.values) else {
+            return None;
+        };
+        (exit.exit == Exit::Yield && program.walk(arm).next().is_none()).then_some(value)
+    });
+    yields == [Some(left), Some(right)] || yields == [Some(right), Some(left)]
 }
 
 /// Whether `value` is computed from what a load just read, which a

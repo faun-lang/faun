@@ -220,3 +220,38 @@ fn keeps_a_branch_on_what_was_not_loaded() {
     });
     assert_eq!(selects(&choose(&p)), 0);
 }
+
+#[test]
+fn chooses_both_limits_of_a_loaded_byte() {
+    let (mut p, main) = Program::new_with_params("main", &[("at", Class::Word)]);
+    let table = p.global(&every_byte());
+    p.define(main, |b, args| {
+        let result = looped(b, Class::Word, |b| {
+            let x = loaded(b, table, args[0]);
+            let low = b.constant(Class::fixed(8), 40);
+            let high = b.constant(Class::fixed(8), 180);
+            let below = b.compare(Relation::Less, x, low);
+            let raised = b.if_(
+                below,
+                &[Class::fixed(8)],
+                |b| b.yield_(&[low]),
+                |b| b.yield_(&[x]),
+            )[0];
+            let inside = b.compare(Relation::Less, raised, high);
+            let capped = b.if_(
+                inside,
+                &[Class::fixed(8)],
+                |b| b.yield_(&[raised]),
+                |b| b.yield_(&[high]),
+            )[0];
+            b.convert(Class::Word, capped)
+        });
+        b.ret(&[result]);
+    });
+    let chosen = choose(&p);
+    validate(&chosen).unwrap();
+    assert_eq!(selects(&chosen), 2);
+    for x in 0..=255 {
+        assert_eq!(returned(&chosen, &[x]), returned(&p, &[x]));
+    }
+}
