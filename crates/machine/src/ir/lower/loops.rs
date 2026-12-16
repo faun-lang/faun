@@ -57,15 +57,22 @@ fn needs_decimal_call(
     }
     // Keep the formatter visible until fronts can replace a short decimal
     // with a slice of static digits, even if this is its only caller.
+    let program = demand.program;
     if let [number, _] = demand.facts.argument_bounds(expr)
-        && matches!(number.high, Some(0..=99))
+        && (matches!(number.high, Some(0..=99))
+            || (demand.routines.word() == 64
+                && number.low < 10
+                && number.high.is_some()
+                && program
+                    .function(host)
+                    .body()
+                    .is_some_and(|body| !calls_of(program, body, host).is_empty())))
     {
         return true;
     }
     if demand.routines.word() != 64 {
         return false;
     }
-    let program = demand.program;
     let bytes = program.function(formatter).result;
     program
         .function(host)
