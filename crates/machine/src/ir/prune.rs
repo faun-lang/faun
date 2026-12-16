@@ -218,11 +218,8 @@ fn forward_shared(rebuild: &rewrite::Rebuild<'_>, op: Op, results: &[ValueId], m
         return;
     };
     let source = rebuild.source();
-    let yields = |region| {
-        let exit = source.region(region).terminator?;
-        (exit.exit == Exit::Yield).then(|| source.values(exit.values))
-    };
-    let (Some(left), Some(right)) = (yields(then_region), yields(else_region)) else {
+    let (Some(left), Some(right)) = (source.yielded(then_region), source.yielded(else_region))
+    else {
         return;
     };
     for (at, &result) in results.iter().enumerate() {

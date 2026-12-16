@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::ownership::Addresses;
-use crate::ir::{Class, Exit, Op, Program, RegionId, ValueId};
+use crate::ir::{Class, Op, Program, RegionId, ValueId};
 
 use super::{Readers, byte, keeps_slot};
 
@@ -233,9 +233,7 @@ impl Read<'_> {
         aliases: &BTreeSet<ValueId>,
     ) -> Option<ValueId> {
         let p = self.program;
-        if p.region(region).terminator?.exit != Exit::Yield {
-            return None;
-        }
+        p.yielded(region)?;
         let Parent {
             region: outer,
             kind: ParentKind::Branch(arms, index),
@@ -251,13 +249,8 @@ impl Read<'_> {
         if !matches!(p.class(result), Class::Buffer(_)) {
             return None;
         }
-        let yielded = |arm| {
-            p.region(arm)
-                .terminator
-                .filter(|term| term.exit == Exit::Yield)
-        };
-        for term in arms.into_iter().filter_map(yielded) {
-            let input = *p.values(term.values).get(place)?;
+        for values in arms.into_iter().filter_map(|arm| p.yielded(arm)) {
+            let input = *values.get(place)?;
             if !aliases.contains(&input) && !self.immortal[input.index()] {
                 return None;
             }

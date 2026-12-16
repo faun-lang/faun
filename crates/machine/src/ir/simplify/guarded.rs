@@ -19,9 +19,7 @@
 //! b` failing, or `b < a` holding, or `a < c` failing for a number `c` at
 //! least what is taken off -- it never stops, and is a plain difference.
 
-use super::super::{
-    Binary, Class, Exit, Op, Program, RegionId, Relation, ValueId, model::Comparison,
-};
+use super::super::{Binary, Class, Op, Program, RegionId, Relation, ValueId, model::Comparison};
 use super::Wrote;
 
 /// What one branch found: that `relation` of `left` and `right` holds, or
@@ -174,15 +172,10 @@ impl Walk<'_> {
             return;
         };
         let arm = arms[usize::from(answer == 0)];
-        let region = self.program.region(arm);
-        let Some(terminator) = region.terminator else {
+        let Some(yielded) = self.program.yielded(arm) else {
             return;
         };
-        if terminator.exit != Exit::Yield || self.program.walk(arm).next().is_some() {
-            return;
-        }
-        let yielded = self.program.values(terminator.values);
-        if yielded.len() != results.len() {
+        if !self.program.ops(arm).is_empty() || yielded.len() != results.len() {
             return;
         }
         for (&result, &value) in results.iter().zip(yielded) {

@@ -1,12 +1,6 @@
 //! Recognize the sign of a difference after NaN canonicalization. Matching
 //! the observation matters: a raw NaN bit pattern can have either sign.
-use super::{Exit, Format, Op, Operation, Program, RegionId, Relation, ValueId, Wrote};
-
-struct Choice {
-    condition: ValueId,
-    then_value: ValueId,
-    else_value: ValueId,
-}
+use super::{Choice, Format, Op, Operation, Program, Relation, ValueId, Wrote};
 
 #[derive(PartialEq, Eq)]
 struct Comparison {
@@ -21,30 +15,6 @@ pub(super) struct Difference {
 }
 
 impl Wrote<'_> {
-    fn yielded(p: &Program, region: RegionId) -> Option<ValueId> {
-        let end = p.region(region).terminator?;
-        let &[value] = p.values(end.values) else {
-            return None;
-        };
-        (end.exit == Exit::Yield).then_some(value)
-    }
-
-    fn choice(&self, p: &Program, value: ValueId) -> Option<Choice> {
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = self.op(value)?
-        else {
-            return None;
-        };
-        Some(Choice {
-            condition,
-            then_value: Self::yielded(p, then_region)?,
-            else_value: Self::yielded(p, else_region)?,
-        })
-    }
-
     fn comparison(&self, value: ValueId, expected: Relation) -> Option<Comparison> {
         let Op::Compare {
             relation,
@@ -61,25 +31,25 @@ impl Wrote<'_> {
     /// below or equal to infinity, and a positive NaN for larger magnitudes.
     fn observed(&self, p: &Program, value: ValueId, bits: u16, infinity: u64) -> Option<ValueId> {
         let Choice {
-            condition: keep,
-            then_value: raw,
-            else_value: nan,
-        } = self.choice(p, value)?;
+            test: keep,
+            yes: raw,
+            no: nan,
+        } = self.scalar_choice(p, value)?;
         if self.number(nan)? >> (bits - 1) != 0 {
             return None;
         }
         let keep = self.comparison(keep, Relation::Equal)?;
         let Choice {
-            condition: below,
-            then_value: finite,
-            else_value: at_limit,
-        } = self.choice(p, keep.left)?;
+            test: below,
+            yes: finite,
+            no: at_limit,
+        } = self.scalar_choice(p, keep.left)?;
         let bounds = self.comparison(below, Relation::Less)?;
         let Choice {
-            condition: equal,
-            then_value: at_infinity,
-            else_value: above,
-        } = self.choice(p, at_limit)?;
+            test: equal,
+            yes: at_infinity,
+            no: above,
+        } = self.scalar_choice(p, at_limit)?;
         if self.comparison(equal, Relation::Equal)? != bounds
             || self.number(bounds.right)? != infinity
             || self.number(keep.right)? != 0

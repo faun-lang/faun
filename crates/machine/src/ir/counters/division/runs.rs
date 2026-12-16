@@ -4,7 +4,7 @@
 
 use super::{
     Binary, Builder, Class, HashSet, Invariant, Op, Pass, Plan, ReadInvariant, Reading, Rebuild,
-    RegionId, Relation, Round, ValueId, yielded,
+    RegionId, Relation, Round, ValueId,
 };
 
 #[derive(Clone, Copy)]
@@ -191,10 +191,10 @@ impl Guard<'_, '_> {
     }
 
     fn path(&self, arms: [RegionId; 2], want: bool) -> Option<(bool, ValueId)> {
-        let [a] = *yielded(self.r.source, arms[0])? else {
+        let [a] = *self.r.source.yielded(arms[0])? else {
             return None;
         };
-        let [b] = *yielded(self.r.source, arms[1])? else {
+        let [b] = *self.r.source.yielded(arms[1])? else {
             return None;
         };
         let impossible = |v| self.r.constant(v).is_some_and(|n| (n != 0) != want);
@@ -222,7 +222,7 @@ impl Run {
             return false;
         }
         let mut available = HashSet::from_iter([self.index, self.next]);
-        let Some(outputs) = yielded(p, self.inside) else {
+        let Some(outputs) = p.yielded(self.inside) else {
             return false;
         };
         if !self.repeated(read, &mut available, p.region(self.inside).ops.range())
@@ -276,7 +276,7 @@ fn skippable(p: &super::Program, op: &Op) -> bool {
             ..
         } => [then_region, else_region]
             .into_iter()
-            .all(|arm| yielded(p, arm).is_some() && p.ops(arm).iter().all(|op| skippable(p, op))),
+            .all(|arm| p.yielded(arm).is_some() && p.ops(arm).iter().all(|op| skippable(p, op))),
         Op::Load { .. } => true,
         _ => pure(op),
     }
@@ -375,7 +375,7 @@ impl Run {
         for (op, outputs) in p.walk(self.inside) {
             r.plain(b, *op, outputs);
         }
-        let values = yielded(p, self.inside).unwrap();
+        let values = p.yielded(self.inside).unwrap();
         let old: Vec<_> = results.iter().map(|&v| r.standing(v)).collect();
         for (&to, &from) in results.iter().zip(values) {
             r.stands_for(to, r.value(from));

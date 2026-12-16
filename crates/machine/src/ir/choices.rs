@@ -163,10 +163,8 @@ fn include_yields(program: &Program, mut tested: HashSet<ValueId>) -> HashSet<Va
                     continue;
                 }
                 for arm in [then_region, else_region] {
-                    if let Some(exit) = program.region(arm).terminator
-                        && exit.exit == Exit::Yield
-                    {
-                        tested.insert(program.values(exit.values)[at]);
+                    if let Some(values) = program.yielded(arm) {
+                        tested.insert(values[at]);
                     }
                 }
             }
@@ -200,12 +198,10 @@ fn follows_choice(
 
 fn picks_operands(program: &Program, arms: [RegionId; 2], left: ValueId, right: ValueId) -> bool {
     let yields = arms.map(|arm| {
-        let region = program.region(arm);
-        let exit = region.terminator?;
-        let &[value] = program.values(exit.values) else {
+        let &[value] = program.yielded(arm)? else {
             return None;
         };
-        (exit.exit == Exit::Yield && program.walk(arm).next().is_none()).then_some(value)
+        program.ops(arm).is_empty().then_some(value)
     });
     yields == [Some(left), Some(right)] || yields == [Some(right), Some(left)]
 }
