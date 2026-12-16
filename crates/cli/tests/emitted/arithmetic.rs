@@ -898,7 +898,7 @@ fn signed_addition_needs_both_mixed_sign_equations() {
     // Keep the adder out of line so its caller-independent proof is exercised.
     let prints = "host.println!(plus(a, b).to_str())\n".repeat(12);
     let source = format!(
-        r#"
+        r"
         import std {{Pos, NegSucc, Succ}}
 
         gap : (Nat, Nat) -> Int
@@ -918,7 +918,7 @@ fn signed_addition_needs_both_mixed_sign_equations() {
           {prints}
           host.exit!(0)
         )
-        "#
+        "
     );
     let guard = Pattern::Uses(1 << 63 | 1);
     let emitted = Emitted::of(Stage::Target, &source);

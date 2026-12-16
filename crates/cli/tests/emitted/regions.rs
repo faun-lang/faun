@@ -717,7 +717,7 @@ fn digit_scan_read_twice_keeps_ordinary_storage() {
 
 fn two_folds() -> String {
     format!(
-        r#"{FOREST}
+        r"{FOREST}
         size : Form -> Nat
         size(Number(_)) -> 1
         size(Nested(xs)) -> 1 + xs.map(size).sum()
@@ -731,7 +731,7 @@ fn two_folds() -> String {
           host.println!(forms.map(weight).sum().to_str())
           host.exit!(0)
         )
-        "#
+        "
     )
 }
 
@@ -762,13 +762,13 @@ fn extra_forest_observations_still_see_the_original_items() {
     let source = two_folds();
     let first = source.replace(
         "host.exit!(0)",
-        r#"
+        r"
           first = forms.first() is (
             Ok(Number(n)) then n
             _ then 0
           )
           host.println!(first.to_str())
-          host.exit!(0)"#,
+          host.exit!(0)",
     );
     let lengths = source.replace("1 + xs.map(size).sum()", "xs.len() + xs.map(size).sum()");
     for (program, expected) in [(first, "5\n2\n296\n97\n"), (lengths, "6\n2\n296\n")] {
