@@ -1214,12 +1214,20 @@ fn splitting_at_a_forward_prefix_shares_the_input() {
     }
     let changed = PREFIX.replace("built.append(head)", "built.append(42)");
     let offset = PREFIX.replace("drop(part.len())", "drop(part.len() + 1)");
+    let unrelated = PREFIX.replace("drop(part.len())", "drop(1)");
+    let package = support::Package::new("delimiter", &offset);
+    for (input, expected) in [("ab!c", "ab\nc\n"), ("ab", "ab\n\n"), ("!", "\n\n")] {
+        let result = support::run_file(&package.entry(), input.as_bytes());
+        assert_eq!(result.status, 0);
+        assert_eq!(result.written, expected);
+    }
     for target in ["mos6502-sim65", "wasm32-wasi", "x86_64-linux"] {
         let appends = |s| Emitted::of_target(Stage::Claims, target, s).count(Pattern::BufferAppend);
         let shared = appends(PREFIX);
         assert_eq!(appends(&library), shared, "{target}");
         assert_eq!(appends(&changed), shared + 1, "{target}");
-        assert_eq!(appends(&offset), shared + 1, "{target}");
+        assert_eq!(appends(&offset), shared, "{target}");
+        assert_eq!(appends(&unrelated), shared + 1, "{target}");
     }
 }
 
