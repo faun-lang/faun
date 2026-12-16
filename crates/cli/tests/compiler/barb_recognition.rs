@@ -1280,3 +1280,72 @@ fn indexed_overwrite_needs_the_original_suffix() {
         }
     }
 }
+
+const PRIVATE_TREE: &str = r#"
+        Tree : [Leaf(U8), Branch(Tree, Tree)].(
+          folded : Tree -> Result(Nat, [Left, Right, Short])
+          folded(Leaf(0)) -> Err(Left)
+          folded(Leaf(1)) -> Err(Right)
+          folded(Leaf(n)) -> Ok(n.to_nat())
+          folded(Branch(a, b)) -> Ok(a.folded()? + b.folded()?)
+        )
+        parse : List(U8) -> Result((Tree, List(U8)), [Left, Right, Short])
+        parse([]) -> Err(Short)
+        parse([255, *xs]) -> (
+          (a, xs) = parse(xs)?
+          (b, xs) = parse(xs)?
+          Ok((Branch(a, b), xs))
+        )
+        parse([n, *xs]) -> Ok((Leaf(n), xs))
+
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          result = parse(read.ok_or([])) is (
+            Ok((tree, [])) then tree.folded().to_str()
+            _ then "bad"
+          )
+          host.print!(result)
+          host.exit!(0)
+        )
+    "#;
+
+#[test]
+fn private_tree_fold_preserves_parser_and_child_error_order() {
+    let package = Package::new("private-fold", PRIVATE_TREE);
+    let optimized = optimize_package(&package);
+    let p = optimized.program();
+    assert!(
+        p.function_ids()
+            .any(|id| p.name(p.function(id).name) == "parse.fold")
+    );
+    let program = package.compile();
+    for (bytes, expected) in [
+        (&[][..], "bad"),
+        (&[3], "Ok(3)"),
+        (&[255, 0, 1], "Err(Left)"),
+        (&[255, 1, 0], "Err(Right)"),
+        (&[255, 0], "bad"),
+        (&[255, 2, 255, 4, 5], "Ok(11)"),
+        (&[255, 0, 1, 2], "bad"),
+    ] {
+        let ran = program.run(bytes);
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, expected);
+    }
+}
+
+#[test]
+fn a_second_tree_match_keeps_the_original_tree() {
+    let source = PRIVATE_TREE.replace(
+        "tree.folded().to_str()",
+        "(if tree is Leaf(_) then \"leaf\" else tree.folded().to_str())",
+    );
+    let package = Package::new("second-reader", &source);
+    let optimized = optimize_package(&package);
+    let p = optimized.program();
+    assert!(
+        !p.function_ids()
+            .any(|id| p.name(p.function(id).name) == "parse.fold")
+    );
+    assert_eq!(package.compile().run(&[3]).written, "leaf");
+}

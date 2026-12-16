@@ -4,6 +4,7 @@
 
 mod countdown;
 mod forests;
+mod private;
 pub(crate) mod transforms;
 
 use super::together::projection;
@@ -13,6 +14,7 @@ use crate::{ConstId, CtorId, InlineLimits, Range, TreeRole, inline, normalize, t
 pub(crate) fn fuse(p: &mut Program) {
     rewrite(p, InlineLimits::for_program(p).max_callee);
     forests::fuse(p);
+    private::fuse(p);
 }
 
 pub(crate) fn compact(p: &mut Program) {
@@ -124,7 +126,7 @@ fn worker(
     for read in reads {
         let cost = inline::cost(p, p.function(read.id).body()?);
         budget = budget.checked_sub(cost.checked_mul(tails.len())?)?;
-        arms.push(reader(p, known, read.id)?);
+        arms.push(reader(p, known, read.id, UseOfChildren::Always)?);
     }
     Some(make(p, build, reads, &arms, &tails))
 }
@@ -329,7 +331,7 @@ fn nodes(
 
 // A fold may run earlier, including before effects. It must terminate on
 // every finite input. Allow direct descent and total arithmetic only.
-fn reader(p: &Program, known: &Recognised, id: FnId) -> Option<Range> {
+fn reader(p: &Program, known: &Recognised, id: FnId, use_of: UseOfChildren) -> Option<Range> {
     let body = p.function(id).body()?;
     let input = walk::top_match(p, body)?;
     if input.subject != 0 || known.is_recognised(id) || tree::role(p, known, id) != TreeRole::Reader
@@ -337,12 +339,24 @@ fn reader(p: &Program, known: &Recognised, id: FnId) -> Option<Range> {
         return None;
     }
     for arm in p.arms(input.arms) {
-        reads_children(p, known, id, *arm)?;
+        reads_children(p, known, id, *arm, use_of)?;
     }
     Some(input.arms)
 }
 
-fn reads_children(p: &Program, known: &Recognised, id: FnId, arm: crate::Arm) -> Option<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UseOfChildren {
+    Always,
+    Conditional,
+}
+
+fn reads_children(
+    p: &Program,
+    known: &Recognised,
+    id: FnId,
+    arm: crate::Arm,
+    use_of: UseOfChildren,
+) -> Option<()> {
     let ty = p.params(id)[0];
     let fields = p.fields(arm.ctor);
     let child = |a: Atom| {
@@ -363,9 +377,7 @@ fn reads_children(p: &Program, known: &Recognised, id: FnId, arm: crate::Arm) ->
                     return None;
                 }
                 let level = p.atoms(args)[0].0.index();
-                if walk::reads(p, walk::within(p, arm.body), level) != 1 {
-                    return None;
-                }
+                (walk::reads(p, walk::within(p, arm.body), level) == 1).then_some(())?;
                 remaining -= 1;
                 continue;
             }
@@ -373,7 +385,9 @@ fn reads_children(p: &Program, known: &Recognised, id: FnId, arm: crate::Arm) ->
             // A scalar choice can combine the answers. A recursive
             // call under that choice could skip a subtree.
             Expr::Match(_, arms)
-                if arms.is_empty() || p.arms(arms).iter().any(|a| walk::calls(p, a.body, id)) =>
+                if arms.is_empty()
+                    || (use_of == UseOfChildren::Always
+                        && p.arms(arms).iter().any(|a| walk::calls(p, a.body, id))) =>
             {
                 return None;
             }
