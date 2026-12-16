@@ -13,7 +13,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::{Binary, Class, Exit, Function, Op, Program, RegionId, Relation, ShapeId, ValueId};
+use super::{Binary, Class, Exit, Op, Program, RegionId, Relation, ShapeId, ValueId};
 
 /// Which end of its list a loop writes at.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,88 +58,82 @@ pub(super) fn reserved(
     batches: bool,
 ) -> Reserved {
     let mut found = Reserved::default();
-    for body in source.functions().iter().filter_map(Function::body) {
-        let mut builders = HashMap::default();
-        for (op, results) in source.walk_within(body) {
-            if let Op::Loop { body, .. } = *op
-                && let Some((counted, written)) = counted(source, body)
-                && plain(counted.shape)
-            {
-                found.loops.insert(body, counted);
-                found.written.insert(written);
-                if batches && counted.end == End::Back {
-                    for &result in results {
-                        if matches!(source.class(result), Class::Buffer(_)) {
-                            builders.insert(result, (body, 0u8));
-                        }
-                    }
-                }
-            } else if let Op::BufferPush { operands, .. } = *op
-                && let Some(&(origin, before)) = builders.get(&source.values(operands)[0])
-            {
-                // A placement hint only. Check the actual chain separately
-                // before letting a push spend a reserved slot.
-                let count = before.saturating_add(1);
-                let builder = found.loops.get_mut(&origin).expect("a counted loop");
-                builder.prefix = builder.prefix.max(count);
-                builders.insert(results[0], (origin, count));
-            }
-        }
-    }
     // Forest scratch buffers and arena cells have their own growth rules.
+    let uses = std::cell::OnceCell::new();
+    for region in source.regions.ids() {
+        found.builders(source, region, &plain, batches.then_some(&uses));
+    }
     if batches {
-        found.fronts(source);
-        found.batches(source, plain);
+        found.batches(source, plain, &uses);
     }
     found
 }
 
 impl Reserved {
+    fn builders(
+        &mut self,
+        source: &Program,
+        region: RegionId,
+        plain: impl Fn(ShapeId) -> bool,
+        batches: Option<&std::cell::OnceCell<Vec<usize>>>,
+    ) {
+        // A push consumes one slot only if it takes the exact buffer and start
+        // returned by a fresh builder. Stay in one region, so no nested loop
+        // can spend the same slot more than once.
+        let mut room = HashMap::default();
+        let mut walk = source.walk(region).peekable();
+        while let Some((&op, results)) = walk.next() {
+            if let Op::Loop { body, .. } = op
+                && let Some(c) = countdown(source, body)
+                && let Some((plan, written)) = counted(source, body, &c)
+                && plain(plan.shape)
+            {
+                self.loops.insert(body, plan);
+                self.written.insert(written);
+                if batches.is_some()
+                    && plan.end == End::Back
+                    && results.len() == 2
+                    && returns_builder(source, body, c.done, plan.sequence)
+                {
+                    room.insert(results[0], (results[1], body));
+                }
+            } else if let Some(uses) = batches
+                && !room.is_empty()
+            {
+                let uses = uses.get_or_init(|| source.use_counts());
+                if let Op::BufferPush { operands, shape } = op
+                    && let [buffer, from, ..] = source.values(operands)
+                    && let Some(&(start, body)) = room.get(buffer)
+                    && *from == start
+                    && uses[buffer.index()] == 1
+                    && self.reserve_front(results[0], body, shape)
+                {
+                    room.insert(results[0], (results[1], body));
+                } else if let Op::BufferConcat { .. } = op
+                    && let Some((&Op::Release { value }, _)) = walk.peek().copied()
+                    && let Some(&(start, body)) = room.get(&value)
+                    && uses[value.index()] == 2
+                {
+                    self.surround(source, op, results[0], body, [value, start]);
+                }
+            }
+        }
+    }
+
+    fn reserve_front(&mut self, output: ValueId, body: RegionId, shape: ShapeId) -> bool {
+        let plan = self.loops.get_mut(&body).expect("a counted loop");
+        if plan.shape != shape || plan.prefix == u8::MAX {
+            return false;
+        }
+        plan.prefix += 1;
+        self.fronts.insert(output, body);
+        true
+    }
+
     pub(super) fn front(&self, result: ValueId) -> bool {
         self.fronts
             .get(&result)
             .is_some_and(|body| self.prefixed.borrow().contains(body))
-    }
-
-    // A push consumes one slot only if it takes the exact buffer and start
-    // returned by a fresh builder. Stay in one region, so no nested loop
-    // can spend the same slot more than once.
-    fn fronts(&mut self, p: &Program) {
-        if self.loops.is_empty() {
-            return;
-        }
-        let uses = p.use_counts();
-        for region in p.regions.ids() {
-            let mut room = HashMap::default();
-            let mut walk = p.walk(region).peekable();
-            while let Some((&op, results)) = walk.next() {
-                if let Op::Loop { body, .. } = op
-                    && let Some(c) = self.loops.get(&body)
-                    && c.end == End::Back
-                    && results.len() == 2
-                    && returns_builder(p, body, c.sequence)
-                {
-                    room.insert(results[0], (results[1], body, c.prefix));
-                } else if let Op::BufferPush { operands, shape } = op {
-                    let args = p.values(operands);
-                    if let Some(&(start, body, left)) = room.get(&args[0])
-                        && left > 0
-                        && args[1] == start
-                        && self.loops[&body].shape == shape
-                        && uses[args[0].index()] == 1
-                    {
-                        self.fronts.insert(results[0], body);
-                        room.insert(results[0], (results[1], body, left - 1));
-                    }
-                } else if let Op::BufferConcat { .. } = op
-                    && let Some((&Op::Release { value }, _)) = walk.peek().copied()
-                    && let Some(&(start, body, 0)) = room.get(&value)
-                    && uses[value.index()] == 2
-                {
-                    self.surround(p, op, results[0], body, [value, start]);
-                }
-            }
-        }
     }
 
     // Reserve the whole result when the private slice will be at its final
@@ -190,10 +184,7 @@ fn placement(
     None
 }
 
-fn returns_builder(p: &Program, body: RegionId, at: usize) -> bool {
-    let Some(c) = countdown(p, body) else {
-        return false;
-    };
+fn returns_builder(p: &Program, body: RegionId, done: RegionId, at: usize) -> bool {
     let params = p.values(p.region(body).params);
     let Some((_, results)) = p.walk(body).last() else {
         return false;
@@ -201,59 +192,67 @@ fn returns_builder(p: &Program, body: RegionId, at: usize) -> bool {
     if p.class(params[at + 1]) != Class::Word {
         return false;
     }
-    p.region(c.done)
-        .terminator
-        .is_some_and(|t| t.exit == Exit::Yield)
-        && p.outgoing(c.done) == &params[at..at + 2]
+    p.yielded(done) == Some(&params[at..at + 2])
         && p.region(body)
             .terminator
             .is_some_and(|t| t.exit == Exit::Break)
         && p.outgoing(body) == results
 }
 
+struct Run {
+    first: ValueId,
+    count: u8,
+    output: [ValueId; 2],
+    len: ValueId,
+    shape: ShapeId,
+}
+
 /// A run may share one capacity check if every intermediate buffer goes
 /// straight to the next append. Only scalar calculations may intervene.
 /// Limit each reservation to 255 extra elements even on small targets.
 impl Reserved {
-    fn batches(&mut self, source: &Program, plain: impl Fn(ShapeId) -> bool) {
-        let mut facts = None;
+    fn batches(
+        &mut self,
+        source: &Program,
+        plain: impl Fn(ShapeId) -> bool,
+        uses: &std::cell::OnceCell<Vec<usize>>,
+    ) {
+        let definitions = std::cell::OnceCell::new();
+        let single = |v: &ValueId| uses.get_or_init(|| source.use_counts())[v.index()] == 1;
+        let defs = || definitions.get_or_init(|| source.definitions());
         for region in source.regions.ids() {
-            let append = |op: &&Op| matches!(op, Op::BufferAppend { .. });
-            if source.ops(region).iter().filter(append).nth(1).is_none() {
-                continue;
-            }
-            let (defs, uses) =
-                facts.get_or_insert_with(|| (source.definitions(), source.use_counts()));
-            let mut run = Vec::new();
+            let mut run: Option<Run> = None;
             for (op, results) in source.walk(region) {
+                if scalar_step(op) {
+                    continue;
+                }
                 let Op::BufferAppend { operands, shape } = *op else {
-                    if !scalar_step(op) {
-                        run.clear();
-                    }
+                    run = None;
                     continue;
                 };
                 let args = source.values(operands);
-                if let Some(&(previous, start, len, earlier)) = run.last()
-                    && (run.len() == usize::from(u8::MAX)
-                        || shape != earlier
-                        || args[0] != previous
-                        || args[1] != start
-                        || uses[args[0].index()] != 1
-                        || uses[args[1].index()] != 1
-                        || !successor(source, defs, args[2], len))
+                let eligible = plain(shape) && !self.written.contains(&results[0]);
+                let (first, count) = if eligible
+                    && let Some(prev) = run
+                    && prev.shape == shape
+                    && args[..2] == prev.output
+                    && prev.output.iter().all(single)
+                    && let Some(count) = prev.count.checked_add(1)
+                    && successor(source, defs(), args[2], prev.len)
                 {
-                    run.clear();
-                }
-                if !plain(shape) || self.written.contains(&results[0]) {
-                    run.clear();
-                    continue;
-                }
-                run.push((results[0], results[1], args[2], shape));
-                if run.len() >= 2 {
-                    let count = u8::try_from(run.len()).expect("bounded run");
-                    self.batches.insert(run[0].0, count);
+                    self.batches.insert(prev.first, count);
                     self.written.insert(results[0]);
-                }
+                    (prev.first, count)
+                } else {
+                    (results[0], 1)
+                };
+                run = eligible.then_some(Run {
+                    first,
+                    count,
+                    output: [results[0], results[1]],
+                    len: args[2],
+                    shape,
+                });
             }
         }
     }
@@ -307,8 +306,8 @@ fn reckons(source: &Program, op: &Op) -> bool {
             else_region,
             ..
         } => [then_region, else_region].into_iter().all(|region| {
-            let yields = source.region(region).terminator.map(|end| end.exit) == Some(Exit::Yield);
-            yields && source.walk(region).all(|(op, _)| reckons(source, op))
+            source.yielded(region).is_some()
+                && source.walk(region).all(|(op, _)| reckons(source, op))
         }),
         _ => false,
     }
@@ -369,14 +368,14 @@ impl<'a> Flat<'a> {
 /// The body asks last whether the count is zero. Where it is, the loop is
 /// left; where it is not, one element is written to the list, which nothing
 /// else in the loop reads, and the loop continues with one fewer to come.
-fn counted(source: &Program, body: RegionId) -> Option<(Counted, ValueId)> {
+fn counted(source: &Program, body: RegionId, c: &Countdown<'_>) -> Option<(Counted, ValueId)> {
     let params = source.values(source.region(body).params);
     let Countdown {
-        asked,
+        ref asked,
         count,
         done,
         step,
-    } = countdown(source, body)?;
+    } = *c;
     let leaves = |region: RegionId| source.region(region).terminator.map(|end| end.exit);
     if leaves(done) == Some(Exit::Continue) || leaves(step) != Some(Exit::Continue) {
         return None;
