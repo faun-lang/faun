@@ -222,10 +222,10 @@ fn value_is_released_after_its_last_use() {
     );
 }
 
-/// Piles moved round by swapping each top for `Bottom`, a constant laid out
+/// Piles moved round by replacing each top with `Bottom`, a constant laid out
 /// before the program runs, and putting it on the next pile; `filler` is
-/// what the swap leaves, and `kept` whether the top moves or is dropped.
-fn swapped_piles(filler: &str, kept: &str) -> String {
+/// what `replace` leaves, and `kept` whether the top moves or is dropped.
+fn replaced_piles(filler: &str, kept: &str) -> String {
     format!(
         "
     Pile : [Bottom, Disk(Nat, Pile)]
@@ -233,7 +233,7 @@ fn swapped_piles(filler: &str, kept: &str) -> String {
     moved : (List(Pile), Nat, Nat) -> List(Pile)
     moved(piles, 0, _) -> piles
     moved(piles, n, at) -> (
-      (top, piles) = piles.swap(at % 3, {filler})
+      (top, piles) = piles.replace(at % 3, {filler})
       moved(piles.put((at + 1) % 3, {kept}), n - 1, at + 1)
     )
 
@@ -254,23 +254,23 @@ fn swapped_piles(filler: &str, kept: &str) -> String {
 
 /// The out-of-line releases a run of `moves` moves calls.
 fn releases(source: &str, moves: usize) -> u64 {
-    let package = crate::support::Package::new("swapped", source);
+    let package = crate::support::Package::new("replaced", source);
     let called = crate::support::run_counting_calls(&package.entry(), &vec![b'.'; moves]);
     assert_eq!(called.status, 0, "{called:?}");
     called.calls_to("nat.release")
 }
 
-/// Giving up a list element that is a constant, the `Bottom` a swap left,
+/// Giving up a list element that is a constant, the `Bottom` a `replace` left,
 /// leaves its count as it is without a call.
 #[test]
 fn constant_released_inline() {
-    let source = swapped_piles("Bottom", "top");
+    let source = replaced_piles("Bottom", "top");
     assert_eq!(releases(&source, 20), releases(&source, 10));
 }
 
 /// A last claim still goes to the routine that frees the block.
 #[test]
 fn last_claim_released_by_call() {
-    let source = swapped_piles("Disk(at, Bottom)", "Disk(at, Bottom)");
+    let source = replaced_piles("Disk(at, Bottom)", "Disk(at, Bottom)");
     assert!(releases(&source, 20) >= releases(&source, 10) + 10);
 }

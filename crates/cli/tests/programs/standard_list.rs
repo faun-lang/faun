@@ -162,9 +162,9 @@ const CASES: &[Case] = &[
         expected: 15,
     },
     Case {
-        name: "exchange",
-        expression: "xs.exchange(0, 4).ok_or([]).get(0).ok_or(9) + xs.exchange(0, n).ok_or([]).len() * 10",
-        expected: 4,
+        name: "swap",
+        expression: "xs.swap(0, 4).get(0).ok_or(9) + xs.swap(n, 0).get(0).ok_or(9) * 10 + xs.swap(2, 2).get(2).ok_or(9) * 100",
+        expected: 4 + 2 * 100,
     },
     Case {
         name: "take",

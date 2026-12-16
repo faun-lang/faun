@@ -705,7 +705,7 @@ impl Claims {
 
     /// [`Self::release`] for an element a list gives up where it is
     /// replaced, which may be a value laid out before the program runs, as
-    /// the `Bottom` a swap leaves is: that is left as it is without a call.
+    /// the `Bottom` a `replace` leaves is: that is left as it is without a call.
     pub(super) fn release_replaced(
         self,
         b: &mut Builder<'_>,

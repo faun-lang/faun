@@ -858,7 +858,7 @@ const RUNNING: &[Program] = &[
          sift(xs, i, n) -> settle(xs, i, larger(xs, larger(xs, i, 2 * i + 1, n), 2 * i + 2, n), n)
 
          settle : (List(Nat), Nat, Nat, Nat) -> List(Nat)
-         settle(xs, i, top, n) if i < top & top < n then sift(xs.exchange(i, top).ok_or(xs), top, n)
+         settle(xs, i, top, n) if i < top & top < n then sift(xs.swap(i, top), top, n)
          settle(xs, _, _, _) -> xs
 
          main! : Host => []

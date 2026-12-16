@@ -114,7 +114,7 @@ chosen:
 - A parameter that its function neither keeps nor rebuilds is borrowed. The
   caller keeps its claim, and passing the value costs nothing.
 - An element a list gives up where it is replaced may be a value laid out
-  before the program runs, such as the `Bottom` a swap leaves. Its count,
+  before the program runs, such as the `Bottom` a `replace` leaves. Its count,
   the greatest a word holds, is left as it is without a call. Other
   releases still call out for it, since checking at each grows every
   image.
