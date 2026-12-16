@@ -1,13 +1,13 @@
 //! Tests of how a match finds the arm of a tag, read from `faun emit
 //! claims`: a type with many constructors, each with an arm of its own, is
-//! searched by halving, and any other match tests its arms in turn.
+//! searched by halving, as are smaller unions with a common payload.
 //!
 //! A case is one test: a small program whose `score` matches the head of a
 //! list, and the comparisons `score` must contain.
 
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, faun};
-use faun_machine::ir::Relation;
+use faun_machine::ir::{Relation, Width};
 
 /// `score` over a list of `ways`, a type declared as `ways`, with `arms`
 /// matching each element.
@@ -185,4 +185,66 @@ fn overlapping_ranges_keep_guard_order() {
         let ran = faun(&["run", &target], &package.entry(), &[], b"");
         assert_eq!(ran.status, Some(21), "{target} {}", ran.stderr);
     }
+}
+
+#[test]
+fn a_table_selects_between_arms_of_a_byte_predicate() {
+    let source = "
+        score : (List(U8), Nat) -> Nat
+        score([], n) -> n
+        score([x, *xs], n) -> (
+          ok = (x >= 10 & x < 20) | (x >= 50 & x < 70) | x >= 240
+          if ok then score(xs, n + 1) else n
+        )
+        main!(host) -> (
+          xs = host.args.get(1).ok_or([])
+          host.exit!(U8.wrap(score(xs, 1) + score(xs, 2)))
+        )
+    ";
+    for (test, loads) in [
+        (source.to_owned(), 1),
+        (source.replace(" | (x >= 50 & x < 70) | x >= 240", ""), 0),
+    ] {
+        let emitted = Emitted::of(Stage::Claims, &test);
+        let score = emitted.function("score");
+        assert_eq!(score.count(Pattern::Load(Width::Byte)), loads, "{score:?}");
+    }
+    let package = Package::new("classified", source);
+    for (text, status) in [("2F", 5), ("2E1", 7), ("1", 3)] {
+        let result = faun(&["run"], &package.entry(), &[text], b"");
+        assert_eq!(result.status, Some(status), "{}", result.stderr);
+    }
+}
+
+#[test]
+fn four_arms_with_a_common_payload_split_in_half() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        "
+        Mark = [Red(U64), Blue(U64), Green(U64), Clear(U64)]
+        main!(host) -> (
+          marks = host.args.map(|text| (
+            n = U64.wrap(text.len())
+            text.len() % 4 is (
+              0 then Red(n)
+              1 then Blue(n)
+              2 then Green(n)
+              _ then Clear(n)
+            )
+          ))
+          total = marks.fold(7, |t, mark| mark is (
+            Red(x) then t + x
+            Blue(x) then t - x
+            Green(x) then t ^ x
+            Clear(x) then x
+          ))
+          host.exit!(U8.wrap(total))
+        )
+    ",
+    );
+    let main = emitted.function("main!");
+    assert!(
+        main.count_in_loops(Pattern::Compare(Relation::Less)) >= 3,
+        "{main:?}"
+    );
 }
