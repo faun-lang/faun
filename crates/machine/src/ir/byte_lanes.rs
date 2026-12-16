@@ -1,0 +1,359 @@
+//! Process eight bytes at a time as two sets of four 16-bit lanes.
+//! Leave the tail and any unsafe overlap to the original scalar loop.
+
+#[cfg(test)]
+mod tests;
+use super::definitions::Definitions;
+use super::rewrite::{self, Pass, Rebuild};
+use super::{Binary, Builder, Class, Exit, Op, Program, RegionId, Relation, ValueId};
+use crate::ir::{Direction, Offset, Width};
+use rustc_hash::FxHashMap as HashMap;
+
+const W: Class = Class::Word;
+const EVEN: u64 = 0x00ff_00ff_00ff_00ff;
+
+pub(crate) fn widen(p: Program) -> Program {
+    if p.word().bits() != 64
+        || !p.ops.windows(3).any(|ops| {
+            matches!(
+                ops,
+                [
+                    Op::Store {
+                        width: Width::Byte,
+                        ..
+                    },
+                    Op::Compare {
+                        relation: Relation::Equal,
+                        ..
+                    },
+                    Op::If { .. }
+                ]
+            )
+        })
+    {
+        return p;
+    }
+    let defs = p.definitions();
+    let mut plans = HashMap::default();
+    for op in &p.ops {
+        if let Op::Loop { body, .. } = *op
+            && let Some(map) = Map::read(&p, &defs, body)
+        {
+            plans.insert(body, map);
+        }
+    }
+    if plans.is_empty() {
+        return p;
+    }
+    rewrite::rebuild(&p, &mut Wide(plans))
+}
+
+struct Wide(HashMap<RegionId, Map>);
+impl Pass for Wide {
+    fn op(&mut self, r: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+        let Op::Loop { body, initial } = op else {
+            return false;
+        };
+        if !results.is_empty() {
+            return false;
+        }
+        let Some(map) = self.0.remove(&body) else {
+            return false;
+        };
+        let start = r.args(initial)[0];
+        let tail = map.emit(r, b, start);
+        b.loop_(&[tail], &[], |b, args| r.region(b, body, args, self));
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+// Scalar values are loop invariant. An index advances by exactly one
+// until it wraps. Byte values carry an inclusive upper bound per lane.
+enum Kind {
+    Scalar,
+    Index,
+    Bytes(u64),
+}
+
+struct Map {
+    walk: Walk,
+    lanes: Vec<(Op, ValueId)>,
+    addresses: Vec<(Op, ValueId)>,
+    reads: Vec<ValueId>,
+}
+
+fn word_limit(c: Class) -> u64 {
+    match c.width() {
+        Some(bits) if bits < 64 => (1u64 << bits) - 1,
+        _ => u64::MAX,
+    }
+}
+
+struct Walk {
+    index: ValueId,
+    end: ValueId,
+    dest: ValueId,
+    stored: ValueId,
+    offset: Offset,
+}
+
+impl Walk {
+    fn read(p: &Program, defs: &Definitions<'_>, body: RegionId) -> Option<Self> {
+        let [index] = *p.values(p.region(body).params) else {
+            return None;
+        };
+        let [
+            ..,
+            Op::Store {
+                width: Width::Byte,
+                address,
+                value,
+                offset,
+            },
+            Op::Compare {
+                relation: Relation::Equal,
+                left,
+                right,
+            },
+            Op::If {
+                condition,
+                then_region,
+                else_region,
+            },
+        ] = p.ops(body)
+        else {
+            return None;
+        };
+
+        let test = p.region(body).ops.range().end - 2;
+        if p.values(p.results[test]) != [*condition]
+            || !p.class(*right).fits(p.class(index), p.word())
+            || !p.class(index).fits(W, p.word())
+        {
+            return None;
+        }
+        Self::unit_step(p, defs, index, *left, *then_region, *else_region)?;
+        Some(Self {
+            index,
+            end: *right,
+            dest: *address,
+            stored: *value,
+            offset: *offset,
+        })
+    }
+
+    fn unit_step(
+        p: &Program,
+        defs: &Definitions<'_>,
+        index: ValueId,
+        step: ValueId,
+        then_region: RegionId,
+        else_region: RegionId,
+    ) -> Option<()> {
+        if !p.ops(then_region).is_empty() || !p.ops(else_region).is_empty() {
+            return None;
+        }
+        let done = p.region(then_region).terminator?;
+        let again = p.region(else_region).terminator?;
+        if done.exit != Exit::Break
+            || again.exit != Exit::Continue
+            || p.values(again.values) != [step]
+        {
+            return None;
+        }
+        let Op::Binary {
+            op: Binary::Add,
+            left,
+            right,
+        } = defs.op(step)?
+        else {
+            return None;
+        };
+        if left != index || !matches!(defs.op(right), Some(Op::Constant { value: 1 })) {
+            return None;
+        }
+        Some(())
+    }
+}
+
+impl Kind {
+    fn of(op: Op, offset: Offset, get: impl Fn(ValueId) -> Self) -> Option<Self> {
+        match op {
+            Op::Constant { .. } => Some(Self::Scalar),
+            Op::Convert { value } => Some(get(value)),
+            Op::Binary { op, left, right } => match (op, get(left), get(right)) {
+                (Binary::Add | Binary::Sub, Self::Index, Self::Scalar)
+                | (Binary::Add, Self::Scalar, Self::Index) => Some(Self::Index),
+                (Binary::Add, Self::Bytes(a), Self::Bytes(b)) => Some(Self::Bytes(a + b)),
+                _ => None,
+            },
+            Op::Load {
+                width: Width::Byte,
+                address,
+                offset: o,
+            } if o == offset && matches!(get(address), Self::Index) => Some(Self::Bytes(255)),
+            Op::Shift {
+                direction,
+                value,
+                by,
+            } if by < 16 => {
+                let Self::Bytes(max) = get(value) else {
+                    return None;
+                };
+                Some(Self::Bytes(match direction {
+                    Direction::Up => max << by,
+                    Direction::Down => max >> by,
+                }))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Map {
+    fn read(p: &Program, defs: &Definitions<'_>, body: RegionId) -> Option<Self> {
+        let walk = Walk::read(p, defs, body)?;
+        let mut kind = HashMap::from_iter([(walk.index, Kind::Index)]);
+        let mut reads = vec![];
+        let mut addresses = vec![];
+        let mut lanes = vec![];
+        for (&op, outs) in p.walk(body).take(p.ops(body).len() - 3) {
+            let [out] = *outs else { return None };
+            let k = Kind::of(op, walk.offset, |v| {
+                kind.get(&v).copied().unwrap_or(Kind::Scalar)
+            })?;
+            if let Op::Load { address, .. } = op {
+                reads.push(address);
+            }
+            match k {
+                Kind::Bytes(n) if n <= 65535 && n <= word_limit(p.class(out)) => {
+                    lanes.push((op, out));
+                }
+                Kind::Bytes(_) => return None,
+                _ => addresses.push((op, out)),
+            }
+            kind.insert(out, k);
+        }
+        if kind.contains_key(&walk.end)
+            || reads.is_empty()
+            || !matches!(kind.get(&walk.dest), Some(Kind::Index))
+            || !matches!(kind.get(&walk.stored), Some(Kind::Bytes(0..=255)))
+        {
+            return None;
+        }
+        Some(Self {
+            walk,
+            lanes,
+            addresses,
+            reads,
+        })
+    }
+
+    fn emit(&self, r: &Rebuild<'_>, b: &mut Builder, start: ValueId) -> ValueId {
+        let class = r.source().class(self.walk.index);
+        let start = b.convert(class, start);
+        r.stands_for(self.walk.index, start);
+        let end = r.value(self.walk.end);
+        let one = b.constant(W, 1);
+        let zero = b.constant(W, 0);
+        let bytes = b.binary_at(W, Binary::Sub, end, start);
+        // The original loop tests after the body. Leave one to eight iterations.
+        let last = b.binary(Binary::Sub, bytes, one);
+        let mask = b.constant(W, !7);
+        let len = b.binary(Binary::And, last, mask);
+        let mut bad = b.compare(Relation::Less, end, start);
+        let empty = b.compare(Relation::Equal, end, start);
+        bad = b.binary(Binary::Or, bad, empty);
+        let (bad, dest) = self.guard(r, b, bad, last, one);
+        let fail = b.convert(Class::fixed(1), bad);
+        let n = b.select(fail, zero, len);
+        let skip = b.compare(Relation::Equal, n, zero);
+        b.unless(skip, |b| {
+            let eight = b.constant(W, 8);
+            b.loop_(&[zero], &[], |b, args| {
+                let i = args[0];
+                self.chunk(r, b, i, dest);
+                let next = b.binary(Binary::Add, i, eight);
+                let done = b.compare(Relation::Equal, next, n);
+                b.if_(done, &[], |b| b.break_(&[]), |b| b.continue_(&[next]));
+            });
+        });
+        let n = b.convert(class, n);
+        b.binary_at(class, Binary::Add, start, n)
+    }
+
+    // The address of each access must advance without a narrow wrap.
+    // With equal strides and offsets, only a write one to seven bytes
+    // ahead of a read can change what that read sees in this group.
+    fn guard(
+        &self,
+        r: &Rebuild<'_>,
+        b: &mut Builder,
+        mut bad: ValueId,
+        last: ValueId,
+        one: ValueId,
+    ) -> (ValueId, ValueId) {
+        for &(op, out) in &self.addresses {
+            r.plain(b, op, &[out]);
+            let cap = word_limit(r.source().class(out));
+            if cap < u64::MAX && !matches!(op, Op::Constant { .. }) {
+                let max = b.constant(W, cap);
+                let space = b.binary(Binary::Sub, max, r.value(out));
+                let wrap = b.compare(Relation::Less, space, last);
+                bad = b.binary(Binary::Or, bad, wrap);
+            }
+        }
+        let dest = b.convert(W, r.value(self.walk.dest));
+        let seven = b.constant(W, 7);
+        for &v in &self.reads {
+            let from = b.convert(W, r.value(v));
+            let distance = b.binary(Binary::Sub, dest, from);
+            let minus = b.binary(Binary::Sub, distance, one);
+            let conflict = b.compare(Relation::Less, minus, seven);
+            bad = b.binary(Binary::Or, bad, conflict);
+        }
+        (bad, dest)
+    }
+
+    fn chunk(&self, r: &Rebuild<'_>, b: &mut Builder, i: ValueId, dest: ValueId) {
+        let mut data: HashMap<ValueId, [ValueId; 2]> = HashMap::default();
+        let mask = b.constant(W, EVEN);
+        for &(op, out) in &self.lanes {
+            let pair = match op {
+                Op::Load { address, .. } => {
+                    let base = b.convert(W, r.value(address));
+                    let ptr = b.binary(Binary::Add, base, i);
+                    let ptr = b.convert(Class::Address, ptr);
+                    let word = b.load(Width::Word, ptr, self.walk.offset);
+                    let hi = b.shift(W, Direction::Down, word, 8);
+                    [word, hi].map(|v| b.binary(Binary::And, v, mask))
+                }
+                Op::Convert { value } => data[&value],
+                Op::Binary { left, right, .. } => {
+                    [0, 1].map(|j| b.binary(Binary::Add, data[&left][j], data[&right][j]))
+                }
+                Op::Shift {
+                    direction,
+                    value,
+                    by,
+                } => data[&value].map(|v| {
+                    let shifted = b.shift(W, direction, v, by);
+                    if direction == Direction::Up {
+                        return shifted;
+                    }
+                    let m = b.constant(W, 0x0001_0001_0001_0001 * (0xffff >> by));
+                    b.binary(Binary::And, shifted, m)
+                }),
+                _ => unreachable!(),
+            };
+            data.insert(out, pair);
+        }
+        let [lo, hi] = data[&self.walk.stored];
+        let hi = b.shift(W, Direction::Up, hi, 8);
+        let combined = b.binary(Binary::Or, lo, hi);
+        let dest = b.binary(Binary::Add, dest, i);
+        let dest = b.convert(Class::Address, dest);
+        b.store(Width::Word, dest, self.walk.offset, combined);
+    }
+}

@@ -62,6 +62,7 @@ pub const fn instructions(level: Level) -> Instructions {
 /// Using `cmov` in the sieve cut mispredicted branches from 83,000 per
 /// million to 800 and reduced instructions by 0.3%.
 pub const TUNING: Tuning = Tuning {
+    packed_bytes: true,
     prefer_select: true,
     reuse_quotient: true,
     constant_division_bits: WORD_BITS,
