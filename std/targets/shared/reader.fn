@@ -33,8 +33,9 @@ Reader(r) : {input: r, unread: Unread}.(
     (Reader({input, unread: rest}), line)
   )
 
-  # The bytes read and not returned, where there are some, or else up to
-  # `count` bytes read now, or `End` where none are left.
+  # Returns all buffered bytes, even if there are more than `count`.
+  # With no buffered bytes, `count` limits the next read. For `Stdin` and
+  # `File`, zero returns `Data([])` without reading unless already at `End`.
   next_chunk! : (Reader(r), Nat) => (Reader(r), Result(Chunk, ReadError)) where
     r.read_onto! : (r, List(U8), Nat) => (List(U8), Result(Appended, ReadError))
   next_chunk!(Reader({input, unread: {bytes: [], ended: True}}), _) -> (Reader({input, unread: {bytes: [], ended: True}}), Ok(End))
