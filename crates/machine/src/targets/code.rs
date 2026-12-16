@@ -295,11 +295,23 @@ pub fn settle(
     len: impl Fn(usize, BranchWidth) -> usize,
     misses: impl Fn(&[usize], usize) -> bool,
 ) -> Layout {
+    settle_aligned(count, |_, offset| offset, len, misses)
+}
+
+/// Recompute instruction starts after every widening, including any padding
+/// before the instruction. Labels refer to the instruction itself.
+pub fn settle_aligned(
+    count: usize,
+    align: impl Fn(usize, usize) -> usize,
+    len: impl Fn(usize, BranchWidth) -> usize,
+    misses: impl Fn(&[usize], usize) -> bool,
+) -> Layout {
     let mut widths = vec![BranchWidth::Short; count];
     loop {
         let mut offsets = Vec::with_capacity(count + 1);
         let mut offset = 0;
         for (id, &width) in widths.iter().enumerate() {
+            offset = align(id, offset);
             offsets.push(offset);
             offset += len(id, width);
         }
