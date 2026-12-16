@@ -390,14 +390,19 @@ fn carries_the_address_of_an_updated_slot() {
 }
 
 fn divided(width: u64, step: u64) -> Program {
+    divided_from(0, width, step)
+}
+
+fn divided_from(from: u64, width: u64, step: u64) -> Program {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
         let class = Class::fixed(16);
-        let width = b.constant(class, width);
+        let width = b.constant(Class::Bounded(barb::Bounds::at(width)), width);
+        let first = b.constant(class, from);
         let zero = b.constant(class, 0);
         let end = b.constant(class, 12);
         let step = b.constant(class, step);
-        let result = b.loop_(&[zero, zero], &[class], |b, state| {
+        let result = b.loop_(&[first, zero], &[class], |b, state| {
             let [at, sum] = [state[0], state[1]];
             let finished = b.compare(Relation::Equal, at, end);
             b.exit_if(finished, |b| b.break_(&[sum]));
@@ -412,6 +417,20 @@ fn divided(width: u64, step: u64) -> Program {
         b.ret(&result);
     });
     program
+}
+
+#[test]
+fn coordinates_start_at_the_first_index() {
+    for (start, width, params) in [(5, 3, 4), (6, 3, 4), (11, 1, 4), (12, 3, 4), (5, 0, 2)] {
+        let source = divided_from(start, width, 1);
+        let held = counters(&source);
+        validate(&held).unwrap();
+        assert_eq!(carried(&held), [params]);
+        assert_eq!(
+            returned(&held, held.entry()),
+            returned(&source, source.entry())
+        );
+    }
 }
 
 #[test]
