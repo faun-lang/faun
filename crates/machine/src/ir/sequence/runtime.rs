@@ -174,7 +174,7 @@ impl Runtime {
         Destination { fresh, capacity }
     }
 
-    fn byte_destination(self, b: &mut Builder<'_>, count: ValueId) -> ValueId {
+    pub(super) fn byte_destination(self, b: &mut Builder<'_>, count: ValueId) -> ValueId {
         let (fresh, capacity) = if let Some(small) = self.small {
             let maximum = number(b, SMALL_BYTES);
             let result = b.call(small, &[count, count, maximum]);

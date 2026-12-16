@@ -148,17 +148,7 @@ impl Writer {
         Self { function, format }
     }
 
-    fn call(
-        &self,
-        b: &mut Builder,
-        descriptors: ValueId,
-        bytes: ValueId,
-        parts: &[BufferSlice],
-        dynamic: u32,
-    ) -> ValueId {
-        if self.format.checked {
-            return b.call_one(self.function, &[descriptors, bytes]);
-        }
+    fn total(&self, b: &mut Builder, parts: &[BufferSlice], dynamic: u32) -> ValueId {
         // The sum fits a word. Expose it to constant folding and reuse
         // instead of loading the lengths back from the descriptor table.
         let mut total = number(b, 0);
@@ -170,7 +160,7 @@ impl Writer {
             };
             total = b.binary(Binary::Add, total, len);
         }
-        b.call_one(self.function, &[descriptors, bytes, total])
+        total
     }
 }
 
@@ -839,6 +829,58 @@ impl Library {
         [room, start]
     }
 
+    /// A short native copy becomes loads and stores. Avoid a table
+    /// of descriptors where all copies can be expanded this way and
+    /// writing the numbers needs at most one loop, as in the shared writer.
+    fn short_pieces(&self, b: &Builder, parts: &[BufferSlice]) -> bool {
+        if matches!(self.moving, Mover::Routine(_)) {
+            return false;
+        }
+        let mut loops = 0;
+        for part in parts {
+            let len = b.constant_value(part.len);
+            if b.class(part.buffer).is_number() {
+                loops += usize::from(len != Some(1));
+            } else if !len.is_some_and(|n| super::block::is_short(n, self.word_bits)) {
+                return false;
+            }
+        }
+        loops <= 1
+    }
+
+    fn fixed_pieces(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        parts: &[BufferSlice],
+        total: ValueId,
+    ) -> ValueId {
+        let fresh = self.runtime.byte_destination(b, total);
+        let header = number(b, Header::Scalar.words() * u64::from(self.word_bits / 8));
+        let mut cursor = byte_offset(b, fresh, header);
+        for part in parts {
+            if b.class(part.buffer).is_number() {
+                if b.constant_value(part.len) == Some(1) {
+                    let zero = number(b, u64::from(b'0'));
+                    let digit = b.binary(Binary::Add, zero, part.buffer);
+                    b.store(Width::Byte, cursor, Offset::Bytes(0), digit);
+                } else {
+                    let value = b.convert(W, part.buffer);
+                    runtime::write_decimal(b, cursor, part.len, value);
+                }
+            } else {
+                let address = element.address(b, part.buffer, part.start, self.word_bits);
+                self.moving.copy(
+                    b,
+                    BufferMove::new(address, part.len, cursor),
+                    Overlap::Disjoint,
+                );
+            }
+            cursor = byte_offset(b, cursor, part.len);
+        }
+        fresh
+    }
+
     pub(super) fn concat_bytes(
         &self,
         b: &mut Builder<'_>,
@@ -846,6 +888,14 @@ impl Library {
         parts: &[BufferSlice],
         dynamic: u32,
     ) -> ValueId {
+        let writer = self
+            .concat
+            .as_ref()
+            .expect("byte concatenation was requested");
+        if dynamic == 0 && !writer.format.checked && self.short_pieces(b, parts) {
+            let total = writer.total(b, parts, dynamic);
+            return self.fixed_pieces(b, element, parts, total);
+        }
         let word_bytes = u32::from(self.word_bits / 8);
         let words = u32::try_from(parts.len() * 2).expect("the piece table fits a frame");
         let align = Alignment::new(word_bytes).expect("words are a power of two bytes");
@@ -872,10 +922,12 @@ impl Library {
             b.store(Width::Word, descriptors, Offset::Words(at + 1), len);
         }
         let bytes = number(b, u64::from(words * word_bytes));
-        self.concat
-            .as_ref()
-            .expect("byte concatenation was requested")
-            .call(b, descriptors, bytes, parts, dynamic)
+        if writer.format.checked {
+            b.call_one(writer.function, &[descriptors, bytes])
+        } else {
+            let total = writer.total(b, parts, dynamic);
+            b.call_one(writer.function, &[descriptors, bytes, total])
+        }
     }
 
     /// [`Library::extend`] written out, `joining` saying how two sequences
