@@ -96,7 +96,8 @@ impl Inlining {
         let cost = self.costs[called.index()];
         if depth >= self.limits.max_depth
             || cost > self.limits.max_callee
-            || (cost > self.function_left && cost > self.limits.small_callee)
+            || (cost > self.function_left
+                && cost > self.limits.small_callee + field_allowance(program, called))
             || cost > self.total_left
         {
             return None;
@@ -176,4 +177,28 @@ pub(super) fn cost(program: &Program, body: Body) -> usize {
         }
     }
     cost
+}
+
+/// Combining products can cost more in argument and result transfers
+/// than in computation. A single wide parameter is often a static record
+/// of settings. Give credit when at least two products cross the call.
+fn field_allowance(program: &Program, called: FnId) -> usize {
+    let extra = |ty| match super::type_shape(program, ty) {
+        super::TypeShape::Product { constructor } => {
+            program.fields(constructor).len().saturating_sub(1)
+        }
+        _ => 0,
+    };
+    let mut fields = program
+        .params(called)
+        .iter()
+        .copied()
+        .chain([program.function(called).result])
+        .map(extra)
+        .filter(|&n| n > 0);
+    let (Some(first), Some(second)) = (fields.next(), fields.next()) else {
+        return 0;
+    };
+    // A binding, expression and operand per extra field.
+    3 * (first + second + fields.sum::<usize>())
 }
