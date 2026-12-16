@@ -206,6 +206,41 @@ impl rewrite::Pass for Prune {
     }
 }
 
+/// A field carried unchanged through both arms already has a name.
+/// Keep the branch and its effects. Only scalar transfers disappear.
+fn forward_shared(rebuild: &rewrite::Rebuild<'_>, op: Op, results: &[ValueId], mask: &mut [bool]) {
+    let Op::If {
+        then_region,
+        else_region,
+        ..
+    } = op
+    else {
+        return;
+    };
+    let source = rebuild.source();
+    let yields = |region| {
+        let exit = source.region(region).terminator?;
+        (exit.exit == Exit::Yield).then(|| source.values(exit.values))
+    };
+    let (Some(left), Some(right)) = (yields(then_region), yields(else_region)) else {
+        return;
+    };
+    for (at, &result) in results.iter().enumerate() {
+        let value = left[at];
+        if mask[at]
+            && value == right[at]
+            && source.class(value) == source.class(result)
+            && matches!(
+                source.class(value),
+                super::Class::Word | super::Class::Bounded(_)
+            )
+        {
+            rebuild.stands_for(result, rebuild.value(value));
+            mask[at] = false;
+        }
+    }
+}
+
 impl Prune {
     fn container(
         &mut self,
@@ -214,12 +249,13 @@ impl Prune {
         op: Op,
         results: &[ValueId],
     ) {
+        let mut mask = self.read.read_of(results);
+        forward_shared(rebuild, op, results, &mut mask);
         let kept: Vec<_> = results
             .iter()
-            .filter(|value| self.read.values[value.index()])
-            .copied()
+            .zip(&mask)
+            .filter_map(|(&value, &keep)| keep.then_some(value))
             .collect();
-        let mask = self.read.read_of(results);
         let fresh = match op {
             Op::If {
                 condition,
