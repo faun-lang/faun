@@ -48,6 +48,7 @@ pub(in crate::ir) fn plan(source: &Program) -> Option<impl Pass> {
 }
 
 struct Plan {
+    start: Option<usize>,
     outputs: [ValueId; 2],
     divisor: Invariant,
     class: Class,
@@ -78,11 +79,16 @@ fn find(reading: &Reading<'_>) -> Option<Plan> {
         locals: &locals,
     };
     for (at, &counter) in params.iter().enumerate() {
-        if reading.is_zero(reading.initial[at])
-            && reading.is_exact(at)
+        if reading.is_exact(at)
             && reading.stepped(at, Binary::Add) == Some(1)
-            && let Some(plan) = candidate(&invariant, region, counter)
+            && let Some(mut plan) = candidate(&invariant, region, counter)
         {
+            if !reading.is_zero(reading.initial[at]) {
+                if !plan.can_seed(source) {
+                    continue;
+                }
+                plan.start = Some(at);
+            }
             return Some(plan);
         }
     }
@@ -124,6 +130,7 @@ fn candidate(read: &ReadInvariant<'_, '_>, region: RegionId, counter: ValueId) -
     for (&op, values) in source.walk(region) {
         if let Some((outputs, divisor)) = guarded(read, op, values, counter) {
             return Some(Plan {
+                start: None,
                 outputs,
                 divisor,
                 class,
@@ -139,6 +146,7 @@ fn candidate(read: &ReadInvariant<'_, '_>, region: RegionId, counter: ValueId) -
             && let Some(divisor) = read.value(divisor, 6)
         {
             return Some(Plan {
+                start: None,
                 outputs: [remainder, quotient],
                 divisor,
                 class,
@@ -463,8 +471,8 @@ impl Carry {
         let divisor = plan.divisor.emit(rebuild, b);
         let mut start = started(rebuild, b, initial, body);
         let count = start.len();
-        let zero = b.constant(plan.class, 0);
-        start.extend([zero; 2]);
+        let coordinates = plan.coordinates(b, &start, divisor);
+        start.extend(coordinates);
         let fresh = b.loop_(&start, &rebuild.classes(results), |b, values| {
             self.active = Some(Round {
                 outputs: plan.outputs,
@@ -478,6 +486,26 @@ impl Carry {
             rebuild.stands_for(was, now);
         }
         true
+    }
+}
+
+impl Plan {
+    // Seeding happens even for an empty loop. A divisor guarded only
+    // inside the loop may be zero at entry.
+    fn can_seed(&self, source: &Program) -> bool {
+        matches!(self.divisor, Invariant::Outside(width)
+            if matches!(source.class(width), Class::Bounded(bounds) if bounds.low > 0))
+    }
+
+    fn coordinates(&self, b: &mut Builder, start: &[ValueId], divisor: ValueId) -> [ValueId; 2] {
+        let Some(at) = self.start else {
+            return [b.constant(self.class, 0); 2];
+        };
+        let index = start[at];
+        let row = b.binary_at(self.class, Binary::Div, index, divisor);
+        let base = b.binary_at(self.class, Binary::Mul, row, divisor);
+        let column = b.binary_at(self.class, Binary::Sub, index, base);
+        [column, row]
     }
 }
 
