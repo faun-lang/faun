@@ -96,11 +96,6 @@ fn hashed_keep_insertion_order() {
 
          expect Map.grouped([1, 2, 3, 4, 5, 6], |n| n % 3).to_list() == [(1, [1, 4]), (2, [2, 5]), (0, [3, 6])]
          expect Map.grouped(["ab", "c", "de", "f"], |word| word.len()).values() == [["ab", "de"], ["c", "f"]]
-         expect (
-           keys = List.range(100)
-           counts = Map.counted(keys.concat(keys))
-           keys.all(|key| counts.get(key) == Ok(2))
-         )
          expect Map.counted(["b", "a", "b"]).to_list() == [("b", 2), ("a", 1)]
 
          letters : Set(Str)
@@ -115,6 +110,19 @@ fn hashed_keep_insertion_order() {
     );
     assert_eq!(
         support::test_file(&package.entry()),
-        Checked::all_passed(28)
+        Checked::all_passed(27)
     );
+}
+
+#[test]
+fn counts_repeated_keys_across_index_growth() {
+    let package = Package::new(
+        "counts-repeated-keys",
+        "expect (
+           keys = List.range(100)
+           counts = Map.counted(keys.concat(keys))
+           keys.all(|key| counts.get(key) == Ok(2))
+         )",
+    );
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(1));
 }
