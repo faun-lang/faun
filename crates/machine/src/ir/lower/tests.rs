@@ -356,6 +356,7 @@ fn restores_local_scope_after_nonreturning_binding() {
         error: std::cell::RefCell::default(),
         formed_calls: std::cell::RefCell::default(),
         byte_equalities: std::cell::RefCell::default(),
+        byte_tables: std::cell::RefCell::default(),
         stored: &stored,
         dense_tags: demand.dense_tags,
         byte_views: std::cell::RefCell::default(),

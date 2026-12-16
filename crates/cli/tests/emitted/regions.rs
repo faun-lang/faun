@@ -57,12 +57,12 @@ const TREE_OVER_KNOWN_NODES: &str = "
     build(0, _) -> Node(Leaf, 7, Leaf)
     build(depth, key) -> Node(build(depth - 1, key * 2), key, build(depth - 1, key * 2 + 1))
 
-    total : Tree -> U32
-    total(Leaf) -> 0
-    total(Node(left, key, right)) -> total(left) + key + total(right)
+    total : (Tree, U32) -> U32
+    total(Leaf, _) -> 0
+    total(Node(left, key, right), pass) -> total(left, pass) + (key ^ pass) + total(right, pass)
 
     step : U8 -> U32
-    step(byte) -> total(build(4, seed(byte)))
+    step(byte) -> total(build(4, seed(byte)), U32.wrap(byte.to_nat()))
 ";
 
 fn tree_program(step: &str) -> StepCost {
@@ -88,11 +88,26 @@ fn assert_in_cells(cost: &StepCost) {
 }
 
 #[test]
-fn tree_read_once_is_built_in_a_region() {
+fn a_constant_pass_fuses_through_scalar_destructuring() {
     let cost = tree_program(
         "
         step : U8 -> U32
         step(byte) -> total(build(4, seed(byte)), 0)
+        ",
+    );
+    assert_eq!(cost.calls_to("region.bump"), 0, "{cost:?}");
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
+    assert_eq!(cost.printed(), "24000");
+}
+
+// A dynamic pass keeps the reader separate from construction. With a
+// constant pass Barb computes the sum without building the tree.
+#[test]
+fn tree_read_once_is_built_in_a_region() {
+    let cost = tree_program(
+        "
+        step : U8 -> U32
+        step(byte) -> total(build(4, seed(byte)), U32.wrap(byte.to_nat()))
         ",
     );
     assert_in_a_region(&cost);
@@ -104,7 +119,7 @@ fn tree_that_fills_a_chunk_gets_another() {
     let cost = tree_program(
         "
         step : U8 -> U32
-        step(byte) -> total(build(9, seed(byte)), 0)
+        step(byte) -> total(build(9, seed(byte)), U32.wrap(byte.to_nat()))
         ",
     );
     assert_eq!(cost.calls_to("region.bump"), 511 * STEPS, "{cost:?}");
@@ -684,11 +699,13 @@ fn run_digit_forest(form: &str, input: &[u8]) -> support::Called {
 
 #[test]
 fn digit_scans_reuse_a_workspace_and_can_outgrow_it() {
-    let input = b"1 1111111111111111111111111111111111111111 2";
+    let input = b"1  1111111111111111111111111111111111111111  2";
     // Seed the fold from the length so the two reads cannot fuse.
     // Independent reads now eliminate the digit buffer altogether.
     let dependent = DIGIT_FORM.replace("digits.fold(0,", "digits.fold(digits.len() % 2,");
-    let called = run_digit_forest(&dependent, input);
+    // Skipping one separator shares the input. Skip two to exercise scratch.
+    let pair = dependent.replace("digits.len() + 1", "digits.len() + 2");
+    let called = run_digit_forest(&pair, input);
     assert_eq!(called.status, 0);
     assert_eq!(
         called.written.trim(),
@@ -696,8 +713,7 @@ fn digit_scans_reuse_a_workspace_and_can_outgrow_it() {
     );
     assert_eq!(called.calls_to("destination.scratch"), 3, "{called:?}");
 
-    let split = dependent.replace("digits.len() + 1", "digits.len()");
-    let shared = run_digit_forest(&split, input);
+    let shared = run_digit_forest(&dependent, input);
     assert_eq!(shared.status, 0);
     assert_eq!(shared.written, called.written);
     assert_eq!(shared.calls_to("destination.scratch"), 0, "{shared:?}");

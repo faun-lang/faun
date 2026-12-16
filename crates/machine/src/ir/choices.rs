@@ -481,9 +481,9 @@ fn computed_at(
             holds(class, (0, high >> by.min(63)), word).then_some(class)
         }
         Op::Binary {
-            op: Binary::Add | Binary::Sub | Binary::And | Binary::Or | Binary::Xor,
+            op: Binary::Mul | Binary::Add | Binary::Sub | Binary::And | Binary::Or | Binary::Xor,
             ..
-        } if class == Class::Word => Some(class),
+        } if class == Class::Word || class == Class::fixed(64) => Some(class),
         Op::Binary { op, left, right } => {
             let implied = implied(op, range_of(left)?, range_of(right)?)?;
             // Computed at a word where its own class does not hold it, so

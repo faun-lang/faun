@@ -477,7 +477,16 @@ impl Lowering<'_> {
     fn has_arm_per_tag(&self, arms: &[TagArm]) -> bool {
         const FEWEST_SEARCHED: usize = 8;
         let owner = self.barb.ctor(arms[0].arm.ctor).owner;
-        arms.len() >= FEWEST_SEARCHED
+        // With a common payload, sibling arms can share a load and become
+        // a single select. Keep the linear tests for small plain enums.
+        let fields = self.barb.fields(arms[0].arm.ctor);
+        let shared = self.word_bytes >= 4
+            && fields.len() == 1
+            && matches!(self.carries[owner.index()], Storage::Tagged(_))
+            && arms
+                .iter()
+                .all(|arm| self.barb.fields(arm.arm.ctor) == fields);
+        (arms.len() >= FEWEST_SEARCHED || (shared && arms.len() >= 4))
             && arms.len() == self.barb.ctors(owner).len()
             && arms
                 .iter()

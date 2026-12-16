@@ -33,7 +33,11 @@ the fuzzer's comparison.
 
 - **x86-64 Linux:** `mmap`, `munmap`, `mremap` with `MREMAP_MAYMOVE`, and
   `brk`. Each but `mremap` is the system call itself, with its arguments
-  where the kernel reads them.
+  where the kernel reads them. After mapping or resizing at least 2 MiB,
+  the runtime asks Linux for transparent huge pages with `MADV_HUGEPAGE`.
+  This can reduce page faults on dense buffers and arenas. Touching only
+  part of a huge page can increase resident memory. The hint may fail
+  without affecting the mapping.
 - **AArch64 macOS:** `mmap` and `munmap`, to come. There is no `mremap`, and moving
   pages needs `mach_vm_remap`, a Mach message. `remap` will grow in place
   where an `mmap` at the address past the mapping is given that address.

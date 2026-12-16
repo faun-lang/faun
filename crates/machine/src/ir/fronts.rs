@@ -160,6 +160,7 @@ impl rewrite::Pass for Fronts {
             {
                 true
             }
+            Op::BufferPush { shape, .. } => self.joins.singleton(rebuild, b, results, shape),
             Op::BufferExtend { operands, shape } => {
                 if self.joins.write(rebuild, b, shape, results) {
                     return true;

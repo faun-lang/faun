@@ -183,11 +183,13 @@ const MAPPED_BYTE: &str = "
     ";
 
 #[test]
-fn a_mapped_byte_piece_is_appended_after_the_first_iteration() {
+fn a_mapped_byte_piece_is_borrowed_even_on_the_first_iteration() {
     let emitted = Emitted::of(Stage::Claims, MAPPED_BYTE);
     let main = emitted.function("main!");
-    assert_eq!(main.count(Pattern::BufferAppend), 3);
-    assert_eq!(main.count(Pattern::BufferExtend), 1);
+    // Only argv construction still pushes. The first piece borrows the
+    // byte table and later iterations extend by the separator and one byte.
+    assert_eq!(main.count(Pattern::BufferAppend), 2);
+    assert_eq!(main.count(Pattern::BufferExtend), 2);
 }
 
 #[test]
@@ -520,7 +522,7 @@ fn a_digit_buffer_with_unproved_bytes_keeps_the_ascii_test() {
         )
         "#,
     );
-    assert!(emitted.function("main!").calls("List.all") > 0);
+    assert!(emitted.count(Pattern::Find(faun_machine::ir::block::Match::Above)) > 0);
 }
 
 #[test]
@@ -1214,12 +1216,25 @@ fn splitting_at_a_forward_prefix_shares_the_input() {
     }
     let changed = PREFIX.replace("built.append(head)", "built.append(42)");
     let offset = PREFIX.replace("drop(part.len())", "drop(part.len() + 1)");
+    let unrelated = PREFIX.replace("drop(part.len())", "drop(1)");
     for target in ["mos6502-sim65", "wasm32-wasi", "x86_64-linux"] {
         let appends = |s| Emitted::of_target(Stage::Claims, target, s).count(Pattern::BufferAppend);
         let shared = appends(PREFIX);
         assert_eq!(appends(&library), shared, "{target}");
         assert_eq!(appends(&changed), shared + 1, "{target}");
-        assert_eq!(appends(&offset), shared + 1, "{target}");
+        assert_eq!(appends(&offset), shared, "{target}");
+        assert_eq!(appends(&unrelated), shared + 1, "{target}");
+    }
+}
+
+#[test]
+fn skipping_a_delimiter_preserves_the_prefix_at_end_of_input() {
+    let offset = PREFIX.replace("drop(part.len())", "drop(part.len() + 1)");
+    let package = support::Package::new("delimiter", &offset);
+    for (input, expected) in [("ab!c", "ab\nc\n"), ("ab", "ab\n\n"), ("!", "\n\n")] {
+        let result = support::run_file(&package.entry(), input.as_bytes());
+        assert_eq!(result.status, 0);
+        assert_eq!(result.written, expected);
     }
 }
 
@@ -1572,8 +1587,8 @@ fn ascii_check_includes_the_initial_bytes_of_a_constant_tuple() {
         )
     "#;
     let checks = |source| {
-        let emitted = Emitted::of(Stage::Target, source);
-        emitted.function("main!").count_in_loops(Pattern::Uses(128))
+        let emitted = Emitted::of(Stage::Claims, source);
+        emitted.count(Pattern::Find(faun_machine::ir::block::Match::Above))
     };
     assert_eq!(checks(source), 0);
     assert!(checks(&source.replace("[65]", "[255]")) > 0);
@@ -1680,4 +1695,59 @@ fn returning_an_argument_still_runs_effects() {
     let run = support::run_file(&package.entry(), &[]);
     assert_eq!(run.status, 0);
     assert_eq!(run.written, "+++1\n");
+}
+
+const LINE_FOLD: &str = r#"
+main!(host) -> (
+  host.stdin.lines!() is Ok(lines) else return host.exit!(2)
+  sum = lines.try_fold(0, |total,line| (
+    line.split(":") is [_,value] else return Err(Bad)
+    Ok(total + value.len())
+  ))
+  host.println!("${sum.ok_or(99)}")
+  host.exit!(0)
+)
+"#;
+
+#[test]
+fn a_stopped_fold_still_reads_and_validates_the_rest() {
+    let package = support::Package::new("stream", LINE_FOLD);
+    let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+    assert!(
+        result.stdout.contains("lines_after!+List.try_fold("),
+        "{}",
+        result.stdout
+    );
+    assert!(result.stdout.contains("Prefix = "));
+    for (input, expected) in [
+        ("", "0\n"),
+        ("a:hi\r\nb:123", "5\n"),
+        ("x:\n:abc\n", "3\n"),
+        ("too:many:fields", "99\n"),
+        ("bad\nx:abc", "99\n"),
+    ] {
+        let result = support::run_file(&package.entry(), input.as_bytes());
+        assert_eq!(result.written, expected);
+    }
+    let mut invalid = b"bad\n".to_vec();
+    invalid.extend(vec![b'x'; 70000]);
+    invalid.push(255);
+    let result = support::run_file(&package.entry(), &invalid);
+    assert_eq!(result.status, 2);
+    assert!(result.written.is_empty());
+}
+
+#[test]
+fn streaming_needs_a_single_reader_and_a_terminating_step() {
+    let shared = LINE_FOLD.replace("  sum =", "  host.println!(lines.len().to_str())\n  sum =");
+    let divergent = format!(
+        "spin : Nat -> Nat\nspin(x) -> spin(x)\n{}",
+        LINE_FOLD.replace("total + value.len()", "spin(total + value.len())")
+    );
+    for source in [shared, divergent] {
+        let package = support::Package::new("retained", &source);
+        let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        assert!(!result.stdout.contains("lines_after!+List.try_fold("));
+    }
 }

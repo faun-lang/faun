@@ -110,14 +110,15 @@ pub(super) fn stepped(
     scan.block(body);
     let mut info = Loop::new(&scan.calls, params, caps, direct.is_some())?;
     if let Some(numeric) = direct {
+        let limit = |param| {
+            numeric.sequence_params.binary_search(&(at, param)).ok()?;
+            caps.length
+        };
         for counter in &mut info.counters {
-            if numeric
-                .sequence_params
-                .binary_search(&(at, counter.param))
-                .is_ok()
-            {
-                counter.limit = caps.length.and_then(|b| b.high);
-            }
+            counter.limit = limit(counter.param).and_then(|b| b.high);
+        }
+        for pair in &mut info.pairs {
+            pair.limits = [pair.first, pair.second].map(|i| limit(i).unwrap_or(Bounds::ANY));
         }
     }
     Some(info)
@@ -789,6 +790,21 @@ mod tests {
             Loop::new(&edges, 2, Caps::default(), true)
                 .is_none_or(|stepping| stepping.pairs.is_empty())
         );
+    }
+
+    #[test]
+    fn a_resetting_count_is_bounded_by_a_list_but_not_an_unbounded_natural() {
+        let mut edges = moves(&[&[Some(-1), Some(1)], &[Some(-1), None]], None);
+        edges[1][1] = Some(Moved::constant(0));
+        let mut stepping = Loop::new(&edges, 2, Caps::default(), true).unwrap();
+        let pair = &mut stepping.pairs[0];
+        for limit in [Bounds::ANY, bounds(0, 255)] {
+            pair.limits[0] = limit;
+            let entry = pair
+                .entry::<crate::octagon::Intervals>(&[Bounds::ANY, Bounds::at(0)], None)
+                .unwrap();
+            assert_eq!(pair.bounds(&entry, Bounds::ANY, Bounds::ANY).1, limit);
+        }
     }
 
     #[test]

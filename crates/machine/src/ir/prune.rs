@@ -287,6 +287,49 @@ impl Prune {
         }
     }
 
+    // A loop can lose all its back edges when bounds select a base case.
+    // If it only returns its initial parameters, forward those at the call.
+    fn forward(
+        &self,
+        r: &rewrite::Rebuild<'_>,
+        function: FunctionId,
+        args: super::Range,
+        results: &[ValueId],
+    ) -> Option<()> {
+        let p = r.source();
+        let f = p.function(function);
+        if p.layout.is_some() || f.contract.effects != Effects::Inert {
+            return None;
+        }
+        let entry = f.body()?;
+        let [Op::Loop { initial, body }] = p.ops(entry) else {
+            return None;
+        };
+        if p.values(*initial) != p.values(p.region(entry).params)
+            || p.region(*body).terminator?.exit != Exit::Return
+            || p.walk(*body)
+                .any(|(op, out)| self.read.is_needed(p, op, out))
+        {
+            return None;
+        }
+        let params = p.values(p.region(*body).params);
+        let mut pairs = vec![];
+        for (&result, returned) in results.iter().zip(p.outgoing(*body)) {
+            if !self.read.values[result.index()] {
+                continue;
+            }
+            let arg = p.values(args)[params.iter().position(|x| x == returned)?];
+            if p.class(result) != p.class(arg) {
+                return None;
+            }
+            pairs.push((result, arg));
+        }
+        for (result, arg) in pairs {
+            r.stands_for(result, r.value(arg));
+        }
+        Some(())
+    }
+
     fn call(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -297,6 +340,9 @@ impl Prune {
         let Op::Call { function, args } = op else {
             return false;
         };
+        if self.forward(rebuild, function, args, results).is_some() {
+            return true;
+        }
         let kept = &self.read.usage.returned[function.index()];
         if kept.iter().all(|&kept| kept) {
             return false;

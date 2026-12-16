@@ -1401,3 +1401,40 @@ fn a_second_tree_match_keeps_the_original_tree() {
     );
     assert_eq!(package.compile().run(&[3]).written, "leaf");
 }
+
+#[test]
+fn a_tree_fold_passes_state_in_reader_order_and_keeps_shared_children() {
+    for (children, fused, expected) in [
+        ("Branch(left, build(n - 1, x + 1))", true, "3221\n"),
+        ("Branch(left, left)", false, "1111\n"),
+    ] {
+        let package = Package::new(
+            "tree-state",
+            &format!(
+                r"
+            Tree : [Tip(Nat), Branch(Tree, Tree)]
+
+            build : (Nat, Nat) -> Tree
+            build(0, x) -> Tip(x)
+            build(n, x) -> (
+              left = build(n - 1, x)
+              {children}
+            )
+
+            visit : (Tree, Nat) -> Nat
+            visit(Tip(n), state) -> state * 10 + n
+            visit(Branch(a, b), state) -> visit(a, visit(b, state))
+
+            main!(host) -> host.run_stdin!(|input| visit(build(input.stdin.len(), 1), 0).to_str())
+        "
+            ),
+        );
+        let optimized = optimize_package(&package);
+        let p = optimized.program();
+        let found = p
+            .function_ids()
+            .any(|id| p.name(p.function(id).name) == "build+visit");
+        assert_eq!(found, fused, "{children}");
+        assert_eq!(package.compile().run(&[0, 0]).written, expected);
+    }
+}

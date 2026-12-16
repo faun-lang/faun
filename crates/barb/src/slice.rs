@@ -326,6 +326,20 @@ fn split_prefix(
     let Origin::Binding(length) = origins[count.0.index()] else {
         return None;
     };
+    // A tokenizer can drop the delimiter along with the prefix.
+    let length = if let Expr::Call(add, args) = program.expr(length)
+        && recognised.operations[add.index()] == Some(crate::Operation::Add)
+        && let &[n, skip] = program.atoms(args)
+        && let Origin::Binding(step) = origins[skip.0.index()]
+        && let Expr::Static(value) = program.expr(step)
+        && let crate::ConstantView::Natural(value) = program.constant(value).view()
+        && value.try_u64().ok() == Some(1)
+        && let Origin::Binding(len) = origins[n.0.index()]
+    {
+        len
+    } else {
+        length
+    };
     let &[prefix] = operation(length, SequenceOperation::Length)? else {
         return None;
     };
