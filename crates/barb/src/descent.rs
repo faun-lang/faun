@@ -182,3 +182,21 @@ fn rewritten(program: &mut Program, id: FnId, found: &Descent, monus: FnId) -> B
     let result = copy::push(program, &mut scope, Expr::Match(less, arms));
     copy::close(program, scope, result)
 }
+
+/// The simultaneous descent for a signed difference. With the second
+/// input exhausted it returns the first as positive, otherwise the
+/// remaining predecessor as negative.
+pub(super) fn signed_difference(p: &Program, id: FnId, pos: CtorId, neg: CtorId) -> bool {
+    let Some(d) = descent(p, id) else {
+        return false;
+    };
+    let wraps = |body: Body, ctor, index| {
+        body.bindings.is_empty()
+            && matches!(p.expr(body.tail), Expr::Con(c,args) if c==ctor && p.atoms(args)==[Atom(Local::at(index))])
+    };
+    p.params(id).len() == 2
+        && d.first == 1
+        && d.second == 0
+        && wraps(d.first_empty, pos, 0)
+        && wraps(d.second_empty, neg, 2)
+}
