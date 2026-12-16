@@ -263,7 +263,7 @@ fn a_join_keeps_a_shortened_piece() {
     assert_eq!(code.function("main!").count(Pattern::BufferExtend), 2);
 }
 
-const APPEND_DECIMAL: &str = r#"
+const APPEND_DECIMAL: &str = r"
         main!(host) -> (
           read = host.stdin.read_to_end!()
           bytes = read.ok_or([])
@@ -274,7 +274,7 @@ const APPEND_DECIMAL: &str = r#"
           host.println!(bytes.len().to_str())
           host.exit!(0)
         )
-    "#;
+    ";
 
 #[test]
 fn appends_both_widths_of_a_short_decimal() {
@@ -304,11 +304,14 @@ fn appends_only_a_whole_decimal_directly() {
     assert_eq!(shortened.function("main!").calls("seq.decimal_length"), 0);
     let package = support::Package::new("appended-decimals", source);
     let program = package.compile();
-    for n in [0, 9, 10, 99, 100, 999, 1000, 9999, 10000, 99999, 100000] {
+    for n in [0, 9, 10, 99, 100, 999, 1000, 9999, 10000, 99999, 100_000] {
         let text = n.to_string();
         let ran = program.run(text.as_bytes());
         assert_eq!(ran.status, 0);
-        assert_eq!(ran.written, format!("{text}{}{}\n", n % 100000, text.len()));
+        assert_eq!(
+            ran.written,
+            format!("{text}{}{}\n", n % 100_000, text.len())
+        );
     }
 }
 
@@ -537,13 +540,16 @@ fn a_long_template_copies_repeated_slices_and_writes_two_numbers_directly() {
     assert_eq!(emitted.function("main!").calls("seq.concat_bytes"), 0);
     let package = support::Package::new("mixed-template", source);
     let compiled = package.compile();
-    for name in ["", "Alice", &"x".repeat(1024)] {
-        let run = compiled.run(name.as_bytes());
-        let n = name.len() % 1000;
+    for input in ["", "Alice", &"x".repeat(1024)] {
+        let run = compiled.run(input.as_bytes());
+        let length = input.len() % 1000;
         assert_eq!(run.status, 0);
         assert_eq!(
             run.written,
-            format!("name={name}, n={n}, again={name}, m={}.", n + 17)
+            format!(
+                "name={input}, n={length}, again={input}, m={}.",
+                length + 17
+            )
         );
     }
 
@@ -1573,9 +1579,7 @@ fn ascii_check_includes_the_initial_bytes_of_a_constant_tuple() {
     assert!(checks(&source.replace("[65]", "[255]")) > 0);
 }
 
-#[test]
-fn projects_carried_fields_only_for_agreeing_readers() {
-    let source = r"
+const PROJECTED_FIELDS: &str = r"
         Counter : {key: Nat, count: Nat}
         tick : Counter -> Counter
         tick(Counter({key, count})) -> Counter({key, count: count + (key % 7)})
@@ -1587,16 +1591,24 @@ fn projects_carried_fields_only_for_agreeing_readers() {
           host.exit!(0)
         )
     ";
+
+#[test]
+fn projects_carried_fields_only_for_agreeing_readers() {
     for (text, op, calls, answer) in [
-        (source.to_owned(), "Nat.mod(", 3, "2\n"),
-        (source.replace("% 7", "& 3"), "Nat.and(", 3, "0\n"),
+        (PROJECTED_FIELDS.to_owned(), "Nat.mod(", 3, "2\n"),
+        (PROJECTED_FIELDS.replace("% 7", "& 3"), "Nat.and(", 3, "0\n"),
         (
-            source.replace("c.key % 7", "c.key % 5"),
+            PROJECTED_FIELDS.replace("c.key % 7", "c.key % 5"),
             "Nat.mod(",
             2,
             "4\n",
         ),
-        (source.replace("c.key % 7", "c.key"), "Nat.mod(", 1, "9\n"),
+        (
+            PROJECTED_FIELDS.replace("c.key % 7", "c.key"),
+            "Nat.mod(",
+            1,
+            "9\n",
+        ),
     ] {
         let package = support::Package::new("project-field", &text);
         let result = support::faun(
