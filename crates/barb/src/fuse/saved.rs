@@ -31,7 +31,7 @@ impl Fusion<'_> {
         scoped::visit(p, body, &mut scoped::parameters(p, id), &mut |e, scope| {
             if let Expr::Call(f, args) = p.expr(e)
                 && let Some(reader) = readers.get(&f)
-                && let Some(found) = reader.site(p, e, p.atoms(args), scope)
+                && let Some(found) = reader.site(self, e, p.atoms(args), scope)
             {
                 site = Some(found);
             }
@@ -57,10 +57,38 @@ impl Fusion<'_> {
 }
 
 impl Saved {
-    fn site(&self, p: &Program, call: ExprId, args: &[Atom], scope: &[Origin]) -> Option<Site<'_>> {
+    // A sum of unbounded naturals is positive if either operand is.
+    // Stop at direct constructors, so the check has bounded cost.
+    fn is_step(
+        &self,
+        p: &Program,
+        count: ExprId,
+        scope: &[Origin],
+        known: &super::Recognised,
+    ) -> bool {
+        let direct = |e| p.constructor_of(e) == Some(self.step);
+        if direct(count) {
+            return true;
+        }
+        let Expr::Call(f, args) = p.expr(count) else {
+            return false;
+        };
+        known.operations.get(f.index()) == Some(&Some(crate::Operation::Add))
+            && p.atoms(args)
+                .iter()
+                .any(|a| matches!(scope[a.0.index()], Origin::Binding(e) if direct(e)))
+    }
+
+    fn site(
+        &self,
+        fusion: &Fusion<'_>,
+        call: ExprId,
+        args: &[Atom],
+        scope: &[Origin],
+    ) -> Option<Site<'_>> {
+        let p = &*fusion.program;
         if let Origin::Binding(count) = scope[args[self.subject].0.index()]
-            && let Expr::Static(n) = p.expr(count)
-            && p.constant(n).constructor() == self.step
+            && self.is_step(p, count, scope, &fusion.recognised)
             && let Origin::Binding(source) = scope[args[self.list].0.index()]
             && let Expr::Call(build, _) = p.expr(source)
         {

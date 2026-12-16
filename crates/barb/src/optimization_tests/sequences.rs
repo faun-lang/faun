@@ -1913,6 +1913,57 @@ fn fuses_a_saved_fold_only_when_the_loop_is_entered_and_the_list_is_private() {
     }
 }
 
+enum Trips {
+    Input,
+    Successor,
+    Left,
+    Right,
+    Wrapping,
+}
+
+#[test]
+fn fuses_saved_folds_only_for_positive_counts() {
+    use Trips::{Input, Left, Right, Successor, Wrapping};
+    for shape in [Input, Successor, Left, Right, Wrapping] {
+        let (mut p, w) = walks();
+        let repeat = repeated_total(&mut p, &w, w.total);
+        let main = p.declare("main", &[w.list, w.nat], w.nat);
+        let one = p.intern_number(w.nat, 1).unwrap();
+        let four = p.intern_number(w.nat, 4).unwrap();
+        let modulo = super::named(&p, "mod");
+        p.define(main, |b, args| {
+            let empty = b.con(w.nil, &[]);
+            let list = b.call(w.bump, &[args[0], empty]);
+            let init = b.known(one);
+            let count = match shape {
+                Input => args[1],
+                Successor => b.con(w.succ, &[args[1]]),
+                Left => b.call(w.add, &[init, args[1]]),
+                Right => b.call(w.add, &[args[1], init]),
+                Wrapping => {
+                    let sum = b.call(w.add, &[args[1], init]);
+                    let modulus = b.known(four);
+                    b.call(modulo, &[sum, modulus])
+                }
+            };
+            b.call(repeat, &[count, init, list])
+        });
+        p.set_entry(main);
+        let original = p.clone();
+        crate::lift::invariant::lift(&mut p);
+        validate(&p).unwrap();
+        let builds_list = callees(&p, main).contains(&w.bump);
+        assert_eq!(builds_list, matches!(shape, Input | Wrapping));
+        for n in [0, 3] {
+            let args = vec![w.list_of(&p, &[0, 3, 5]), crate::tests::nat(&p, w.nat, n)];
+            assert_eq!(
+                run(&original, main, args.clone(), &mut vec![]),
+                run(&p, main, args, &mut vec![])
+            );
+        }
+    }
+}
+
 #[test]
 fn never_moves_a_possibly_diverging_fold_before_a_write() {
     let (mut p, w) = walks();
