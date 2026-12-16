@@ -12,4 +12,9 @@ bump : Tree -> Tree
 bump(Leaf) -> Leaf
 bump(Node(left, key, right)) -> Node(bump(left), key + 1, bump(right))
 
-main!(host) -> host.exit!(U8.wrap(total(bump(build(host.argument_count, 1))).to_nat()))
+# Inspect the root as well so the fold cannot consume the only use of bump.
+main!(host) -> (
+  tree = bump(build(host.argument_count, 1))
+  if tree is Leaf return host.exit!(0)
+  host.exit!(U8.wrap(total(tree).to_nat()))
+)
