@@ -128,7 +128,12 @@ fn expand<T: Target + ?Sized>(target: &T, prepared: Program, watch: Watch<'_>) -
     };
     watch("digit-shifts", &prepared);
     let mut prepared = prepared;
-    crate::ir::block::expand_owned(&mut prepared, instructions.blocks, block_words(target));
+    crate::ir::block::expand_owned(
+        &mut prepared,
+        instructions.blocks,
+        block_words(target),
+        instructions.counts,
+    );
     watch("blocks", &prepared);
     // Targets with no instruction that chooses write a select as a branch.
     if instructions.select {
