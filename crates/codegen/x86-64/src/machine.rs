@@ -1586,13 +1586,15 @@ impl Assembler {
             _ => false,
         };
         let end = insts.len() - insts.iter().rev().take_while(|inst| past(inst)).count();
-        if self.code.labelled_from(end.saturating_sub(1)) {
-            return None;
-        }
         let WrittenConstant {
             instructions: written,
             immediate,
         } = written_constant(&insts[..end], src, bits)?;
+        // A jump to the first instruction still enters the replacement.
+        // A jump into or past the materialization could skip the constant.
+        if self.code.labelled_from(end - written + 1) {
+            return None;
+        }
         for at in (end - written..end).rev() {
             self.code.remove(at);
         }
@@ -2082,6 +2084,36 @@ mod tests {
                 Inst::StoreFrame { src: Reg::R10, .. },
             ]
         ));
+    }
+
+    #[test]
+    fn folds_a_multiplier_at_loop_entry() {
+        let mut builder = Assembler::default();
+        let entry = builder.label();
+        builder.bind(entry);
+        builder.mov_imm32(Reg::Rcx, 52_429);
+        builder.mov_reg(Reg::Rax, Reg::Rdx, RegisterWidth::Word);
+        assert!(builder.fold_multiply_immediate(Reg::Rax, Reg::Rcx, 64));
+        let program = builder.finish().unwrap();
+        assert_eq!(program.label_position(entry), 0);
+        assert!(matches!(
+            program.instructions(),
+            [Inst::MultiplyImmediate {
+                dst: Reg::Rax,
+                src: Reg::Rdx,
+                immediate: 52_429,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn keeps_a_multiplier_a_jump_can_skip() {
+        let mut builder = Assembler::default();
+        let multiply = builder.label();
+        builder.mov_imm32(Reg::Rcx, 52_429);
+        builder.bind(multiply);
+        assert!(!builder.fold_multiply_immediate(Reg::Rax, Reg::Rcx, 64));
     }
 
     #[test]
