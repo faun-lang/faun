@@ -317,3 +317,45 @@ fn declines_effects_unreduced_inputs_and_large_periods() {
         assert_eq!(p.functions().len(), count);
     }
 }
+
+#[test]
+fn saves_a_constant_walk_but_keeps_a_changing_exit_and_its_effects() {
+    let mut library = Library::new();
+    let score = score(&mut library, Input::Fixed);
+    let (ty, zero, add) = (library.nat, library.zero, library.add);
+    let mut program = library.program;
+    let two = program.intern_number(ty, 2).unwrap();
+    let tick = program.declare("tick!", &[], ty);
+    let walk = program.declare("guarded", &[ty, ty, ty], ty);
+    program.define(walk, |b, args| {
+        b.match_(args[0], ty, |b, ctor, rest| {
+            if ctor == zero {
+                return args[2];
+            }
+            let input = b.known(two);
+            let value = b.call(score, &[input]);
+            b.call(tick, &[]);
+            b.match_(args[1], ty, |b, guard, remaining| {
+                if guard == zero {
+                    return value;
+                }
+                let sum = b.call(add, &[args[2], value]);
+                b.call(walk, &[rest[0], remaining[0], sum])
+            })
+        })
+    });
+    program.set_entry(walk);
+    let original = program.clone();
+    invariant::lift(&mut program);
+    validate(&program).unwrap();
+    let worker = named(&program, "guarded.invariant");
+    assert_eq!(calls_to(&program, worker, score), 0);
+    for (trips, limit) in [(0, 1), (3, 0), (5, 2), (5, 6)] {
+        let args = [trips, limit, 1].map(|n| nat(&program, ty, n)).to_vec();
+        let mut trace = Vec::new();
+        let expected = run(&original, walk, args.clone(), &mut trace);
+        let mut observed = Vec::new();
+        assert_eq!(run(&program, walk, args, &mut observed), expected);
+        assert_eq!(observed, trace);
+    }
+}
