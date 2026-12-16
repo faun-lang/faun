@@ -903,11 +903,7 @@ fn find_empty_calls(
                         else {
                             return false;
                         };
-                        match program.expr(wrote) {
-                            Expr::Con(ctor, _) => ctor == nil,
-                            Expr::Static(value) => program.constant(value).constructor() == nil,
-                            _ => false,
-                        }
+                        program.constructor_of(wrote) == Some(nil)
                     });
                     if empty {
                         calls.push((expr, entry));

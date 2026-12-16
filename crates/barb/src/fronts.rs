@@ -42,9 +42,7 @@ use rustc_hash::FxHashMap as HashMap;
 use super::copy::{self, Scope};
 use super::facts::Recognised;
 use super::inplace::{self, AccumulatorResult, Operations, Steps};
-use super::{
-    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeShape,
-};
+use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeShape};
 
 #[derive(Clone, Copy)]
 struct Walks<'a> {
@@ -355,8 +353,8 @@ fn joined(
     let arguments = program.atoms(args);
     let crate::sequence::SequenceConstructors { empty, .. } =
         super::sequence::sequence(program, program.params(walk)[counted.acc])?;
-    let nothing =
-        wrote(arguments[counted.acc]).is_some_and(|built| constructs(program, built, empty));
+    let nothing = wrote(arguments[counted.acc]).and_then(|built| program.constructor_of(built))
+        == Some(empty);
     let same = counts(program, written, arguments[counted.count], many);
     let list_type = program.params(drop)[0];
     (nothing && same && list_type == program.params(walk)[counted.acc]).then_some(Join {
@@ -366,15 +364,6 @@ fn joined(
         args,
         list,
     })
-}
-
-/// Whether `expr` is the constructor `ctor` with nothing in it.
-fn constructs(program: &Program, expr: ExprId, ctor: CtorId) -> bool {
-    match program.expr(expr) {
-        Expr::Con(built, _) => built == ctor,
-        Expr::Static(value) => program.constant(value).constructor() == ctor,
-        _ => false,
-    }
 }
 
 /// Whether the count `n` is the number `many` dropped, or that number
