@@ -386,7 +386,7 @@ fn write_sign(
     )
 }
 
-fn write_decimal(b: &mut Builder<'_>, cursor: ValueId, len: ValueId, value: ValueId) {
+pub(super) fn write_decimal(b: &mut Builder<'_>, cursor: ValueId, len: ValueId, value: ValueId) {
     let end = byte_offset(b, cursor, len);
     let one = number(b, 1);
     let ten = number(b, 10);

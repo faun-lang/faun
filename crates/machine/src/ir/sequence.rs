@@ -1016,6 +1016,23 @@ impl Library {
         [result[0], result[1]]
     }
 
+    pub(super) fn append_digits(
+        &self,
+        b: &mut Builder,
+        element: Element<'_>,
+        first: BufferSlice,
+        value: ValueId,
+        digits: ValueId,
+    ) -> [ValueId; 2] {
+        let after = self.routines[&(Growth::Extend, key(element))];
+        let room = b.call_one(after, &[first.buffer, first.start, first.len, digits]);
+        let start = kept_start(b, first.buffer, room, first.start);
+        let end = b.binary(Binary::Add, start, first.len);
+        let into = element.address(b, room, end, self.word_bits);
+        runtime::write_decimal(b, into, digits, value);
+        [room, start]
+    }
+
     /// Two sequences neither of which is empty, joined as
     /// [`Library::extend`] joins them.
     fn joined(

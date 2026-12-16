@@ -250,15 +250,12 @@ fn prepare_pass<'a>(
     }: Preparation,
 ) -> Result<Pass<'a>, String> {
     let destination = forest.as_ref().map(|forest| forest.cell);
-    let ManagedRuntime { cells, sequences } = managed_runtime(
-        output,
-        source,
-        &library,
-        config,
-        shapes.cells(&families, forest.as_ref()),
-    );
+    let storage = shapes.cells(&families, forest.as_ref());
+    let ManagedRuntime { cells, sequences } =
+        managed_runtime(output, source, &library, config, storage);
     let forest = ForestStorage::for_plan(output, &library, forest, cells.as_ref());
     Ok(Pass {
+        digits: super::fronts::DecimalAppends::plan(source, output, config.word_bits),
         sites: None,
         take_sum: None,
         unique: super::uniqueness::unique(source, &owned, &|shape| shapes.plain(shape)),

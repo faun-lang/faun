@@ -231,15 +231,7 @@ impl Joins {
         }) {
             return;
         }
-        let mut scan = Scan {
-            source,
-            uses,
-            wrote: HashMap::default(),
-            decimals: HashMap::default(),
-            decimal_words,
-            ends: Vec::new(),
-            run: 0,
-        };
+        let mut scan = Scan::new(source, uses, decimal_words);
         for (&op, results) in source.walk(region) {
             scan.note(op, results, &mut self.short);
         }
@@ -445,7 +437,19 @@ struct WrittenDecimal {
     run: usize,
 }
 
-impl Scan<'_> {
+impl<'a> Scan<'a> {
+    fn new(source: &'a Program, uses: &'a [usize], decimal_words: bool) -> Self {
+        Self {
+            source,
+            uses,
+            wrote: HashMap::default(),
+            decimals: HashMap::default(),
+            decimal_words,
+            ends: Vec::new(),
+            run: 0,
+        }
+    }
+
     fn note(&mut self, op: Op, results: &[ValueId], short: &mut HashMap<ValueId, Short>) {
         match op {
             Op::BufferExtend { operands, shape } if super::byte_shape(self.source, shape) => {
@@ -752,4 +756,49 @@ fn effect_here(source: &Program, op: Op) -> bool {
         Op::Store { .. } | Op::Claim { .. } | Op::Release { .. } => true,
         _ => false,
     }
+}
+
+/// A decimal immediately consumed in full by an append. Check again after
+/// claims so neither its buffer nor its start has another user. Its length
+/// may still be read. Limit this to immediate magnitudes so skipping the
+/// formatter cannot drop an obligation to release a large natural.
+pub(super) fn decimal_appends(source: &Program) -> HashMap<ValueId, ValueId> {
+    let mut found = HashMap::default();
+    let formats = |op: &Op| matches!(*op, Op::Call {function, ..} if source.function(function).contract.prepends_decimal);
+    if !source
+        .functions()
+        .iter()
+        .any(|f| f.contract.prepends_decimal)
+    {
+        return found;
+    }
+    let uses = source.use_counts();
+    for (region, _) in source.regions.iter_enumerated() {
+        if !source.walk(region).any(|(op, _)| formats(op)) {
+            continue;
+        }
+        let mut scan = Scan::new(source, &uses, true);
+        let mut last = None;
+        for (op, results) in source.walk(region) {
+            if let Op::BufferExtend { operands, shape } = *op
+                && super::byte_shape(source, shape)
+                && let part = BufferSlice::read(&source.values(operands)[3..])
+                && last == Some(part.buffer)
+                && let Some(Decimal::Word { value, high, .. }) = scan.decimal(part, scan.run)
+                && i64::try_from(high).is_ok()
+            {
+                found.insert(part.buffer, value);
+            }
+            last = None;
+            if let Op::Call { function, args } = *op
+                && formats(op)
+                && let Some(written) = scan.decimal_call(function, args, results)
+            {
+                last = Some(written.bytes.buffer);
+                scan.decimals.insert(written.bytes.buffer, written);
+            }
+            scan.wrote.extend(results.iter().map(|&v| (v, *op)));
+        }
+    }
+    found
 }

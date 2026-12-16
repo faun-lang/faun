@@ -161,6 +161,35 @@ fn a_join_keeps_a_shortened_piece() {
 }
 
 #[test]
+fn appends_only_a_whole_decimal_directly() {
+    let source = r#"
+        main!(host) -> (
+          read = host.stdin.read_to_end!()
+          bytes = read.ok_or([])
+          n = Nat.from_utf8(bytes).ok_or(0) % 100000
+          digits = n.to_str().to_utf8()
+          joined = bytes.concat(digits)
+          host.stdout.write_all!(joined) is Ok(_) else return host.exit!(1)
+          host.println!(bytes.len().to_str())
+          host.exit!(0)
+        )
+    "#;
+    let emitted = Emitted::of(Stage::Target, source);
+    assert_eq!(emitted.function("main!").calls("seq.decimal_length"), 1);
+    let prefix = source.replace("concat(digits)", "concat(digits.take(1))");
+    let shortened = Emitted::of(Stage::Target, &prefix);
+    assert_eq!(shortened.function("main!").calls("seq.decimal_length"), 0);
+    let package = support::Package::new("appended-decimals", source);
+    let program = package.compile();
+    for n in [0, 9, 10, 99, 100, 999, 1000, 9999, 10000, 99999, 100000] {
+        let text = n.to_string();
+        let ran = program.run(text.as_bytes());
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, format!("{text}{}{}\n", n % 100000, text.len()));
+    }
+}
+
+#[test]
 fn bounded_decimals_are_written_in_the_join() {
     let emitted = Emitted::of(Stage::Target, DECIMAL);
     let main = emitted.function("main!");
