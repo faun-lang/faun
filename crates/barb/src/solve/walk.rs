@@ -20,6 +20,7 @@ use super::{
     Propagation, SPECIALIZATION_BUDGET, WalkResult, started,
 };
 
+mod forwarded;
 mod grid;
 mod list_elements;
 pub(super) use grid::{has_coordinates, reads_coordinates};
@@ -83,6 +84,7 @@ pub(super) fn walk<D: Domain>(
         implied: vec![None; count],
         records: entry.records.iter().map(Shape::record).collect(),
         result_record: None,
+        forwarded: None,
         destructured: Vec::new(),
         result_bounds: &stored.result_shape,
         defined: vec![None; count],
@@ -221,6 +223,8 @@ struct FunctionWalk<'a, D> {
     /// A record is available only when all paths construct it alike.
     records: Vec<Option<Rc<Record>>>,
     result_record: Option<Rc<Record>>,
+    // The identity observed by the current term, consumed by record.
+    forwarded: Option<u16>,
     destructured: Vec<Destructured>,
     result_bounds: &'a [Shape],
     defined: Vec<Option<Defined>>,
@@ -698,6 +702,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     fn record(&mut self, expr: usize, stored: Bounds) {
         if self.record_terms {
             self.found.written.push(RecordedBounds::Term {
+                from: self.forwarded.take(),
                 expr,
                 bounds: stored,
             });
@@ -1162,6 +1167,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             implied: vec![None; count],
             records: entry.records.iter().map(Shape::record).collect(),
             result_record: None,
+            forwarded: None,
             destructured: Vec::new(),
             result_bounds: self.result_bounds,
             defined: vec![None; count],
@@ -1179,6 +1185,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             .bound_ordered_parameters(callee, &entry, &mut taken);
         let WalkResult { computed, found } = walk.finish(body);
         let kept = Rc::new(Kept {
+            forwarded: forwarded::input(body, args.len(), &found.written),
             callee,
             entry,
             read,
@@ -1191,6 +1198,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn record_specialization(&mut self, kept: &Rc<Kept<D>>) -> (Bounds, Option<Rc<Record>>) {
+        self.forwarded = kept.forwarded;
         self.found.parts.push(Rc::clone(kept));
         (kept.computed, kept.found.result_shape.clone())
     }
@@ -1524,6 +1532,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn sequence(&mut self, op: SequenceOperation, stored: &[Bounds]) -> Bounds {
+        if op == SequenceOperation::Take
+            && self.context.is_some()
+            && stored[0].high.is_some_and(|len| len <= stored[1].low)
+        {
+            self.forwarded = Some(0);
+        }
         let counted = match op {
             SequenceOperation::Length | SequenceOperation::Replace => stored[0],
             SequenceOperation::Append => stored[0].up(),

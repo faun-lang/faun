@@ -1483,3 +1483,52 @@ fn projects_carried_fields_only_for_agreeing_readers() {
         assert_eq!(run.written, answer);
     }
 }
+
+#[test]
+fn only_skips_the_scan_whose_input_survives() {
+    let package = support::Package::new(
+        "check-forward",
+        r#"
+        clean : Str -> Str
+        clean(s) -> s.split("x").join("y")
+        main!(host) -> (
+          n = host.args.len()
+          digits = List.range(6).map(|k| '0' + U8.wrap((k + n) % 10))
+          code = Str.from_ascii(digits).ok_or("")
+          host.println!(clean(code))
+          host.println!(clean(host.args.get(1).and_then(Str.from_utf8).ok_or("axb")))
+          host.exit!(0)
+        )
+    "#,
+    );
+    let result = support::faun(&["emit", "machine"], &package.entry(), &[], b"");
+    assert_eq!(result.status, Some(0));
+    assert_eq!(result.stdout.matches("call split_into.").count(), 1);
+    let run = support::run_file(&package.entry(), &[]);
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "123456\nayb\n");
+}
+
+#[test]
+fn returning_an_argument_still_runs_effects() {
+    let package = support::Package::new(
+        "effect-forward",
+        r#"
+        import std.host {Host}
+        count! : (Host, Nat, Str) => Str
+        count!(_, 0, text) -> text
+        count!(host, n, text) -> (
+          host.print!("+")
+          count!(host, n - 1, text)
+        )
+        main!(host) -> (
+          result = count!(host, 3, host.args.len().to_str())
+          host.println!(result)
+          host.exit!(0)
+        )
+    "#,
+    );
+    let run = support::run_file(&package.entry(), &[]);
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "+++1\n");
+}
