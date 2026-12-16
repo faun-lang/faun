@@ -1751,3 +1751,31 @@ fn packs_only_pure_choices_that_fit_a_word() {
     let traced = optimize(&choice(0, 4, true));
     assert_eq!(count(&traced, |op| matches!(op, Op::Call { .. })), 1);
 }
+
+#[test]
+fn forwards_only_unchanged_scalar_fields() {
+    for cond in [0, 1] {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let flag = b.constant(Class::Word, cond);
+            let x = b.constant(Class::Word, 7);
+            let y = b.constant(Class::Word, 9);
+            let pair = b.if_(
+                flag,
+                &[Class::Word; 2],
+                |b| b.yield_(&[x, y]),
+                |b| b.yield_(&[x, x]),
+            );
+            let sum = b.binary(Binary::Add, pair[0], pair[1]);
+            b.ret(&[sum]);
+        });
+        let result = super::prune::prune(&p);
+        assert_eq!(returns(&result), returns(&p));
+        let body = result.function(main).body().unwrap();
+        let (_, outputs) = result
+            .walk(body)
+            .find(|(op, _)| matches!(op, Op::If { .. }))
+            .unwrap();
+        assert_eq!(outputs.len(), 1);
+    }
+}
