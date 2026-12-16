@@ -1,6 +1,6 @@
 use super::{
-    BigUint, Binary, Bounds, Builder, Class, Direction, Exit, LOW_DEPTH, Offset, Op, Program,
-    RegionId, Relation, Simplify, ValueId, high_word, rewrite, wrap,
+    BigUint, Binary, Bounds, Builder, Class, Direction, LOW_DEPTH, Offset, Op, Program, RegionId,
+    Relation, Simplify, ValueId, high_word, rewrite, wrap,
 };
 
 struct OffsetTerm {
@@ -281,15 +281,11 @@ impl Simplify<'_> {
                 None => return false,
             },
         };
-        let region = source.region(arm);
-        let Some(terminator) = region.terminator else {
+        let Some(yielded) = source.yielded(arm) else {
             return false;
         };
-        if terminator.exit != Exit::Yield || !source.values(region.params).is_empty() {
-            return false;
-        }
-        let yielded = source.values(terminator.values);
-        if yielded.len() != results.len()
+        if !source.region(arm).params.is_empty()
+            || yielded.len() != results.len()
             || yielded
                 .iter()
                 .zip(results)

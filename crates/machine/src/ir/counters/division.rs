@@ -204,10 +204,10 @@ fn arms(
     let [first, second] = *values else {
         return None;
     };
-    let [a, b] = *yielded(r.source, then_region)? else {
+    let [a, b] = *r.source.yielded(then_region)? else {
         return None;
     };
-    let [other_a, other_b] = *yielded(r.source, else_region)? else {
+    let [other_a, other_b] = *r.source.yielded(else_region)? else {
         return None;
     };
     let first_part = part(r, a, counter)?;
@@ -240,11 +240,6 @@ fn safe_arm(source: &Program, region: RegionId) -> bool {
         } => source.class(results[0]).fits(Class::Word, source.word()),
         _ => false,
     })
-}
-
-fn yielded(source: &Program, region: RegionId) -> Option<&[ValueId]> {
-    let end = source.region(region).terminator?;
-    (end.exit == Exit::Yield).then(|| source.values(end.values))
 }
 
 struct Part {
@@ -357,10 +352,10 @@ impl ReadInvariant<'_, '_> {
                 then_region,
                 else_region,
             } => {
-                let [then] = *yielded(self.reading.source, then_region)? else {
+                let [then] = *self.reading.source.yielded(then_region)? else {
                     return None;
                 };
-                let [otherwise] = *yielded(self.reading.source, else_region)? else {
+                let [otherwise] = *self.reading.source.yielded(else_region)? else {
                     return None;
                 };
                 Some(Invariant::Branch {

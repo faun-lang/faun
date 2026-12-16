@@ -1,9 +1,7 @@
 //! Two comparisons rejecting either side of an inclusive range.
 //! Unsigned word subtraction puts values below the first just above the last.
 
-use super::{
-    Binary, Builder, Class, Exit, Op, RegionId, Relation, Simplify, ValueId, Wrote, rewrite,
-};
+use super::{Binary, Builder, Class, Op, RegionId, Relation, Simplify, ValueId, Wrote, rewrite};
 
 impl Simplify<'_> {
     pub(super) fn interval(
@@ -89,13 +87,9 @@ impl Wrote<'_> {
     }
 
     pub(super) fn just_yields(&self, region: RegionId, nested: bool) -> Option<ValueId> {
-        let end = self.source.region(region).terminator?;
-        let &[value] = self.source.values(end.values) else {
+        let &[value] = self.source.yielded(region)? else {
             return None;
         };
-        if end.exit != Exit::Yield {
-            return None;
-        }
         for (op, results) in self.source.walk(region) {
             match op {
                 Op::Constant { .. }

@@ -429,11 +429,7 @@ impl<'a> Step<'a> {
 
     fn branches(&mut self, arms: [RegionId; 2], results: &[ValueId]) -> bool {
         for arm in arms {
-            if !self
-                .source
-                .region(arm)
-                .terminator
-                .is_some_and(|end| end.exit == Exit::Yield)
+            if self.source.yielded(arm).is_none()
                 || !self
                     .source
                     .walk(arm)

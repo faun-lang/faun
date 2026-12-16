@@ -75,11 +75,10 @@ fn branch(p: &Program, round: RegionId, state: &[ValueId]) -> Option<RegionId> {
     });
     let (then, step, results) = branches.next()?;
     let end = p.region(round).terminator?;
-    let done = p.region(then).terminator?;
+    let done = p.yielded(then)?;
     (end.exit == Exit::Return
         && p.values(end.values) == results
-        && done.exit == Exit::Yield
-        && p.values(done.values).ends_with(&[buffer, start, len])
+        && done.ends_with(&[buffer, start, len])
         && p.ops(then).is_empty()
         && !p.ops(round).iter().any(|op| matches!(op, Op::Loop { .. }))
         && branches.next().is_none())
@@ -130,12 +129,9 @@ fn straight(p: &Program, step: RegionId) -> bool {
             then_region,
             else_region,
             ..
-        } => [then_region, else_region].into_iter().all(|r| {
-            p.region(r)
-                .terminator
-                .is_some_and(|e| e.exit == Exit::Yield)
-                && straight(p, r)
-        }),
+        } => [then_region, else_region]
+            .into_iter()
+            .all(|r| p.yielded(r).is_some() && straight(p, r)),
         _ => true,
     })
 }
@@ -162,15 +158,9 @@ fn fresh(p: &Program, r: RegionId, buffer: ValueId, shape: ShapeId) -> bool {
                 then_region,
                 else_region,
                 ..
-            } => [then_region, else_region].into_iter().all(|arm| {
-                let Some(end) = p.region(arm).terminator else {
-                    return false;
-                };
-                let &[value] = p.values(end.values) else {
-                    return false;
-                };
-                end.exit == Exit::Yield && fresh(p, arm, value, shape)
-            }),
+            } => [then_region, else_region]
+                .into_iter()
+                .all(|arm| matches!(p.yielded(arm), Some(&[value]) if fresh(p, arm, value, shape))),
             _ => false,
         }
     })

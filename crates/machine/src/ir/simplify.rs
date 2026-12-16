@@ -639,7 +639,28 @@ struct Wrote<'a> {
     branches: HashMap<ValueId, Vec<Branch>>,
 }
 
+struct Choice {
+    test: ValueId,
+    yes: ValueId,
+    no: ValueId,
+}
+
 impl<'a> Wrote<'a> {
+    fn scalar_choice(&self, source: &Program, value: ValueId) -> Option<Choice> {
+        let Op::If {
+            condition: test,
+            then_region,
+            else_region,
+        } = self.op(value)?
+        else {
+            return None;
+        };
+        let (&[yes], &[no]) = (source.yielded(then_region)?, source.yielded(else_region)?) else {
+            return None;
+        };
+        Some(Choice { test, yes, no })
+    }
+
     fn of(source: &'a Program) -> Self {
         let mut definitions = Definitions::empty(source);
         let mut branches: HashMap<ValueId, Vec<Branch>> = HashMap::default();
@@ -816,11 +837,7 @@ impl<'a> Wrote<'a> {
         at: usize,
         expected: u64,
     ) -> Option<bool> {
-        let terminator = source.region(region).terminator?;
-        if terminator.exit != Exit::Yield {
-            return None;
-        }
-        let &value = source.values(terminator.values).get(at)?;
+        let &value = source.yielded(region)?.get(at)?;
         if let Some(number) = self.number(value) {
             return Some(number == expected);
         }

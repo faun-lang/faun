@@ -631,16 +631,12 @@ impl<'a> Walk<'a> {
         else {
             return index;
         };
-        let yielded = |arm: RegionId| {
-            let terminator = self.source.region(arm).terminator?;
-            match self.source.values(terminator.values) {
-                &[value] if terminator.exit == Exit::Yield => Some(value),
-                _ => None,
-            }
-        };
-        match (yielded(then_region), yielded(else_region)) {
-            (Some(a), Some(b)) if a == len => b,
-            (Some(a), Some(b)) if b == len => a,
+        match (
+            self.source.yielded(then_region),
+            self.source.yielded(else_region),
+        ) {
+            (Some(&[a]), Some(&[b])) if a == len => b,
+            (Some(&[a]), Some(&[b])) if b == len => a,
             _ => index,
         }
     }

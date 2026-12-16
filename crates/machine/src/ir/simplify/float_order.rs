@@ -2,14 +2,9 @@
 
 use std::cmp::Ordering;
 
-use super::{Binary, Builder, Class, Exit, Format, Op, Program, Relation, ValueId, Wrote, rewrite};
-
-#[derive(Clone, Copy)]
-struct Choice {
-    test: ValueId,
-    yes: ValueId,
-    no: ValueId,
-}
+use super::{
+    Binary, Builder, Choice, Class, Format, Op, Program, Relation, ValueId, Wrote, rewrite,
+};
 
 #[derive(Clone, Copy)]
 struct Patterns {
@@ -181,29 +176,6 @@ impl Wrote<'_> {
             Predicate::from_results([less, equal, greater])?,
             [left, right],
         ))
-    }
-
-    fn scalar_choice(&self, source: &Program, value: ValueId) -> Option<Choice> {
-        let Op::If {
-            condition,
-            then_region,
-            else_region,
-        } = self.op(value)?
-        else {
-            return None;
-        };
-        let output = |region| {
-            let end = source.region(region).terminator?;
-            let &[value] = source.values(end.values) else {
-                return None;
-            };
-            (end.exit == Exit::Yield).then_some(value)
-        };
-        Some(Choice {
-            test: condition,
-            yes: output(then_region)?,
-            no: output(else_region)?,
-        })
     }
 
     fn rank(&self, source: &Program, value: ValueId) -> Option<Rank> {
