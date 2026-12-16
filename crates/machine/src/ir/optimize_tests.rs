@@ -1632,7 +1632,7 @@ fn nonempty_suffix_proves_the_write_index_is_in_bounds() {
     }
 }
 
-fn between(x: u64, trace: bool) -> Program {
+fn between(x: u64, trace: bool, ask: Option<u64>) -> Program {
     let (mut p, main) = test_support::program("main");
     let note = p.external("note", &[Class::Word], Returns::Values(&[]));
     p.define(main, |b, _| {
@@ -1655,7 +1655,13 @@ fn between(x: u64, trace: bool) -> Program {
                 b.yield_(&inside);
             },
         );
-        let answer = b.convert(Class::Word, result[0]);
+        let answer = if let Some(expected) = ask {
+            let tag = b.constant(BIT, expected);
+            let test = b.compare(Relation::Equal, result[0], tag);
+            arms(b, test)
+        } else {
+            b.convert(Class::Word, result[0])
+        };
         b.ret(&[answer]);
     });
     p
@@ -1664,14 +1670,27 @@ fn between(x: u64, trace: bool) -> Program {
 #[test]
 fn interval_keeps_endpoints_and_guarded_effects() {
     for n in [0, 47, 48, 49, 57, 58, 255] {
-        let held = settled(&between(n, false));
+        let held = settled(&between(n, false, None));
         assert_eq!(count(&held, is_if), 0);
         assert_eq!(
             returns(&held),
             BigUint::from(u8::from((48..=57).contains(&n)))
         );
     }
-    let kept = optimize(&between(49, true));
+    let kept = optimize(&between(49, true, None));
     assert_eq!(count(&kept, |op| matches!(op, Op::Call { .. })), 1);
     assert!(count(&kept, is_if) > 0);
+}
+
+#[test]
+fn branches_on_the_new_interval_in_one_pass() {
+    for n in [47, 48, 57, 58] {
+        for tag in [0, 1] {
+            let p = between(n, false, Some(tag));
+            let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+            let held = super::prune::prune(&held);
+            assert_eq!(returns(&held), returns(&p));
+            assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
+        }
+    }
 }
