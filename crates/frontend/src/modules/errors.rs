@@ -86,6 +86,12 @@ pub(super) enum LoadError {
     ExportedAliasConstructors {
         name: String,
     },
+    /// `T.*`, where `T`'s module exports only `T`.
+    SealedConstructors {
+        name: String,
+        /// The module an import names, which is `None` for an export.
+        module: Option<String>,
+    },
     UnknownExport {
         name: String,
         /// The type that declares a constructor of this name.
@@ -298,6 +304,20 @@ impl From<LoadError> for Unplaced {
                 Self::from(format!("alias `{name}` has no constructors to export"))
                     .help(format!("remove the `.*`: `export {{{name}}}`"))
             }
+            E::SealedConstructors { name, module: None } => Self::from(format!(
+                "type `{name}` has no visible constructors to export"
+            ))
+            .help(format!("remove the `.*`: `export {{{name}}}`")),
+            E::SealedConstructors {
+                name,
+                module: Some(module),
+            } => Self::from(format!(
+                "type `{name}` has no visible constructors to import"
+            ))
+            .note(format!(
+                "`{module}` exports `{name}` without its constructors"
+            ))
+            .help(format!("remove the `.*`: `import {module} {{{name}}}`")),
             E::UnknownExport {
                 owner: Some(owner),
                 name,

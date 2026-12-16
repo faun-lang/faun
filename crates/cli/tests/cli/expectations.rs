@@ -219,6 +219,8 @@ fn generic_field_read_across_modules() {
         "generic-field-modules",
         "import shapes {Point, x_of}
 
+         export {Mark.*}
+
          Mark : {x: Nat}.(
            of(x) -> Mark({x})
          )

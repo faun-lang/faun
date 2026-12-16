@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_sealed_type_s_record_is_not_matched_outside_its_module/main.fn:4:7
+  |
+3 | count : Counter -> Nat
+  |         ------- expected because of this parameter type
+4 | count(Counter({count, *})) -> count
+  |       ^^^^^^^^^^^^^^^^^^^ expected `Counter`, found `[Counter(_), *]`

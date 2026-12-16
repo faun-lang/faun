@@ -3,11 +3,11 @@ use super::comparison::Compared;
 use super::precedence::Prefix;
 use super::render::differ;
 use super::{
-    Advised, Cause, Checker, Collection, Coverage, CoverageRow, ExpressionSite, FunctionInputs,
-    JoinConstraint, JoinKind, MethodCall, MethodName, Mismatch, ModuleId, ModuleSite, Notation,
-    PassError, PendingBare, PendingClosing, PendingNumeral, PendingUpdate, Reach, Scheme, Sign,
-    Symbol, Ty, TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View, binary_member, blessed,
-    collect_pattern_locals, h, names_a_function, test_in, unary_member,
+    Advised, Cause, Checker, Collection, Coverage, CoverageRow, ExpressionSite, FieldUse,
+    FunctionInputs, JoinConstraint, JoinKind, MethodCall, MethodName, Mismatch, ModuleId,
+    ModuleSite, Notation, PassError, PendingBare, PendingClosing, PendingNumeral, PendingUpdate,
+    Reach, Scheme, Sign, Symbol, Ty, TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View,
+    binary_member, blessed, collect_pattern_locals, h, names_a_function, test_in, unary_member,
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
@@ -182,6 +182,10 @@ impl Checker<'_> {
     /// Check an update against the record it copies: the one a wrapper
     /// holds, or the copied value itself.
     fn settle_update(&mut self, pending: &PendingUpdate) -> Result<(), PassError> {
+        if let Some(data) = self.sealed_record(pending.base.ty, pending.at.module) {
+            let error = self.sealed_fields(data, pending.at, FieldUse::Copy);
+            return Err(self.unseal(error, data));
+        }
         let copied = TypedSpan {
             ty: self
                 .record_in_wrapper(pending.base.ty)

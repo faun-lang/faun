@@ -60,7 +60,9 @@ constructor.
 A module always sees its own constructors. Its export list decides what
 importers see ([modules](../forms/modules.md)): `export {T}` publishes the
 type and its methods and keeps construction and matching inside the module,
-and `export {T.*}` publishes the constructors too.
+and `export {T.*}` publishes the constructors too. A record wrapper's
+fields follow its constructor ([records](records.md)), and an import or a
+re-export cannot write `T.*` for a type its module exports as `T`.
 
 A sealed type cannot be forged. Outside the module, `Email("x")` can only be
 a structural tag, which no `Email` parameter accepts. Qualifying does not
@@ -206,6 +208,8 @@ bot's own.
 - **2026-11-21:** a row may write `*`.
 - **2026-12-06:** a result's row may no longer write `*`, and a test or a
   comparison may no longer name a tag that its value cannot have.
+- **2026-12-16:** a sealed record's fields became private to its module,
+  and `T.*` is rejected for a type exported as `T`.
 
 ## Related
 

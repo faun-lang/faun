@@ -1,0 +1,4 @@
+import counter {Counter}
+
+reset : Counter -> {count: Nat, step: Nat}
+reset(counter) -> {count: 0, *counter}

@@ -118,6 +118,16 @@ does not prefix its names, nor declare a type only to contain them. Which
 file a type belongs in is in
 [modules](modules.md#dividing-a-library).
 
+## Getters and setters
+
+A type exported without its constructors keeps its record's fields in its
+module ([records](../values/records.md)). A field that callers need is
+read through a getter named like it, `count(p) -> p.count`, called as
+`p.count()` or `p.count`. A copy with one field changed is `with_` and the
+field's name, `with_count(p, n) -> Permute({count: n, *p})`, which takes
+the place of the update `{count: n, *p}` outside the module. A getter or a
+setter is written only where a caller needs it.
+
 ## Prefer composition to combined methods
 
 If a proposed function is two ordinary operations, and the composition
