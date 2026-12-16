@@ -204,7 +204,9 @@ fn value_is_released_after_its_last_use() {
             measured(0) -> 1
             measured(depth) -> (
               tree = build(depth, 1)
-              sum = total(tree)
+              # Keep the tree observable before its final read.
+              offset = if tree is Leaf then 0 else 1
+              sum = total(tree) + offset
               spun(sum) + measured(depth - 1) * measured(depth - 1)
             )
 
