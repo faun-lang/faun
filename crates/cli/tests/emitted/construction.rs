@@ -160,9 +160,7 @@ fn a_join_keeps_a_shortened_piece() {
     assert_eq!(code.function("main!").count(Pattern::BufferExtend), 2);
 }
 
-#[test]
-fn appends_only_a_whole_decimal_directly() {
-    let source = r#"
+const APPEND_DECIMAL: &str = r#"
         main!(host) -> (
           read = host.stdin.read_to_end!()
           bytes = read.ok_or([])
@@ -174,6 +172,28 @@ fn appends_only_a_whole_decimal_directly() {
           host.exit!(0)
         )
     "#;
+
+#[test]
+fn appends_both_widths_of_a_short_decimal() {
+    let source = APPEND_DECIMAL
+        .replace("100000", "100")
+        .replace("println!", "print!");
+    let emitted = Emitted::of(Stage::Target, &source);
+    let main = emitted.function("main!");
+    assert_eq!(main.count(Pattern::CallPrefix("seq.join.")), 0);
+    let package = support::Package::new("short-decimal-append", &source);
+    let program = package.compile();
+    for n in 0..100 {
+        let text = n.to_string();
+        let ran = program.run(text.as_bytes());
+        assert_eq!(ran.status, 0);
+        assert_eq!(ran.written, format!("{text}{text}{}", text.len()));
+    }
+}
+
+#[test]
+fn appends_only_a_whole_decimal_directly() {
+    let source = APPEND_DECIMAL;
     let emitted = Emitted::of(Stage::Target, source);
     assert_eq!(emitted.function("main!").calls("seq.decimal_length"), 1);
     let prefix = source.replace("concat(digits)", "concat(digits.take(1))");
