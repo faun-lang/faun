@@ -273,6 +273,14 @@ const PARSER: &str = "
     value(Group(inner)) -> value(inner)
     value(Add(a, b)) -> value(a) + value(b)
 
+    # The weight depends on the path from the root, so the parser must
+    # return a tree before this reader can evaluate it.
+    weighted : (Expr, U32) -> U32
+    weighted(Number(n), by) -> n * by
+    weighted(Negate(inner), by) -> 100 - weighted(inner, by + 1)
+    weighted(Group(inner), by) -> weighted(inner, by)
+    weighted(Add(a, b), by) -> weighted(a, by) + weighted(b, by)
+
     app : {stdin: List(U8), *} -> Str
     app(input) -> input.stdin.fold(0, |sum, byte| sum + step(byte)).to_str()
 ";
@@ -290,7 +298,7 @@ fn parsed_tree_is_built_in_a_region() {
         "
         step : U8 -> U32
         step(byte) -> sum({WHOLE}) is (
-          Ok((expr, [])) then value(expr)
+          Ok((expr, [])) then weighted(expr, 1)
           _ then 0
         )
         "
@@ -298,7 +306,31 @@ fn parsed_tree_is_built_in_a_region() {
     assert_eq!(cost.calls_to("region.bump"), 9 * STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("region.release"), STEPS, "{cost:?}");
     assert_eq!(cost.calls_to("cell.release"), 0, "{cost:?}");
-    assert_eq!(cost.printed(), "20000");
+    assert_eq!(cost.printed(), "19000");
+}
+
+/// With only the fold reading the result, even a failed parse
+/// needs no region for a partial tree.
+#[test]
+fn single_reader_fuses_the_parse_and_fold() {
+    for (text, expected) in [
+        (WHOLE, "20000"),
+        ("[byte + '1', '+', '-', '(', '2', '+', '3']", "200"),
+    ] {
+        let cost = parser_program(&format!(
+            "
+            step : U8 -> U32
+            step(byte) -> sum({text}) is (
+              Ok((expr, [])) then value(expr)
+              _ then 1
+            )
+            "
+        ));
+        assert_eq!(cost.printed(), expected);
+        assert_eq!(cost.calls_to("region.bump"), 0, "{cost:?}");
+        assert_eq!(cost.calls_to("cell.release"), 0, "{cost:?}");
+        assert!(cost.calls_to("factor.fold") >= STEPS, "{cost:?}");
+    }
 }
 
 /// The text ends inside the group, after four nodes are built. The caller
@@ -309,7 +341,7 @@ fn failed_parse_frees_its_partial_tree() {
         "
         step : U8 -> U32
         step(byte) -> sum([byte + '1', '+', '-', '(', '2', '+', '3']) is (
-          Ok((expr, _)) then value(expr)
+          Ok((expr, _)) then weighted(expr, 1)
           Err(_) then 1
         )
         ",
