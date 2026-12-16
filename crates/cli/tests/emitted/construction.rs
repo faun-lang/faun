@@ -229,6 +229,34 @@ fn a_join_appends_both_slices_after_the_first_piece() {
 }
 
 #[test]
+fn a_join_reserves_for_the_slice_and_its_separator_together() {
+    for source in [
+        MAPPED_SLICES.replace(r#""!""#, r#""::""#),
+        MAPPED_SLICES.replace(
+            r#".concat("!".to_utf8())).join([])"#,
+            r#").join("::".to_utf8())"#,
+        ),
+    ] {
+        let emitted = Emitted::of(Stage::Target, &source);
+        // At most the initial piece needs the general join helper.
+        let main = emitted.function("main!");
+        let join = Pattern::CallPrefix("seq.join.");
+        assert!(main.count(join) <= 1);
+        let narrow = Emitted::of_target(Stage::Target, "wasm32-wasi", &source);
+        assert!(narrow.function("main!").count(join) >= 2);
+        let program = support::Package::new("separator", &source);
+        let run = program.compile().run(b"\x02\x04ab");
+        assert_eq!(run.status, 0);
+        let expected = if source.contains(".concat(") {
+            "ab::::::::"
+        } else {
+            "ab::::::"
+        };
+        assert_eq!(run.written, expected);
+    }
+}
+
+#[test]
 fn a_join_keeps_a_shortened_piece() {
     let source = MAPPED_SLICES.replace(")).join", ").take(2)).join");
     let code = Emitted::of(Stage::Claims, &source);

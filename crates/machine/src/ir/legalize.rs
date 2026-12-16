@@ -256,6 +256,7 @@ fn prepare_pass<'a>(
     let forest = ForestStorage::for_plan(output, &library, forest, cells.as_ref());
     Ok(Pass {
         digits: super::fronts::DecimalAppends::plan(source, output, config.word_bits),
+        uses: std::cell::OnceCell::new(),
         immortal: std::cell::OnceCell::new(),
         sites: None,
         take_sum: None,
