@@ -79,6 +79,52 @@ impl Map {
         map_outputs(state, self.carried).expect("the map returns its state and output slice")
     }
 
+    // No nonempty buffer of this recursive type ever gains a second
+    // owner. Only empty lists, fresh rooms and appends can create one.
+    // The sole permitted claim is the child this very map transfers
+    // directly from its slot when the parent is unique.
+    pub(in crate::ir) fn private(&self, p: &Program, owned: &[Vec<bool>]) -> bool {
+        let tree = |v| p.class(v) == p.class(self.child);
+        let transfers = |id: FunctionId, args| {
+            p.function(id).body().is_some()
+                && p.values(args)
+                    .iter()
+                    .enumerate()
+                    .all(|(at, &v)| !tree(v) || owned[id.index()][at])
+        };
+        for region in &p.regions {
+            if let Some(end) = region.terminator
+                && let Exit::TailCall(id) = end.exit
+                && p.values(end.values).iter().copied().any(tree)
+                && !transfers(id, end.values)
+            {
+                return false;
+            }
+        }
+        p.bodies()
+            .flat_map(|id| p.walk_within(id))
+            .all(|(&op, results)| {
+                let produces = results.iter().copied().any(tree);
+                if !produces && !p.operands(&op).any(tree) {
+                    return true;
+                }
+                match op {
+                    Op::Claim { value } => value == self.child,
+                    Op::Release { .. } | Op::Loop { .. } | Op::If { .. } => true,
+                    Op::BufferField { buffer, shape, .. } => {
+                        tree(buffer)
+                            && shape == self.shape
+                            && (!produces || results == [self.child])
+                    }
+                    Op::BufferAppend { shape, .. }
+                    | Op::BufferEmpty { shape }
+                    | Op::BufferRoom { shape, .. } => shape == self.shape && tree(results[0]),
+                    Op::Call { function, args } => transfers(function, args),
+                    _ => false,
+                }
+            })
+    }
+
     fn of(source: &Program, id: FunctionId, body: RegionId) -> Option<Self> {
         input(source, source.values(source.region(body).params))?;
         let round = tail_loop(source, body)?;

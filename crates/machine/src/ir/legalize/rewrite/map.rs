@@ -5,11 +5,18 @@ struct Walk<'a> {
     map: &'a Map,
     input: BufferSlice,
     unique: ValueId,
+    private: bool,
     deferred: Vec<Option<ValueId>>,
 }
 
 impl<'a> Walk<'a> {
-    fn new(map: &'a Map, input: BufferSlice, unique: ValueId, packed: &Packed) -> Self {
+    fn new(
+        map: &'a Map,
+        input: BufferSlice,
+        unique: ValueId,
+        private: bool,
+        packed: &Packed,
+    ) -> Self {
         let written = |index| {
             packed
                 .units
@@ -26,6 +33,7 @@ impl<'a> Walk<'a> {
             map,
             input,
             unique,
+            private,
             deferred,
         }
     }
@@ -50,13 +58,27 @@ impl Pass<'_> {
         let input = BufferSlice::read(params);
         let zero = b.constant(Class::Word, 0);
         let empty = b.compare(Relation::Equal, input.len, zero);
-        let outputs = map.outputs(params);
+        let private = map.private(source, &self.owned);
+        let mut outputs = map.outputs(params);
+        // Keep even a backed empty slice in its slot. A private recursive
+        // call always returns its input descriptor, so the parent need
+        // only store the changed scalar fields.
+        if private {
+            let end = outputs.len();
+            outputs[end - 3..].copy_from_slice(&params[..3]);
+        }
         b.exit_if(empty, |b| {
-            self.release_value(b, old[0]);
+            if !private {
+                self.release_value(b, old[0]);
+            }
             b.ret(&outputs);
         });
-        let unique = Self::held_once(b, input.buffer);
-        let walk = Walk::new(map, input, unique, self.shapes.packed(map.shape));
+        let unique = if private {
+            b.constant(Class::Word, 1)
+        } else {
+            Self::held_once(b, input.buffer)
+        };
+        let walk = Walk::new(map, input, unique, private, self.shapes.packed(map.shape));
         let classes: Vec<_> = outputs.iter().map(|&v| b.class(v)).collect();
         let result = b.loop_(params, &classes, |b, state| {
             self.map_round(b, &walk, state);
@@ -185,10 +207,9 @@ impl Pass<'_> {
             walk.unique,
             &[Class::Address, Class::Word],
             |b| {
-                let units = packed
-                    .units
-                    .iter()
-                    .filter(|unit| !unit.all(|leaf| map.unchanged[leaf]));
+                let units = packed.units.iter().filter(|unit| {
+                    !unit.all(|leaf| map.unchanged[leaf] || walk.private && leaf < 3)
+                });
                 Self::store_units(b, slot, units, |index| self.value(old[3 + index]));
                 b.yield_(&[walk.input.buffer, walk.input.start]);
             },
