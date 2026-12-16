@@ -101,6 +101,7 @@ pub(super) fn walk<D: Domain>(
 #[derive(Clone, Copy, Debug)]
 enum Defined {
     Rest(Var),
+    Element(usize),
     Copy(Var),
     Operation(Operation, Var, Var),
 }
@@ -760,6 +761,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 built,
             } => {
                 for (at, &arg) in args.iter().enumerate() {
+                    // Copying an item back to the same field adds no values.
+                    // Counting it again would keep a widened bound alive.
+                    if matches!(self.defined[arg], Some(Defined::Element(source)) if source == slots + at)
+                    {
+                        continue;
+                    }
                     self.found.built.push(SlotBounds {
                         slot: slots + at,
                         bounds: self.state.values[arg],
@@ -995,18 +1002,16 @@ impl<D: Domain> FunctionWalk<'_, D> {
         // propagate them unchanged.
         if called == self.id && self.context.is_none() {
             inputs.from_itself = true;
-            let values = &mut inputs.values;
+
             for (at, &atom) in atoms.iter().enumerate() {
                 // A recursive walk on its own tail introduces no new
                 // elements. Only the other callers supply their range.
                 if matches!(self.defined[atom], Some(Defined::Rest(source)) if source == at)
                     && self.numeric.functions[called].entry_inputs.is_none()
                 {
-                    if inputs.records.len() <= at {
-                        inputs.records.resize(at + 1, None);
-                    }
-                    inputs.records[at] = Some(Rc::new(Record::list(Bounds::NOTHING)));
+                    inputs.set_elements(at, Bounds::NOTHING);
                 }
+                let values = &mut inputs.values;
                 if atom == at {
                     values[at] = Bounds::NOTHING;
                 } else if self.no_more(atom, at) && !values[at].is_nothing() {
@@ -1021,6 +1026,17 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     );
                 }
             }
+        }
+        if let Some(Some(growth)) = self.numeric.growth.get(called) {
+            let at = growth.list;
+            let elements = if inputs.from_itself {
+                Bounds::NOTHING
+            } else {
+                self.elements(atoms[at])
+                    .and_then(|seed| growth.bound(&inputs.values, seed, self.numeric.length))
+                    .unwrap_or(Bounds::ANY)
+            };
+            inputs.set_elements(at, elements);
         }
         inputs
     }
@@ -1310,7 +1326,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     offset = total;
                     source = from;
                 }
-                Defined::Operation(..) | Defined::Rest(_) => break,
+                Defined::Operation(..) | Defined::Rest(_) | Defined::Element(_) => break,
             }
         }
         (source, offset)
@@ -1708,7 +1724,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     .is_none_or(|bounds| {
                         self.narrow(a, bounds.first) && self.narrow(b, bounds.second)
                     }),
-                    None | Some(Defined::Rest(_)) => true,
+                    None | Some(Defined::Rest(_) | Defined::Element(_)) => true,
                 };
                 if !holds {
                     return false;
@@ -1750,7 +1766,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.implied.resize(self.state.values.len(), None);
         self.records.resize(self.state.values.len(), None);
         self.defined.resize(self.state.values.len(), None);
-        self.remember_tail(on, arm, level);
+        self.remember_list(on, arm, level);
         self.exact.resize(self.state.values.len(), None);
         // Only a tag-valued bound distinguishes constructors.
         match arm.test {

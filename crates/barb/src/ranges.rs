@@ -11,6 +11,7 @@ use super::solve::{Solution, solve, solve_fields};
 use super::{Shape, shape};
 use crate::Bounds;
 
+pub(super) mod growth;
 pub(super) mod sums;
 
 #[expect(
@@ -45,6 +46,7 @@ pub(super) fn analyze(
 ) -> Ranges {
     let mut numeric = numeric(program, recognised, assumed, true);
     if assumed.word.is_some_and(|bits| bits >= 32) {
+        numeric.growth = growth::infer(program, &numeric);
         numeric.reductions = sums::recognize(program, &numeric);
     }
     let mut ranges = mapped(program, numeric_ranges(&numeric));
