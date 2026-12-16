@@ -41,9 +41,10 @@ pub(crate) fn insert(
 /// Make ownership transfers explicit before legalizing managed values.
 #[must_use]
 pub fn place(source: &Program, word_bits: u16, heap: super::natural::Heap) -> Program {
-    let source = &contract::decide_passing(source);
-    let packed = packed(source, word_bits);
-    let owned = contract::owned_parameters(source);
+    let maps = super::reuse::maps(source);
+    let owned = ownership::owned_with_maps(source, &maps);
+    let packed = packed(source, word_bits, &maps);
+    let source = &contract::decide_passing(source, &owned);
     let mut allowed: Option<HashSet<FunctionId>> = None;
     // A claim placed on a root turns its region off, which the plan only
     // sees afterwards: place again with what is left of it.

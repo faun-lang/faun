@@ -50,6 +50,26 @@ longer dependency chain. Moving an unchanged loop across a cache line
 can change its speed. [Goose sum](https://github.com/faun-lang/faun/pull/560)
 showed both fast and slow placements of the same 21 bytes.
 
+### Checking for overlap
+
+After a group of related changes, check what each pass still contributes.
+Find a program where the rewrite fires, another spelling and a case it
+must decline. Use `faun emit --list-passes` and `--after` to locate the
+work. A snapshot only shows what happened with the pass enabled.
+
+Build four variants of one revision with both rewrites, each alone and
+neither. Skip only the chosen invocation. Keep validation and the facts
+other passes need. Check outputs and exit status before comparing costs.
+For each metric, compare the saving from A alone with the saving from
+adding A to B. If either alone gets the same result, look for a simpler
+shared rule. If only the pair wins, check which one enables the other.
+
+Check the ordinary build and the ratchet before removing a pass. A later
+invocation of the same rule can act on work introduced by lowering.
+Share an analysis only while the program and the IDs it describes stay
+the same. Record which workloads and targets would lose the optimisation,
+including those where only peak memory or image size changes.
+
 ## Measuring a suite
 
 Use the [benchmarks repository](https://github.com/faun-lang/benchmarks)
