@@ -480,13 +480,18 @@ bump(Up, negative, _, rest, _) -> (negative.not() & (rest > 0)).to_nat()
 bump(Away, _, _, rest, unit) -> (rest * 2 >= unit).to_nat()
 bump(Even, _, whole, rest, unit) -> ((rest * 2 > unit) | ((rest * 2 == unit) & (whole % 2 == 1))).to_nat()
 
-# The integer part of an unpacked value, toward zero.
-integer : (Format, Unpacked) -> Result(Int, [NotFinite])
-integer(_, NaN) -> Err(NotFinite)
-integer(_, Inf(_)) -> Err(NotFinite)
-integer(fmt, Finite(negative, mantissa, field))
-  if field >= fmt.offset then Ok(signed_int(negative, mantissa * 2.pow(field - fmt.offset)))
-  else Ok(signed_int(negative, mantissa / 2.pow(fmt.offset - field)))
+# Truncation maps every magnitude below one, including subnormals, to zero.
+# Above that threshold every finite value has the hidden bit set.
+integer : (Format, Nat) -> Result(Int, [NotFinite])
+integer({hidden, field_max, sign, offset, precision, *}, bits) -> (
+  field = bits / hidden % (field_max + 1)
+  if field == field_max return Err(NotFinite)
+  if field <= offset - precision return Ok(0)
+  mantissa = bits % hidden + hidden
+  negative = bits / sign == 1
+  if field >= offset then Ok(signed_int(negative, mantissa * 2.pow(field - offset)))
+  else Ok(signed_int(negative, mantissa / 2.pow(offset - field)))
+)
 
 signed_int : (Bool, Nat) -> Int
 signed_int(True, n) -> Int.of_nat(n).neg()

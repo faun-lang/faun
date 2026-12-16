@@ -200,7 +200,7 @@ F64 : U64.(
   # total projection and none exists here; and not `Int.from_f64`, because
   # only this module can read the fields it is computed from.
   integer_part : F64 -> Result(Int, [NotFinite])
-  integer_part(x) -> integer(binary64, unpack64(x))
+  integer_part(F64(word)) -> integer(binary64, U64.to_nat(word))
   expect (-2.5).integer_part() == Ok(-2)
   expect F64.nan.integer_part() == Err(NotFinite)
 
