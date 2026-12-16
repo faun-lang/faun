@@ -948,7 +948,10 @@ impl Library {
                     let digit = b.binary(Binary::Add, zero, part.buffer);
                     b.store(Width::Byte, cursor, Offset::Bytes(0), digit);
                 } else {
-                    let value = b.convert(W, part.buffer);
+                    // Each quotient is at most the input, but may be zero.
+                    let class = b.class(part.buffer).down_to_zero();
+                    let class = if class.fits(W, b.word()) { class } else { W };
+                    let value = b.convert(class, part.buffer);
                     runtime::write_decimal(b, cursor, part.len, value);
                 }
             } else {
