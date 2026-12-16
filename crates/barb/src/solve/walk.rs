@@ -563,6 +563,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                         self.between(level, args[1], None, Some(-1));
                     }
                     (Some(Operation::Div), _) if D::DIRECT_FACTS => {
+                        if let Some(factor) = self.scale_limit(args) {
+                            self.between(level, factor, None, Some(0));
+                        }
                         if let Some((low, high)) = self.midpoint(args) {
                             self.between(level, low, Some(0), None);
                             self.between(level, high, None, Some(-1));
@@ -1271,6 +1274,40 @@ impl<D: Domain> FunctionWalk<'_, D> {
         })
     }
 
+    // Scaling by a fraction at most one cannot increase a number,
+    // even if the intermediate product overflows a word. A zero
+    // denominator gives zero.
+    fn scale_limit(&self, args: &[Var]) -> Option<Var> {
+        let Some(Defined::Operation(Operation::Mul, a, b)) = self.defined[args[0]] else {
+            return None;
+        };
+        [(a, b), (b, a)].into_iter().find_map(|(numerator, value)| {
+            (self.difference(numerator, args[1]) <= 0 || self.reduced_by(numerator, args[1]))
+                .then_some(value)
+        })
+    }
+
+    // A remainder is below its divisor, and division by zero gives
+    // zero. Look through a wrapping conversion of the denominator
+    // only when its bounds rule out any change, including wrap to zero.
+    fn reduced_by(&self, value: Var, denominator: Var) -> bool {
+        let Some(Defined::Operation(Operation::Mod, _, modulus)) = self.defined[value] else {
+            return false;
+        };
+        if modulus == denominator {
+            return true;
+        }
+        let Some(Defined::Operation(Operation::Mod, original, width)) = self.defined[modulus]
+        else {
+            return false;
+        };
+        original == denominator
+            && self.state.values[original]
+                .high
+                .zip(self.exact[width])
+                .is_some_and(|(high, limit)| u128::from(high) < limit)
+    }
+
     fn midpoint(&self, args: &[Var]) -> Option<(Var, Var)> {
         if self.exact[args[1]] != Some(2) {
             return None;
@@ -1407,6 +1444,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let operation = arithmetic.map(|recognized| recognized.operation);
         let bounds = match (operation, sequence) {
             (Some(Operation::Div), _) => {
+                if let Some(factor) = self.scale_limit(args) {
+                    return stored.and(Bounds {
+                        low: 0,
+                        high: self.state.values[factor].high,
+                    });
+                }
                 let Some((low, high)) = self.midpoint(args) else {
                     return stored;
                 };
