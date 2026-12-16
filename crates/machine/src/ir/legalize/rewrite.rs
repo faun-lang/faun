@@ -1957,6 +1957,24 @@ impl Pass<'_> {
                 ) {
                     return placed;
                 }
+                if let Some(&count) = self.reserved.batches.get(&results[0]) {
+                    let sequence = BufferSlice::new(buffer, start, len);
+                    let element = self.element(old.buffer, shape);
+                    let count = b.constant(Class::Word, u64::from(count));
+                    self.record(Storage::Reserve);
+                    let sequences = self
+                        .sequences
+                        .as_ref()
+                        .expect("buffer helpers were requested");
+                    let [room, front] = sequences.reserved(b, element, sequence, count, End::Back);
+                    return self.write_reserved(
+                        b,
+                        BufferSlice::new(room, front, len),
+                        End::Back,
+                        (shape, self.list_form(old.buffer)),
+                        &claimed,
+                    );
+                }
                 let scratch = self.scratch_append(results[0]);
                 if !scratch && self.reserved.written.contains(&results[0]) {
                     let sequence = BufferSlice::new(buffer, start, len);

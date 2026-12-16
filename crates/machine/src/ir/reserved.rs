@@ -1,4 +1,4 @@
-//! Room for every element a counted loop adds, made once before it. Enter
+//! Room for every element a counted loop or straight run adds. Enter
 //! through [`reserved`].
 //!
 //! A loop counting down to zero that puts one element on its list each
@@ -35,12 +35,18 @@ pub(super) struct Counted {
 
 #[derive(Default)]
 pub(super) struct Reserved {
+    /// Consecutive appends, keyed by the first result buffer.
+    pub(super) batches: HashMap<ValueId, u8>,
     pub(super) loops: HashMap<RegionId, Counted>,
     /// The buffer each such loop's write answers, which needs no asking.
     pub(super) written: HashSet<ValueId>,
 }
 
-pub(super) fn reserved(source: &Program, plain: &dyn Fn(ShapeId) -> bool) -> Reserved {
+pub(super) fn reserved(
+    source: &Program,
+    plain: impl Fn(ShapeId) -> bool,
+    batches: bool,
+) -> Reserved {
     let mut found = Reserved::default();
     for body in source.functions().iter().filter_map(Function::body) {
         for (op, _) in source.walk_within(body) {
@@ -53,7 +59,88 @@ pub(super) fn reserved(source: &Program, plain: &dyn Fn(ShapeId) -> bool) -> Res
             }
         }
     }
+    // Forest scratch buffers and arena cells have their own growth rules.
+    if batches {
+        found.batches(source, plain);
+    }
     found
+}
+
+/// A run may share one capacity check if every intermediate buffer goes
+/// straight to the next append. Only scalar calculations may intervene.
+/// Limit each reservation to 255 extra elements even on small targets.
+impl Reserved {
+    fn batches(&mut self, source: &Program, plain: impl Fn(ShapeId) -> bool) {
+        let mut facts = None;
+        for region in source.regions.ids() {
+            let append = |op: &&Op| matches!(op, Op::BufferAppend { .. });
+            if source.ops(region).iter().filter(append).nth(1).is_none() {
+                continue;
+            }
+            let (defs, uses) =
+                facts.get_or_insert_with(|| (source.definitions(), source.use_counts()));
+            let mut run = Vec::new();
+            for (op, results) in source.walk(region) {
+                let Op::BufferAppend { operands, shape } = *op else {
+                    if !scalar_step(op) {
+                        run.clear();
+                    }
+                    continue;
+                };
+                let args = source.values(operands);
+                if let Some(&(previous, start, len, earlier)) = run.last()
+                    && (run.len() == usize::from(u8::MAX)
+                        || shape != earlier
+                        || args[0] != previous
+                        || args[1] != start
+                        || uses[args[0].index()] != 1
+                        || uses[args[1].index()] != 1
+                        || !successor(source, defs, args[2], len))
+                {
+                    run.clear();
+                }
+                if !plain(shape) || self.written.contains(&results[0]) {
+                    run.clear();
+                    continue;
+                }
+                run.push((results[0], results[1], args[2], shape));
+                if run.len() >= 2 {
+                    let count = u8::try_from(run.len()).expect("bounded run");
+                    self.batches.insert(run[0].0, count);
+                    self.written.insert(results[0]);
+                }
+            }
+        }
+    }
+}
+
+const fn scalar_step(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Constant { .. }
+            | Op::Binary {
+                op: Binary::Add,
+                ..
+            }
+    )
+}
+
+fn successor(
+    source: &Program,
+    defs: &super::definitions::Definitions<'_>,
+    value: ValueId,
+    len: ValueId,
+) -> bool {
+    let Some(Op::Binary {
+        op: Binary::Add,
+        left,
+        right,
+    }) = defs.op(value)
+    else {
+        return false;
+    };
+    let step = |x, y| x == len && matches!(defs.op(y), Some(Op::Constant { value: 1 }));
+    source.class(value) == Class::Word && (step(left, right) || step(right, left))
 }
 
 const fn nests(op: &Op) -> bool {
