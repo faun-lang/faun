@@ -1694,3 +1694,60 @@ fn branches_on_the_new_interval_in_one_pass() {
         }
     }
 }
+
+fn choice(index: u64, width: u16, traced: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    let note = p.external("note", &[], Returns::Values(&[]));
+    p.define(main, |b, _| {
+        let ty = Class::fixed(width);
+        let held = opaque(b, index);
+        let key = b.convert(Class::fixed(2), held);
+        let answers = [11, 4, 0, 9].map(|x| b.constant(ty, x));
+        let [zero, one, two] = [0, 1, 2].map(|n| b.constant(Class::Word, n));
+        let first = b.compare(Relation::Equal, key, zero);
+        let value = b.if_(
+            first,
+            &[ty],
+            |b| b.yield_(&answers[..1]),
+            |b| {
+                if traced {
+                    b.call(note, &[]);
+                }
+                let second = b.compare(Relation::Equal, key, one);
+                let value = b.if_(
+                    second,
+                    &[ty],
+                    |b| b.yield_(&answers[1..2]),
+                    |b| {
+                        let third = b.compare(Relation::Equal, key, two);
+                        let value = b.if_(
+                            third,
+                            &[ty],
+                            |b| b.yield_(&answers[2..3]),
+                            |b| b.yield_(&answers[3..]),
+                        );
+                        b.yield_(&value);
+                    },
+                );
+                b.yield_(&value);
+            },
+        );
+        let answer = b.convert(Class::Word, value[0]);
+        b.ret(&[answer]);
+    });
+    p
+}
+
+#[test]
+fn packs_only_pure_choices_that_fit_a_word() {
+    for index in 0..4 {
+        for width in [1, 4] {
+            let held = settled(&choice(index, width, false));
+            assert_eq!(count(&held, is_if), 0);
+        }
+    }
+    let wide = settled(&choice(1, 8, false));
+    assert!(count(&wide, is_if) > 0);
+    let traced = optimize(&choice(0, 4, true));
+    assert_eq!(count(&traced, |op| matches!(op, Op::Call { .. })), 1);
+}

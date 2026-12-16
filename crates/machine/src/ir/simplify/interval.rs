@@ -88,7 +88,7 @@ impl Wrote<'_> {
         }
     }
 
-    fn just_yields(&self, region: RegionId, nested: bool) -> Option<ValueId> {
+    pub(super) fn just_yields(&self, region: RegionId, nested: bool) -> Option<ValueId> {
         let end = self.source.region(region).terminator?;
         let &[value] = self.source.values(end.values) else {
             return None;
@@ -100,7 +100,7 @@ impl Wrote<'_> {
             match op {
                 Op::Constant { .. }
                 | Op::Compare {
-                    relation: Relation::Less,
+                    relation: Relation::Less | Relation::Equal,
                     ..
                 } => {}
                 Op::If { .. } if nested && results == [value] => {}
