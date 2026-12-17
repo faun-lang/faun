@@ -82,6 +82,43 @@ pub struct Float {
 }
 
 impl Float {
+    /// Positive finite patterns and +0 are ordered as unsigned integers.
+    /// Rounding preserves order. Subtraction and division reverse the
+    /// second operand, and neither may cross the edge of this domain.
+    pub(crate) fn nonnegative(self, args: &[crate::Bounds]) -> Option<crate::Bounds> {
+        use Operation::{Add, Div, Mul, Sqrt, Sub};
+        let infinity = match self.format {
+            Format::Binary32 => u64::from(f32::INFINITY.to_bits()),
+            Format::Binary64 => f64::INFINITY.to_bits(),
+        };
+        if args
+            .iter()
+            .any(|a| a.is_nothing() || a.high.is_none_or(|h| h >= infinity))
+        {
+            return None;
+        }
+        let (low, high) = match (self.operation, args) {
+            (Add | Mul, [a, b]) => (
+                self.calculate(&[a.low, b.low]),
+                self.calculate(&[a.high?, b.high?]),
+            ),
+            (Sub, [a, b]) if a.low >= b.high? => (
+                self.calculate(&[a.low, b.high?]),
+                self.calculate(&[a.high?, b.low]),
+            ),
+            (Div, [a, b]) if b.low > 0 => (
+                self.calculate(&[a.low, b.high?]),
+                self.calculate(&[a.high?, b.low]),
+            ),
+            (Sqrt, [a]) => (self.calculate(&[a.low]), self.calculate(&[a.high?])),
+            _ => return None,
+        };
+        (high < infinity).then_some(crate::Bounds {
+            low,
+            high: Some(high),
+        })
+    }
+
     /// The pattern it answers for these, each taken as a pattern of the
     /// format: bits above the format's are not part of one.
     ///
@@ -162,6 +199,41 @@ impl std::fmt::Display for Float {
 #[cfg(test)]
 mod tests {
     use super::{Float, Format, Operation};
+
+    #[test]
+    fn pattern_intervals_exclude_negative_zero_and_nonfinite_values() {
+        use crate::Bounds;
+        for format in [Format::Binary32, Format::Binary64] {
+            let sign = 1u64 << (format.bits() - 1);
+            let infinity = match format {
+                Format::Binary32 => u64::from(f32::INFINITY.to_bits()),
+                Format::Binary64 => f64::INFINITY.to_bits(),
+            };
+            let sum = Float {
+                operation: Operation::Add,
+                format,
+            };
+            let zero = Bounds::at(0);
+            let tiny = Bounds::at(1);
+            for bits in [sign, sign + 1, infinity, infinity + 1, sign | infinity] {
+                assert_eq!(sum.nonnegative(&[zero, Bounds::at(bits)]), None);
+            }
+            let largest = Bounds::at(infinity - 1);
+            assert_eq!(sum.nonnegative(&[largest, largest]), None);
+            assert_eq!(sum.nonnegative(&[tiny, tiny]), Some(Bounds::at(2)));
+            let sub = Float {
+                operation: Operation::Sub,
+                format,
+            };
+            assert_eq!(sub.nonnegative(&[tiny, tiny]), Some(zero));
+            assert_eq!(sub.nonnegative(&[zero, tiny]), None);
+            let div = Float {
+                operation: Operation::Div,
+                format,
+            };
+            assert_eq!(div.nonnegative(&[tiny, zero.or(tiny)]), None);
+        }
+    }
 
     #[test]
     fn matches_host_float_rounding() {

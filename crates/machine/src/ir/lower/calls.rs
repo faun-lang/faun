@@ -15,6 +15,21 @@ enum DroppedStart {
 }
 
 impl Lowering<'_> {
+    // A float instruction produces a full word. Keep any tighter
+    // interval proved for its bit pattern without masking the result.
+    fn float_result(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        result: ValueId,
+    ) -> ReturnValue<LoweredValue> {
+        let value = match self.width(expr) {
+            class @ Class::Bounded(_) => b.fit_word(class, result),
+            _ => result,
+        };
+        ReturnValue::Value(LoweredValue::One(value))
+    }
+
     /// The value of the next local, `binding`, which the expressions of
     /// `later` may read.
     pub(super) fn bound(
@@ -203,7 +218,8 @@ impl Lowering<'_> {
             }
             Callee::Float(float) => {
                 let args = self.call_arguments(function, arguments, locals);
-                return ReturnValue::Value(LoweredValue::One(b.float(*float, &args)));
+                let result = b.float(*float, &args);
+                return self.float_result(b, expr, result);
             }
             &Callee::Detected { float, fallback } => {
                 let args = self.call_arguments(function, arguments, locals);
@@ -225,7 +241,8 @@ impl Lowering<'_> {
             }
             &Callee::WideFloat(routine) => {
                 let args = self.call_arguments(function, arguments, locals);
-                return ReturnValue::Value(LoweredValue::One(b.call(routine, &args)[0]));
+                let result = b.call(routine, &args)[0];
+                return self.float_result(b, expr, result);
             }
             &Callee::Count(count, plan) => {
                 let args = self.call_arguments(function, arguments, locals);

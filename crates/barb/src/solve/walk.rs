@@ -958,15 +958,23 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 high: Some(greatest),
             });
         }
-        // A machine float operation can return any bit pattern of its format.
-        if let Some(FloatBounds { pattern, slots }) = float {
+        // Recognized arithmetic has IEEE semantics even when its reference
+        // body was analyzed with wider arguments. Keep the full format
+        // for unknown inputs, including every possible NaN payload.
+        if let Some(FloatBounds {
+            operation,
+            pattern,
+            slots,
+        }) = float
+        {
+            let finite = operation.nonnegative(&stored);
             for &slot in slots {
                 self.found.built.push(SlotBounds {
                     slot,
-                    bounds: *pattern,
+                    bounds: finite.unwrap_or(*pattern),
                 });
             }
-            computed = computed.or(*pattern);
+            computed = finite.unwrap_or_else(|| computed.or(*pattern));
         }
         if after == Continuation::Resume
             && let Some(ArithmeticRecognition {
