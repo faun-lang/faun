@@ -222,11 +222,13 @@ impl Facts {
     /// Whether every execution of the difference fits without saturation.
     #[must_use]
     pub fn is_exact_difference(&self, id: ExprId) -> bool {
-        self.ranges
-            .exact_differences
-            .get(id.index())
-            .copied()
-            .unwrap_or(false)
+        self.ranges.omitted.get(id.index()) == Some(&Some(super::solve::Check::Subtraction))
+    }
+
+    /// Whether every execution replaces an element within the sequence.
+    #[must_use]
+    pub fn replacement_in_bounds(&self, id: ExprId) -> bool {
+        self.ranges.omitted.get(id.index()) == Some(&Some(super::solve::Check::Replacement))
     }
 
     /// Whether the function, of two sequences, returns the same with their

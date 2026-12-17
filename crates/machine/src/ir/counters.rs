@@ -76,6 +76,7 @@ struct Pair {
     remaining: ValueId,
     done: Option<usize>,
     position: Option<Position>,
+    base: Option<(ValueId, Class)>,
 }
 
 #[derive(Clone, Copy)]
@@ -104,6 +105,8 @@ struct Paired {
     /// Each step of a count left, which goes.
     steps: Vec<bool>,
     rising: HashMap<ValueId, ValueId>,
+    indices: HashMap<ValueId, ValueId>,
+    strides: HashMap<ValueId, ValueId>,
     /// Each constant read only by steps and tests that go, which goes too.
     unread: Vec<bool>,
     /// Each comparison of a count done with where it ends, made where the
@@ -120,6 +123,8 @@ impl Paired {
             tests: HashMap::default(),
             steps: vec![false; source.values_count()],
             rising: HashMap::default(),
+            indices: HashMap::default(),
+            strides: HashMap::default(),
             unread: vec![false; source.values_count()],
             below: vec![false; source.values_count()],
         };
@@ -139,7 +144,10 @@ impl Paired {
                 initial: source.values(initial),
                 rounds: continues(source, body),
             };
-            let pairs = reading.pairs(&mut paired);
+            let mut pairs = reading.pairs(&mut paired);
+            if let [pair] = pairs.as_mut_slice() {
+                pair.base = reading.stride(*pair, &mut paired);
+            }
             if !pairs.is_empty() {
                 paired.loops.insert(body, pairs);
             }
@@ -210,6 +218,7 @@ impl Reading<'_> {
                 remaining: params[left],
                 done,
                 position,
+                base: None,
             };
             self.answer_below(pair, &tests, paired);
             for test in tests {
@@ -225,6 +234,88 @@ impl Reading<'_> {
             pairs.push(pair);
         }
         pairs
+    }
+
+    /// Reuse the discarded countdown for base + counter * stride.
+    /// The counter starts at zero and advances exactly once per round.
+    /// A dynamic stride saves a multiply, while a constant may already fit
+    /// the addressing mode. Keep both operands outside the loop.
+    fn stride(&self, pair: Pair, paired: &mut Paired) -> Option<(ValueId, Class)> {
+        let at = pair.done?;
+        if pair.position.is_some()
+            || self.rounds.len() != 1
+            || !self.is_zero(self.initial[at])
+            || !self.is_exact(at)
+            || self.stepped(at, Binary::Add) != Some(1)
+        {
+            return None;
+        }
+        let source = self.source;
+        let body = division::backedge(source, self.body)?;
+        for (op, results) in source.walk(body) {
+            let Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            } = *op
+            else {
+                continue;
+            };
+            let index = results[0];
+            for (product, base) in [(left, right), (right, left)] {
+                let Some(step) = self.factor(at, product, base, index) else {
+                    continue;
+                };
+                paired.steps[product.index()] = true;
+                paired.indices.insert(index, pair.remaining);
+                paired.strides.insert(self.rounds[0][pair.left], step);
+                // Only the low bits are needed. The last advance can go
+                // past the index bound, but its value is never read.
+                let class = source
+                    .class(index)
+                    .width()
+                    .map_or(Class::Word, Class::fixed);
+                return Some((base, class));
+            }
+        }
+        None
+    }
+
+    fn factor(
+        &self,
+        at: usize,
+        product: ValueId,
+        base: ValueId,
+        index: ValueId,
+    ) -> Option<ValueId> {
+        let source = self.source;
+        let params = source.values(source.region(self.body).params);
+        let Op::Binary {
+            op: Binary::Mul,
+            left,
+            right,
+        } = self.definitions.op(product)?
+        else {
+            return None;
+        };
+        let step = if left == params[at] {
+            right
+        } else if right == params[at] {
+            left
+        } else {
+            return None;
+        };
+        let fits = |v| source.class(v).fits(Class::Word, source.word());
+        let outside =
+            |v| !params.contains(&v) && !source.walk_within(self.body).any(|(_, r)| r.contains(&v));
+        (self.uses[product.index()] == 1
+            && self.constant(step).is_none()
+            && [base, step, product, index].into_iter().all(fits)
+            && matches!(source.class(product), Class::Bounded(_))
+            && !source.class(product).wraps()
+            && outside(step)
+            && outside(base))
+        .then_some(step)
     }
 
     fn can_project(&self, left: usize, done: Option<usize>, position: Option<Position>) -> bool {
@@ -541,7 +632,8 @@ impl Pass for Counters {
             }
             Op::Constant { .. } if self.paired.unread[results[0].index()] => true,
             Op::Binary {
-                op: Binary::Monus, ..
+                op: Binary::Monus | Binary::Add,
+                ..
             } => self.position(rebuild, b, results[0]),
             Op::Binary { right, .. } if self.paired.rising.contains_key(&results[0]) => {
                 let done = self.ending[&self.paired.rising[&results[0]]].done;
@@ -565,13 +657,28 @@ impl Pass for Counters {
         let Some(Some(dropped)) = self.loops.last() else {
             return false;
         };
-        b.continue_(&kept(&rebuild.args(terminator.values), dropped));
+        let mut next = rebuild.args(terminator.values);
+        // Advance after the last use of the old index so the register is free.
+        for (value, step) in next
+            .iter_mut()
+            .zip(rebuild.source().values(terminator.values))
+        {
+            if let Some(&stride) = self.paired.strides.get(step) {
+                *value = b.binary(Binary::Add, *value, rebuild.value(stride));
+            }
+        }
+        b.continue_(&kept(&next, dropped));
         true
     }
 }
 
 impl Counters {
     fn position(&self, rebuild: &Rebuild<'_>, b: &mut Builder, result: ValueId) -> bool {
+        if let Some(&slot) = self.paired.indices.get(&result) {
+            let index = b.convert(rebuild.source().class(result), rebuild.value(slot));
+            rebuild.stands_for(result, index);
+            return true;
+        }
         let Some(&Projection { left, base }) = self.positions.get(&result) else {
             return false;
         };
@@ -705,7 +812,11 @@ impl Counters {
         let left = before[pair.left];
         self.start_pair(rebuild, b, pair, left, pair.remaining);
         if let Some(done) = pair.done {
-            dropped[pair.left] = true;
+            if let Some((base, class)) = pair.base {
+                before[pair.left] = b.convert(class, rebuild.value(base));
+            } else {
+                dropped[pair.left] = true;
+            }
             (pair, ending(b, before[done], left))
         } else {
             before[pair.left] = b.constant(b.class(left).down_to_zero(), 0);

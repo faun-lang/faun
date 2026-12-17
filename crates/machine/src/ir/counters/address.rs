@@ -1,4 +1,4 @@
-//! Carry the address read and written at a unit counter through the loop.
+//! Carry addresses in place of counters used only to reach memory.
 
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
@@ -33,8 +33,9 @@ pub(in crate::ir) fn plan(source: &Program) -> Option<impl Pass> {
             initial: source.values(initial),
             rounds: continues(source, body),
         };
-        if let Some(cursor) = LoopRead::of(&reading).cursor() {
-            cursors.insert(body, cursor);
+        let found = LoopRead::of(&reading).cursors();
+        if !found.is_empty() {
+            cursors.insert(body, found);
         }
     }
     (!cursors.is_empty()).then_some(Carry {
@@ -161,7 +162,12 @@ struct Cursor {
     base: Base,
     slots: Slots,
     dead: Set<ValueId>,
-    end: End,
+    step: Step,
+}
+
+enum Step {
+    Counted(End),
+    By(ValueId),
 }
 
 struct End {
@@ -247,44 +253,67 @@ impl<'a> LoopRead<'a> {
             .collect()
     }
 
-    fn cursor(&self) -> Option<Cursor> {
-        if self.has_call || self.loads.is_empty() || self.stores.is_empty() {
-            return None;
+    fn cursors(&self) -> Vec<Cursor> {
+        if self.has_call || self.loads.is_empty() {
+            return Vec::new();
         }
-        let params = self
-            .reading
-            .source
-            .values(self.reading.source.region(self.reading.body).params);
-        params.iter().enumerate().find_map(|(at, &index)| {
-            if self.reading.stepped(at, Binary::Add) != Some(1) {
-                return None;
-            }
-            let (base, slots) = self.shared_slots(index)?;
-            // Replacing all loop state leaves a single recurrence.
-            if !params.iter().all(|&param| {
-                param == index
-                    || self.invariant.contains(&param)
-                        && base.terms.iter().any(|&(term, _)| term == param)
-            }) {
-                return None;
-            }
-            let (dead, end) = self.replaced(at, index, &base, &slots)?;
-            Some(Cursor {
-                at,
-                base,
-                slots,
-                dead,
-                end,
+        let p = self.reading.source;
+        let params = p.values(p.region(self.reading.body).params);
+        params
+            .iter()
+            .enumerate()
+            .filter_map(|(at, &index)| {
+                let (base, slots) = self.shared_slots(index)?;
+                let (dead, step) = self.replaced(at, index, &base, &slots)?;
+                Some(Cursor {
+                    at,
+                    base,
+                    slots,
+                    dead,
+                    step,
+                })
             })
-        })
+            .collect()
+    }
+
+    // A second index need not control the loop. Its step can be zero or
+    // variable because no exit test compares the resulting addresses.
+    fn stride(&self, at: usize, index: ValueId) -> Option<ValueId> {
+        let [round] = self.reading.rounds.as_slice() else {
+            return None;
+        };
+        let Op::Binary {
+            op: Binary::Add,
+            left,
+            right,
+        } = self.reading.definitions.op(round[at])?
+        else {
+            return None;
+        };
+        let by = if left == index {
+            right
+        } else if right == index {
+            left
+        } else {
+            return None;
+        };
+        let p = self.reading.source;
+        let fits = |v| p.class(v).fits(Class::Word, p.word());
+        (!self.local.contains(&by) && fits(index) && fits(round[at]) && fits(by)).then_some(by)
     }
 
     fn shared_slots(&self, index: ValueId) -> Option<(Base, Slots)> {
         let mut groups = Map::default();
         self.group(index, &mut groups);
+        // A single base plus a power-of-two scale may already fit a load.
         groups
             .into_iter()
-            .filter(|(base, slots)| !base.terms.is_empty() && slots.shares_slot())
+            .filter(|(base, slots)| {
+                !base.terms.is_empty()
+                    && (slots.shares_slot()
+                        || self.stores.is_empty()
+                            && (base.terms.len() > 1 || !base.stride.is_power_of_two()))
+            })
             .max_by(|(base, slots), (other, more)| {
                 (slots.len(), base.stride, &base.terms).cmp(&(
                     more.len(),
@@ -430,7 +459,7 @@ impl<'a> LoopRead<'a> {
         index: ValueId,
         base: &Base,
         slots: &Slots,
-    ) -> Option<(Set<ValueId>, End)> {
+    ) -> Option<(Set<ValueId>, Step)> {
         let mut reads = Map::<ValueId, usize>::default();
         let mut dead = Set::default();
         for (accesses, group) in [(&self.loads, &slots.loads), (&self.stores, &slots.stores)] {
@@ -448,13 +477,16 @@ impl<'a> LoopRead<'a> {
         {
             return None;
         }
-        let all = reads.get(&index).copied().unwrap_or(0) + self.reading.rounds.len() + 1;
-        if all != self.reading.uses[index.index()] {
-            return None;
-        }
-        let end = self.end(index, base)?;
+        let used = reads.get(&index).copied().unwrap_or(0) + self.reading.rounds.len();
+        let step = match self.reading.uses[index.index()].checked_sub(used)? {
+            0 => Step::By(self.stride(at, index)?),
+            1 if self.reading.stepped(at, Binary::Add) == Some(1) => {
+                Step::Counted(self.end(index, base)?)
+            }
+            _ => return None,
+        };
         dead.extend(self.reading.rounds.iter().map(|round| round[at]));
-        Some((dead, end))
+        Some((dead, step))
     }
 
     fn forget(&self, value: ValueId, reads: &mut Map<ValueId, usize>, dead: &mut Set<ValueId>) {
@@ -503,14 +535,16 @@ impl<'a> LoopRead<'a> {
 }
 
 struct Carry {
-    cursors: Map<RegionId, Cursor>,
-    open: Vec<Option<Open>>,
+    cursors: Map<RegionId, Vec<Cursor>>,
+    open: Vec<Open>,
 }
 
 struct Open {
-    body: RegionId,
+    at: usize,
+    slots: Slots,
+    dead: Set<ValueId>,
     address: ValueId,
-    end: ValueId,
+    end: Option<End>,
     step: ValueId,
     addresses: Map<u64, ValueId>,
 }
@@ -521,35 +555,44 @@ impl Pass for Carry {
             self.loop_(rebuild, b, initial, body, results);
             return true;
         }
-        for open in self.open.iter().rev().flatten() {
-            let cursor = &self.cursors[&open.body];
+        for open in &self.open {
             if results
                 .first()
-                .is_some_and(|value| cursor.dead.contains(value))
+                .is_some_and(|value| open.dead.contains(value))
             {
                 return true;
             }
-            if results == [cursor.end.test] {
-                let test = b.compare(Relation::Equal, open.address, open.end);
+            if let Some(end) = &open.end
+                && results == [end.test]
+            {
+                let test = b.compare(Relation::Equal, open.address, end.limit);
                 rebuild.stands_for(results[0], test);
                 return true;
             }
-            if open.access(rebuild, b, cursor, op, results) {
+            if open.access(rebuild, b, op, results) {
                 return true;
             }
         }
         false
     }
 
-    fn exit(&mut self, _: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
-        let Some(Some(open)) = self.open.last() else {
-            return false;
-        };
-        if terminator.exit != Exit::Continue {
+    fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
+        if self.open.is_empty() || terminator.exit != Exit::Continue {
             return false;
         }
-        let next = b.binary(Binary::Add, open.address, open.step);
-        b.continue_(&[next]);
+        let values: Vec<_> = rebuild
+            .source()
+            .values(terminator.values)
+            .iter()
+            .enumerate()
+            .map(|(i, &value)| {
+                self.open.iter().find(|open| open.at == i).map_or_else(
+                    || rebuild.value(value),
+                    |open| b.binary(Binary::Add, open.address, open.step),
+                )
+            })
+            .collect();
+        b.continue_(&values);
         true
     }
 }
@@ -563,10 +606,8 @@ impl Carry {
         body: RegionId,
         results: &[ValueId],
     ) {
-        let Some(cursor) = self.cursors.get(&body) else {
-            self.open.push(None);
+        let Some(cursors) = self.cursors.remove(&body) else {
             rebuild.copy(b, Op::Loop { initial, body }, results, self);
-            self.open.pop();
             return;
         };
         let before = started(rebuild, b, initial, body);
@@ -579,24 +620,21 @@ impl Carry {
                 .position(|&param| param == value)
                 .map_or_else(|| rebuild.value(value), |at| before[at])
         };
-        let base = cursor.base.invariant(b, entry);
-        let address = cursor.base.address(b, base, before[cursor.at]);
-        let end = cursor
-            .base
-            .address(b, base, rebuild.value(cursor.end.limit));
-        let step = b.constant(Class::Word, cursor.base.stride);
-        let fresh = b.loop_(&[address], &rebuild.classes(results), |b, params| {
-            let address = params[0];
-            let addresses = self.cursors[&body].slots.addresses(b, address);
-            self.open.push(Some(Open {
-                body,
-                address,
-                end,
-                step,
-                addresses,
-            }));
-            rebuild.region(b, body, &before, self);
-            self.open.pop();
+        let mut initial = before.clone();
+        // Candidate loops have no nested loops, so only one can be open.
+        for cursor in cursors {
+            let at = cursor.at;
+            let open = cursor.start(b, entry, before[at]);
+            initial[open.at] = open.address;
+            self.open.push(open);
+        }
+        let fresh = b.loop_(&initial, &rebuild.classes(results), |b, params| {
+            for open in &mut self.open {
+                open.address = params[open.at];
+                open.addresses = open.slots.addresses(b, open.address);
+            }
+            rebuild.region(b, body, params, self);
+            self.open.clear();
         });
         for (&was, now) in results.iter().zip(fresh) {
             rebuild.stands_for(was, now);
@@ -604,22 +642,38 @@ impl Carry {
     }
 }
 
+impl Cursor {
+    fn start(self, b: &mut Builder, entry: impl Fn(ValueId) -> ValueId, index: ValueId) -> Open {
+        let base = self.base.invariant(b, &entry);
+        let address = self.base.address(b, base, index);
+        let (end, step) = match self.step {
+            Step::Counted(mut end) => {
+                end.limit = self.base.address(b, base, entry(end.limit));
+                (Some(end), b.constant(Class::Word, self.base.stride))
+            }
+            Step::By(by) => (None, scale(b, entry(by), self.base.stride)),
+        };
+        Open {
+            at: self.at,
+            slots: self.slots,
+            dead: self.dead,
+            address,
+            end,
+            step,
+            addresses: Map::default(),
+        }
+    }
+}
+
 impl Open {
-    fn access(
-        &self,
-        rebuild: &Rebuild<'_>,
-        b: &mut Builder,
-        cursor: &Cursor,
-        op: Op,
-        results: &[ValueId],
-    ) -> bool {
+    fn access(&self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         match op {
             Op::Load {
                 width,
                 address,
                 offset,
             } => {
-                let Some(slot) = cursor.slots.loads.get(&Access { address, offset }) else {
+                let Some(slot) = self.slots.loads.get(&Access { address, offset }) else {
                     return false;
                 };
                 let class = rebuild.source().class(results[0]);
@@ -633,7 +687,7 @@ impl Open {
                 offset,
                 value,
             } => {
-                let Some(slot) = cursor.slots.stores.get(&Access { address, offset }) else {
+                let Some(slot) = self.slots.stores.get(&Access { address, offset }) else {
                     return false;
                 };
                 let address = self.addresses[&slot.address_offset];

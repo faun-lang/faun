@@ -504,6 +504,40 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
+    fn selection(&mut self, level: Var, on: Var, arms: &[Arm]) {
+        let Some(Defined::Operation(Operation::LessThan { .. }, a, b)) = self.defined[on] else {
+            return;
+        };
+        let Some(tags) = self.implied[on].as_ref() else {
+            return;
+        };
+        // compared records the true and false outcomes in that order.
+        let [(yes, _), (no, _)] = tags.as_slice() else {
+            return;
+        };
+        let mut min = true;
+        let mut max = true;
+        for arm in arms {
+            let (Test::Tag(tag), Kind::Copy(from)) = (arm.test, &arm.body.tail.kind) else {
+                return;
+            };
+            let (smaller, larger) = if *yes == Bounds::at(tag) {
+                (a, b)
+            } else if *no == Bounds::at(tag) {
+                (b, a)
+            } else {
+                return;
+            };
+            min &= *from == smaller;
+            max &= *from == larger;
+        }
+        if min || max {
+            for arg in [a, b] {
+                self.between(level, arg, max.then_some(0), min.then_some(0));
+            }
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one arm for each kind of term a statement relates to its operands"
@@ -591,6 +625,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     _ => {}
                 }
             }
+            Kind::Match { on, arms, .. } if D::DIRECT_FACTS => self.selection(level, *on, arms),
             Kind::Const { .. } | Kind::Match { .. } => {}
         }
     }
@@ -896,6 +931,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
         if D::DIRECT_FACTS && !computed.is_nothing() {
             computed = self.direct_result(arithmetic, call.recognition.sequence, args, computed);
             computed = self.grid_result(arithmetic, call.recognition.sequence, args, computed);
+            if call.recognition.sequence == Some(SequenceOperation::Replace) {
+                let (list, index) = (args[0], args[1]);
+                let within = self.difference(index, list) < 0 || self.below_product(index, list);
+                self.found.written.push(RecordedBounds::Check {
+                    expr: self.site,
+                    omitted: within.then_some(super::Check::Replacement),
+                });
+            }
         }
         // A remainder is below its divisor, so `n % 2^64` fits in a word.
         if matches!(
@@ -1419,9 +1462,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 &[left, right],
             ) if !self.plan.extent_lengths.is_empty() => {
                 let least = self.neighbour_difference(left, right);
-                self.found.written.push(RecordedBounds::Difference {
+                self.found.written.push(RecordedBounds::Check {
                     expr: self.site,
-                    exact: least.is_some(),
+                    omitted: least.map(|_| super::Check::Subtraction),
                 });
                 bounds_of(least, None)
             }
