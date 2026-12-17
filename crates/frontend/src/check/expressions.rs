@@ -747,16 +747,15 @@ impl Checker<'_> {
                 });
                 Ok(ty)
             }
-            // Postfixes bind first: `-x.abs()` means `-(x.abs())`.
+            // Postfixes bind first: `-x.abs()` means `-(x.abs())`. A
+            // function's call, `-f(x)` or a value's `-n`, has no other
+            // reading.
             h::ExprKind::Unary(operator, value) => {
                 let name = unary_member(*operator);
                 let method = self.method_symbol(module, expression.span, name)?;
                 if matches!(
                     value.kind,
-                    h::ExprKind::Method(..)
-                        | h::ExprKind::Call(..)
-                        | h::ExprKind::Member(..)
-                        | h::ExprKind::Try(..)
+                    h::ExprKind::Method(..) | h::ExprKind::Member(..) | h::ExprKind::Try(..)
                 ) {
                     self.work
                         .prefixes

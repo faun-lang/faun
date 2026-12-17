@@ -4,5 +4,5 @@ error: `Nat` has no method `neg`
 4 | below(x) -> -x.abs()
   |             ^^^^^^^^
   |
-  = note: a call, a field and `?` bind tighter than `-`
+  = note: a method call, a field and `?` bind tighter than `-`
   = help: group the operand to apply `-` first: `(-x).f()`

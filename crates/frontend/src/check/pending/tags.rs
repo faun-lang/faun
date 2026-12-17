@@ -17,9 +17,15 @@ impl Checker<'_> {
         marks: Marks,
     ) -> Result<Vec<RequiredBound>, PassError> {
         let mut bounds: Vec<RequiredBound> = Vec::new();
+        let held = self.held_variables(marks.methods);
         for index in marks.methods..self.work.pending_methods.len() {
             let pending = self.work.pending_methods[index].clone();
-            if pending.resolved {
+            // A member waiting on a top-level value's type is no bound: the
+            // program's uses of the value decide it.
+            if pending.resolved
+                || self.is_held(pending.receiver, &held)
+                || self.is_held(pending.result, &held)
+            {
                 continue;
             }
             let owner = self.env.infer.resolve(pending.receiver);

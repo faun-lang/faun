@@ -28,10 +28,14 @@ variable is rejected until the signature's `where` has that member. In the
 body, `a.zero` reads the member of type variable `a`, so no parameter or
 local may be named as one of the signature's type variables.
 
-A signature can also choose a type that nothing else decides. An unsigned
-value's numeral stays generic, and is a `Nat` wherever a use leaves its
-type open. So `s = 200` under `s : U8` wraps where the unsigned `t = 200`
-does not: `t + t` is 400 and `s + s` is 144.
+A function is generic, and a value is not. A top-level definition with
+no parameters is a constant, built once
+([computation](computation.md#a-constant-is-evaluated-once)), so like a
+local it has one type at every use. Its uses across the program decide
+that type, and a numeral that no use decides takes its default. So with
+`byte : U8 -> U8`, `n = 200` used as `byte(n)` is a `U8` everywhere: `n +
+n` is 144, and a use of `n` as a `Nat` is rejected. A signature on the
+value states its type outright.
 
 A signature may write `_` for any part of a type it leaves to the clauses.
 The definition is then inferred as an unsigned one is, starting from what
@@ -256,6 +260,10 @@ with scope checked by the program and not by the type.
 - **2026-12-17:** a parameter or local named as a type variable of its
   definition's signature became an error. Before, the local hid the type
   variable, so `a.zero` read a field of the local.
+- **2026-12-17:** a top-level value became monomorphic, like a local, with
+  its type fixed by its uses across the program. Before, its numerals
+  stayed generic, so `t = 200` was a `U8` at one use and a `Nat` at
+  another.
 - **2026-12-17:** a method call whose receiver nothing decides stopped
   taking the method of the one type in scope that has it. In an unsigned
   definition it is a bound; elsewhere it is an error.

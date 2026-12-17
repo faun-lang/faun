@@ -26,6 +26,9 @@ impl<'a> Checker<'a> {
         let postponed = self.infer_unsigned(&definitions, &mut failures);
         self.check_requirements(&definitions, postponed, &mut failures);
         self.check_signatures(&definitions.unsigned, &mut failures);
+        if let Err(error) = self.settle_held() {
+            failures.add(error, &[], &[]);
+        }
         failures.finish()?;
         let facts = self.resolve_types(&definitions.methods);
         Ok((self.env, facts))
@@ -190,6 +193,9 @@ impl<'a> Checker<'a> {
             } else {
                 let parameters = (0..arity).map(|_| self.env.infer.fresh()).collect();
                 let arrow = Arrow::of_name(self.symbols.text(*name));
+                if arity == 0 && arrow == Arrow::Pure {
+                    self.work.held.insert(*name);
+                }
                 Ty::function(parameters, arrow, self.env.infer.fresh())
             };
             let scheme = Scheme {
@@ -318,6 +324,14 @@ impl<'a> Checker<'a> {
         for function in functions {
             let name = function.name;
             let ty = self.env.infer.resolve(monotypes[&name]);
+            if self.work.held.contains(&name)
+                && let View::Function(_, result) = ty.view()
+            {
+                // Resolved now, so later uses do not show through.
+                self.work
+                    .values
+                    .insert(name, self.env.infer.resolve(result));
+            }
             let mut scheme = self.generalize(&ty, fixed);
             let bounds = bounds.remove(&name).unwrap_or_default();
             // Quantify variables that occur only in bounds too.

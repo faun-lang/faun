@@ -566,6 +566,20 @@ impl Checker<'_> {
             .help("give the value a type in a signature")
     }
 
+    /// A member name for the numeral at `pending`, such as `two` for `2`.
+    fn numeral_word(&self, pending: &PendingMethod) -> &'static str {
+        const WORDS: [&str; 11] = [
+            "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        ];
+        self.work
+            .pending_numerals
+            .iter()
+            .find(|numeral| numeral.module == pending.module && numeral.span == pending.span)
+            .and_then(|numeral| usize::try_from(&numeral.magnitude).ok())
+            .and_then(|magnitude| WORDS.get(magnitude).copied())
+            .unwrap_or("value")
+    }
+
     pub(in crate::check) fn unbounded(&self, pending: &PendingMethod) -> PassError {
         let member = self.symbols.text(pending.name);
         let receiver = self.env.infer.resolve(pending.receiver);
@@ -599,30 +613,42 @@ impl Checker<'_> {
         // the numeral and its complete bound.
         if let (Some(operation), None) = (pending.numeral, pending.required_by) {
             let named = variable.unwrap_or("a");
-            let (what, needs, bound) = match operation {
-                NumeralOperation::Natural => (
-                    "a numeral",
-                    "this numeral needs",
-                    format!("{named}.from_nat : Nat -> Result({named}, e)"),
-                ),
-                NumeralOperation::Decimal => (
-                    "a decimal",
-                    "this decimal needs",
-                    format!("{named}.of_decimal : (Nat, Nat) -> {named}"),
-                ),
-                NumeralOperation::Negation => (
-                    "a negative numeral",
-                    "negating this numeral needs",
-                    format!("{named}.neg : {named} -> {named}"),
-                ),
+            let what = match operation {
+                NumeralOperation::Natural => "a numeral",
+                NumeralOperation::Decimal => "a decimal",
+                NumeralOperation::Negation => {
+                    let message = variable.map_or_else(
+                        || "this type variable cannot be a negative numeral".to_owned(),
+                        |variable| {
+                            format!("type variable `{variable}` cannot be a negative numeral")
+                        },
+                    );
+                    let bound = format!("{named}.neg : {named} -> {named}");
+                    return PassError::at(pending.module, pending.span, message)
+                        .label(format!("negating this numeral needs `{named}.{member}`"))
+                        .help(add_bound(&bound));
+                }
             };
             let message = variable.map_or_else(
                 || format!("this type variable cannot be {what}"),
                 |variable| format!("type variable `{variable}` cannot be {what}"),
             );
+            // A numeral is only ever a built-in number, whatever the
+            // signature's `where` says, so the honest way to a value of the
+            // variable's type is one the caller supplies.
+            let (note, example) = if operation == NumeralOperation::Decimal {
+                ("a decimal can only be `F32` or `F64`", "half")
+            } else {
+                (
+                    "a numeral can only be `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`",
+                    self.numeral_word(pending),
+                )
+            };
             return PassError::at(pending.module, pending.span, message)
-                .label(format!("{needs} `{named}.{member}`"))
-                .help(add_bound(&bound));
+                .note(note)
+                .help(format!(
+                    "take the value as a parameter, or require a member such as `{named}.{example} : {named}`"
+                ));
         }
         let error = PassError::at(pending.module, pending.span, message);
         // A signature bounds methods, never fields, so a bare read of a
