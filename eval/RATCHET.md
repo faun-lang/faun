@@ -12,11 +12,11 @@ tuning instruction placement. Multiply the saving per iteration by the
 iteration count. Look for the same pattern in other programs and
 keep the natural spelling fast.
 
-On x86-64 Linux, use the compiler under study and the
-[pinned benchmarks](#programs-from-faun-langbenchmarks) in Faun's Nix shell.
+On x86-64 Linux, use the compiler under study and a checkout of the
+[benchmarks](#programs-from-faun-langbenchmarks) beside this one.
 
 ```sh
-p="$FAUN_BENCHMARKS/suites/goose/sum/main.fn"
+p="../benchmarks/suites/plain-vs-expert/sum/main.fn"
 faun census --code -o code.json "$p" -- 1000000
 faun census -o heap.json "$p" -- 1000000
 faun emit barb "$p"
@@ -76,7 +76,7 @@ Use the [benchmarks repository](https://github.com/faun-lang/benchmarks)
 for full native runs. The ratchet covers selected workloads across
 targets. Record both compiler commits and the benchmarks commit. Keep
 the programs, inputs, machine and CPU fixed. Use the same benchmarks
-revision for both compilers even when Faun's flake pin is older.
+revision for both compilers.
 
 From a writable benchmarks checkout on x86-64 Linux, set `before` and
 `after` to full commit hashes available on faun-lang/faun. The following
@@ -119,7 +119,7 @@ the saving across repetitions from the cost of one computation.
 
 ## What is measured
 
-**The suite** is the programs `WORKLOADS` in [`eval/ratchet.py`](ratchet.py) names, each a `main.fn` beside a C twin `main.c`. The benchmarks, the benchmarks game's eight and MD5 and SHA-256, are read from [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks), as the next section says. The kernels are in [`eval/workloads`](workloads). They have no place there: they are small programs written for the ratchet, without floats where they can be, so that cc65 can build their twins and the programs fit the 6502, or round trips through this repository's example libraries (inflate, png, gzip, perft). Every program is plain Faun, written as one would teach the algorithm, and every twin is C as plain.
+**The suite** is the programs `WORKLOADS` in [`eval/ratchet.py`](ratchet.py) names, each a `main.fn` beside a C twin `main.c`. The benchmarks, the benchmarks game's eight and MD5 and SHA-256, are read from a checkout of [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks), as the next section says. The kernels are in [`eval/workloads`](workloads). They have no place there: they are small programs written for the ratchet, without floats where they can be, so that cc65 can build their twins and the programs fit the 6502, or round trips through this repository's example libraries (inflate, png, gzip, perft). Every program is plain Faun, written as one would teach the algorithm, and every twin is C as plain.
 
 **The probes** are in [`probes`](probes). Each shows one behaviour of the compiler: `main.fn` is a short program written the natural way, and `twin.fn` the workaround a library once used in its place, also in Faun, printing the same. Each takes its size as its one argument and prints a checksum of what it built, and `sizes` gives the size on each target it runs on, a line each, such as `x86_64-linux 100000`. The natural spelling is what is measured; the twin says how far the compiler has to go.
 
@@ -190,13 +190,11 @@ beside a word loop's loads, addressing and branches.
 
 ## Programs from faun-lang/benchmarks
 
-Benchmarks are written once, in faun-lang/benchmarks, where they are also measured against C, Rust and Go. Performance work in Faun compares against that repository's results as well as the ratchet. The flake's `benchmarks` input is a checkout of it, pinned in `flake.lock`; `nix flake update benchmarks` moves it to the newest commit on its main. The eval, test and default shells name the checkout in `FAUN_BENCHMARKS`, and `GAME` and `FORMATS` in `eval/ratchet.py` are the suites the programs sit in. Without the variable, the ratchet and the tests look for a checkout beside this one, at `../benchmarks`.
+Benchmarks are written once, in faun-lang/benchmarks, where they are also measured against C, Rust and Go. Performance work in Faun compares against that repository's results as well as the ratchet. The ratchet reads a checkout of it named in `FAUN_BENCHMARKS`, or beside this one at `../benchmarks`, and `GAME` and `FORMATS` in `eval/ratchet.py` are the suites the programs sit in. Nothing pins the checkout, and neither the tests nor any pull-request check reads it: the tests keep their own copies of the few benchmarks game programs they build, in `crates/cli/tests/benchmarks-game`. Record the benchmarks commit with a run.
 
 The twins are the C programs the benchmarks repository keeps beside its Faun programs: the benchmarks game's own, pidigits' on GMP as the game's is. On the 6502, cc65 builds none of the benchmarks game's twins, for want of floats, 64-bit integers and C99, and those cells have no C to compare against. On x86-64 all of them build, and on wasm32 all but those that link GMP or zlib, which there are none of there. On x86-64 gcc builds them with `-O3 -march=x86-64-v3 -ffp-contract=off`: the level Faun builds for, and no fused multiply-add the source does not write, so that a twin prints the same bits.
 
-Both compilers build the same programs, and a program either cannot build fails the run, as a wrong output does. A change to the compiler that breaks a program, such as a change of syntax, updates the program first: rewrite it, or remove it, on a branch of faun-lang/benchmarks, and pin the compiler's pull request to that branch's commit with `nix flake lock --override-input benchmarks github:faun-lang/benchmarks/COMMIT`. The tests and the ratchet both read the pinned commit.
-
-Removing syntax takes two compiler pull requests, since the incumbent must build every program too. The first accepts both the old spelling and the new; once it is merged, the programs in faun-lang/benchmarks move to the new spelling, which that compiler, now the incumbent, builds. The second removes the old spelling, once no program uses it. The ratchet has no special case for either.
+Both compilers build the same programs, and a program either cannot build fails the run, as a wrong output does. A change to the compiler that breaks a program, such as a change of syntax or a rename in the standard library, is measured against a checkout where the program is updated: rewrite it on a branch of faun-lang/benchmarks, or locally, and compare from there. The compiler's pull request does not wait on it, since its checks do not read the benchmarks; update them on their main once the change is merged. Both compilers read the same checkout, so a run across a removed spelling fails on whichever cannot build it; measure such a change on programs that avoid the spelling.
 
 ## Reading the report
 

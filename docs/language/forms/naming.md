@@ -12,18 +12,16 @@ Name a conversion by the source or destination type, unless the caller is
 choosing a particular way to lose information:
 
 - **`T.of_x(x) -> T`** builds a `T` from an `x`, always: `Int.of_nat`. Use
-  it for exact conversions. Some existing `of_` operations lose
-  information: the word types' `of_nat` wraps, and `F64.of_nat` and
-  `F64.of_int` round. Prefer `wrap` for new modular conversions.
+  it for exact conversions. Some floating-point `of_*` conversions round.
 - **`T.from_x(x) -> Result(T, …)`** builds a `T` from an `x` where one
   fits: `U8.from_nat`. Use it when a value must fit. It returns an `Err`
   that says why, and does not wrap or round.
 - **`t.to_x() -> X`** is an `X` from a `t`: `to_str`, `to_nat`. A new
-  numeric `to_*` preserves the numeric value. The older `U64.to_u8` and
-  `U64.to_u32` wrap.
+  numeric `to_*` preserves the numeric value.
 - **`T.wrap(x)`** is deliberate modular reduction, not clamping, rounding
   or an arbitrary bit mask. It is on the destination, so changing the
-  destination changes the modulus and not the spelling.
+  destination changes the modulus and not the spelling. Use `U8.wrap(256)`
+  to get `0`, or `U8.from_nat(256)` to get `Err(TooBig)` if it must fit.
 - **`to_nat` is an exact natural value,** never a clamp, a rounded
   approximation or an absolute value. The word types' `wrap` accepts any
   source that has one. `Int` has none, since a negative value has no exact

@@ -38,14 +38,12 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = "1"
 
 # The recognition tests name what a program holds by position, and write
-# Barb's table of the standard's float code. The sha256 benchmark's digests
-# are held to RustCrypto's.
+# Barb's table of the standard's float code.
 [dev-dependencies]
 faun-barb = { workspace = true, features = ["test-support"] }
 faun-machine = { workspace = true, features = ["test-support"] }
 libtest-mimic = "0.8"
 num-bigint.workspace = true
-sha2 = "0.10.9"
 
 # Each refused program is its own test, which libtest cannot list.
 [[test]]

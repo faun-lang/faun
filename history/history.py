@@ -10,9 +10,11 @@ counts the same instructions on any machine however busy it is. So this can
 run in CI, where a time would mean nothing. Memory does depend on the kind of
 machine, which is kept with it. The site's history page says what is counted.
 
-The programs, and how each is built and run, are the flake's `benchmarks`
-input, named in FAUN_BENCHMARKS. The counts are a file per compiler in
-target/counts, a checkout of this repository's `history` branch."""
+The programs, and how each is built and run, are a checkout of
+faun-lang/benchmarks named in FAUN_BENCHMARKS, or beside this one at
+../benchmarks. Nothing pins it: the History workflow clones its newest
+commit. The counts are a file per compiler in target/counts, a checkout of
+this repository's `history` branch."""
 
 import hashlib
 import inspect
@@ -31,7 +33,8 @@ FAUN = Path(__file__).resolve().parent.parent
 # bench.py builds into a folder of its own, which in a read-only checkout of
 # the benchmarks has to be somewhere else.
 os.environ.setdefault("BENCH_BUILD", str(FAUN / "target/history"))
-sys.path.append(os.environ["FAUN_BENCHMARKS"])
+BENCHMARKS = Path(os.environ.get("FAUN_BENCHMARKS", FAUN.parent / "benchmarks"))
+sys.path.append(str(BENCHMARKS))
 
 from bench import (  # noqa: E402
     BUILD,

@@ -1,21 +1,5 @@
 {
   "nodes": {
-    "benchmarks": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1797363697,
-        "narHash": "sha256-BbnAGuyD9hxy9UmM3OYLGuPE506UETxp/fI1aa32QCY=",
-        "owner": "faun-lang",
-        "repo": "benchmarks",
-        "rev": "6e320a47ea4660ddd1bac18905d81f027be56319",
-        "type": "github"
-      },
-      "original": {
-        "owner": "faun-lang",
-        "repo": "benchmarks",
-        "type": "github"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1782847225,
@@ -34,7 +18,6 @@
     },
     "root": {
       "inputs": {
-        "benchmarks": "benchmarks",
         "nixpkgs": "nixpkgs"
       }
     }
