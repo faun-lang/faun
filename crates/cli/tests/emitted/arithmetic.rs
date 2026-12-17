@@ -995,10 +995,11 @@ fn flat_grid(size: &str, index: &str, guard: &str) -> usize {
         &format!(
             "
         main!(host) -> (
-          width = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
-          height = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(5)
-          row = Nat.from_utf8(host.args.get(3).ok_or([])).ok_or(4)
-          column = Nat.from_utf8(host.args.get(4).ok_or([])).ok_or(1)
+          args = host.args!()
+          width = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+          height = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
+          row = Nat.from_utf8(args.get(3).ok_or([])).ok_or(4)
+          column = Nat.from_utf8(args.get(4).ok_or([])).ok_or(1)
           grid = List.repeat(U8.wrap(row), {size})
           value = if row < height & {guard} then grid.get({index}).ok_or(246) else 7
           host.exit!(value)
@@ -1032,8 +1033,9 @@ fn a_nested_walk_may_stop_early_but_must_stay_inside_the_grid() {
             &format!(
                 "
             main!(host) -> (
-              n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
-              m = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(4)
+              args = host.args!()
+              n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+              m = Nat.from_utf8(args.get(2).ok_or([])).ok_or(4)
               grid = List.range(n * n).map(|i| U8.wrap(i + m))
               sum = List.range(n).fold(0, |sum, i| List.range({limit}).fold(sum, |total, j|
                 total + grid.get(j * n + i).ok_or(246).to_nat()
@@ -1063,8 +1065,9 @@ fn alternating_grids_need_the_same_extent_on_every_round() {
             ))
 
             main!(host) -> (
-              n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
-              rounds = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(2)
+              args = host.args!()
+              n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+              rounds = Nat.from_utf8(args.get(2).ok_or([])).ok_or(2)
               a = List.range(n * {width}).map(|i| U8.wrap(i))
               b = List.range(n * n).map(|i| U8.wrap(i + 1))
               (answer, _) = List.range(rounds).fold((a, b), |pair, _| (
@@ -1097,8 +1100,9 @@ fn a_product_bounds_each_ordered_factor_in_one_direction() {
             &format!(
                 "
                 main!(host) -> (
-                  a = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
-                  b = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(5)
+                  args = host.args!()
+                  a = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+                  b = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
                   x = if {given} then (if {consequence} then 4 else 246) else 9
                   host.exit!(U8.wrap(x))
                 )
@@ -1126,8 +1130,9 @@ fn a_countdown_product_bounds_the_quotient_by_its_invariant_factor() {
             &format!(
                 "
                 main!(host) -> (
-                  w = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
-                  h = host.args.len() % 18
+                  args = host.args!()
+                  w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+                  h = args.len() % 18
                   cells = List.range({length}).map(|i| if i / w <= 17 then i else 246)
                   host.println!(cells.to_str())
                   host.exit!(0)
