@@ -1,0 +1,8 @@
+error: `Box` has no field `x`
+ --> a_field_is_read_through_a_constructor_named_like_its_type.fn:4:12
+  |
+4 | x_of(b) -> b.x
+  |            ^^^
+  |
+  = note: a record's fields are read through a constructor named like its type
+  = help: name the constructor `Box`, or take the record out first: `Wrap(fields) = …`

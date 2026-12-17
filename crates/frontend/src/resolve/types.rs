@@ -107,7 +107,24 @@ fn resolve_representation(
                         .collect::<Result<_, _>>()?;
                     Ok(h::ConstructorDecl { name, fields })
                 })
-                .collect::<Result<_, PassError>>()?;
+                .collect::<Result<Vec<h::ConstructorDecl>, PassError>>()?;
+            // `T : [T(X)]` is what `T : X` is short for, so the two are one
+            // declaration: a wrapper, whose record fields read through.
+            let own = binding
+                .constructors
+                .get(&symbols.intern(data.name.text(source)));
+            if let [only] = constructors.as_slice()
+                && Some(&only.name) == own
+                && let [field] = only.fields.as_slice()
+            {
+                return Ok(Representation {
+                    constructors: Vec::new(),
+                    wrapper: Some(Wrapped {
+                        constructor: only.name,
+                        field: field.clone(),
+                    }),
+                });
+            }
             Ok(Representation {
                 constructors,
                 wrapper: None,
