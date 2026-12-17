@@ -1,4 +1,4 @@
-//! Exact products across returning calls and record fields.
+//! Exact products across calls, record fields and uniform sequence elements.
 
 use std::collections::VecDeque;
 
@@ -78,6 +78,8 @@ struct Value {
     origin: Option<Path>,
     zero: bool,
     product: Option<Product>,
+    // All elements of this sequence have the same product as their length.
+    elements: Option<Box<Product>>,
     fields: Vec<(usize, Self)>,
 }
 
@@ -102,6 +104,7 @@ impl Value {
         if self.product != other.product {
             self.product = None;
         }
+        self.elements = self.combined(other);
         self.zero &= other.zero;
         self.fields.retain_mut(|(slot, value)| {
             let Some((_, other)) = other.fields.iter().find(|(other, _)| other == slot) else {
@@ -110,6 +113,49 @@ impl Value {
             value.join(other);
             true
         });
+    }
+
+    // An empty sequence puts no constraint on the length of an element.
+    fn combined(&self, other: &Self) -> Option<Box<Product>> {
+        if self.zero {
+            other.elements.clone()
+        } else if other.zero || self.elements == other.elements {
+            self.elements.clone()
+        } else {
+            None
+        }
+    }
+
+    fn pushed(&self, item: &Self) -> Self {
+        let elements = item
+            .product
+            .as_ref()
+            .filter(|product| self.zero || self.elements.as_deref() == Some(*product));
+        Self {
+            elements: elements.cloned().map(Box::new),
+            ..Self::default()
+        }
+    }
+
+    fn subsequence(&self) -> Self {
+        Self {
+            zero: self.zero,
+            elements: self.elements.clone(),
+            ..Self::default()
+        }
+    }
+
+    fn binding(&self, field: Field, test: Test) -> Self {
+        match (field, test) {
+            (Field::Whole, _) => self.clone(),
+            (Field::Rest, _) => self.subsequence(),
+            (Field::Slot { .. }, Test::Step(_)) => Self {
+                product: self.elements.as_deref().cloned(),
+                ..Self::default()
+            },
+            (Field::Slot { slot, .. }, Test::Tag(_)) => self.field(slot),
+            (Field::Slot { .. }, _) => Self::default(),
+        }
     }
 
     fn points_to(&self, origin: &Path, here: &Path) -> Option<Path> {
@@ -129,7 +175,10 @@ impl Value {
                 .iter()
                 .filter_map(|(slot, value)| {
                     let field = value.map_products(depth + 1, map);
-                    (field.product.is_some() || !field.fields.is_empty()).then_some((*slot, field))
+                    (field.product.is_some()
+                        || field.elements.is_some()
+                        || !field.fields.is_empty())
+                    .then_some((*slot, field))
                 })
                 .collect()
         };
@@ -139,6 +188,11 @@ impl Value {
                 .as_ref()
                 .and_then(|product| product.mapped(map)),
             fields,
+            elements: self
+                .elements
+                .as_ref()
+                .and_then(|p| p.mapped(map))
+                .map(Box::new),
             zero: self.zero,
             ..Self::default()
         }
@@ -344,6 +398,7 @@ impl Read<'_, '_> {
                 ..Value::default()
             },
             Built::Wrap if !args.is_empty() => self.scope[args[0]].clone(),
+            Built::Push(rest) => self.scope[args[*rest]].pushed(&self.scope[args[1 - *rest]]),
             Built::Tag(_) => Value {
                 fields: args
                     .iter()
@@ -362,13 +417,7 @@ impl Read<'_, '_> {
         let level = self.scope.len();
         for arm in arms {
             for binding in &arm.fields {
-                let field = match binding.field {
-                    Field::Whole => self.scope[on].clone(),
-                    Field::Slot { slot, .. } if matches!(arm.test, Test::Tag(_)) => {
-                        self.scope[on].field(slot)
-                    }
-                    _ => Value::default(),
-                };
+                let field = self.scope[on].binding(binding.field, arm.test);
                 self.scope.push(Value {
                     origin: field.origin.or_else(|| Some(Path::local(binding.site))),
                     ..field
@@ -412,21 +461,37 @@ impl Read<'_, '_> {
             return Some(self.arithmetic(arithmetic.operation, &call.args));
         }
         if let Some(operation) = call.recognition.sequence {
-            return Some(match operation {
-                SequenceOperation::Replace | SequenceOperation::Length => {
-                    if operation == SequenceOperation::Replace {
-                        self.observe(expr, call.args[0]);
-                    }
-                    self.scope[call.args[0]].clone()
-                }
-                SequenceOperation::Drop => {
-                    self.observe(expr, call.args[0]);
-                    Value::default()
-                }
-                _ => Value::default(),
-            });
+            return Some(self.sequence(expr, operation, &call.args));
         }
         self.call_body(call)
+    }
+
+    fn sequence(&mut self, expr: usize, op: SequenceOperation, args: &[Var]) -> Value {
+        use SequenceOperation::{Append, Drop, Length, Prepend, Replace, ReverseOnto, Take};
+        if matches!(op, Drop | Replace) {
+            self.observe(expr, args[0]);
+        }
+        let list = &self.scope[args[0]];
+        match op {
+            Replace | Length => Value {
+                origin: list.origin.clone(),
+                zero: list.zero,
+                product: list.product.clone(),
+                elements: if op == Replace && !list.zero {
+                    list.pushed(&self.scope[args[2]]).elements
+                } else {
+                    None
+                },
+                ..Value::default()
+            },
+            Drop | Take => list.subsequence(),
+            Append => list.pushed(&self.scope[args[1]]),
+            ReverseOnto | Prepend => Value {
+                zero: list.zero && self.scope[args[1]].zero,
+                elements: list.combined(&self.scope[args[1]]),
+                ..Value::default()
+            },
+        }
     }
 
     fn arithmetic(&self, op: Operation, args: &[Var]) -> Value {
@@ -460,14 +525,15 @@ impl Read<'_, '_> {
                 call_entry(&args, self.flow.loops[call.callee].as_ref()),
             ));
         }
+        // Use an exact product immediately, even before recursive calls
+        // return. An ordinary count says nothing about element lengths.
         if let Some(length) = &self.flow.lengths[call.callee]
             && let Some(same) =
                 length.equal_argument(|param| args[param].zero.then_some(Bound::from(0)))
+            && let Some(product) = &args[same].product
         {
-            let same = args[same];
             return Some(Value {
-                zero: same.zero,
-                product: same.product.clone(),
+                product: Some(product.clone()),
                 ..Value::default()
             });
         }
