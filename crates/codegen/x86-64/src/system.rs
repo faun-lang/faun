@@ -1,7 +1,21 @@
-use faun_machine::ir::DataId;
+//! How an operating system starts and ends a program, and what a target
+//! builds its system routines with.
+//!
+//! A routine is built where the program calls it, during selection, by an
+//! entry of the target's table: a [`Body`], which appends the instructions
+//! selection uses for everything else, around the few that only a routine
+//! needs, each a [`Raw`]. Registers are then allocated for a routine as for
+//! any code, and nothing later knows it was one.
 
+use barb::index::Range;
+use faun_machine::ir::block::{Block, BlockKind, Overlap};
+use faun_machine::ir::{DataId, Direction, Offset, Width};
+use faun_regalloc::registers::{BlockId, Terminator, VReg};
+use faun_regalloc::selection::{Immediate, Selector, append};
+
+use crate::WORD_BITS;
 use crate::emitter::Emitter;
-use crate::machine::{MemoryWidth, Reg};
+use crate::selected::{Extra, GPRS, Opcode, Selected, X86};
 
 /// How the operating system starts and ends a program.
 ///
@@ -13,154 +27,449 @@ pub trait System {
     /// Ends the program with the low byte of `rdi` as its status.
     fn exit(&mut self, out: &mut Emitter);
 
-    /// Writes the routines that the rest calls, after all other code.
-    fn finish(&mut self, out: &mut Emitter);
+    /// The data kept under `id`, which a [`Raw::Kept`] gives the address of.
+    /// The target adds it to the program once the program is selected, as
+    /// only then does it know what it keeps.
+    ///
+    /// # Panics
+    /// Where the target keeps nothing under `id`.
+    fn kept(&self, id: u8) -> DataId;
 
-    /// The byte where the program's start records whether the processor has
-    /// FMA3, from [`crate::fma_slot`], where the program asks.
-    fn fma_slot(&self) -> Option<DataId> {
-        None
+    /// The table of the addresses of the system's functions, which a
+    /// [`Raw::Import`] calls through.
+    ///
+    /// # Panics
+    /// Where the system has no such table, as no routine of it imports.
+    fn imports(&self) -> DataId {
+        unreachable!("a system without a table of imports calls none")
     }
 }
 
+/// What the program's start must know that only allocation tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProgramUses {
-    pub clock: bool,
     /// Only recursion can run out of stack.
     pub recursion: bool,
-    pub writes: bool,
 }
 
-/// What performs a system routine where a program calls it, once its
-/// operands are where its [`Plan`] says, for the system `S`.
-pub type Body<S> = fn(&mut S, &mut Site<'_>);
+/// What builds a system routine where a program calls it, from the call's
+/// operands, and returns what holds its result.
+pub type Body = fn(&mut Builder<'_, '_>, &[VReg]) -> VReg;
 
-/// An entry of a target's table of system routines: what performs it, and
-/// what the code generator must know of it before any body is written.
-pub struct Routine<S> {
-    pub body: Body<S>,
-    pub plan: Plan,
+/// What a target performs its system routines with: each routine's name,
+/// in the target's Faun package or as the compiler calls it, and what builds
+/// it.
+pub type Routines = &'static [(&'static str, Body)];
+
+/// The number a target keeps the byte under where the start records whether
+/// the processor has FMA3.
+pub const FMA: u8 = 0;
+
+/// An instruction that only a system routine is built with, for what no
+/// other instruction does. Each says which registers it reads and writes, so
+/// that the allocator places it as any other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Raw {
+    /// Linux's `syscall` of the number it holds. Its operands are in `rdi`,
+    /// `rsi`, `rdx`, `r10`, `r8` and `r9`, in order, and it answers in `rax`,
+    /// overwriting `rcx` and `r11`.
+    SystemCall(u16),
+    /// A call, under Windows's convention, of the system's function whose
+    /// address is at `slot` in the table of imports. Its first four operands
+    /// are in `rcx`, `rdx`, `r8` and `r9`, and the rest go on the stack above
+    /// the 32 bytes the function may use. It answers in `rax`, and overwrites
+    /// what Windows lets a function overwrite.
+    Import { slot: u16 },
+    /// A call, under the C convention of System V, of the address in its
+    /// first operand, which is in `rax`. The rest are in `rdi`, `rsi`, `rdx`,
+    /// `rcx`, `r8` and `r9`, and it answers in `rax`, overwriting what such a
+    /// call may.
+    Call,
+    /// The address of the data the system keeps under the number it holds:
+    /// see [`System::kept`].
+    Kept(u8),
+    /// The count of the program's arguments, which lies where the start kept
+    /// its address, in `rbx`.
+    ArgumentCount,
+    /// The address of the addresses of the program's arguments, which follow
+    /// their count.
+    ArgumentArray,
+    /// Ends the program with the status in `rdi`, as the entry's return does.
+    Exit,
 }
 
-// Derived, these would ask that `S` be copied too.
-impl<S> Clone for Routine<S> {
-    fn clone(&self) -> Self {
-        *self
+/// A program once selected, before registers are allocated, whose raw
+/// instructions tell the target what its start must do and what data it
+/// keeps.
+#[derive(Debug)]
+pub struct Selection {
+    pub(crate) selected: Selected,
+    pub(crate) entry: faun_regalloc::FunctionId,
+}
+
+impl Selection {
+    /// The raw instructions selected, in order.
+    pub fn raw(&self) -> impl Iterator<Item = Raw> + '_ {
+        let selected = &self.selected;
+        selected
+            .order
+            .iter()
+            .filter_map(|&id| match selected.instructions[id].opcode {
+                Opcode::Target(Extra::Raw(raw)) => Some(raw),
+                _ => None,
+            })
+    }
+
+    /// Whether a raw instruction selected is `raw`.
+    #[must_use]
+    pub fn selects(&self, raw: Raw) -> bool {
+        self.raw().any(|selected| selected == raw)
     }
 }
 
-impl<S> Copy for Routine<S> {}
+/// What a routine is built with: selection's own instructions, appended
+/// where the program calls the routine.
+pub struct Builder<'s, 'a> {
+    selector: &'s mut Selector<'a, X86>,
+    block: BlockId,
+}
 
-impl<S> std::fmt::Debug for Routine<S> {
+impl std::fmt::Debug for Builder<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Routine")
-            .field("plan", &self.plan)
+        f.debug_struct("Builder")
+            .field("block", &self.block)
             .finish_non_exhaustive()
     }
 }
 
-/// Where a routine's operands and result must be, what its body overwrites,
-/// and what the program's start and end must know of it. The allocator
-/// places a call by this alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Plan {
-    /// The register each operand must be in, in order. An operand that is
-    /// `None`, or past the end, may be in any.
-    pub operands: &'static [Option<Reg>],
-    /// The register the result must be in, or `None` for any.
-    pub result: Option<Reg>,
-    /// What the body overwrites besides its result.
-    pub clobbers: &'static [Reg],
-    /// What the body writes while it still reads its operands.
-    pub scratch: &'static [Reg],
-    pub effect: Effect,
-}
+impl<'s, 'a> Builder<'s, 'a> {
+    pub(crate) const fn new(selector: &'s mut Selector<'a, X86>, block: BlockId) -> Self {
+        Self { selector, block }
+    }
 
-/// What a routine asks of the program's start or end, besides its call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Effect {
-    None,
-    /// It reads a clock, which the start may prepare.
-    Clock,
-    /// It writes to a stream, which the start may prepare.
-    Writes,
-    /// It reads the program's arguments, which the start may keep.
-    Arguments,
-    /// It ends the program. Where a program ends in more than one place,
-    /// each jumps to one shared end.
-    Ends,
-}
+    /// The block the routine ends in, where selection goes on.
+    #[must_use]
+    pub const fn block(&self) -> BlockId {
+        self.block
+    }
 
-/// A call of a system routine, which its [`Body`] performs with the
-/// registers the allocator gave the call's operands and result.
-#[derive(Debug)]
-pub struct Site<'a> {
-    pub out: &'a mut Emitter,
-    operands: &'a [Reg],
-    result: Option<Reg>,
-}
+    fn emit(&mut self, opcode: Opcode, operands: &[VReg], immediate: Immediate) -> VReg {
+        self.emit_as(WORD_BITS, opcode, operands, immediate)
+    }
 
-impl<'a> Site<'a> {
-    pub(crate) const fn new(
-        out: &'a mut Emitter,
-        operands: &'a [Reg],
-        result: Option<Reg>,
-    ) -> Self {
-        Self {
-            out,
-            operands,
-            result,
+    fn emit_as(
+        &mut self,
+        bits: u16,
+        opcode: Opcode,
+        operands: &[VReg],
+        immediate: Immediate,
+    ) -> VReg {
+        let result = self.selector.temporary(bits);
+        self.selector
+            .emit_vregs(self.block, opcode, Some(result), operands, immediate);
+        result
+    }
+
+    /// A word. Each read of a constant is its own, so that each may be
+    /// written where it is read, or folded into its reader.
+    pub fn word(&mut self, value: u64) -> VReg {
+        self.emit(Opcode::Constant, &[], Immediate::Integer(value))
+    }
+
+    fn binary(&mut self, opcode: Opcode, left: VReg, right: VReg) -> VReg {
+        self.emit(opcode, &[left, right], Immediate::Bits(WORD_BITS))
+    }
+
+    pub fn add(&mut self, left: VReg, right: VReg) -> VReg {
+        self.binary(Opcode::Add, left, right)
+    }
+
+    pub fn subtract(&mut self, left: VReg, right: VReg) -> VReg {
+        self.binary(Opcode::Subtract, left, right)
+    }
+
+    /// The negation of `value`.
+    pub fn negate(&mut self, value: VReg) -> VReg {
+        let zero = self.word(0);
+        self.subtract(zero, value)
+    }
+
+    /// The least of `value` and `most`: `value` less what it is past `most`.
+    pub fn at_most(&mut self, value: VReg, most: u64) -> VReg {
+        let most = self.word(most);
+        let past = self.binary(Opcode::Monus, value, most);
+        self.subtract(value, past)
+    }
+
+    pub fn multiply(&mut self, left: VReg, right: VReg) -> VReg {
+        self.binary(Opcode::Multiply, left, right)
+    }
+
+    pub fn multiply_by(&mut self, left: VReg, right: u64) -> VReg {
+        let right = self.word(right);
+        self.multiply(left, right)
+    }
+
+    /// The unsigned quotient.
+    pub fn divide(&mut self, left: VReg, right: VReg) -> VReg {
+        self.binary(Opcode::Divide, left, right)
+    }
+
+    /// The unsigned remainder.
+    pub fn modulo(&mut self, left: VReg, right: VReg) -> VReg {
+        self.binary(Opcode::Modulo, left, right)
+    }
+
+    pub fn or(&mut self, left: VReg, right: VReg) -> VReg {
+        self.binary(Opcode::Or, left, right)
+    }
+
+    pub fn and_by(&mut self, left: VReg, right: u64) -> VReg {
+        let right = self.word(right);
+        self.binary(Opcode::And, left, right)
+    }
+
+    /// One where `left` is `right`, and zero where not.
+    pub fn equal(&mut self, left: VReg, right: VReg) -> VReg {
+        self.emit_as(1, Opcode::Equal, &[left, right], Immediate::Bits(WORD_BITS))
+    }
+
+    /// One where `left` is below `right`, unsigned, and zero where not.
+    pub fn below(&mut self, left: VReg, right: VReg) -> VReg {
+        self.emit_as(1, Opcode::Below, &[left, right], Immediate::Bits(WORD_BITS))
+    }
+
+    fn shift(&mut self, value: VReg, direction: Direction, by: u8) -> VReg {
+        let immediate = Immediate::Shift {
+            direction,
+            by,
+            bits: WORD_BITS,
+        };
+        self.emit(Opcode::Shift, &[value], immediate)
+    }
+
+    pub fn shift_up(&mut self, value: VReg, by: u8) -> VReg {
+        self.shift(value, Direction::Up, by)
+    }
+
+    pub fn shift_down(&mut self, value: VReg, by: u8) -> VReg {
+        self.shift(value, Direction::Down, by)
+    }
+
+    /// Its low 32 bits, as a system function that answers in 32 bits leaves
+    /// the rest of its register undefined.
+    pub fn low_half(&mut self, value: VReg) -> VReg {
+        self.emit_as(32, Opcode::Convert, &[value], Immediate::Bits(32))
+    }
+
+    /// `then` where `condition` is not zero, and `otherwise` where it is.
+    pub fn select(&mut self, condition: VReg, then: VReg, otherwise: VReg) -> VReg {
+        self.emit(
+            Opcode::Select,
+            &[condition, then, otherwise],
+            Immediate::None,
+        )
+    }
+
+    const fn memory(width: Width, offset: i32) -> Immediate {
+        Immediate::Memory {
+            width,
+            offset: Offset::Bytes(offset),
+            scale: 0,
         }
     }
 
-    /// The register of the operand at `at`.
-    ///
-    /// # Panics
-    /// Where the call has no operand at `at`.
+    const fn bits(width: Width) -> u16 {
+        match width {
+            Width::Byte => 8,
+            Width::Bits16 => 16,
+            Width::Bits32 => 32,
+            _ => WORD_BITS,
+        }
+    }
+
+    pub fn load(&mut self, width: Width, address: VReg, offset: i32) -> VReg {
+        let memory = Self::memory(width, offset);
+        self.emit_as(Self::bits(width), Opcode::Load, &[address], memory)
+    }
+
+    pub fn store(&mut self, width: Width, address: VReg, offset: i32, value: VReg) {
+        self.selector.emit_vregs(
+            self.block,
+            Opcode::Store,
+            None,
+            &[address, value],
+            Self::memory(width, offset),
+        );
+    }
+
+    /// Copies `bytes` bytes from `from` to `to`, which do not overlap.
+    pub fn copy(&mut self, from: VReg, to: VReg, bytes: VReg) {
+        let block = Block {
+            kind: BlockKind::Copy(Overlap::Disjoint),
+            unit: Width::Byte,
+        };
+        self.selector.emit_vregs(
+            self.block,
+            Opcode::Block,
+            None,
+            &[from, to, bytes],
+            Immediate::Block(block),
+        );
+    }
+
+    /// The address of `bytes` in the calling function's frame, which the
+    /// routine may use while it runs. Each call gives the same bytes a new
+    /// address, which is one addition to the stack pointer, rather than keep
+    /// one across a call.
+    pub fn local(&mut self, bytes: u32) -> VReg {
+        self.local_at(bytes, 0)
+    }
+
+    /// The address `at` bytes into what [`Builder::local`] gives.
+    pub fn local_at(&mut self, bytes: u32, at: u32) -> VReg {
+        let offset = self.selector.routine_bytes(bytes) + at;
+        self.emit(Opcode::FrameAddress, &[], Immediate::Integer(offset.into()))
+    }
+
+    fn raw(&mut self, raw: Raw, operands: &[VReg]) -> VReg {
+        self.emit(Opcode::Target(Extra::Raw(raw)), operands, Immediate::None)
+    }
+
+    /// Linux's system call `number` with `args`, answering what it returns:
+    /// a negated error where it fails.
+    pub fn system_call(&mut self, number: u16, args: &[VReg]) -> VReg {
+        self.raw(Raw::SystemCall(number), args)
+    }
+
+    /// Windows's function at `slot` in the table of imports, with `args`.
+    pub fn import(&mut self, slot: u16, args: &[VReg]) -> VReg {
+        self.raw(Raw::Import { slot }, args)
+    }
+
+    /// The C function at `address`, with `args`.
+    pub fn call(&mut self, address: VReg, args: &[VReg]) -> VReg {
+        let operands: Vec<_> = std::iter::once(address)
+            .chain(args.iter().copied())
+            .collect();
+        self.raw(Raw::Call, &operands)
+    }
+
+    /// The address of what the system keeps under `id`.
+    pub fn kept(&mut self, id: u8) -> VReg {
+        self.raw(Raw::Kept(id), &[])
+    }
+
+    /// The count of the program's arguments.
+    pub fn argument_count(&mut self) -> VReg {
+        self.raw(Raw::ArgumentCount, &[])
+    }
+
+    /// The address of the addresses of the program's arguments.
+    pub fn argument_array(&mut self) -> VReg {
+        self.raw(Raw::ArgumentArray, &[])
+    }
+
+    /// Ends the program with `status`.
+    pub fn exit(&mut self, status: VReg) {
+        self.selector.emit_vregs(
+            self.block,
+            Opcode::Target(Extra::Raw(Raw::Exit)),
+            None,
+            &[status],
+            Immediate::None,
+        );
+    }
+
+    /// The number `value` is, where a constant defines it.
     #[must_use]
-    pub fn operand(&self, at: usize) -> Reg {
-        self.operands[at]
+    pub fn constant(&self, value: VReg) -> Option<u64> {
+        self.selector
+            .draft
+            .instructions
+            .iter()
+            .find(|inst| inst.result == Some(value))
+            .and_then(|inst| match (inst.opcode, inst.immediate) {
+                (Opcode::Constant, Immediate::Integer(number)) => Some(number),
+                _ => None,
+            })
     }
 
-    /// The result's register.
-    ///
-    /// # Panics
-    /// Where the call's result is unused, as only a routine that answers
-    /// asks for it.
-    #[must_use]
-    pub const fn result(&self) -> Reg {
-        self.result.expect("a routine that answers has a result")
+    /// Ends the routine's block on whether `condition` is not zero, and
+    /// returns the two blocks it goes on in, which the routine then builds.
+    pub fn branch(&mut self, condition: VReg) -> (BlockId, BlockId) {
+        let then_target = self.selector.split(self.block, &[]);
+        let else_target = self.selector.split(self.block, &[]);
+        self.selector.terminate(
+            self.block,
+            Terminator::Branch {
+                condition,
+                allowed: GPRS,
+                then_target,
+                then_args: Range::EMPTY,
+                else_target,
+                else_args: Range::EMPTY,
+            },
+        );
+        (then_target, else_target)
     }
 
-    /// The result is the byte the start wrote at `slot`: one where the
-    /// processor has FMA3.
-    pub fn fma_available(&mut self, slot: DataId) {
-        let result = self.result();
-        self.out.load_data_address(result, slot);
-        self.out.asm.load(MemoryWidth::Byte, result, result, 0);
-        self.out.forget(result);
+    /// Goes on building in `block`.
+    pub const fn enter(&mut self, block: BlockId) {
+        self.block = block;
+    }
+
+    /// Ends the routine's block with a jump to `target`, passing `args`.
+    pub fn jump(&mut self, target: BlockId, args: &[VReg]) {
+        let args = append(&mut self.selector.draft.operands, args);
+        self.selector
+            .terminate(self.block, Terminator::Jump { target, args });
+    }
+
+    /// Jumps, passing `first`, to a new block that the routine goes on
+    /// building in, and may jump back to with other values: the start of a
+    /// loop. Returns the block and what it is passed.
+    pub fn repeat(&mut self, first: &[VReg]) -> (BlockId, Vec<VReg>) {
+        let params: Vec<_> = first
+            .iter()
+            .map(|&value| {
+                self.selector
+                    .temporary(self.selector.draft.widths[value.index()])
+            })
+            .collect();
+        let start = self.selector.split(self.block, &params);
+        self.jump(start, first);
+        self.block = start;
+        (start, params)
+    }
+
+    /// Ends each of `arms`, with the value each computed, in one block where
+    /// the routine goes on with that value, and returns it.
+    pub fn join(&mut self, arms: &[(BlockId, VReg)]) -> VReg {
+        let value = self.selector.temporary(WORD_BITS);
+        let join = self.selector.split(self.block, &[value]);
+        for &(arm, computed) in arms {
+            self.block = arm;
+            self.jump(join, &[computed]);
+        }
+        self.block = join;
+        value
+    }
+
+    /// Ends each of `arms` in one block, where the routine goes on.
+    pub fn rejoin(&mut self, arms: &[BlockId]) {
+        let join = self.selector.split(self.block, &[]);
+        for &arm in arms {
+            self.block = arm;
+            self.jump(join, &[]);
+        }
+        self.block = join;
     }
 }
 
-/// A system and its table, as lowering calls them.
-pub(crate) trait Platform {
-    fn system(&mut self) -> &mut dyn System;
-
-    /// Writes the body of the routine at `at` in the table.
-    fn expand(&mut self, at: usize, site: &mut Site<'_>);
-}
-
-pub(crate) struct Bound<'a, S: 'static> {
-    pub(crate) system: &'a mut S,
-    pub(crate) routines: &'static [(&'static str, Routine<S>)],
-}
-
-impl<S: System> Platform for Bound<'_, S> {
-    fn system(&mut self) -> &mut dyn System {
-        self.system
-    }
-
-    fn expand(&mut self, at: usize, site: &mut Site<'_>) {
-        (self.routines[at].1.body)(self.system, site);
-    }
+/// The routine the compiler calls on every x86-64 target to ask whether the
+/// processor has FMA3: one where it does, as the start found and kept.
+pub fn fma_available(builder: &mut Builder, _: &[VReg]) -> VReg {
+    let kept = builder.kept(FMA);
+    builder.load(Width::Byte, kept, 0)
 }

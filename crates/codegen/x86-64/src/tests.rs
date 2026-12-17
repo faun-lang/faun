@@ -10,5 +10,7 @@ impl System for NoSystem {
         out.asm.halt();
     }
 
-    fn finish(&mut self, _: &mut Emitter) {}
+    fn kept(&self, id: u8) -> faun_machine::ir::DataId {
+        unreachable!("a program that asks for nothing keeps nothing, not {id}")
+    }
 }

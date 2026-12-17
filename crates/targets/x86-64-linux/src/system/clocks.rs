@@ -1,72 +1,62 @@
 //! What Linux reads from outside the program: its clocks and its entropy.
 
-use faun_x86_64::{Alu, Reg, RegisterWidth, Site};
+use faun_machine::ir::Width;
+use faun_x86_64::{Builder, VReg};
 
-use super::Linux;
-use crate::vdso;
+use super::CLOCK;
 
-const SYS_GETRANDOM: u64 = 318;
-const SYS_CLOCK_GETTIME: u64 = 228;
-const SYS_CLOCK_NANOSLEEP: u64 = 230;
+const SYS_GETRANDOM: u16 = 318;
+const SYS_CLOCK_GETTIME: u16 = 228;
+const SYS_CLOCK_NANOSLEEP: u16 = 230;
 const TIMER_ABSTIME: u64 = 1;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
 /// No flags selects the urandom source, which blocks only until the
 /// kernel's generator is first ready.
-pub(super) fn random(_: &mut Linux, site: &mut Site) {
-    let out = &mut *site.out;
-    out.materialize(Reg::Rdx, 0);
-    out.materialize(Reg::Rax, SYS_GETRANDOM);
-    out.asm.syscall();
-    out.forget_all();
+pub(super) fn random(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(0);
+    builder.system_call(SYS_GETRANDOM, &[args[0], args[1], flags])
 }
 
-/// The `timespec` starts as zeros, so a clock the kernel cannot read gives
-/// zero. Where the start found the vDSO's `clock_gettime`, it is called
-/// instead to avoid the kernel.
-pub(super) fn clock(linux: &mut Linux, site: &mut Site) {
-    let out = &mut *site.out;
-    let joined = out.asm.label();
-    if let Some(slot) = linux.vdso {
-        vdso::call_vdso_clock(out, slot, joined);
+/// The clock its operand names, in nanoseconds. The `timespec` starts as
+/// zeros, so a clock the kernel cannot read gives zero. Where the start found
+/// the vDSO's `clock_gettime`, it is called rather than the kernel.
+pub(super) fn clock(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let time = builder.local(16);
+    for offset in [0, 8] {
+        let zero = builder.word(0);
+        builder.store(Width::Word, time, offset, zero);
     }
-    out.materialize(Reg::Rax, 0);
-    out.asm.push_reg(Reg::Rax);
-    out.asm.push_reg(Reg::Rax);
-    out.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-    out.materialize(Reg::Rax, SYS_CLOCK_GETTIME);
-    out.asm.syscall();
-    out.forget_all();
-    out.forget(Reg::Rsi);
-    out.asm.pop(Reg::Rax);
-    out.materialize(Reg::Rcx, NANOS_PER_SECOND);
-    out.asm.multiply(Reg::Rax, Reg::Rcx);
-    out.asm.pop(Reg::Rcx);
-    out.asm.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
-    out.asm.bind(joined);
-    out.forget_all();
+    let kept = builder.kept(CLOCK);
+    let vdso = builder.load(Width::Word, kept, 0);
+    let (found, missing) = builder.branch(vdso);
+    builder.enter(found);
+    builder.call(vdso, &[args[0], time]);
+    let found = builder.block();
+    builder.enter(missing);
+    builder.system_call(SYS_CLOCK_GETTIME, &[args[0], time]);
+    let missing = builder.block();
+    builder.rejoin(&[found, missing]);
+    let time = builder.local(16);
+    let seconds = builder.load(Width::Word, time, 0);
+    let nanos = builder.load(Width::Word, time, 8);
+    let seconds = builder.multiply_by(seconds, NANOS_PER_SECOND);
+    builder.add(seconds, nanos)
 }
 
 /// With `TIMER_ABSTIME` the clock sleeps until it reads the deadline, so a
 /// deadline already past wakes at once, and a sleep a signal interrupts is
 /// requested again unchanged.
-pub(super) fn sleep(_: &mut Linux, site: &mut Site) {
-    let out = &mut *site.out;
-    out.materialize(Reg::Rdx, 0);
-    out.materialize(Reg::Rcx, NANOS_PER_SECOND);
-    out.asm.divide(RegisterWidth::Word);
-    out.asm.push_reg(Reg::Rdx);
-    out.asm.push_reg(Reg::Rax);
-    out.asm.mov_reg(Reg::Rdx, Reg::Rsp, RegisterWidth::Word);
-    out.materialize(Reg::Rsi, TIMER_ABSTIME);
-    out.materialize(Reg::R10, 0);
-    out.materialize(Reg::Rax, SYS_CLOCK_NANOSLEEP);
-    out.asm.syscall();
-    out.forget_all();
-    out.asm.pop(Reg::Rcx);
-    out.asm.pop(Reg::Rcx);
-    out.forget(Reg::Rcx);
-    out.forget(Reg::Rdx);
-    out.forget(Reg::Rsi);
-    out.forget(Reg::R10);
+pub(super) fn sleep(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (clock, deadline) = (args[0], args[1]);
+    let billion = builder.word(NANOS_PER_SECOND);
+    let seconds = builder.divide(deadline, billion);
+    let whole = builder.multiply_by(seconds, NANOS_PER_SECOND);
+    let nanos = builder.subtract(deadline, whole);
+    let time = builder.local(16);
+    builder.store(Width::Word, time, 0, seconds);
+    builder.store(Width::Word, time, 8, nanos);
+    let absolute = builder.word(TIMER_ABSTIME);
+    let unused = builder.word(0);
+    builder.system_call(SYS_CLOCK_NANOSLEEP, &[clock, absolute, time, unused])
 }

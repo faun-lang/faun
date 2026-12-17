@@ -85,14 +85,3 @@ fn routines_are_named_once() {
         assert!(names.insert(*name), "{name} is in the table twice");
     }
 }
-
-/// A write overwrites what `syscall` does, and keeps the registers it
-/// passes.
-#[test]
-fn a_write_overwrites_only_what_the_kernel_does() {
-    let clobbers = super::find("write!").unwrap().plan.clobbers;
-    assert!(clobbers.contains(&faun_x86_64::Reg::Rcx));
-    assert!(clobbers.contains(&faun_x86_64::Reg::R11));
-    assert!(!clobbers.contains(&faun_x86_64::Reg::Rsi));
-    assert!(!clobbers.contains(&faun_x86_64::Reg::Rdx));
-}

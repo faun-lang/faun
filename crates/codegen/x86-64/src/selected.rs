@@ -6,8 +6,8 @@ mod invariants;
 mod register_allocate;
 
 use super::machine::Reg;
-use crate::system::Platform;
-use crate::{Options, Plan, WORD_BITS};
+use crate::system::{Builder, Raw, Routines, System};
+use crate::{Options, WORD_BITS};
 use faun_machine::ir::block::BlockKind;
 use faun_machine::ir::{Program, ValueId, Width};
 
@@ -72,8 +72,8 @@ const VECTORS: [Reg; 10] = [
 /// Operations selected only on x86-64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Extra {
-    /// A system routine: where the target's table has it, and its plan.
-    Routine(usize, &'static Plan),
+    /// What only a system routine is built with.
+    Raw(Raw),
     /// A constant in a vector register, for float instructions to read.
     FloatConstant,
     /// A bitwise operation of a float's pattern in a vector register with a
@@ -91,12 +91,12 @@ pub(crate) type Selected = selection::Selected<Extra, Reg>;
 
 /// x86-64 as the shared selector reads it, under the System V calling
 /// convention.
-pub(crate) struct X86<'a> {
-    /// Each system routine of the target's table, by name, with its plan.
-    routines: &'a [(&'static str, &'static Plan)],
+pub(crate) struct X86 {
+    /// The target's table of system routines.
+    routines: Routines,
 }
 
-impl Machine for X86<'_> {
+impl Machine for X86 {
     type Reg = Reg;
     type Extra = Extra;
 
@@ -165,15 +165,19 @@ impl Machine for X86<'_> {
         result: Option<ValueId>,
         args: &[ValueId],
     ) -> Result<BlockId, String> {
-        let (at, &(_, plan)) = selector
+        let &(_, routine) = selector
             .machine
             .routines
             .iter()
-            .enumerate()
-            .find(|(_, (routine, _))| *routine == name)
+            .find(|(routine, _)| *routine == name)
             .ok_or_else(|| format!("x86 has no selected call for `{name}`"))?;
-        let opcode = Opcode::Target(Extra::Routine(at, plan));
-        selector.emit(block, opcode, result, args, Immediate::None);
+        let args: Vec<_> = args.iter().map(|&arg| selector.vreg(arg)).collect();
+        let mut builder = Builder::new(selector, block);
+        let computed = routine(&mut builder, &args);
+        let block = builder.block();
+        if let Some(result) = result {
+            selector.define_as(result, computed);
+        }
         Ok(block)
     }
 }
@@ -236,8 +240,8 @@ impl Described for Opcode {
         match self {
             Self::Divide | Self::Modulo | Self::Call | Self::Digits => Constraint::Fixed(Reg::Rax),
             Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
-            Self::Target(Extra::Routine(_, plan)) => {
-                plan.result.map_or(Constraint::Any, Constraint::Fixed)
+            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Import { .. } | Raw::Call)) => {
+                Constraint::Fixed(Reg::Rax)
             }
             _ => Constraint::Any,
         }
@@ -251,8 +255,11 @@ impl Described for Opcode {
             Self::Target(Extra::ByteMap(_)) => XMMS,
             Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
             Self::Block => RegSet::of(&BLOCK_CLOBBERS),
-            Self::Call => RegSet::of(&CALL_CLOBBERS),
-            Self::Target(Extra::Routine(_, plan)) => RegSet::of(plan.clobbers),
+            Self::Call | Self::Target(Extra::Raw(Raw::Call)) => RegSet::of(&CALL_CLOBBERS),
+            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Exit)) => {
+                RegSet::of(&KERNEL_CLOBBERS)
+            }
+            Self::Target(Extra::Raw(Raw::Import { .. })) => RegSet::of(&WINDOWS_CLOBBERS),
             _ => RegSet::EMPTY,
         }
     }
@@ -261,7 +268,11 @@ impl Described for Opcode {
     fn scratch(self) -> RegSet {
         match self {
             Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
-            Self::Target(Extra::Routine(_, plan)) => RegSet::of(plan.scratch),
+            // Each writes `rax` before it reads its last operand: the number
+            // of the system call, or the address of the function.
+            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Import { .. } | Raw::Exit)) => {
+                RegSet::of(&[Reg::Rax])
+            }
             Self::Target(Extra::ByteMap(_)) => XMMS,
             Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
             Self::Block => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10, Reg::R11]),
@@ -299,7 +310,50 @@ pub const CALL_CLOBBERS: [Reg; 25] = [
     Reg::Xmm15,
 ];
 
-const GPRS: RegSet = RegSet(0xFFFF);
+/// What Linux's `syscall` overwrites: `rax` with its result, and `rcx` and
+/// `r11`.
+const KERNEL_CLOBBERS: [Reg; 3] = [Reg::Rax, Reg::Rcx, Reg::R11];
+
+/// What a function of Windows may overwrite.
+const WINDOWS_CLOBBERS: [Reg; 13] = [
+    Reg::Rax,
+    Reg::Rcx,
+    Reg::Rdx,
+    Reg::R8,
+    Reg::R9,
+    Reg::R10,
+    Reg::R11,
+    Reg::Xmm0,
+    Reg::Xmm1,
+    Reg::Xmm2,
+    Reg::Xmm3,
+    Reg::Xmm4,
+    Reg::Xmm5,
+];
+
+/// Where Linux's `syscall` reads its operands.
+const KERNEL_ARGUMENTS: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9];
+
+/// Where a function of Windows reads its first operands. The rest are on the
+/// stack.
+const WINDOWS_ARGUMENTS: [Reg; 4] = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
+
+/// Where a raw instruction reads its operand at `use_at`, if it must be in
+/// one register.
+fn raw_operand(raw: Raw, use_at: usize) -> Option<Reg> {
+    match raw {
+        Raw::SystemCall(_) => KERNEL_ARGUMENTS.get(use_at).copied(),
+        Raw::Import { .. } => WINDOWS_ARGUMENTS.get(use_at).copied(),
+        Raw::Call => match use_at {
+            0 => Some(Reg::Rax),
+            _ => abi_register(use_at - 1),
+        },
+        Raw::Exit => Some(Reg::Rdi),
+        Raw::Kept(_) | Raw::ArgumentCount | Raw::ArgumentArray => None,
+    }
+}
+
+pub(crate) const GPRS: RegSet = RegSet(0xFFFF);
 const XMMS: RegSet = RegSet(0xFFFF_0000);
 const SCALARS: RegSet = RegSet(0xFFFF_FFFF);
 
@@ -345,12 +399,9 @@ impl Placed for Inst {
             op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
             Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
             Opcode::Block => Constraint::Fixed(block_operand(self.immediate, use_at)?),
-            Opcode::Target(Extra::Routine(_, plan)) => plan
-                .operands
-                .get(use_at)
-                .copied()
-                .flatten()
-                .map_or(Constraint::Any, Constraint::Fixed),
+            Opcode::Target(Extra::Raw(raw)) => {
+                raw_operand(raw, use_at).map_or(Constraint::Any, Constraint::Fixed)
+            }
             _ => Constraint::Any,
         };
         Some(OperandSpec {
@@ -444,12 +495,12 @@ pub const CALL_ABI: faun_machine::targets::CallAbi = faun_machine::targets::Call
 /// The program's entry returns its exit status here.
 const EXIT_REGISTER: [Reg; 1] = [Reg::Rdi];
 
-pub(crate) fn allocate(
+/// Selects `source`, building each system routine it calls from `routines`.
+pub(crate) fn select(
     source: &Program,
     options: Options,
-    routines: &[(&'static str, &'static Plan)],
-    platform: &mut dyn Platform,
-) -> Result<crate::machine::Allocated, String> {
+    routines: Routines,
+) -> Result<crate::Selection, String> {
     let mut selected = selection::select(source, X86 { routines })?.selected;
     if options.level >= crate::Level::V3 {
         for inst in &mut selected.instructions {
@@ -474,17 +525,29 @@ pub(crate) fn allocate(
             };
         }
     }
+    Ok(crate::Selection {
+        selected,
+        entry: owner_of(source.entry()),
+    })
+}
+
+pub(crate) fn allocate(
+    selection: &crate::Selection,
+    source: &Program,
+    options: Options,
+    system: &mut dyn System,
+) -> Result<crate::machine::Allocated, String> {
     register_allocate::allocate(
-        &selected,
+        &selection.selected,
         source.byte_chunks(),
-        owner_of(source.entry()),
+        selection.entry,
         options,
-        platform,
+        system,
     )
 }
 
 #[cfg(test)]
-pub(crate) fn select(source: &Program) -> Result<Selected, String> {
+pub(crate) fn select_plain(source: &Program) -> Result<Selected, String> {
     Ok(selection::select(source, X86 { routines: &[] })?.selected)
 }
 
@@ -494,7 +557,8 @@ pub(crate) fn select_and_allocate(source: &Program) -> Result<crate::machine::Al
         level: crate::Level::DEFAULT,
         frame_pointers: FramePointers::Omitted,
     };
-    crate::allocate(source, options, &mut crate::tests::NoSystem, &[])
+    let selection = crate::select(source, options, &[])?;
+    crate::allocate(source, &selection, options, &mut crate::tests::NoSystem)
 }
 
 /// Whether each function except the entry keeps a frame pointer in `rbp`.
@@ -648,7 +712,7 @@ mod tests {
             b.call(put, &[address, byte, word]);
             b.ret(&[]);
         });
-        let selected = select(&program).unwrap();
+        let selected = select_plain(&program).unwrap();
         let converts = selected
             .order
             .iter()
@@ -688,7 +752,7 @@ mod tests {
                 let result = b.binary(Binary::Add, value, next);
                 b.ret(&[result]);
             });
-            let selected = select(&program).unwrap();
+            let selected = select_plain(&program).unwrap();
             let mut order = selected
                 .order
                 .iter()
@@ -741,7 +805,7 @@ mod tests {
     fn a_sum_releases_two_bytes_before_later_loads() {
         for shared in [false, true] {
             let program = narrow_sums_in_loop(shared);
-            let selected = select(&program).unwrap();
+            let selected = select_plain(&program).unwrap();
             let block = selected
                 .blocks
                 .iter()
@@ -818,7 +882,7 @@ mod tests {
     fn indexed_bytes_share_their_base_when_both_inputs_stop_being_live() {
         for keep_buffer in [false, true] {
             let program = indexed_bytes(keep_buffer);
-            let selected = select(&program).unwrap();
+            let selected = select_plain(&program).unwrap();
             let adds = selected
                 .instructions
                 .iter()
@@ -891,7 +955,7 @@ mod tests {
     fn regions_become_blocks_with_edge_arguments() {
         let program = faun_machine::programs::carries_a_total_into_an_arm(3);
         validate(&program).unwrap();
-        let selected = select(&program).unwrap();
+        let selected = select_plain(&program).unwrap();
         assert!(selected.blocks.len() > program.functions().len());
         assert!(selected.blocks.iter().any(|block| {
             matches!(block.terminator, Terminator::Jump { args, .. } if !args.is_empty())
@@ -903,7 +967,7 @@ mod tests {
         for (number, reachable) in [(Some(0), vec![7]), (Some(1), vec![9]), (None, vec![7, 9])] {
             let program = conditional_return(number);
             validate(&program).unwrap();
-            let selected = select(&program).unwrap();
+            let selected = select_plain(&program).unwrap();
             let branches = selected
                 .blocks
                 .iter()
@@ -955,7 +1019,7 @@ mod tests {
     #[test]
     fn functions_use_system_v_registers() {
         let program = faun_machine::programs::abi::function(2, 1);
-        let selected = select(&program).unwrap();
+        let selected = select_plain(&program).unwrap();
         let function = selected
             .functions
             .iter()
@@ -990,19 +1054,15 @@ mod tests {
     }
 
     #[test]
-    fn calls_and_routines_declare_clobbers() {
-        const PLAN: Plan = Plan {
-            operands: &[Some(Reg::Rdi)],
-            result: Some(Reg::Rax),
-            clobbers: &[Reg::Rax, Reg::Rcx, Reg::R11],
-            scratch: &[Reg::Rdx],
-            effect: crate::Effect::None,
-        };
+    fn calls_and_system_calls_declare_clobbers() {
         assert!(Opcode::Call.clobbers().contains(Reg::R11));
-        let routine = Opcode::Target(Extra::Routine(0, &PLAN));
-        assert_eq!(routine.clobbers(), RegSet::of(PLAN.clobbers));
-        assert_eq!(routine.scratch(), RegSet::of(PLAN.scratch));
-        assert_eq!(routine.result_constraint(), Constraint::Fixed(Reg::Rax));
+        let system_call = Opcode::Target(Extra::Raw(Raw::SystemCall(1)));
+        assert_eq!(system_call.clobbers(), RegSet::of(&KERNEL_CLOBBERS));
+        assert_eq!(system_call.scratch(), RegSet::of(&[Reg::Rax]));
+        assert_eq!(system_call.result_constraint(), Constraint::Fixed(Reg::Rax));
+        let import = Opcode::Target(Extra::Raw(Raw::Import { slot: 0 }));
+        assert!(import.clobbers().contains(Reg::Xmm5));
+        assert!(!import.clobbers().contains(Reg::Rsi));
     }
 
     #[test]

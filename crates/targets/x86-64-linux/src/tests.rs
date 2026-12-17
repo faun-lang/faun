@@ -38,9 +38,7 @@ fn allocate_with(
         frame_pointers,
         level: TARGET.level,
     };
-    let mut program = program.clone();
-    let mut linux = crate::linux_for(&mut program);
-    faun_x86_64::allocate(&program, options, &mut linux, crate::system::ROUTINES)
+    crate::allocate(program, options)
 }
 
 /// Each rung's code, against main's. The rungs that read the count build

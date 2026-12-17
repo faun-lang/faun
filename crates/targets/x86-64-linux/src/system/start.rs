@@ -119,7 +119,7 @@ fn handle_stack_fault(out: &mut Emitter) {
     out.materialize(Reg::Rdi, STDERR);
     let length = STACK_OVERFLOW_MESSAGE.len() - 1;
     out.materialize(Reg::Rdx, u64::try_from(length).expect("a short message"));
-    out.materialize(Reg::Rax, SYS_WRITE);
+    out.materialize(Reg::Rax, SYS_WRITE.into());
     out.asm.syscall();
     out.forget_all();
     out.materialize(Reg::Rdi, STACK_OVERFLOW_STATUS);

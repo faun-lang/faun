@@ -11,7 +11,7 @@ use super::{
 };
 use crate::Options;
 use crate::machine::Allocated;
-use crate::system::Platform;
+use crate::system::System;
 use barb::index::Range;
 use faun_regalloc as codegen;
 use faun_regalloc::FunctionId;
@@ -64,7 +64,7 @@ pub(super) fn allocate(
     chunks: &[faun_machine::ir::byte_lanes::Chunk],
     entry: FunctionId,
     options: Options,
-    platform: &mut dyn Platform,
+    system: &mut dyn System,
 ) -> Result<Allocated, String> {
     let code = code(selected, options.frame_pointers);
     let (liveness, allocation) = registers::allocate(&code)?;
@@ -79,7 +79,7 @@ pub(super) fn allocate(
         },
         entry,
         options,
-        platform,
+        system,
     )
 }
 
@@ -150,7 +150,7 @@ fn call_result_scratch(inst: &Inst) -> codegen::RegSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::selected::select;
+    use crate::selected::select_plain as select;
     use faun_machine::ir::{Binary, Builder, Class, FunctionId, Program, Relation, ValueId};
 
     #[test]

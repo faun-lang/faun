@@ -19,7 +19,7 @@ struct Loop {
 
 type Literal = (u64, u16);
 
-pub(super) fn hoist(selector: &mut Selector<'_, X86<'_>>) {
+pub(super) fn hoist(selector: &mut Selector<'_, X86>) {
     let draft = &selector.draft;
     if !draft.instructions.iter().any(|inst| is_float(inst.opcode)) {
         return;
@@ -55,7 +55,7 @@ impl Loop {
     }
 }
 
-fn loops(selector: &Selector<'_, X86<'_>>, literals: &[Option<Literal>]) -> Map<BlockId, Loop> {
+fn loops(selector: &Selector<'_, X86>, literals: &[Option<Literal>]) -> Map<BlockId, Loop> {
     let mut loops = Map::<BlockId, Loop>::default();
     for (id, block) in selector.draft.blocks.iter_enumerated() {
         let Some(preheader) = selector.preheaders.get(id.index()).copied().flatten() else {
@@ -93,7 +93,7 @@ struct Hoisted {
 }
 
 impl Hoisted {
-    fn block(&mut self, selector: &mut Selector<'_, X86<'_>>, block: BlockId, preheader: BlockId) {
+    fn block(&mut self, selector: &mut Selector<'_, X86>, block: BlockId, preheader: BlockId) {
         let draft = &mut selector.draft;
         for at in 0..draft.blocks[block].instructions.len() {
             let id = draft.blocks[block].instructions[at];
@@ -166,7 +166,7 @@ mod tests {
     fn float_literal_stays_in_a_register_across_a_call_free_loop() {
         for has_call in [false, true] {
             let program = adding(has_call);
-            let selected = super::super::select(&program).unwrap();
+            let selected = super::super::select_plain(&program).unwrap();
             let holding = |opcode| {
                 selected
                     .blocks

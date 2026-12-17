@@ -1,9 +1,13 @@
 //! What Linux does for a program: how it starts and ends, and the routines
-//! it performs, each expanded where a program calls it.
+//! it performs, each built where a program calls it.
 //!
 //! [`ROUTINES`] is the only list of the routines: acceptance asks it for a
-//! routine by name, allocation places each call by its plan, and lowering
-//! writes each call's body from it.
+//! routine by name, and selection builds each call of one from the same
+//! instructions it selects for everything else, around a `syscall`, and the
+//! vDSO's clock where the start found it. The start learns what the program
+//! needs from the raw instructions selected: it ignores `SIGPIPE` where one
+//! writes, finds the vDSO's clock where one reads it, and keeps where the
+//! arguments are where one reads them.
 
 mod clocks;
 mod control;
@@ -16,27 +20,57 @@ mod tests;
 
 use faun_machine::ir::{DataId, Program};
 use faun_x86_64::{
-    Body, CALL_CLOBBERS, Effect, Emitter, Plan, ProgramUses, Reg, RegisterWidth, Routine, Routines,
-    Site, System,
+    Builder, Emitter, FMA, ProgramUses, Raw, Reg, RegisterWidth, Routines, Selection, System, VReg,
 };
 
 use crate::vdso;
 
-const SYS_WRITE: u64 = 1;
+const SYS_WRITE: u16 = 1;
+/// What `write_pieces!` calls.
+const SYS_WRITEV: u16 = 20;
 const SYS_EXIT: u64 = 60;
+
+/// The number the start keeps the address of the vDSO's `clock_gettime`
+/// under, where a program reads a clock.
+const CLOCK: u8 = 1;
 
 pub(crate) struct Linux {
     /// Where the start writes the address of the vDSO's `clock_gettime`.
-    pub(crate) vdso: Option<DataId>,
+    vdso: Option<DataId>,
     /// The start keeps what `rsp` was in `rbx`: the address of the argument
     /// count, with the arguments' addresses above it.
-    pub(crate) reads_arguments: bool,
+    reads_arguments: bool,
+    writes: bool,
     /// Where the handler of a stack overflow runs. In the globals its pages
     /// are touched only by an overflow; in the start's frame they would push
     /// every other frame a page further from the top of the stack.
-    pub(crate) signal_stack: SignalStack,
+    signal_stack: SignalStack,
     /// Where the start records whether the processor has FMA3.
-    pub(crate) fma: Option<DataId>,
+    fma: Option<DataId>,
+}
+
+impl Linux {
+    /// What the start of `program`, selected as `selection`, must do, with
+    /// the data it keeps added to `program`.
+    pub(crate) fn for_selection(selection: &Selection, program: &mut Program) -> Self {
+        let vdso = selection
+            .selects(Raw::Kept(CLOCK))
+            .then(|| program.global(&[0; 8]));
+        let signal_stack = SignalStack::in_program(program);
+        let fma = selection
+            .selects(Raw::Kept(FMA))
+            .then(|| program.global(&[0]));
+        Self {
+            vdso,
+            reads_arguments: selection.selects(Raw::ArgumentCount)
+                || selection.selects(Raw::ArgumentArray),
+            writes: selection
+                .raw()
+                .any(|raw| matches!(raw, Raw::SystemCall(SYS_WRITE | SYS_WRITEV))),
+            signal_stack,
+            fma,
+        }
+    }
 }
 
 pub(crate) enum SignalStack {
@@ -46,7 +80,7 @@ pub(crate) enum SignalStack {
 }
 
 impl SignalStack {
-    pub(crate) fn in_program(program: &mut Program) -> Self {
+    fn in_program(program: &mut Program) -> Self {
         if program.globals().is_empty() {
             Self::Frame
         } else {
@@ -61,15 +95,13 @@ impl System for Linux {
         if self.reads_arguments {
             out.mov_reg(Reg::Rbx, Reg::Rsp, RegisterWidth::Word);
         }
-        if uses.clock
-            && let Some(slot) = self.vdso
-        {
+        if let Some(slot) = self.vdso {
             vdso::find_vdso_clock(out, slot);
         }
         if uses.recursion {
             start::report_stack_overflow(out, &self.signal_stack);
         }
-        if uses.writes {
+        if self.writes {
             start::ignore_broken_pipes(out);
         }
     }
@@ -79,153 +111,63 @@ impl System for Linux {
         out.asm.syscall();
     }
 
-    fn finish(&mut self, _: &mut Emitter) {}
-
-    fn fma_slot(&self) -> Option<DataId> {
-        self.fma
-    }
-}
-
-/// What every system call overwrites: `rax` with its result, and `rcx` and
-/// `r11`, which `syscall` writes.
-const KERNEL: [Reg; 3] = [Reg::Rax, Reg::Rcx, Reg::R11];
-
-const RDI: Option<Reg> = Some(Reg::Rdi);
-const RSI: Option<Reg> = Some(Reg::Rsi);
-const RDX: Option<Reg> = Some(Reg::Rdx);
-const R10: Option<Reg> = Some(Reg::R10);
-
-/// A routine that answers in `rax` and overwrites only what a system call
-/// does.
-const fn kernel(body: Body<Linux>, operands: &'static [Option<Reg>]) -> Routine<Linux> {
-    Routine {
-        body,
-        plan: Plan {
-            operands,
-            result: Some(Reg::Rax),
-            clobbers: &KERNEL,
-            scratch: &[],
-            effect: Effect::None,
-        },
-    }
-}
-
-/// A routine whose words are already where a system call reads them.
-const fn numbered(body: Body<Linux>) -> Routine<Linux> {
-    kernel(body, &[RDI, RSI, RDX, R10, Some(Reg::R8), Some(Reg::R9)])
-}
-
-/// `routine`, which overwrites `clobbers`.
-const fn clobbering(routine: Routine<Linux>, clobbers: &'static [Reg]) -> Routine<Linux> {
-    Routine {
-        body: routine.body,
-        plan: Plan {
-            clobbers,
-            ..routine.plan
-        },
-    }
-}
-
-const fn with(routine: Routine<Linux>, effect: Effect) -> Routine<Linux> {
-    Routine {
-        body: routine.body,
-        plan: Plan {
-            effect,
-            ..routine.plan
-        },
+    fn kept(&self, id: u8) -> DataId {
+        match id {
+            FMA => self.fma,
+            CLOCK => self.vdso,
+            _ => None,
+        }
+        .unwrap_or_else(|| panic!("Linux keeps nothing under {id}"))
     }
 }
 
 /// Each routine's name, in the target's Faun package or as the compiler
-/// calls it, and what performs it.
-pub(crate) const ROUTINES: Routines<Linux> = &[
-    (
-        "write!",
-        with(kernel(streams::write, &[RDI, RSI, RDX]), Effect::Writes),
-    ),
-    ("read!", kernel(streams::read, &[RDI, RSI, RDX])),
-    ("close!", kernel(streams::close, &[RDI])),
-    ("open!", streams::OPEN),
-    ("size!", numbered(streams::size)),
-    (
-        "write_pieces!",
-        with(numbered(system_call::<20>), Effect::Writes),
-    ),
-    (
-        "random!",
-        clobbering(
-            kernel(clocks::random, &[RDI, RSI]),
-            &[Reg::Rax, Reg::Rcx, Reg::R11, Reg::Rdx],
-        ),
-    ),
-    // A clock read may call the vDSO's `clock_gettime`, which follows the C
-    // calling convention like any call.
-    (
-        "clock!",
-        with(
-            clobbering(kernel(clocks::clock, &[RDI]), &CALL_CLOBBERS),
-            Effect::Clock,
-        ),
-    ),
-    // The deadline is divided in place, and `div` reads it there.
-    (
-        "sleep!",
-        clobbering(
-            kernel(clocks::sleep, &[RDI, Some(Reg::Rax)]),
-            &[Reg::Rax, Reg::Rcx, Reg::R11, Reg::Rdx, Reg::Rsi, Reg::R10],
-        ),
-    ),
-    ("exit!", control::EXIT),
-    (
-        "argument_count!",
-        with(numbered(control::argument_count), Effect::Arguments),
-    ),
-    (
-        "argument_array",
-        with(numbered(control::argument_array), Effect::Arguments),
-    ),
+/// calls it, and what builds it.
+pub(crate) const ROUTINES: Routines = &[
+    ("write!", system_call::<SYS_WRITE>),
+    ("read!", system_call::<0>),
+    ("close!", system_call::<3>),
+    ("open!", streams::open),
+    ("size!", streams::size),
+    ("write_pieces!", system_call::<SYS_WRITEV>),
+    ("random!", clocks::random),
+    ("clock!", clocks::clock),
+    ("sleep!", clocks::sleep),
+    ("exit!", control::exit),
+    ("argument_count!", control::argument_count),
+    ("argument_array", control::argument_array),
     (
         faun_machine::platform::FMA_AVAILABLE,
-        control::FMA_AVAILABLE,
+        faun_x86_64::fma_available,
     ),
-    ("grow", memory::GROW),
-    ("map", memory::GROW),
-    ("remap", numbered(memory::remap)),
-    ("unmap", numbered(system_call::<11>)),
-    ("set_heap_end", numbered(system_call::<12>)),
-    ("socket!", numbered(system_call::<41>)),
-    ("bind!", numbered(system_call::<49>)),
-    ("listen!", numbered(system_call::<50>)),
-    ("option!", numbered(system_call::<54>)),
-    ("control!", numbered(system_call::<72>)),
-    ("watch!", numbered(system_call::<233>)),
-    ("accept_from!", numbered(system_call::<288>)),
-    ("signal_fd!", numbered(system_call::<289>)),
-    ("poller!", numbered(system_call::<291>)),
-    ("signal_mask!", numbered(network::signal_mask)),
-    // The buffer is the third operand, where `epoll_wait` reads it, and its
-    // size the fourth, which the body writes.
-    (
-        "events!",
-        clobbering(
-            kernel(network::events, &[RDI, R10, RSI, RDX]),
-            &[Reg::Rax, Reg::Rcx, Reg::R11, Reg::Rdx],
-        ),
-    ),
+    ("grow", memory::grow),
+    ("map", memory::grow),
+    ("remap", memory::remap),
+    ("unmap", system_call::<11>),
+    ("set_heap_end", system_call::<12>),
+    ("socket!", system_call::<41>),
+    ("bind!", system_call::<49>),
+    ("listen!", system_call::<50>),
+    ("option!", system_call::<54>),
+    ("control!", system_call::<72>),
+    ("watch!", system_call::<233>),
+    ("accept_from!", system_call::<288>),
+    ("signal_fd!", system_call::<289>),
+    ("poller!", system_call::<291>),
+    ("signal_mask!", network::signal_mask),
+    ("events!", network::events),
 ];
 
-/// The routine called `name`.
-pub(crate) fn find(name: &str) -> Option<&'static Routine<Linux>> {
+/// What builds the routine called `name`.
+pub(crate) fn find(name: &str) -> Option<faun_x86_64::Body> {
     ROUTINES
         .iter()
         .find(|&&(routine, _)| routine == name)
-        .map(|(_, routine)| routine)
+        .map(|&(_, body)| body)
 }
 
 /// Passes the call's words to the system call `NUMBER`, where the kernel
-/// already reads them, and returns what the kernel returns.
-fn system_call<const NUMBER: u64>(_: &mut Linux, site: &mut Site) {
-    site.out.materialize(Reg::Rax, NUMBER);
-    site.out.asm.syscall();
-    site.out.forget_all();
+/// reads them, and returns what the kernel returns.
+fn system_call<const NUMBER: u16>(builder: &mut Builder, args: &[VReg]) -> VReg {
+    builder.system_call(NUMBER, args)
 }

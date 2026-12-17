@@ -1,8 +1,7 @@
 //! What a program may assume of the processor, by level, and what it asks
 //! as it starts: whether it has FMA3.
 
-use faun_machine::ir::{DataId, Function, Program};
-use faun_machine::platform::FMA_AVAILABLE;
+use faun_machine::ir::DataId;
 
 use crate::emitter::Emitter;
 use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth};
@@ -62,17 +61,6 @@ const FMA_AND_OSXSAVE: i32 = (1 << 12) | (1 << 27);
 /// XCR0 bits 1 and 2: the system saves the XMM and YMM registers, without
 /// which a VEX instruction faults.
 const XMM_AND_YMM: i32 = 0b110;
-
-/// The byte where the start of a program that asks whether the processor
-/// has FMA3 writes the answer, reserved in the program's globals.
-pub fn fma_slot(program: &mut Program) -> Option<DataId> {
-    program
-        .functions()
-        .iter()
-        .filter_map(Function::external)
-        .any(|symbol| program.name(symbol) == FMA_AVAILABLE)
-        .then(|| program.global(&[0]))
-}
 
 /// Writes one to `slot` where the processor has FMA3 and the system keeps
 /// its registers. This runs before the system's own start, while nothing is
