@@ -19,6 +19,7 @@ pub(super) struct Segments {
     args: Range,
     producer: Producer,
     prefix: usize,
+    forward: bool,
 }
 
 fn local(i: usize) -> Atom {
@@ -30,6 +31,8 @@ impl Fusion<'_> {
         if let Some(&known) = self.segments.get(&id) {
             return known;
         }
+        // Nested segments can call back into a walk being classified.
+        self.segments.insert(id, None);
         let found = self.find_segments(id);
         self.segments.insert(id, found);
         found
@@ -68,6 +71,7 @@ impl Fusion<'_> {
             inner,
             args,
             producer,
+            forward: reverse.is_none(),
             prefix: size - 1 - usize::from(reverse.is_some()),
         })
     }
@@ -75,7 +79,12 @@ impl Fusion<'_> {
     // After fusing a map into a segmented walk the inner producer may
     // append directly to the running output. Only append preserves an
     // existing prefix, even when a prepend would work on an empty seed.
-    fn forward_segment(&self, id: FnId, acc: usize, step: Arm) -> Option<(FnId, Range, Producer)> {
+    fn forward_segment(
+        &mut self,
+        id: FnId,
+        acc: usize,
+        step: Arm,
+    ) -> Option<(FnId, Range, Producer)> {
         let p = &*self.program;
         let body = step.body;
         let base = p.params(id).len() + p.fields(step.ctor).len();
@@ -95,10 +104,21 @@ impl Fusion<'_> {
         {
             return None;
         }
-        let producer = self.find_producer(inner)?;
-        if !producer.exact || p.atoms(args)[producer.acc] != local(acc) {
+        let producer = self.appending(inner)?;
+        (self.program.atoms(args)[producer.acc] == local(acc)).then_some((inner, args, producer))
+    }
+
+    // A nested walk preserves the incoming prefix only if each level
+    // appends. A reversed segment starts afresh and cannot do so.
+    fn appending(&mut self, inner: FnId) -> Option<Producer> {
+        let Some(producer) = self.producer(inner) else {
+            let nested = self.segments(inner)?;
+            return nested.forward.then_some(nested.outer);
+        };
+        if !producer.exact {
             return None;
         }
+        let p = &*self.program;
         let input = walked(p, p.params(inner)[producer.list])?;
         let arms = walk::top_match(p, p.function(inner).body()?)?.arms;
         let [_, item] = walk::split_arms(p, arms, input.empty, input.push)?;
@@ -112,7 +132,7 @@ impl Fusion<'_> {
             p.params(inner).len() + p.fields(item.ctor).len(),
             at,
         )?;
-        (again == inner && self.appends(push)).then_some((inner, args, producer))
+        (again == inner && self.appends(push)).then_some(producer)
     }
 
     fn segment_end(&self, id: FnId, end: Body) -> Option<(Option<FnId>, usize)> {
@@ -175,7 +195,18 @@ impl Fusion<'_> {
         let Expr::Call(inner, args) = p.expr(*inner_call) else {
             return None;
         };
-        let producer = self.seeded(inner, body, base, |p, i| p.atoms(args)[i])?;
+        // A segment may itself concatenate segments. Each level has
+        // to start empty or we would discard its prefix.
+        let producer = self
+            .producer(inner)
+            .or_else(|| self.segments(inner).map(|s| s.outer))?;
+        self.empty_seed(
+            inner,
+            producer,
+            body,
+            base,
+            self.program.atoms(args)[producer.acc],
+        )?;
         Some((inner, args, producer))
     }
 
@@ -190,13 +221,11 @@ impl Fusion<'_> {
             return false;
         };
         let p = &*self.program;
-        let Some(seed) = walk::bound(p, body, base, call.written[s.outer.acc].0.index()) else {
-            return false;
-        };
-        let empty = crate::sequence::sequence(p, p.function(call.callee).result)
-            .unwrap()
-            .empty;
-        if p.constructor_of(seed) != Some(empty) || self.reads_after(body, base, level) != 1 {
+        if self
+            .empty_seed(call.callee, s.outer, body, base, call.written[s.outer.acc])
+            .is_none()
+            || self.reads_after(body, base, level) != 1
+        {
             return false;
         }
         let reader = p.bindings(body.bindings)[level + 1 - base..]

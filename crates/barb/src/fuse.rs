@@ -218,7 +218,7 @@ struct Fusion<'a> {
     fused: HashMap<(FnId, FnId), FnId>,
     segments: HashMap<FnId, Option<segments::Segments>>,
     paired: HashMap<(FnId, FnId), FnId>,
-    replayed: HashMap<(FnId, FnId, usize), FnId>,
+    replayed: HashMap<(FnId, FnId, usize), Option<FnId>>,
     prepends: HashMap<TypeId, FnId>,
     as_lengths: HashMap<TypeId, FnId>,
     within: FnId,
@@ -1422,7 +1422,23 @@ impl Fusion<'_> {
             return None;
         }
         let producer = self.producer(id)?;
-        let seed = argument(self.program, producer.acc);
+        self.empty_seed(
+            id,
+            producer,
+            body,
+            base,
+            argument(self.program, producer.acc),
+        )
+    }
+
+    fn empty_seed(
+        &self,
+        id: FnId,
+        producer: Producer,
+        body: Body,
+        base: usize,
+        seed: Atom,
+    ) -> Option<Producer> {
         let onto = walk::bound(self.program, body, base, seed.0.index())?;
         let sequence =
             super::sequence::sequence(self.program, self.program.params(id)[producer.acc])?;

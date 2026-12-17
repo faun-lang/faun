@@ -1932,3 +1932,71 @@ fn a_fold_over_mapped_rows_carries_its_state_across_row_boundaries() {
         assert_eq!(run.written.trim(), expected);
     }
 }
+
+#[test]
+fn nested_products_replay_the_inner_ranges_and_respect_a_shared_result() {
+    let source = "
+        import std.combinatorics {product3}
+
+        app(input) -> (
+          n = input.stdin.len()
+          points = product3(List.range(n), List.range(n + 1), List.range(n + 2))
+          points.map(|(a, b, c)| a * 100 + b * 10 + c).to_str()
+        )
+
+        main!(host) -> host.run_stdin!(app)
+    ";
+    let shared = source.replace("points.map", "points.concat(points).map");
+    for (text, private) in [(source, true), (shared.as_str(), false)] {
+        let package = support::Package::new("volume", text);
+        let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        assert!(result.stdout.contains(".indexed.indexed("));
+        assert_eq!(
+            result.stdout.contains("flat_map_into+List.map.forward"),
+            private
+        );
+        let run = support::run_file(&package.entry(), b"a");
+        let expected = if private {
+            "[0, 1, 2, 10, 11, 12]"
+        } else {
+            "[0, 1, 2, 10, 11, 12, 0, 1, 2, 10, 11, 12]"
+        };
+        assert_eq!(run.written.trim(), expected);
+    }
+}
+
+#[test]
+fn a_fold_streams_through_arbitrarily_nested_flat_maps_in_order() {
+    let source = "
+        app(input) -> (
+          n = input.stdin.len()
+          points = List.range(n).flat_map(|a|
+            List.range(n).flat_map(|b|
+              List.range(n).flat_map(|c|
+                List.range(n).map(|d| (a, b, c, d)))))
+          points.map(|(a, b, c, d)| a * 8 + b * 4 + c * 2 + d)
+            .fold(7, |s, x| s * 2 + x).to_str()
+        )
+
+        main!(host) -> host.run_stdin!(app)
+    ";
+    let package = support::Package::new("nested", source);
+    let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+    assert_eq!(result.status, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stdout
+            .contains("flat_map_into+List.map.forward+List.fold(")
+    );
+    assert!(
+        !result
+            .stdout
+            .lines()
+            .any(|line| line.starts_with("List.fold("))
+    );
+    for (input, expected) in [("", "7"), ("ab", "524271")] {
+        let run = support::run_file(&package.entry(), input.as_bytes());
+        assert_eq!(run.written.trim(), expected);
+    }
+}

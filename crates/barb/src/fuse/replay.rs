@@ -112,14 +112,21 @@ impl Fusion<'_> {
     fn replayed(&mut self, range: FnId, outer: FnId, slot: usize) -> Option<FnId> {
         let key = (range, outer, slot);
         if let Some(&id) = self.replayed.get(&key) {
-            return Some(id);
+            return id;
         }
         if !self.takes_part(outer) {
             return None;
         }
-        let (body, inner) = reader(self.program, outer, slot)?;
-        self.fold(inner)?;
-        let fused = self.fused(range, inner);
+        let (body, inner, at) = reader(self.program, outer, slot)?;
+        // A walk can pass the same private input through any number of
+        // enclosing walks. Stop cycles before declaring any workers.
+        self.replayed.insert(key, None);
+        let fused = if at == 0 {
+            self.fold(inner)?;
+            self.fused(range, inner)
+        } else {
+            self.replayed(range, inner, at)?
+        };
         let p = &mut *self.program;
         let mut params = p.params(outer).to_vec();
         params[slot] = p.params(range)[1];
@@ -127,9 +134,16 @@ impl Fusion<'_> {
         let name = format!("{}.indexed", p.name(p.function(outer).name));
         let worker = p.declare(&name, &params, p.function(outer).result);
         self.pure.push(true);
-        let body = indexed(p, body, [outer, worker], [inner, fused], slot, params.len());
+        let body = indexed(
+            p,
+            body,
+            [outer, worker],
+            [inner, fused],
+            [slot, at],
+            params.len(),
+        );
         p.replace_body(worker, body);
-        self.replayed.insert(key, worker);
+        self.replayed.insert(key, Some(worker));
         Some(worker)
     }
 }
@@ -139,7 +153,7 @@ fn indexed(
     body: Body,
     [outer, worker]: [FnId; 2],
     [inner, fused]: [FnId; 2],
-    slot: usize,
+    [slot, at]: [usize; 2],
     arity: usize,
 ) -> Body {
     let start = local(arity - 1);
@@ -151,8 +165,12 @@ fn indexed(
         let callee = if id == outer {
             args.push(start);
             worker
-        } else if id == inner && args.first() == Some(&local(slot)) {
-            args.insert(0, start);
+        } else if id == inner && args.get(at) == Some(&local(slot)) {
+            if at == 0 {
+                args.insert(0, start);
+            } else {
+                args.push(start);
+            }
             fused
         } else {
             return expr;
@@ -168,7 +186,7 @@ fn indexed(
     )
 }
 
-fn reader(p: &Program, outer: FnId, slot: usize) -> Option<(Body, FnId)> {
+fn reader(p: &Program, outer: FnId, slot: usize) -> Option<(Body, FnId, usize)> {
     let body = p.function(outer).body()?;
     let walk::TopMatch { subject, arms } = walk::top_match(p, body)?;
     let input = walked(p, p.params(outer)[subject])?;
@@ -189,11 +207,12 @@ fn reader(p: &Program, outer: FnId, slot: usize) -> Option<(Body, FnId)> {
     {
         return None;
     }
-    let inner = p.bindings(step.body.bindings).iter().find_map(|&e| {
+    let (inner, at) = p.bindings(step.body.bindings).iter().find_map(|&e| {
         let Expr::Call(g, args) = p.expr(e) else {
             return None;
         };
-        (g != outer && p.atoms(args).first() == Some(&local(slot))).then_some(g)
+        let at = p.atoms(args).iter().position(|&a| a == local(slot))?;
+        (g != outer).then_some((g, at))
     })?;
-    Some((body, inner))
+    Some((body, inner, at))
 }
