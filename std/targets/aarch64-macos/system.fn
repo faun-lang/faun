@@ -232,7 +232,7 @@ open_watcher!(_) -> (
 register! : (Handle, Handle) => {}
 register!(watcher, socket) -> (
   control!(socket, 4, 4)
-  watch!(watcher, 0, 0, kevent(socket.number, reading).concat(kevent(socket.number, writing)))
+  watch!(watcher, 0, 0, kevent(socket.number(), reading).concat(kevent(socket.number(), writing)))
   {}
 )
 

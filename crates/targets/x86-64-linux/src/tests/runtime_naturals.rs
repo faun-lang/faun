@@ -58,7 +58,7 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  read = host.stdin.read!(2)
+  read = host.stdin().read!(2)
   read is Ok(Data(bytes)) else return host.exit!(1)
   x = bytes.get(0).ok_or(0).to_nat()
   n = bytes.get(1).ok_or(0).to_nat()
@@ -123,7 +123,7 @@ fn bit_counts_use_scans_not_popcnt() {
             "import std.host {{Host}}
 
              main! : Host => []
-             main!(host) -> host.exit!(U8.wrap(U64.wrap(host.argument_count).{method}()))"
+             main!(host) -> host.exit!(U8.wrap(U64.wrap(host.argument_count()).{method}()))"
         );
         let prepared = target
             .prepare(&faun::lower(&source, &target).unwrap())
@@ -159,7 +159,7 @@ fn bit_counts_use_popcnt_from_x86_64_v2() {
     let source = "import std.host {Host}
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(U64.wrap(host.argument_count).count_ones()))";
+         main!(host) -> host.exit!(U8.wrap(U64.wrap(host.argument_count()).count_ones()))";
     let prepared = target
         .prepare(&faun::lower(source, &target).unwrap())
         .unwrap();

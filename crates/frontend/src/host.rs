@@ -333,7 +333,7 @@ mod tests {
             let mut checked = crate::checked(program, &mut cx).unwrap();
             start(&mut checked, &mut cx, &main).map(|_| ())
         };
-        entered("main!(log) -> log.lines\n").unwrap();
+        entered("main!(log) -> log.lines()\n").unwrap();
         let refused = entered("main! : Nat => Nat\nmain!(n) -> n\n").unwrap_err();
         assert!(refused.message.contains("`main! : Log => Nat`"));
     }

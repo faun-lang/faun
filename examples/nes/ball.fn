@@ -24,8 +24,8 @@ play!(ppu, pad, x, y) -> (
 )
 
 main!(host) -> (
-  host.ppu.load_sprite_tiles!(ball)
-  host.ppu.palette!(colours)
-  host.ppu.show!()
-  play!(host.ppu, host.pad, 120, 112)
+  host.ppu().load_sprite_tiles!(ball)
+  host.ppu().palette!(colours)
+  host.ppu().show!()
+  play!(host.ppu(), host.pad(), 120, 112)
 )

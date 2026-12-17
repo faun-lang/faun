@@ -213,7 +213,7 @@ open_watcher!(_) -> (
 register! : (Handle, Handle) => {}
 register!(watcher, socket) -> (
   control!(socket, 4, 2048)
-  watch!(watcher, 1, socket, epoll_event(2147491845, socket.number, 0))
+  watch!(watcher, 1, socket, epoll_event(2147491845, socket.number(), 0))
   {}
 )
 
@@ -268,7 +268,7 @@ catch_stops!(watcher) -> (
 
 caught! : (Handle, Result(Handle, Nat)) => Result(Stops, Nat)
 caught!(watcher, Ok(signals)) -> (
-  watch!(watcher, 1, signals, epoll_event(2147483649, signals.number, stopping))
+  watch!(watcher, 1, signals, epoll_event(2147483649, signals.number(), stopping))
   Ok(Stops(signals))
 )
 caught!(_, Err(code)) -> (

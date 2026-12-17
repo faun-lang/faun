@@ -53,7 +53,7 @@ TcpListener : [TcpListener(Handle, Watched)].(
 
   # A number that nothing else open has.
   id : TcpListener -> Nat
-  id(TcpListener(socket, _)) -> socket.number
+  id(TcpListener(socket, _)) -> socket.number()
 
   is_watched : TcpListener -> Bool
   is_watched(TcpListener(_, watched)) -> is_watched(watched)
@@ -107,7 +107,7 @@ TcpStream : [TcpStream(Handle, Watched)].(
 
   # A number that nothing else open has.
   id : TcpStream -> Nat
-  id(TcpStream(socket, _)) -> socket.number
+  id(TcpStream(socket, _)) -> socket.number()
 
   is_watched : TcpStream -> Bool
   is_watched(TcpStream(_, watched)) -> is_watched(watched)

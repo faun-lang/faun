@@ -172,7 +172,7 @@ pub(super) const PRODUCTS: &str = "import std.host {Host}
 
                         main! : Host => []
                         main!(host) -> (
-                          count = host.argument_count
+                          count = host.argument_count()
                           flag = is_one(count)
                           start = T(swap(P(False, flag)), True)
                           kept = unwrap(Just(start))
@@ -199,7 +199,7 @@ const NUMBER_PAIR: &str = "import std.host {Host}
 
                            main! : Host => []
                            main!(host) -> (
-                             count = host.argument_count
+                             count = host.argument_count()
                              p = swap(P(small(count), 2))
                              host.exit!(U8.wrap(both(p)))
                            )";
@@ -233,7 +233,7 @@ fn bit_counts_program(bits: u16) -> String {
 
          main! : Host => []
          main!(host) -> (
-           read = host.stdin.read!({})
+           read = host.stdin().read!({})
            read is Ok(Data(bytes)) else return host.exit!(1)
            w = {}
            host.print!(\"${{w.count_ones()}} ${{w.count_zeros()}} ${{w.leading_zeros()}} ${{w.leading_ones()}} ${{w.trailing_zeros()}} ${{w.trailing_ones()}}\")
@@ -354,7 +354,7 @@ fn widened_counts_program(read: u16, counted: u16) -> String {
 
          main! : Host => []
          main!(host) -> (
-           read = host.stdin.read!({})
+           read = host.stdin().read!({})
            read is Ok(Data(bytes)) else return host.exit!(1)
            w = U{counted}.of_u{read}({})
            host.print!(\"${{w.count_ones()}} ${{w.count_zeros()}} ${{w.leading_zeros()}} ${{w.leading_ones()}} ${{w.trailing_zeros()}} ${{w.trailing_ones()}}\")
@@ -418,7 +418,7 @@ const LIST: &str = "import std.host {Host}
 
                     main! : Host => []
                     main!(host) -> (
-                      c = host.argument_count
+                      c = host.argument_count()
                       n = small(c)
                       counted = count(4 + n, [])
                       host.exit!(U8.wrap(head(turn(counted, []))))
@@ -452,7 +452,7 @@ const LENGTH: &str = "import std.host {Host}
                       count(Succ(k), acc) -> count(k, [k, *acc])
 
                       main! : Host => []
-                      main!(host) -> host.exit!(U8.wrap(count(4 + small(host.argument_count), []).len()))";
+                      main!(host) -> host.exit!(U8.wrap(count(4 + small(host.argument_count()), []).len()))";
 
 #[test]
 fn reads_list_length_without_traversal() {
@@ -516,7 +516,7 @@ fn preserves_managed_aliases_across_wide_calls() {
 fn sized(above: &str, body: &str) -> String {
     format!(
         "import std.host {{Host}}\n\n{above}\nmain! : Host => []\nmain!(host) -> (\n  \
-         n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)\n{body}\n  host.exit!(0)\n)\n"
+         n = Nat.from_utf8(host.args().get(1).ok_or([])).ok_or(7)\n{body}\n  host.exit!(0)\n)\n"
     )
 }
 

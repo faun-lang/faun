@@ -28,7 +28,7 @@ expect report("123456789".to_utf8()) == "length 9\ncrc32 3421780262\nround trip 
 
 main! : Host => []
 main!(host) -> (
-  input = host.stdin.read_to_end!()
+  input = host.stdin().read_to_end!()
   input is Ok(bytes) else return host.exit!(1)
   host.println!(report(bytes))
   host.exit!(0)
