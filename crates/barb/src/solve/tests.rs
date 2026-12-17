@@ -1703,6 +1703,42 @@ fn a_list_limits_the_walk_even_when_the_caller_lost_its_length() {
     assert_eq!(most(&program), Some(255));
 }
 
+#[test]
+fn multiplying_a_quotient_back_is_bounded_by_the_dividend() {
+    for (args, high) in [
+        (vec![2, 1], Some(100)),
+        (vec![1, 2], Some(100)),
+        (vec![2, 0], Some(10000)),
+    ] {
+        let mut terms = Terms(0);
+        let quotient = terms.call(1, vec![0, 1], Some(Operation::Div));
+        let product = terms.call(2, args, Some(Operation::Mul));
+        let mut program = remainder_check(Bounds::ANY);
+        program.functions[0].entry_inputs = Some(vec![
+            Bounds {
+                low: 0,
+                high: Some(100),
+            },
+            Bounds::ANY,
+        ]);
+        program.functions[0].evaluation = Evaluation::Body(Block {
+            statements: statements(vec![quotient, product], 2),
+            tail: terms.term(Kind::Copy(3)),
+        });
+        program.functions[1].evaluation =
+            Evaluation::Operation(Operation::Div, ComparisonTags::default());
+        program.functions[2].evaluation =
+            Evaluation::Operation(Operation::Mul, ComparisonTags::default());
+        program.terms = terms.0;
+        assert_eq!(
+            solve::<Differences<true>>(&program).result_bounds[0]
+                .unwrap()
+                .high,
+            high
+        );
+    }
+}
+
 /// x * (x % (d % 256)) / d, with x a full word.
 fn scaled_remainder(denominator: Bounds) -> Bounds {
     let mut terms = Terms(0);
