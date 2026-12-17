@@ -108,12 +108,12 @@ Name a conversion by the source or destination type, unless the caller is
 choosing a particular way to lose information:
 
 - **`T.of_x(x) -> T`** builds a `T` from an `x`, exactly and always:
-  `Int.of_nat`, `F64.of_u32`. The one exception is a float's `of_decimal`,
+  `Int.of_nat`, `F64.of_f32`. The one exception is a float's `of_decimal`,
   the hook a numeral with a point calls, which rounds as the numeral does
   ([floats](../language/values/floats.md)).
 - **`T.round_of_x(x) -> T`** builds a `T` from an `x`, always, rounding to
-  the nearest `T` with ties to even: `F64.round_of_nat`. A value too large
-  for the float becomes infinity. The prefix marks the rounding, as
+  the nearest `T` with ties to even: `F64.round_of_nat`,
+  `F32.round_of_f64`. A value too large for the float becomes infinity. The prefix marks the rounding, as
   `checked_` marks an operator's checked version, and keeps the source
   beside the argument: `F64.round_of_nat(n)`.
 - **`T.from_x(x) -> Result(T, …)`** builds a `T` from an `x` where one
@@ -126,9 +126,11 @@ choosing a particular way to lose information:
   destination changes the modulus and not the spelling. Use `U8.wrap(256)`
   to get `0`, or `U8.from_nat(256)` to get `Err(TooBig)` if it must fit.
 - **`to_nat` is an exact natural value,** never a clamp, a rounded
-  approximation or an absolute value. The word types' `wrap` accepts any
-  source that has one. `Int` has none, since a negative value has no exact
-  natural value.
+  approximation or an absolute value. `Int` has none, since a negative
+  value has no exact natural value.
+- **`to_int` is an exact integer value.** `Nat`, `Bool`, `Int` and every
+  word have one, and the word types' `wrap` accepts any source that has
+  one, so `U8.wrap(-1)` is `255`.
 - **`to_str` is also how a value prints itself.** A string's splice calls
   it.
 
@@ -147,6 +149,18 @@ one. So a conversion's name is an interface that a type opts into.
   `round_of_u32` and `round_of_u64`, though `F64.round_of_u32` is exact. A
   source that is exact at every float, such as `U8` or `U16`, gets only
   `of_x`.
+- **A word source needs no checked `from_u*`.** Every word has an exact
+  `to_nat`, so a checked conversion from a word is `from_nat(w.to_nat())`,
+  which generic code already requires. `Nat.of_u8` and `Int.of_u8` stand
+  alone. A float has no exact natural, so the floats convert to each other
+  in both forms: `F64.of_f32` beside `from_f32`, and `F32.round_of_f64`
+  beside `from_f64`.
+- **A bound names the conversion that takes every source it should.** A
+  word's `wrap` requires `to_int`, which `Int` can offer exactly and
+  `to_nat` cannot, so one `wrap` takes an `Int`, a `Nat`, a `Bool` or a
+  word, and a type of one's own joins by offering `to_int`. A `wrap_int`
+  beside each `wrap` would give one reduction two names, and generic code
+  could require only one of them.
 - **Where the conversion cannot fail, return an empty error,** `Result(T,
   [])`. The signature then says that it never rejects, as `Int.from_nat`'s
   does.
@@ -307,3 +321,6 @@ it is. Keep API listings, usage examples and measurements out of it: the
   `of_int` and `of_u64`, so an `of_` could round. They became
   `round_of_*`, offered at both floats for every source either may round,
   and `of_` became exact.
+- **2026-12-16:** a word's `wrap` required `to_nat`, which `Int` cannot
+  offer. It requires `to_int`, which `Nat`, `Bool`, `Int` and every word
+  offer, so `U8.wrap(-1)` is `255`.

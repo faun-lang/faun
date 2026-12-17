@@ -6,7 +6,7 @@
 
 import int {Pos, NegSucc}
 import float.format {
-  add_unpacked, binary32, div_unpacked, exponent, fixed, fused,
+  add_unpacked, binary32, binary64, convert, div_unpacked, exponent, fixed, fused,
   from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
   precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, unpack,
   Unpacked.*,
@@ -194,6 +194,47 @@ F32 : U32.(
   from_int : Int -> Result(F32, [Inexact])
   from_int(i) -> exact_int32(round_of_int(i), i)
   expect F32.from_int(-3) == Ok(-3.0)
+
+  # Converts the `F64` to the nearest `F32`, rounding ties to even.
+  #
+  # A finite value too large becomes an infinity of its sign, and one too small
+  # a zero of its sign. An infinity stays one, and the NaN stays the NaN. See
+  # also `from_f64`, which rejects what it would round, and `F64.of_f32`, the
+  # way back.
+  round_of_f64 : F64 -> F32
+  round_of_f64(x) ->
+    wrap32(convert(binary64, binary32, unpack(binary64, U64.to_nat(F64.to_bits(x)))))
+  expect F32.round_of_f64(1.5) == 1.5
+  expect F32.round_of_f64(0.1).to_bits() == 0x3dcccccd
+  expect F32.round_of_f64(F64.of_bits(0x3ff0000010000000)) == 1.0                       # a tie, to even
+  expect F32.round_of_f64(F64.of_bits(0x3ff0000030000000)).to_bits() == 0x3f800002      # a tie, to even
+  expect F32.round_of_f64(F64.of_bits(0x47efffffefffffff)) == F32.largest
+  expect F32.round_of_f64(F64.of_bits(0x47effffff0000000)) == F32.infinity              # halfway past the largest
+  expect F32.round_of_f64(F64.largest.neg()) == F32.infinity.neg()
+  expect F32.round_of_f64(F64.of_bits(0x36a0000000000000)) == F32.smallest_subnormal
+  expect F32.round_of_f64(F64.of_bits(0x3690000000000000)) == 0.0                       # half the smallest, to even
+  expect F32.round_of_f64(F64.of_bits(0x3690000000000001)) == F32.smallest_subnormal
+  expect F32.round_of_f64(F64.smallest_subnormal.neg()) == -0.0
+  expect F32.round_of_f64(-0.0) == -0.0
+  expect F32.round_of_f64(F64.infinity) == F32.infinity
+  expect F32.round_of_f64(F64.nan) == F32.nan
+
+  # Converts the `F64` exactly, or returns `Err(Inexact)` when no `F32` equals
+  # it.
+  #
+  # An infinity, either zero and the NaN are exact. A writer that stores a
+  # number in four bytes where that loses nothing, as CBOR does, asks this.
+  # See also `round_of_f64`.
+  from_f64 : F64 -> Result(F32, [Inexact])
+  from_f64(x) -> exact32(round_of_f64(x), x)
+  expect F32.from_f64(1.5) == Ok(1.5)
+  expect F32.from_f64(0.1) == Err(Inexact)
+  expect F32.from_f64(F64.of_f32(0.1)) == Ok(0.1)
+  expect F32.from_f64(1.0e300) == Err(Inexact)
+  expect F32.from_f64(F64.of_bits(0x3690000000000000)) == Err(Inexact)
+  expect F32.from_f64(-0.0) == Ok(-0.0)
+  expect F32.from_f64(F64.infinity.neg()) == Ok(F32.infinity.neg())
+  expect F32.from_f64(F64.nan) == Ok(F32.nan)
 
   # Returns the integer part, rounded toward zero, or `Err(NotFinite)` when
   # the number is a NaN or an infinity.
@@ -490,6 +531,9 @@ rounded32 : (Unpacked, Rounding, F32) -> F32
 rounded32(Finite(sign, mantissa, field), rule, _) if field < 150 then
   wrap32(rounded(binary32, sign, mantissa, field, rule))
 rounded32(_, _, x) -> x
+
+exact32 : (F32, F64) -> Result(F32, [Inexact])
+exact32(y, x) -> if F64.of_f32(y) == x then Ok(y) else Err(Inexact)
 
 exact_int32 : (F32, Int) -> Result(F32, [Inexact])
 exact_int32(x, i) -> if F32.integer_part(x) == Ok(i) then Ok(x) else Err(Inexact)
