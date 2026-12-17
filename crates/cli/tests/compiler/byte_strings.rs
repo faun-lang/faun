@@ -77,7 +77,7 @@ const EVERY_LIST: &str = r#"
 /// only the exit status says which byte was read.
 const READ_ONLY: &str = r"
     main!(host) -> (
-      n = host.argument_count
+      n = host.args.len()
       turned = U8.wrap(2).rotate_right(n)
       appended = if n > 5 then List.range(n).map(|_| turned) else []
       read = host.stdin.read_to_end!() is (

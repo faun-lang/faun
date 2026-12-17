@@ -9,6 +9,6 @@ bytes(Empty) -> 0
 bytes(Node(name, left, right)) -> name.len() + bytes(left) + bytes(right)
 
 main!(host) -> (
-  host.println!(bytes(tree(host.argument_count % 8 + 1)).to_str())
+  host.println!(bytes(tree(host.args.len() % 8 + 1)).to_str())
   host.exit!(0)
 )

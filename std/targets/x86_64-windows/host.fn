@@ -19,26 +19,20 @@ export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monot
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
-start!(main!) -> (
-  args = arguments(units_from(0, []))
-  main!(Host({
-    args: args,
-    argument_count: args.len(),
-    stdin: Stdin,
-    stdout: Stdout,
-    stderr: Stderr,
-    files: Files,
-    entropy: Entropy,
-    monotonic: Monotonic,
-    wall_clock: WallClock,
-  }))
-)
+start!(main!) -> main!(Host({
+  args: arguments(units_from(0, [])),
+  stdin: Stdin,
+  stdout: Stdout,
+  stderr: Stderr,
+  files: Files,
+  entropy: Entropy,
+  monotonic: Monotonic,
+  wall_clock: WallClock,
+}))
 
 Host : {
   # The arguments the program was run with, its own name first.
   args: List(List(U8)),
-  # How many there are.
-  argument_count: Nat,
   stdin: Stdin,
   stdout: Stdout,
   stderr: Stderr,

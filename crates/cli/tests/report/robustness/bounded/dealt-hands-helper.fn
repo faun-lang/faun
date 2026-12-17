@@ -6,7 +6,7 @@ pick(hands, at) -> hands.get(at).ok_or([])
 
 main!(host) -> (
   deck = host.args.get(1).ok_or([])
-  count = host.argument_count
+  count = host.args.len()
   hands = List.range(count + 1).map(|player| hand(deck, player))
   cards = pick(hands, count / 2)
   host.println!(cards.get(count % 5).ok_or(0).to_str())

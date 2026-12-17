@@ -123,7 +123,7 @@ fn bit_counts_use_scans_not_popcnt() {
             "import std.host {{Host}}
 
              main! : Host => []
-             main!(host) -> host.exit!(U8.wrap(U64.wrap(host.argument_count).{method}()))"
+             main!(host) -> host.exit!(U8.wrap(U64.wrap(host.args.len()).{method}()))"
         );
         let prepared = target
             .prepare(&faun::lower(&source, &target).unwrap())
@@ -159,7 +159,7 @@ fn bit_counts_use_popcnt_from_x86_64_v2() {
     let source = "import std.host {Host}
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(U64.wrap(host.argument_count).count_ones()))";
+         main!(host) -> host.exit!(U8.wrap(U64.wrap(host.args.len()).count_ones()))";
     let prepared = target
         .prepare(&faun::lower(source, &target).unwrap())
         .unwrap();

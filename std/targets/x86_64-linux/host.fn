@@ -22,7 +22,6 @@ export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monot
 start! : (Host => []) => []
 start!(main!) -> main!(Host({
   args: arguments(argument_count({}), argument),
-  argument_count: argument_count({}),
   stdin: Stdin,
   stdout: Stdout,
   stderr: Stderr,
@@ -37,8 +36,6 @@ start!(main!) -> main!(Host({
 Host : {
   # The arguments the program was run with, its own name first.
   args: List(List(U8)),
-  # How many there are. Reading it builds none of them.
-  argument_count: Nat,
   stdin: Stdin,
   stdout: Stdout,
   stderr: Stderr,

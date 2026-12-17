@@ -71,7 +71,7 @@ impl Case {
 
              main! : Host => []
              main!(host) -> (
-               count = host.argument_count
+               count = host.args.len()
                finish!(host, below(count, 32), count)
              )"
         )

@@ -10,12 +10,9 @@ host_exit!(host, status) -> host.exit!(status)
 host_args : Host -> List(List(U8))
 host_args(host) -> host.args
 
-host_argument_count : Host -> Nat
-host_argument_count(host) -> host.argument_count
-
 # A test passes a host with chosen arguments, built from the one it holds.
 host_with_args : (Host, List(List(U8))) -> Host
-host_with_args(host, args) -> Host({args: args, argument_count: args.len(), *host})
+host_with_args(host, args) -> Host({args: args, *host})
 
 host_stdin : Host -> Stdin
 host_stdin(host) -> host.stdin

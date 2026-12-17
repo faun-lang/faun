@@ -41,8 +41,8 @@ add next are in [effects](../effects/README.md).
   capability type, such as `Stdout` or `Files`, is private to the target's
   package, which is imported as `std.host`. `Host` itself is open: a
   program may build one from capabilities it already holds, as a test does
-  to pass chosen arguments, `Host({args: args, argument_count: args.len(),
-  *host})`, and gains nothing by it.
+  to pass chosen arguments, `Host({args: args, *host})`, and gains
+  nothing by it.
 - **A definition with no clauses,** which the target implements, may be
   written only in the target's own package.
 - **`exit! : (Host, U8) => []` ends the program with a status.** `[]`, the
@@ -159,12 +159,13 @@ update. The cost is that the fields are the host's interface: a target
 that renames one breaks the programs that read it, as renaming a method
 would.
 
-The arguments are a field, built when the program starts. A field nothing
-reads is never built: the target produces a startup value only if the
-program reads it ([host API design](../effects/README.md#startup-values-and-standard-streams)),
-so a program that never reads `host.args` compiles to the same bytes as
-when `args` was a method. `argument_count` stays beside it, since
-`host.args.len()` builds every argument to count them.
+The arguments are a field, built when the program starts. Where nothing
+reads it, the compiler leaves the work out
+([host API design](../effects/README.md#startup-values-and-standard-streams)),
+so a hello world compiles to the same bytes as when `args` was a method.
+The exception, for now, is a `Host` passed whole to a definition that calls
+itself, which builds the arguments once. A program counts its arguments
+with `host.args.len()`.
 
 ### Why no effect handlers, IO monad, effect polymorphism or `async`?
 
