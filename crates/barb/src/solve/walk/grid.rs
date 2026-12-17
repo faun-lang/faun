@@ -244,7 +244,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn column_below(&self, column: Var, width: Var) -> bool {
-        if self.difference(column, width) < 0 {
+        if self.offset_below(column, 0, width) {
             return true;
         }
         // min(x, width - n) is strictly below width for positive width
