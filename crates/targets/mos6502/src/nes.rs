@@ -93,10 +93,7 @@ impl Target for Mos6502Nes {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        matches!(
-            routine,
-            "exit!" | "heap_start" | "heap_bytes" | "poke!" | "peek!" | "frame_shown!"
-        )
+        super::system::find(Machine::Nes.routines(), routine).is_some()
     }
 
     fn heap(&self) -> Heap {

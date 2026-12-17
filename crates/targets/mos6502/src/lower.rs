@@ -10,9 +10,10 @@
 use super::asm::{Assembler, ByteOperand, Cc, Half, Mnemonic};
 use super::machine::Machine;
 use super::split::MemorySplit;
+use super::system;
 use super::{
     ARG_COUNT, ARGC, ARGS, ARGV, CSP, CSTACK_TOP, Code, FP, FQ, HOME_COUNT, HOMES, HOOK_ARGS,
-    HOOK_BYTES, HOOK_CLOSE, HOOK_OPEN, HOOK_READ, HOOK_WRITE, PTR, R0, RESULT_COUNT, T0, T1, nes,
+    HOOK_BYTES, HOOK_CLOSE, HOOK_OPEN, HOOK_WRITE, PTR, R0, RESULT_COUNT, T0, T1,
 };
 use crate::WORD_BITS;
 use faun_machine::ir::{
@@ -3870,58 +3871,10 @@ impl Lowering<'_> {
         }
     }
 
-    fn platform_call(&mut self, name: &str, args: &[ValueId], results: &[ValueId]) {
-        match name {
-            "write!" => self.stream(args, HOOK_WRITE, results[0]),
-            "read!" => self.stream(args, HOOK_READ, results[0]),
-            "open!" => self.open_at(args, results[0]),
-            "close!" => self.close_fd(args, results[0]),
-            "exit!" => {
-                let status = self.operand(args[0], T0);
-                self.load(status.byte(0));
-                self.asm.jmp_abs(self.machine.exit_address());
-            }
-            // The console exposes all its hardware through memory.
-            "poke!" => self.poke(args[0], args[1]),
-            "peek!" => self.peek(args[0], results[0]),
-            "frame_shown!" => self.jsr_hook(nes::SHOW_FRAME),
-            "argument_count!" => self.commit(results[0], ARGC),
-            "argument_array" => self.commit(results[0], ARGV),
-            "heap_start" => self.heap_start(results[0]),
-            "heap_bytes" => self.heap_bytes(results[0]),
-            other => panic!("`accepts` must filter unsupported routine `{other}`"),
-        }
-    }
-
-    /// A store through a pointer reads the byte first, and several console
-    /// registers count reads, so only memory may be written through one.
-    fn poke(&mut self, address: ValueId, value: ValueId) {
-        if let Some(at) = self.known_address(address) {
-            let byte = self.operand(value, T0);
-            self.load(byte.byte(0));
-            self.asm.sta_abs(at);
-        } else {
-            self.store_at(Width::Byte, address, Offset::Bytes(0), value);
-        }
-    }
-
     fn known_address(&self, address: ValueId) -> Option<u16> {
         match self.source[address.index()] {
             Source::Const(word) => u16::try_from(word).ok(),
             _ => None,
-        }
-    }
-
-    /// Reads the byte exactly once.
-    fn peek(&mut self, address: ValueId, result: ValueId) {
-        if let Some(at) = self.known_address(address) {
-            self.asm.lda_abs(at);
-            self.asm.sta_zp(T0);
-            self.asm.lda_imm(0);
-            self.asm.sta_zp(T0 + 1);
-            self.commit(result, T0);
-        } else {
-            self.load_at(Width::Byte, address, Offset::Bytes(0), result);
         }
     }
 
@@ -4931,7 +4884,13 @@ impl Lowering<'_> {
             }
             Op::Call { function, args } => {
                 if let Some(symbol) = program.function(*function).external() {
-                    self.platform_call(program.name(symbol), program.values(*args), results);
+                    let body = system::find(self.machine.routines(), program.name(symbol))
+                        .expect("acceptance rejects any other routine");
+                    body(&mut Site {
+                        lowering: self,
+                        operands: program.values(*args),
+                        results,
+                    });
                 } else {
                     self.call(*function, program.values(*args), results);
                 }
@@ -5033,6 +4992,108 @@ impl Lowering<'_> {
         let back = self.asm.label();
         self.asm.jsr_abs(at, back);
         self.asm.bind(back);
+    }
+}
+
+/// A call of a system routine, which its body in [`system`] performs with
+/// the operations here, each on the call's operands and result.
+pub(crate) struct Site<'s, 'a> {
+    lowering: &'s mut Lowering<'a>,
+    operands: &'s [ValueId],
+    results: &'s [ValueId],
+}
+
+impl Site<'_, '_> {
+    /// The values the program passes the routine.
+    pub(crate) const fn operands(&self) -> &[ValueId] {
+        self.operands
+    }
+
+    /// The address `operand` always is, where lowering knows it.
+    pub(crate) fn known_address(&self, operand: ValueId) -> Option<u16> {
+        self.lowering.known_address(operand)
+    }
+
+    fn result(&self) -> ValueId {
+        self.results[0]
+    }
+
+    /// The result is the byte at `at`, read exactly once.
+    pub(crate) fn load_absolute(&mut self, at: u16) {
+        let result = self.result();
+        let lowering = &mut *self.lowering;
+        lowering.asm.lda_abs(at);
+        lowering.asm.sta_zp(T0);
+        lowering.asm.lda_imm(0);
+        lowering.asm.sta_zp(T0 + 1);
+        lowering.commit(result, T0);
+    }
+
+    /// The result is the byte at the address the first operand gives.
+    pub(crate) fn load_through(&mut self) {
+        let (address, result) = (self.operands[0], self.result());
+        self.lowering
+            .load_at(Width::Byte, address, Offset::Bytes(0), result);
+    }
+
+    /// Writes the low byte of the second operand at `at`.
+    pub(crate) fn store_absolute(&mut self, at: u16) {
+        let byte = self.lowering.operand(self.operands[1], T0);
+        self.lowering.load(byte.byte(0));
+        self.lowering.asm.sta_abs(at);
+    }
+
+    /// Writes the low byte of the second operand at the address the first
+    /// gives. A store through a pointer reads the byte first.
+    pub(crate) fn store_through(&mut self) {
+        let (address, value) = (self.operands[0], self.operands[1]);
+        self.lowering
+            .store_at(Width::Byte, address, Offset::Bytes(0), value);
+    }
+
+    /// Ends the program with the low byte of the first operand as its status.
+    pub(crate) fn exit(&mut self) {
+        let status = self.lowering.operand(self.operands[0], T0);
+        self.lowering.load(status.byte(0));
+        let exit = self.lowering.machine.exit_address();
+        self.lowering.asm.jmp_abs(exit);
+    }
+
+    /// Calls the routine at `at`, which the machine or the cartridge holds.
+    pub(crate) fn call(&mut self, at: u16) {
+        self.lowering.jsr_hook(at);
+    }
+
+    /// The result is the pair at `pair`, which the program set as it started.
+    pub(crate) fn pair(&mut self, pair: u8) {
+        let result = self.result();
+        self.lowering.commit(result, pair);
+    }
+
+    /// Moves bytes through sim65's `read` or `write` hook at `hook`.
+    pub(crate) fn stream(&mut self, hook: u16) {
+        let result = self.result();
+        self.lowering.stream(self.operands, hook, result);
+    }
+
+    pub(crate) fn open(&mut self) {
+        let result = self.result();
+        self.lowering.open_at(self.operands, result);
+    }
+
+    pub(crate) fn close(&mut self) {
+        let result = self.result();
+        self.lowering.close_fd(self.operands, result);
+    }
+
+    pub(crate) fn heap_start(&mut self) {
+        let result = self.result();
+        self.lowering.heap_start(result);
+    }
+
+    pub(crate) fn heap_bytes(&mut self) {
+        let result = self.result();
+        self.lowering.heap_bytes(result);
     }
 }
 

@@ -18,6 +18,7 @@ mod lower;
 mod machine;
 mod nes;
 mod split;
+mod system;
 #[cfg(test)]
 mod tests;
 
@@ -102,18 +103,7 @@ impl Target for Mos6502Sim65 {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        matches!(
-            routine,
-            "write!"
-                | "read!"
-                | "open!"
-                | "close!"
-                | "exit!"
-                | "heap_start"
-                | "heap_bytes"
-                | "argument_count!"
-                | "argument_array"
-        )
+        system::find(Machine::Sim65.routines(), routine).is_some()
     }
 
     fn heap(&self) -> Heap {
