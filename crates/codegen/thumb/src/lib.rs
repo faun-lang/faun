@@ -8,7 +8,6 @@
 mod assembler;
 mod divide;
 mod lower;
-mod routines;
 mod select;
 
 pub use assembler::{
@@ -16,8 +15,7 @@ pub use assembler::{
     THUMB,
 };
 pub use lower::StackUse;
-pub use routines::performs;
-pub use select::WORD_BITS;
+pub use select::{Body, Site, WORD_BITS};
 
 use faun_machine::ir::Program;
 use faun_machine::targets::code::Label;
@@ -32,17 +30,18 @@ pub struct Generated {
     pub stack: StackUse,
 }
 
-/// `program` must be one the target accepts.
+/// `program` must be one the target accepts, so `system`, the target's
+/// table of system routines, performs each routine it calls.
 ///
 /// # Errors
 /// Reports code the allocator cannot place, which is a compiler bug.
-pub fn generate(program: &Program) -> Result<Generated, String> {
+pub fn generate(program: &Program, system: &[(&'static str, Body)]) -> Result<Generated, String> {
     let mut asm = Assembler::default();
     let routines = lower::Routines {
         stop: asm.label(),
         divide: asm.label(),
     };
-    let selected = select::select(program);
+    let selected = select::select(program, system);
     let lowered = lower::lower(program, &selected, routines, &mut asm)?;
     asm.bind(routines.divide);
     if lowered.divides {
