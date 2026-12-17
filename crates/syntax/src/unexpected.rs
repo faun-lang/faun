@@ -50,7 +50,7 @@ impl Unexpected<'_> {
                 token.span(),
                 format!("this line cannot begin with `{text}`"),
             )
-            .note("a line goes on only past an operator at its end")
+            .note("a line continues only past an operator at its end")
             .help(help),
         )
     }

@@ -4,7 +4,7 @@ error: this line cannot begin with `&`
 2 |   & b > 10
   |   ^
   |
-  = note: a line goes on only past an operator at its end
+  = note: a line continues only past an operator at its end
   = help: end the line above with `&`
 
 error: this line cannot begin with `+`
@@ -13,7 +13,7 @@ error: this line cannot begin with `+`
 6 |     + b
   |     ^
   |
-  = note: a line goes on only past an operator at its end
+  = note: a line continues only past an operator at its end
   = help: end the line above with `+`
 
 error: this line cannot begin with `-`
@@ -22,5 +22,5 @@ error: this line cannot begin with `-`
 12 |     - b
    |     ^
    |
-   = note: a line goes on only past an operator at its end
+   = note: a line continues only past an operator at its end
    = help: end the line above with `-` to subtract, or write `-x` to negate
