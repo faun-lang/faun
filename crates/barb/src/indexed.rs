@@ -78,6 +78,7 @@ struct ListReads {
 }
 
 struct DropRead {
+    definition: Option<ExprId>,
     expr: ExprId,
     level: usize,
     position: Atom,
@@ -600,6 +601,7 @@ impl Indexed<'_> {
                         && args[1].0.index() != list;
                     drop = Some(callee);
                     drops.push(DropRead {
+                        definition: bound[args[1].0.index()],
                         expr,
                         level: bound.len(),
                         position: args[1],
