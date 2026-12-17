@@ -68,15 +68,6 @@ pub enum Opcode<X> {
     CallResult,
     /// Writes a stack argument before a call.
     StoreOutgoing,
-    WriteFd,
-    ReadFd,
-    OpenAt,
-    CloseFd,
-    Random,
-    Syscall,
-    Clock,
-    Exit,
-    Grow,
     /// The natural runtime's loop over runs of digits.
     Digits,
     /// A copy or a fill of a run of bytes, which a target selecting it

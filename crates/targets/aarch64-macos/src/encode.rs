@@ -511,7 +511,8 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
                 | sf(width)
                 | rm(right)
                 | (cond.code() << 12)
-                | (u32::from(op == SelectOp::IncrementRight) << 10)
+                | (u32::from(op != SelectOp::Copy) << 10)
+                | (u32::from(op == SelectOp::NegateRight) << 30)
                 | rn(left)
                 | rd(dst),
         ],
