@@ -27,9 +27,17 @@ it and may use only what it states: a body that calls a member of a type
 variable is rejected until the signature's `where` has that member.
 
 A signature can also choose a type that nothing else decides. An unsigned
-value's numeral stays generic, and is a `Nat` wherever a use leaves its
-type open. So `s = 200` under `s : U8` wraps where the unsigned `t = 200`
-does not: `t + t` is 400 and `s + s` is 144.
+top-level value stays generic in a numeral whose type is the value's type
+or part of it: `t = 200`, `t = [200]`, `t = Ok(200)` and `t = double(200)`
+each take their type at each use, and a use that leaves it open makes it a
+`Nat`. So `s = 200` under `s : U8` wraps where the unsigned `t = 200` does
+not: `t + t` is 400 and `s + s` is 144.
+
+A numeral that a member is called on, an operator included, is decided in
+the definition, as in a body ([numbers](values/numbers.md#numerals)). So
+`u = 200 + 200` is a `Nat` at every use, and a use of it as a `U8` is
+rejected. A name bound inside a body is not generic: all of its uses share
+one type.
 
 A signature may write `_` for any part of a type it leaves to the clauses.
 The definition is then inferred as an unsigned one is, starting from what

@@ -12,10 +12,12 @@ note.
   `U16`, `U32` or `U64`. With no other context it is a `Nat`, or an `Int`
   if negated. The list is closed: a custom type does not gain literal
   syntax by defining a conversion from `Nat`.
-- **In an unsigned definition**, a numeral that only the called members
-  constrain is decided by each use of the definition. In `double(x) ->
+- **In an unsigned definition**, a numeral passed to a member of a generic
+  value is decided by each use of the definition. In `double(x) ->
   x.mul(2)` the `2` takes the type of `x`, so `double` works for the six
-  integer types and not for every type with `mul`.
+  integer types and not for every type with `mul`. A numeral that a member
+  is called on is decided in the definition: in `inc(x) -> 1 + x` the `1`
+  is a `Nat`, and so is `x`. Write `x + 1` to keep it generic.
 - **The default applies last**, after the arguments, the result, the
   called members and their bounds. All undecided numerals take their
   defaults together, so the order of a definition's calls does not matter.
