@@ -1173,3 +1173,43 @@ fn plain_subtraction_needs_ordered_operands_that_fit_the_result() {
         );
     }
 }
+
+#[test]
+fn nested_grids_need_a_common_extent_on_every_path() {
+    for (grids, checks) in [
+        ("[a, b].drop(j)", 0),
+        ("[a, b].take(i).reverse()", 0),
+        ("[a, b].set(i, a).drop(j)", 0),
+        (
+            "List.range(j).map(|k| List.repeat(U8.wrap(k), m * n)).drop(i)",
+            0,
+        ),
+        ("[a, short].drop(j)", 1),
+        ("(if i == 0 then [b, short] else [b, a]).drop(j)", 1),
+        ("[a, b].set(i, short).drop(j)", 1),
+    ] {
+        let program = Emitted::of(
+            Stage::Target,
+            &format!(
+                "
+            main!(host) -> (
+              args = host.args!()
+              n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+              m = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
+              i = Nat.from_utf8(args.get(3).ok_or([])).ok_or(2)
+              j = Nat.from_utf8(args.get(4).ok_or([])).ok_or(1)
+              a = List.repeat(U8.wrap(i), n * m)
+              b = List.repeat(U8.wrap(j), m * n)
+              short = List.repeat(U8.wrap(j), m * n - 1)
+              grids = {grids}
+              total = grids.fold(0, |s, grid|
+                if i < m & j < n then s + grid.get(i * n + j).ok_or(246).to_nat() else s
+              )
+              host.exit!(U8.wrap(total))
+            )
+        "
+            ),
+        );
+        assert_eq!(program.count(Pattern::Yield(246)), checks, "{grids}");
+    }
+}
