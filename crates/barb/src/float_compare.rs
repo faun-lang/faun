@@ -259,8 +259,9 @@ impl Analysis<'_> {
         }
     }
 
-    /// Evaluate only the bounded decision tree testing magnitude against infinity.
-    /// Categories are below infinity, exactly infinity, and above infinity.
+    /// Evaluate only the bounded decision tree testing magnitude against infinity,
+    /// either way round. Categories are below infinity, exactly infinity, and
+    /// above infinity.
     fn select(
         &self,
         id: usize,
@@ -274,13 +275,23 @@ impl Analysis<'_> {
         };
         let depth = depth.checked_sub(1)?;
         let selected = self.select(on, raw, limits, category, depth)?;
-        let tag = match self.values[selected] {
-            Value::Number(n) => n,
+        let tag = self.answered(selected, raw, limits, category)?;
+        let &(_, next) = arms
+            .iter()
+            .find(|&&(ctor, _)| u64::from(self.program.tag(ctor)) == tag)?;
+        self.select(next, raw, limits, category, depth)
+    }
+
+    /// The tag `id` answers for a magnitude in `category`: a known tag, or
+    /// the answer to comparing the magnitude with infinity, either way round.
+    fn answered(&self, id: usize, raw: usize, limits: FloatLimits, category: u8) -> Option<u64> {
+        let ctor = match self.values[id] {
+            Value::Number(n) => return Some(n),
             Value::Natural(operation, left, right)
                 if self.magnitude(left, raw, limits.sign)
                     && self.number(right) == Some(limits.infinity) =>
             {
-                let ctor = match operation {
+                match operation {
                     Operation::LessThan { yes, no } => {
                         if category == 0 {
                             yes
@@ -296,14 +307,21 @@ impl Analysis<'_> {
                         }
                     }
                     _ => return None,
-                };
-                u64::from(self.program.tag(ctor))
+                }
+            }
+            // Infinity below the magnitude: only above infinity says yes.
+            Value::Natural(Operation::LessThan { yes, no }, left, right)
+                if self.number(left) == Some(limits.infinity)
+                    && self.magnitude(right, raw, limits.sign) =>
+            {
+                if category == 2 {
+                    yes
+                } else {
+                    no
+                }
             }
             _ => return None,
         };
-        let &(_, next) = arms
-            .iter()
-            .find(|&&(ctor, _)| u64::from(self.program.tag(ctor)) == tag)?;
-        self.select(next, raw, limits, category, depth)
+        Some(u64::from(self.program.tag(ctor)))
     }
 }
