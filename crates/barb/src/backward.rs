@@ -98,8 +98,8 @@ const fn log_ceiling(base: u128, n: u128) -> u128 {
     exponent
 }
 
-/// Both operands must be the same value. Equal intervals alone do not
-/// rule out one factor being zero while the other is arbitrarily large.
+/// Round the endpoints inward. Only a square constrains one factor by
+/// both endpoints. Equal intervals alone do not imply equal factors.
 pub(super) fn square_root(square: Bounds) -> Bounds {
     let floor = square.low.isqrt();
     Bounds {
