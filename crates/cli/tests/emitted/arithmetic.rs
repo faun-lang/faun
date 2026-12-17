@@ -1080,3 +1080,35 @@ fn alternating_grids_need_the_same_extent_on_every_round() {
         assert_eq!(grid.count(Pattern::Yield(246)), checks);
     }
 }
+
+#[test]
+fn a_product_bounds_each_ordered_factor_in_one_direction() {
+    for (given, consequence, checks) in [
+        ("a * (a + b) <= 100", "a <= 10", 0),
+        ("a * (a + b) <= 100", "a <= 9", 1),
+        ("a * (a + b) <= 100", "b <= 10", 1),
+        ("a <= b & b * a <= 12", "a <= 3", 0),
+        ("a <= b & b * a >= 12", "b >= 4", 0),
+        ("a <= b & b * a >= 12", "a >= 4", 1),
+        ("a * b <= 12", "a <= 3", 1),
+    ] {
+        let emitted = Emitted::of(
+            Stage::Target,
+            &format!(
+                "
+                main!(host) -> (
+                  a = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
+                  b = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(5)
+                  x = if {given} then (if {consequence} then 4 else 246) else 9
+                  host.exit!(U8.wrap(x))
+                )
+                "
+            ),
+        );
+        assert_eq!(
+            emitted.count(Pattern::Yield(246)),
+            checks,
+            "{given}, {consequence}"
+        );
+    }
+}

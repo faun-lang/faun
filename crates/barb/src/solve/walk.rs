@@ -1808,6 +1808,19 @@ impl<D: Domain> FunctionWalk<'_, D> {
             && (!D::DIRECT_FACTS || self.induction(false))
     }
 
+    // For a <= b, a² <= a*b <= b². Use the two ends separately:
+    // the product interval may contain no perfect square.
+    fn ordered_product(&mut self, a: Var, b: Var, product: Bounds) -> bool {
+        for (small, large) in [(a, b), (b, a)] {
+            if self.difference(small, large) <= 0 {
+                let Bounds { low, high } = crate::backward::square_root(product);
+                return self.narrow(small, Bounds { low: 0, high })
+                    && self.narrow(large, Bounds { low, high: None });
+            }
+        }
+        true
+    }
+
     fn backward(&mut self) -> bool {
         for _ in 0..BACKWARD {
             let mut narrowed = std::mem::take(&mut self.state.narrowed);
@@ -1831,7 +1844,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                         self.state.values[b],
                     )
                     .is_none_or(|bounds| {
-                        self.narrow(a, bounds.first) && self.narrow(b, bounds.second)
+                        self.narrow(a, bounds.first)
+                            && self.narrow(b, bounds.second)
+                            && (op != Operation::Mul || self.ordered_product(a, b, stored))
                     }),
                     None | Some(Defined::Rest(_) | Defined::Element(_)) => true,
                 };
