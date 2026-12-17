@@ -49,6 +49,10 @@ pub(crate) enum Extra {
     /// Calls `fstat64` with a descriptor and a `struct stat64` on the
     /// stack, and returns the size it holds, or `-errno`.
     FileSize,
+    /// Calls `select` on no descriptors with a `struct timeval` on the stack
+    /// of the seconds and microseconds it is passed, and returns zero or
+    /// `-errno`.
+    Wait,
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
@@ -60,6 +64,7 @@ pub(crate) const POLLER_CHANGE: Opcode = Opcode::Target(Extra::PollerChange);
 pub(crate) const POLLER_WAIT: Opcode = Opcode::Target(Extra::PollerWait);
 pub(crate) const SIGNAL_ACTION: Opcode = Opcode::Target(Extra::SignalAction);
 pub(crate) const FILE_SIZE: Opcode = Opcode::Target(Extra::FileSize);
+pub(crate) const WAIT: Opcode = Opcode::Target(Extra::Wait);
 
 /// The selected program, and the global where the start stores the argument
 /// count and vector, present only if the program reads either.
@@ -184,7 +189,6 @@ impl Described for Opcode {
             "open!" => Self::OpenAt,
             "close!" => Self::CloseFd,
             "random!" => Self::Random,
-            "sleep!" => Self::Sleep,
             "clock!" => Self::Clock,
             "exit!" => Self::Exit,
             "grow" => Self::Grow,
@@ -192,6 +196,7 @@ impl Described for Opcode {
             "events!" => POLLER_WAIT,
             "signal_action!" => SIGNAL_ACTION,
             "size!" => FILE_SIZE,
+            "wait!" => WAIT,
             "argument_count!" => ARGUMENT_COUNT,
             "argument_array" => ARGUMENT_ARRAY,
             _ => return None,
@@ -208,7 +213,6 @@ impl Described for Opcode {
                 | Self::CloseFd
                 | Self::Random
                 | Self::Clock
-                | Self::Sleep
                 | Self::Exit
                 | Self::Grow
                 | Self::Syscall
@@ -216,14 +220,15 @@ impl Described for Opcode {
                 | POLLER_WAIT
                 | SIGNAL_ACTION
                 | FILE_SIZE
+                | WAIT
         )
     }
 
     fn kernel_operand(self, at: usize) -> Option<Reg> {
         match (self, at) {
-            (Self::Grow, 0) | (Self::Sleep, 1) => Some(Reg::x(1)),
-            (Self::Exit | Self::CloseFd | Self::Clock | Self::Sleep, 0) => Some(Reg::x(0)),
-            (Self::WriteFd | Self::ReadFd | Self::Random | Self::OpenAt | FILE_SIZE, n)
+            (Self::Grow, 0) => Some(Reg::x(1)),
+            (Self::Exit | Self::CloseFd | Self::Clock, 0) => Some(Reg::x(0)),
+            (Self::WriteFd | Self::ReadFd | Self::Random | Self::OpenAt | FILE_SIZE | WAIT, n)
                 if n < 4 =>
             {
                 Some(Reg::x(u8::try_from(n).expect("below four")))
@@ -243,7 +248,6 @@ impl Described for Opcode {
             | Self::OpenAt
             | Self::CloseFd
             | Self::Random
-            | Self::Sleep
             | Self::Clock
             | Self::Grow
             | Self::Syscall
@@ -251,6 +255,7 @@ impl Described for Opcode {
             | POLLER_WAIT
             | SIGNAL_ACTION
             | FILE_SIZE
+            | WAIT
             | Self::Digits => Constraint::Fixed(Reg::x(0)),
             _ => Constraint::Any,
         }

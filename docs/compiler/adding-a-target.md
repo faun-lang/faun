@@ -23,8 +23,17 @@ Two rules divide the package:
 
 - **A routine is one platform operation:** one system call, one memory access,
   one import call or one hook call. Anything built on top is Faun, in the
-  target's host module. Linux's vDSO clock and the Windows routines are the
-  exceptions.
+  target's host module. The exceptions keep to a protocol the platform sets:
+  - Linux's clock calls the vDSO, which the kernel provides in place of a
+    system call.
+  - The Windows routines call its libraries, since Windows has no stable
+    system calls.
+  - The NES `frame_shown!` waits for the NMI handler's OAM DMA, palette, PPU
+    and pad work.
+  - The mkr1010 `exit!` is the fixed sequence of stores that hands control to
+    the bootloader.
+  - macOS's monotonic clock reads `cntvct_el0` and `cntfrq_el0` and divides,
+    which is borderline.
 - **`system.fn` holds exactly the routines,** so it shows the whole platform
   at a glance. A type may be declared there to give routines their parameter
   types where all its methods are routines. Every definition with a body goes
