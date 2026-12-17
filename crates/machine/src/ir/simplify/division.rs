@@ -5,6 +5,9 @@
 //! where `e * most < 2^s`. At full width a multiplier may need one
 //! extra bit. Its high product is then added to the dividend before
 //! shifting, using an average to avoid overflow.
+//!
+//! Where division is a routine and no product is cheap, a dividend known to
+//! be below twice the divisor is divided by one comparison instead.
 
 use super::{
     Binary, Bounds, Builder, Class, Direction, Op, Program, Relation, Simplify, ValueId, rewrite,
@@ -180,7 +183,8 @@ impl Simplify<'_> {
         wanted: Divided,
     ) -> bool {
         if self.constant_division_bits == 0 {
-            return false;
+            return self.software_division
+                && self.subtracted_once(rebuild, b, left, right, result, wanted);
         }
         let source = rebuild.source();
         let class = source.class(result);
@@ -210,6 +214,71 @@ impl Simplify<'_> {
         };
         rebuild.stands_for(result, answer);
         true
+    }
+
+    /// Where division is a routine, a number below twice a constant divisor
+    /// is divided by comparing it with the divisor and, at or past it,
+    /// subtracting the divisor once: the quotient is that one bit. Below the
+    /// divisor it is its own remainder.
+    fn subtracted_once(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        left: ValueId,
+        right: ValueId,
+        result: ValueId,
+        wanted: Divided,
+    ) -> bool {
+        let source = rebuild.source();
+        let class = source.class(result);
+        let Some((divisor, most)) = self.below_twice(source, left, right, class) else {
+            return false;
+        };
+        let value = rebuild.value(left);
+        let below = |b: &mut Builder| match wanted {
+            Divided::Quotient => b.constant(class, 0),
+            Divided::Remainder if b.class(value).fits(class, self.word) => value,
+            Divided::Remainder => b.convert(class, value),
+        };
+        let answer = if most < divisor {
+            below(b)
+        } else {
+            let divisor = number(b, divisor);
+            let less = b.compare(Relation::Less, value, divisor);
+            let past = |b: &mut Builder| match wanted {
+                Divided::Quotient => b.constant(class, 1),
+                Divided::Remainder => b.binary_at(class, Binary::Sub, value, divisor),
+            };
+            b.if_(
+                less,
+                &[class],
+                |b| {
+                    let answer = below(b);
+                    b.yield_(&[answer]);
+                },
+                |b| {
+                    let answer = past(b);
+                    b.yield_(&[answer]);
+                },
+            )[0]
+        };
+        rebuild.stands_for(result, answer);
+        true
+    }
+
+    /// The divisor, and the most the dividend can be, where that is below
+    /// twice the divisor and the answer is a machine number.
+    fn below_twice(
+        &self,
+        source: &Program,
+        left: ValueId,
+        right: ValueId,
+        class: Class,
+    ) -> Option<(u64, u64)> {
+        let divisor = self.number(right)?;
+        let most = source.class(left).facts()?.high?;
+        let is_scalar = matches!(class, Class::Bounded(_) | Class::Word);
+        (divisor > 0 && most / 2 < divisor && is_scalar).then_some((divisor, most))
     }
 
     fn reciprocal_bound(&self, class: Class) -> Option<DividendBound> {

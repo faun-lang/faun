@@ -1799,7 +1799,7 @@ fn unchanged_loop_inputs_expose_a_shared_product() {
         });
         b.ret(&sum);
     });
-    let optimized = super::optimize_runtime(&p, 64, 64, 64, &mut |_, _| {});
+    let optimized = super::optimize_runtime(&p, 64, false, 64, 64, &mut |_, _| {});
     assert_eq!(returns(&optimized), BigUint::from(90u8));
     assert_eq!(
         count(&optimized, |op| matches!(
@@ -1811,6 +1811,48 @@ fn unchanged_loop_inputs_expose_a_shared_product() {
         )),
         1
     );
+}
+
+/// Where division is a routine, a number below twice a constant divisor is
+/// divided by one comparison. One that may reach twice it keeps the
+/// division, as does every number where division is an instruction.
+#[test]
+fn divides_below_twice_the_divisor_by_comparing() {
+    for (most, software, divides) in [
+        (200, true, false),
+        (509, true, false),
+        (510, true, true),
+        (509, false, true),
+    ] {
+        for op in [Binary::Div, Binary::Mod] {
+            for x in [0, 254, 255, 300, most].into_iter().filter(|&x| x <= most) {
+                let class = Class::Bounded(Bounds {
+                    low: 0,
+                    high: Some(most),
+                });
+                let (mut p, main) = test_support::program("main");
+                p.define(main, |b, _| {
+                    let value = unknown(b, class, x);
+                    let divisor = b.constant(class, 255);
+                    let held = b.binary_at(class, op, value, divisor);
+                    let answer = b.convert(Class::Word, held);
+                    b.ret(&[answer]);
+                });
+                let optimized = super::optimize_runtime(&p, 0, software, 64, 64, &mut |_, _| {});
+                let expected = if op == Binary::Div { x / 255 } else { x % 255 };
+                assert_eq!(
+                    returns(&optimized),
+                    BigUint::from(expected),
+                    "{op:?} of {x}"
+                );
+                let left = count(
+                    &optimized,
+                    |found| matches!(found, Op::Binary { op: kept, .. } if *kept == op),
+                );
+                assert_eq!(left == 1, divides, "{op:?} of {x} below {most}");
+            }
+        }
+    }
 }
 
 #[test]

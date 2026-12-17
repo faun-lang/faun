@@ -25,7 +25,7 @@ mod tests;
 
 use faun_machine::ir::natural::Heap;
 use faun_machine::ir::{Budget, Op, Program};
-use faun_machine::targets::{CodeSpace, ImageFile, Target};
+use faun_machine::targets::{CodeSpace, ImageFile, Target, Tuning};
 
 use machine::Machine;
 pub use nes::Mos6502Nes;
@@ -123,6 +123,10 @@ impl Target for Mos6502Sim65 {
         budget()
     }
 
+    fn tuning(&self) -> Tuning {
+        tuning()
+    }
+
     fn limits(&self, program: &Program) -> Result<(), String> {
         check_limits(program, Machine::Sim65)
     }
@@ -135,6 +139,14 @@ impl Target for Mos6502Sim65 {
 
     fn image_file(&self) -> ImageFile {
         ImageFile::Data(".bin")
+    }
+}
+
+/// The 6502 has no instruction that multiplies or divides.
+fn tuning() -> Tuning {
+    Tuning {
+        software_division: true,
+        ..Tuning::default()
     }
 }
 
