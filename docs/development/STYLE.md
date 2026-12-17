@@ -1,23 +1,20 @@
 # Style
 
-This note owns how code in this repository is designed and written: the
-compiler's Rust, Faun code such as the standard library and the example
-libraries, and everything written about them: comments, error messages,
-test names and commits. General rules come first, then the rules for Rust,
-then the rules for Faun and its libraries. Where the languages differ, as
-in how a conversion is named, the part for each says which rule applies.
+This note owns how Faun code is written, the standard library and the
+example libraries first: its names, how a library shapes and documents
+what it offers, and its comments. Rust's
+[API guidelines](https://rust-lang.github.io/api-guidelines/naming.html)
+are the nearest counterpart. Where Faun differs, this note says why.
 
-The repository changes fast. Code that explains itself survives that.
+The language changes fast. Code that explains itself survives that.
 Comments, long docs and clever names do not.
 
-## General
-
-### What matters most
+## What matters most
 
 1. **Let types do the work.** If a mistake can be made impossible with a
    type, do that before writing a check, a comment or a test for it.
-2. **Keep the surface small.** A module is a few types and one or two
-   functions. Everything else is private.
+2. **Keep the surface small.** Export what callers need. Everything else
+   stays private.
 3. **Simple in, simple out.** Spend the effort on what a function takes
    and returns. A good signature hides the complexity behind it.
 4. **Fast data behind a good name.** Use the efficient representation, and
@@ -27,16 +24,13 @@ Comments, long docs and clever names do not.
 6. **Use the words every programmer knows.** Returns, passes, evaluates,
    consumes. Not a vocabulary of our own.
 
-### Names
+## Names
 
 **Types are nouns, functions are verb phrases.** `Allocation`,
 `allocate`. A function that returns a property of its argument is named
 for it, `len`, without a `get_` prefix. A function that answers yes or no
-starts with `is_`, `has_` or `can_`.
-
-Conversions are named differently in each language: Rust code follows
-[Rust's names](#rust-names), and Faun code follows
-[its own](#conversions).
+starts with `is_`, `has_` or `can_`. A conversion is named as
+[conversions](#conversions) says.
 
 **A name is long enough that no comment is needed, and no longer.**
 `slots_per_frame`, not `n`, and not
@@ -69,11 +63,13 @@ Faun's own terms keep their names: clause, tag, row, effect, guard, arm,
 numeral. So do the terms of a subject, such as spill, live range and
 dominator.
 
-### Comments
+## Comments
+
+A public definition's comment is its [documentation](#documentation). Any
+other comment is the exception.
 
 **The default is no comment.** Before writing one, try in this order: a
-better name, a smaller function, a type. A public Faun definition is the
-exception: its comment is its [documentation](#documentation).
+better name, a smaller function, a type.
 
 **Never comment what the code does or how.** That is the code's job. A
 comment that says it will be wrong after the next change.
@@ -82,13 +78,13 @@ A comment earns its place only when it says something the code cannot:
 
 - **Why.** The reason for a choice, the alternative that was tried, the
   measurement that decided it.
-- **A rule the types do not enforce.** "Sorted by block, then by point."
+- **A rule the types do not enforce.** "Sorted by key, then by position."
   First try to make a type enforce it.
-- **A reference.** The paper, the algorithm's name, the ABI section.
+- **A reference.** The paper, the algorithm's name, the format's
+  specification.
 
-Keep a comment short: three lines at most outside a module header. If a
-reason needs more, it belongs in a note under `docs/`, with a one-line
-pointer.
+Keep such a comment short: three lines at most. If a reason needs more, it
+belongs in a note under `docs/`, with a one-line pointer.
 
 **When in doubt, delete.** The history keeps the old text. A comment that
 is out of date is a bug, so when code changes, the comments beside it are
@@ -96,8 +92,8 @@ changed or deleted in the same commit.
 
 Delete on sight a comment that:
 
-- **Restates the code or the signature.** `/// The number of values.`
-  above `value_count: usize`.
+- **Restates the code or the signature.** `# The number of values.` above
+  a private `count`.
 - **Tells history.** "Previously", "now", "no longer". That belongs in
   the commit message.
 - **Narrates.** "First we …, then we …". The code is in that order.
@@ -106,187 +102,7 @@ Delete on sight a comment that:
 subject and a verb. One fact to a sentence. No chains of possessives. The
 standard words above.
 
-### Commits and pull requests
-
-- The subject is an instruction in about 70 characters: "Split register
-  allocation into liveness and assignment". Reasons go in the body.
-- One kind of change to a commit. A rename, a restructuring and a
-  behaviour change are three commits.
-- A refactor must not change what the compiler produces. `just eval::compare`
-  should report every program identical.
-
-### When you touch a file
-
-Leave it closer to this guide than you found it:
-
-1. Rename what uses the old vocabulary.
-2. Replace tuple parameters and tuple-typed fields with named types.
-3. Delete comments that restate the code. Rewrite the ones worth keeping.
-4. Make private what nothing outside uses.
-
-Keep these separate from the change you came to make, as their own
-commits.
-
-## Rust
-
-### Types
-
-**Make the wrong state unrepresentable.** Two booleans that are never both
-true are an enum. A value that is sometimes absent and sometimes checked
-is two types, one for each side of the check.
-
-**Convert at the edge.** Turn loose input into a precise type once, where
-it enters, and pass the precise type on. Code past that point does not
-check again.
-
-**Give each kind of number its own type.** An index into blocks and an
-index into values are different types (`index!(pub BlockId)`), so they
-cannot be swapped. The same goes for sizes, offsets and counts that must
-not mix.
-
-**Name the parts.** Use a struct with named fields, not a tuple, as soon
-as a value has more than two parts or leaves the function that made it.
-
-```rust
-// No: what is the second `Option`?
-ifs: Vec<(Vec<ValueId>, Option<Label>, Option<Aim>)>,
-
-// Yes
-ifs: Vec<OpenIf>,
-
-struct OpenIf {
-    results: Vec<ValueId>,
-    end: Option<Label>,
-    aim: Option<Aim>,
-}
-```
-
-**Use an enum, not a `bool`, for a choice.** `disagreeing(name, resource,
-0, true)` cannot be read at the call site. `Disagreement::Partial` can.
-
-**Keep fields private where a type has a rule to keep.** Build it through
-a function that enforces the rule, and no caller can break it.
-
-### Interfaces
-
-**One way in.** A pass or a subsystem is entered through one function
-that takes a value and returns a value: `rotate(program) -> Program`,
-`allocate(code) -> Result<Allocation, Error>`. The struct that carries
-its working state is private.
-
-**Parameters.** At most about five. No tuple parameters: `(module, span):
-(ModuleId, Span)` is two parameters hidden from the linter. If values
-travel together, they are a type.
-
-```rust
-// No
-fn natural_numeral(
-    &mut self,
-    module: ModuleId,
-    span: Span,
-    (magnitude, negative, character): (BigUint, bool, bool),
-    ty: Type,
-) -> Result<Expr, Refusal>
-
-// Yes
-fn natural_numeral(&mut self, at: Site, numeral: &Numeral, ty: Type)
-    -> Result<Expr, Error>
-```
-
-**Return values.** Return the result. Do not fill in a `&mut Vec` the
-caller passed, except inside a module's private working state.
-
-**Take the least.** Borrow what is only read. Take a slice, not a `Vec`.
-Take the one field needed, not the whole context.
-
-**Errors.** One error type per crate. A function that can fail on user
-input returns `Result`. A panic means the compiler has a bug, and its
-message says which rule was broken.
-
-**Visibility.** Private by default, `pub(crate)` when another module needs
-it, `pub` only for what another crate calls.
-
-**Public interfaces are not frozen.** Every crate here is internal, so a
-public name, type or signature changes whenever a better one exists. Update
-the callers in the same commit.
-
-### Data
-
-**Choose the representation for speed, then hide it.** Dense ids indexing
-flat vectors, bit sets, interned values, arenas and sorted small vectors
-are all good. None of them should be visible to callers.
-
-**Name the type for its meaning.** `LiveSet`, not `SortedIds`. A caller
-asks `live.contains(value)`. It does not index a vector or test a bit.
-
-**Give it only the operations its users need.** A table that is built
-once and then read has a builder and read methods, not `push` and
-`get_mut`.
-
-**Say what it costs where that is the point.** A type chosen so that a
-lookup is constant time may say so in one line. That is a why.
-
-### Rust names
-
-**Follow Rust's conversion names.** `from_` and `into_` convert, `to_`
-copies or computes, `as_` borrows a view, `try_` may fail. These are for
-Rust only: Faun has no `as_` or `into_`, and its `from_` may fail
-([conversions](#conversions)).
-
-### Where comments go
-
-- **Private items** (anything not `pub`): no comment, unless it gives a
-  why, a rule or a reference ([comments](#comments)).
-- **Public items**: one line, and only where the name and type leave
-  something unsaid. The linter asks for `# Errors` and `# Panics` on
-  public functions; give each one line.
-- **A module**: a header of at most ten lines that says what it is for,
-  where to enter it, and the design reasons a reader needs first.
-- **Tests**: none, unless an expected value needs a reason.
-
-### Functions
-
-- One job. If the name needs "and", it is two functions.
-- Short enough to read at once. The linter flags a function over 40
-  lines. Split it. Do not switch the lint off.
-- Return early. Handle the unusual case first and leave.
-- Compute and return. Keep mutation inside a module's private state.
-
-### Files and modules
-
-- One idea to a file. When a file has two reasons to change, it is two
-  files. Past about a thousand lines, look for the second reason.
-- A module's public items sit at the top, in the order a reader needs
-  them. Helpers follow.
-- Tests live beside the code they test, in a `tests` module or a
-  `_tests.rs` file.
-
-### Tests
-
-- Name a test for the behaviour it checks, in a few words:
-  `spills_value_read_furthest_ahead`. The scenario, if it needs saying,
-  is one line of doc comment.
-- A test builds its input, runs one thing and checks the result. Shared
-  setup is a function with a name.
-- Many cases of one behaviour are a table, not many functions.
-- A program the compiler must reject goes in `crates/cli/tests/refused`,
-  with the message it must give beside it. One it must warn of goes in
-  `crates/cli/tests/warned`.
-
-### Error messages
-
-A compiler error says what is wrong with the reader's code and what to
-type instead. `docs/compiler/diagnostics.md` has the rules and examples.
-
-## Faun
-
-These rules cover Faun code, the standard library and the example
-libraries included: how a library shapes what it offers, names it and
-documents it. Rust's
-[API guidelines](https://rust-lang.github.io/api-guidelines/naming.html)
-are the nearest counterpart. Where Faun differs, this part says why.
-
-### Conversions
+## Conversions
 
 Name a conversion by the source or destination type, unless the caller is
 choosing a particular way to lose information:
@@ -316,7 +132,7 @@ choosing a particular way to lose information:
 - **`to_str` is also how a value prints itself.** A string's splice calls
   it.
 
-#### A conversion is an interface
+### A conversion is an interface
 
 A generic function requires a conversion by name, in a `where` clause such
 as `where a.from_nat : Nat -> Result(a, e)`, and takes every type that has
@@ -347,7 +163,7 @@ There is no `as_` and no `into_`. Rust distinguishes a borrowed view,
 Faun's types contain no borrows and its memory reuses what nothing else
 references, so the three are one, `to_`.
 
-### Questions, fallbacks and failures
+## Questions, fallbacks and failures
 
 - **A lookup that may find nothing returns a `Result`,** `list.get(i)`, and
   has no twin that takes a fallback. The fallback is `Result`'s,
@@ -381,7 +197,7 @@ references, so the three are one, `to_`.
   reason may share a word.
 - **A constant is a value on its type:** `Nat.zero`.
 
-### Operators
+## Operators
 
 An operator is a method, so naming a method `add`, `mul`, `or` and the rest
 gives a type the symbol too. Give one only where it has one obvious
@@ -391,7 +207,7 @@ conventions and their laws.
 `Result`'s `or` is the first `Ok`, closed as `|` is everywhere else. The
 fallback to a plain value, which returns another type, is `ok_or`.
 
-### Where names live
+## Where names live
 
 A public function belongs in a type's namespace only if it takes or
 returns a value of that type, including one inside a `Result`. That test is
@@ -410,7 +226,7 @@ does not prefix its names, nor declare a type only to contain them. Which
 file a type belongs in is in
 [modules](../language/forms/modules.md#dividing-a-library).
 
-### Getters and setters
+## Getters and setters
 
 A type exported without its constructors keeps its record's fields in its
 module ([records](../language/values/records.md)). A field that callers need is
@@ -423,7 +239,7 @@ field's name, `with_count(p, n) -> Permute({count: n, *p})`, which takes
 the place of the update `{count: n, *p}` outside the module. A getter or a
 setter is written only where a caller needs it.
 
-### Prefer composition to combined methods
+## Prefer composition to combined methods
 
 If a proposed function is two ordinary operations, and the composition
 makes the arguments clearer, keep the composition. Write `base.pow(exponent)
@@ -437,7 +253,7 @@ something the composition does not. `crc32(bytes)` is the whole-message
 checksum, and its caller need not know how incremental state is
 represented. `fma(a, b, c)` rounds once, unlike `a * b + c`.
 
-### Documentation
+## Documentation
 
 A library's `expect` lines are its examples and its tests. They are run,
 so they do not go out of date. Prefer one more `expect` to a sentence of comment.
@@ -482,9 +298,10 @@ it is. Keep API listings, usage examples and measurements out of it: the
 
 ## History
 
-- **2026-12-16:** the rules for Faun libraries were the language note
-  Naming, then Libraries. They joined this note, with the rules for
-  documentation comments, so one note covers how code here is written.
+- **2026-12-16:** this note was the style guide for the compiler's Rust as
+  well as Faun. The Rust rules were dropped, its rules for commits moved
+  to `AGENTS.md`, and the language note Naming, briefly Libraries, joined
+  it, so it covers Faun code only.
 - **2026-12-16:** the integer-to-float conversions that can round were
   `F32.of_nat`, `of_int`, `of_u32` and `of_u64`, and `F64.of_nat`,
   `of_int` and `of_u64`, so an `of_` could round. They became
