@@ -2133,6 +2133,40 @@ fn leaves_only_the_last_write_at_the_same_position() {
 }
 
 #[test]
+fn overwrites_across_a_match_only_when_the_clear_can_go() {
+    for (same, work, expected) in [(true, false, 2), (false, false, 3), (true, true, 3)] {
+        let (mut p, w) = walks();
+        let put = crate::sequence::write_replace(&mut p, w.list, w.nat);
+        let update = p.declare("update", &[w.list, w.nat, w.nat], w.list);
+        p.define(update, |b, args| {
+            let cleared = b.call(put, &[args[0], args[1], args[2]]);
+            let test = if work {
+                b.call(w.total, &[args[0], args[2]])
+            } else {
+                args[2]
+            };
+            b.match_(test, w.nat, |b, _, fields| {
+                let value = fields.first().copied().unwrap_or(args[1]);
+                let index = if same { args[1] } else { args[2] };
+                b.call(put, &[cleared, index, value])
+            })
+        });
+        crate::fixture::enter(&mut p, &[update]);
+        crate::normalize::simplify(&mut p);
+        crate::cleanup::cleanup(&mut p);
+        validate(&p).unwrap();
+        let writes = callees(&p, update)
+            .into_iter()
+            .filter(|&f| f == put)
+            .count();
+        assert_eq!(
+            writes, expected,
+            "same index {same}, intervening call {work}"
+        );
+    }
+}
+
+#[test]
 fn keeps_the_clear_before_growing_the_old_element() {
     let (mut p, w) = walks();
     let groups = p.declare_type("Groups");
