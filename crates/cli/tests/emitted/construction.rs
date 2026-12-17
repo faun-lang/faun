@@ -1774,3 +1774,66 @@ fn streaming_needs_a_single_reader_and_a_terminating_step() {
         assert!(!result.stdout.contains("lines_after!+List.try_fold("));
     }
 }
+
+fn read_segments(reader: &str, input: &[u8]) -> support::Called {
+    let source = format!(
+        "
+        app(input) -> (
+          n = input.stdin.len()
+          cols = List.range(n)
+          xs = List.range(n + 1).flat_map(|y| cols.map(|x| y * 10 + x))
+          xs.{reader}.to_str()
+        )
+
+        main!(host) -> host.run_stdin!(app)
+        "
+    );
+    let package = support::Package::new("segments", &source);
+    let run = package.compile().count_calls(input);
+    assert_eq!(run.status, 0);
+    run
+}
+
+#[test]
+fn a_fold_carries_its_state_across_flat_map_segments() {
+    let reader = "fold(5, |total, item| (2 * total + item) % 1000)";
+    assert_eq!(read_segments(reader, b"").written.trim(), "5");
+    assert_eq!(read_segments(reader, b"ab").written.trim(), "521");
+    // Even one byte per intermediate item would require 10100 stores.
+    let run = read_segments(reader, &[0; 100]);
+    assert!(run.stored_bytes < 10100, "{}", run.stored_bytes);
+}
+
+#[test]
+fn a_stopped_reader_must_not_resume_at_the_next_segment() {
+    let run = read_segments("take_while(|item| item != 1)", b"ab");
+    assert_eq!(run.written.trim(), "[0]");
+}
+
+#[test]
+fn a_private_product_maps_without_building_the_coordinate_list() {
+    let source = "
+        import std.combinatorics {product2}
+
+        app(input) -> (
+          n = input.stdin.len()
+          pairs = product2(List.range(n + 1), List.range(n))
+          pairs.map(|(y, x)| y * 10 + x).to_str()
+        )
+
+        main!(host) -> host.run_stdin!(app)
+    ";
+    let shared = source.replace("pairs.map", "pairs.concat(pairs).map");
+    for (text, private) in [(source, true), (shared.as_str(), false)] {
+        let package = support::Package::new("product", text);
+        let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        assert_eq!(
+            result.stdout.contains("flat_map_into+List.map.forward("),
+            private
+        );
+    }
+    let package = support::Package::new("rectangle", source);
+    let run = support::run_file(&package.entry(), b"ab");
+    assert_eq!(run.written.trim(), "[0, 1, 10, 11, 20, 21]");
+}
