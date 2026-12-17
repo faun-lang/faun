@@ -51,7 +51,7 @@ span(words, i) -> (words.offsets.get(i).ok_or(0).to_nat(), words.offsets.get(i +
 respelled : (Words, Nat, Nat) -> Words
 respelled(words, at, seed) -> (
   (start, end) = span(words, at)
-  bytes = List.range(end - start).fold(words.bytes, |bytes, k| bytes.put(start + k, letter(seed, k)))
+  bytes = List.range(end - start).fold(words.bytes, |bytes, k| bytes.set(start + k, letter(seed, k)))
   {bytes, offsets: words.offsets}
 )
 

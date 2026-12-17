@@ -60,7 +60,7 @@ UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
     small = size.get(left).ok_or(1)
     large = size.get(right).ok_or(1)
     (child, top) = if small <= large then (left, right) else (right, left)
-    UnionFind({parent: parent.put(child, top), size: size.put(top, small + large), sets: sets - 1})
+    UnionFind({parent: parent.set(child, top), size: size.set(top, small + large), sets: sets - 1})
   )
 
   # Returns the size of the set containing `element`.
@@ -83,7 +83,7 @@ halved(parent, element) -> (
   above = parent.get(element).ok_or(element)
   if above == element return (element, parent)
   grand = parent.get(above).ok_or(above)
-  halved(parent.put(element, grand), grand)
+  halved(parent.set(element, grand), grand)
 )
 
 climbed : (List(Nat), Nat) -> Nat

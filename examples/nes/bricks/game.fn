@@ -45,7 +45,7 @@ settle(game, _) if game.by >= 232 then ({bx: 124, by: 160, vy: Up, *game}, Misse
 settle(game, At(brick)) if game.bricks.get(brick) == Ok(1) then (broken(game, brick), Broke(brick))
 settle(game, _) -> (game, Missed)
 
-broken(game, brick) -> {bricks: game.bricks.put(brick, 0), vy: turned(game.vy), left: game.left - 1, *game}
+broken(game, brick) -> {bricks: game.bricks.set(brick, 0), vy: turned(game.vy), left: game.left - 1, *game}
 
 turned(Up) -> Down
 turned(Down) -> Up

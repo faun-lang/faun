@@ -389,13 +389,13 @@ expect os_of(200) == Unknown
 expect (
   good = compress("hello, hello".to_utf8(), Level.default)
   [
-    (good.put(0, 0x1e), NotGzip),
-    (good.put(2, 7), UnsupportedMethod(7)),
-    (good.put(3, 0x20), ReservedFlags),
+    (good.set(0, 0x1e), NotGzip),
+    (good.set(2, 7), UnsupportedMethod(7)),
+    (good.set(3, 0x20), ReservedFlags),
     (good.take(good.len() - 1), Truncated),
     (good.update(good.len() - 8, |b| b ^ 1), ChecksumMismatch),
     (good.update(good.len() - 4, |b| b ^ 1), LengthMismatch),
-    (good.put(10, 0xff), BadDeflate(BadBlockType)),
+    (good.set(10, 0xff), BadDeflate(BadBlockType)),
   ].all(|(bad, why)| decompress(bad) == Err(why))
 )
 

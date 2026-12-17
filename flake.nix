@@ -39,6 +39,10 @@
           hash = "sha256-Tk+5dnKBdtsL4t0hHWNcAZZAEsq04UkN+bJ8TtAmfE8=";
         }
         {
+          url = "https://github.com/faun-lang/json/releases/download/v0.2.4/EqR1q3Ld8vgSjuEt2YhBTwQpfsNp8AGfh4MmoHpXFwyV.tar.zst";
+          hash = "sha256-RCKVtWBnMCMsNFTpc5BWDjNuoiT6ATvwyX5KSiXNyqU=";
+        }
+        {
           url = "https://github.com/faun-lang/md5/releases/download/v0.1.0/9xLpXe5MwH6eanqwbFmBw7V9FTQQo63h731WfxSmztvd.tar.zst";
           hash = "sha256-AwgJG3qrtiXvOePambthFogZM/6HqxqJvOQ25/rEsAU=";
         }

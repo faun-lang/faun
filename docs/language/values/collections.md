@@ -20,6 +20,9 @@ Each file's signatures and `expect` lines state its methods.
 - **A lookup that can miss** returns a structural tag, `Err(OutOfBounds)`,
   `Err(Empty)`, `Err(NotFound)` or `Err(Missing)`, so a caller's own
   failures join it in one row ([tags](tags.md)).
+- **`set(index, value)`** returns the list with `value` at an index, and
+  the list unchanged where the index is past the end. To learn whether it
+  is in the list, `get` it or compare it with `len` first.
 - **`replace(index, value)`** returns an element and stores `value` in its
   place. It consumes everything it is passed exactly once, so a list may
   contain open files or sockets and a program can still remove one.
@@ -232,6 +235,11 @@ is a policy.
 
 ## History
 
+- **2026-12-16:** `List.put`, which writes at an index and gives the list
+  unchanged past the end, became `List.set`. The old `set`, which returned
+  `Err(OutOfBounds)` past the end, is gone: check the index with `get` or
+  `len` first. A call written for the old `set` no longer checks, since it
+  now returns a list, not a `Result`.
 - **2026-12-16:** `List.swap(index, value)`, which takes an element out and
   leaves a value in its place, became `List.replace`. `swap(i, j)` now
   exchanges two elements, replacing `exchange`, which reported an index past

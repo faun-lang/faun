@@ -6,7 +6,7 @@ import std.host {Host}
 strike : (List(Bool), Nat, Nat) -> List(Bool)
 strike(prime, at, step)
   if at >= prime.len() then prime
-  else strike(prime.put(at, False), at + step, step)
+  else strike(prime.set(at, False), at + step, step)
 
 # Strike each prime's multiples from its square on, which is where the
 # first one no smaller prime has struck lies.
@@ -17,7 +17,7 @@ sieve(prime, n)
   else sieve(prime, n + 1)
 
 primes : Nat -> Nat
-primes(limit) -> sieve(List.repeat(True, limit).put(0, False).put(1, False), 2).count(|prime| prime)
+primes(limit) -> sieve(List.repeat(True, limit).set(0, False).set(1, False), 2).count(|prime| prime)
 
 expect primes(0) == 0 & primes(2) == 0 & primes(3) == 1
 expect primes(100) == 25

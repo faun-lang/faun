@@ -36,7 +36,7 @@ graph(n) -> (
   (cells, _) = List.range(n * 8).fold((List.repeat(0, n * 8), offsets), |(cells, next), edge| (
     from = edge * 7919 % n
     at = next.get(from).ok_or(0)
-    (cells.put(at.to_nat(), U32.wrap(edge * 31 % n)), next.put(from, at + 1))
+    (cells.set(at.to_nat(), U32.wrap(edge * 31 % n)), next.set(from, at + 1))
   ))
   {cells, offsets}
 )

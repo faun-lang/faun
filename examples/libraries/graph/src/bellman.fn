@@ -16,7 +16,8 @@ export {bellman_ford}
 bellman_ford : (g, Nat) -> Result(List(Result(e, [Unreachable])), [InvalidSource, NegativeCycle]) where Walkable(g, e), Weight(e)
 bellman_ford(graph, source) -> (
   n = graph.node_count()
-  List.repeat(Err(Unreachable), n).set(source, Ok(e.zero)) is Ok(start) else return Err(InvalidSource)
+  if source >= n return Err(InvalidSource)
+  start = List.repeat(Err(Unreachable), n).set(source, Ok(e.zero))
   costs = List.range(n).fold(start, |costs, _| relaxed(graph, costs).costs)
   if relaxed(graph, costs).changed then Err(NegativeCycle) else Ok(costs)
 )
@@ -29,6 +30,6 @@ relaxed(graph, costs) -> List.range(graph.node_count()).fold({costs, changed: Fa
     through = here + edge.weight
     if costs.get(edge.target) is Ok(Ok(known)) & known <= through return {costs, changed}
     if edge.target >= costs.len() return {costs, changed}
-    {costs: costs.put(edge.target, Ok(through)), changed: True}
+    {costs: costs.set(edge.target, Ok(through)), changed: True}
   ))
 ))

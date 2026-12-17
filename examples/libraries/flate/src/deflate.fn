@@ -112,7 +112,7 @@ insert : (Context, List(Nat), List(Nat), Nat) -> (List(Nat), List(Nat), Nat)
 insert(context, head, prev, at) -> (
   key = hash(context.input, at, context.shift)
   old = head.get(key).ok_or(0)
-  (head.put(key, at + 1), prev.put(at % 32768, old), old)
+  (head.set(key, at + 1), prev.set(at % 32768, old), old)
 )
 
 # Every position from `at` below `end` put in the chains, where three bytes
@@ -243,7 +243,7 @@ code_of(lengths) -> (
     if length == 0 then (next, code.append((0, 0)))
     else (
       bits = next.get(length).ok_or(0)
-      (next.put(length, bits + 1), code.append((length, reversed(bits, length, 0))))
+      (next.set(length, bits + 1), code.append((length, reversed(bits, length, 0))))
     ))
   code
 )
@@ -446,7 +446,7 @@ huffman_lengths(counts, limit) -> (
   # The rarest symbols take the longest codes.
   (_, lengths) = leaves.fold((longest_first(fitted, limit), List.repeat(0, counts.len())), |(left, lengths), (symbol, _)|
     left is (
-      [length, *rest] then (rest, lengths.put(symbol, length))
+      [length, *rest] then (rest, lengths.set(symbol, length))
       [] then (left, lengths)
     ))
   lengths
@@ -467,7 +467,7 @@ tree(weights, m, made, leaf, joined, joined_weights, parents) -> (
   (a, weight_a, leaf2, joined2) = lightest(weights, m, made, leaf, joined, joined_weights)
   (b, weight_b, leaf3, joined3) = lightest(weights, m, made, leaf2, joined2, joined_weights)
   node = m + made
-  tree(weights, m, made + 1, leaf3, joined3, joined_weights.append(weight_a + weight_b), parents.put(a, node).put(b, node))
+  tree(weights, m, made + 1, leaf3, joined3, joined_weights.append(weight_a + weight_b), parents.set(a, node).set(b, node))
 )
 
 # The lighter of the next leaf and the next joined node, its weight, and
@@ -487,7 +487,7 @@ depths_of(_, 0, depths) -> depths
 depths_of(parents, count, depths) -> (
   node = count - 1
   parent = parents.get(node).ok_or(0)
-  depths_of(parents, node, depths.put(node, depths.get(parent).ok_or(0) + 1))
+  depths_of(parents, node, depths.set(node, depths.get(parent).ok_or(0) + 1))
 )
 
 # How many codes of each length, those past `limit` brought to it and the
@@ -507,7 +507,7 @@ split_one(per_length, 0) -> per_length
 split_one(per_length, length) -> (
   count = per_length.get(length).ok_or(0)
   if count == 0 then split_one(per_length, length - 1)
-  else per_length.put(length, count - 1).update(length + 1, |longer| longer + 2)
+  else per_length.set(length, count - 1).update(length + 1, |longer| longer + 2)
 )
 
 expect Level.of_nat(12) == Level.best & Level.from_nat(10) == Err(TooBig)

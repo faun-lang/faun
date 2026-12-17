@@ -9,7 +9,7 @@ dealt : List(Nat) -> List(Nat)
 dealt(values) -> (
   buckets = values.fold(List.repeat([], 16), |buckets, value| (
     at = value % 16
-    buckets.put(at, buckets.get(at).ok_or([]).append(value))
+    buckets.set(at, buckets.get(at).ok_or([]).append(value))
   ))
   buckets.flatten()
 )
