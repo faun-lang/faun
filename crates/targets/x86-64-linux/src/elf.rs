@@ -484,15 +484,15 @@ mod tests {
     }
 
     fn grown_by(program: &Program, bytes: usize) -> Vec<u8> {
-        let mut program = program.clone();
-        let mut linux = crate::linux_for(&mut program);
         let options = faun_x86_64::Options {
             level: faun_x86_64::Level::DEFAULT,
             frame_pointers: faun_x86_64::FramePointers::Omitted,
         };
+        let selection = faun_x86_64::select(program, options, crate::system::ROUTINES).unwrap();
+        let mut program = program.clone();
+        let mut linux = crate::system::Linux::for_selection(&selection, &mut program);
         let mut code =
-            faun_x86_64::generate(&mut program, options, &mut linux, crate::system::ROUTINES)
-                .unwrap();
+            faun_x86_64::generate(&mut program, &selection, options, &mut linux).unwrap();
         code.bytes.extend(std::iter::repeat_n(0x90, bytes));
         image(&code, &program, SymbolTable::Omitted)
     }

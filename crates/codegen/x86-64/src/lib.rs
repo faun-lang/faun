@@ -1,10 +1,12 @@
 //! x86-64 code for a program, for any target whose processor runs it.
 //!
-//! Enter at [`generate`]. It knows nothing of an operating system: a target
-//! passes a [`System`], which writes how a program starts and ends, and its
-//! table of system routines, each a [`Routine`] whose body is written where a
-//! program calls it. The target then chooses where the code and the data go
-//! in an image.
+//! Enter at [`select`], then [`generate`]. It knows nothing of an operating
+//! system: a target passes its table of system routines, each a [`Body`]
+//! that builds the routine where a program calls it, during selection, and
+//! then a [`System`], which writes how a program starts and ends. Between the
+//! two the target reads the [`Selection`]'s raw instructions to learn what
+//! its start must do and what data it keeps. The target then chooses where
+//! the code and the data go in an image.
 //!
 //! `selected` turns machine-IR regions into a verified SSA CFG and allocates
 //! registers, planning transfers through `parallel_copy`. Copies and spills
@@ -30,13 +32,16 @@ use faun_machine::targets::{Instructions, Tuning};
 
 pub use emitter::Emitter;
 pub use encode::{encode, encode_at};
-pub use features::{Level, fma_slot};
+pub use faun_regalloc::registers::{BlockId, VReg};
+pub use features::Level;
 pub use machine::{
     Address, Allocated, Alu, Assembler, Bitwise, Condition, IndexedAddress, Inst, MemoryWidth, Reg,
     RegisterWidth, ScanDirection, ShiftDirection,
 };
 pub use selected::{CALL_ABI, CALL_CLOBBERS, FramePointers};
-pub use system::{Body, Effect, Plan, ProgramUses, Routine, Site, System};
+pub use system::{
+    Body, Builder, FMA, ProgramUses, Raw, Routines, Selection, System, fma_available,
+};
 
 /// Both x86-64 hosts have SSE2, `cmov`, double-width `mul` and carry flags.
 /// Each host decides how to handle block moves.
@@ -86,22 +91,32 @@ pub struct Options {
     pub frame_pointers: FramePointers,
 }
 
-/// What a target performs its system routines with: each routine's name,
-/// in the target's Faun package or as the compiler calls it, and how.
-pub type Routines<S> = &'static [(&'static str, Routine<S>)];
-
-/// `program` must be one the target accepts, so `routines` performs each
-/// routine it calls. The numbers the code loads are added to its data.
+/// Selects `program`, building each system routine it calls from
+/// `routines`. `program` must be one the target accepts, so `routines` has
+/// each routine it calls.
 ///
 /// # Errors
-/// Reports code that cannot be selected or placed, which is a compiler bug.
-pub fn generate<S: System>(
-    program: &mut Program,
+/// Reports code that cannot be selected, which is a compiler bug.
+pub fn select(
+    program: &Program,
     options: Options,
-    system: &mut S,
-    routines: Routines<S>,
+    routines: Routines,
+) -> Result<Selection, String> {
+    selected::select(program, options, routines)
+}
+
+/// The code of `selection`, which [`select`] made of `program`. The numbers
+/// the code loads are added to its data.
+///
+/// # Errors
+/// Reports code that cannot be placed, which is a compiler bug.
+pub fn generate(
+    program: &mut Program,
+    selection: &Selection,
+    options: Options,
+    system: &mut dyn System,
 ) -> Result<Code, String> {
-    generate_at(program, options, system, routines, 0)
+    generate_at(program, selection, options, system, 0)
 }
 
 /// [`generate`] for code whose first instruction is at `base` in the image,
@@ -109,14 +124,14 @@ pub fn generate<S: System>(
 ///
 /// # Errors
 /// As [`generate`].
-pub fn generate_at<S: System>(
+pub fn generate_at(
     program: &mut Program,
+    selection: &Selection,
     options: Options,
-    system: &mut S,
-    routines: Routines<S>,
+    system: &mut dyn System,
     base: usize,
 ) -> Result<Code, String> {
-    let mut allocated = allocate(program, options, system, routines)?;
+    let mut allocated = allocate(program, selection, options, system)?;
     allocated.place_constants(program);
     Ok(encode_at(&allocated, base))
 }
@@ -125,18 +140,13 @@ pub fn generate_at<S: System>(
 ///
 /// # Errors
 /// As [`generate`].
-pub fn allocate<S: System>(
+pub fn allocate(
     program: &Program,
+    selection: &Selection,
     options: Options,
-    system: &mut S,
-    routines: Routines<S>,
+    system: &mut dyn System,
 ) -> Result<Allocated, String> {
-    let plans: Vec<_> = routines
-        .iter()
-        .map(|(name, routine)| (*name, &routine.plan))
-        .collect();
-    let mut bound = system::Bound { system, routines };
-    selected::allocate(program, options, &plans, &mut bound)
+    selected::allocate(selection, program, options, system)
 }
 
 /// A count of ones needs `popcnt`, from [`Level::V2`].

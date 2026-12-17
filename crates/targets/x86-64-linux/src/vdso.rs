@@ -1,5 +1,5 @@
 //! Finds the vDSO's `clock_gettime`, which reads a clock without entering the
-//! kernel, and calls it.
+//! kernel, for the clock routine to call.
 
 use faun_machine::ir::DataId;
 use faun_machine::targets::code::Label;
@@ -179,34 +179,6 @@ fn find_vdso_symbol(out: &mut Emitter, slot: DataId, done: Label) {
     out.asm.alu_immediate(Alu::Add, Reg::R11, SYM_BYTES, 64);
     out.asm.alu_immediate(Alu::Subtract, Reg::Rdx, 1, 64);
     out.asm.jump(symbol);
-}
-
-/// The C convention needs the stack aligned to sixteen bytes at a call,
-/// so the old stack pointer is kept in `rbp`, which the call leaves alone.
-pub(crate) fn call_vdso_clock(out: &mut Emitter, slot: DataId, joined: Label) {
-    let fallback = out.asm.label();
-    out.load_data_address(Reg::Rax, slot);
-    out.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rax, 0);
-    out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-    out.asm.jump_if(Condition::Equal, fallback);
-    out.asm.push_reg(Reg::Rbp);
-    out.asm.mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
-    out.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
-    out.asm.xor_self(Reg::Rcx);
-    out.asm.push_reg(Reg::Rcx);
-    out.asm.push_reg(Reg::Rcx);
-    out.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-    out.asm.call_register(Reg::Rax);
-    out.asm.pop(Reg::Rax);
-    out.asm.mov_imm32(Reg::Rcx, 1_000_000_000);
-    out.asm.multiply(Reg::Rax, Reg::Rcx);
-    out.asm.pop(Reg::Rcx);
-    out.asm.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
-    out.asm.mov_reg(Reg::Rsp, Reg::Rbp, RegisterWidth::Word);
-    out.asm.pop(Reg::Rbp);
-    out.asm.jump(joined);
-    out.asm.bind(fallback);
-    out.forget_all();
 }
 
 fn vdso_clock_name() -> [u64; 3] {
