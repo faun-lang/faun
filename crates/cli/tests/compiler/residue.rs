@@ -57,13 +57,14 @@ impl Counted {
 }
 
 /// The audit: every count after every pass, added up over the ratchet's
-/// programs and over the probes. Run it with
+/// kernels with the benchmarks game programs the tests keep, and over the
+/// probes. Run it with
 /// `cargo nextest run -p faun --test compiler --run-ignored only --no-capture residue::`.
 #[test]
 #[ignore = "prints a table to read, and compiles a hundred programs"]
 fn prints_counts_for_suite_and_probes() {
     let mut suite = programs_in("eval/workloads");
-    suite.extend(BENCHMARKS.map(|name| crate::support::ratchet_program(name).join("main.fn")));
+    suite.extend(GAME.map(crate::support::game_program));
     for (group, programs) in [("suite", suite), ("probes", programs_in("eval/probes"))] {
         let mut passes: Vec<&'static str> = Vec::new();
         let mut totals: Vec<[usize; 16]> = Vec::new();
@@ -88,19 +89,8 @@ fn prints_counts_for_suite_and_probes() {
     }
 }
 
-/// The benchmarks the ratchet reads from faun-lang/benchmarks.
-const BENCHMARKS: [&str; 10] = [
-    "binary-trees",
-    "fannkuch-redux",
-    "fasta",
-    "k-nucleotide",
-    "mandelbrot",
-    "md5",
-    "n-body",
-    "pidigits",
-    "sha256",
-    "spectral-norm",
-];
+/// The benchmarks game programs in `tests/benchmarks-game`.
+const GAME: [&str; 4] = ["fasta", "k-nucleotide", "mandelbrot", "spectral-norm"];
 
 /// Every `main.fn` `folder` holds a folder for, in order.
 fn programs_in(folder: &str) -> Vec<PathBuf> {

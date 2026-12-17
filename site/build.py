@@ -4,25 +4,35 @@
     build.py
 
 Writes site/data.json, which is not committed: the examples, from the
-everyday suite of faun-lang/benchmarks, the flake's `benchmarks` input,
-named in FAUN_BENCHMARKS; the home page's samples, from this repository's
-examples; and the history, from the counts in target/counts. The pages
-themselves are in site/content, and the standard library's are `faun
-docs`' own, which the justfile writes beside them."""
+everyday suite of faun-lang/benchmarks; the home page's samples, from this
+repository's examples; and the history, from the counts in target/counts.
+The pages themselves are in site/content, and the standard library's are
+`faun docs`' own, which the justfile writes beside them.
 
+The benchmarks are a checkout named in FAUN_BENCHMARKS, or beside this one
+at ../benchmarks, whose scripts also colour the source and read the counts.
+The Site workflow clones one only to publish: without one, as in a pull
+request's check, the examples and the history are left empty and the
+samples plain."""
+
+import html
 import json
+import os
 import re
 import sys
 import tomllib
 from pathlib import Path
 
 FAUN = Path(__file__).resolve().parent.parent
+BENCHMARKS = Path(os.environ.get("FAUN_BENCHMARKS", FAUN.parent / "benchmarks"))
+FOUND = (BENCHMARKS / "bench.py").exists()
 sys.path.insert(0, str(FAUN / "history"))
 
-from history import PROGRAMS, ROOT as BENCHMARKS, folder_of  # noqa: E402
-from history_data import history  # noqa: E402
-from bench import LANGUAGES, lines_of_code  # noqa: E402
-from highlight import highlighted  # noqa: E402
+if FOUND:
+    from history import PROGRAMS, folder_of  # noqa: E402
+    from history_data import history  # noqa: E402
+    from bench import LANGUAGES, lines_of_code  # noqa: E402
+    from highlight import highlighted  # noqa: E402
 
 SITE = FAUN / "site"
 REPOSITORY = "https://github.com/faun-lang/faun"
@@ -83,10 +93,11 @@ def examples():
 
 def samples():
     """The home page's programs, from examples/."""
+    colour = highlighted if FOUND else lambda source, _: html.escape(source)
     return [
         {
             "name": f"{name}.fn",
-            "html": highlighted((FAUN / "examples" / f"{name}.fn").read_text(), "faun"),
+            "html": colour((FAUN / "examples" / f"{name}.fn").read_text(), "faun"),
             "source": f"{REPOSITORY}/blob/main/examples/{name}.fn",
         }
         for name in SAMPLES
@@ -96,18 +107,23 @@ def samples():
 def main():
     if len(sys.argv) != 1:
         raise SystemExit(__doc__)
-    programs = {
-        program: title_and_body((folder_of(program) / "README.md").read_text())[0]
-        for program in PROGRAMS
-        if program.partition("/")[0] in ("everyday", "benchmarks-game")
-    }
     data = {
         "repository": REPOSITORY,
         "benchmarks": BENCHMARKS_SITE,
-        "examples": examples(),
+        "examples": [],
         "samples": samples(),
-        "history": history(programs),
+        "history": None,
     }
+    if FOUND:
+        programs = {
+            program: title_and_body((folder_of(program) / "README.md").read_text())[0]
+            for program in PROGRAMS
+            if program.partition("/")[0] in ("everyday", "benchmarks-game")
+        }
+        data["examples"] = examples()
+        data["history"] = history(programs)
+    else:
+        print(f"no benchmarks at {BENCHMARKS}: the examples and history are empty")
     (SITE / "data.json").write_text(json.dumps(data, indent=1) + "\n")
 
 
