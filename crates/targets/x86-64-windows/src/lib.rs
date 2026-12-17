@@ -11,7 +11,6 @@ mod tests;
 use faun_machine::ir::Program;
 use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning};
 use faun_x86_64::{FramePointers, Level, Options};
-use import::Import;
 use system::Windows;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,19 +97,20 @@ impl Target for X86_64Windows {
 
     /// An image has no table of symbols for a profiler to read.
     fn emit_with(&self, program: &Program, _: SymbolTable) -> Vec<u8> {
-        let mut program = program.clone();
-        let padding = program.globals().len().next_multiple_of(8) - program.globals().len();
-        program.global(&vec![0; padding]);
-        let slots = program.global(&[0; Import::SLOTS_BYTES + 8]);
-        let fma = faun_x86_64::fma_slot(&mut program);
-        let mut windows = Windows::new(slots, fma);
         let options = Options {
             level: self.level,
             frame_pointers: FramePointers::Omitted,
         };
-        let code = faun_x86_64::generate(&mut program, options, &mut windows, system::ROUTINES)
+        let selection = faun_x86_64::select(program, options, system::ROUTINES)
+            .expect("accepted machine IR has an x86 selection");
+        let mut program = program.clone();
+        let padding = program.globals().len().next_multiple_of(8) - program.globals().len();
+        program.global(&vec![0; padding]);
+        let slots = program.global(&[0; Windows::SLOTS_BYTES]);
+        let mut windows = Windows::for_selection(slots, &selection, &mut program);
+        let code = faun_x86_64::generate(&mut program, &selection, options, &mut windows)
             .expect("accepted machine IR has a valid x86 selected allocation");
-        pe::image(&code, &program, slots, windows.imports())
+        pe::image(&code, &program, slots, windows.called())
     }
 
     fn image_file(&self) -> ImageFile {

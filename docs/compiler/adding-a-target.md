@@ -154,30 +154,45 @@ functions it imports.
 
 A target that allocates registers with
 [the shared selector](../../crates/codegen/regalloc/src/selection.rs) builds each
-routine where the program calls it, during selection, as
-[macOS's table](../../crates/targets/aarch64-macos/src/system/mod.rs) does. An
-entry is a function that takes the call's operands and returns what holds its
+routine where the program calls it, during selection, as the tables of
+[macOS](../../crates/targets/aarch64-macos/src/system/mod.rs),
+[Linux](../../crates/targets/x86-64-linux/src/system/mod.rs) and
+[Windows](../../crates/targets/x86-64-windows/src/system/mod.rs) do. An entry is a
+name and a function that takes the call's operands and returns what holds its
 result, and it builds the routine from the same instructions selection uses for
 everything else, appended with `Selector::emit_vregs` over registers from
 `Selector::temporary`: constants, arithmetic, loads and stores, selects, a slot of the
 frame (`Selector::routine_bytes`), and branches between blocks it adds
 (`Selector::split` and `Selector::terminate`). `Selector::define_as` then reads the
-call's result as what the routine left it in, so no copy is written. It adds a target instruction only
-for what nothing else does. On macOS those are the system call, `svc #0x80`, whose
-operands are fixed to x0 to x5 and its result to x0 and which overwrites x0 to x5,
-the `csneg` that turns the carry flag it sets into `-errno`, the reads of the system
-counter, and the address where the start keeps the arguments. The allocator places
-those by the operand constraints and clobbers it reads of any instruction, and
-lowering writes each as one instruction, so selection, allocation and lowering each
-finish their work before the next begins. What the program's start must do is read
-from the instructions selected: macOS ignores `SIGPIPE` where a system call writes,
-and keeps the arguments where an instruction asks for them.
+call's result as what the routine left it in, so no copy is written. On x86-64 a
+`Builder` wraps these for the tables of both systems.
 
-[Linux's](../../crates/targets/x86-64-linux/src/system/mod.rs) and
-[Windows's](../../crates/targets/x86-64-windows/src/system/table.rs) tables still
-give each routine a plan, which the allocator places one x86-only routine opcode by,
-and a body that lowering writes after allocation. They are to be built during
-selection next, as macOS's are.
+A routine adds a target instruction only for what nothing else does, and says in
+its operand constraints which registers it reads and answers in and in its clobbers
+which it overwrites. The allocator places it by those as it does any instruction,
+and lowering writes each in a few fixed instructions, so selection, allocation and
+lowering each finish their work before the next begins:
+
+- On macOS, the system call, `svc #0x80`, whose operands are fixed to x0 to x5 and
+  its result to x0 and which overwrites x0 to x5, the `csneg` that turns the carry
+  flag it sets into `-errno`, the reads of the system counter, and the address where
+  the start keeps the arguments.
+- On Linux, the system call, `syscall`, whose number goes in rax, its operands in
+  rdi, rsi, rdx, r10, r8 and r9 and its result in rax, and which overwrites rcx and
+  r11; a call under the C convention, for the vDSO's clock; the address of data the
+  system keeps, such as the vDSO's clock; the count and the addresses of the
+  arguments, which the start keeps; and the end of the program.
+- On Windows, a call of an imported function under Windows's convention: its first
+  four operands in rcx, rdx, r8 and r9 and the rest on the stack above the 32 bytes
+  of shadow space, aligned wherever the frame is, answering in rax and overwriting
+  what Windows lets a function overwrite. Its routines also use the address of data
+  the system keeps, such as the buffer a path is copied to.
+
+What the program's start must do and what data the image keeps are read from the
+instructions selected, before registers are allocated: macOS and Linux ignore
+`SIGPIPE` and Windows sets the console's code page where a routine writes, the start keeps
+the arguments where an instruction asks for them, and Windows imports exactly the
+functions called.
 
 A test beside each table, `routines_match_declarations`, checks that it performs
 exactly what the target's `system.fn` declares without a body and what the compiler

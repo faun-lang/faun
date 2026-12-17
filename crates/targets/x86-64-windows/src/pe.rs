@@ -9,6 +9,7 @@ use faun_machine::targets::bytes::{Bytes, len32};
 use faun_x86_64::Code;
 
 use crate::import::Import;
+use crate::system::Windows;
 
 const PAGE: usize = 0x1000;
 const FILE_ALIGN: usize = 0x200;
@@ -81,8 +82,7 @@ pub(crate) fn image(
         let start = start(program, data);
         match program.datum(data).origin {
             Origin::Data => constants + start,
-            Origin::Globals if data == slots => globals,
-            Origin::Globals => globals + slots_len(program, slots) + start,
+            Origin::Globals => globals + written_at(program, slots, start),
         }
     };
     relocate(&mut text, code, address);
@@ -123,9 +123,10 @@ fn read_only_section(
     }
 }
 
-/// The slots of the program's imports, which are its last global, then the
-/// rest of its globals. They may end in large buffers of zeros, which are left
-/// out of the file, and the loader fills in only slots that are in it.
+/// The slots of the program's imports and the console's code page, then the
+/// program's globals, then what its start keeps, which came after the slots.
+/// They may end in large buffers of zeros, which are left out of the file,
+/// and the loader fills in only slots that are in it.
 fn written_section(
     program: &Program,
     globals: usize,
@@ -133,12 +134,13 @@ fn written_section(
     imports: &[Import],
     table: &ImportTable,
 ) -> Section {
-    let (others, slots) = program.globals().split_at(start(program, slots));
-    let mut bytes = [slots, others].concat();
+    let (others, rest) = program.globals().split_at(start(program, slots));
+    let (slots, kept) = rest.split_at(Windows::SLOTS_BYTES);
+    let mut bytes = [slots, others, kept].concat();
     let memory_len = bytes.len();
     for (at, import) in imports.iter().enumerate() {
         // Each slot first holds what its lookup does.
-        let slot = import.slot();
+        let slot = usize::from(import.slot());
         bytes[slot..slot + 8].copy_from_slice(&table.bytes[at * 16..at * 16 + 8]);
     }
     let last = bytes.iter().rposition(|&byte| byte != 0).unwrap_or(0);
@@ -152,8 +154,18 @@ fn written_section(
     }
 }
 
-fn slots_len(program: &Program, slots: DataId) -> usize {
-    program.globals().len() - start(program, slots)
+/// Where the global at `start` is in the written section: the slots come
+/// first, so what lay before them moves up past them, and what lay after
+/// them stays.
+fn written_at(program: &Program, slots: DataId, start: usize) -> usize {
+    let slots = self::start(program, slots);
+    if start < slots {
+        Windows::SLOTS_BYTES + start
+    } else if start < slots + Windows::SLOTS_BYTES {
+        start - slots
+    } else {
+        start
+    }
 }
 
 fn start(program: &Program, data: DataId) -> usize {
@@ -216,7 +228,7 @@ fn import_table(imports: &[Import], at: usize, slots: usize) -> ImportTable {
         entries.le32(0); // TimeDateStamp: not bound
         entries.le32(0); // ForwarderChain
         entries.le32(len32(library_at));
-        entries.le32(len32(slots + import.slot()));
+        entries.le32(len32(slots + usize::from(import.slot())));
     }
     entries.bytes(&[0; IMPORT_DESCRIPTOR_BYTES]);
     let mut bytes = lookups.finish();

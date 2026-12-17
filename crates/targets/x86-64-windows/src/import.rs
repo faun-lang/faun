@@ -56,9 +56,16 @@ impl Import {
     pub(crate) const SLOT_BYTES: usize = 16;
     pub(crate) const SLOTS_BYTES: usize = Self::ALL.len() * Self::SLOT_BYTES;
 
-    pub(crate) fn slot(self) -> usize {
+    /// Where its address is in the table of imports.
+    pub(crate) fn slot(self) -> u16 {
         let at = Self::ALL.iter().position(|&import| import == self);
-        at.expect("every import is listed") * Self::SLOT_BYTES
+        u16::try_from(at.expect("every import is listed") * Self::SLOT_BYTES)
+            .expect("a small table")
+    }
+
+    /// The import whose address is at `slot`.
+    pub(crate) fn at(slot: u16) -> Option<Self> {
+        Self::ALL.get(usize::from(slot) / Self::SLOT_BYTES).copied()
     }
 
     pub(crate) fn name(self) -> String {

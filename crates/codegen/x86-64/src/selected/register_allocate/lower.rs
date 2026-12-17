@@ -13,8 +13,8 @@ use crate::parallel_copy::{CopySource, Move as CopyMove, MovePlan, Place};
 use crate::selected::{
     BlockId, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86,
 };
-use crate::system::Platform;
-use crate::{Effect, Options, ProgramUses, Site};
+use crate::system::{FMA, Raw, System};
+use crate::{Options, ProgramUses};
 use faun_machine::ir::byte_lanes::{Chunk, Step};
 use faun_machine::ir::{Direction, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
@@ -57,13 +57,10 @@ fn exchanged_cycle(moves: &[CopyMove]) -> Option<Vec<Reg>> {
     }
     None
 }
-/// What the routine `opcode` calls asks of the program's start or end.
-const fn routine_effect(opcode: Opcode) -> Option<Effect> {
-    match opcode {
-        Opcode::Target(Extra::Routine(_, plan)) => Some(plan.effect),
-        _ => None,
-    }
-}
+const EXIT: Opcode = Opcode::Target(Extra::Raw(Raw::Exit));
+
+/// A function of Windows may use the 32 bytes above its return address.
+const WINDOWS_SHADOW: i32 = 32;
 
 pub(crate) const CALLEE_SAVED: [Reg; 5] = [Reg::R12, Reg::R13, Reg::R14, Reg::R15, Reg::Rbp];
 
@@ -99,9 +96,9 @@ pub(super) fn lower(
     assignment: Assignment<'_>,
     entry: FunctionId,
     options: Options,
-    platform: &mut dyn Platform,
+    system: &mut dyn System,
 ) -> Result<Allocated, String> {
-    let mut lowering = Lowering::new(assignment, platform);
+    let mut lowering = Lowering::new(assignment, system);
     lowering.frame_pointers = options.frame_pointers;
     lowering.run(entry)
 }
@@ -114,7 +111,7 @@ struct Lowering<'a> {
     order: &'a [BlockId],
     code: Assigned<'a, Extra, Reg>,
     out: Emitter,
-    platform: &'a mut dyn Platform,
+    system: &'a mut dyn System,
     block_labels: Vec<Label>,
     function_labels: Vec<Option<Label>>,
     /// Frame pointers let a profiler walk the stack. The entry pushes none:
@@ -132,21 +129,21 @@ struct Lowering<'a> {
     lends_frame: bool,
 }
 
-/// The outgoing call area starts at rsp, followed by the locals, then
-/// allocator spill slots and saved registers in their order. Incoming values
+/// The outgoing call area starts at rsp, followed by allocator spill slots
+/// and saved registers in their order, then the locals, so that the slots a
+/// function touches most stay within a byte's reach of rsp. Incoming values
 /// lie above this frame and the return address. No call area overlaps a
 /// live spill or its caller's incoming area.
 #[derive(Clone, Copy, Default)]
 struct Frame {
     outgoing: u32,
-    locals: u32,
     order: FrameOrder,
     words: u32,
     incoming: u32,
 }
 
 impl<'a> Lowering<'a> {
-    fn new(assignment: Assignment<'a>, platform: &'a mut dyn Platform) -> Self {
+    fn new(assignment: Assignment<'a>, system: &'a mut dyn System) -> Self {
         let selected = assignment.selected;
         let mut out = Emitter::default();
         let block_labels: Vec<_> = (0..selected.blocks.len())
@@ -169,7 +166,7 @@ impl<'a> Lowering<'a> {
                 callee_saved: &CALLEE_SAVED,
             },
             out,
-            platform,
+            system,
             block_labels,
             function_labels,
             frame_pointers: FramePointers::Omitted,
@@ -194,11 +191,13 @@ impl<'a> Lowering<'a> {
         self.opened = self.code.open_blocks(entry, |layout| {
             self.frame(self.selected.blocks[layout.block].owner) == 0
         });
-        let uses = self.program_uses();
-        if let Some(slot) = self.platform.system().fma_slot() {
-            crate::features::detect_fma(&mut self.out, slot);
+        let uses = ProgramUses {
+            recursion: self.code.can_recurse(),
+        };
+        if self.selects(Raw::Kept(FMA)) {
+            crate::features::detect_fma(&mut self.out, self.system.kept(FMA));
         }
-        self.platform.system().start(uses, &mut self.out);
+        self.system.start(uses, &mut self.out);
         let mut starts = vec![None; self.selected.blocks.len()];
         for function in self.selected.functions.iter().rev() {
             starts[function.entry.index()] = Some(*function);
@@ -235,27 +234,19 @@ impl<'a> Lowering<'a> {
         if let Some(epilogue) = self.exit_epilogue {
             self.out.asm.bind(epilogue);
             self.out.forget_all();
-            self.platform.system().exit(&mut self.out);
+            self.system.exit(&mut self.out);
         }
-        self.platform.system().finish(&mut self.out);
         self.out.asm.finish()
     }
 
-    fn program_uses(&self) -> ProgramUses {
-        ProgramUses {
-            clock: self.performs(Effect::Clock),
-            recursion: self.code.can_recurse(),
-            writes: self.performs(Effect::Writes),
-        }
-    }
-
-    /// Whether the program calls a routine with `effect`.
-    fn performs(&self, effect: Effect) -> bool {
+    /// Whether a block written selects `raw`.
+    fn selects(&self, raw: Raw) -> bool {
+        let opcode = Opcode::Target(Extra::Raw(raw));
         self.liveness.blocks.iter().any(|layout| {
-            layout.instructions.iter().any(|points| {
-                routine_effect(self.selected.instructions[points.instruction].opcode)
-                    == Some(effect)
-            })
+            layout
+                .instructions
+                .iter()
+                .any(|points| self.selected.instructions[points.instruction].opcode == opcode)
         })
     }
 
@@ -282,7 +273,7 @@ impl<'a> Lowering<'a> {
             .selected
             .instructions
             .iter()
-            .filter(|instruction| routine_effect(instruction.opcode) == Some(Effect::Ends))
+            .filter(|instruction| instruction.opcode == EXIT)
             .count();
         let returns = self
             .selected
@@ -482,7 +473,6 @@ impl<'a> Lowering<'a> {
                 }
                 Ok(Frame {
                     outgoing: area.outgoing,
-                    locals,
                     order,
                     words: u32::try_from(words).expect("a checked frame"),
                     incoming: area.incoming,
@@ -509,7 +499,7 @@ impl<'a> Lowering<'a> {
 
     fn local_slot(&self, owner: FunctionId, slot: FrameSlot) -> FrameSlot {
         let frame = self.frames[owner.index()];
-        FrameSlot::at(frame.outgoing + frame.locals + frame.order.slot(slot))
+        FrameSlot::at(frame.outgoing + frame.order.slot(slot))
     }
 
     fn close_frame(&mut self, owner: FunctionId) {
@@ -532,7 +522,7 @@ impl<'a> Lowering<'a> {
         let frame = self.frames[owner.index()];
         let saved = self.saved.get(owner.index()).cloned().unwrap_or_default();
         for (at, reg) in (0..).zip(saved) {
-            let slot = FrameSlot::at(frame.outgoing + frame.locals + frame.order.saved(at));
+            let slot = FrameSlot::at(frame.outgoing + frame.order.saved(at));
             match keeping {
                 Keeping::Save => self.out.asm.store_slot(reg, slot),
                 Keeping::Restore => {
@@ -691,7 +681,7 @@ impl<'a> Lowering<'a> {
             (Opcode::FrameAddress, Immediate::Integer(offset)) => {
                 let owner = self.code.owner_at(points.late);
                 let frame = self.frames[owner.index()];
-                let plus = u64::from(frame.outgoing) * 8 + offset;
+                let plus = u64::from(frame.outgoing + frame.order.words()) * 8 + offset;
                 let plus = i32::try_from(plus).map_err(|_| "x86 local is out of reach")?;
                 self.out.asm.add3(result()?, Reg::Rsp, None, plus);
             }
@@ -995,24 +985,9 @@ impl<'a> Lowering<'a> {
                 crate::blocks::emit(&mut self.out.asm, block);
                 self.out.forget_all();
             }
-            (Opcode::Target(Extra::Routine(at, plan)), Immediate::None) => {
-                if plan.effect == Effect::Ends {
-                    self.out.asm.omit_redundant_exit_narrow();
-                    if let Some(epilogue) = self.exit_epilogue {
-                        if Some(self.liveness.block_at(points.late)) != self.final_block {
-                            self.out.asm.jump(epilogue);
-                        }
-                        return Ok(());
-                    }
-                }
+            (Opcode::Target(Extra::Raw(raw)), Immediate::None) => {
                 let operands = (0..uses.len()).map(reg).collect::<Result<Vec<_>, _>>()?;
-                let mut site = Site::new(&mut self.out, &operands, result_reg);
-                self.platform.expand(at, &mut site);
-                if plan.effect == Effect::Ends {
-                    self.out.forget_all();
-                } else if let Some(dst) = result_reg {
-                    self.out.forget(dst);
-                }
+                self.emit_raw(raw, &operands, result_reg, points)?;
             }
             (opcode, _) => {
                 return Err(format!(
@@ -1021,6 +996,103 @@ impl<'a> Lowering<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Writes what only a system routine is built with, each as the
+    /// instructions [`Raw`] says, with its operands where it reads them.
+    fn emit_raw(
+        &mut self,
+        raw: Raw,
+        operands: &[Reg],
+        result: Option<Reg>,
+        points: &InstPoints,
+    ) -> Result<(), String> {
+        let result = || result.ok_or_else(|| "x86 raw instruction has no result".to_owned());
+        match raw {
+            Raw::SystemCall(number) => {
+                self.out.materialize(Reg::Rax, number.into());
+                self.out.asm.syscall();
+                for clobbered in [Reg::Rax, Reg::Rcx, Reg::R11] {
+                    self.out.forget(clobbered);
+                }
+            }
+            Raw::Import { slot } => self.emit_import(slot, operands)?,
+            Raw::Call => self.emit_c_call(),
+            Raw::Kept(id) => self.out.load_data_address(result()?, self.system.kept(id)),
+            Raw::ArgumentCount => {
+                self.out
+                    .asm
+                    .load(memory_width(Width::Word), result()?, Reg::Rbx, 0);
+            }
+            Raw::ArgumentArray => self.out.asm.add3(result()?, Reg::Rbx, None, 8),
+            Raw::Exit => {
+                self.out.asm.omit_redundant_exit_narrow();
+                if let Some(epilogue) = self.exit_epilogue {
+                    if Some(self.liveness.block_at(points.late)) != self.final_block {
+                        self.out.asm.jump(epilogue);
+                    }
+                } else {
+                    self.system.exit(&mut self.out);
+                    self.out.forget_all();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Calls the system's function at `slot` in the table of imports under
+    /// Windows's convention, its first four operands already in place.
+    fn emit_import(&mut self, slot: u16, operands: &[Reg]) -> Result<(), String> {
+        // Windows needs the stack aligned at a call, and the frame
+        // may be anywhere, so `rbx`, which the function keeps, holds
+        // where it was.
+        let stacked = &operands[operands.len().min(4)..];
+        let words = i32::try_from(stacked.len().next_multiple_of(2))
+            .map_err(|_| "x86 import has too many operands")?;
+        self.out
+            .asm
+            .mov_reg(Reg::Rbx, Reg::Rsp, RegisterWidth::Word);
+        self.out.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
+        self.out
+            .asm
+            .alu_immediate(Alu::Subtract, Reg::Rsp, WINDOWS_SHADOW + words * 8, 64);
+        for (at, &operand) in (0..).zip(stacked) {
+            self.out.asm.store(
+                MemoryWidth::Word,
+                operand,
+                Reg::Rsp,
+                WINDOWS_SHADOW + at * 8,
+            );
+        }
+        self.out
+            .asm
+            .load_data_address(Reg::Rax, self.system.imports());
+        self.out
+            .asm
+            .load(MemoryWidth::Word, Reg::Rax, Reg::Rax, i32::from(slot));
+        self.out.asm.call_register(Reg::Rax);
+        self.out
+            .asm
+            .mov_reg(Reg::Rsp, Reg::Rbx, RegisterWidth::Word);
+        self.out.forget_all();
+        Ok(())
+    }
+
+    /// Calls the address in `rax` under the C convention of System V.
+    fn emit_c_call(&mut self) {
+        // The C convention needs the stack aligned at a call, so
+        // `rbp`, which the function keeps, holds where it was.
+        self.out.asm.push_reg(Reg::Rbp);
+        self.out
+            .asm
+            .mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
+        self.out.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
+        self.out.asm.call_register(Reg::Rax);
+        self.out
+            .asm
+            .mov_reg(Reg::Rsp, Reg::Rbp, RegisterWidth::Word);
+        self.out.asm.pop(Reg::Rbp);
+        self.out.forget_all();
     }
 
     fn byte_map(&mut self, chunk: &Chunk, args: &[Reg]) -> Result<(), String> {
@@ -1304,7 +1376,7 @@ impl<'a> Lowering<'a> {
                             self.out.asm.jump(epilogue);
                         }
                     } else {
-                        self.platform.system().exit(&mut self.out);
+                        self.system.exit(&mut self.out);
                     }
                 } else {
                     // A last call whose result is the return value can be a
