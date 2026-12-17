@@ -107,9 +107,10 @@ MEMORY = 256 << 20
 FUEL = 200_000_000_000
 CYCLES = 4_000_000_000
 
-# A checkout of faun-lang/benchmarks, the flake's `benchmarks` input, which
-# the eval shell names. Its benchmarks are measured from there, so that each is
-# written once; these are the suites they sit in.
+# A checkout of faun-lang/benchmarks, named in FAUN_BENCHMARKS or beside this
+# one. Its benchmarks are measured from there, so that each is written once;
+# these are the suites they sit in. Nothing pins it, and no test or check
+# reads it: only a comparison run by hand does.
 BENCHMARKS = Path(os.environ.get("FAUN_BENCHMARKS", ROOT.parent / "benchmarks"))
 GAME = BENCHMARKS / "suites/benchmarks-game"
 FORMATS = BENCHMARKS / "suites/formats"

@@ -263,9 +263,57 @@ fn float_sign_keeps_signed_zero() {
     }
 }
 
-fn tree_roles(name: &str, target: &dyn Target) -> Vec<barb::TreeRole> {
-    let path = support::ratchet_program(name).join("main.fn");
-    let program = faun_frontend::lower_to_barb(&path, &faun_driver::platform(target)).unwrap();
+/// A complete binary tree built from a seed, and summed eight times, each
+/// pass mixing in its number: built once and read by a fold of its own.
+const TREE: &str = r#"
+    Tree : [Leaf(Nat), Node(Nat, Tree, Tree)].(
+      new : (Nat, Nat) -> Tree
+      new(0, seed) -> Leaf(seed % 1000)
+      new(depth, seed) -> Node(seed % 1000, new(depth - 1, seed * 3 + 1), new(depth - 1, seed * 5 + 2))
+
+      len : Tree -> Nat
+      len(Leaf(_)) -> 1
+      len(Node(_, left, right)) -> 1 + left.len() + right.len()
+
+      sum : (Tree, Nat) -> Nat
+      sum(Leaf(value), pass) -> value.xor(pass)
+      sum(Node(value, left, right), pass) -> value.xor(pass) + left.sum(pass) + right.sum(pass)
+    )
+
+    main!(host) -> (
+      host.args.get(1).and_then(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
+      tree = Tree.new(depth, 12345)
+      host.println!("${tree.len()}")
+      host.println!("${List.range(8).map(|pass| tree.sum(pass)).sum()}")
+      host.exit!(0)
+    )
+"#;
+
+/// Binary trees made and checked, a node at a time, as the benchmarks game's
+/// binary-trees does.
+const CHECKED: &str = r#"
+    Node : [Leaf, Node(Node, Node)]
+
+    make : Nat -> Node
+    make(0) -> Node(Leaf, Leaf)
+    make(depth) -> Node(make(depth - 1), make(depth - 1))
+
+    check : Node -> Nat
+    check(Leaf) -> 0
+    check(Node(left, right)) -> 1 + check(left) + check(right)
+
+    main!(host) -> (
+      host.args.get(1).and_then(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
+      total = List.range(depth).map(|d| check(make(d))).sum()
+      host.println!("${total}")
+      host.exit!(0)
+    )
+"#;
+
+fn tree_roles(name: &str, source: &str, target: &dyn Target) -> Vec<barb::TreeRole> {
+    let package = Package::new(name, source);
+    let program =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(target)).unwrap();
     let optimized = faun_driver::optimize(program, target);
     let (program, facts) = (optimized.program(), optimized.facts());
     program
@@ -276,17 +324,17 @@ fn tree_roles(name: &str, target: &dyn Target) -> Vec<barb::TreeRole> {
 
 #[test]
 fn private_folds_need_no_tree() {
-    for name in ["binary-trees", "bintrees", "tree", "interp"] {
-        let roles = tree_roles(name, &X86_64_LINUX);
-        assert!(!roles.contains(&barb::TreeRole::Builder));
-        assert!(!roles.contains(&barb::TreeRole::Reader));
+    for (name, source) in [("tree-roles-tree", TREE), ("tree-roles-checked", CHECKED)] {
+        let roles = tree_roles(name, source, &X86_64_LINUX);
+        assert!(!roles.contains(&barb::TreeRole::Builder), "{name}");
+        assert!(!roles.contains(&barb::TreeRole::Reader), "{name}");
     }
 }
 
 #[test]
 fn tree_facts_name_builder_and_reader() {
     // The small target keeps the loop over the tree.
-    let roles = tree_roles("tree", &faun_mos6502::Mos6502Sim65);
+    let roles = tree_roles("tree-roles-6502", TREE, &faun_mos6502::Mos6502Sim65);
     assert!(roles.contains(&barb::TreeRole::Builder));
     assert!(roles.contains(&barb::TreeRole::Reader));
 }
