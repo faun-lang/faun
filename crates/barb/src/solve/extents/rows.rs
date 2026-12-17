@@ -17,6 +17,13 @@ pub(super) enum Position {
         remaining: Var,
         flat: bool,
     },
+    // A counted column walk inside a live row. Only usable inside
+    // the nonempty arm of the remaining column count.
+    Columns {
+        row: Var,
+        index: Var,
+        remaining: Var,
+    },
     // Each grid contains at least (row + 1 + pad) * width elements.
     At {
         row: Var,
@@ -90,7 +97,24 @@ impl Read<'_, '_> {
                 .and_then(|r| self.forward(call, *r))
                 .or_else(|| self.initial(call, args, arg.elements.as_deref()?));
             entry[at].rows = rows.map(Box::new);
+            let grid = arg
+                .selected
+                .as_deref()
+                .filter(|(_, guard)| guard.is_none())
+                .and_then(|(r, _)| self.forward_grid(call, *r))
+                .or_else(|| self.initial(call, args, arg.product.as_ref()?));
+            entry[at].selected = grid.map(|r| Box::new((r, None)));
         }
+    }
+
+    fn forward_grid(&self, call: &Call, rows: Rows) -> Option<Rows> {
+        let mut next = self.forward(call, rows)?;
+        if let Position::At { row, column: None } = next.position
+            && let Some(columns) = self.columns(call, rows.width, row)
+        {
+            next.position = columns;
+        }
+        Some(next)
     }
 
     fn forward(&self, call: &Call, rows: Rows) -> Option<Rows> {
@@ -104,6 +128,12 @@ impl Read<'_, '_> {
                 .min_by_key(|&i| !stepping.is_some_and(|s| s.stable(i)))
         };
         let (row, column) = match rows.position {
+            Position::Columns { row, .. } => {
+                return (self.at == call.callee
+                    && same(call.args[row], row)
+                    && same(call.args[rows.width], rows.width))
+                .then_some(rows);
+            }
             Position::At { row, column } => (slot(row)?, column.and_then(slot)),
             Position::Span {
                 index,
@@ -130,6 +160,26 @@ impl Read<'_, '_> {
             position: Position::At { row, column },
             ..rows
         })
+    }
+
+    fn columns(&self, call: &Call, width: Var, row: Var) -> Option<Position> {
+        let stride = self.scope[width].origin.as_ref()?;
+        for pair in &self.flow.loops[call.callee].as_ref()?.pairs {
+            if pair.nonincreasing_sum() {
+                for (index, remaining) in [(pair.first, pair.second), (pair.second, pair.first)] {
+                    if self.scope[call.args[index]].zero
+                        && self.scope[call.args[remaining]].origin.as_ref() == Some(stride)
+                    {
+                        return Some(Position::Columns {
+                            row,
+                            index,
+                            remaining,
+                        });
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn initial(&self, call: &Call, args: &[&Value], grids: &Product) -> Option<Rows> {

@@ -586,6 +586,7 @@ impl Read<'_, '_> {
                 origin: list.origin.clone(),
                 zero: list.zero,
                 product: list.product.clone(),
+                selected: list.selected.clone(),
                 elements: if op == Replace && !list.zero {
                     list.pushed(&self.scope[args[2]]).elements
                 } else {
@@ -629,7 +630,7 @@ impl Read<'_, '_> {
             Evaluation::Body(_) => {}
         }
         if !self.recording {
-            let mut entry = call_entry(&call.args, &args, self.flow.loops[call.callee].as_ref());
+            let mut entry = call_entry(&args, self.flow.loops[call.callee].as_ref());
             self.enter_rows(call, &args, &mut entry);
             self.scan.calls.push((call.callee, entry));
         }
@@ -639,15 +640,20 @@ impl Read<'_, '_> {
                 return Some(self.arithmetic(Operation::Mul, &[a, b]));
             }
         }
+        self.call_result(call, &args)
+    }
+
+    fn call_result(&self, call: &Call, args: &[&Value]) -> Option<Value> {
         // Use an exact product immediately, even before recursive calls
         // return. An ordinary count says nothing about element lengths.
         if let Some(length) = &self.flow.lengths[call.callee]
             && let Some(same) =
                 length.equal_argument(|param| args[param].zero.then_some(Bound::from(0)))
-            && let Some(product) = &args[same].product
+            && (args[same].product.is_some() || args[same].selected.is_some())
         {
             return Some(Value {
-                product: Some(product.clone()),
+                product: args[same].product.clone(),
+                selected: args[same].selected.clone(),
                 ..Value::default()
             });
         }
@@ -665,6 +671,30 @@ impl Read<'_, '_> {
         })
     }
 
+    // Use distinct names when a square grid passes one dimension
+    // both as the stride and as the height in a row guard.
+    fn factors(&self, product: &Product) -> Option<[Var; 2]> {
+        let [x, y] = &product.factors;
+        let first = self
+            .scope
+            .iter()
+            .position(|v| v.origin.as_ref() == Some(x))?;
+        let mut others = self
+            .scope
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| (v.origin.as_ref() == Some(y)).then_some(i));
+        let second = others.next()?;
+        Some([
+            first,
+            if first == second {
+                others.next().unwrap_or(first)
+            } else {
+                second
+            },
+        ])
+    }
+
     fn observe(&mut self, expr: usize, value: Var) {
         if !self.recording {
             return;
@@ -675,17 +705,16 @@ impl Read<'_, '_> {
                 .position(|v| v.origin.as_ref() == Some(path))
         };
         let value = &self.scope[value];
-        let factors = value
-            .product
-            .as_ref()
-            .and_then(|p| Some([find(&p.factors[0])?, find(&p.factors[1])?]));
+        let factors = value.product.as_ref().and_then(|p| self.factors(p));
         let row = value.selected.as_deref().and_then(|(r, guard)| {
-            let Position::At {
-                row: anchor,
-                column,
-            } = r.position
-            else {
-                return None;
+            let (anchor, column) = match r.position {
+                Position::At { row, column } => (row, column),
+                Position::Columns {
+                    row,
+                    index,
+                    remaining,
+                } if self.locals.active.contains(&remaining) => (row, Some(index)),
+                _ => return None,
             };
             let guard = match guard {
                 None => None,
@@ -708,11 +737,7 @@ impl Read<'_, '_> {
     }
 }
 
-fn call_entry(
-    inputs: &[Var],
-    args: &[&Value],
-    stepping: Option<&super::steps::Loop>,
-) -> Vec<Value> {
+fn call_entry(args: &[&Value], stepping: Option<&super::steps::Loop>) -> Vec<Value> {
     // A dimension may also be passed as a countdown. Prefer the
     // unchanged argument so the product survives the recursive edge.
     // Among ties prefer the later capture over the inner loop count.
@@ -731,7 +756,9 @@ fn call_entry(
     // Calls may pass one dimension as both counts and the stride.
     // Keep that identity only if every incoming edge agrees.
     for (at, value) in entry.iter_mut().enumerate() {
-        if let Some(other) = inputs.iter().rposition(|&arg| arg == inputs[at])
+        if let Some(other) = args
+            .iter()
+            .rposition(|arg| arg.origin.is_some() && arg.origin == args[at].origin)
             && other != at
         {
             value.origin = Some(Path::argument(other));

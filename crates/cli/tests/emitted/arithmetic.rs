@@ -1052,13 +1052,10 @@ fn a_nested_walk_may_stop_early_but_must_stay_inside_the_grid() {
 #[test]
 fn alternating_grids_need_the_same_extent_on_every_round() {
     for (width, checks) in [("n", 0), ("rounds", 2)] {
-        let grid = Emitted::of(
-            Stage::Target,
-            &format!(
+        let program = |step: &str| {
+            format!(
                 "
-            step(src, dst, n) -> List.range(n * n).map(|k| (
-              i = k / n
-              j = k % n
+            step(src, dst, n) -> {step}
               if i >= 1 & i + 1 < n & j >= 1 & j + 1 < n then
                 U8.wrap(src.get(k + n).ok_or(246).to_nat() + 1)
               else dst.get(k).ok_or(0)
@@ -1078,9 +1075,22 @@ fn alternating_grids_need_the_same_extent_on_every_round() {
               host.exit!(answer.get(n + 1).ok_or(0))
             )
         "
-            ),
+            )
+        };
+        let flat = program(
+            "List.range(n * n).map(|k| (\n              i = k / n\n              j = k % n",
         );
+        let grid = Emitted::of(Stage::Target, &flat);
         assert_eq!(grid.count(Pattern::Yield(246)), checks);
+
+        let pairs = program(
+            "product2(List.range(n), List.range(n)).map(|(i, j)| (\n              k = i * n + j",
+        );
+        let pairs = format!("import std.combinatorics {{product2}}\n{pairs}");
+        let package = support::Package::new("alternating", &pairs);
+        let result = support::faun(&["emit", "barb", "--facts"], &package.entry(), &[], b"");
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        assert_eq!(result.stdout.contains("# index in bounds"), width == "n");
     }
 }
 
@@ -1293,5 +1303,32 @@ fn a_rectangular_product_preserves_only_the_rows_it_builds() {
     for (height, checks) in [("h + 2", 0), ("h + 1", 1)] {
         let program = Emitted::of(Stage::Target, &source.replace("h + 2", height));
         assert_eq!(program.count(Pattern::Yield(246)), checks, "{height}");
+    }
+}
+
+#[test]
+fn a_shared_stride_and_height_keep_both_coordinate_guards() {
+    let source = "
+        import std.combinatorics {product2}
+
+        pixel(w, h, src, p) -> (
+          (y, x) = p
+          if !(x >= 1 & x + 1 < w & y >= 1 & y + 1 < h) return 0
+          i = y * w + x
+          src.get(i + w + 1).ok_or(246).to_nat()
+        )
+
+        main!(host) -> (
+          args = host.args!()
+          w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(4)
+          h = w
+          src = List.range(w * h).map(U8.wrap)
+          total = product2(List.range(h), List.range(w)).map(|p| pixel(w, h, src, p)).sum()
+          host.exit!(U8.wrap(total))
+        )
+    ";
+    for (offset, checks) in [("i + w + 1", 0), ("i + w + 2", 1)] {
+        let program = Emitted::of(Stage::Target, &source.replace("i + w + 1", offset));
+        assert_eq!(program.count(Pattern::Yield(246)), checks, "{offset}");
     }
 }
