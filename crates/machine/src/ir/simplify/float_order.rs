@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 
+use super::super::{Exit, contract::Effects};
 use super::{
     Binary, Builder, Choice, Class, Format, Op, Program, Relation, ValueId, Wrote, rewrite,
 };
@@ -40,7 +41,13 @@ impl Patterns {
 struct Rank {
     patterns: Patterns,
     raw: ValueId,
-    native: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Encoding {
+    Native,
+    NonnegativeOrNan,
+    General,
 }
 
 #[derive(Clone, Copy)]
@@ -92,6 +99,17 @@ impl Predicate {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Arguments<'a> {
+    params: &'a [ValueId],
+    args: &'a [ValueId],
+}
+
+enum Comparison {
+    Varying(Rank, Predicate, Rank),
+    Constant(Rank, Predicate, u64),
+}
+
 impl Wrote<'_> {
     pub(super) fn float_order(
         &self,
@@ -101,36 +119,118 @@ impl Wrote<'_> {
         operands: [ValueId; 2],
     ) -> Option<ValueId> {
         let source = rebuild.source();
-        let (test, [left, right]) = self.tested_order(source, relation, operands)?;
-        let a = self.rank(source, left);
-        let c = self.rank(source, right);
-        Some(match (a, c) {
-            (Some(a), Some(c)) if a.patterns.format == c.patterns.format => {
-                a.varying(rebuild, b, test, c)
+        Some(match self.rank_comparison(source, relation, operands)? {
+            Comparison::Varying(a, test, c) => a.varying(rebuild, b, test, c),
+            Comparison::Constant(a, test, limit) => {
+                let encoding = if matches!(self.op(a.raw), Some(Op::Float { float, .. }) if float.format == a.patterns.format)
+                    && a.patterns.format.bits() <= source.word().bits()
+                {
+                    Encoding::Native
+                } else if self.nonnegative_or_nan(source, a) {
+                    Encoding::NonnegativeOrNan
+                } else {
+                    Encoding::General
+                };
+                a.constant(rebuild, b, test, limit, encoding)
             }
-            (Some(a), None) => a.constant(rebuild, b, test, self.number(right)?),
-            (None, Some(c)) => c.constant(rebuild, b, test.reversed(), self.number(left)?),
-            _ => return None,
         })
     }
 
-    fn tested_order(
+    // Inlining can leave either the three-way order or just its
+    // unsigned rank in a shared helper. Look through one call at each
+    // level, without walking an arbitrary (possibly cyclic) call graph.
+    fn returned<'a>(
+        &self,
+        source: &'a Program,
+        value: ValueId,
+    ) -> (ValueId, Option<Arguments<'a>>) {
+        if let Some(Op::Call { function, args }) = self.op(value)
+            && let f = source.function(function)
+            && f.contract.effects == Effects::Inert
+            && let Some(body) = f.body()
+            && let region = source.region(body)
+            && region.terminator.is_some_and(|t| t.exit == Exit::Return)
+            && let &[returned] = source.outgoing(body)
+        {
+            let arguments = Arguments {
+                params: source.values(region.params),
+                args: source.values(args),
+            };
+            return (returned, Some(arguments));
+        }
+        (value, None)
+    }
+
+    fn rank_comparison(
         &self,
         source: &Program,
         relation: Relation,
         operands: [ValueId; 2],
-    ) -> Option<(Predicate, [ValueId; 2])> {
-        if relation == Relation::Less {
-            return Some((Predicate::Less, operands));
+    ) -> Option<Comparison> {
+        if relation == Relation::Equal {
+            for [order, tag] in [operands, [operands[1], operands[0]]] {
+                let (order, arguments) = self.returned(source, order);
+                if let Some((test, values)) = self.order_tag(source, [order, tag]) {
+                    return self.ranked(source, test, values, arguments);
+                }
+            }
         }
-        if relation != Relation::Equal {
-            return None;
-        }
-        Some(
-            self.order_tag(source, operands)
-                .or_else(|| self.order_tag(source, [operands[1], operands[0]]))
-                .unwrap_or((Predicate::Equal, operands)),
-        )
+        let test = match relation {
+            Relation::Less => Predicate::Less,
+            Relation::Equal => Predicate::Equal,
+            Relation::FloatNotAbove(_) => return None,
+        };
+        self.ranked(source, test, operands, None)
+    }
+
+    fn ranked(
+        &self,
+        source: &Program,
+        test: Predicate,
+        [left, right]: [ValueId; 2],
+        arguments: Option<Arguments<'_>>,
+    ) -> Option<Comparison> {
+        let rank = |v| self.rank(source, v, arguments);
+        Some(match (rank(left), rank(right)) {
+            (Some(a), Some(c)) if a.patterns.format == c.patterns.format => {
+                Comparison::Varying(a, test, c)
+            }
+            (Some(a), None) => Comparison::Constant(a, test, self.number(right)?),
+            (None, Some(c)) => Comparison::Constant(c, test.reversed(), self.number(left)?),
+            _ => return None,
+        })
+    }
+
+    fn nonnegative_or_nan(&self, source: &Program, rank: Rank) -> bool {
+        let Some(Choice { test, yes, no }) = self.scalar_choice(source, rank.raw) else {
+            return false;
+        };
+        let Some(Op::Compare {
+            relation,
+            left,
+            right,
+        }) = self.op(test)
+        else {
+            return false;
+        };
+        let Some(Comparison::Constant(value, predicate, limit)) =
+            self.rank_comparison(source, relation, [left, right])
+        else {
+            return false;
+        };
+        let sign = rank.patterns.sign;
+        // The first rank above -0 is +0. A non-strict guard must
+        // already start at +0 to exclude the negative zero encoding.
+        let (pass, fallback) = match predicate {
+            Predicate::Greater if limit >= sign - 1 => (yes, no),
+            Predicate::AtLeast if limit >= sign => (yes, no),
+            Predicate::Less if limit >= sign => (no, yes),
+            Predicate::AtMost if limit >= sign - 1 => (no, yes),
+            _ => return false,
+        };
+        value.patterns.format == rank.patterns.format
+            && pass == value.raw
+            && self.number(fallback).is_some_and(|bits| bits < sign)
     }
 
     fn order_tag(
@@ -179,11 +279,23 @@ impl Wrote<'_> {
         ))
     }
 
-    fn rank(&self, source: &Program, value: ValueId) -> Option<Rank> {
+    fn rank(
+        &self,
+        source: &Program,
+        value: ValueId,
+        arguments: Option<Arguments<'_>>,
+    ) -> Option<Rank> {
+        let (value, inner) = self.returned(source, value);
         let Choice { test, yes, no } = self.scalar_choice(source, value)?;
-        let rank = self
+        let mut rank = self
             .rank_arms(source, test, [yes, no], [false, true, true])
             .or_else(|| self.rank_arms(source, test, [no, yes], [true, false, false]))?;
+        // Only raw parameters can cross the call. A computation inside
+        // the helper would have to be reproduced in the caller.
+        for Arguments { params, args } in inner.into_iter().chain(arguments) {
+            let at = params.iter().position(|&p| p == rank.raw)?;
+            rank.raw = *args.get(at)?;
+        }
         (source.class(value).width() == Some(rank.patterns.format.bits())).then_some(rank)
     }
 
@@ -251,13 +363,7 @@ impl Wrote<'_> {
             },
             truth,
         )?;
-        let native = matches!(self.op(raw), Some(Op::Float { float, .. }) if float.format == patterns.format)
-            && patterns.format.bits() <= source.word().bits();
-        Some(Rank {
-            patterns,
-            raw,
-            native,
-        })
+        Some(Rank { patterns, raw })
     }
 
     fn tested_magnitude(
@@ -384,14 +490,15 @@ impl Rank {
         b: &mut Builder,
         test: Predicate,
         constant: u64,
+        encoding: Encoding,
     ) -> ValueId {
         let patterns = self.patterns;
         let value = b.convert(patterns.class(), rebuild.value(self.raw));
         let result = match test {
-            Predicate::Less | Predicate::AtLeast => self.below(b, value, constant),
+            Predicate::Less | Predicate::AtLeast => self.below(b, value, constant, encoding),
             Predicate::Equal | Predicate::Different => patterns.equal(b, value, constant),
             Predicate::Greater | Predicate::AtMost => {
-                self.below(b, value, constant.saturating_add(1))
+                self.below(b, value, constant.saturating_add(1), encoding)
             }
         };
         match test {
@@ -400,11 +507,19 @@ impl Rank {
         }
     }
 
-    fn below(self, b: &mut Builder, value: ValueId, rank: u64) -> ValueId {
+    fn below(self, b: &mut Builder, value: ValueId, rank: u64, encoding: Encoding) -> ValueId {
         let p = self.patterns;
+        // With negative numbers (including -0) excluded, both NaN
+        // signs already sort above every nonnegative number as bits.
+        if matches!(encoding, Encoding::NonnegativeOrNan)
+            && (p.sign..=p.sign + p.infinity).contains(&rank)
+        {
+            let limit = b.constant(p.class(), rank - p.sign);
+            return b.compare(Relation::Less, value, limit);
+        }
         // Both zeros precede a positive threshold. Reversing the comparison
         // excludes both signs of NaN, which rank after every number.
-        if self.native && rank > p.sign && rank <= p.sign + p.infinity {
+        if matches!(encoding, Encoding::Native) && rank > p.sign && rank <= p.sign + p.infinity {
             let limit = b.constant(p.class(), rank - p.sign);
             let at_least_or_nan = b.float_not_above(p.format, limit, value);
             return invert(b, at_least_or_nan);
