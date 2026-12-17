@@ -242,10 +242,7 @@ fn lends_fake_to_generic() {
            )
 
            close! : Logged => Nat
-           close!(Logged(file)) -> (
-             closed = file.close!()
-             if closed is Ok(_) then 0 else 1
-           )
+           close!(Logged(file)) -> if file.close!() is Ok(_) then 0 else 1
          )
 
          say!(out, text) -> (
@@ -260,6 +257,7 @@ fn lends_fake_to_generic() {
            if opened is Ok(file) then logging!(host, Logged(file)) else host.exit!(2)
          )
 
+         logging! : (Host, Logged) => []
          logging!(host, log) -> (
            a = say!(log, \"one \")
            b = say!(host.stdout, \"two\")

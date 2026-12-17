@@ -1,6 +1,0 @@
-import counter {Counter, count_of}
-
-both(value) -> count_of(value) + value.count
-
-count : Counter -> Nat
-count(counter) -> both(counter)

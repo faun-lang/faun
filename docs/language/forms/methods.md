@@ -20,11 +20,18 @@ and values, as the top level has.
   that is both a sibling and a top-level or imported definition is an error,
   whose help writes the sibling as `T.helper(…)`, so adding an import never
   changes what a method calls.
+- **Inside the block, the type's own names are its own.** A bare word the
+  type declares is its constructor ([tags](../values/tags.md)), and a
+  field read of a value whose type is not yet known is the type's field
+  where the type has one ([records](../values/records.md)). So the getter
+  `count(c) -> c.count` takes a `Counter` without a signature. Outside a
+  block, such a read is a record's.
 - **`receiver.method(arguments)` calls the method with the receiver first.**
   The method is chosen while type-checking, by the receiver's type. There is
   no runtime dispatch. Where the receiver's type is not yet decided, the call
-  is a `where` bound of an unsigned definition, as a field read is, and
-  where nothing ever decides it, an error. No method is chosen because it is
+  is a `where` bound of an unsigned definition, and where nothing ever
+  decides it, an error. A field read is never a bound: it reads a record
+  where the type is not known. No method is chosen because it is
   the only one in scope. A numeral's type is one of the numeral types
   ([numbers](../values/numbers.md)), so its methods are theirs alone.
 - **The spelling decides between a field and a method.** `p.count` reads
@@ -199,6 +206,9 @@ NaN equals itself, and IEEE 754's comparison is the named `numeric_equals`
 - **2026-12-17:** a wrapper's derived `to_str` came to write its
   constructor, `Email("a@b.c")`, as the sum it is short for does, where it
   had written only what it wraps.
+- **2026-12-17:** inside a type's block, a field read of a value whose type
+  is not known came to read the type's own field, as a bare word there is
+  its own constructor. Outside a block, such a read means a record.
 
 ## Related
 

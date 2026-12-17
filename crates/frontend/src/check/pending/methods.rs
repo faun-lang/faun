@@ -100,8 +100,9 @@ impl Checker<'_> {
                         .collect()
                 };
                 match candidates.as_slice() {
-                    // A generic receiver's field access becomes a bound that a
-                    // record or declared type can satisfy.
+                    // A field read of a receiver of no known type reads the
+                    // field of the type whose block it is written in, where
+                    // that type has it, and otherwise a record.
                     [] if pending.reach == Reach::Bare
                         && pending.arguments.is_empty()
                         && matches!(
@@ -109,9 +110,11 @@ impl Checker<'_> {
                             View::Var(_)
                         ) =>
                     {
-                        if final_pass && !generic_receiver {
-                            let projection = Self::projection(pending.name);
-                            self.apply_field(&pending, &projection)?;
+                        if final_pass {
+                            let field = self
+                                .block_field(&pending)
+                                .unwrap_or_else(|| Self::projection(pending.name));
+                            self.apply_field(&pending, &field)?;
                             self.work.pending_methods[index].resolved = true;
                             progress = true;
                         } else {
@@ -684,8 +687,8 @@ impl Checker<'_> {
         }
         let error = PassError::at(pending.module, pending.span, message);
         // A signature bounds methods, never fields, so a bare read of a
-        // bounded variable is a missing `()` or a definition to leave
-        // unsigned.
+        // bounded variable is a missing `()` or a record the signature
+        // should write.
         if pending.reach == Reach::Bare && pending.required_by.is_none() {
             let bounded = self.work.current.iter().any(|bound| {
                 bound.reach != Reach::Type
@@ -696,9 +699,10 @@ impl Checker<'_> {
             return if bounded {
                 error.complete("call the method", "()")
             } else {
-                error
-                    .note("a signature cannot bound a field")
-                    .help("remove the signature")
+                let field = self.symbols.text(pending.name);
+                error.note("a signature cannot bound a field").help(format!(
+                    "write a record with the field: `{{{field}: _, *}}`"
+                ))
             };
         }
         let written = variable.and_then(|variable| self.written_bound(pending, variable));
@@ -813,6 +817,15 @@ impl Checker<'_> {
         };
         let fields = self.env.fields.get(&pending.name)?;
         let field = fields.iter().find(|field| field.owner == owner)?;
+        Some(field.scheme.clone())
+    }
+
+    /// The field of the type whose block `pending` is written in, which a
+    /// read of a value of no known type means.
+    fn block_field(&self, pending: &PendingMethod) -> Option<Scheme> {
+        let block = pending.block?;
+        let fields = self.env.fields.get(&pending.name)?;
+        let field = fields.iter().find(|field| field.owner == block)?;
         Some(field.scheme.clone())
     }
 
@@ -977,6 +990,7 @@ impl Checker<'_> {
                 parent_requirement: pending.parent_requirement,
                 numeral: None,
                 origin: pending.origin,
+                block: pending.block,
                 defaulted: pending.defaulted,
                 places: None,
                 shown: pending.shown,

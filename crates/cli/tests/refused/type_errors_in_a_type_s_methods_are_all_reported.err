@@ -20,12 +20,12 @@ error: mismatched types
              found `Nat`
 
 error: `Str` has no method `add`
- --> type_errors_in_a_type_s_methods_are_all_reported.fn:9:10
+ --> type_errors_in_a_type_s_methods_are_all_reported.fn:8:21
   |
-9 |   expect Account.open("Ada").label() == "Ada 0"
-  |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+8 |   label(account) -> account.owner + account.balance
+  |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: `Account.label` needs `add`
+  = note: this operator calls `add`
 
 error: mismatched types
   --> type_errors_in_a_type_s_methods_are_all_reported.fn:17:19
