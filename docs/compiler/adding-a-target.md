@@ -19,6 +19,19 @@ write! : (Nat, List(U8)) => Nat
 exit! : U8 => []
 ```
 
+Two rules divide the package:
+
+- **A routine is one platform operation:** one system call, one memory access,
+  one import call or one hook call. Anything built on top is Faun, in the
+  target's host module. Linux's vDSO clock and the Windows routines are the
+  exceptions.
+- **`system.fn` holds exactly the routines,** so it shows the whole platform
+  at a glance. A type may be declared there to give routines their parameter
+  types where all its methods are routines. Every definition with a body goes
+  in `host.fn`, or in a module beside it where `host.fn` would grow unwieldy,
+  such as the `calls.fn` of a target with an operating system, which says
+  what the system's numbers mean.
+
 `host.fn` is the package's root. What it exports is what a program sees as
 `std.host`, and `start!` runs the program:
 
@@ -132,4 +145,4 @@ its own startup code, system calls and executable format.
 The compiler's shared programs run on a target that includes them, with a command to
 run an image. The test of the host's surface finds each target's package, and the
 target is added to each tier whose methods it has. A frontend test checks that every
-definition without a body is in a `system.fn`.
+definition without a body is in a `system.fn`, and that a `system.fn` has no other.

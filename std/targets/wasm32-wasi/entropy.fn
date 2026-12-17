@@ -1,5 +1,6 @@
 import shared.types {EntropyError}
-import system {random!, longest_read, outcome}
+import system {random!}
+import calls {longest_read, outcome}
 
 export {Entropy.*}
 

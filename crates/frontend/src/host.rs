@@ -287,7 +287,8 @@ mod tests {
         assert_eq!(Main::find_in(&loaded).unwrap(), None);
     }
 
-    /// Everything a target provides is in one file of its package.
+    /// Everything a target provides is in one file of its package, which holds
+    /// nothing else: a definition has no body exactly where it is in a `system.fn`.
     #[test]
     fn targets_declare_routines_in_system() {
         let fixture = Fixture::new("host");
@@ -309,11 +310,15 @@ mod tests {
             let mut resolved = crate::resolve(loaded).unwrap();
             let checked = crate::checked(resolved.program, &mut resolved.context).unwrap();
             for function in checked.functions {
-                if let typed::Definition::External(name) = function.definition {
-                    let path = &paths[function.module.index()];
-                    let name = resolved.context.symbols.text(name);
-                    assert!(path.ends_with("system.fn"), "{}: {name}", path.display());
-                }
+                let path = &paths[function.module.index()];
+                let name = resolved.context.symbols.text(function.name);
+                let provided = matches!(function.definition, typed::Definition::External(_));
+                assert_eq!(
+                    provided,
+                    path.ends_with("system.fn"),
+                    "{}: {name}",
+                    path.display()
+                );
             }
         }
         assert_eq!(found, 7);

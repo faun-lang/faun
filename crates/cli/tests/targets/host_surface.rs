@@ -121,8 +121,8 @@ fn target_expectations_hold() {
     }
 }
 
-/// These modules need their own target's `system`, so they cannot be in the
-/// package the targets share, and each target has a copy.
+/// These modules need their own target's `system` and `calls`, so they cannot
+/// be in the package the targets share, and each target has a copy.
 #[test]
 fn copied_target_modules_agree() {
     let packages = standard().join("targets");

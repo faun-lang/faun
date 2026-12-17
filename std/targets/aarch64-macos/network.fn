@@ -3,7 +3,7 @@
 
 import shared.types {Chunk, Address, Change, CloseError, BindError, AcceptError, ReceiveError, SendError, WatchError}
 import shared.streams {filled, send_everything!}
-import system {Handle, Stops, open_socket!, outcome, bind_error, reuse!, sockaddr, close_error, accept!, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, changes!, catch_stops!}
+import calls {Handle, Stops, number, open_socket!, outcome, bind_error, reuse!, sockaddr, close_error, accept!, accepts_again, accept_error, send_error, longest_read, receive_error, open_watcher!, register!, changes!, catch_stops!}
 
 export {Listen.*, TcpListener, TcpStream, Signals.*, Watcher, Stops, start_watcher!}
 
@@ -49,7 +49,7 @@ TcpListener : [TcpListener(Handle, Watched)].(
 
   # A number that nothing else open has.
   id : TcpListener -> Nat
-  id(TcpListener(socket, _)) -> socket.number()
+  id(TcpListener(socket, _)) -> number(socket)
 
   is_watched : TcpListener -> Bool
   is_watched(TcpListener(_, watched)) -> watched is Watched
@@ -103,7 +103,7 @@ TcpStream : [TcpStream(Handle, Watched)].(
 
   # A number that nothing else open has.
   id : TcpStream -> Nat
-  id(TcpStream(socket, _)) -> socket.number()
+  id(TcpStream(socket, _)) -> number(socket)
 
   is_watched : TcpStream -> Bool
   is_watched(TcpStream(_, watched)) -> watched is Watched
