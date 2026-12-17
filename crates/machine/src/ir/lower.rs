@@ -891,7 +891,19 @@ fn yielded(b: &mut super::Builder, result: ReturnValue<LoweredValue>, classes: &
                 .values()
                 .iter()
                 .zip(classes)
-                .map(|(&value, &class)| met(b, value, class))
+                .map(|(&value, &class)| {
+                    // The join holds every returned value, even if its
+                    // source slot also holds wider values on other paths.
+                    if matches!(
+                        (b.class(value), class),
+                        (Class::Bounded(_), Class::Bounded(_))
+                    ) && !b.fits(b.class(value), class)
+                    {
+                        b.fit_word(class, value)
+                    } else {
+                        met(b, value, class)
+                    }
+                })
                 .collect();
             b.yield_(&values);
         }
