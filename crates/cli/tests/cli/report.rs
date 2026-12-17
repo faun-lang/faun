@@ -67,7 +67,7 @@ fn reports_a_tree_that_cannot_use_a_region() {
 
 #[test]
 fn reports_constants_that_distinguish_barb_copies() {
-    let source = crate::support::ratchet_program("fasta").join("main.fn");
+    let source = crate::support::game_program("fasta");
     let text = report_file("x86_64-linux", &source, &[]);
     let (_, variants) = text.split_once("\nSpecialized functions\n").unwrap();
     assert!(
@@ -82,7 +82,7 @@ fn reports_constants_that_distinguish_barb_copies() {
 
 #[test]
 fn keeps_constant_strings_in_their_compiled_instance() {
-    let source = crate::support::ratchet_program("k-nucleotide").join("main.fn");
+    let source = crate::support::game_program("k-nucleotide");
     let text = report_file("x86_64-linux", &source, &[]);
     let family = text
         .split("\nFamily ")

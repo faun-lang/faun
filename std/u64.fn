@@ -338,20 +338,6 @@ U64 : Nat.(
     shift_left(of_u8(h), 56)
   expect U64.of_le_bytes(1, 0, 0, 0, 0, 0, 0, 0x80) == 0x8000000000000001
 
-  # Returns the word's low 32 bits as a `U32`.
-  #
-  # Prefer `U32.wrap`, which does the same.
-  to_u32 : U64 -> U32
-  to_u32(word) -> U32.wrap(word)
-  expect U64.wrap(0x1122334455667788).to_u32() == 0x55667788
-
-  # Returns the word's low 8 bits as a `U8`.
-  #
-  # Prefer `U8.wrap`, which does the same.
-  to_u8 : U64 -> U8
-  to_u8(word) -> U8.wrap(word)
-  expect U64.wrap(0x1ff).to_u8() == 0xff
-
   # Feeds the word to the hasher as one word, and returns the hasher.
   hash_into : (U64, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(a)

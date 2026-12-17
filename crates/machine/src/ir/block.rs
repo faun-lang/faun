@@ -78,8 +78,6 @@ pub(crate) fn expand_owned(
         if let Some(bytes) = bytes {
             short(b, block, args, words, bytes);
             None
-        } else if let Some(found) = find_words(b, args, block.kind, words, counts) {
-            Some(found)
         } else if block.kind == BlockKind::Equal
             && let Some(same) = short_equality(b, args, words)
         {
@@ -87,9 +85,9 @@ pub(crate) fn expand_owned(
         } else if let Some(shared) = &mut shared
             && matches!(block.kind, BlockKind::Equal | BlockKind::Difference)
         {
-            Some(shared.compare(b, &args, block.kind))
+            Some(shared.compare(b, &args, block.kind, counts))
         } else {
-            write_out(b, block, &args, words)
+            write_out(b, block, args, words, counts)
         }
     });
 }
@@ -116,7 +114,13 @@ impl SharedComparison {
         })
     }
 
-    fn compare(&mut self, b: &mut Builder, operands: &[ValueId], kind: BlockKind) -> ValueId {
+    fn compare(
+        &mut self,
+        b: &mut Builder,
+        operands: &[ValueId],
+        kind: BlockKind,
+        counts: barb::Counts,
+    ) -> ValueId {
         let difference = *self.difference.get_or_insert_with(|| {
             let words = self.words;
             b.define_routine(
@@ -124,7 +128,13 @@ impl SharedComparison {
                 &[Class::Address, Class::Address, Class::Word],
                 &[Class::Word],
                 |b, args| {
-                    let index = shared_difference(b, [args[0], args[1]], args[2], words);
+                    let index = search(
+                        b,
+                        Scan::Difference(args[0], args[1]),
+                        args[2],
+                        words,
+                        counts,
+                    );
                     b.ret(&[index]);
                 },
             )
@@ -245,21 +255,13 @@ impl Block {
     }
 }
 
-/// `block` over `operands` as a loop of loads and stores a word at a time
-/// where `words` allows and a byte at a time after, returning the index
-/// where it returns one.
-///
-/// # Panics
-/// If `operands` are not the three `block` takes.
-pub fn write_out(
+fn write_out(
     b: &mut Builder<'_>,
     block: Block,
-    operands: &[ValueId],
+    [first, second, third]: [ValueId; 3],
     words: Words,
+    counts: barb::Counts,
 ) -> Option<ValueId> {
-    let &[first, second, third] = operands else {
-        panic!("a block operation takes three operands");
-    };
     match block.kind {
         BlockKind::Copy(_) => {
             copy(b, [first, second], third, words);
@@ -269,11 +271,21 @@ pub fn write_out(
             fill(b, first, second, third);
             None
         }
-        BlockKind::Difference => Some(scan(b, Scan::Difference(first, second), third, words)),
+        BlockKind::Difference => Some(search(
+            b,
+            Scan::Difference(first, second),
+            third,
+            words,
+            counts,
+        )),
         BlockKind::Equal => Some(equal(b, [first, second], third, words)),
-        BlockKind::Find(matching) => {
-            Some(scan(b, Scan::Find(first, third, matching), second, words))
-        }
+        BlockKind::Find(matching) => Some(search(
+            b,
+            Scan::Find(first, third, matching),
+            second,
+            words,
+            counts,
+        )),
     }
 }
 
@@ -502,48 +514,12 @@ fn equal_run(
     })[0]
 }
 
-fn shared_difference(
-    b: &mut Builder<'_>,
-    runs: [ValueId; 2],
-    bytes: ValueId,
-    words: Words,
-) -> ValueId {
-    let zero = b.constant(Class::Word, 0);
-    let step = words.bytes();
-    let whole = whole_words(b, bytes, step);
-    let first = difference_run(b, runs, [zero, whole], Width::Word, step);
-    difference_run(b, runs, [first, bytes], Width::Byte, 1)
-}
-
 fn whole_words(b: &mut Builder<'_>, bytes: ValueId, step: u64) -> ValueId {
     let mask = b.constant(
         Class::Word,
         (u64::MAX >> (64 - b.word().bits())) & !(step - 1),
     );
     b.binary(Binary::And, bytes, mask)
-}
-
-fn difference_run(
-    b: &mut Builder<'_>,
-    runs: [ValueId; 2],
-    [start, end]: [ValueId; 2],
-    width: Width,
-    step: u64,
-) -> ValueId {
-    b.loop_(&[start], &[Class::Word], |b, state| {
-        let at = state[0];
-        let done = b.compare(Relation::Equal, at, end);
-        b.exit_if(done, |b| b.break_(&[at]));
-        let [left, right] = runs.map(|base| {
-            let address = offset(b, base, at);
-            b.load(width, address, Offset::Words(0))
-        });
-        let same = b.compare(Relation::Equal, left, right);
-        b.exit_unless(same, |b| b.break_(&[at]));
-        let step = b.constant(Class::Word, step);
-        let next = b.binary(Binary::Add, at, step);
-        b.continue_(&[next]);
-    })[0]
 }
 
 #[derive(Clone, Copy)]
@@ -565,64 +541,48 @@ fn scan(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, words: Words) -> ValueI
         let at = state[0];
         let done = b.compare(Relation::Equal, at, bytes);
         b.exit_if(done, |b| b.break_(&[at]));
-        let (left, right) = match scan {
+        let found = |b: &mut Builder<'_>| b.break_(&[at]);
+        match scan {
             Scan::Difference(left, right) => {
-                let left = byte_at(b, left, at);
-                (left, byte_at(b, right, at))
+                let same = equal_at(b, [left, right], at, Width::Byte);
+                b.exit_unless(same, found);
             }
-            Scan::Find(start, byte, _) => (byte_at(b, start, at), byte),
-        };
-        let stop = match scan {
-            Scan::Difference(..) => {
-                let same = b.compare(Relation::Equal, left, right);
-                let zero = b.constant(Class::Word, 0);
-                b.compare(Relation::Equal, same, zero)
+            Scan::Find(start, key, kind) => {
+                let byte = byte_at(b, start, at);
+                let stop = match kind {
+                    Match::Equal => b.compare(Relation::Equal, byte, key),
+                    Match::Above => b.compare(Relation::Less, key, byte),
+                };
+                b.exit_if(stop, found);
             }
-            Scan::Find(.., Match::Equal) => b.compare(Relation::Equal, left, right),
-            Scan::Find(.., Match::Above) => b.compare(Relation::Less, right, left),
-        };
-        b.exit_if(stop, |b| b.break_(&[at]));
+        }
         let one = b.constant(Class::Word, 1);
         let next = b.binary(Binary::Add, at, one);
         b.continue_(&[next]);
     })[0]
 }
 
-// Every matching byte sets its high bit. In a little-endian word the
-// trailing zeros locate the first one. Overlap the last load only with
-// bytes already known to have missed.
-fn find_words(
+fn search(
     b: &mut Builder<'_>,
-    [start, bytes, key]: [ValueId; 3],
-    block: BlockKind,
+    search: Scan,
+    bytes: ValueId,
     words: Words,
     counts: barb::Counts,
-) -> Option<ValueId> {
-    let BlockKind::Find(kind) = block else {
-        return None;
-    };
-    let Words::Anywhere {
-        word_bits: bits @ (32 | 64),
-    } = words
-    else {
-        return None;
-    };
-    if !counts.has(barb::Count::TrailingZeros) {
-        return None;
-    }
-    Some(find_run(b, start, bytes, key, kind, bits))
-}
-fn find_run(
-    b: &mut Builder<'_>,
-    start: ValueId,
-    bytes: ValueId,
-    key: ValueId,
-    kind: Match,
-    bits: u16,
 ) -> ValueId {
+    match words {
+        Words::Anywhere {
+            word_bits: bits @ (32 | 64),
+        } if counts.has(barb::Count::TrailingZeros) => search_words(b, search, bytes, bits),
+        _ => scan(b, search, bytes, words),
+    }
+}
+
+// In a little-endian word the trailing zeros locate the first matching
+// byte or the first byte where the two words differ. The final load
+// overlaps only bytes already known to have missed.
+fn search_words(b: &mut Builder<'_>, search: Scan, bytes: ValueId, bits: u16) -> ValueId {
     let step = b.constant(Class::Word, u64::from(bits / 8));
     let short = b.compare(Relation::Less, bytes, step);
-    let search = Scan::Find(start, key, kind);
     b.if_(
         short,
         &[Class::Word],
@@ -632,13 +592,15 @@ fn find_run(
         },
         |b| {
             let ones = (u64::MAX / 255) >> (64 - bits);
-            let pattern = repeated(b, search, ones).unwrap();
+            let pattern = Pattern {
+                word: repeated(b, search, ones),
+                ones,
+            };
             let last = b.binary_at(Class::Word, Binary::Sub, bytes, step);
             let zero = b.constant(Class::Word, 0);
             let found = b.loop_(&[zero], &[Class::Word], |b, state| {
                 let at = state[0];
-                let x = word_at(b, start, at);
-                let mask = matching_bytes(b, x, kind, pattern, ones);
+                let mask = stop_mask(b, search, at, pattern);
                 let missed = b.compare(Relation::Equal, mask, zero);
                 b.exit_unless(missed, |b| {
                     let offset = first_byte(b, mask, bits);
@@ -683,7 +645,7 @@ fn scan_words(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, word_bits: u16) -
         let whole = b.constant(Class::Word, word);
         let short = b.compare(Relation::Less, rest, whole);
         b.exit_if(short, |b| b.break_(&[at]));
-        let stops = stops_in_word(
+        let mask = stop_mask(
             b,
             scan,
             at,
@@ -692,7 +654,8 @@ fn scan_words(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, word_bits: u16) -
                 ones,
             },
         );
-        b.exit_if(stops, |b| b.break_(&[at]));
+        let missed = b.compare(Relation::Equal, mask, zero);
+        b.exit_unless(missed, |b| b.break_(&[at]));
         let whole = b.constant(Class::Word, word);
         let next = b.binary(Binary::Add, at, whole);
         b.continue_(&[next]);
@@ -723,23 +686,19 @@ fn repeated(b: &mut Builder<'_>, scan: Scan, ones: u64) -> Option<ValueId> {
     Some(b.binary(Binary::Mul, byte, ones))
 }
 
-/// Whether the word at `at` holds a byte where the scan stops.
-fn stops_in_word(b: &mut Builder<'_>, scan: Scan, at: ValueId, pattern: Pattern) -> ValueId {
-    let zero = b.constant(Class::Word, 0);
-    let none = match (scan, pattern.word) {
+fn stop_mask(b: &mut Builder<'_>, scan: Scan, at: ValueId, pattern: Pattern) -> ValueId {
+    match (scan, pattern.word) {
         (Scan::Difference(left, right), _) => {
             let left = word_at(b, left, at);
             let right = word_at(b, right, at);
-            b.compare(Relation::Equal, left, right)
+            b.binary(Binary::Xor, left, right)
         }
         (Scan::Find(start, _, kind), Some(key)) => {
             let x = word_at(b, start, at);
-            let mask = matching_bytes(b, x, kind, key, pattern.ones);
-            b.compare(Relation::Equal, mask, zero)
+            matching_bytes(b, x, kind, key, pattern.ones)
         }
         (Scan::Find(..), None) => unreachable!("a search has a pattern"),
-    };
-    b.compare(Relation::Equal, none, zero)
+    }
 }
 
 // A zero byte has its high bit clear in (x & lows) + lows | x.

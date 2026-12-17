@@ -163,28 +163,13 @@ pub(crate) fn library(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// The folder of a program the ratchet measures: a kernel in
-/// `eval/workloads`, or a benchmark in a suite of faun-lang/benchmarks, whose
-/// checkout the flake's shells name in `FAUN_BENCHMARKS`.
-pub(crate) fn ratchet_program(name: &str) -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let kernel = root.join("eval/workloads").join(name);
-    if kernel.exists() {
-        return kernel;
-    }
-    let benchmarks = std::env::var_os("FAUN_BENCHMARKS")
-        .map_or_else(|| root.join("../benchmarks"), PathBuf::from);
-    let suites = fs::read_dir(benchmarks.join("suites")).unwrap_or_else(|error| {
-        panic!(
-            "{}: {error}: run the tests in `nix develop`, which names a checkout of \
-             faun-lang/benchmarks in FAUN_BENCHMARKS",
-            benchmarks.display()
-        )
-    });
-    suites
-        .map(|suite| suite.unwrap().path().join(name))
-        .find(|program| program.join("main.fn").exists())
-        .unwrap_or_else(|| panic!("no suite of {} holds {name}", benchmarks.display()))
+/// A program of the Computer Language Benchmarks Game, copied from
+/// faun-lang/benchmarks into `tests/benchmarks-game` under the license
+/// beside it, for the tests that need a real program's floats or strings.
+pub(crate) fn game_program(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/benchmarks-game")
+        .join(format!("{name}.fn"))
 }
 
 pub(crate) struct BuiltExamples(pub(crate) PathBuf);

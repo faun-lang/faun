@@ -1,18 +1,10 @@
 {
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
-  # The benchmarks game programs the ratchet measures and the tests build,
-  # with their C twins, and the programs the site shows and the history
-  # counts: `nix flake update benchmarks` moves to the newest.
-  inputs.benchmarks = {
-    url = "github:faun-lang/benchmarks";
-    flake = false;
-  };
 
   outputs =
     {
       self,
       nixpkgs,
-      benchmarks,
     }:
     let
       supportedSystems = [
@@ -37,7 +29,7 @@
       # Unicorn is the processor the armv6m-mkr1010 tests run images on.
       testPython = pkgs: pkgs.python3.withPackages (python: [ python.unicorn ]);
       # The libraries the programs the tests build depend on by URL, in
-      # examples/ and in faun-lang/benchmarks: the sandbox the package's tests
+      # examples/: the sandbox the package's tests
       # run in has no network, so each bundle is fetched here and unpacked
       # where the compiler's cache keeps it, named by the hash its URL ends
       # in. A program that moves to another release needs its bundle here.
@@ -90,7 +82,6 @@
             # another thread still held a fresh image open to write it, and
             # the program be refused as busy.
             useNextest = true;
-            FAUN_BENCHMARKS = benchmarks;
             cargoTestFlags = [
               "--workspace"
               "--no-fail-fast"
@@ -162,7 +153,6 @@
         {
           default = pkgs.mkShell {
             packages = tools ++ [ pkgs.python3 ];
-            FAUN_BENCHMARKS = benchmarks;
           };
           test = pkgs.mkShell {
             packages =
@@ -174,7 +164,6 @@
                 pkgs.nodejs
                 pkgs.fd
               ];
-            FAUN_BENCHMARKS = benchmarks;
           };
           # What `just eval::compare` measures with, as RATCHET.md says: kept out of
           # the default shell so that everyday work and CI need not fetch a
@@ -193,7 +182,6 @@
             # would become the shell's `CC`, and this sim65 is not the tests'.
             WASI_CC = wasiCc;
             SIM65 = "${sim65}/bin/sim65";
-            FAUN_BENCHMARKS = benchmarks;
           };
           # What builds the site, and counts a compiler for its history: Zola,
           # Python with tree-sitter and Faun's grammar to colour Faun, and
@@ -207,7 +195,6 @@
             GRAMMARS = pkgs.linkFarm "grammars" {
               faun = self.packages.${system}.tree-sitter-faun;
             };
-            FAUN_BENCHMARKS = benchmarks;
             # The benchmarks' C tool that measures memory is built as they
             # build it.
             hardeningDisable = [ "all" ];
