@@ -53,7 +53,7 @@ fn apply<'a>(
         producers: HashMap::default(),
         consumers: HashMap::default(),
         fused: HashMap::default(),
-        paired: HashMap::default(),
+        groups: HashMap::default(),
         replayed: HashMap::default(),
         segments: HashMap::default(),
         prepends: HashMap::default(),
@@ -217,7 +217,7 @@ struct Fusion<'a> {
     consumers: HashMap<FnId, Option<Consumer>>,
     fused: HashMap<(FnId, FnId), FnId>,
     segments: HashMap<FnId, Option<segments::Segments>>,
-    paired: HashMap<(FnId, FnId), FnId>,
+    groups: HashMap<Vec<FnId>, FnId>,
     replayed: HashMap<(FnId, FnId, usize), Option<FnId>>,
     prepends: HashMap<TypeId, FnId>,
     as_lengths: HashMap<TypeId, FnId>,
@@ -1093,6 +1093,7 @@ impl Fusion<'_> {
         let body = self.lengths(body, base);
         let bindings = self.program.bindings(body.bindings).to_vec();
         let mut deferred: HashMap<usize, Deferred> = HashMap::default();
+        let mut reads = None;
         let count = bindings.len();
         let mut pending = None;
         for (at, &binding) in bindings
@@ -1146,7 +1147,7 @@ impl Fusion<'_> {
                     &mut deferred,
                     scope,
                 );
-                let value = if at < count && self.defers(&call, body, base, level) {
+                let value = if at < count && self.defers(&call, body, base, level, &mut reads) {
                     deferred.insert(level, call);
                     UNREAD
                 } else {
@@ -1197,7 +1198,15 @@ impl Fusion<'_> {
             } else {
                 let ty = typed(self.program, binding, &locals.types);
                 TypedAtom {
-                    atom: copy::expr(self.program, binding, &locals.atoms, scope, None),
+                    // A dead tuple may mention a producer deferred to its only
+                    // live reader. Neither the tuple nor its fields need copying.
+                    atom: if matches!(expr, Expr::Con(..))
+                        && reads.as_ref().and_then(|r| r.get(at)) == Some(&0)
+                    {
+                        UNREAD
+                    } else {
+                        copy::expr(self.program, binding, &locals.atoms, scope, None)
+                    },
                     ty,
                 }
             };
@@ -1445,7 +1454,14 @@ impl Fusion<'_> {
         (self.program.constructor_of(onto) == Some(sequence.empty)).then_some(producer)
     }
 
-    fn defers(&mut self, call: &Deferred, body: Body, base: usize, level: usize) -> bool {
+    fn defers(
+        &mut self,
+        call: &Deferred,
+        body: Body,
+        base: usize,
+        level: usize,
+        reads: &mut Option<Vec<usize>>,
+    ) -> bool {
         if self.runs.is_none() && self.reversal(call.callee) {
             return self.reversed_twice(call, body, base, level);
         }
@@ -1455,7 +1471,9 @@ impl Fusion<'_> {
         {
             return self.runs.is_none() && self.reads_segments(call, body, base, level);
         }
-        if self.reads_after(body, base, level) != 1 {
+        if reads.get_or_insert_with(|| walk::live_reads(self.program, body, base))[level - base]
+            != 1
+        {
             return false;
         }
         self.has_consumer(body, base, level, self.program.function(call.callee).result)
