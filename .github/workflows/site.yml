@@ -30,8 +30,8 @@ jobs:
       # site without them, so that no check here needs that repository.
       - if: github.ref == 'refs/heads/main'
         run: |
-          git clone --depth 1 https://github.com/faun-lang/benchmarks target/benchmarks
-          echo "FAUN_BENCHMARKS=$PWD/target/benchmarks" >> "$GITHUB_ENV"
+          git clone --depth 1 https://github.com/faun-lang/benchmarks "$RUNNER_TEMP/benchmarks"
+          echo "FAUN_BENCHMARKS=$RUNNER_TEMP/benchmarks" >> "$GITHUB_ENV"
       - run: nix develop .#site --command just site::build "${{ steps.pages.outputs.base_url }}"
       - if: github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v5
