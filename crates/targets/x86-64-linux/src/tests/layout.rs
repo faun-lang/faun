@@ -37,7 +37,7 @@ raw = [[255, 192], [0, 216], [128]]
 
 main! : Host => []
 main!(host) -> (
-  at = host.argument_count
+  at = host.args.len()
   text = texts.get(at).ok_or("")
   bytes = raw.get(at - 1).ok_or([])
   tail = text.to_utf8().drop(22)
@@ -71,7 +71,7 @@ pick(n, table, last) -> (
 
 main! : Host => []
 main!(host) -> (
-  name = pick(host.argument_count + 4, names, "")
+  name = pick(host.args.len() + 4, names, "")
   host.print!(name)
   host.exit!(0)
 )

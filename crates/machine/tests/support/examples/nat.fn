@@ -33,6 +33,6 @@ finish!(host, False, _) -> host.exit!(0)
 
 main! : Host => []
 main!(host) -> (
-  count = host.argument_count
+  count = host.args.len()
   finish!(host, below(count, 2), count)
 )

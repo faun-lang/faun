@@ -9,6 +9,6 @@ middle(tokens, n) -> tokens.get(n / 2).ok_or("space")
 main!(host) -> (
   bytes = host.args.get(1).ok_or([])
   tokens = bytes.map(kind)
-  host.println!(middle(tokens, host.argument_count))
+  host.println!(middle(tokens, host.args.len()))
   host.exit!(0)
 )

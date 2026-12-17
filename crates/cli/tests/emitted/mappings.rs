@@ -49,7 +49,7 @@ fn program_without_buffers_maps_nothing() {
         total(Leaf) -> 0
         total(Node(left, n, right)) -> total(left) + n + total(right)
 
-        main!(host) -> host.exit!(if total(built(host.argument_count)) == 7 then 0 else 1)
+        main!(host) -> host.exit!(if total(built(host.args.len())) == 7 then 0 else 1)
         ",
     );
     assert!(!emitted.has("nat.map"));

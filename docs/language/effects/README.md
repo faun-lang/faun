@@ -290,8 +290,7 @@ not built.
 - **A startup value is a field of `Host`,** such as `host.args`. The target
   produces one only if the program reads it, so an extra one costs nothing.
   A hello world compiles to the same bytes on x86-64 Linux and sim65 as it
-  did when `args` was a method. `host.argument_count` counts the arguments
-  without building them.
+  did when `args` was a method.
 - **The standard streams are unrestricted services, not resources.** They
   are granted independently: a library that logs can take `Stderr` alone.
 - **A read returns `End` at the end of input.** An empty list could not be

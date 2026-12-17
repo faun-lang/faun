@@ -17,7 +17,7 @@ total(Key(key)) -> key
 total(Move(x, y)) -> x + y
 
 main!(host) -> (
-  n = host.argument_count
+  n = host.args.len()
   event = events(n + 1, []).get(n / 2).ok_or(Tick)
   host.exit!(total(event))
 )

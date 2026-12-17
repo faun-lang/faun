@@ -172,7 +172,7 @@ pub(super) const PRODUCTS: &str = "import std.host {Host}
 
                         main! : Host => []
                         main!(host) -> (
-                          count = host.argument_count
+                          count = host.args.len()
                           flag = is_one(count)
                           start = T(swap(P(False, flag)), True)
                           kept = unwrap(Just(start))
@@ -199,7 +199,7 @@ const NUMBER_PAIR: &str = "import std.host {Host}
 
                            main! : Host => []
                            main!(host) -> (
-                             count = host.argument_count
+                             count = host.args.len()
                              p = swap(P(small(count), 2))
                              host.exit!(U8.wrap(both(p)))
                            )";
@@ -418,7 +418,7 @@ const LIST: &str = "import std.host {Host}
 
                     main! : Host => []
                     main!(host) -> (
-                      c = host.argument_count
+                      c = host.args.len()
                       n = small(c)
                       counted = count(4 + n, [])
                       host.exit!(U8.wrap(head(turn(counted, []))))
@@ -452,7 +452,7 @@ const LENGTH: &str = "import std.host {Host}
                       count(Succ(k), acc) -> count(k, [k, *acc])
 
                       main! : Host => []
-                      main!(host) -> host.exit!(U8.wrap(count(4 + small(host.argument_count), []).len()))";
+                      main!(host) -> host.exit!(U8.wrap(count(4 + small(host.args.len()), []).len()))";
 
 #[test]
 fn reads_list_length_without_traversal() {
