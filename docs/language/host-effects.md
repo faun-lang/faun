@@ -54,11 +54,11 @@ the smallest package that runs a program. These rules say what belongs
 where:
 
 - **Only a target's package may leave a definition without a body.** The
-  target implements it by its name. By convention they are all in one
-  module, which a test checks.
-- **What could be misused is not exported from that module.** A routine
-  that takes an address, or reads past a short list, is called only there,
-  by a function that cannot pass it a wrong one.
+  target implements it by its name. They are all in its `system.fn`, which
+  holds nothing else, as a test checks.
+- **What could be misused is not exported from the package.** A routine
+  that takes an address, or reads past a short list, is called only by the
+  package's own modules, by a function that cannot pass it a wrong one.
 - **Only a result that opened something becomes a handle.** Nothing builds
   a handle from any other number.
 - **A target keeps only what creates, contains or closes a handle.**

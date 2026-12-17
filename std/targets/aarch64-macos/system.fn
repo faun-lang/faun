@@ -1,13 +1,12 @@
-# What macOS provides on AArch64, and what its numbers mean.
-# A definition without a body is one the system provides, and the rest is Faun.
+# What macOS provides on AArch64: the routines the target performs, each a
+# definition without a body. What their numbers mean, and what is made of
+# them, is Faun, in `calls`.
 #
 # Most answer a number: how many bytes moved, a descriptor or an error, as
-# `outcome` reads it. Bytes are passed where they lie, and a read fills the
+# `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, sockaddr: linux_sockaddr}
-
-export {Handle, Stream, Stops, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, argument_count!, argument_byte!, random!, clock!, sleep!, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
+export {Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!}
 
 # Something open, by Darwin's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -18,10 +17,6 @@ Handle : [Handle(U32)].(
   close! : Handle => Nat
   bind! : (Handle, List(U8)) => Nat
   listen! : (Handle, Nat) => Nat
-
-  # The number itself, from which nothing makes a handle.
-  number : Handle -> Nat
-  number(Handle(number)) -> number.to_nat()
 )
 
 # One of the streams a program starts with, which it never closes.
@@ -31,16 +26,6 @@ Stream : [Stream(U32)].(
   write_pieces! : (Stream, List(List(U8))) => Nat
   size! : Stream => Nat
 )
-
-
-input : Stream
-input = Stream(0)
-
-output : Stream
-output = Stream(1)
-
-errors : Stream
-errors = Stream(2)
 
 open! : (List(U8), Nat, Nat) => Nat
 random! : Nat => (List(U8), Nat)
@@ -55,7 +40,7 @@ argument_count! : {} => Nat
 argument_byte! : (Nat, Nat) => U8
 
 # What these take is an address, or is read past its end where it is short, so
-# only this module calls them.
+# only `calls` calls them.
 socket! : (Nat, Nat, Nat) => Nat
 option! : (Handle, Nat, Nat, List(U8)) => Nat
 accept_from! : (Handle, Nat, Nat, Nat) => Nat
@@ -65,245 +50,3 @@ watch! : (Handle, Nat, Nat, List(U8)) => Nat
 events! : (Handle, Nat, Nat) => (List(U8), Nat)
 signal_action! : (Nat, List(U8)) => Nat
 
-# No error is more than 4095, so an answer that near the top of a word is one.
-outcome : Nat -> Result(Nat, Nat)
-outcome(answer)
-  if answer < 18446744073709547521 then Ok(answer)
-  else Err(18446744073709551615 - (answer - 1))
-
-# What an answer opened, where the system answered one by opening something.
-opened : Nat -> Result(Handle, Nat)
-opened(answer) -> handled(outcome(answer))
-
-handled : Result(Nat, Nat) -> Result(Handle, Nat)
-handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
-handled(Err(code)) -> Err(code)
-
-# The most bytes one read asks for.
-longest_read : Nat
-longest_read = 65536
-
-# The most one read onto a list asks for, below the most Darwin reads at
-# once.
-longest_append : Nat
-longest_append = 2147479552
-
-# A name as the system reads it, ended by a zero byte, so none may be in it.
-path : Str -> Result(List(U8), OpenError)
-path(name) -> if name.to_utf8().contains(0) then Err(Other(22)) else Ok(name.to_utf8().append(0))
-
-# Whether an error says only to ask again: a signal came first, or the name was
-# moving.
-is_passing : Nat -> Bool
-is_passing(code) -> code == 4 | code == 35
-
-# The flags to open a file with, each with `O_CLOEXEC`, so that no program
-# this one starts is handed it, and `O_RESOLVE_BENEATH`, so that no name
-# reaches above where the program runs.
-flags : Mode -> Nat
-flags(Read) -> 16781312
-flags(Overwrite) -> 16782849
-flags(Append) -> 16781833
-flags(CreateNew) -> 16783873
-flags(Edit) -> 16781314
-flags(Load) -> 16781826
-
-# Who may read and write a file a mode makes, before the umask: anyone, and
-# zero for a mode that makes none.
-rights : Mode -> Nat
-rights(Read) -> 0
-rights(Edit) -> 0
-rights(_) -> 438
-
-open_error : Nat -> OpenError
-open_error(1) -> Denied
-open_error(2) -> NotFound
-open_error(9) -> Denied
-open_error(13) -> Denied
-open_error(17) -> AlreadyExists
-open_error(18) -> Escapes
-open_error(20) -> NotADirectory
-open_error(21) -> IsADirectory
-open_error(28) -> NoSpace
-open_error(45) -> Unsupported
-open_error(62) -> Escapes
-open_error(69) -> NoSpace
-open_error(code) -> Other(code)
-
-read_error : Nat -> ReadError
-read_error(21) -> IsADirectory
-read_error(code) -> Other(code)
-
-# Writing to a pipe nobody reads answers an error: the target ignores
-# `SIGPIPE`, which would end the program.
-write_error : Nat -> WriteError
-write_error(28) -> NoSpace
-write_error(32) -> BrokenPipe
-write_error(69) -> NoSpace
-write_error(code) -> Other(code)
-
-close_error : Nat -> CloseError
-close_error(28) -> NoSpace
-close_error(69) -> NoSpace
-close_error(code) -> Other(code)
-
-# A stream socket for an address of this kind.
-open_socket! : Address => Result(Handle, Nat)
-open_socket!(address) -> (
-  answer = socket!(family(address), 1, 0)
-  kept!(opened(answer))
-)
-
-family : Address -> Nat
-family({ip: V4(_), *}) -> 2
-family({ip: V6(_, _), *}) -> 30
-
-# A socket closed in any program this one starts. Darwin has no flag saying so as
-# it is opened.
-kept! : Result(Handle, Nat) => Result(Handle, Nat)
-kept!(Err(code)) -> Err(code)
-kept!(Ok(socket)) -> (
-  control!(socket, 2, 1)
-  Ok(socket)
-)
-
-# Let a socket take an address whose last connections are still winding down.
-reuse! : Handle => Nat
-reuse!(socket) -> option!(socket, 65535, 4, [1, 0, 0, 0])
-
-# Darwin's `sockaddr` has its length and family, a byte each, and then what
-# Linux's has after its family.
-sockaddr : Address -> List(U8)
-sockaddr(address) -> (
-  linux = linux_sockaddr(address)
-  [U8.wrap(linux.len()), U8.wrap(family(address))].concat(linux.drop(2))
-)
-expect sockaddr({ip: V4(0x7f000001), port: 8080}) == [16, 2, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
-
-# The next connection.
-accept! : Handle => Result(Handle, Nat)
-accept!(socket) -> (
-  answer = accept_from!(socket, 0, 0, 0)
-  kept!(opened(answer))
-)
-
-# Whether accepting says only to ask again: a signal came first, or a
-# connection was given up before it was taken.
-accepts_again : Nat -> Bool
-accepts_again(code) -> code == 4 | code == 53
-
-bind_error : Nat -> BindError
-bind_error(13) -> Denied
-bind_error(48) -> AddressInUse
-bind_error(49) -> AddressUnavailable
-bind_error(code) -> Other(code)
-
-accept_error : Nat -> AcceptError
-accept_error(35) -> WouldWait
-accept_error(24) -> TooManyOpen
-accept_error(code) -> Other(code)
-
-receive_error : Nat -> ReceiveError
-receive_error(35) -> WouldWait
-receive_error(54) -> Reset
-receive_error(60) -> TimedOut
-receive_error(code) -> Other(code)
-
-send_error : Nat -> SendError
-send_error(35) -> WouldWait
-send_error(32) -> BrokenPipe
-send_error(54) -> Reset
-send_error(60) -> TimedOut
-send_error(code) -> Other(code)
-
-# Darwin's `kqueue`, which takes no flags.
-open_watcher! : {} => Result(Handle, Nat)
-open_watcher!(_) -> (
-  answer = poller!(0)
-  opened(answer)
-)
-
-# Tell `watcher` of each change to a socket, by its number, and make its operations
-# never wait.
-register! : (Handle, Handle) => {}
-register!(watcher, socket) -> (
-  control!(socket, 4, 4)
-  watch!(watcher, 0, 0, kevent(socket.number(), reading).concat(kevent(socket.number(), writing)))
-  {}
-)
-
-# What changed, waiting `timeout` milliseconds at most for something: as many
-# as 64 events at once, 32 bytes each, which the target counts on.
-changes! : (Handle, Nat) => List(Change)
-changes!(watcher, timeout) -> (
-  (events, _) = events!(watcher, timeout, 2048)
-  changes_from(events, 0, [])
-)
-
-# What `events` says from the event at `at`, after `found`.
-changes_from : (List(U8), Nat, List(Change)) -> List(Change)
-changes_from(events, at, found)
-  if at + 32 > events.len() then found
-  else changes_from(events, at + 32, changed(found, number_at(events, at, 4), number_at(events, at + 8, 2), number_at(events, at + 10, 2)))
-expect changes_from(kevent(5, reading).concat(kevent(6, writing)), 0, []) == [Readable(5), Writable(6)]
-expect changes_from(kevent(2, signal), 0, []) == [Stopping]
-
-# An event's filter says what it is of. Either way will answer an error.
-changed : (List(Change), Nat, Nat, Nat) -> List(Change)
-changed(found, id, filter, flags)
-  if filter == signal then found.append(Stopping)
-  if (flags & 16384) != 0 then found.append(Readable(id)).append(Writable(id))
-  if filter == reading then found.append(Readable(id))
-  else found.append(Writable(id))
-
-# The little-endian number of `count` bytes at `at`, four at most.
-number_at : (List(U8), Nat, Nat) -> Nat
-number_at(bytes, at, count) -> List.range(count).fold_right(U32.zero, |k, word| (word << 8) | U32.wrap(bytes.get(at + k).ok_or(0))).to_nat()
-
-# Darwin's `struct kevent` adding `filter` to what is waited for, each reported
-# as it changes: what it is of, the filter, `EV_ADD | EV_CLEAR`, and zeros.
-kevent : (Nat, Nat) -> List(U8)
-kevent(number, filter) -> little_endian(number, 8).concat(little_endian(filter, 2)).concat([33, 0]).concat(List.repeat(0, 20))
-
-little_endian : (Nat, Nat) -> List(U8)
-little_endian(number, count) -> List.range(count).map(|k| U8.wrap(number >> (8 * k)))
-
-# The filters of something to read, of room to write and of a signal, by its
-# number: -1, -2 and -6.
-reading : Nat
-reading = 65535
-
-writing : Nat
-writing = 65534
-
-signal : Nat
-signal = 65530
-
-# Tell `watcher` of `SIGINT` and `SIGTERM`, which no longer stop the program. A
-# kqueue hears of a signal that is ignored, and by no descriptor.
-catch_stops! : Handle => Result(Stops, Nat)
-catch_stops!(watcher) -> (
-  signal_action!(2, ignored)
-  signal_action!(15, ignored)
-  watch!(watcher, 0, 0, kevent(2, signal).concat(kevent(15, signal)))
-  Ok(Stops)
-)
-
-# What keeps the program from being stopped, until it is closed.
-Stops : [Stops].(
-  # Let it be stopped again.
-  close! : Stops => {}
-  close!(_) -> (
-    signal_action!(2, defaulted)
-    signal_action!(15, defaulted)
-    {}
-  )
-)
-
-# Darwin's `struct __sigaction` for a signal ignored, and for one doing what it
-# would: a handler, its trampoline, a mask and flags.
-ignored : List(U8)
-ignored = [1].concat(List.repeat(0, 23))
-
-defaulted : List(U8)
-defaulted = List.repeat(0, 24)

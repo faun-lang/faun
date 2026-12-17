@@ -41,7 +41,7 @@ main!
   Faun heap allocation: possible via tree
   Mutation: none
   Buffer copies: none
-  Host effects: unknown via write!
+  Host effects: unknown via exit!
 tree
   parameter v0: 0..61441 (copied in zero-page memory), by value
   result 1: Tree (owned in zero-page memory), by reference

@@ -3,7 +3,8 @@
 import std {Succ}
 import shared.types {Chunk, Appended, Mode, OpenError, ReadError, WriteError, CloseError}
 import shared.streams {filled, appended, read_all!, read_text!, read_lines!, write_everything!, write_every_piece!}
-import system {Handle, input, longest_read, longest_append, outcome, opened, read_error, output, write_error, errors, path, open!, flags, rights, is_passing, open_error, close_error}
+import system {open!}
+import calls {Handle, input, output, errors, longest_read, longest_append, outcome, opened, read_error, write_error, path, flags, rights, is_passing, open_error, close_error}
 
 export {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
 
