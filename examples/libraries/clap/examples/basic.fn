@@ -99,11 +99,11 @@ expect parse_args(["-o", "out.c", "input.ori", "-v", "-n", "3"]) == Ok({
 # far better assembled than inlined.
 help_text : Str
 help_text = "Options:\n"
-  .concat("  -v, --[no-]verbose  [default: False]  Enable verbose output\n")
   .concat("  -n, --count <NAT>  [default: 1]  Number of times to run\n")
-  .concat("  -o, --output <STR>  [default: <stdout>]  Output destination\n")
   .concat("  -m, --mode <MODE>  [default: Fast]")
   .concat("  Execution mode: fast or slow\n")
+  .concat("  -o, --output <STR>  [default: <stdout>]  Output destination\n")
+  .concat("  -v, --[no-]verbose  [default: False]  Enable verbose output\n")
   .concat("  -h, --help  Print help\n\nArguments:\n")
   .concat("  <REST>...  At least 1 required\n")
 

@@ -249,8 +249,9 @@ read through a getter named like it, `count(c) -> c.count`, and called as
 without parentheses never calls a method
 ([methods](../language/forms/methods.md#type-blocks)). A copy with one
 field changed is `with_` and the
-field's name, `with_count(p, n) -> Permute({count: n, *p})`, which takes
-the place of the update `{count: n, *p}` outside the module. A getter or a
+field's name, `with_count(Permute(fields), n) -> Permute({count: n,
+*fields})`, which takes the record out of its wrapper with a pattern and
+wraps the update again, in the place of that update outside the module. A getter or a
 setter is written only where a caller needs it.
 
 ## Prefer composition to combined methods

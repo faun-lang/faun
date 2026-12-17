@@ -37,8 +37,8 @@ Match(a) : [
   Documented(Match(a), HelpItem)
 ].(
   # This signature is the record-builder shape. A call such as
-  # `Match.sequence({verbose: ... count: ...})` nests calls left-to-right and
-  # constructs the record written at the call site. Documentation wrappers
+  # `Match.sequence({verbose: ... count: ...})` pairs the record's fields in
+  # name order, so help lists the options by field name. Documentation wrappers
   # preserve every declaration even when ordinary parsing has failed.
   sequence : (Match(a), Match(b), (a, b) -> c) -> Match(c)
   sequence(Documented(inner, item), right, combine) ->
