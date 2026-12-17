@@ -251,3 +251,35 @@ fn float_order_agrees_with_the_interpreter_on_boundary_patterns() {
         }
     }
 }
+
+#[test]
+fn compares_bounded_float_elements_directly_unless_the_divisor_can_be_zero() {
+    for (divisor, guarded, expected) in [("32.0", false, 13), ("x", true, 17)] {
+        let source = format!(
+            "
+            main!(host) -> (
+              args = host.args!()
+              xs = List.range(args.len() + 3).map(|i| (
+                x = F32.round_of_nat(i % 32)
+                x / {divisor}
+              ))
+              a = xs.get(0).ok_or(0.0)
+              b = xs.get(1).ok_or(0.0)
+              host.exit!(if a.cmp(b) == Lt then 13 else 17)
+            )
+            "
+        );
+        for target in ["x86_64-linux", "aarch64-macos", "wasm32-wasi"] {
+            let emitted = Emitted::of_target(Stage::Target, target, &source);
+            let main = emitted.function("main!");
+            assert_eq!(
+                main.count(Pattern::Uses(2_139_095_041)) > 0,
+                guarded,
+                "{target}: {main:?}"
+            );
+        }
+        let package = Package::new("element-order", &source);
+        let ran = faun(&["run"], &package.entry(), &[], b"");
+        assert_eq!(ran.status, Some(expected), "{}", ran.stderr);
+    }
+}

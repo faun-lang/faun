@@ -190,6 +190,7 @@ pub(super) struct ComparisonTags {
 
 #[derive(Debug)]
 pub(super) struct FloatBounds {
+    pub operation: crate::float::Float,
     pub pattern: Bounds,
     pub slots: Vec<usize>,
 }
@@ -694,7 +695,11 @@ impl Reading<'_> {
                 .into_iter()
                 .map(|wrapper| super::ranges::slot(self.program, wrapper, 0))
                 .collect();
-            Some(FloatBounds { pattern, slots })
+            Some(FloatBounds {
+                operation: float,
+                pattern,
+                slots,
+            })
         })
     }
 
