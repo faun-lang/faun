@@ -35,7 +35,8 @@ not needed.
 
 [Syntax](language/forms/syntax.md), [pattern matching](language/forms/pattern-matching.md),
 [methods](language/forms/methods.md), [operators](language/forms/operators.md),
-[modules](language/forms/modules.md), [naming](language/forms/naming.md),
+[modules](language/forms/modules.md), [visibility](language/forms/visibility.md),
+[naming](language/forms/naming.md),
 [effects](language/forms/effects.md) and [debugging](language/forms/debugging.md).
 
 ### `compiler/`: how meaning becomes work
