@@ -35,20 +35,12 @@
       # in. A program that moves to another release needs its bundle here.
       bundles = [
         {
-          url = "https://github.com/faun-lang/json/releases/download/v0.1.0/GECTUpMRkmX7P1X8jYC6sZ8ani1RnUGYkx8KT1QjouAo.tar.zst";
-          hash = "sha256-Tk+5dnKBdtsL4t0hHWNcAZZAEsq04UkN+bJ8TtAmfE8=";
+          url = "https://github.com/faun-lang/json/releases/download/v0.2.7/CTaTCz3EeXbgfN9gWUJ7QQDaVStYocYQmdZ6GhEF1uv8.tar.zst";
+          hash = "sha256-yu75c5U5c6YIXA7rHU6uLzC+rQ1EEA9eGhF9mYBoYnQ=";
         }
         {
-          url = "https://github.com/faun-lang/json/releases/download/v0.2.6/EWs59fsmDHNRzstn8xEzgw9z9FsFLA8Wnsv2QJUXiDBQ.tar.zst";
-          hash = "sha256-Ywg5oXleyStQY9VulZ0KX4x8Rnf6Hxuel7T2ZuKZWzw=";
-        }
-        {
-          url = "https://github.com/faun-lang/md5/releases/download/v0.1.0/9xLpXe5MwH6eanqwbFmBw7V9FTQQo63h731WfxSmztvd.tar.zst";
-          hash = "sha256-AwgJG3qrtiXvOePambthFogZM/6HqxqJvOQ25/rEsAU=";
-        }
-        {
-          url = "https://github.com/faun-lang/sha256/releases/download/v0.1.0/41n8XomV6vZvoPxLWEq33W6cQm2iSNGNYVLHVUCUBwT4.tar.zst";
-          hash = "sha256-aZR9WuAdaM6ZgWS0V4t83XPO5aHGpWUdDNAxUJdF5GE=";
+          url = "https://github.com/faun-lang/md5/releases/download/v0.1.4/GZ3MbstZDpyzPCpmmRF1Uk9C3zPWKbV1DWw53CnKGZhz.tar.zst";
+          hash = "sha256-CXAcBTgmXdQ43i55946zHHTDmgTUNUgzHVaOjn3l41Y=";
         }
       ];
       unpackBundles =
