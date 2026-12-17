@@ -77,6 +77,7 @@ impl Terms {
                 sequence: None,
             },
             float: None,
+            count: None,
             exit: CallExit::Returns,
         }))
     }
@@ -1051,6 +1052,7 @@ fn reversing_lists_never_built() -> Numeric {
             sequence: Some(SequenceOperation::ReverseOnto),
         },
         float: None,
+        count: None,
         exit: CallExit::Returns,
     }));
     let again = terms.call(1, vec![3, 4], None);
@@ -1235,6 +1237,7 @@ fn carries_parameter_order_through_copies() {
         let mut orders = Orders::top(2);
         orders.assume(Constraint::difference(x, y, -1));
         let inputs = super::CallInputs {
+            products: Vec::new(),
             values: vec![Bounds::ANY; 2],
             records: vec![None; 2],
             relations: Some(orders),
@@ -1607,6 +1610,7 @@ fn an_omitted_record_still_widens_a_known_constructor() {
     let mut entry = Entry::new::<Intervals>(3, &Layout::default());
     let known = Rc::new(Record::of(0, vec![Bounds::at(2)]));
     let mut inputs = CallInputs::<Intervals> {
+        products: Vec::new(),
         values: vec![Bounds::at(3), Bounds::at(2), Bounds::NOTHING],
         records: vec![None, Some(Rc::clone(&known))],
         relations: None,
@@ -1703,6 +1707,42 @@ fn a_list_limits_the_walk_even_when_the_caller_lost_its_length() {
     assert_eq!(most(&program), Some(255));
 }
 
+#[test]
+fn multiplying_a_quotient_back_is_bounded_by_the_dividend() {
+    for (args, high) in [
+        (vec![2, 1], Some(100)),
+        (vec![1, 2], Some(100)),
+        (vec![2, 0], Some(10000)),
+    ] {
+        let mut terms = Terms(0);
+        let quotient = terms.call(1, vec![0, 1], Some(Operation::Div));
+        let product = terms.call(2, args, Some(Operation::Mul));
+        let mut program = remainder_check(Bounds::ANY);
+        program.functions[0].entry_inputs = Some(vec![
+            Bounds {
+                low: 0,
+                high: Some(100),
+            },
+            Bounds::ANY,
+        ]);
+        program.functions[0].evaluation = Evaluation::Body(Block {
+            statements: statements(vec![quotient, product], 2),
+            tail: terms.term(Kind::Copy(3)),
+        });
+        program.functions[1].evaluation =
+            Evaluation::Operation(Operation::Div, ComparisonTags::default());
+        program.functions[2].evaluation =
+            Evaluation::Operation(Operation::Mul, ComparisonTags::default());
+        program.terms = terms.0;
+        assert_eq!(
+            solve::<Differences<true>>(&program).result_bounds[0]
+                .unwrap()
+                .high,
+            high
+        );
+    }
+}
+
 /// x * (x % (d % 256)) / d, with x a full word.
 fn scaled_remainder(denominator: Bounds) -> Bounds {
     let mut terms = Terms(0);
@@ -1742,4 +1782,21 @@ fn scaling_by_a_remainder_needs_the_same_divisor() {
     // When d wraps to zero, x % 0 gives x, so the product may
     // still be wider than one word after division by d.
     assert_eq!(scaled_remainder(Bounds::at(256)).high, None);
+}
+
+#[test]
+fn one_unproved_caller_keeps_the_replacement_check() {
+    let proved = super::RecordedBounds::Check {
+        expr: 0,
+        omitted: Some(super::Check::Replacement),
+    };
+    let unknown = super::RecordedBounds::Check {
+        expr: 0,
+        omitted: None,
+    };
+    for records in [[proved, unknown], [unknown, proved]] {
+        let mut proofs = [super::Proof::default()];
+        super::record_proofs(&mut proofs, &records);
+        assert_eq!(proofs[0].omitted, None);
+    }
 }

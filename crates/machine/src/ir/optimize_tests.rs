@@ -1812,3 +1812,64 @@ fn unchanged_loop_inputs_expose_a_shared_product() {
         1
     );
 }
+
+#[test]
+fn products_share_across_lower_bounds_but_keep_different_widths() {
+    for (high, expected) in [(255, 1), (65535, 2)] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let x = b.constant(Class::fixed(4), 3);
+            let y = b.constant(Class::fixed(4), 5);
+            let first = b.binary_at(Class::fixed(8), Binary::Mul, x, y);
+            let range = Class::Bounded(Bounds {
+                low: 2,
+                high: Some(high),
+            });
+            let second = b.binary_at(range, Binary::Mul, x, y);
+            let sum = b.binary_at(Class::Word, Binary::Add, first, second);
+            b.ret(&[sum]);
+        });
+        let shared = super::common::common(p);
+        assert_eq!(returns(&shared), BigUint::from(30u8));
+        assert_eq!(
+            count(&shared, |op| matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Mul,
+                    ..
+                }
+            )),
+            expected
+        );
+    }
+}
+
+#[test]
+fn cancels_matching_offsets_only_when_both_sums_fit() {
+    for (left, right, adds) in [(128, 128, 0), (128, 127, 2), (129, 129, 2)] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let small = Class::fixed(7);
+            let byte = Class::fixed(8);
+            let x = unknown(b, small, 1);
+            let y = unknown(b, small, 2);
+            let left_offset = b.constant(byte, left);
+            let right_offset = b.constant(byte, right);
+            let first = b.binary_at(byte, Binary::Add, x, left_offset);
+            let second = b.binary_at(byte, Binary::Add, right_offset, y);
+            let less = b.compare(Relation::Less, first, second);
+            b.ret(&[less]);
+        });
+        let held = settled(&p);
+        assert_eq!(
+            count(&held, |op| matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Add,
+                    ..
+                }
+            )),
+            adds
+        );
+    }
+}

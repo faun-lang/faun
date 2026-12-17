@@ -109,7 +109,7 @@ const fn divides(op: &Op) -> bool {
     )
 }
 
-fn backedge(source: &Program, body: RegionId) -> Option<RegionId> {
+pub(super) fn backedge(source: &Program, body: RegionId) -> Option<RegionId> {
     if source
         .region(body)
         .terminator

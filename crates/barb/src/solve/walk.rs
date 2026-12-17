@@ -504,6 +504,40 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
+    fn selection(&mut self, level: Var, on: Var, arms: &[Arm]) {
+        let Some(Defined::Operation(Operation::LessThan { .. }, a, b)) = self.defined[on] else {
+            return;
+        };
+        let Some(tags) = self.implied[on].as_ref() else {
+            return;
+        };
+        // compared records the true and false outcomes in that order.
+        let [(yes, _), (no, _)] = tags.as_slice() else {
+            return;
+        };
+        let mut min = true;
+        let mut max = true;
+        for arm in arms {
+            let (Test::Tag(tag), Kind::Copy(from)) = (arm.test, &arm.body.tail.kind) else {
+                return;
+            };
+            let (smaller, larger) = if *yes == Bounds::at(tag) {
+                (a, b)
+            } else if *no == Bounds::at(tag) {
+                (b, a)
+            } else {
+                return;
+            };
+            min &= *from == smaller;
+            max &= *from == larger;
+        }
+        if min || max {
+            for arg in [a, b] {
+                self.between(level, arg, max.then_some(0), min.then_some(0));
+            }
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one arm for each kind of term a statement relates to its operands"
@@ -566,11 +600,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     (Some(Operation::Mod), _) if D::DIRECT_FACTS && stored(1).low > 0 => {
                         self.between(level, args[1], None, Some(-1));
                     }
-                    (Some(Operation::Div), _) if D::DIRECT_FACTS => {
-                        if let Some(factor) = self.scale_limit(args) {
-                            self.between(level, factor, None, Some(0));
+                    (Some(op @ (Operation::Mul | Operation::Div)), _) if D::DIRECT_FACTS => {
+                        if let Some(limit) = self.scale_limit(op, args) {
+                            self.between(level, limit, None, Some(0));
                         }
-                        if let Some((low, high)) = self.midpoint(args) {
+                        if op == Operation::Div
+                            && let Some((low, high)) = self.midpoint(args)
+                        {
                             self.between(level, low, Some(0), None);
                             self.between(level, high, None, Some(-1));
                         }
@@ -591,6 +627,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     _ => {}
                 }
             }
+            Kind::Match { on, arms, .. } if D::DIRECT_FACTS => self.selection(level, *on, arms),
             Kind::Const { .. } | Kind::Match { .. } => {}
         }
     }
@@ -896,6 +933,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
         if D::DIRECT_FACTS && !computed.is_nothing() {
             computed = self.direct_result(arithmetic, call.recognition.sequence, args, computed);
             computed = self.grid_result(arithmetic, call.recognition.sequence, args, computed);
+            if call.recognition.sequence == Some(SequenceOperation::Replace) {
+                let (list, index) = (args[0], args[1]);
+                let within = self.difference(index, list) < 0 || self.below_product(index, list);
+                self.found.written.push(RecordedBounds::Check {
+                    expr: self.site,
+                    omitted: within.then_some(super::Check::Replacement),
+                });
+            }
         }
         // A remainder is below its divisor, so `n % 2^64` fits in a word.
         if matches!(
@@ -913,15 +958,29 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 high: Some(greatest),
             });
         }
-        // A machine float operation can return any bit pattern of its format.
-        if let Some(FloatBounds { pattern, slots }) = float {
+        if let Some(count) = call.count
+            && let [input] = stored.as_slice()
+            && let Some(bounds) = count.bounds(*input)
+        {
+            computed = computed.and(bounds);
+        }
+        // Recognized arithmetic has IEEE semantics even when its reference
+        // body was analyzed with wider arguments. Keep the full format
+        // for unknown inputs, including every possible NaN payload.
+        if let Some(FloatBounds {
+            operation,
+            pattern,
+            slots,
+        }) = float
+        {
+            let finite = operation.nonnegative(&stored);
             for &slot in slots {
                 self.found.built.push(SlotBounds {
                     slot,
-                    bounds: *pattern,
+                    bounds: finite.unwrap_or(*pattern),
                 });
             }
-            computed = computed.or(*pattern);
+            computed = finite.unwrap_or_else(|| computed.or(*pattern));
         }
         if after == Continuation::Resume
             && let Some(ArithmeticRecognition {
@@ -1118,6 +1177,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             entry.merge_induction(
                 &inputs.values,
                 inputs.relations.as_ref(),
+                &inputs.products,
                 self.plan.loops[callee].as_ref(),
                 None,
             );
@@ -1235,6 +1295,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             }
         }
         CallInputs {
+            products: self.product_limits(called, atoms),
             values,
             records,
             relations,
@@ -1282,10 +1343,19 @@ impl<D: Domain> FunctionWalk<'_, D> {
         })
     }
 
-    // Scaling by a fraction at most one cannot increase a number,
-    // even if the intermediate product overflows a word. A zero
-    // denominator gives zero.
-    fn scale_limit(&self, args: &[Var]) -> Option<Var> {
+    // Both (x * m) / d and (x / d) * m are at most x when m <= d.
+    // Floor division only reduces the result and division by zero gives zero.
+    fn scale_limit(&self, op: Operation, args: &[Var]) -> Option<Var> {
+        if op == Operation::Mul {
+            let &[a, b] = args else { return None };
+            return [(a, b), (b, a)].into_iter().find_map(|(quotient, factor)| {
+                let Defined::Operation(Operation::Div, dividend, divisor) = self.defined[quotient]?
+                else {
+                    return None;
+                };
+                (self.difference(factor, divisor) <= 0).then_some(dividend)
+            });
+        }
         let Some(Defined::Operation(Operation::Mul, a, b)) = self.defined[args[0]] else {
             return None;
         };
@@ -1314,6 +1384,20 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 .high
                 .zip(self.exact[width])
                 .is_some_and(|(high, limit)| u128::from(high) < limit)
+    }
+
+    fn division_bounds(&self, args: &[Var]) -> Bounds {
+        let high = self.counter_quotient(args[0], args[1]);
+        let mut bounds = Bounds { low: 0, high };
+        if let Some((low, high)) = self.midpoint(args) {
+            bounds = bounds.and(Bounds {
+                low: self.state.values[low].low,
+                high: self.state.values[high]
+                    .high
+                    .and_then(|high| high.checked_sub(1)),
+            });
+        }
+        bounds
     }
 
     fn midpoint(&self, args: &[Var]) -> Option<(Var, Var)> {
@@ -1398,7 +1482,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn grid_result(
-        &mut self,
+        &self,
         arithmetic: Option<ArithmeticRecognition>,
         sequence: Option<SequenceOperation>,
         args: &[Var],
@@ -1409,21 +1493,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 if stored.low == 0 && self.below_product(index, length) =>
             {
                 Bounds { low: 1, high: None }
-            }
-            (
-                Some(ArithmeticRecognition {
-                    operation: Operation::Monus,
-                    ..
-                }),
-                _,
-                &[left, right],
-            ) if !self.plan.extent_lengths.is_empty() => {
-                let least = self.neighbour_difference(left, right);
-                self.found.written.push(RecordedBounds::Difference {
-                    expr: self.site,
-                    exact: least.is_some(),
-                });
-                bounds_of(least, None)
             }
             (
                 Some(ArithmeticRecognition {
@@ -1442,8 +1511,27 @@ impl<D: Domain> FunctionWalk<'_, D> {
         stored.and(bounded)
     }
 
+    fn difference_bounds(&mut self, left: Var, right: Var, monus: bool) -> Bounds {
+        let mut least = -self.difference(right, left);
+        if monus {
+            if !self.plan.extent_lengths.is_empty()
+                && let Some(grid) = self.neighbour_difference(left, right)
+            {
+                least = least.max(grid);
+            }
+            self.found.written.push(RecordedBounds::Check {
+                expr: self.site,
+                omitted: (least >= 0).then_some(super::Check::Subtraction),
+            });
+        }
+        bounds_of(
+            Some(least.max(0)),
+            Some(self.difference(left, right).max(0)),
+        )
+    }
+
     fn direct_result(
-        &self,
+        &mut self,
         arithmetic: Option<ArithmeticRecognition>,
         sequence: Option<SequenceOperation>,
         args: &[Var],
@@ -1451,27 +1539,19 @@ impl<D: Domain> FunctionWalk<'_, D> {
     ) -> Bounds {
         let operation = arithmetic.map(|recognized| recognized.operation);
         let bounds = match (operation, sequence) {
-            (Some(Operation::Div), _) => {
-                if let Some(factor) = self.scale_limit(args) {
-                    return stored.and(Bounds {
-                        low: 0,
-                        high: self.state.values[factor].high,
-                    });
+            (Some(op @ (Operation::Mul | Operation::Div)), _) => {
+                if let Some(limit) = self.scale_limit(op, args) {
+                    let high = self.state.values[limit].high;
+                    return stored.and(Bounds { low: 0, high });
                 }
-                let Some((low, high)) = self.midpoint(args) else {
+                if op != Operation::Div {
                     return stored;
-                };
-                Bounds {
-                    low: self.state.values[low].low,
-                    high: self.state.values[high]
-                        .high
-                        .and_then(|high| high.checked_sub(1)),
                 }
+                self.division_bounds(args)
             }
-            (Some(Operation::Monus), _) | (None, Some(SequenceOperation::Drop)) => bounds_of(
-                Some((-self.difference(args[1], args[0])).max(0)),
-                Some(self.difference(args[0], args[1]).max(0)),
-            ),
+            (Some(Operation::Monus), _) | (None, Some(SequenceOperation::Drop)) => {
+                self.difference_bounds(args[0], args[1], operation == Some(Operation::Monus))
+            }
             (Some(Operation::LessThan { .. } | Operation::Equals { .. }), _) => {
                 let tags = arithmetic.expect("a comparison has tags").tags;
                 let x = self.difference(args[0], args[1]);
@@ -1753,6 +1833,19 @@ impl<D: Domain> FunctionWalk<'_, D> {
             && (!D::DIRECT_FACTS || self.induction(false))
     }
 
+    // For a <= b, a² <= a*b <= b². Use the two ends separately:
+    // the product interval may contain no perfect square.
+    fn ordered_product(&mut self, a: Var, b: Var, product: Bounds) -> bool {
+        for (small, large) in [(a, b), (b, a)] {
+            if self.difference(small, large) <= 0 {
+                let Bounds { low, high } = crate::backward::square_root(product);
+                return self.narrow(small, Bounds { low: 0, high })
+                    && self.narrow(large, Bounds { low, high: None });
+            }
+        }
+        true
+    }
+
     fn backward(&mut self) -> bool {
         for _ in 0..BACKWARD {
             let mut narrowed = std::mem::take(&mut self.state.narrowed);
@@ -1776,7 +1869,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                         self.state.values[b],
                     )
                     .is_none_or(|bounds| {
-                        self.narrow(a, bounds.first) && self.narrow(b, bounds.second)
+                        self.narrow(a, bounds.first)
+                            && self.narrow(b, bounds.second)
+                            && (op != Operation::Mul || self.ordered_product(a, b, stored))
                     }),
                     None | Some(Defined::Rest(_) | Defined::Element(_)) => true,
                 };

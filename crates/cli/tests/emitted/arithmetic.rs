@@ -988,3 +988,188 @@ fn check_signed_sums(source: &str) {
         assert_eq!(run.stdout, format!("{}\n", a + b).repeat(12));
     }
 }
+
+fn flat_grid(size: &str, index: &str, guard: &str) -> usize {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+        main!(host) -> (
+          args = host.args!()
+          width = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+          height = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
+          row = Nat.from_utf8(args.get(3).ok_or([])).ok_or(4)
+          column = Nat.from_utf8(args.get(4).ok_or([])).ok_or(1)
+          grid = List.repeat(U8.wrap(row), {size})
+          value = if row < height & {guard} then grid.get({index}).ok_or(246) else 7
+          host.exit!(value)
+        )
+    "
+        ),
+    )
+    .count(Pattern::Yield(246))
+}
+
+#[test]
+fn flat_positions_need_both_dimensions_and_the_right_stride() {
+    let size = "width * height";
+    let index = "column + width * row";
+    let guard = "column < width";
+    assert_eq!(flat_grid(size, index, guard), 0);
+    assert_eq!(
+        flat_grid("height * width", "row * width + column", guard),
+        0
+    );
+    assert_eq!(flat_grid(size, index, "column <= width"), 1);
+    assert_eq!(flat_grid("width * row", index, guard), 1);
+    assert_eq!(flat_grid(size, "column + height * row", guard), 1);
+}
+
+#[test]
+fn a_nested_walk_may_stop_early_but_must_stay_inside_the_grid() {
+    for (limit, checks) in [("i.min(m)", 0), ("i.max(m)", 1)] {
+        let grid = Emitted::of(
+            Stage::Target,
+            &format!(
+                "
+            main!(host) -> (
+              args = host.args!()
+              n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+              m = Nat.from_utf8(args.get(2).ok_or([])).ok_or(4)
+              grid = List.range(n * n).map(|i| U8.wrap(i + m))
+              sum = List.range(n).fold(0, |sum, i| List.range({limit}).fold(sum, |total, j|
+                total + grid.get(j * n + i).ok_or(246).to_nat()
+              ))
+              host.exit!(U8.wrap(sum))
+            )
+        "
+            ),
+        );
+        assert_eq!(grid.count(Pattern::Yield(246)), checks);
+    }
+}
+
+#[test]
+fn alternating_grids_need_the_same_extent_on_every_round() {
+    for (width, checks) in [("n", 0), ("rounds", 2)] {
+        let grid = Emitted::of(
+            Stage::Target,
+            &format!(
+                "
+            step(src, dst, n) -> List.range(n * n).map(|k| (
+              i = k / n
+              j = k % n
+              if i >= 1 & i + 1 < n & j >= 1 & j + 1 < n then
+                U8.wrap(src.get(k + n).ok_or(246).to_nat() + 1)
+              else dst.get(k).ok_or(0)
+            ))
+
+            main!(host) -> (
+              args = host.args!()
+              n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+              rounds = Nat.from_utf8(args.get(2).ok_or([])).ok_or(2)
+              a = List.range(n * {width}).map(|i| U8.wrap(i))
+              b = List.range(n * n).map(|i| U8.wrap(i + 1))
+              (answer, _) = List.range(rounds).fold((a, b), |pair, _| (
+                (x, y) = pair
+                z = step(x, y, n)
+                (step(z, x, n), z)
+              ))
+              host.exit!(answer.get(n + 1).ok_or(0))
+            )
+        "
+            ),
+        );
+        assert_eq!(grid.count(Pattern::Yield(246)), checks);
+    }
+}
+
+#[test]
+fn a_product_bounds_each_ordered_factor_in_one_direction() {
+    for (given, consequence, checks) in [
+        ("a * (a + b) <= 100", "a <= 10", 0),
+        ("a * (a + b) <= 100", "a <= 9", 1),
+        ("a * (a + b) <= 100", "b <= 10", 1),
+        ("a <= b & b * a <= 12", "a <= 3", 0),
+        ("a <= b & b * a >= 12", "b >= 4", 0),
+        ("a <= b & b * a >= 12", "a >= 4", 1),
+        ("a * b <= 12", "a <= 3", 1),
+    ] {
+        let emitted = Emitted::of(
+            Stage::Target,
+            &format!(
+                "
+                main!(host) -> (
+                  args = host.args!()
+                  a = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+                  b = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
+                  x = if {given} then (if {consequence} then 4 else 246) else 9
+                  host.exit!(U8.wrap(x))
+                )
+                "
+            ),
+        );
+        assert_eq!(
+            emitted.count(Pattern::Yield(246)),
+            checks,
+            "{given}, {consequence}"
+        );
+    }
+}
+
+#[test]
+fn a_countdown_product_bounds_the_quotient_by_its_invariant_factor() {
+    for (length, checks) in [
+        ("w * h", 0),
+        ("h * w", 0),
+        ("(w + 1) * h", 1),
+        ("w * h + 5", 1),
+    ] {
+        let emitted = Emitted::of(
+            Stage::Target,
+            &format!(
+                "
+                main!(host) -> (
+                  args = host.args!()
+                  w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+                  h = args.len() % 18
+                  cells = List.range({length}).map(|i| if i / w <= 17 then i else 246)
+                  host.println!(cells.to_str())
+                  host.exit!(0)
+                )
+                "
+            ),
+        );
+        assert_eq!(emitted.count(Pattern::Yield(246)), checks, "{length}");
+    }
+}
+
+#[test]
+fn plain_subtraction_needs_ordered_operands_that_fit_the_result() {
+    for (guard, operation, high) in [
+        ("x <= y", Binary::Sub, 16),
+        ("x <= y + 1", Binary::Monus, 16),
+        // Both operands can need five bits but their difference fits in four.
+        ("x >= 1 & x <= y", Binary::Monus, 15),
+    ] {
+        let emitted = Emitted::of(
+            Stage::Claims,
+            &format!(
+                "
+                main!(host) -> (
+                  args = host.args!()
+                  x = args.len() % 17
+                  y = args.get(1).ok_or([]).len() % 17
+                  answer = if {guard} then y - x else 99
+                  host.exit!(U8.wrap(answer))
+                )
+                "
+            ),
+        );
+        assert_eq!(
+            emitted.count(Pattern::Bounded(operation, high)),
+            1,
+            "{guard}"
+        );
+    }
+}

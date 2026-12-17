@@ -245,6 +245,13 @@ impl Common {
             self.nearby.clear();
             self.last = Some(region);
         }
+        // A branch can raise the lower bound on the same product.
+        // Its operands and required storage width have not changed.
+        let class = if matches!(expression, Expression::Binary(Binary::Mul, ..)) {
+            class.down_to_zero()
+        } else {
+            class
+        };
         let key = (class, expression);
         let reach = Reach::of(source, op);
         if let Some(&previous) = self.table(reach).get(&key) {

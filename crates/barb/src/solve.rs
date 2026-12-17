@@ -67,6 +67,13 @@ const JOINED_PASSES: usize = 8;
 /// Joining a known bound replaces this sentinel.
 const UNSAID: Bound = -INFINITE;
 
+/// The check that every reaching context proves unnecessary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Check {
+    Subtraction,
+    Replacement,
+}
+
 /// Unreachable values are `None` or [`Bounds::NOTHING`].
 #[derive(Debug, Default)]
 pub(super) struct Solution {
@@ -80,7 +87,7 @@ pub(super) struct Solution {
     pub parameter_bounds: Vec<Option<Vec<Bounds>>>,
     pub result_bounds: Vec<Option<Bounds>>,
     pub slots: Vec<Option<Bounds>>,
-    pub exact_differences: Vec<bool>,
+    pub omitted: Vec<Option<Check>>,
     pub forwarded: Vec<Option<u16>>,
     /// Visits are counted during widening.
     #[cfg(test)]
@@ -248,7 +255,7 @@ fn finished<D: Domain>(
         parameter_bounds,
         result_bounds,
         slots: std::mem::take(&mut stored.fields),
-        exact_differences: proofs.iter().map(|p| p.difference == Some(true)).collect(),
+        omitted: proofs.iter().map(|p| p.omitted).collect(),
         forwarded: proofs.iter().map(|p| p.from).collect(),
         #[cfg(test)]
         walks: plan.walks.take(),
@@ -273,30 +280,35 @@ fn record_arguments(arguments: &mut [Vec<Bounds>], passed: &[Argument]) {
 
 #[derive(Clone, Copy, Default)]
 struct Proof {
-    difference: Option<bool>,
+    omitted: Option<Check>,
+    checked: bool,
     seen: bool,
     from: Option<u16>,
 }
-// Keep an identity only when every context that reaches the same
-// expression proves the same argument. A general call counts too.
+// Keep a proof only when every context reaching the expression agrees.
+// A general call counts too.
 fn record_proofs(proofs: &mut [Proof], found: &[RecordedBounds]) {
     for &record in found {
         match record {
-            RecordedBounds::Difference { expr, exact } => {
-                let fact = &mut proofs[expr].difference;
-                *fact = Some(fact.unwrap_or(true) && exact);
+            RecordedBounds::Check { expr, omitted } => {
+                let proof = &mut proofs[expr];
+                agree(&mut proof.checked, &mut proof.omitted, omitted);
             }
             RecordedBounds::Term { expr, from, .. } => {
                 let proof = &mut proofs[expr];
-                if !proof.seen {
-                    proof.from = from;
-                    proof.seen = true;
-                } else if proof.from != from {
-                    proof.from = None;
-                }
+                agree(&mut proof.seen, &mut proof.from, from);
             }
             RecordedBounds::Scrutinee { .. } => {}
         }
+    }
+}
+
+fn agree<T: Eq>(seen: &mut bool, value: &mut Option<T>, next: Option<T>) {
+    if !*seen {
+        *value = next;
+        *seen = true;
+    } else if *value != next {
+        *value = None;
     }
 }
 
@@ -643,7 +655,7 @@ impl<D: Domain> Plan<D> {
         let extents = if extent_lengths.is_empty() {
             extents::Extents::default()
         } else {
-            extents::solve(numeric, &extent_lengths, &callers)
+            extents::solve(numeric, &extent_lengths, &callers, &loops)
         };
         let result_parameters: Vec<_> = counted_results
             .iter()
@@ -1081,7 +1093,7 @@ fn replay(written: &[RecordedBounds], terms: &mut [Bounds], matched: &mut [Bound
         let (into, stored) = match record {
             RecordedBounds::Scrutinee { expr, bounds } => (&mut matched[expr], bounds),
             RecordedBounds::Term { expr, bounds, .. } => (&mut terms[expr], bounds),
-            RecordedBounds::Difference { .. } => continue,
+            RecordedBounds::Check { .. } => continue,
         };
         *into = into.or(stored);
     }
@@ -1312,7 +1324,7 @@ impl Entry {
         let mut stored = Self::new::<D>(function.counts.len(), layout);
         if let Some(inputs) = &function.entry_inputs {
             let passed = Passed::new(stepping, false, inputs);
-            stored.merge_induction::<crate::octagon::Intervals>(inputs, None, stepping, None);
+            stored.merge_induction::<crate::octagon::Intervals>(inputs, None, &[], stepping, None);
             for (at, &bounds) in inputs.iter().enumerate() {
                 stored.values[at] = Some(passed.value(at, bounds));
             }
@@ -1359,8 +1371,13 @@ impl Entry {
             }
         }
         if D::DIRECT_FACTS && !inputs.from_itself {
-            grew |=
-                self.merge_induction(&inputs.values, inputs.relations.as_ref(), stepping, widen);
+            grew |= self.merge_induction(
+                &inputs.values,
+                inputs.relations.as_ref(),
+                &inputs.products,
+                stepping,
+                widen,
+            );
         }
         grew | self.merge_relations(inputs, widen, &passed)
     }
@@ -1369,6 +1386,7 @@ impl Entry {
         &mut self,
         values: &[Bounds],
         relations: Option<&D>,
+        products: &[ProductLimit],
         stepping: Option<&Loop>,
         widen: Option<&Thresholds>,
     ) -> bool {
@@ -1378,7 +1396,7 @@ impl Entry {
         self.induction.resize(stepping.pairs.len(), None);
         let mut grew = false;
         for (pair, slot) in stepping.pairs.iter().zip(&mut self.induction) {
-            if let Some(span) = pair.entry(values, relations) {
+            if let Some(span) = pair.entry(values, relations, products) {
                 grew |= span.merge(slot, widen);
             }
         }
@@ -1423,6 +1441,7 @@ impl Entry {
 
 #[derive(Clone, Debug)]
 struct CallInputs<D> {
+    products: Vec<ProductLimit>,
     values: Vec<Bounds>,
     /// Missing positions have no known constructor. A call passing only
     /// numbers needs no record storage.
@@ -1433,6 +1452,15 @@ struct CallInputs<D> {
     unknown: Vec<bool>,
     /// A call a definition walked from its entry makes to itself.
     from_itself: bool,
+}
+
+/// The argument at `product` is the argument at `divisor` times a value
+/// no greater than `high`. The other factor need not be passed.
+#[derive(Clone, Debug)]
+struct ProductLimit {
+    product: usize,
+    divisor: usize,
+    high: u64,
 }
 
 /// What the walk has evaluated so far.
@@ -1735,7 +1763,7 @@ impl<D: Domain> Propagation<D> {
             && found.written.iter().all(|record| match *record {
                 RecordedBounds::Term { expr, bounds, .. } => bounds.within(self.terms[expr]),
                 RecordedBounds::Scrutinee { expr, bounds } => bounds.within(self.matched[expr]),
-                RecordedBounds::Difference { .. } => true,
+                RecordedBounds::Check { .. } => true,
             })
     }
 
@@ -2084,9 +2112,9 @@ enum RecordedBounds {
         expr: usize,
         bounds: Bounds,
     },
-    Difference {
+    Check {
         expr: usize,
-        exact: bool,
+        omitted: Option<Check>,
     },
 }
 

@@ -390,6 +390,14 @@ impl rewrite::Pass for Simplify<'_> {
                 left,
                 right,
             } => {
+                if let Some((a, k)) = self.offset_sum(left)
+                    && let Some((c, j)) = self.offset_sum(right)
+                    && k == j
+                {
+                    let less = b.compare(Relation::Less, rebuild.value(a), rebuild.value(c));
+                    rebuild.stands_for(results[0], less);
+                    return true;
+                }
                 let Some(float_sign::Difference {
                     format,
                     left: a,

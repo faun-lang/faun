@@ -291,3 +291,42 @@ fn selects_a_full_word_product_but_keeps_division_guarded() {
         }
     }
 }
+
+#[test]
+fn chooses_limits_after_a_guarded_read_without_speculating_the_load() {
+    let byte = Class::fixed(8);
+    let (mut p, main) = Program::new_with_params("main", &[("at", Class::Word)]);
+    let table = p.global(&every_byte());
+    p.define(main, |b, args| {
+        let result = looped(b, byte, |b| {
+            let end = b.constant(Class::Word, 256);
+            let inside = b.compare(Relation::Less, args[0], end);
+            let zero = b.constant(byte, 0);
+            let value = b.if_(
+                inside,
+                &[byte],
+                |b| {
+                    let read = loaded(b, table, args[0]);
+                    b.yield_(&[read]);
+                },
+                |b| b.yield_(&[zero]),
+            )[0];
+            let high = b.constant(byte, 180);
+            let below = b.compare(Relation::Less, value, high);
+            b.if_(
+                below,
+                &[byte],
+                |b| b.yield_(&[value]),
+                |b| b.yield_(&[high]),
+            )[0]
+        });
+        let result = b.convert(Class::Word, result);
+        b.ret(&[result]);
+    });
+    let chosen = choose(&p);
+    validate(&chosen).unwrap();
+    assert_eq!(selects(&chosen), 1);
+    for at in [0, 42, 255, 256, 1000] {
+        assert_eq!(returned(&chosen, &[at]), returned(&p, &[at]));
+    }
+}

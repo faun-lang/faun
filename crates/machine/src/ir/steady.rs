@@ -18,7 +18,9 @@
 //! A parameter goes where every `Continue` of its loop hands it either
 //! itself or what started it. A tag or an unused field of a sum may be the
 //! same constant written afresh on each edge. Removing one parameter can
-//! expose another, so repeat until nothing changes.
+//! expose another, so repeat until nothing changes. A parameter with no readers
+//! can also go, even if its value changes. Its incoming computations stay
+//! in place until pruning decides which ones are safe to remove.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -74,11 +76,12 @@ impl Found {
             .iter()
             .map(|entry| continues(source, entry.body))
             .collect();
+        let reads = source.use_counts();
         while loops
             .iter()
             .zip(&rounds)
             .fold(false, |changed, (entry, rounds)| {
-                found.settle(source, entry, rounds) || changed
+                found.settle(source, entry, rounds, &reads) || changed
             })
         {}
         found
@@ -95,7 +98,13 @@ impl Found {
     /// Drop every parameter of the loop of `body`, started with `initial`
     /// and passed `rounds` where it iterates, that each round hands
     /// itself or what started it. Whether any went.
-    fn settle(&mut self, source: &Program, entry: &LoopEntry, rounds: &[Vec<ValueId>]) -> bool {
+    fn settle(
+        &mut self,
+        source: &Program,
+        entry: &LoopEntry,
+        rounds: &[Vec<ValueId>],
+        reads: &[usize],
+    ) -> bool {
         let params = source.values(source.region(entry.body).params);
         let mut changed = false;
         for (at, (&param, &start)) in params.iter().zip(&entry.initial).enumerate() {
@@ -112,7 +121,7 @@ impl Found {
                         && source.class(start) == source.class(passed)
                         && constant == source.constant_value(passed))
             });
-            if steady {
+            if steady || reads[param.index()] == 0 {
                 self.same[param.index()] = Some(start);
                 self.dropped
                     .entry(entry.body)

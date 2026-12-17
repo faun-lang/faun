@@ -2317,3 +2317,123 @@ fn consecutive_appends_reserve_only_an_unobserved_run() {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+enum Rows {
+    Fixed,
+    Varying,
+    ReadsOutput,
+}
+
+fn build_row(b: &mut Builder, row: &[ValueId], shape: ShapeId, rows: Rows) -> Vec<ValueId> {
+    let w = Class::Word;
+    let triple = [Class::Buffer(BUFFERS), w, w];
+    b.loop_(&row[1..], &triple, |b, col| {
+        let zero = b.constant(w, 0);
+        let done = b.compare(Relation::Equal, col[0], zero);
+        let answer = b.if_(
+            done,
+            &triple,
+            |b| b.yield_(&col[1..]),
+            |b| {
+                let one = b.constant(w, 1);
+                let left = b.binary(Binary::Sub, col[0], one);
+                let slice = BufferSlice::new(col[1], col[2], col[3]);
+                let value = if matches!(rows, Rows::ReadsOutput) {
+                    b.if_(
+                        col[3],
+                        &[w],
+                        |b| {
+                            let first = b.buffer_field(w, shape, [col[1], col[2]].into(), 0);
+                            b.yield_(&[first]);
+                        },
+                        |b| b.yield_(&[col[0]]),
+                    )[0]
+                } else {
+                    col[0]
+                };
+                let [buf, start] = b.buffer_append(slice, shape, &[value]);
+                let len = b.binary(Binary::Add, col[3], one);
+                b.continue_(&[left, buf, start, len]);
+            },
+        );
+        b.break_(&answer);
+    })
+}
+
+fn nested_builder(rows: Rows) -> (Program, FunctionId) {
+    let w = Class::Word;
+    let (mut p, main) = test_support::program_with_params("main", &[("rows", w), ("cols", w)]);
+    let shape = p.shape(&[w]);
+    let triple = &[Class::Buffer(BUFFERS), w, w];
+    p.define(main, |b, args| {
+        let zero = b.constant(w, 0);
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let initial = [args[0], args[1], empty, zero, zero];
+        let result = b.loop_(&initial, triple, |b, row| {
+            let zero = b.constant(w, 0);
+            let done = b.compare(Relation::Equal, row[0], zero);
+            let answer = b.if_(
+                done,
+                triple,
+                |b| b.yield_(&row[2..]),
+                |b| {
+                    let one = b.constant(w, 1);
+                    let left = b.binary(Binary::Sub, row[0], one);
+                    let cols = if matches!(rows, Rows::Varying) {
+                        left
+                    } else {
+                        row[1]
+                    };
+                    let next = build_row(b, row, shape, rows);
+                    b.continue_(&[left, cols, next[0], next[1], next[2]]);
+                },
+            );
+            b.break_(&answer);
+        });
+        b.ret(&[result[2]]);
+    });
+    (p, main)
+}
+
+#[test]
+fn nested_reservation_requires_a_stable_inner_count() {
+    for rows in [Rows::Fixed, Rows::Varying] {
+        let varying = matches!(rows, Rows::Varying);
+        let (p, main) = nested_builder(rows);
+        let plans = reserved::reserved(&p, |_| true, true);
+        assert_eq!(plans.loops.len(), 1);
+        assert_eq!(
+            plans.loops.values().next().unwrap().width.is_some(),
+            !varying
+        );
+        for bits in [16, 32, 64] {
+            let config = fixed_heap(bits, 2048);
+            let program = legalize(&p, config).unwrap();
+            for (rows, cols) in [(0u32, 3u32), (3, 0), (3, 5)] {
+                let args = [rows, cols].map(BigUint::from);
+                let result = run(&program, main, &args, bits);
+                let len = if varying && rows > 0 {
+                    cols + rows * (rows - 1) / 2
+                } else {
+                    rows * cols
+                };
+                assert_eq!(result.returned().unwrap(), &[BigUint::from(len)]);
+                no_live_objects(&program, &result, config);
+            }
+            if !varying {
+                let huge = BigUint::from(1u8) << (bits / 2);
+                let result = run(&program, main, &[huge.clone(), huge], bits);
+                assert!(result.returned().is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_reservation_rejects_a_branch_reading_the_output() {
+    let (p, _) = nested_builder(Rows::ReadsOutput);
+    let plans = reserved::reserved(&p, |_| true, true);
+    assert!(plans.loops.is_empty());
+    assert!(plans.written.is_empty());
+}

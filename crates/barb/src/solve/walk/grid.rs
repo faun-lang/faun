@@ -1,6 +1,6 @@
 //! Relate flat positions to the coordinates that the program computes.
 
-use crate::facts::Operation;
+use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{Evaluation, Kind, Numeric, Var};
 use crate::octagon::{Bound, Domain};
 
@@ -13,24 +13,34 @@ pub(in crate::solve) fn has_coordinates(numeric: &Numeric) -> bool {
 }
 
 pub(in crate::solve) fn reads_coordinates(body: &crate::numeric::Block) -> bool {
+    let mut indexed = false;
+    let mut multiply = false;
+    let mut add = false;
     let mut quotients = Vec::new();
     let mut remainders = Vec::new();
     super::super::visit(body, &mut |term| {
-        if let Kind::Call(call) = &term.kind
-            && let &[dividend, divisor] = call.args.as_slice()
-        {
+        if let Kind::Call(call) = &term.kind {
+            indexed |= matches!(
+                call.recognition.sequence,
+                Some(SequenceOperation::Drop | SequenceOperation::Replace)
+            );
+            let &[dividend, divisor] = call.args.as_slice() else {
+                return;
+            };
             match call
                 .recognition
                 .arithmetic
                 .map(|arithmetic| arithmetic.operation)
             {
+                Some(Operation::Mul) => multiply = true,
+                Some(Operation::Add) => add = true,
                 Some(Operation::Div) => quotients.push((dividend, divisor)),
                 Some(Operation::Mod) => remainders.push((dividend, divisor)),
                 _ => {}
             }
         }
     });
-    quotients.iter().any(|pair| remainders.contains(pair))
+    (indexed && multiply && add) || quotients.iter().any(|pair| remainders.contains(pair))
 }
 
 #[derive(Clone, Copy)]
@@ -87,6 +97,53 @@ impl Coordinates {
 }
 
 impl<D: Domain> FunctionWalk<'_, D> {
+    pub(super) fn product_limits(
+        &self,
+        called: usize,
+        args: &[Var],
+    ) -> Vec<crate::solve::ProductLimit> {
+        let mut limits = Vec::new();
+        if !D::DIRECT_FACTS
+            || self.plan.loops[called]
+                .as_ref()
+                .is_none_or(|s| s.pairs.is_empty())
+        {
+            return limits;
+        }
+        for (product, &atom) in args.iter().enumerate() {
+            let Some(Defined::Operation(Operation::Mul, a, b)) =
+                self.defined[self.grid_source(atom)]
+            else {
+                continue;
+            };
+            for (factor, other) in [(a, b), (b, a)] {
+                let Some(high) = self.state.values[other].high else {
+                    continue;
+                };
+                for (divisor, &arg) in args.iter().enumerate() {
+                    if arg == factor {
+                        limits.push(crate::solve::ProductLimit {
+                            product,
+                            divisor,
+                            high,
+                        });
+                    }
+                }
+            }
+        }
+        limits
+    }
+
+    pub(super) fn counter_quotient(&self, index: Var, divisor: Var) -> Option<u64> {
+        self.plan.loops[self.id]
+            .as_ref()?
+            .pairs
+            .iter()
+            .zip(self.induction)
+            .filter_map(|(pair, start)| pair.quotient(start.as_ref()?, index, divisor))
+            .min()
+    }
+
     pub(super) fn below_product(&self, index: Var, product: Var) -> bool {
         let factors = self.plan.extents.at(self.id, self.site).or_else(|| {
             let Defined::Operation(Operation::Mul, first, second) =
@@ -102,10 +159,33 @@ impl<D: Domain> FunctionWalk<'_, D> {
         [(first, second), (second, first)]
             .into_iter()
             .any(|(width, height)| {
-                self.grids()
-                    .filter(|grid| self.grid_source(grid.width) == self.grid_source(width))
-                    .any(|grid| self.neighbour_below(index, grid, height))
+                self.flat(index, width, height)
+                    || self
+                        .grids()
+                        .filter(|grid| self.grid_source(grid.width) == self.grid_source(width))
+                        .any(|grid| self.neighbour_below(index, grid, height))
             })
+    }
+
+    // A position row * width + column is below height * width when
+    // both coordinates are in range. The column test also excludes zero width.
+    fn flat(&self, index: Var, width: Var, height: Var) -> bool {
+        let Some(Defined::Operation(Operation::Add, a, b)) = self.defined[self.grid_source(index)]
+        else {
+            return false;
+        };
+        [(a, b), (b, a)].into_iter().any(|(base, column)| {
+            let Some(Defined::Operation(Operation::Mul, x, y)) =
+                self.defined[self.grid_source(base)]
+            else {
+                return false;
+            };
+            [(x, y), (y, x)].into_iter().any(|(row, stride)| {
+                self.grid_source(stride) == self.grid_source(width)
+                    && self.difference(row, height) < 0
+                    && self.difference(column, width) < 0
+            })
+        })
     }
 
     pub(super) fn quotient_below(&self, quotient: Var, height: Var) -> bool {
