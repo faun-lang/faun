@@ -9,7 +9,8 @@ neighbours(cell) -> (
 )
 
 main!(host) -> (
-  count = host.argument_count
+  wrote = host.stdout.write!([])
+  count = wrote.ok_or(0) + 1
   grid = List.range(count + 1).map(neighbours)
   adjacent = grid.get(count / 2).ok_or([])
   host.println!(adjacent.get(count % 4).ok_or(0).to_str())

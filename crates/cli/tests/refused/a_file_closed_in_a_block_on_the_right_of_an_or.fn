@@ -2,7 +2,8 @@ import std.host {Host, Files, IoError, Mode.*}
 
 main! : Host => []
 main!(host) -> (
-  ran = program!(host.files, host.args.is_empty())
+  args = host.args!()
+  ran = program!(host.files, args.is_empty())
   host.exit!(0)
 )
 

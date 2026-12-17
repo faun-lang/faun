@@ -16,7 +16,8 @@ const ECHO_ONCE: &str =
 
          main! : Host => []
          main!(host) -> (
-           port = Nat.from_utf8(host.args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
+           args = host.args!()
+           port = Nat.from_utf8(args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
            bound = host.listen.bind!({ip: Ip.loopback, port})
            status = served!(bound)
            host.exit!(status)
@@ -54,7 +55,8 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
 
          main! : Host => []
          main!(host) -> (
-           port = Nat.from_utf8(host.args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
+           args = host.args!()
+           port = Nat.from_utf8(args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
            bound = host.listen.bind!({ip: Ip.loopback, port})
            polling = Poller.open!(host)
            status = start!(bound, polling)
@@ -198,7 +200,8 @@ const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptErro
 
          main! : Host => []
          main!(host) -> (
-           port = Nat.from_utf8(host.args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
+           args = host.args!()
+           port = Nat.from_utf8(args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
            bound = host.listen.bind!({ip: Ip.loopback, port})
            opened = Poller.open!(host)
            ready!(host, bound, opened)

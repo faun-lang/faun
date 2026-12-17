@@ -7,7 +7,7 @@
 
 import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
 
-export {Handle, Stream, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, argument_count, argument, open_error, read_error, write_error, close_error}
+export {Handle, Stream, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, argument_count!, argument_byte!, open_error, read_error, write_error, close_error}
 
 # Something open, by sim65's number for it, until it is closed.
 Handle : [Handle(U16)].(
@@ -49,15 +49,11 @@ errors = Stream(2)
 open! : (List(U8), Nat, Nat) => Nat
 exit! : U8 => []
 
-# End the program with status one after writing these bytes on standard
-# error, as running out of memory would. It is pure, for code that is and has
-# no answer to give.
-stop : List(U8) -> []
-
 # How many arguments the program was run with, its own name first, and the byte
 # at a place in one, which ends with a zero byte. Nothing checks the place.
-argument_count : {} -> Nat
-argument : (Nat, Nat) -> U8
+# They come from outside the program, so reading them is an effect.
+argument_count! : {} => Nat
+argument_byte! : (Nat, Nat) => U8
 
 # No error is more than 4095, so an answer that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)

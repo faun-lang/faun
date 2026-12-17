@@ -13,32 +13,23 @@ import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
 import text {arguments}
 import entropy {Entropy.*}
 import clocks {WallClock.*, Monotonic.*}
-import system {command_unit, exit!: system_exit!}
+import system {command_unit!, exit!: system_exit!}
 
 export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
-start!(main!) -> (
-  args = arguments(units_from(0, []))
-  main!(Host({
-    args: args,
-    argument_count: args.len(),
-    stdin: Stdin,
-    stdout: Stdout,
-    stderr: Stderr,
-    files: Files,
-    entropy: Entropy,
-    monotonic: Monotonic,
-    wall_clock: WallClock,
-  }))
-)
+start!(main!) -> main!(Host({
+  stdin: Stdin,
+  stdout: Stdout,
+  stderr: Stderr,
+  files: Files,
+  entropy: Entropy,
+  monotonic: Monotonic,
+  wall_clock: WallClock,
+}))
 
 Host : {
-  # The arguments the program was run with, its own name first.
-  args: List(List(U8)),
-  # How many there are.
-  argument_count: Nat,
   stdin: Stdin,
   stdout: Stdout,
   stderr: Stderr,
@@ -56,6 +47,15 @@ Host : {
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) => []
   exit!(_, status) -> system_exit!(status)
+
+  # The arguments the program was run with, its own name first, each as the
+  # bytes it was given. They come from outside the program, so reading them
+  # is an effect.
+  args! : Host => List(List(U8))
+  args!(_) -> (
+    command = units_from!(0, [])
+    arguments(command)
+  )
 
   # `text` on standard output, all of it.
   print! : (Host, Str) => Result({}, WriteError)
@@ -80,7 +80,8 @@ Host : {
   # that must finish with another status writes its own `main!`.
   run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
   run!(host, app) -> (
-    status = finish!(host.stdout, app({args: host.args}))
+    args = host.args!()
+    status = finish!(host.stdout, app({args: args}))
     host.exit!(status)
   )
 
@@ -90,16 +91,17 @@ Host : {
   # standard error, and the app is not run.
   run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => [] where Printable(a)
   run_stdin!(host, app) -> (
+    args = host.args!()
     input = host.stdin.read_to_end!()
-    status = serve_stdin!(host.stdout, host.stderr, input, host.args, app)
+    status = serve_stdin!(host.stdout, host.stderr, input, args, app)
     host.exit!(status)
   )
 )
 
 # The units of the command line from `place` on, after `units`, each as two
 # bytes, the less significant first.
-units_from : (Nat, List(U8)) -> List(U8)
-units_from(place, units) -> command_unit(place) is (
+units_from! : (Nat, List(U8)) => List(U8)
+units_from!(place, units) -> command_unit!(place) is (
   0 then units
-  unit then units_from(place + 1, units.append(U8.wrap(unit)).append(U8.wrap(unit >> 8)))
+  unit then units_from!(place + 1, units.append(U8.wrap(unit)).append(U8.wrap(unit >> 8)))
 )

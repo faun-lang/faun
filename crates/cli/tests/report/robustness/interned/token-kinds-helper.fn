@@ -7,8 +7,10 @@ middle : (List(Str), Nat) -> Str
 middle(tokens, n) -> tokens.get(n / 2).ok_or("space")
 
 main!(host) -> (
-  bytes = host.args.get(1).ok_or([])
+  args = host.args!()
+  bytes = args.get(1).ok_or([])
   tokens = bytes.map(kind)
-  host.println!(middle(tokens, host.argument_count))
+  args = host.args!()
+  host.println!(middle(tokens, args.len()))
   host.exit!(0)
 )

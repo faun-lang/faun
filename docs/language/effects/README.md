@@ -287,11 +287,11 @@ and a reader of lines are built on every target with an operating system
 and on sim65. The environment, buffering, terminals and the exit split are
 not built.
 
-- **A startup value is a field of `Host`,** such as `host.args`. The target
-  produces one only if the program reads it, so an extra one costs nothing.
-  A hello world compiles to the same bytes on x86-64 Linux and sim65 as it
-  did when `args` was a method. `host.argument_count` counts the arguments
-  without building them.
+- **What the system hands a program at startup is read with an effect,**
+  such as `host.args!()`, which builds the list of arguments each time it is
+  called. A program that never reads them pays nothing for them: a hello
+  world compiles to the same bytes on x86-64 Linux and sim65 as it did when
+  `args` was a field.
 - **The standard streams are unrestricted services, not resources.** They
   are granted independently: a library that logs can take `Stderr` alone.
 - **A read returns `End` at the end of input.** An empty list could not be
@@ -308,7 +308,7 @@ not built.
 
 ### Why are the arguments bytes?
 
-`Host.args` holds the program name followed by its arguments as
+`host.args!()` answers the program name followed by its arguments as
 `List(List(U8))`. Unix and sim65 supply bytes. The WASI target copies the
 bytes its preview 1 runtime supplies. Windows splits its command line
 using the Microsoft C runtime's rules and encodes it as UTF-8, replacing
@@ -319,9 +319,11 @@ that need text call `Str.from_utf8` and handle its error. Decimal digits and
 the minus sign are ASCII, so `Nat.from_utf8` and `Int.from_utf8` can
 validate and parse them in one pass.
 
-History. `Host.args` used to validate every argument as text on first read
-and exit with status 1 if any argument was malformed. Until 2026-12-17 it
-was a method, `host.args()`, which read the arguments on each call.
+History. The arguments used to be validated as text on first read, and the
+program exited with status 1 if any was malformed. Until 2026-12-17 they
+were read by a method, `host.args()`, on each call; then, briefly, they
+were a field, `host.args`, which `start!` built before `main!` ran; since
+2026-12-17 they are read by the effect `host.args!()`.
 
 ### Why does `exit!` take a `U8`?
 

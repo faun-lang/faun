@@ -1,7 +1,8 @@
 Entry = {data: List(U8), id: Nat}
 
 main!(host) -> (
-  n = host.argument_count
+  wrote = host.stdout.write!([])
+  n = wrote.ok_or(0) + 1
   data = List.repeat(U8.wrap(n), n + 1)
   entries = [{data: data, id: n}, {data: data, id: n + 1}]
   first = entries.get(n % 2).ok_or({data: [], id: 0})

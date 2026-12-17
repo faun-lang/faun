@@ -111,7 +111,7 @@ impl Target for Mos6502Sim65 {
                 | "exit!"
                 | "heap_start"
                 | "heap_bytes"
-                | "argument_count"
+                | "argument_count!"
                 | "argument_array"
         )
     }

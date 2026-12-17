@@ -911,7 +911,7 @@ impl Host for Streams {
                 self.open(&name, word(&args[2]))
             }
             "close!" => self.close(word(&args[0])),
-            "argument_count" => Ok(1),
+            "argument_count!" => Ok(1),
             "argument_array" => Ok(self.arguments),
             _ => return Err(Error::Host(name.to_owned())),
         };

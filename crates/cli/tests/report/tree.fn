@@ -9,4 +9,8 @@ size(Leaf) -> 1
 size(Node(Leaf, right)) -> 1 + size(right)
 size(Node(left, right)) -> size(left) + size(right)
 
-main!(host) -> host.exit!(U8.wrap(size(tree(host.argument_count))))
+main!(host) -> (
+  wrote = host.stdout.write!([])
+  count = wrote.ok_or(0) + 1
+  host.exit!(U8.wrap(size(tree(count))))
+)

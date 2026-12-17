@@ -350,7 +350,8 @@ fn emitted_loop(step: &str) -> Emitted {
             {step}
 
             main!(host) -> (
-              n = host.args.len()
+              args = host.args!()
+              n = args.len()
               host.exit!(U8.wrap(walk(walk(List.repeat(U32.wrap(n), n + 40), 0, 1), 1, 2).sum()))
             )
             "
@@ -416,7 +417,8 @@ fn gap_function_replacing_elements_reads_no_count() {
         stamp(marks, at, depth) -> stamp(stamp(marks, at, depth - 1), at + depth, depth - 1)
 
         main!(host) -> (
-          n = host.args.len()
+          args = host.args!()
+          n = args.len()
           host.exit!(U8.wrap(stamp(List.repeat(U32.wrap(n), n + 40), 0, 4).sum()))
         )
         ",
@@ -438,7 +440,8 @@ fn loop_every_caller_starts_empty_reads_no_count() {
           else walk(marks.append(value), value * 5 + 1)
 
         main!(host) -> (
-          n = U32.wrap(host.args.len())
+          args = host.args!()
+          n = U32.wrap(args.len())
           host.exit!(U8.wrap(walk([], n).sum() + walk([], n + 1).sum()))
         )
         ",
@@ -670,7 +673,8 @@ fn a_private_recursive_map_needs_no_reference_count_test() {
               rounds(next, left - 1, sum + weight{extra})
             )
             main!(host) -> (
-              host.println!(rounds(build(host.args.len() + 1, 1), 5, 0).to_str())
+              args = host.args!()
+              host.println!(rounds(build(args.len() + 1, 1), 5, 0).to_str())
               host.exit!(0)
             )"
         );

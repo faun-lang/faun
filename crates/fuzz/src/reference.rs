@@ -324,7 +324,7 @@ impl Host for Streams {
                 }
                 word(&args[2])?
             }
-            "argument_count" => 2,
+            "argument_count!" => 2,
             "argument_array" => self.arguments,
             _ => return Err(Error::Host(name.to_owned())),
         };
@@ -353,7 +353,8 @@ mod tests {
 
              main! : Host => []
              main!(host) -> (
-               all = [Ok(True), *List.repeat(Err(Bad), host.args.len())]
+               args = host.args!()
+               all = [Ok(True), *List.repeat(Err(Bad), args.len())]
                host.exit!(U8.wrap(all.fold(0, |count, x| count + 1)))
              )",
         )

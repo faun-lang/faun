@@ -89,7 +89,7 @@ pub fn write_out(b: &mut Builder, write: FunctionId, address: ValueId, length: V
 
 /// Declare the target's count of arguments, which no compiler can predict.
 pub fn declare_argument_count(program: &mut Program) -> FunctionId {
-    program.external("argument_count", &[], Returns::Values(&[Word]))
+    program.external("argument_count!", &[], Returns::Values(&[Word]))
 }
 
 #[must_use]

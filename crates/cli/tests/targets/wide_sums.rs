@@ -33,7 +33,8 @@ const SOURCE: &str = r#"
 
         main! : Host => []
         main!(host) -> (
-          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+          args = host.args!()
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           list = List.range(n + 3)
           chosen = if n > 0 then Listed(list) else Counted(LIMIT + list.len())
           default = List.repeat(Listed(list), n).get(0).ok_or(Counted(LIMIT))

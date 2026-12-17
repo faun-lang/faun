@@ -35,7 +35,7 @@ impl Host for Observer {
                 Ok(HostResult::Return(vec![args[2].clone()]))
             }
             "exit!" => Ok(HostResult::Halt(args.to_vec())),
-            "argument_count" => Ok(HostResult::Return(vec![self.arguments.into()])),
+            "argument_count!" => Ok(HostResult::Return(vec![self.arguments.into()])),
             _ => Err(evaluate::Error::Host(name.to_owned())),
         }
     }

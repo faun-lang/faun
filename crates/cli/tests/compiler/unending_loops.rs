@@ -10,7 +10,7 @@ const GUARDED: [(&str, &str); 5] = [
     ("if n >= 65536 then List.range(n).len() else 0", "0"),
     ("if n == 98304 then List.range(n).sum() else n", "5"),
     (
-        "if n == 70000 then (if host.args.len() == 1 then List.range(n * 3).map(|x| 7) else \
+        "if n == 70000 then (if args.len() == 1 then List.range(n * 3).map(|x| 7) else \
          List.range(n + 1).map(|x| 9)).get(n).ok_or(3) else 0",
         "0",
     ),
@@ -32,7 +32,7 @@ fn builds_past_loop_that_never_leaves() {
                 "import std.host {{Host}}\n\n\
                  main! : Host => []\n\
                  main!(host) -> (\n  \
-                 n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)\n  \
+                 args = host.args!()\n  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)\n  \
                  v = {guarded}\n  \
                  host.println!(\"${{v}}\")\n  \
                  host.exit!(0)\n\

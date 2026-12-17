@@ -1,6 +1,6 @@
 use super::{
-    Binary, EXAMPLES, LADDER, SIZES, TARGET, bytes, corpus, crates, execute, execute_counts,
-    execute_with_input, faun, fs, programs, read, status, written,
+    Binary, COUNTED_NOTHING, EXAMPLES, LADDER, SIZES, TARGET, WROTE_NOTHING, bytes, corpus, crates,
+    execute, execute_counts, execute_with_input, faun, fs, programs, read, status, written,
 };
 use faun_machine::targets::Target as _;
 
@@ -46,7 +46,8 @@ fn preserves_values_across_list_layouts() {
 
              main! : Host => []
              main!(host) -> (
-               n = host.argument_count % 4
+               args = host.args!()
+               n = args.len() % 4
                host.exit!(U8.wrap(held({first}(n)) + held({second}(n)) * 2))
              )
 
@@ -123,7 +124,8 @@ fn preserves_effect_order_in_recursive_walks() {
 
          main! : Host => []
          main!(host) -> (
-           tried = counted!(host.stdout, host.argument_count)
+           args = host.args!()
+           tried = counted!(host.stdout, args.len())
            answer = tried.ok_or(99)
            host.exit!(U8.wrap(answer))
          )",
@@ -146,9 +148,11 @@ fn reads_optional_greeting_argument() {
 
          main! : Host => []
          main!(host) -> (
-           name = Str.from_utf8(host.args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
+           args = host.args!()
+           name = Str.from_utf8(args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            host.println!(\"Hello, ${name}!\")
-           host.exit!(U8.wrap(host.argument_count))
+           args = host.args!()
+           host.exit!(U8.wrap(args.len()))
          )",
     )
     .expect("a program reading its arguments");
@@ -212,8 +216,10 @@ fn keeps_argument_strings_distinct_from_number_lists() {
 
          main! : Host => []
          main!(host) -> (
-           name = Str.from_utf8(host.args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
-           sizes = [name.len(), host.argument_count]
+           args = host.args!()
+           name = Str.from_utf8(args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
+           args = host.args!()
+           sizes = [name.len(), args.len()]
            host.println!(\"Hello, ${name}!\")
            host.exit!(U8.wrap((sizes.len() + sizes.sum()) % 8))
          )",
@@ -275,7 +281,8 @@ fn builds_recursive_lists_in_constant_stack() {
 
          main! : Host => []
          main!(host) -> (
-           xs = List.range({length} + host.argument_count - 1)
+           args = host.args!()
+           xs = List.range({length} + args.len() - 1)
            (last, totals) = running(odd(xs), 0)
            both = doubled(xs).len() + totals.len()
            host.exit!(U8.wrap((both + last) % 100))
@@ -378,7 +385,8 @@ fn runs_nested_walks_in_constant_stack() {
 
          main! : Host => []
          main!(host) -> (
-           count = {rounds} + host.argument_count - 1
+           args = host.args!()
+           count = {rounds} + args.len() - 1
            two = marked(count) + first_past(count, count - 2)
            three = nested(count) + skipping(count)
            host.exit!(U8.wrap((two + three) % 100))
@@ -423,7 +431,8 @@ fn preserves_sums_across_loop_specialization_threshold() {
 
          main! : Host => []
          main!(host) -> (
-           n = {base} + host.argument_count
+           args = host.args!()
+           n = {base} + args.len()
            down = summed(List.range(n).map(|i| i * 7919 % 251), 0)
            printed = host.println!(\"${{down}} ${{below(0, n, 0)}}\")
            host.exit!(0)
@@ -542,7 +551,8 @@ fn indexes_mapped_ranges_and_checks_bounds() {
 
              main! : Host => []
              main!(host) -> (
-               n = 3 + host.argument_count
+               args = host.args!()
+               n = 3 + args.len()
                printed = host.println!(\"{}\")
                host.exit!(0)
              )",
@@ -582,7 +592,8 @@ fn runs_animated_lights_example() {
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
-           cell = U8.wrap(host.argument_count % 2)
+           args = host.args!()
+           cell = U8.wrap(args.len() % 2)
            row = [cell, 1, cell]
            next = row.map2(row_sums(row), |current, total| next_light(current, total - current))
            ordinary = next.count(|light| light == 1)
@@ -640,7 +651,8 @@ fn replaces_overlapping_molecule_matches() {
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
-           count = host.argument_count
+           args = host.args!()
+           count = args.len()
            rule = Rule(\"AA\".to_utf8(), \"B\".to_utf8())
            made = replace_each(rule, [], List.repeat('A', count), [])
            valid = made.all(|molecule| molecule.len() == count - 1 & molecule.count(|byte| byte == 'B') == 1)
@@ -722,8 +734,9 @@ fn orders_molecule_search_by_estimated_cost() {
          ordered(_, _, _) -> False
 
          main!(host) -> (
+           args = host.args!()
            queue = List.range(6).fold(Empty, |queue, at|
-             merge_work(Queued((at + host.argument_count) % 6, at, [], Empty, Empty), queue))
+             merge_work(Queued((at + args.len()) % 6, at, [], Empty, Empty), queue))
            host.exit!(U8.wrap(ordered(queue, 0, 6).select(0, 1)))
          )",
     );
@@ -781,7 +794,8 @@ fn preserves_distinct_generated_callbacks() {
                   show(x) -> "${x}"
 
                   main!(host) -> (
-                    n = host.argument_count
+                    args = host.args!()
+                    n = args.len()
                     r = built(n).ok_or({a: 0, b: 0, c: False})
                     host.println!("${show(r.a)} ${r.b.to_str()} ${r.c}")
                     host.exit!(0)
@@ -825,6 +839,29 @@ fn runs_written_examples() {
     }
 }
 
+/// The image of the program that reads the count and leaves, and each
+/// rung's: those that read the count past that program's, the rest whole.
+/// The ladder says what the whole compiler does, so it is measured as the
+/// compiler builds it.
+fn ladder_sizes() -> (usize, Vec<(&'static str, usize)>) {
+    let compiled = |name: &str, text: &str| {
+        let program = read(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        TARGET
+            .compile_machine_ir(&program)
+            .expect("compilation")
+            .len()
+    };
+    let counted = compiled("reading the count", COUNTED_NOTHING);
+    let ladder = LADDER
+        .iter()
+        .map(|&(name, text)| {
+            let past = usize::from(text.contains("host.args!()")) * counted;
+            (name, compiled(name, text) - past)
+        })
+        .collect();
+    (counted, ladder)
+}
+
 /// Every program whose size is recorded, in the order `SIZES` holds them.
 /// The ladder says what the whole compiler does, so it is measured as the
 /// compiler builds it; the rest as a target writes them.
@@ -838,18 +875,18 @@ fn matches_recorded_image_sizes() {
         "aarch64-macos" => return,
         _ => 2,
     };
-    let ladder = LADDER.iter().map(|&(name, text)| {
-        let program = read(text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let image = TARGET.compile_machine_ir(&program).expect("compilation");
-        (name, image.len())
-    });
+    // The examples are measured as a target writes them, and so is theirs.
+    let wrote = bytes(&read(WROTE_NOTHING).expect("an empty write")).len();
+    let (counted, ladder) = ladder_sizes();
+    let baselines = [("reading the count", counted), ("an empty write", wrote)];
     let corpus = corpus()
         .into_iter()
         .map(|(name, program)| (name, bytes(&program).len()));
     let examples = EXAMPLES.iter().map(|&name| {
         let text = fs::read_to_string(written().join(format!("{name}.fn"))).expect("an example");
         let program = read(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        (name, bytes(&program).len())
+        let past = usize::from(text.contains("host.stdout.write!([])")) * wrote;
+        (name, bytes(&program).len() - past)
     });
     let arithmetic = [
         ("runtime Mul", Binary::Mul),
@@ -860,7 +897,9 @@ fn matches_recorded_image_sizes() {
         let program = programs::arithmetic::cases(16, op, &[(65535, 1)]);
         (name, bytes(&program).len())
     });
-    let measured: Vec<_> = ladder
+    let measured: Vec<_> = baselines
+        .into_iter()
+        .chain(ladder)
         .chain(corpus)
         .chain(examples)
         .chain(arithmetic)

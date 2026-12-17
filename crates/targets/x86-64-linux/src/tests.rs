@@ -43,45 +43,56 @@ fn allocate_with(
     faun_x86_64::allocate(&program, options, &mut linux)
 }
 
+/// Each rung's code, against main's. The rungs that read the count build
+/// the list of arguments first, a few thousand bytes alike in each, so they
+/// are measured by what they add to a program that reads the count the same
+/// way and leaves with zero; the constant and the greeting read nothing and
+/// are measured whole.
 #[test]
 fn ladder_code_size_ratchets() {
-    let mut code = Vec::new();
-    for (name, text) in shared::LADDER {
+    let code = |text: &str| {
         let machine = shared::read(text).unwrap();
         let prepared = TARGET.prepare(&machine).unwrap();
         let allocated = allocate(&prepared).unwrap();
-        code.push((name, faun_x86_64::encode(&allocated).bytes));
-    }
-
-    let sizes: Vec<_> = code
+        faun_x86_64::encode(&allocated).bytes
+    };
+    let nothing = code(shared::COUNTED_NOTHING).len();
+    let mut constant = Vec::new();
+    let sizes: Vec<_> = shared::LADDER
         .iter()
-        .map(|(name, bytes)| (*name, bytes.len()))
+        .map(|&(name, text)| {
+            let bytes = code(text);
+            let size = match name {
+                "a constant" => {
+                    constant.clone_from(&bytes);
+                    bytes.len()
+                }
+                "a greeting" => bytes.len(),
+                _ => bytes.len() - nothing,
+            };
+            (name, size)
+        })
         .collect();
+    // The count and the two wrapping rungs add what they did when the
+    // count came from the stack. The guarded rungs add more than they did
+    // then: the arm that leaves with zero now lies past the list's loop,
+    // too far for a short branch, and the count is a full word, so its
+    // compare and move carry a prefix.
     assert_eq!(
         sizes,
         [
             ("a constant", 7),
-            ("the count", 13),
-            ("the count and a constant", 19),
-            ("the low bits of a sum", 18),
+            ("the count", 6),
+            ("the count and a constant", 12),
+            ("the low bits of a sum", 11),
             ("the count under a guard", 24),
             ("the count and more", 27),
             ("a shared intermediate", 34),
-            ("a count down", 51),
+            ("a count down", 58),
             ("a greeting", 45),
         ]
     );
-    let [(_, constant), (_, count), ..] = code.as_slice() else {
-        panic!("the ladder has a constant and the count");
-    };
-    assert_eq!(constant, &[0x31, 0xFF, 0x6A, 0x3C, 0x58, 0x0F, 0x05]);
-    // The count, loaded through where the stack was as the program started.
-    assert_eq!(
-        count,
-        &[
-            0x48, 0x89, 0xE3, 0x48, 0x8B, 0x03, 0x89, 0xC7, 0x6A, 0x3C, 0x58, 0x0F, 0x05
-        ]
-    );
+    assert_eq!(constant, [0x31, 0xFF, 0x6A, 0x3C, 0x58, 0x0F, 0x05]);
 }
 
 fn bottomless(globals: &[u8]) -> faun_machine::ir::Program {
@@ -755,7 +766,8 @@ const COUNTED_LOOPS: [&str; 2] = [
     )
 
     main!(host) -> (
-      n = U64.wrap(host.args.len() * 1000)
+      args = host.args!()
+      n = U64.wrap(args.len() * 1000)
       host.exit!(U8.wrap(total(U64.wrap(0), n, U64.wrap(0)) + total(U64.wrap(3), n, U64.wrap(1))))
     )
     ",
@@ -766,7 +778,10 @@ const COUNTED_LOOPS: [&str; 2] = [
       total(i + 1, n, sum + i)
     )
 
-    main!(host) -> host.exit!(U8.wrap(total(0, host.args.len() * 1000, 0)))
+    main!(host) -> (
+      args = host.args!()
+      host.exit!(U8.wrap(total(0, args.len() * 1000, 0)))
+    )
     ",
 ];
 
