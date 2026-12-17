@@ -1,4 +1,4 @@
-error: `{age: Nat, name: Str}` has no field or method `nmae`
+error: `{age: Nat, name: Str}` has no field `nmae`
  --> a_misspelled_field_suggests_the_record_s.fn:2:21
   |
 2 | greeting(person) -> person.nmae

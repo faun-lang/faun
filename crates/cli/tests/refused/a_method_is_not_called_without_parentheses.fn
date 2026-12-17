@@ -1,0 +1,7 @@
+Counter : {count: Nat}.(
+  doubled : Counter -> Nat
+  doubled(counter) -> counter.count * 2
+)
+
+total : Counter -> Nat
+total(p) -> p.doubled + 1

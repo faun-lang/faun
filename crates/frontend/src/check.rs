@@ -643,7 +643,7 @@ enum CallMismatch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reach {
     Called,
-    /// A matching field is used before a parameterless method.
+    /// A field read, `v.name`, which never calls a method.
     Bare,
     /// An associated member, named through its type.
     Type,

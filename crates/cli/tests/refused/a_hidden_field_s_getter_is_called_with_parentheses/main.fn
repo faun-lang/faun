@@ -1,0 +1,4 @@
+import counter {Counter}
+
+total : Counter -> Nat
+total(p) -> p.count + 1
