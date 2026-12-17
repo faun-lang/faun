@@ -304,12 +304,14 @@ fn folds_comparison_below_zero() {
     assert!(matches!(tail(one), Expr::Call(id, _) if id == library.less_than));
 }
 
-#[test]
+/// `main`, rendered after the whole schedule, where it takes a byte's
+/// number apart, orders it against a number, and asks whether the order
+/// is one `answers` says yes to.
 #[expect(
     clippy::too_many_lines,
     reason = "the byte, the order and the question are each built by hand"
 )]
-fn reduces_at_most_to_one_comparison() {
+fn asked_of_order(answers: fn(usize) -> bool) -> String {
     let library = super::fixture::Library::new();
     let (nat, bool_, less_than, equals) = (
         library.nat,
@@ -338,7 +340,8 @@ fn reduces_at_most_to_one_comparison() {
             })
         });
         let truth = b.match_(ordered, order, |b, ctor, _| {
-            b.con(if ctor == gt { false_ } else { true_ }, &[])
+            let at = [lt, eq, gt].iter().position(|&tag| tag == ctor).unwrap();
+            b.con(if answers(at) { true_ } else { false_ }, &[])
         });
         b.match_(
             truth,
@@ -351,12 +354,79 @@ fn reduces_at_most_to_one_comparison() {
     super::schedule(&mut program);
     validate(&program).unwrap();
     let rendered = program.render();
-    let body = rendered
+    rendered
         .split("\n\n")
         .find(|definition| definition.starts_with("main"))
-        .unwrap();
-    assert_eq!(body.matches("less_than(v1, v4)").count(), 1, "{rendered}");
-    assert!(!body.contains("equals"), "{rendered}");
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn reduces_at_most_to_one_comparison() {
+    let body = asked_of_order(|at| at != 2);
+    assert_eq!(body.matches("less_than(v1, v4)").count(), 1, "{body}");
+    assert!(!body.contains("equals"), "{body}");
+}
+
+#[test]
+fn asks_above_as_one_comparison() {
+    let body = asked_of_order(|at| at == 2);
+    assert_eq!(body.matches("less_than(v1, v4)").count(), 1, "{body}");
+    assert!(!body.contains("equals"), "{body}");
+}
+
+/// `main(a, b, x, y, z)`: whether `a` is below `b` and, where not and
+/// asked inside that arm, whether they are equal, each answer going on to
+/// an unknown call of `x`, `y` or `z` by `arms`, for below, equal and
+/// above.
+fn ordered_calls(arms: [usize; 3]) -> String {
+    let library = super::fixture::Library::new();
+    let (nat, bool_, true_) = (library.nat, library.bool_, library.true_);
+    let mut program = library.program;
+    let unknown = program.declare("unknown", &[nat], nat);
+    let main = program.declare("main", &[nat, nat, nat, nat, nat], nat);
+    program.define(main, |b, args| {
+        let below = b.call(library.less_than, &args[..2]);
+        b.match_(below, bool_, |b, ctor, _| {
+            if ctor == true_ {
+                return b.call(unknown, &[args[2 + arms[0]]]);
+            }
+            let same = b.call(library.equals, &args[..2]);
+            b.match_(same, bool_, |b, ctor, _| {
+                let arm = if ctor == true_ { arms[1] } else { arms[2] };
+                b.call(unknown, &[args[2 + arm]])
+            })
+        })
+    });
+    program.set_entry(main);
+    validate(&program).unwrap();
+    super::schedule(&mut program);
+    validate(&program).unwrap();
+    let rendered = program.render();
+    rendered
+        .split("\n\n")
+        .find(|definition| definition.starts_with("main"))
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn asks_one_comparison_where_two_answers_go_on_alike() {
+    // Below or equal is not above.
+    let body = ordered_calls([0, 0, 1]);
+    assert_eq!(body.matches("less_than(v1, v0)").count(), 1, "{body}");
+    assert!(!body.contains("equals"), "{body}");
+    // Below is not equal.
+    let body = ordered_calls([0, 1, 0]);
+    assert_eq!(body.matches("equals(v0, v1)").count(), 1, "{body}");
+    assert!(!body.contains("less_than"), "{body}");
+}
+
+#[test]
+fn asks_both_comparisons_where_three_answers_differ() {
+    let body = ordered_calls([0, 1, 2]);
+    assert_eq!(body.matches("less_than").count(), 1, "{body}");
+    assert_eq!(body.matches("equals").count(), 1, "{body}");
 }
 
 #[derive(Clone, Copy)]

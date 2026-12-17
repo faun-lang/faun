@@ -2,7 +2,7 @@
 
 use crate::Operation::{Equals, LessThan};
 use crate::rules::{self, Rule, Step::Done};
-use crate::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, Local, Program, Range};
+use crate::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, Local, Program, Range, walk};
 
 use super::{BinaryCall, MatchStep, Matching, Rewrite, Scope, rebuilt};
 
@@ -13,8 +13,15 @@ pub(super) struct CascadedMatch {
     pub(super) second: Range,
 }
 
+/// A match on whether two numbers are equal, asked just before it.
+struct AskedEqual {
+    call: BinaryCall,
+    arms: Range,
+    equal: Body,
+    differ: Body,
+}
+
 struct Equality {
-    scrutinee: Atom,
     yes: CtorId,
     no: CtorId,
 }
@@ -54,6 +61,7 @@ fn match_rules<'a, 'l>() -> [MatchRule<'a, 'l>; 5] {
 const TAG_TREE_LEAVES: usize = 16;
 
 /// Questions about tags, answered with tags.
+#[derive(Clone)]
 enum Tags {
     Leaf(CtorId),
     /// The local asked about, where the answers are what was asked.
@@ -171,13 +179,10 @@ impl Rewrite<'_> {
                 return None;
             }
         }
-        let read = self.program.arms(second).iter().any(|arm| {
-            crate::walk::reads(
-                self.program,
-                crate::walk::within(self.program, arm.body),
-                result,
-            ) > 0
-        });
+        let read =
+            self.program.arms(second).iter().any(|arm| {
+                walk::reads(self.program, walk::within(self.program, arm.body), result) > 0
+            });
         (!read).then_some(CascadedMatch {
             scrutinee,
             first,
@@ -255,6 +260,9 @@ impl Rewrite<'_> {
             return Err(result);
         }
         match self.matching(value, arms, locals, scope) {
+            Matched::Rebuilt(Expr::Match(on, arms)) => self
+                .ordered_arms(on, arms, scope)
+                .map_or(Ok(Expr::Match(on, arms)), Err),
             Matched::Rebuilt(value) => Ok(value),
             Matched::Same(body) => Err(self.spliced(body, scope)),
             // One that puts back what it took apart is what it took apart.
@@ -472,6 +480,87 @@ impl Rewrite<'_> {
         nothing_built(self.program, expr)
     }
 
+    /// A match on whether `a` is below `b`, whose other arm asks whether
+    /// they are equal and goes on to what the first arm does for one of the
+    /// answers, asks one question rather than two. Where equal goes on as
+    /// below does, it asks whether `b` is below `a`, since below or equal
+    /// is not above; where not equal does, it asks whether they are equal,
+    /// since below is not equal. So `a > b` and `a <= b`, which ask an
+    /// order, ask one comparison where their arms do more than answer tags,
+    /// as a count of the bytes above a limit does once its test is inlined;
+    /// [`Self::ordered`] does the same where the arms answer tags alone.
+    fn ordered_arms(&mut self, on: Atom, arms: Range, scope: &mut Scope) -> Option<Atom> {
+        if matches!(self.rules, super::Rules::Recognition | super::Rules::Reread) {
+            return None;
+        }
+        let call = self.comparison(on)?;
+        let LessThan { yes, no } = call.operation else {
+            return None;
+        };
+        let [a, b] = call.operands;
+        let found = self.program.arms(arms).to_vec();
+        let arm = |ctor| Some(found.iter().find(|arm| arm.ctor == ctor)?.body);
+        let (below, rest) = (arm(yes)?, arm(no)?);
+        let level = scope.level;
+        let asked = self.asked_equal(rest, [a, b], level)?;
+        let (equal_body, differ_body) = (asked.equal, asked.differ);
+        let program = &*self.program;
+        let reads_answer = |body| walk::reads(program, walk::within(program, body), level) > 0;
+        if walk::same_body_deeper(program, below, equal_body, level) && !reads_answer(differ_body) {
+            let above = self.emit(call.callee, &[b, a], scope);
+            let arms: Vec<_> = found
+                .iter()
+                .map(|arm| Arm {
+                    ctor: arm.ctor,
+                    body: if arm.ctor == yes {
+                        differ_body
+                    } else {
+                        equal_body
+                    },
+                })
+                .collect();
+            let arms = self.program.terms.store_arms(&arms);
+            return Some(self.push(Expr::Match(above, arms), scope));
+        }
+        if walk::same_body_deeper(program, below, differ_body, level) && !reads_answer(equal_body) {
+            let equal = self.emit(asked.call.callee, &asked.call.operands, scope);
+            return Some(self.push(Expr::Match(equal, asked.arms), scope));
+        }
+        None
+    }
+
+    /// Where `body` asks, first thing, whether `a` equals `b`, binding the
+    /// answer at `level`, and matches on it: the question, its match's
+    /// arms, and the bodies for equal and not.
+    fn asked_equal(&self, body: Body, [a, b]: [Atom; 2], level: usize) -> Option<AskedEqual> {
+        let &[asked] = self.program.bindings(body.bindings) else {
+            return None;
+        };
+        let Expr::Match(answer, arms) = self.program.expr(body.tail) else {
+            return None;
+        };
+        let call = self.operation(self.program.expr(asked))?;
+        let Equals { yes, no } = call.operation else {
+            return None;
+        };
+        if answer.0.index() != level || (call.operands != [a, b] && call.operands != [b, a]) {
+            return None;
+        }
+        let answers = self.program.arms(arms);
+        let answer = |ctor| {
+            answers
+                .iter()
+                .find(|arm| arm.ctor == ctor)
+                .map(|arm| arm.body)
+        };
+        Some(AskedEqual {
+            call,
+            arms,
+            equal: answer(yes)?,
+            differ: answer(no)?,
+        })
+    }
+
     /// Whether `a` is below `b`, and if not whether it is `b`, is three
     /// answers, one each for below, equal and above. Where two of them
     /// agree it is one question: below or equal is not above, and above or
@@ -501,7 +590,7 @@ impl Rewrite<'_> {
         };
         let below = *below;
         if below == equality.no {
-            return Tags::Same(equality.scrutinee);
+            return rest.clone();
         }
         if below == equality.yes {
             let swapped = self.emit(call.callee, &[b, a], scope);
@@ -520,11 +609,12 @@ impl Rewrite<'_> {
         tags
     }
 
-    /// Where `tree` answers whether `a` equals `b`: what asks it, and its
-    /// answers for equal and not.
+    /// Where `tree` answers whether `a` equals `b`, as the answer itself
+    /// or turned into tags: its answers for equal and not.
     fn equality(&self, tree: &Tags, a: Atom, b: Atom) -> Option<Equality> {
-        let &Tags::Same(comparison) = tree else {
-            return None;
+        let comparison = match *tree {
+            Tags::Same(comparison) | Tags::Split(comparison, _) => comparison,
+            Tags::Leaf(_) => return None,
         };
         let BinaryCall {
             operation: Equals { yes, no },
@@ -534,10 +624,16 @@ impl Rewrite<'_> {
         else {
             return None;
         };
+        let answer = |ctor| match tree {
+            Tags::Split(_, branches) => match branches.iter().find(|&&(tag, _)| tag == ctor)? {
+                &(_, Tags::Leaf(answer)) => Some(answer),
+                _ => None,
+            },
+            _ => Some(ctor),
+        };
         ((x, y) == (a, b) || (x, y) == (b, a)).then_some(Equality {
-            scrutinee: comparison,
-            yes,
-            no,
+            yes: answer(yes)?,
+            no: answer(no)?,
         })
     }
 
@@ -653,7 +749,7 @@ impl Rewrite<'_> {
             && self.program.fields(first.ctor).is_empty()
             && rest.iter().all(|arm| {
                 self.program.fields(arm.ctor).is_empty()
-                    && crate::walk::same_body(self.program, first.body, arm.body)
+                    && walk::same_body(self.program, first.body, arm.body)
             })
         {
             return Matched::Same(first.body);

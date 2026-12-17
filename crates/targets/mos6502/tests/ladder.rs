@@ -500,9 +500,10 @@ main!(host) -> (
 
 /// Rung 15: count the bytes above the first with a lambda that captures it.
 ///
-/// By hand: 1249 cycles and 24 bytes. Faun: 11794 and 391, 9 times the
-/// cycles and 16 times the bytes. The main cost: 117 cycles a byte against
-/// 12.5: the lambda is inlined, and the loop is rung 6's.
+/// By hand: 1249 cycles and 24 bytes. Faun: 11460 and 386, 9 times the
+/// cycles and 16 times the bytes. The main cost: 114 cycles a byte against
+/// 12.5: the lambda is inlined, `byte > limit` is one comparison, and the
+/// loop is rung 6's.
 #[test]
 fn closure() {
     rung(
@@ -523,8 +524,8 @@ main!(host) -> (
 ",
         &above(99),
         47,
-        11_794,
-        391,
+        11_460,
+        386,
     );
 }
 

@@ -175,6 +175,50 @@ fn halved_sum_reads_operands_where_shifted() {
     assert_eq!(shared::status(&program), 15);
 }
 
+/// `count + left < count ⊕ right`, the right worked out last and so left
+/// in A: the comparison reads A against the left sum's byte, with no load
+/// of it over the right, and answers below, equal and above right. The one
+/// argument is the program's name.
+#[test]
+fn compares_back_against_the_byte_in_a() {
+    let (add, xor) = (Binary::Add, Binary::Xor);
+    for (left, (by, right), status) in [(4, (add, 8), 1), (7, (xor, 9), 2), (8, (add, 4), 2)] {
+        let (mut program, main) = Program::new("main");
+        let argument_count = faun_machine::programs::declare_argument_count(&mut program);
+        let exit = TARGET.routines().declare(&mut program, "exit!");
+        program.define(main, |b, _| {
+            let count = b.call_one(argument_count, &[]);
+            let count = b.convert(Class::fixed(8), count);
+            let byte = Class::fixed(8);
+            let left = b.constant(byte, left);
+            let left = b.binary_at(byte, Binary::Add, count, left);
+            let right = b.constant(byte, right);
+            let right = b.binary_at(byte, by, count, right);
+            let below = b.compare(Relation::Less, left, right);
+            let status = b.if_(
+                below,
+                &[Class::Word],
+                |b| {
+                    let one = b.constant(Class::Word, 1);
+                    b.yield_(&[one]);
+                },
+                |b| {
+                    let two = b.constant(Class::Word, 2);
+                    b.yield_(&[two]);
+                },
+            )[0];
+            b.call(exit, &[status]);
+        });
+        let code = code(&program);
+        assert!(
+            code.windows(5)
+                .any(|bytes| matches!(bytes, [0xC5, _, 0xF0, _, 0xB0] | [0xC5, _, 0x90, _, 0xF0])),
+            "{left} < {right} should compare A with the left byte"
+        );
+        assert_eq!(shared::status(&program), status, "{left} < {right}");
+    }
+}
+
 #[test]
 fn byte_arm_result_in_pair_read_in_full() {
     use faun_machine::ir::Direction;
