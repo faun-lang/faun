@@ -352,6 +352,20 @@ fn unknown_read_defaults_to_empty_row() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
+/// A type that nothing decides and whose values are only shown or compared
+/// is `[]`.
+#[test]
+fn undecided_type_shown_or_compared_is_empty_row() {
+    let package = Package::new(
+        "undecided-shown",
+        "expect [].to_str() == \"[]\"
+         expect \"${[]}\" == \"[]\"
+         expect [].reverse() == []
+         expect [[]].to_str() == \"[[]]\"",
+    );
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(4));
+}
+
 /// Ori imports `Read` from the host this way.
 ///
 /// A constructor exported without `.*` is rejected: see `refused/`.
