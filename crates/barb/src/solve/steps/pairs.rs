@@ -62,6 +62,10 @@ pub(super) fn find(calls: &[Vec<Option<Moved>>], params: usize) -> Vec<Pair> {
 }
 
 impl Pair {
+    pub(crate) const fn nonincreasing_sum(&self) -> bool {
+        self.left == 1 && self.right == 1 && self.resets.is_empty()
+    }
+
     fn of(
         calls: &[Vec<Option<Moved>>],
         first: usize,
