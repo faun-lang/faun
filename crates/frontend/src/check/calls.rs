@@ -128,7 +128,7 @@ impl Checker<'_> {
     pub(super) fn call(
         &mut self,
         module: ModuleId,
-        span: Span,
+        ExpressionSite { site, span }: ExpressionSite,
         head: &h::Expr,
         arguments: &[h::Expr],
         locals: &mut Vec<Option<Scheme>>,
@@ -142,14 +142,24 @@ impl Checker<'_> {
             argument_types.push(ty);
         }
         let resolved = self.env.infer.resolve(head_type);
+        let call = WrittenCall {
+            site,
+            span,
+            head,
+            arguments,
+            argument_types: &argument_types,
+        };
+        // A pairing function called with one argument builds a record.
+        if let (View::Function(parameters, _), h::ExprKind::Global(function)) =
+            (resolved.view(), &head.kind)
+            && parameters.len() == 3
+            && arguments.len() == 1
+            && self.pairs(resolved)
+        {
+            return self.built_record(module, call, *function);
+        }
         match resolved.view() {
             View::Function(parameters, _) if parameters.len() != arguments.len() => {
-                let call = WrittenCall {
-                    span,
-                    head,
-                    arguments,
-                    argument_types: &argument_types,
-                };
                 Err(self.miscounted_call(module, call, parameters))
             }
             // Report a mismatched argument at its own span when the callee's
@@ -293,6 +303,7 @@ impl Checker<'_> {
             head,
             arguments,
             argument_types,
+            ..
         }: WrittenCall<'_>,
         parameters: &[Ty],
     ) -> PassError {
