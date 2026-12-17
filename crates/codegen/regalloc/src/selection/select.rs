@@ -41,7 +41,8 @@ pub trait Machine: Sized {
     const SCALED_ADD: Option<Self::Extra> = None;
 
     /// Selects a call of the routine `name`, which the program does not
-    /// define.
+    /// define, at the end of `block`, and returns the block selection goes
+    /// on in: `block`, or one the routine ends in where it branches.
     ///
     /// # Errors
     /// Where the target has no instruction for the routine.
@@ -51,7 +52,7 @@ pub trait Machine: Sized {
         name: &str,
         result: Option<ValueId>,
         args: &[ValueId],
-    ) -> Result<(), String>;
+    ) -> Result<BlockId, String>;
 
     /// The base register and offset a load or store reads `base` and
     /// `offset` as, `indexed` where it adds an index register too.
@@ -748,13 +749,18 @@ impl<M: Machine> Selector<'_, M> {
     }
 
     fn block(&mut self, owner: Owner, params: &[ValueId]) -> BlockId {
+        let params: Vec<_> = params.iter().copied().map(vreg).collect();
+        self.block_of(owner, &params)
+    }
+
+    fn block_of(&mut self, owner: Owner, params: &[VReg]) -> BlockId {
         let block = BlockId::at(self.draft.blocks.len());
         for &param in params {
-            self.machine.defined(vreg(param), block, None);
+            self.machine.defined(param, block, None);
         }
         self.draft.blocks.push(BlockDraft {
             owner,
-            params: params.iter().copied().map(vreg).collect(),
+            params: params.to_vec(),
             param_specs: vec![
                 OperandSpec {
                     role: Role::Def,
@@ -777,6 +783,49 @@ impl<M: Machine> Selector<'_, M> {
     #[must_use]
     pub fn vreg(&self, value: ValueId) -> VReg {
         vreg(self.read_as(value))
+    }
+
+    /// A new virtual register `bits` wide, which no value of the program
+    /// names, for a target to compute a routine with.
+    pub fn temporary(&mut self, bits: u16) -> VReg {
+        let value = VReg::at(self.draft.widths.len());
+        self.draft.widths.push(bits);
+        value
+    }
+
+    /// From here on `value` reads as `computed`, which a routine left it
+    /// in, so that no copy is written.
+    pub fn define_as(&mut self, value: ValueId, computed: VReg) {
+        if computed != vreg(value) {
+            self.forwarded[value.index()] = Some(ValueId::at(computed.index()));
+        }
+    }
+
+    /// A new block, in the function and the loops `from` is in, whose
+    /// parameters are `params`, for a routine that branches.
+    pub fn split(&mut self, from: BlockId, params: &[VReg]) -> BlockId {
+        let owner = self.draft.blocks[from].owner;
+        let preheader = self.preheaders.get(from.index()).copied().flatten();
+        let block = self.block_of(owner, params);
+        self.set_preheader(block, preheader);
+        block
+    }
+
+    /// The offset in the current function's locals of `bytes` that a
+    /// routine may use while it runs. Each routine of a function is given
+    /// the same bytes, as none runs while another does.
+    ///
+    /// # Panics
+    /// Outside a function, where no routine is called.
+    pub fn routine_bytes(&mut self, bytes: u32) -> u32 {
+        let at = self.locals.bytes().next_multiple_of(8);
+        let function = self
+            .draft
+            .functions
+            .last_mut()
+            .expect("a routine is called within a function");
+        function.locals = function.locals.max(at + bytes);
+        at
     }
 
     fn read_as(&self, value: ValueId) -> ValueId {
@@ -811,7 +860,9 @@ impl<M: Machine> Selector<'_, M> {
         self.emit_vregs(block, opcode, result.map(vreg), &operands, immediate);
     }
 
-    fn emit_vregs(
+    /// [`Selector::emit`] over virtual registers, which a routine may have
+    /// made with [`Selector::temporary`].
+    pub fn emit_vregs(
         &mut self,
         block: BlockId,
         opcode: Opcode<M::Extra>,
@@ -879,7 +930,11 @@ impl<M: Machine> Selector<'_, M> {
         }
     }
 
-    fn terminate(&mut self, block: BlockId, terminator: Terminator<M::Reg>) {
+    /// Ends `block` with `terminator`.
+    ///
+    /// # Panics
+    /// Where `block` is already terminated.
+    pub fn terminate(&mut self, block: BlockId, terminator: Terminator<M::Reg>) {
         let slot = &mut self.draft.blocks[block].terminator;
         assert!(slot.is_none(), "a block is terminated once");
         *slot = Some(terminator);
@@ -1238,7 +1293,7 @@ impl<M: Machine> Selector<'_, M> {
                         if let Some(run) = Run::ALL.into_iter().find(|run| run.name() == name) {
                             self.emit(block, Opcode::Digits, result, args, Immediate::Run(run));
                         } else {
-                            M::external(self, block, name, result, args)?;
+                            block = M::external(self, block, name, result, args)?;
                         }
                         continue;
                     }

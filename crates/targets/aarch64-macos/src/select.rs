@@ -3,12 +3,19 @@
 //! operands must or may be, and the rewrites only it makes.
 //!
 //! Every instruction reads its operands in place and writes its result
-//! anywhere, so no operand is tied. Only calls, kernel calls and returns
+//! anywhere, so no operand is tied. Only calls, system calls and returns
 //! name registers.
+//!
+//! A system routine is selected where the program calls it, as the
+//! ordinary instructions its entry in [`crate::system::ROUTINES`] builds,
+//! around the few instructions only a routine needs: a system call, a read
+//! of the system counter, and the address where the start keeps the
+//! arguments.
 
 mod allocate;
 
 use crate::machine::Reg;
+use crate::system;
 use crate::{ARG_COUNT, WORD_BITS};
 use barb::index::{Pool, Range};
 use faun_machine::ir::{DataId, Offset, Program, ValueId, Width};
@@ -34,43 +41,51 @@ pub(crate) enum Extra {
     /// `fneg` and `fabs`, which flip or clear the sign bit of a float's
     /// pattern alone, as the standard's exclusive or and and do.
     FloatSign(Sign),
-    /// These read what the start kept in the word its immediate names.
-    ArgumentCount,
-    ArgumentArray,
-    /// Calls `kevent` to apply the changes in the bytes it is passed, with
-    /// the poller's descriptor first, and returns zero or `-errno`.
-    PollerChange,
-    /// Calls `kevent` with the poller, a timeout in milliseconds, a buffer
-    /// and its bytes, and returns the bytes the written events fill, or
-    /// `-errno`.
-    PollerWait,
-    /// Sets what a signal does, from the bytes it is passed.
-    SignalAction,
-    /// Calls `fstat64` with a descriptor and a `struct stat64` on the
-    /// stack, and returns the size it holds, or `-errno`.
-    FileSize,
-    /// Calls `select` on no descriptors with a `struct timeval` on the stack
-    /// of the seconds and microseconds it is passed, and returns zero or
-    /// `-errno`.
-    Wait,
+    /// `svc #0x80`, which makes the system call its immediate numbers with
+    /// its operands in x0 to x5. It answers in x0, sets the carry flag where
+    /// the call fails, and overwrites x0 to x5.
+    SystemCall,
+    /// `csneg`: its operand where the carry flag is clear, and its negation
+    /// where it is set, in x0, where the call answered. It directly follows
+    /// the [`Extra::SystemCall`] whose answer it reads, so it turns a failure
+    /// into `-errno`, as Linux returns it. Only moves can come between them,
+    /// and none of those touches the flags.
+    Errno,
+    /// `mrs` of a system counter register, which a program may read.
+    Counter(Counter),
+    /// The address of the two words where the start keeps the argument
+    /// count and vector.
+    Arguments,
+}
+
+/// A system counter register a program may read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Counter {
+    /// `cntvct_el0`, which counts up at a fixed frequency.
+    Ticks,
+    /// `cntfrq_el0`, the ticks in a second.
+    Frequency,
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
 pub(crate) const ADD_OFFSET: Opcode = Opcode::Target(Extra::AddOffset);
 pub(crate) const FLOAT_CONSTANT: Opcode = Opcode::Target(Extra::FloatConstant);
-pub(crate) const ARGUMENT_COUNT: Opcode = Opcode::Target(Extra::ArgumentCount);
-pub(crate) const ARGUMENT_ARRAY: Opcode = Opcode::Target(Extra::ArgumentArray);
-pub(crate) const POLLER_CHANGE: Opcode = Opcode::Target(Extra::PollerChange);
-pub(crate) const POLLER_WAIT: Opcode = Opcode::Target(Extra::PollerWait);
-pub(crate) const SIGNAL_ACTION: Opcode = Opcode::Target(Extra::SignalAction);
-pub(crate) const FILE_SIZE: Opcode = Opcode::Target(Extra::FileSize);
-pub(crate) const WAIT: Opcode = Opcode::Target(Extra::Wait);
 
 /// The selected program, and the global where the start stores the argument
 /// count and vector, present only if the program reads either.
 pub(crate) struct Selected {
     code: selection::Selected<Extra, Reg>,
-    arguments: Option<DataId>,
+    pub(crate) arguments: Option<DataId>,
+    entry: faun_regalloc::FunctionId,
+}
+
+impl Selected {
+    /// Whether it reads the words the start keeps the arguments in.
+    pub(crate) fn reads_arguments(&self) -> bool {
+        self.instructions
+            .iter()
+            .any(|inst| inst.opcode == Opcode::Target(Extra::Arguments))
+    }
 }
 
 impl core::ops::Deref for Selected {
@@ -83,10 +98,9 @@ impl core::ops::Deref for Selected {
 
 /// This target as the shared selector reads it.
 #[derive(Default)]
-struct Arm64 {
-    arguments: Option<DataId>,
+pub(crate) struct Arm64 {
     /// A block's parameter has no defining instruction.
-    definitions: rustc_hash::FxHashMap<VReg, (BlockId, Option<InstId>)>,
+    pub(crate) definitions: rustc_hash::FxHashMap<VReg, (BlockId, Option<InstId>)>,
     offset_bases: rustc_hash::FxHashMap<(VReg, i32), VReg>,
     insertions: Vec<Insertion>,
 }
@@ -119,24 +133,17 @@ impl Machine for Arm64 {
         name: &str,
         result: Option<ValueId>,
         args: &[ValueId],
-    ) -> Result<(), String> {
-        if let Some(number) = syscall_number(name) {
-            let number = Immediate::Integer(number);
-            selector.emit(block, Opcode::Syscall, result, args, number);
-            return Ok(());
-        }
-        let opcode = Opcode::performing(name)
+    ) -> Result<BlockId, String> {
+        let routine = system::find(name)
             .ok_or_else(|| format!("aarch64 has no selected call for `{name}`"))?;
-        if matches!(opcode, ARGUMENT_COUNT | ARGUMENT_ARRAY) {
-            let slot = selector
-                .machine
-                .arguments
-                .ok_or_else(|| "aarch64 kept no arguments".to_owned())?;
-            selector.emit(block, opcode, result, &[], Immediate::Data(slot));
-        } else {
-            selector.emit(block, opcode, result, args, Immediate::None);
+        let args: Vec<_> = args.iter().map(|&arg| selector.vreg(arg)).collect();
+        let mut builder = system::Builder::new(selector, block);
+        let computed = routine(&mut builder, &args);
+        let block = builder.block();
+        if let Some(result) = result {
+            selector.define_as(result, computed);
         }
-        Ok(())
+        Ok(block)
     }
 
     fn memory_base(
@@ -166,103 +173,17 @@ impl Machine for Arm64 {
 pub(crate) type Constraint = registers::Constraint<Reg>;
 pub(crate) type OperandSpec = registers::OperandSpec<Reg>;
 
-pub(crate) fn performs(routine: &str) -> bool {
-    Opcode::performing(routine).is_some() || syscall_number(routine).is_some()
-}
-
-/// What this target says of an opcode.
-trait Described: Copy {
-    fn performing(routine: &str) -> Option<Self>;
-
-    fn is_call(self) -> bool;
-
-    fn kernel_operand(self, at: usize) -> Option<Reg>;
-
-    fn result_constraint(self) -> Constraint;
-}
-
-impl Described for Opcode {
-    fn performing(routine: &str) -> Option<Self> {
-        Some(match routine {
-            "write!" => Self::WriteFd,
-            "read!" => Self::ReadFd,
-            "open!" => Self::OpenAt,
-            "close!" => Self::CloseFd,
-            "random!" => Self::Random,
-            "clock!" => Self::Clock,
-            "exit!" => Self::Exit,
-            "grow" => Self::Grow,
-            "watch!" => POLLER_CHANGE,
-            "events!" => POLLER_WAIT,
-            "signal_action!" => SIGNAL_ACTION,
-            "size!" => FILE_SIZE,
-            "wait!" => WAIT,
-            "argument_count!" => ARGUMENT_COUNT,
-            "argument_array" => ARGUMENT_ARRAY,
-            _ => return None,
-        })
-    }
-
-    fn is_call(self) -> bool {
-        matches!(
-            self,
-            Self::Call
-                | Self::WriteFd
-                | Self::ReadFd
-                | Self::OpenAt
-                | Self::CloseFd
-                | Self::Random
-                | Self::Clock
-                | Self::Exit
-                | Self::Grow
-                | Self::Syscall
-                | POLLER_CHANGE
-                | POLLER_WAIT
-                | SIGNAL_ACTION
-                | FILE_SIZE
-                | WAIT
-        )
-    }
-
-    fn kernel_operand(self, at: usize) -> Option<Reg> {
-        match (self, at) {
-            (Self::Grow, 0) => Some(Reg::x(1)),
-            (Self::Exit | Self::CloseFd | Self::Clock, 0) => Some(Reg::x(0)),
-            (Self::WriteFd | Self::ReadFd | Self::Random | Self::OpenAt | FILE_SIZE | WAIT, n)
-                if n < 4 =>
-            {
-                Some(Reg::x(u8::try_from(n).expect("below four")))
-            }
-            (Self::Syscall | POLLER_CHANGE | POLLER_WAIT | SIGNAL_ACTION, n) if n < 6 => {
-                Some(Reg::x(u8::try_from(n).expect("below six")))
-            }
-            _ => None,
+/// The register an opcode's result must be in, if any.
+const fn result_constraint(opcode: Opcode) -> Constraint {
+    match opcode {
+        Opcode::Call | Opcode::Digits | Opcode::Target(Extra::SystemCall | Extra::Errno) => {
+            Constraint::Fixed(Reg::x(0))
         }
-    }
-
-    fn result_constraint(self) -> Constraint {
-        match self {
-            Self::Call
-            | Self::WriteFd
-            | Self::ReadFd
-            | Self::OpenAt
-            | Self::CloseFd
-            | Self::Random
-            | Self::Clock
-            | Self::Grow
-            | Self::Syscall
-            | POLLER_CHANGE
-            | POLLER_WAIT
-            | SIGNAL_ACTION
-            | FILE_SIZE
-            | WAIT
-            | Self::Digits => Constraint::Fixed(Reg::x(0)),
-            _ => Constraint::Any,
-        }
+        _ => Constraint::Any,
     }
 }
 
-const GPRS: faun_regalloc::RegSet = faun_regalloc::RegSet(0x7FFF_FFFF);
+pub(crate) const GPRS: faun_regalloc::RegSet = faun_regalloc::RegSet(0x7FFF_FFFF);
 const VECTORS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF_FFFF_0000_0000);
 const SCALARS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF_FFFF_7FFF_FFFF);
 
@@ -274,19 +195,6 @@ pub(crate) fn call_clobbers() -> faun_regalloc::RegSet {
         set |= 1 << n;
     }
     faun_regalloc::RegSet(set)
-}
-
-/// The registers a kernel call is passed words in are included
-/// conservatively.
-fn kernel_clobbers() -> faun_regalloc::RegSet {
-    faun_regalloc::RegSet::of(&[
-        Reg::x(0),
-        Reg::x(1),
-        Reg::x(2),
-        Reg::x(3),
-        Reg::x(4),
-        Reg::x(5),
-    ])
 }
 
 /// Where the registers may place an instruction's operands.
@@ -304,7 +212,7 @@ impl Placed for Inst {
                 (Opcode::CallResult, Immediate::Integer(place)) => {
                     Constraint::Fixed(*RESULT_REGISTERS.get(usize::try_from(place).ok()?)?)
                 }
-                _ => self.opcode.result_constraint(),
+                _ => result_constraint(self.opcode),
             };
             return Some(OperandSpec {
                 role: Role::Def,
@@ -316,7 +224,7 @@ impl Placed for Inst {
         let use_at = at.checked_sub(def)?;
         let constraint = match self.opcode {
             Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
-            op if let Some(reg) = op.kernel_operand(use_at) => Constraint::Fixed(reg),
+            Opcode::Target(Extra::SystemCall) => Constraint::Fixed(system::argument(use_at)),
             _ => Constraint::Any,
         };
         // Every use is early because a result written before every operand
@@ -372,7 +280,7 @@ impl Placed for Inst {
         match self.opcode {
             Opcode::Call => call_clobbers(),
             Opcode::Digits => faun_regalloc::RegSet::of(&(0..8).map(Reg::x).collect::<Vec<_>>()),
-            op if op.is_call() => kernel_clobbers(),
+            Opcode::Target(Extra::SystemCall) => faun_regalloc::RegSet::of(&system::KERNEL),
             _ => faun_regalloc::RegSet::EMPTY,
         }
     }
@@ -412,19 +320,23 @@ struct Insertion {
     inst: InstId,
 }
 
-pub(crate) fn select_and_allocate(
-    source: &Program,
-    arguments: Option<DataId>,
-) -> Result<crate::machine::Allocated, String> {
-    let machine = Arm64 {
-        arguments,
-        ..Arm64::default()
-    };
-    let selected = Selected {
-        code: selection::select(source, machine)?.selected,
-        arguments,
-    };
-    allocate::allocate(&selected, owner_of(source.entry()))
+/// Selects `source`, whose arguments the start keeps nowhere yet: see
+/// [`Selected::reads_arguments`].
+pub(crate) fn select(source: &Program) -> Result<Selected, String> {
+    Ok(Selected {
+        code: selection::select(source, Arm64::default())?.selected,
+        arguments: None,
+        entry: owner_of(source.entry()),
+    })
+}
+
+pub(crate) fn allocate(selected: &Selected) -> Result<crate::machine::Allocated, String> {
+    allocate::allocate(selected, selected.entry)
+}
+
+#[cfg(test)]
+pub(crate) fn select_and_allocate(source: &Program) -> Result<crate::machine::Allocated, String> {
+    allocate(&select(source)?)
 }
 
 fn insert_offset_bases(selector: &mut Selector<'_, Arm64>) {
@@ -631,20 +543,6 @@ fn offset_base(
     (sum, Offset::Bytes(0))
 }
 
-fn syscall_number(name: &str) -> Option<u64> {
-    Some(match name {
-        "socket!" => 97,
-        "accept_from!" => 30,
-        "bind!" => 104,
-        "option!" => 105,
-        "listen!" => 106,
-        "control!" => 92,
-        "poller!" => 362,
-        "write_pieces!" => 121,
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod division_tests {
     use faun_machine::ir::{Binary, Class, Offset, Program, Width};
@@ -667,7 +565,7 @@ mod division_tests {
             b.ret(&[sum]);
         });
         let prepared = Aarch64Macos.prepare(&program).unwrap();
-        let selected = select_and_allocate(&prepared, None).unwrap();
+        let selected = select_and_allocate(&prepared).unwrap();
         let instructions = selected.instructions();
         let high_products = instructions
             .iter()
@@ -691,7 +589,7 @@ mod select_tests {
     #[test]
     fn chooses_with_csel() {
         for (name, program, _) in selects::narrow() {
-            let allocated = super::select_and_allocate(&program, None).unwrap();
+            let allocated = super::select_and_allocate(&program).unwrap();
             let selects = allocated
                 .instructions()
                 .iter()
@@ -724,7 +622,7 @@ mod select_tests {
                 b.store(Width::Word, at, Offset::Bytes(0), value);
                 b.ret(&[value]);
             });
-            let allocated = super::select_and_allocate(&program, None).unwrap();
+            let allocated = super::select_and_allocate(&program).unwrap();
             let stores: Vec<_> = allocated
                 .instructions()
                 .iter()
@@ -758,7 +656,7 @@ mod frame_tests {
             frames::returns_what_a_borrower_returns(),
             frames::passes_on_a_borrowed_slot(),
         ] {
-            let allocated = super::select_and_allocate(&program, None).unwrap();
+            let allocated = super::select_and_allocate(&program).unwrap();
             let insts = allocated.instructions();
             let calls = insts
                 .iter()
@@ -817,7 +715,7 @@ mod float_sign_tests {
                 let results = b.call(signs, &[one, one]);
                 b.ret(&results[..1]);
             });
-            let allocated = super::select_and_allocate(&program, None).unwrap();
+            let allocated = super::select_and_allocate(&program).unwrap();
             let count = |wanted: FloatOp| {
                 allocated
                     .instructions()

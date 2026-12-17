@@ -14,8 +14,13 @@ target/release/faun build --target aarch64-macos examples/hello.fn -o target/hel
 - Every instruction reads its operands where they are and writes its
   result anywhere, so no operand is tied to a register. Only calls, system
   calls and returns name registers.
+- Each system routine is an entry of the table in
+  [src/system/mod.rs](src/system/mod.rs), which builds it where the program
+  calls it, during selection, from ordinary instructions around a system
+  call. Registers are then allocated for it as for any code.
 - Darwin reports a failed call by setting the carry, with the error's
-  number in x0. The target turns that into `-errno`, as Linux returns.
+  number in x0. A `csneg` after the call turns that into `-errno`, as Linux
+  returns.
 - The monotonic clock is the system counter over its frequency, read
   without a system call. Sleeping is a loop in Faun that calls `select` on
   nothing until the clock passes the deadline.
