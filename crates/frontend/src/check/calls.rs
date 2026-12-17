@@ -177,7 +177,8 @@ impl Checker<'_> {
                             types: &argument_types,
                             parameters,
                         };
-                        self.argument_mismatch(module, error, passed, at)
+                        let error = self.argument_mismatch(module, error, passed, at);
+                        self.passed_to_reader(error, callee, passed, at, result)
                     })?;
                 }
                 Ok(result)
@@ -233,6 +234,83 @@ impl Checker<'_> {
             last.at + 1
         );
         self.point_at_callee(error, module, callee, label)
+    }
+
+    /// A declared type passed where an unsigned definition's field reads
+    /// made the parameter a record. A definition that returns a record
+    /// built from the one passed, as an update does, would not take the
+    /// type with a signature either.
+    fn passed_to_reader(
+        &self,
+        error: PassError,
+        callee: Callee,
+        PassedArguments {
+            types, parameters, ..
+        }: PassedArguments<'_>,
+        at: usize,
+        result: Ty,
+    ) -> PassError {
+        let Some(definition) = callee.definition.filter(|name| self.is_unsigned(*name)) else {
+            return error;
+        };
+        let View::Named(owner, _) = self.env.infer.resolve(types[at]).view() else {
+            return error;
+        };
+        let View::Record(read, Some(rest)) = self.env.infer.resolve(parameters[at]).view() else {
+            return error;
+        };
+        let returned = free_variables(self.env.infer.resolve(result));
+        if free_variables(self.env.infer.resolve(rest))
+            .iter()
+            .any(|variable| returned.contains(variable))
+        {
+            return error;
+        }
+        let Some(fields) = self.wrapper_fields(owner) else {
+            return error;
+        };
+        if !read.iter().all(|(name, _)| fields.contains(name)) {
+            return error;
+        }
+        let name = self.symbols.spelling(definition);
+        let owner = self.symbols.spelling(owner);
+        let written: Vec<&str> = (0..parameters.len())
+            .map(|other| if other == at { owner } else { "_" })
+            .collect();
+        let parameters = match written.as_slice() {
+            [one] => (*one).to_owned(),
+            all => format!("({})", all.join(", ")),
+        };
+        let arrow = match Arrow::of_name(name) {
+            Arrow::Pure => "->",
+            Arrow::Effect => "=>",
+        };
+        error
+            .note(format!(
+                "`{name}` reads fields of a record, and a `{owner}` is not a record"
+            ))
+            .help(format!(
+                "give `{name}` a signature naming the type, `{name} : {parameters} {arrow} _`, or read the field where the type is known and pass it"
+            ))
+    }
+
+    fn is_unsigned(&self, definition: Symbol) -> bool {
+        self.program
+            .functions
+            .iter()
+            .any(|function| function.name == definition && function.signature.is_none())
+    }
+
+    /// The fields of the record a wrapper type holds.
+    fn wrapper_fields(&self, owner: Symbol) -> Option<Vec<Symbol>> {
+        let constructor = self.declaration(owner)?.wrapper.as_ref()?.constructor;
+        let View::Function(fields, _) = self.env.constructors.get(&constructor)?.ty.view() else {
+            return None;
+        };
+        fields.iter().find_map(|field| match field.view() {
+            View::Record(fields, None) => Some(fields.iter().map(|(name, _)| *name).collect()),
+            _ => None,
+        })
     }
 
     /// Say what is wrong with the argument at `at`, if anything is.

@@ -682,9 +682,8 @@ fn reads_and_copies_fields_of_a_type_exported_with_its_constructors() {
          count(counter) -> counter.count\n\
          copied : Counter -> {count: Nat, step: Nat}\n\
          copied(Counter(fields)) -> {count: 1, *fields}\n\
-         read(value) -> value.step\n\
          step : Counter -> Nat\n\
-         step(counter) -> read(counter)\n",
+         step(counter) -> counter.step\n",
     ));
 }
 

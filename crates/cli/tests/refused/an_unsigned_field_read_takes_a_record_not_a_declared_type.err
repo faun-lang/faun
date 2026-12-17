@@ -1,0 +1,15 @@
+error: mismatched types
+  --> an_unsigned_field_read_takes_a_record_not_a_declared_type.fn:10:40
+   |
+7  | x_of(v) -> v.x
+   | -------------- function defined here
+...
+10 | main!(host) -> host.exit!(U8.wrap(x_of(Point.of(1, 2))))
+   |                                   ---- ^^^^^^^^^^^^^^ expected one type, found another
+   |                                   |
+   |                                   this function needs another type
+   |
+   = note: expected `{x: _, *}`
+              found `Point`
+   = note: `x_of` reads fields of a record, and a `Point` is not a record
+   = help: give `x_of` a signature naming the type, `x_of : Point -> _`, or read the field where the type is known and pass it
