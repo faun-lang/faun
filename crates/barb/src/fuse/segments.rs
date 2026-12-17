@@ -1,0 +1,239 @@
+//! A walk can emit a whole segment at a time. Reversing each segment
+//! onto the accumulator and reversing once at the end concatenates them
+//! in order. Feed each segment to the same fold, carrying its answer
+//! across boundaries. This requires the empty arm to return the state
+//! unchanged and each step to preserve every other fold argument.
+
+use super::{
+    Arm, Atom, Body, Deferred, Expr, FnId, Fusion, Local, OriginalCall, Pair, Producer, Scope, but,
+    copy, walk, walked,
+};
+use crate::Range;
+
+#[derive(Clone, Copy)]
+pub(super) struct Segments {
+    pub(super) outer: Producer,
+    arms: Range,
+    step: Arm,
+    inner: FnId,
+    args: Range,
+    producer: Producer,
+}
+
+fn local(i: usize) -> Atom {
+    Atom(Local::at(i))
+}
+
+impl Fusion<'_> {
+    pub(super) fn segments(&mut self, id: FnId) -> Option<Segments> {
+        if let Some(&known) = self.segments.get(&id) {
+            return known;
+        }
+        let found = self.find_segments(id);
+        self.segments.insert(id, found);
+        found
+    }
+
+    fn find_segments(&mut self, id: FnId) -> Option<Segments> {
+        if !self.takes_part(id) {
+            return None;
+        }
+        let p = &*self.program;
+
+        let walk::TopMatch {
+            subject: list,
+            arms,
+        } = walk::top_match(p, p.function(id).body()?)?;
+        let input = walked(p, p.params(id)[list])?;
+        let [end, step] = walk::split_arms(p, arms, input.empty, input.push)?;
+        let (reverse, acc) = self.reversed_end(id, end.body)?;
+        if acc == list {
+            return None;
+        }
+        let outer = Producer {
+            list,
+            acc,
+            exact: false,
+        };
+        let (inner, args, producer) = self.segment(id, reverse, acc, step)?;
+        Some(Segments {
+            outer,
+            arms,
+            step,
+            inner,
+            args,
+            producer,
+        })
+    }
+
+    fn reversed_end(&self, id: FnId, end: Body) -> Option<(FnId, usize)> {
+        let p = &*self.program;
+        let arity = p.params(id).len();
+        let Expr::Call(reverse, args) = p.expr(end.tail) else {
+            return None;
+        };
+        if !self.reversal(reverse) {
+            return None;
+        }
+        let &[Atom(acc), onto] = p.atoms(args) else {
+            return None;
+        };
+        let acc = acc.index();
+        let &[nil] = p.bindings(end.bindings) else {
+            return None;
+        };
+        let output = crate::sequence::sequence(p, p.function(id).result)?;
+        if acc >= arity || onto != local(arity) || p.constructor_of(nil) != Some(output.empty) {
+            return None;
+        }
+        Some((reverse, acc))
+    }
+
+    fn segment(
+        &mut self,
+        id: FnId,
+        reverse: FnId,
+        acc: usize,
+        step: Arm,
+    ) -> Option<(FnId, Range, Producer)> {
+        let p = &*self.program;
+        let arity = p.params(id).len();
+        let base = arity + p.fields(step.ctor).len();
+        let body = step.body;
+        let [prefix @ .., inner_call, join] = p.bindings(body.bindings) else {
+            return None;
+        };
+        let Expr::Call(f, again) = p.expr(body.tail) else {
+            return None;
+        };
+        let Expr::Call(r, joined) = p.expr(*join) else {
+            return None;
+        };
+        let segment = base + prefix.len();
+        if f != id
+            || r != reverse
+            || p.atoms(joined) != [local(segment), local(acc)]
+            || p.atoms(again)[acc] != local(segment + 1)
+            || self.reads(body, acc) != 1
+            || self.reads_after(body, base, segment) != 1
+            || self.reads_after(body, base, segment + 1) != 1
+        {
+            return None;
+        }
+        let Expr::Call(inner, args) = p.expr(*inner_call) else {
+            return None;
+        };
+        let producer = self.seeded(inner, body, base, |p, i| p.atoms(args)[i])?;
+        Some((inner, args, producer))
+    }
+
+    pub(super) fn reads_segments(
+        &mut self,
+        call: &Deferred,
+        body: Body,
+        base: usize,
+        level: usize,
+    ) -> bool {
+        let Some(s) = self.segments(call.callee) else {
+            return false;
+        };
+        let p = &*self.program;
+        let Some(seed) = walk::bound(p, body, base, call.written[s.outer.acc].0.index()) else {
+            return false;
+        };
+        let empty = crate::sequence::sequence(p, p.function(call.callee).result)
+            .unwrap()
+            .empty;
+        if p.constructor_of(seed) != Some(empty) || self.reads_after(body, base, level) != 1 {
+            return false;
+        }
+        let reader = p.bindings(body.bindings)[level + 1 - base..]
+            .iter()
+            .chain([&body.tail])
+            .find_map(|&e| match p.expr(e) {
+                Expr::Call(f, args) if p.atoms(args).first() == Some(&local(level)) => Some(f),
+                _ => None,
+            });
+        reader.is_some_and(|id| self.fold_state(id).is_some())
+    }
+
+    fn fold_state(&mut self, id: FnId) -> Option<usize> {
+        let step = self.fold(id)?.step;
+        let p = &*self.program;
+        let Expr::Atom(Atom(state)) = p.expr(step.empty.tail) else {
+            return None;
+        };
+        let state = state.index();
+        if state == 0
+            || state >= p.params(id).len()
+            || p.bindings(step.empty.bindings)
+                .iter()
+                .any(|&e| !matches!(p.expr(e), Expr::Con(..) | Expr::Static(_)))
+        {
+            return None;
+        }
+        walk::tails(p, step.item.tail, &mut |e| {
+            let Expr::Call(_, args) = p.expr(e) else {
+                return false;
+            };
+            p.atoms(args)
+                .iter()
+                .enumerate()
+                .all(|(i, &a)| i == 0 || i == state || a == local(i))
+        })
+        .then_some(state)
+    }
+
+    pub(super) fn join_segments(&mut self, producer: FnId, pair: &Pair) {
+        let s = self.segments[&producer].expect("a segmented producer");
+        let state = self.fold_state(pair.consumer).expect("an exhaustive fold");
+        let mut arms = self.program.arms(s.arms).to_vec();
+        for arm in &mut arms {
+            arm.body = if arm.ctor == s.step.ctor {
+                self.segment_step(pair, s, state)
+            } else {
+                let tail = self.program.terms.push(Expr::Atom(pair.c_locals[state]));
+                self.program.terms.store_body(&[], tail)
+            };
+        }
+        let arms = self.program.terms.store_arms(&arms);
+        let tail = self
+            .program
+            .terms
+            .push(Expr::Match(pair.p_locals[pair.list], arms));
+        let body = self.program.terms.store_body(&[], tail);
+        self.program.replace_body(pair.id, body);
+    }
+
+    fn segment_step(&mut self, pair: &Pair, s: Segments, state: usize) -> Body {
+        let body = s.step.body;
+        let fields = self.program.fields(s.step.ctor).len();
+        let mut scope = Scope::at(pair.arity + fields);
+        let mut locals = pair.p_locals.clone();
+        locals.extend((pair.arity..scope.level).map(local));
+        let bindings = self.program.bindings(body.bindings).to_vec();
+        for &e in &bindings[..bindings.len() - 2] {
+            locals.push(copy::expr(self.program, e, &locals, &mut scope, None));
+        }
+        let source = OriginalCall::mapped(s.inner, self.program.atoms(s.args), &locals);
+        let mut reader = OriginalCall {
+            callee: pair.consumer,
+            args: pair.c_locals.clone(),
+        };
+        let combined = self.combine(&source, s.producer, &reader, 0, &mut scope);
+        reader.args[state] = combined.emit(self.program, &mut scope);
+        let Expr::Call(_, again) = self.program.expr(body.tail) else {
+            unreachable!()
+        };
+        let args = but(self.program.atoms(again), pair.acc)
+            .map(|a| locals[a.0.index()])
+            .chain(but(&reader.args, 0))
+            .collect();
+        let result = OriginalCall {
+            callee: pair.id,
+            args,
+        }
+        .emit(self.program, &mut scope);
+        copy::close(self.program, scope, result)
+    }
+}
