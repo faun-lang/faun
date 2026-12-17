@@ -1,11 +1,13 @@
 //! Pairs of selected instructions that `AArch64` does in one, where the first
-//! has no reader but the second: a product added or subtracted.
+//! has no reader but the second: a product added or subtracted, and a
+//! choice on one bit.
 //!
 //! Each pair must be in one block, so that the instruction left keeps its
 //! place in or out of a loop.
 
 use super::{Arm64, BlockId, Extra, Inst, InstId, Opcode, Terminator, VReg};
 use crate::machine::{ProductOp, RegisterWidth, add_immediate, mask};
+use faun_machine::ir::Direction;
 use faun_regalloc::selection::{Draft, Immediate, Selector, append};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -82,6 +84,49 @@ pub(super) fn products(selector: &mut Selector<'_, Arm64>) {
     }
 }
 
+/// A choice on one bit of a value, which only the choice reads, becomes
+/// `tst` of that bit and `csel`: a sign extracted by a shift, a bit kept
+/// by a mask, or the low bit a conversion keeps.
+pub(super) fn bit_selects(selector: &mut Selector<'_, Arm64>) {
+    let reads = reads(selector);
+    let constants = constants(selector);
+    let draft = &mut selector.draft;
+    for at in 0..draft.blocks.len() {
+        let block = BlockId::at(at);
+        let mut bits = FxHashMap::<VReg, (InstId, VReg, u64)>::default();
+        let mut folded = FxHashSet::<InstId>::default();
+        for id in draft.blocks[block].instructions.clone() {
+            let inst = draft.instructions[id];
+            let operands = &draft.operands[inst.operands.range()];
+            if inst.opcode == Opcode::Select && inst.immediate == Immediate::None {
+                let Some(&(extract, source, bit)) = bits.get(&operands[0]) else {
+                    continue;
+                };
+                let (then, otherwise) = (operands[1], operands[2]);
+                draft.instructions[id] = Inst {
+                    opcode: Opcode::Target(Extra::SelectBit),
+                    result: inst.result,
+                    operands: append(&mut draft.operands, &[source, then, otherwise]),
+                    immediate: Immediate::Integer(bit),
+                };
+                folded.insert(extract);
+                continue;
+            }
+            let Some(result) = inst.result.filter(|result| reads[result.index()] == 1) else {
+                continue;
+            };
+            if let Some(bit) = one_bit(inst, operands, &constants) {
+                bits.insert(result, (id, operands[0], bit));
+            }
+        }
+        if !folded.is_empty() {
+            draft.blocks[block]
+                .instructions
+                .retain(|id| !folded.contains(id));
+        }
+    }
+}
+
 fn multiply_add(
     draft: &mut Draft<Extra, crate::machine::Reg>,
     opcode: Opcode,
@@ -100,6 +145,29 @@ fn multiply_add(
         result: Some(result),
         operands: append(&mut draft.operands, &[first, second, addend]),
         immediate: Immediate::Bits(bits),
+    }
+}
+
+/// The one bit of its first operand that `inst` keeps, in place, if it
+/// keeps one alone.
+fn one_bit(inst: Inst, operands: &[VReg], constants: &[Option<u64>]) -> Option<u64> {
+    let sign = 1 << 63;
+    match (inst.opcode, inst.immediate) {
+        // A shift by 32 or more shifts the whole register, so the sign is
+        // all that is left of it, as of a shift by a register.
+        (
+            Opcode::Shift,
+            Immediate::Shift {
+                direction: Direction::Down,
+                by: 63,
+                ..
+            },
+        ) => Some(sign),
+        (Opcode::ShiftDown, _) => (constants[operands[1].index()] == Some(63)).then_some(sign),
+        (Opcode::And, Immediate::Bits(width)) => constants[operands[1].index()]
+            .filter(|&number| number.is_power_of_two() && (width >= 64 || number < 1 << width)),
+        (Opcode::Convert, Immediate::Bits(1)) => Some(1),
+        _ => None,
     }
 }
 
@@ -162,9 +230,9 @@ fn constants(selector: &Selector<'_, Arm64>) -> Vec<Option<u64>> {
 
 #[cfg(test)]
 mod tests {
-    use crate::machine::{FloatOp, Inst, ProductOp, Reg};
+    use crate::machine::{Alu, FloatOp, Inst, ProductOp, Reg};
     use barb::float::{Float, Format, Operation};
-    use faun_machine::ir::{Binary, Class, Program};
+    use faun_machine::ir::{Binary, Class, Direction, Program, Relation};
 
     /// What `body` selects to, as the one function `main` calls with three
     /// words.
@@ -265,5 +333,67 @@ mod tests {
                 "{format:?}: {instructions:?}"
             );
         }
+    }
+
+    /// A choice on the sign, by either shift, or on one masked bit, tests
+    /// that bit in place; a choice on two bits still compares.
+    #[test]
+    fn chooses_on_one_bit_with_tst() {
+        let instructions = selected(4, |b, args| {
+            let [x, y, z] = [args[0], args[1], args[2]];
+            let sixty_three = b.constant(Class::Word, 63);
+            let sign = b.binary(Binary::ShiftDown, x, sixty_three);
+            let by_sign = b.select(sign, y, z);
+            let sign = b.shift(Class::Word, Direction::Down, y, 63);
+            let by_shifted_sign = b.select(sign, x, z);
+            let eight = b.constant(Class::Word, 8);
+            let bit = b.binary(Binary::And, z, eight);
+            let by_bit = b.select(bit, x, y);
+            let two_bits = b.shift(Class::Word, Direction::Down, x, 62);
+            let by_two_bits = b.select(two_bits, y, z);
+            b.ret(&[by_sign, by_shifted_sign, by_bit, by_two_bits]);
+        });
+        let tests: Vec<u64> = instructions
+            .iter()
+            .filter_map(|inst| match inst {
+                Inst::LogicImm {
+                    op: Alu::Ands,
+                    dst: Reg::ZR,
+                    imm,
+                    ..
+                } => Some(*imm),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tests, [1 << 63, 1 << 63, 8], "{instructions:?}");
+        let selects = instructions
+            .iter()
+            .filter(|inst| matches!(inst, Inst::Select { .. }))
+            .count();
+        assert_eq!(selects, 4, "{instructions:?}");
+    }
+
+    /// A branch on whether the low bit is clear, which compares the bit
+    /// with a constant that writes nothing, is `tbz` of the source.
+    #[test]
+    fn branches_on_a_compared_bit_with_tbz() {
+        let instructions = selected(1, |b, args| {
+            let bit = b.convert(Class::fixed(1), args[0]);
+            let zero = b.constant(Class::fixed(1), 0);
+            let clear = b.compare(Relation::Equal, bit, zero);
+            b.if_(clear, &[], |b| b.ret(&[args[1]]), |b| b.ret(&[args[2]]));
+        });
+        assert!(
+            instructions
+                .iter()
+                .any(|inst| matches!(inst, Inst::TestBit { bit: 0, .. })),
+            "{instructions:?}"
+        );
+        assert!(
+            !instructions
+                .iter()
+                .any(|inst| matches!(inst, Inst::Bitfield { .. } | Inst::JumpZero { .. })),
+            "{instructions:?}"
+        );
     }
 }
