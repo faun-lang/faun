@@ -68,6 +68,13 @@ What moved the 6502 most, for whoever works on it next:
 - **A call passes up to sixteen arguments in pairs of their own.** With
   four, a cell for the rest cost 6% of the suite's cycles, and inflate
   did not fit the machine.
+- **A frame at a fixed address where nothing recurs.** A function no
+  cycle of calls reaches again has one call live at most, so its frame
+  lies in the zero page past every frame a chain of calls to it holds,
+  and its slots are pairs. In `tests/ladder.rs` that took two thirds or
+  more of the cycles from the rungs without a loop, and a third to a
+  half of every rung's bytes. Loops gained little: their slots were
+  already copied to pairs around them.
 - **Reading small programs side by side** found what the suite's totals
   did not: a byte less one computed in sixteen bits, routines nothing
   calls written into the image, and code after a jump that nothing
@@ -95,9 +102,9 @@ What costs most now:
   `X` alone.
 - **A field changed down one arm of a branch** is copied to where the
   branch answers, where the unchanged one could give up its place.
-- **A function keeps what a call outlives in its frame**, even where the
-  call is down an arm seldom taken: the walk over sixteen records spends
-  950 cycles a frame around its loop so.
+- **A function that calls itself keeps what a call outlives in its
+  frame on the stack**, reached through `FP`, even where the call is down
+  an arm seldom taken. One that never does keeps it in the zero page.
 - **A count kept in a place** is read from it and written back each turn,
   where `X` could hold it.
 - **A small list built each turn** costs 5,300 cycles, nearly all of it
