@@ -137,13 +137,13 @@ fn float_wrapper_costs_nothing() {
         wrapped: Spelling {
             declaration: "Celsius : [Celsius(F64)]",
             item: "Celsius",
-            build: "Celsius(F64.of_nat(i))",
+            build: "Celsius(F64.round_of_nat(i))",
             read: "|Celsius(m)| m.to_bits().to_nat() % 1000",
         },
         bare: Spelling {
             declaration: "",
             item: "F64",
-            build: "F64.of_nat(i)",
+            build: "F64.round_of_nat(i)",
             read: "|m| m.to_bits().to_nat() % 1000",
         },
     };

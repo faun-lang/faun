@@ -39,7 +39,7 @@ orbit(x, y, re, im, left) -> (
 )
 
 coordinate : (Nat, Nat, F64) -> F64
-coordinate(at, n, low) -> 2.0 * F64.of_nat(at) / F64.of_nat(n) - low
+coordinate(at, n, low) -> 2.0 * F64.round_of_nat(at) / F64.round_of_nat(n) - low
 
 # Build each PBM byte from its most significant bit. The last byte
 # shifts in zeroes for positions past the end of the row.
