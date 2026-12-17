@@ -42,7 +42,7 @@ independent of Barb.
 ## What the programs need
 
 The Are We Fast Yet, plb2, Koka and Lean ports in the examples repository
-read lists and maps by key at 47 places besides `host.args`. Sorted by why the
+read lists and maps by key at 47 places besides `host.args()`. Sorted by why the
 index is valid:
 
 | Why the index is valid                                        | Sites |

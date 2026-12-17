@@ -62,20 +62,20 @@ number(text) -> Nat.from_str(text).map_err(|_| NotPam)
 
 main! : Host => []
 main!(host) -> (
-  args = host.args.drop(1).try_map(Str.from_utf8).err_as(Usage)
+  args = host.args().drop(1).try_map(Str.from_utf8).err_as(Usage)
   asked = args.and_then(|flags| options_of(flags, {level: Level.default, filter: Adaptive}))
   asked is Ok(options) else return (
-    _ = host.stderr.write_all!("${usage}\n".to_utf8())
+    _ = host.stderr().write_all!("${usage}\n".to_utf8())
     host.exit!(2)
   )
-  read = host.stdin.read_to_end!()
+  read = host.stdin().read_to_end!()
   read is Ok(input) else return host.exit!(1)
   encoded = image_of(input).map_ok(|image| encode_with(image.reduced(), options))
   encoded is Ok(file) else return (
-    _ = host.stderr.write_all!("topng: ${encoded}\n".to_utf8())
+    _ = host.stderr().write_all!("topng: ${encoded}\n".to_utf8())
     host.exit!(1)
   )
-  wrote = host.stdout.write_all!(file)
+  wrote = host.stdout().write_all!(file)
   host.exit!(if wrote.is_ok() then 0 else 1)
 )
 

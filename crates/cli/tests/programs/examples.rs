@@ -78,9 +78,9 @@ fn streams_return_count_or_error() {
 
          main! : Host => []
          main!(host) -> (
-           read = host.stdin.read_to_str!()
+           read = host.stdin().read_to_str!()
            text = read.ok_or(\"unreadable\")
-           wrote = host.stdout.write_all!(text.to_utf8())
+           wrote = host.stdout().write_all!(text.to_utf8())
            host.exit!(U8.wrap(status(wrote)))
          )
 
@@ -135,9 +135,9 @@ fn helper_takes_stream_or_fake() {
 
          main! : Host => []
          main!(host) -> (
-           a = say!(host.stdout, \"a\")
+           a = say!(host.stdout(), \"a\")
            b = say!(Marked(host, 9), \"b\")
-           c = shout!(host.stdout, \"c\")
+           c = shout!(host.stdout(), \"c\")
            d = shout!(Marked(host, 9), \"d\")
            full = say!(Marked(host, 1), \"too long\")
            host.exit!(if full == Err(Full) & a == Ok(1) & d == Ok(2) then 0 else 1)
@@ -362,7 +362,7 @@ fn diverging_five_argument_call() {
         "never-five",
         "count! : (Host, U16, U16, U16, U16, U16) => []
          count!(host, a, b, c, d, e) -> (
-           read = host.stdin.read!(4)
+           read = host.stdin().read!(4)
            read is Ok(chunk) else return host.exit!(1)
            if chunk is Data(bytes) then count!(host, b, c, d, e, a + U16.wrap(bytes.len()))
            else (
@@ -396,7 +396,7 @@ fn arm_byte_prints_unchanged() {
         "arm-byte",
         "main! : Host => []
          main!(host) -> (
-           n = host.args.len() * 4030 + 1
+           n = host.args().len() * 4030 + 1
            bits = U64.wrap(n % 512).shift_left(n % 32)
            kept = if n % 32 < 23 then bits else bits.shift_right(32)
            host.println!(kept.to_nat().to_str())
@@ -464,7 +464,7 @@ fn write_shift_program(name: &str, width: u32) -> String {
 
          main! : Host => []
          main!(host) -> (
-           x = host.args.len() * 0x8421842184218421
+           x = host.args().len() * 0x8421842184218421
            w = {one}
            top = w << {last}
            host.println!([
@@ -478,7 +478,7 @@ fn write_shift_program(name: &str, width: u32) -> String {
            host.exit!(0)
          )",
         x = of("x"),
-        one = of("host.args.len()"),
+        one = of("host.args().len()"),
         last = width - 1,
         nat = if name == "Nat" { "w" } else { "w.to_nat()" },
     )
@@ -499,7 +499,7 @@ fn records_sort_by_key_or_cmp() {
 
          main! : Host => []
          main!(host) -> (
-           n = 8 + host.args.len()
+           n = 8 + host.args().len()
            keyed = items(n).sort_on(|r| r.score).map(|r| r.id)
            written = items(n).map(|r| Item(r)).sort().map(|Item(r)| r.id)
            host.println!(\"${keyed} ${written == keyed}\")
@@ -538,7 +538,7 @@ fn reports_stack_overflow() {
          again(Succ(n)) -> again(n) * 3 % 7 + 1
 
          main!(host) -> (
-           host.println!(again(10000000 + host.args.len()).to_str())
+           host.println!(again(10000000 + host.args().len()).to_str())
            host.exit!(0)
          )",
     );
@@ -922,7 +922,7 @@ fn open_returns_error_kind() {
 
          main! : Host => []
          main!(host) -> (
-           status = met!(host.files)
+           status = met!(host.files())
            host.exit!(U8.wrap(status))
          )
 
@@ -973,10 +973,10 @@ fn entropy_draws_exact_count() {
 
          main! : Host => []
          main!(host) -> (
-           none = host.entropy.bytes!(0)
-           a = host.entropy.bytes!(32)
-           b = host.entropy.bytes!(32)
-           big = host.entropy.bytes!(100000)
+           none = host.entropy().bytes!(0)
+           a = host.entropy().bytes!(32)
+           b = host.entropy().bytes!(32)
+           big = host.entropy().bytes!(100000)
            printed = host.println!(\"${a}\")
            host.exit!(checked(none, a, b, big))
          )
@@ -1055,9 +1055,9 @@ fn monotonic_clock_never_decreases() {
 
          main! : Host => []
          main!(host) -> (
-           first = host.monotonic.now!()
-           second = host.monotonic.now!()
-           third = host.monotonic.now!()
+           first = host.monotonic().now!()
+           second = host.monotonic().now!()
+           third = host.monotonic().now!()
            ordered = first <= second & second <= third
            measured = second.since(first) >= Duration.zero & first.since(third) <= Duration.zero
            printed = host.println!(\"${third.since(first)}\")
@@ -1096,7 +1096,7 @@ fn wall_clock_returns_time() {
 
          main! : Host => []
          main!(host) -> (
-           now = host.wall_clock.now!()
+           now = host.wall_clock().now!()
            printed = host.println!(\"${now.unix_secs()} ${now}\")
            host.exit!(0)
          )",
@@ -1142,7 +1142,7 @@ fn sleep_never_wakes_early() {
 
          main! : Host => []
          main!(host) -> (
-           clock = host.monotonic
+           clock = host.monotonic()
            start = clock.now!()
            slept = clock.sleep!(Duration.of_millis(20))
            after = clock.now!()
@@ -1187,8 +1187,8 @@ fn effect_calls_callback_in_order() {
 
          main! : Host => []
          main!(host) -> (
-           walked = [\"one\", \"two\"].each!(|word| shout!(host.stdout, word))
-           again = twice!(host.stdout, \"three\", shout!)
+           walked = [\"one\", \"two\"].each!(|word| shout!(host.stdout(), word))
+           again = twice!(host.stdout(), \"three\", shout!)
            host.exit!(0)
          )",
     );
@@ -1211,7 +1211,7 @@ fn push_after_dropping_past_end() {
         "drop-past-end",
         "main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           n = host.args().len()
            left = [n].drop(300).drop(100)
            pushed = [n + 4, n + 5, *left]
            host.println!(\"${pushed.fold(0, |total, x| total * 100 + x) - n * 101}\")
@@ -1246,12 +1246,12 @@ fn constant_division_and_equality() {
 
          main! : Host => []
          main!(host) -> (
-           count = host.args.len() * 300
+           count = host.args().len() * 300
            small = List.range(count).all(|n| whole(n % 300))
            large = List.range(count).all(|n| whole(n * 1000003))
            same = List.range(count).count(|n| bytes.get(n % 5) == Ok('b'))
            different = List.range(count).count(|n| bytes.get(n % 5) != Ok('b'))
-           host.println!(\"${small} ${large} ${same / host.args.len()} ${different / host.args.len()}\")
+           host.println!(\"${small} ${large} ${same / host.args().len()} ${different / host.args().len()}\")
            host.exit!(0)
          )",
     );
@@ -1311,7 +1311,7 @@ fn effect_lambda_writes_to_captured_file() {
 
          main! : Host => []
          main!(host) -> (
-           opened = host.files.open!(\"words.txt\", Overwrite)
+           opened = host.files().open!(\"words.txt\", Overwrite)
            opened is (
              Ok(file) then (
                [\"one\", \"two\"].each!(|word| (
@@ -1351,7 +1351,7 @@ fn failed_read_returns_error() {
 
          main! : Host => []
          main!(host) -> (
-           opened = host.files.open!(\".\", Read)
+           opened = host.files().open!(\".\", Read)
            status = tried!(opened)
            host.exit!(status)
          )

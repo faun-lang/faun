@@ -10,8 +10,8 @@ seed(True) -> 1
 seed(False) -> 0
 
 main!(host) -> (
-  host.ppu.wait_frame!()
-  held = host.pad.read!()
+  host.ppu().wait_frame!()
+  held = host.pad().read!()
   limit = 201 + seed(held.a())
   host.exit!(U8.wrap(rounds(200, limit, 0)))
 )

@@ -212,7 +212,7 @@ fn functions_match_ori() {
 
                  main! : Host => []
                  main!(host) -> (
-                   n = 4 + small(host.args.len())
+                   n = 4 + small(host.args().len())
                    xs = [0, 1, 2, 3, n - 1]
                    host.exit!(U8.wrap({expression}))
                  )"
@@ -277,7 +277,7 @@ fn join_builds_no_list() {
     let package = Package::new(
         "joined",
         "main!(host) -> (
-           read = host.stdin.read_to_end!()
+           read = host.stdin().read_to_end!()
            host.println!(sevens(read.ok_or([]).len()))
            host.exit!(0)
          )

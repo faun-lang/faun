@@ -67,9 +67,9 @@ play!(ppu, pad, game) -> (
 )
 
 main!(host) -> (
-  host.ppu.load_sprite_tiles!(tiles)
-  host.ppu.palette!(colours)
-  lay!(host.ppu, 0)
-  host.ppu.show!()
-  play!(host.ppu, host.pad, start)
+  host.ppu().load_sprite_tiles!(tiles)
+  host.ppu().palette!(colours)
+  lay!(host.ppu(), 0)
+  host.ppu().show!()
+  play!(host.ppu(), host.pad(), start)
 )

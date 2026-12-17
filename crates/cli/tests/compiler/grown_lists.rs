@@ -52,7 +52,7 @@ fn grown_lists_keep_each_claim_once() {
         )
 
         main!(host) -> (
-          printed = host.println!(rounds(120, 1180591620717411303424 * host.args.len(), 0).to_str())
+          printed = host.println!(rounds(120, 1180591620717411303424 * host.args().len(), 0).to_str())
           host.exit!(0)
         )
         ",
@@ -102,7 +102,7 @@ const STRINGS: &str = r#"
     )
 
     main!(host) -> (
-      host.println!(rounds(120 + host.args.len(), 0).to_str())
+      host.println!(rounds(120 + host.args().len(), 0).to_str())
       host.exit!(0)
     )
 "#;
@@ -146,7 +146,7 @@ fn list_shared_on_entry_to_an_appending_loop_is_copied() {
           if value > 100000 then list else grown(list.append(value), value * 3 + 1)
 
         main!(host) -> (
-          base = List.repeat(U32.wrap(host.args.len()), 5).append(7)
+          base = List.repeat(U32.wrap(host.args().len()), 5).append(7)
           first = grown(base, 1)
           second = grown(base, 2)
           sums = [base.sum(), first.sum(), second.sum(), U32.wrap(first.len() + second.len())]
@@ -201,7 +201,7 @@ const TEXTS: &str = r#"
     )
 
     main!(host) -> (
-      host.println!(rounds(20 + host.args.len(), 0).to_str())
+      host.println!(rounds(20 + host.args().len(), 0).to_str())
       host.exit!(0)
     )
 "#;
