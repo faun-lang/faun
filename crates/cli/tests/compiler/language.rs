@@ -1941,11 +1941,11 @@ fn drop_past_end_is_empty() {
 #[test]
 fn wrapping_uses_projection() {
     let package = Package::new(
-        "wrapping-a-natural-projection",
+        "wrapping-an-integer-projection",
         r"
         Count : [Count(Nat)].(
-          to_nat : Count -> Nat
-          to_nat(Count(n)) -> n
+          to_int : Count -> Int
+          to_int(Count(n)) -> Int.of_nat(n)
         )
 
         main! : Host => []

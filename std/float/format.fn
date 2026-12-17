@@ -30,7 +30,7 @@
 import nat {Succ}
 
 export {
-  add_unpacked, binary32, binary64, bits, div_unpacked, even, exponent, fixed,
+  add_unpacked, binary32, binary64, bits, convert, div_unpacked, even, exponent, fixed,
   fused, from_decimal, integer, is_eq, mul_unpacked, normal, observe,
   overflow, parse_sign, precision, rank, root, round_pack, rounded,
   Rounding.*, sqrt_unpacked, text, unpack, Unpacked.*,
@@ -115,6 +115,20 @@ add_unpacked(fmt, Finite(s, ma, ea), Finite(t, mb, eb)) -> (
   lift = fmt.scale - fmt.offset
   add_exact(fmt, s, ma, ea + lift, t, mb, eb + lift)
 )
+
+# An unpacked value of one format as the nearest pattern of another, ties to
+# even. A finite value is `mantissa * 2^(field - from.offset)`, which is the
+# target's `mantissa * 2^(exponent - to.scale)` at `exponent = field +
+# to.scale - from.offset`. Where that is below zero the value is under
+# `2^(from.precision - to.scale)`, far below half the target's smallest
+# subnormal, so it rounds to a zero of its sign.
+convert : (Format, Format, Unpacked) -> Nat
+convert(_, to, NaN) -> nan_bits(to)
+convert(_, to, Inf(negative)) -> inf_bits(to, negative)
+convert(from, to, Finite(negative, mantissa, field))
+  if field + to.scale >= from.offset then
+    round_pack(to, negative, mantissa, (field + to.scale) - from.offset)
+  else pack(to, negative, 0, 0)
 
 # The product of two unpacked operands, as a pattern. An infinity times zero
 # has no product; every other infinite case is an infinity with the product's

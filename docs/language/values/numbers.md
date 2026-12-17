@@ -85,11 +85,14 @@ the order use the unsigned representatives, with the same zero rules. The
 words have the bitwise operators, shifts and rotations, and `Int` has none.
 A shift by the width or more is zero.
 
-There are three conversions into a word. `wrap` keeps the destination's low
-bits, whether the input is a `Nat` or another word. `from_nat` is for a
-value that must fit, and returns `Err(TooBig)` otherwise. Exact widening,
-such as `U64.of_u8`, cannot wrap. The other way, `Nat.of_u8` through
-`Nat.of_u64` and every word's `to_nat` return the word's value.
+There are three conversions into a word. `wrap` reduces modulo `2^k`,
+whether the input is a `Nat`, an `Int` or another word, so a value's low
+bits are kept and `U8.wrap(-1)` is `255`. It takes any value with a
+`to_int`. `from_nat` is for a value that must fit, and returns
+`Err(TooBig)` otherwise. Exact widening, such as `U64.of_u8`, cannot wrap.
+The other way, `Nat.of_u8` through `Nat.of_u64`, `Int.of_u8` through
+`Int.of_u64`, and every word's `to_nat` and `to_int` return the word's
+value.
 
 Word arithmetic compiles to machine arithmetic: a `U64` product is one
 multiplication.
@@ -185,6 +188,12 @@ The cost is surprise for anyone from C, Rust or Java, whose `/` truncates.
 `-7 / 2` is `-4` here and `-3` there. Python floors, which agrees for a
 positive divisor but not a negative one: `7 % -3` is `-2` in Python and `1`
 in Faun. Rust's `div_euclid` and `rem_euclid` give Faun's results.
+
+## History
+
+- **2026-12-16:** a word's `wrap` took any value with a `to_nat`, which
+  left out `Int`. It takes any value with a `to_int`, which `Nat`, `Int`,
+  `Bool` and every word have, and `Int` gained `of_u8` through `of_u64`.
 
 ## Related
 

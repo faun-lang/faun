@@ -6,7 +6,7 @@
 
 import int {Pos, NegSucc}
 import float.format {
-  add_unpacked, binary64, div_unpacked, exponent, fixed,
+  add_unpacked, binary32, binary64, convert, div_unpacked, exponent, fixed,
   fused, from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
   precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, unpack,
   Unpacked.*,
@@ -202,6 +202,28 @@ F64 : U64.(
   from_int : Int -> Result(F64, [Inexact])
   from_int(i) -> exact_int64(round_of_int(i), i)
   expect F64.from_int(-3) == Ok(-3.0)
+
+  # Converts the `F32` to an `F64`, exactly.
+  #
+  # Every `F32` is an `F64`: the wider format has more precision and range,
+  # and the NaN stays the NaN. See also `F32.round_of_f64`, the way back.
+  of_f32 : F32 -> F64
+  of_f32(x) -> wrap64(convert(binary32, binary64, unpack(binary32, U32.to_nat(F32.to_bits(x)))))
+  expect F64.of_f32(1.5) == 1.5
+  expect F64.of_f32(0.1) == 0.10000000149011612
+  expect F64.of_f32(F32.largest) == 3.4028234663852886e38
+  expect F64.of_f32(F32.smallest_subnormal).to_bits() == 0x36a0000000000000
+  expect F64.of_f32(-0.0) == -0.0
+  expect F64.of_f32(F32.infinity.neg()) == F64.infinity.neg()
+  expect F64.of_f32(F32.nan) == F64.nan
+
+  # Returns the `F32` as an `F64` in an `Ok`; it never fails.
+  #
+  # It is what code generic over a conversion from `F32` asks for. See also
+  # `of_f32`, which returns the `F64` itself.
+  from_f32 : F32 -> Result(F64, [])
+  from_f32(x) -> Ok(of_f32(x))
+  expect F64.from_f32(1.5) == Ok(1.5)
 
   # Returns the integer part, rounded toward zero, or `Err(NotFinite)` when
   # the number is a NaN or an infinity.
