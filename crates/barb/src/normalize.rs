@@ -160,7 +160,7 @@ pub(super) fn simplify(program: &mut Program) {
 }
 
 /// [`simplify`] once indexed readers and in-place updates are recognised,
-/// reading through matches that only build.
+/// reading through matches that only build, then cleaned up again.
 /// Only definitions asking about such a value are rewritten: for most
 /// there is nothing to read through, and rewriting costs compile time.
 pub(super) fn reread(program: &mut Program) {
@@ -181,6 +181,10 @@ pub(super) fn reread(program: &mut Program) {
             FoldLimits::default(),
             Some(&reading),
         );
+        // What was built only to be read through is no longer read, and a
+        // value left built would still count as read by what built it. The
+        // rest stays where cleanup placed it.
+        super::cleanup::unused(program, &reading);
     }
 }
 
@@ -253,6 +257,10 @@ fn rewrite(
         let locals: Vec<_> = (0..count).map(|at| Atom(Local::at(at))).collect();
         rewrite.written.clear();
         rewrite.calls.clear();
+        if rewrite.rules.reads_through() {
+            rewrite.sole_readers = super::walk::sole_readers(rewrite.program, body, count);
+            rewrite.sole_readers.sort_unstable();
+        }
         let body = rewrite.body(body, locals, count);
         remaining -= allowance - rewrite.budget.remaining;
         if rewrite.inlining.is_some() {
@@ -320,6 +328,9 @@ struct Rewrite<'a> {
     /// it again nor retries one declined with as much work as it has left.
     evaluations: HashMap<(FnId, Vec<super::ConstId>), Evaluated>,
     pure: Vec<bool>,
+    /// The matches of the definition being rewritten that are the only
+    /// reader of what they take apart, in the passes that read through.
+    sole_readers: Vec<ExprId>,
     shapes: HashMap<Vec<usize>, (Atom, ExprId)>,
     /// A constructor refined by an arm still has its original binding identity.
     shadowed: Vec<(usize, ExprId)>,
@@ -404,7 +415,7 @@ impl<'a> Rewrite<'a> {
         } else {
             program.recognised().clone()
         };
-        let pure = if rules.simplifies() {
+        let pure = if rules.simplifies() || rules.reads_through() {
             super::calls::pure(program, &recognised)
         } else {
             Vec::new()
@@ -422,6 +433,7 @@ impl<'a> Rewrite<'a> {
             evaluations: HashMap::default(),
             shapes: HashMap::default(),
             shadowed: Vec::new(),
+            sole_readers: Vec::new(),
         }
     }
 }

@@ -18,14 +18,6 @@ List<U8>: three words (buffer, start, length), 24 bytes
   Why: slices share a buffer
 Nat: scalar
   Why: scalar width follows the value's bounds
-Result<Event, [OutOfBounds]>: tag and shared fields, 4 bytes. Tag comes first
-  Barb: Ok field 1 (Event): tag 0..2
-  Barb: Err field 1 ([OutOfBounds]): 0
-  Why: acyclic sum fits the slot limit
-Result<Nat, Nat>: tag and shared fields, 9 bytes. Tag comes first
-  Barb: Ok field 1 (Nat): 0..18446744073709547520
-  Barb: Err field 1 (Nat): 1..4095
-  Why: acyclic sum fits the slot limit
 Result<Nat, [BrokenPipe NoSpace Other(Nat)]>: tag and shared fields, 11 bytes. Tag comes first
   Barb: Ok field 1 (Nat): 0..18446744073709547520
   Barb: Err field 1 ([BrokenPipe NoSpace Other(Nat)]): tag 0..2
@@ -54,4 +46,4 @@ events
   result can be built in the region of parameter 2
 
 Destination calls
-start main! calling events at line 22 of sum.fn: result may build in a region owned here, reset after generated expression 220
+start main! calling events at line 22 of sum.fn: result may build in a region owned here, reset after generated expression 50
