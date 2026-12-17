@@ -10,6 +10,7 @@ use faun_machine::ir::Program;
 
 use super::calls;
 use super::machine::Machine;
+use super::system;
 
 /// The hardware stack holds 128 return addresses, and the reset routine may
 /// run into the entry rather than call it.
@@ -52,7 +53,7 @@ impl MemorySplit {
         let unsplit = Self {
             needs,
             frames_top: machine.frames_top(),
-            has_heap: program.reaches("heap_start"),
+            has_heap: system::called(machine.routines(), program).any(|routine| routine.heap),
             heap_start: start,
             frames_end: start,
             checks_frames: false,

@@ -141,7 +141,7 @@ impl Count<'_> {
     fn before_call(&mut self, p: &Program, b: &mut Builder, id: FunctionId) {
         let f = p.function(id);
         self.runs.last_mut().expect("call site").callee = Some(p.name(f.name).to_owned());
-        if f.external().is_some() && p.name(f.name) == "exit!" {
+        if super::ends_program(f) {
             self.finish(b);
         }
     }

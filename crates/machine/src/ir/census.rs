@@ -119,6 +119,12 @@ impl Builder<'_> {
     }
 }
 
+/// A routine that never returns ends the program, so a census is written
+/// before it is called.
+fn ends_program(function: &super::model::Function) -> bool {
+    function.external().is_some() && function.returns == Returns::Never
+}
+
 struct Census {
     caller: FunctionId,
     sites: Vec<String>,
@@ -141,7 +147,7 @@ impl Census {
         let p = r.source();
         let function = p.function(f);
         let name = p.name(function.name);
-        if name == "exit!" && function.external().is_some() && self.caller != self.emit {
+        if ends_program(function) && self.caller != self.emit {
             self.finish(b);
         }
         // Runtime helpers are declared during legalization, after the writer.

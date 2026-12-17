@@ -329,6 +329,18 @@ impl Assembler {
         self.code.push(inst);
     }
 
+    /// Whether any instruction loads `literal`.
+    #[must_use]
+    pub fn loads(&self, literal: Literal) -> bool {
+        self.code.insts().iter().any(|inst| match inst {
+            Inst::LoadLiteral {
+                literal: loaded, ..
+            } => *loaded == literal,
+            Inst::Pool { literals, .. } => literals.contains(&literal),
+            _ => false,
+        })
+    }
+
     pub fn number(&mut self, dst: Reg, number: u32) {
         if let Ok(number) = u8::try_from(number) {
             self.push(Inst::MoveNumber { dst, number });
