@@ -1143,3 +1143,33 @@ fn a_countdown_product_bounds_the_quotient_by_its_invariant_factor() {
         assert_eq!(emitted.count(Pattern::Yield(246)), checks, "{length}");
     }
 }
+
+#[test]
+fn plain_subtraction_needs_ordered_operands_that_fit_the_result() {
+    for (guard, operation, high) in [
+        ("x <= y", Binary::Sub, 16),
+        ("x <= y + 1", Binary::Monus, 16),
+        // Both operands can need five bits but their difference fits in four.
+        ("x >= 1 & x <= y", Binary::Monus, 15),
+    ] {
+        let emitted = Emitted::of(
+            Stage::Claims,
+            &format!(
+                "
+                main!(host) -> (
+                  args = host.args!()
+                  x = args.len() % 17
+                  y = args.get(1).ok_or([]).len() % 17
+                  answer = if {guard} then y - x else 99
+                  host.exit!(U8.wrap(answer))
+                )
+                "
+            ),
+        );
+        assert_eq!(
+            emitted.count(Pattern::Bounded(operation, high)),
+            1,
+            "{guard}"
+        );
+    }
+}
