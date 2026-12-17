@@ -1967,7 +1967,7 @@ const RUNNING: &[Program] = &[
          )).sum()
 
          Named(a) : {item: a, name: Str}
-         named(x) -> x.map(|name| Named({item: 250, name})).map(|named| named.item + 1).sum()
+         named(x) -> x.map(|name| Named({item: 250, name})).map(|Named(named)| named.item + 1).sum()
 
          bytes : List(U8)
          bytes = [200, 100]

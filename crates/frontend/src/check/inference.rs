@@ -220,6 +220,7 @@ impl<'a> Checker<'a> {
                 unreachable!("a definition's type is a function")
             };
             self.work.signature = function.signature.as_ref();
+            self.work.block = function.owner;
             let join_kind = self.return_kind();
             let join = self.join(function.module, function.clauses[0].span, join_kind, result);
             for clause in &function.clauses {
@@ -227,6 +228,7 @@ impl<'a> Checker<'a> {
             }
             self.close_join(join)?;
             self.work.signature = None;
+            self.work.block = None;
         }
         Ok(())
     }
@@ -387,8 +389,10 @@ impl<'a> Checker<'a> {
                 })
                 .unwrap_or_default();
             self.work.signature = function.signature.as_ref();
+            self.work.block = function.owner;
             let checked = self.check_clause(module, clause, &ty, None);
             self.work.signature = None;
+            self.work.block = None;
             checked?;
             self.finish_pending(marks, Finish::Signed)?;
             self.work.current.clear();

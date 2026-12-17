@@ -1,0 +1,10 @@
+import std.host {Host}
+
+Point : {x: Nat, y: Nat}.(
+  of(x, y) -> Point({x, y})
+)
+
+x_of(v) -> v.x
+
+main! : Host => []
+main!(host) -> host.exit!(U8.wrap(x_of(Point.of(1, 2))))

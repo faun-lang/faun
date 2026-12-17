@@ -463,6 +463,9 @@ struct PendingMethod {
     parent_requirement: Option<usize>,
     numeral: Option<NumeralOperation>,
     origin: Option<ModuleSite>,
+    /// The type whose block the read is written in, whose own fields a read
+    /// of a value of no known type means.
+    block: Option<Symbol>,
     /// The numeral's default explains why the receiver lacks a member.
     defaulted: Option<Defaulted>,
     places: Option<Places>,
@@ -834,6 +837,8 @@ struct InferenceWork<'a> {
     return_joins: Vec<Option<usize>>,
     /// The signature of the definition being checked.
     signature: Option<&'a h::SignatureDecl>,
+    /// The type whose block holds the definition being checked.
+    block: Option<Symbol>,
     causes: HashMap<ModuleSite, Cause>,
     clause_marks: Option<Marks>,
     prefixes: HashMap<h::SiteId, precedence::Prefix>,
