@@ -621,15 +621,10 @@ impl Pass for Counters {
             } if self.paired.below[condition.index()] => {
                 self.taken(rebuild, b, then_region, results)
             }
-            Op::Compare { .. } => {
-                let Some(left) = self.paired.tests.get(&results[0]) else {
-                    return false;
-                };
-                let Ending { done, end } = self.ending[left];
-                let test = b.compare(Relation::Equal, done, end);
-                rebuild.stands_for(results[0], test);
-                true
-            }
+            Op::Compare { .. } => self.test(rebuild, b, results[0]),
+            Op::Binary {
+                op: Binary::Mul, ..
+            } if rebuild.standing(results[0]).is_some() => true,
             Op::Constant { .. } if self.paired.unread[results[0].index()] => true,
             Op::Binary {
                 op: Binary::Monus | Binary::Add,
@@ -673,6 +668,16 @@ impl Pass for Counters {
 }
 
 impl Counters {
+    fn test(&self, rebuild: &Rebuild<'_>, b: &mut Builder, result: ValueId) -> bool {
+        let Some(left) = self.paired.tests.get(&result) else {
+            return false;
+        };
+        let Ending { done, end } = self.ending[left];
+        let test = b.compare(Relation::Equal, done, end);
+        rebuild.stands_for(result, test);
+        true
+    }
+
     fn position(&self, rebuild: &Rebuild<'_>, b: &mut Builder, result: ValueId) -> bool {
         if let Some(&slot) = self.paired.indices.get(&result) {
             let index = b.convert(rebuild.source().class(result), rebuild.value(slot));
@@ -757,6 +762,30 @@ impl Counters {
         true
     }
 
+    // Products of two enclosing values are fixed for the entire walk.
+    // Only move total, word-sized arithmetic on the recurring path.
+    fn products(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, body: RegionId) {
+        let source = rebuild.source();
+        let Some(step) = division::backedge(source, body) else {
+            return;
+        };
+        for (&op, results) in source.walk(step) {
+            if let Op::Binary {
+                op: Binary::Mul,
+                left,
+                right,
+            } = op
+                && rebuild.standing(left).is_some()
+                && rebuild.standing(right).is_some()
+                && [left, right, results[0]]
+                    .iter()
+                    .all(|&v| source.class(v).fits(Class::Word, source.word()))
+            {
+                rebuild.copy(b, op, results, self);
+            }
+        }
+    }
+
     /// Write the loop of `body` without the counts left its pairs replace,
     /// or copy it where it has none.
     fn loop_(
@@ -775,6 +804,7 @@ impl Counters {
         };
         let source = rebuild.source();
         let params = source.values(source.region(body).params);
+        self.products(rebuild, b, body);
         let mut before = started(rebuild, b, initial, body);
         let mut dropped = vec![false; params.len()];
         let ends: Vec<(Pair, ValueId)> = pairs
