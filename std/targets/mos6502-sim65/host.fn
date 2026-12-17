@@ -11,7 +11,7 @@ import shared.streams {finish!, serve_stdin!}
 import shared.reader {Reader, Line}
 import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
 import shared.arguments {arguments}
-import system {argument_count, argument, exit!}
+import system {argument_count, argument, exit!: system_exit!}
 
 export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError}
 
@@ -40,7 +40,7 @@ Host : {
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) => []
-  exit!(_, status) -> exit!(status)
+  exit!(_, status) -> system_exit!(status)
 
   # `text` on standard output, all of it.
   print! : (Host, Str) => Result({}, WriteError)

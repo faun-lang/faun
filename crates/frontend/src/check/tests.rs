@@ -349,23 +349,14 @@ fn infers_bound_for_unique_method() {
     assert_eq!(cx.symbols.text(scheme.bounds[0].member), "write_all!");
 }
 
+/// The receiver is nothing generic: what `anything` returns, which nothing
+/// decides. `Bool` is the one type in scope with a `not`, and is not chosen.
 #[test]
-fn ignores_private_method_candidates() {
-    let fixture = Fixture::new("check");
-    fixture.write(
-        "hidden.fn",
-        "export {helper}\nSecret : [Hidden].(not : Secret -> Secret\nnot(Hidden) -> Hidden)\nhelper : Nat\nhelper = 0\n",
+fn an_undecided_receiver_takes_no_visible_type_s_method() {
+    assert_eq!(
+        checked_message("anything(n) -> anything(n)\nchoose(n) -> anything(n).not()\n"),
+        Err("the compiler cannot infer which `not` this calls".to_owned())
     );
-    // The receiver is nothing generic: what `anything` answers, which
-    // nothing else says of, is the one type in scope having a `not`.
-    let crate::ResolvedProgram {
-        program,
-        context: mut cx,
-    } = fixture.load(
-        "import hidden {helper}\nanything(n) -> anything(n)\nchoose(n) -> anything(n).not()\n",
-    );
-    let checked = crate::checked(program, &mut cx).unwrap();
-    assert!(methods(&checked).contains(&cx.prelude.bool_not));
 }
 
 #[test]
@@ -512,7 +503,7 @@ fn suggests_record_sort_key() {
     let failure = crate::checked(program, &mut cx).unwrap_err();
     assert_eq!(
         failure.message,
-        "`{id: Nat, name: Str, score: Nat}` has no field or method `cmp`"
+        "`{id: Nat, name: Str, score: Nat}` has no method `cmp`"
     );
     assert_eq!(
         failure.help,
@@ -532,7 +523,7 @@ fn suggests_explicit_record_cmp() {
         "Item : {score: Nat, id: Nat}\nless : (Item, Item) -> Order\nless(a, b) -> a.cmp(b)\n",
     );
     let failure = crate::checked(program, &mut cx).unwrap_err();
-    assert_eq!(failure.message, "`Item` has no field or method `cmp`");
+    assert_eq!(failure.message, "`Item` has no method `cmp`");
     assert_eq!(
         failure.help,
         ["write a `cmp` clause in the block of `Item`: `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`"]
@@ -599,7 +590,7 @@ const PAYLOAD: &str = "T1 : [A1(Nat), C1([Bad, Worse])]\n";
 fn returns_a_closed_payload_matched_before_its_constructor_is_chosen() {
     for body in [
         "h0 : Nat -> [Bad, Worse]\nh0(k) -> (A1(k) is (\n  C1(f) then f\n  A1(n) then Bad\n))\n",
-        "chain : (Result(a, e), a -> Result(b, e)) -> Result(b, e)\nchain(Ok(a), next) -> next(a)\nchain(Err(e), _) -> Err(e)\nh0 : Nat -> Result(Nat, [Bad, Worse])\nh0(k) -> chain(Ok(k), |x| C1(Bad) is (\n  C1(f) then Err(f)\n  A1(n) then Ok(n)\n))\n",
+        "chain : (Result(a, e), a -> Result(b, e)) -> Result(b, e)\nchain(Ok(value), next) -> next(value)\nchain(Err(error), _) -> Err(error)\nh0 : Nat -> Result(Nat, [Bad, Worse])\nh0(k) -> chain(Ok(k), |x| C1(Bad) is (\n  C1(f) then Err(f)\n  A1(n) then Ok(n)\n))\n",
     ] {
         assert_eq!(checked_message(&format!("{PAYLOAD}{body}")), Ok(()));
     }

@@ -82,7 +82,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   map([], _) -> []
   map([head, *tail], f) -> [f(head), *map(tail, f)]
   expect [1, 2, 3].map(|n| n * 10) == [10, 20, 30]
-  expect [].map(|n| n * 10) == []
+  expect [0].drop(1).map(|n| n * 10) == []
 
   # Applies a function to the elements at the same index in two lists.
   #
@@ -93,7 +93,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   map2(_, _, _) -> []
   expect [1, 2, 3].map2([10, 20], |a, b| a + b) == [11, 22]
   expect [1, 2].map2([10, 20, 30], |a, b| a + b) == [11, 22]
-  expect [1].map2([].map(|n| n * 2), |a, b| a + b) == []
+  expect [1].map2([0].drop(1).map(|n| n * 2), |a, b| a + b) == []
 
   # Applies a function that returns a list to each element, and concatenates the
   # results.
@@ -159,7 +159,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   any([], _) -> False
   any([head, *tail], test) -> if test(head) then True else any(tail, test)
   expect [1, 5, 9].any(|n| n > 8)
-  expect ![].any(|n| n > 8)
+  expect ![0].drop(1).any(|n| n > 8)
 
   # Returns whether every element passes the test.
   #
@@ -169,7 +169,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   all([head, *tail], test) if test(head) then all(tail, test)
   all(_, _) -> False
   expect [2, 4].all(|n| n % 2 == 0)
-  expect [].all(|n| n % 2 == 0)
+  expect [0].drop(1).all(|n| n % 2 == 0)
   expect ![2, 3].all(|n| n % 2 == 0)
 
   # Calls an effectful function with each element, first to last.
@@ -234,7 +234,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   fold_right(values, state, f) -> fold_back(reverse_into(values, []), state, f)
   expect ["a", "b", "c"].fold_right("", |piece, text| text.concat(piece)) == "cba"
   expect [1, 2, 3].fold_right([], |n, built| built.append(n)) == [3, 2, 1]
-  expect [].fold_right(7, |n, total| n + total) == 7
+  expect [0].drop(1).fold_right(7, |n, total| n + total) == 7
 
   # Returns every value a `fold` passes through, without the initial value.
   #
@@ -287,7 +287,7 @@ List(a) : [Nil, Cons(a, List(a))].(
     a.add : (a, a) -> a
   sum(values) -> values.fold(a.zero, |total, value| total + value)
   expect [1, 2, 3].sum() == 6
-  expect [].sum() == 0
+  expect [0].drop(1).sum() == 0
 
   # Returns the elements in the opposite order.
   #
@@ -447,7 +447,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   partition_point(values, test) -> partition_between(values, test, 0, values.len())
   expect [1, 3, 5, 7].partition_point(|n| n < 5) == 2
   expect [1, 3].partition_point(|n| n < 9) == 2
-  expect [].partition_point(|n| n < 5) == 0
+  expect [0].drop(1).partition_point(|n| n < 5) == 0
   expect ["a", "c", "e"].partition_point(|word| word < "d") == 2
 
   # Returns the first elements, up to a count.
@@ -573,7 +573,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   partition : (List(a), a -> Bool) -> (List(a), List(a))
   partition(values, keep) -> partition_into(values, keep, [], [])
   expect [1, 2, 3, 4].partition(|n| n % 2 == 0) == ([2, 4], [1, 3])
-  expect [].partition(|n| n % 2 == 0) == ([], [])
+  expect [0].drop(1).partition(|n| n % 2 == 0) == ([], [])
 
   # Pairs each element with the one at the same index in the other list.
   #
@@ -583,7 +583,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   zip(values, other) -> map2(values, other, |value, paired| (value, paired))
   expect [1, 2, 3].zip(["a", "b"]) == [(1, "a"), (2, "b")]
   expect [1].zip(["a", "b"]) == [(1, "a")]
-  expect [1].zip([].map(|n| n + 1)) == []
+  expect [1].zip([0].drop(1).map(|n| n + 1)) == []
 
   # Splits a list of pairs into the list of first elements and the list of
   # second elements.

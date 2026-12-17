@@ -10,7 +10,9 @@ use crate::ast::Arrow;
 use crate::check::calls::PassedArguments;
 use crate::check::{Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, TypedSpan};
 use crate::spelling::closest;
-use crate::warnings::VisibleOwner;
+
+/// How many method calls a numeral's types are followed through.
+const NUMERAL_CHAIN: usize = 8;
 
 /// A member of a type that no value of the type can call.
 struct TypeMember {
@@ -71,8 +73,8 @@ impl Checker<'_> {
                     Some(false) => {}
                 }
                 let owned = self.owned_methods(&pending);
-                // Wait for receiver inference before selecting among in-scope
-                // methods. A generic receiver needs a bound.
+                // Wait for receiver inference before selecting among a
+                // numeral's types. A generic receiver needs a bound.
                 let unknown = matches!(
                     self.env.infer.resolve(pending.receiver).view(),
                     View::Var(_)
@@ -97,12 +99,6 @@ impl Checker<'_> {
                         .cloned()
                         .collect()
                 };
-                if unknown && let [chosen] = candidates.as_slice() {
-                    self.work.checked.visible_owners.insert(VisibleOwner {
-                        module: pending.module,
-                        owner: chosen.owner,
-                    });
-                }
                 match candidates.as_slice() {
                     // A generic receiver's field access becomes a bound that a
                     // record or declared type can satisfy.
@@ -122,13 +118,7 @@ impl Checker<'_> {
                             next.push(index);
                         }
                     }
-                    [] if match self.env.infer.resolve(pending.receiver).view() {
-                        View::Var(variable) => !final_pass || generic.contains(&variable),
-                        _ => false,
-                    } =>
-                    {
-                        next.push(index);
-                    }
+                    [] if unknown => next.push(index),
                     // Wait for the result type before suggesting a complete
                     // bound.
                     [] if !final_pass => next.push(index),
@@ -151,13 +141,8 @@ impl Checker<'_> {
                         progress = true;
                     }
                     [] => {
-                        let name = self.symbols.text(pending.name);
                         let receiver = self.env.infer.resolve(pending.receiver);
                         let error = match receiver.view() {
-                            View::Var(_) => {
-                                let message = format!("unknown {} `{name}`", member_noun(&pending));
-                                PassError::at(pending.module, pending.span, message)
-                            }
                             View::Rigid(_) => self.unbounded(&pending),
                             _ if let Some(error) = self.unordered(&pending, &receiver) => error,
                             _ => self.lacking(&pending, &receiver),
@@ -570,7 +555,7 @@ impl Checker<'_> {
             origin = &self.work.pending_methods[index];
         }
         let note = if std::ptr::eq(origin, pending) {
-            format!("more than one type has a `{member}`")
+            "nothing decides the type of the value it is called on".to_owned()
         } else {
             let receiver = show(self.env.infer.resolve(origin.receiver), &self.names);
             let owner = self.symbols.text(origin.name);
@@ -980,22 +965,88 @@ impl Checker<'_> {
                 },
                 source: MethodSource::Bound,
             });
-        if let View::Rigid(_) = receiver.view() {
-            return bounded.collect();
-        }
-        // A known type can use its own methods even when the type is outside
-        // the current import scope.
-        let visible = &self.program.visible_methods[&pending.module];
+        // A numeral's type is one of the closed list of numeral types, so
+        // its methods are those types' and never another visible type's.
+        let owners = match receiver.view() {
+            View::Named(owner, _) => vec![owner],
+            View::Var(_) => self.numeral_types(receiver),
+            _ => Vec::new(),
+        };
         implementations
             .iter()
-            .filter(|implementation| match receiver.view() {
-                View::Named(owner, _) => implementation.owner == owner,
-                View::Var(_) => visible.contains(&implementation.target),
-                _ => false,
-            })
+            .filter(|implementation| owners.contains(&implementation.owner))
             .cloned()
             .chain(bounded)
             .collect()
+    }
+
+    /// The types an undecided `ty` may be, where a numeral decides them: a
+    /// numeral's type is one of the closed list of numeral types, and what a
+    /// method of such a receiver returns is one of those methods' results.
+    /// Otherwise none, and the receiver's methods wait for its type.
+    fn numeral_types(&self, ty: Ty) -> Vec<Symbol> {
+        self.numeral_types_within(ty, NUMERAL_CHAIN)
+    }
+
+    fn numeral_types_within(&self, ty: Ty, depth: usize) -> Vec<Symbol> {
+        let written = self
+            .work
+            .pending_numerals
+            .iter()
+            .find(|numeral| !numeral.resolved && self.env.infer.resolve(numeral.ty) == ty)
+            .map(|numeral| numeral.scale.is_some());
+        let required = || {
+            self.work
+                .pending_methods
+                .iter()
+                .filter(|pending| {
+                    !pending.resolved && self.env.infer.resolve(pending.receiver) == ty
+                })
+                .find_map(|pending| match pending.numeral {
+                    Some(NumeralOperation::Natural) => Some(false),
+                    Some(NumeralOperation::Decimal) => Some(true),
+                    Some(NumeralOperation::Negation) | None => None,
+                })
+        };
+        match written.or_else(required) {
+            Some(true) => return self.prelude.floats.iter().map(|float| float.ty).collect(),
+            Some(false) => {
+                return [self.prelude.nat, self.prelude.int]
+                    .into_iter()
+                    .chain(self.prelude.words.iter().map(|word| word.ty))
+                    .collect();
+            }
+            None => {}
+        }
+        let Some(depth) = depth.checked_sub(1) else {
+            return Vec::new();
+        };
+        let Some(call) = self.work.pending_methods.iter().find(|pending| {
+            !pending.resolved
+                && pending.reach == Reach::Called
+                && self.env.infer.resolve(pending.result) == ty
+        }) else {
+            return Vec::new();
+        };
+        let owners = self.numeral_types_within(self.env.infer.resolve(call.receiver), depth);
+        let mut results: Vec<Symbol> = self
+            .env
+            .methods
+            .get(&call.name)
+            .into_iter()
+            .flatten()
+            .filter(|implementation| owners.contains(&implementation.owner))
+            .filter_map(|implementation| match implementation.scheme.ty.view() {
+                View::Function(_, result) => match result.view() {
+                    View::Named(owner, _) => Some(owner),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        results.sort_unstable();
+        results.dedup();
+        results
     }
 
     pub(in crate::check) fn fits(
@@ -1344,8 +1395,8 @@ fn add_bound(bound: &str) -> String {
 fn member_noun(pending: &PendingMethod) -> &'static str {
     match pending.reach {
         Reach::Bare => "field",
-        _ if names_member(pending) => "field or method",
-        _ => "method",
+        Reach::Type if names_member(pending) => "member",
+        Reach::Called | Reach::Type => "method",
     }
 }
 

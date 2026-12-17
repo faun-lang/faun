@@ -52,8 +52,8 @@ pub(super) enum Pass {
     /// Partway through a definition: it waits, as what follows may say
     /// what the receiver is.
     Waiting,
-    /// Before a numeral takes its default: it is the one type in scope
-    /// whose method fits, unless the receiver is generic.
+    /// Before a numeral takes its default: a numeral's receiver is the one
+    /// numeral type whose method fits, unless the receiver is generic.
     Choosing,
     /// The last: what is left is chosen, a bound, or rejected.
     Final,

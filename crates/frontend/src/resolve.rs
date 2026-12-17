@@ -1101,10 +1101,18 @@ fn resolve_branch(
         warnings,
     }: ResolutionIds<'_>,
 ) -> Result<h::Clause, PassErrors> {
+    let type_variables = signed::signature_variables(
+        &modules[module.index()].syntax.items,
+        tree,
+        source,
+        methods.map(|binding| symbols.spelling(binding.canonical)),
+        written.clause.name,
+    );
     let mut resolver = ClauseResolver {
         module,
         source,
         tree,
+        type_variables,
         scope,
         values,
         modules,
@@ -1279,6 +1287,9 @@ struct ClauseResolver<'a> {
     values: &'a Values,
     modules: &'a [LoadedModule],
     methods: Option<&'a TypeBinding>,
+    /// The type variables of the definition's written signature, which no
+    /// local may be named.
+    type_variables: HashSet<String>,
     symbols: &'a mut Symbols,
     sites: &'a mut h::Sites,
     warnings: &'a mut Warnings,
@@ -1318,11 +1329,12 @@ struct ClauseResolver<'a> {
 mod bindings;
 mod certain_expectation;
 mod errors;
-use errors::{AliasKind, Comparison, HiddenPlace, MemberKind, NameKind, ResolveError};
+use errors::{AliasKind, Comparison, HiddenPlace, MemberKind, NameKind, Outside, ResolveError};
 mod expressions;
 mod patterns;
 mod scope;
 use scope::Scope;
+mod signed;
 
 fn capitalised(word: &str) -> bool {
     word.starts_with(|character: char| character.is_ascii_uppercase())
