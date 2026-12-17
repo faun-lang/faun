@@ -205,16 +205,16 @@ fn float_checks(float: &str, patterns: [u64; 5]) -> String {
 
          checks : ({float}, {float}, {float}) -> Nat
          checks(a, b, nan) ->
-           count(a.add(b).to_bits().to_nat() == {sum})
-           + count(a.sub(b).to_bits().to_nat() == {difference})
-           + count(a.mul(b).to_bits().to_nat() == {product})
-           + count(a.div(b).to_bits().to_nat() == {quotient})
-           + count(a.sqrt().to_bits().to_nat() == {root})
-           + count(a < b) + count(!(b < a)) + count(a <= a)
-           + count(a < nan) + count(!(nan < a))
-           + count(a.partial_cmp(b) == Ok(Lt))
-           + count(a.partial_cmp(nan) == Err(Unordered))
-           + steps(a, 5) + steps(a.sub(a), 9) + steps(nan, 2)
+           count(a.add(b).to_bits().to_nat() == {sum}) +
+           count(a.sub(b).to_bits().to_nat() == {difference}) +
+           count(a.mul(b).to_bits().to_nat() == {product}) +
+           count(a.div(b).to_bits().to_nat() == {quotient}) +
+           count(a.sqrt().to_bits().to_nat() == {root}) +
+           count(a < b) + count(!(b < a)) + count(a <= a) +
+           count(a < nan) + count(!(nan < a)) +
+           count(a.partial_cmp(b) == Ok(Lt)) +
+           count(a.partial_cmp(nan) == Err(Unordered)) +
+           steps(a, 5) + steps(a.sub(a), 9) + steps(nan, 2)
 
          steps : ({float}, Nat) -> Nat
          steps(x, left) -> (

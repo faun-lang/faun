@@ -156,8 +156,8 @@ Position : {
   expect Position.start.attacks_from(E4).is_empty()
   expect (
     knight = Position.from_fen("4k3/8/8/8/4N3/8/8/4K3 w - - 0 1")
-    (knight, Square.from_str("e4")) is (Ok(position), Ok(e4))
-      & "${position.attacks_from(e4)}" == "........\n........\n...x.x..\n..x...x.\n........\n..x...x.\n...x.x..\n........"
+    (knight, Square.from_str("e4")) is (Ok(position), Ok(e4)) &
+      "${position.attacks_from(e4)}" == "........\n........\n...x.x..\n..x...x.\n........\n..x...x.\n...x.x..\n........"
   )
 
   # The side to move.
@@ -204,8 +204,8 @@ Position : {
   play : (Position, Move) -> Result(Position, [IllegalMove(Move)])
   play(position, move) ->
     if position.legal_moves().contains(move) then Ok(position.play_unchecked(move)) else Err(IllegalMove(move))
-  expect Move.from_uci("e2e4").map_ok(|move| Position.start.play(move).map_ok(Position.to_fen))
-    == Ok(Ok("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"))
+  expect Move.from_uci("e2e4").map_ok(|move| Position.start.play(move).map_ok(Position.to_fen)) ==
+    Ok(Ok("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"))
   expect Move.from_uci("e2e5").map_ok(|move| Position.start.play(move) == Err(IllegalMove(move))) == Ok(True)
 
   # The position after `move`, without asking whether it is legal: for a
@@ -258,11 +258,11 @@ passed_over(board, turn, square) -> (
   mover = !turn
   third = if mover == White then 2 else 5
   if square.rank() != third return False
-  step(square, forward(mover)) is Ok(landed)
-    & step(square, forward(turn)) is Ok(start)
-    & board.piece_at(landed) == Ok(Piece(mover, Pawn))
-    & board.piece_at(square) == Err(Empty)
-    & board.piece_at(start) == Err(Empty)
+  step(square, forward(mover)) is Ok(landed) &
+    step(square, forward(turn)) is Ok(start) &
+    board.piece_at(landed) == Ok(Piece(mover, Pawn)) &
+    board.piece_at(square) == Err(Empty) &
+    board.piece_at(start) == Err(Empty)
 )
 
 
@@ -343,8 +343,8 @@ castles : Position -> List(Move)
 castles(Position({board, turn, castling, *})) -> CastlingSide.all
   .filter(|side| castling.has(turn, side))
   .map(|side| (side, castle_squares(turn, side)))
-  .filter(|(_, castle)| castle.empty.all(|square| board.piece_at(square) == Err(Empty))
-    & castle.safe.all(|square| !board.is_attacked(square, !turn)))
+  .filter(|(_, castle)| castle.empty.all(|square| board.piece_at(square) == Err(Empty)) &
+    castle.safe.all(|square| !board.is_attacked(square, !turn)))
   .map(|(_, castle)| plain(castle.king_from, castle.king_to))
 
 # Whether `move` leaves the mover's king unattacked: the move played, and

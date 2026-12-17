@@ -157,6 +157,11 @@ const fn infix(kind: Kind) -> Option<Infix> {
     })
 }
 
+/// Whether `kind` is an infix operator other than `is`.
+pub(super) const fn is_infix(kind: Kind) -> bool {
+    infix(kind).is_some()
+}
+
 /// How tightly an infix operator binds, `is` among them.
 #[cfg(test)]
 pub(super) const fn precedence(kind: Kind) -> Option<u8> {
@@ -1414,30 +1419,51 @@ impl Parser<'_> {
                 BinaryOp::ShiftLeft | BinaryOp::ShiftRight => self.operand()?,
                 _ => self.binary(level)?,
             };
-            if let Some(Unordered {
-                op: before,
-                left: first,
-                right: second,
-            }) = nearest_unordered(&self.tree, left, op)
-            {
-                return Err(self.unordered(before, op, token, [first, second, right]));
-            }
-            if let Some(Unordered {
-                op: after,
-                left: first,
-                right: second,
-            }) = leading_unordered(&self.tree, op, right)
-            {
-                let token = self.token_after(self.tree[first].span.end);
-                return Err(self.unordered(op, after, token, [left, first, second]));
-            }
+            self.ordered(left, op, token, right)?;
             let span = self.tree[left].span.through(self.tree[right].span);
             left = self.add(span, ExprKind::Binary { op, left, right });
         }
     }
 
-    /// `^` has no order with `&` and `|`, and a shift has none with
-    /// arithmetic, `&`, `|`, `^` or another shift, so they need parentheses.
+    /// Whether `left`, `op` and `right` may stand together unparenthesized.
+    fn ordered(&self, left: ExprId, op: BinaryOp, token: Token, right: ExprId) -> Parsed<()> {
+        // A comparison has no order with another: `a == b == c` could
+        // compare a `Bool` either way.
+        if let ExprKind::Binary {
+            op: before,
+            left: first,
+            right: second,
+        } = self.tree[left].kind
+            && !combines_values(before)
+            && !combines_values(op)
+        {
+            let mut error = self.unordered(before, op, token, [first, second, right]);
+            error.late = Some(LateCheck::TestOfTest);
+            return Err(error);
+        }
+        if let Some(Unordered {
+            op: before,
+            left: first,
+            right: second,
+        }) = nearest_unordered(&self.tree, left, op)
+        {
+            return Err(self.unordered(before, op, token, [first, second, right]));
+        }
+        if let Some(Unordered {
+            op: after,
+            left: first,
+            right: second,
+        }) = leading_unordered(&self.tree, op, right)
+        {
+            let token = self.token_after(self.tree[first].span.end);
+            return Err(self.unordered(op, after, token, [left, first, second]));
+        }
+        Ok(())
+    }
+
+    /// `^` has no order with `&` and `|`, a shift has none with arithmetic,
+    /// `&`, `|`, `^` or another shift, and a comparison has none with
+    /// another, so they need parentheses.
     fn unordered(
         &self,
         before: BinaryOp,
@@ -1451,7 +1477,9 @@ impl Parser<'_> {
             && written.iter().map(|text| text.len()).sum::<usize>() <= 48;
         let [a, b, c] = if short { written } else { ["a", "b", "c"] };
         let grouped = format!("`({a} {first} {b}) {second} {c}`");
-        let help = if before == op {
+        // A shift takes one operand on its right, so a run of one shift
+        // groups one way.
+        let help = if before == op && is_shift(op) {
             format!("write {grouped}")
         } else {
             format!("write {grouped} or `{a} {first} ({b} {second} {c})`")

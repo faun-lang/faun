@@ -16,8 +16,8 @@ is_nice : Str -> Bool
 is_nice(text) -> (
   bytes = text.to_utf8()
   has_three_vowels = bytes.count(is_vowel) >= 3
-  has_three_vowels & bytes.windows(2).any(doubled)
-    & !bytes.windows(2).any(forbidden)
+  has_three_vowels & bytes.windows(2).any(doubled) &
+    !bytes.windows(2).any(forbidden)
 )
 
 part1 : Str -> Nat

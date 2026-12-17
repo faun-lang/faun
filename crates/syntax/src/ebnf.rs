@@ -539,9 +539,15 @@ fn grammar_matches_parser_on_repository_programs() {
     let grammar = Grammar::read(GRAMMAR);
     for SourceFile { path, source } in repository_programs() {
         // A program in `tests/refused` or `tests/refused_syntax` may fail to
-        // parse; both must agree.
+        // parse; both must agree, unless a late check refuses what the
+        // grammar reads, which `only_late_checks_reject_what_the_grammar_reads`
+        // checks.
+        let refused = path.contains("tests/refused");
+        if refused && first_error(&source).is_some_and(|error| error.late.is_some()) {
+            continue;
+        }
         let read = parse_with_both(&grammar, &path, &source);
-        assert!(read || path.contains("tests/refused"), "{path} is read");
+        assert!(read || refused, "{path} is read");
     }
 }
 
@@ -586,8 +592,8 @@ const ACCEPTED: &[&str] = &[
     "f(x) -> if a then (if b then 1 else 2) else (if c then 3 else 4)\n",
     "f(c) -> {asm.macros: [], depth, *c}\n",
     "f(xs) -> (\n  xs is [x, *_] else return 0\n  y = x\n  y > 1\n    else return (\n      z = y\n      z\n    )\n  y\n)\n",
-    "f(a, b, c) -> a & b == c & !a\n  & b | c & a\ng(a, b, c) -> a | b & c | (b ^ c)\nh(a, b) -> a ^ b ^ (a | b & a)\n",
-    "f(x, y) -> x << 3 == y >> 1 & (x >> 5) & 7\ng(x, y) -> (x << 8) | y | (x + 1) << 2 == y\nh(x) -> x\n  << 3\n  == 8 | x * 2 + 1 < -x >> 1 | x << 2 is 8\n",
+    "f(a, b, c) -> a & b == c & !a &\n  b | c & a\ng(a, b, c) -> a | b & c | (b ^ c)\nh(a, b) -> a ^ b ^ (a | b & a)\n",
+    "f(x, y) -> x << 3 == y >> 1 & (x >> 5) & 7\ng(x, y) -> (x << 8) | y | (x + 1) << 2 == y\nh(x) -> x <<\n  3 ==\n  8 | x * 2 + 1 < -x >> 1 | x << 2 is 8\n",
 ];
 
 /// Programs both reject.
@@ -655,7 +661,7 @@ const REJECTED: &[&str] = &[
     "f(a, b, c) -> a ^ b & c\n",
     "f(a, b, c) -> a | b ^ c\n",
     "f(a, b, c) -> a & b ^ c\n",
-    "f(a, b, c) -> a ^ b == c\n  | c\n",
+    "f(a, b, c) -> a ^ b == c |\n  c\n",
     "f(x, y) -> x << 3 | y\n",
     "f(x, y) -> x | y << 3\n",
     "f(x, y) -> x + 1 << 3\n",
@@ -806,6 +812,8 @@ const LATE: &[(LateCheck, &str)] = &[
     ),
     (LateCheck::TestOfTest, "f(x) -> x is A is B\n"),
     (LateCheck::TestOfTest, "f(x) -> x is A == y\n"),
+    (LateCheck::TestOfTest, "f(x, y) -> x == y == True\n"),
+    (LateCheck::TestOfTest, "f(x, y, z) -> x < y <= z\n"),
     (LateCheck::OneMemberTuple, "f(x) -> (x,)\n"),
     (LateCheck::OneMemberTuple, "f : (Nat,)\n"),
     (LateCheck::DiscardedValue, "f(x) -> (\n  x + 1\n  x\n)\n"),

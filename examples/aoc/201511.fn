@@ -53,9 +53,9 @@ has_two_pairs : List(U8) -> Bool
 has_two_pairs(letters) -> doubled(letters) is ([first, *rest]) & rest.any(|letter| letter != first)
 
 valid : List(U8) -> Bool
-valid(letters) -> letters.windows(3).any(straight)
-  & !letters.any(confusing)
-  & has_two_pairs(letters)
+valid(letters) -> letters.windows(3).any(straight) &
+  !letters.any(confusing) &
+  has_two_pairs(letters)
 
 search : (List(U8), Nat) -> Result(List(U8), [Exhausted])
 search(candidate, _) if valid(candidate) then Ok(candidate)

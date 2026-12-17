@@ -1241,10 +1241,10 @@ fn constant_division_and_equality() {
     let package = support::Package::new(
         "constant-division",
         "whole : Nat -> Bool
-         whole(n) -> n / 3 * 3 + n % 3 == n & n % 3 < 3
-           & n / 7 * 7 + n % 7 == n & n % 7 < 7
-           & n / 10 * 10 + n % 10 == n & n % 10 < 10
-           & n / 27 * 27 + n % 27 == n & n % 27 < 27
+         whole(n) -> n / 3 * 3 + n % 3 == n & n % 3 < 3 &
+           n / 7 * 7 + n % 7 == n & n % 7 < 7 &
+           n / 10 * 10 + n % 10 == n & n % 10 < 10 &
+           n / 27 * 27 + n % 27 == n & n % 27 < 27
 
          bytes : List(U8)
          bytes = ['a', 'b', 'c', 'b']

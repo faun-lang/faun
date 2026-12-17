@@ -16,9 +16,9 @@
    `-` or `!`, a rest's `*`, or a pattern's `==`, touches what it takes, and
    an infix `-`, `*` or `==` has its value before it, spaced or touching on
    both sides alike: `x -3`, `! x`, `[a, * rest]`, `a *b` and `a ==b` are
-   refused, so space never chooses between two readings. A line beginning `- ` goes
-   on with the line before, as `-` is then infix; one beginning `-3` does
-   not. A splice ends at its first `}`: between SPLICE_START and SPLICE_END
+   refused, so space never chooses between two readings. A line goes on
+   past an infix operator at its end, never at one beginning the next, so
+   a line beginning `-3` negates and one beginning `- 3` is refused. A splice ends at its first `}`: between SPLICE_START and SPLICE_END
    the lexer reads no string, no `{` and no comment, so a whole string is
    one regular expression.
 
@@ -105,7 +105,8 @@ field-types       = NAME ":" type [ "," [ field-types ] ]
    them it takes parentheses, `(x << 3) | y`, where a comparison does not
    stand between, as in `a & x << 3 == y`. `is` tests the value on its
    left against the pattern its operand spells; the parser refuses one
-   tested again or compared, which this grammar does not say. *)
+   tested again or compared, and a comparison compared, as `a == b == c`,
+   which this grammar does not say. *)
 (* An `if` takes everything after its `else`, so it begins an expression
    and is no operand: `1 + (if c then a else b)`. *)
 expr              = guards otherwise

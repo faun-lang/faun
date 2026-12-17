@@ -75,8 +75,8 @@ positions = [
   ("r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", [46]),
 ]
 
-expect positions.all(|(fen, counts)| Position.from_fen(fen) is Ok(position)
-  & counts.enumerate().all(|(n, count)| perft(position, n + 1) == count))
+expect positions.all(|(fen, counts)| Position.from_fen(fen) is Ok(position) &
+  counts.enumerate().all(|(n, count)| perft(position, n + 1) == count))
 
 # The FEN of the position after the move UCI's `uci` writes, from the
 # position `fen` writes.
@@ -90,8 +90,8 @@ after_uci(fen, uci) -> (
 # Whether `position`, from the FEN `fen` writes, rejects the move UCI's
 # `uci` writes as illegal.
 refuses : (Str, Str) -> Bool
-refuses(fen, uci) -> (Position.from_fen(fen), Move.from_uci(uci)) is (Ok(position), Ok(move))
-  & position.play(move) == Err(IllegalMove(move))
+refuses(fen, uci) -> (Position.from_fen(fen), Move.from_uci(uci)) is (Ok(position), Ok(move)) &
+  position.play(move) == Err(IllegalMove(move))
 
 # Every FEN read back is written as it was read.
 expect positions.all(|(fen, _)| Position.from_fen(fen).map_ok(Position.to_fen) == Ok(fen))
@@ -118,9 +118,9 @@ expect after_uci(kiwipete, "a2a3") == Ok("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/P1N2
 # Promotion, to each role, taking or not.
 expect (
   promoting = Position.from_fen("3r3k/4P3/8/8/8/8/8/K7 w - - 0 1")
-  promoting is Ok(position)
-    & position.legal_moves().filter(.promotion().is_ok()).map(Move.to_uci)
-      == ["e7e8q", "e7e8r", "e7e8b", "e7e8n", "e7d8q", "e7d8r", "e7d8b", "e7d8n"]
+  promoting is Ok(position) &
+    position.legal_moves().filter(.promotion().is_ok()).map(Move.to_uci) ==
+      ["e7e8q", "e7e8r", "e7e8b", "e7e8n", "e7d8q", "e7d8r", "e7d8b", "e7d8n"]
 )
 expect after_uci("3r3k/4P3/8/8/8/8/8/K7 w - - 0 1", "e7d8n") == Ok("3N3k/8/8/8/8/8/8/K7 b - - 0 1")
 expect refuses("3r3k/4P3/8/8/8/8/8/K7 w - - 0 1", "e7e8")
@@ -128,9 +128,9 @@ expect refuses("3r3k/4P3/8/8/8/8/8/K7 w - - 0 1", "e7e8")
 # A pinned piece may move only along its pin.
 expect (
   pinned = Position.from_fen("4k3/4r3/8/8/8/8/4R3/4K3 w - - 0 1")
-  pinned is Ok(position)
-    & position.legal_moves().filter(|move| position.piece_at(move.from()) == Ok(Piece(White, Rook))).map(Move.to_uci)
-      == ["e2e3", "e2e4", "e2e5", "e2e6", "e2e7"]
+  pinned is Ok(position) &
+    position.legal_moves().filter(|move| position.piece_at(move.from()) == Ok(Piece(White, Rook))).map(Move.to_uci) ==
+      ["e2e3", "e2e4", "e2e5", "e2e6", "e2e7"]
 )
 
 # A move is legal wherever a position has it: `e2e4` plays on any

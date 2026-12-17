@@ -66,7 +66,8 @@ static bool next_is_word(TSLexer *lexer, const char *word) {
 }
 
 // Whether a line beginning here continues the line before, as one beginning
-// `if` does only where `guard` is true.
+// `if` does only where `guard` is true. A line beginning with an infix
+// operator never does.
 static bool continues_line(TSLexer *lexer, bool guard) {
   switch (lexer->lookahead) {
     case ')':
@@ -75,24 +76,15 @@ static bool continues_line(TSLexer *lexer, bool guard) {
     case '.':
     case '?':
     case ':':
-    case '=':
-    case '<':
-    case '>':
-    case '+':
-    case '*':
-    case '/':
-    case '%':
-    case '&':
-    case '|':
-    case '^':
       return true;
-    case '!':
+    // `=`, `=>` and `->` continue a line; `==` and `-`, as every infix
+    // operator, do so only at the end of the line before.
+    case '=':
       lexer->advance(lexer, false);
-      return lexer->lookahead == '=';
+      return lexer->lookahead != '=';
     case '-':
       lexer->advance(lexer, false);
-      return lexer->lookahead == '>' || lexer->lookahead == '#' || is_space(lexer->lookahead) ||
-             lexer->eof(lexer);
+      return lexer->lookahead == '>';
     case 'w':
       return next_is_word(lexer, "where");
     case 'i':
