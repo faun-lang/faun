@@ -139,6 +139,7 @@ impl Value {
                 .as_ref()
                 .and_then(|product| product.mapped(map)),
             fields,
+            zero: self.zero,
             ..Self::default()
         }
     }
@@ -382,14 +383,16 @@ impl Read<'_, '_> {
             }
             self.scope.truncate(level);
         }
-        // When a dimension is zero, the empty result has the same
-        // product length as the other arm, for any second dimension.
+        // With a zero dimension, any product containing it is zero.
+        // Prefer the other arm's extent. While its callee has no result
+        // yet, use a matching extent in scope on the recursive edge.
         if let Some(mut value) = empty {
-            if let Some(product) = found.as_ref().and_then(|v| v.product.as_ref())
-                && self.scope[on]
-                    .origin
-                    .as_ref()
-                    .is_some_and(|p| product.factors.contains(p))
+            if let Some(factor) = &self.scope[on].origin
+                && let Some(product) = found
+                    .iter()
+                    .chain(self.scope.iter().rev())
+                    .filter_map(|v| v.product.as_ref())
+                    .find(|p| p.factors.contains(factor))
             {
                 value.product = Some(product.clone());
             }
