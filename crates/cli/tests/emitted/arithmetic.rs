@@ -946,3 +946,61 @@ fn check_signed_sums(source: &str) {
         assert_eq!(run.stdout, format!("{}\n", a + b).repeat(12));
     }
 }
+
+fn flat_grid(size: &str, index: &str, guard: &str) -> usize {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+        main!(host) -> (
+          width = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
+          height = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(5)
+          row = Nat.from_utf8(host.args.get(3).ok_or([])).ok_or(4)
+          column = Nat.from_utf8(host.args.get(4).ok_or([])).ok_or(1)
+          grid = List.repeat(U8.wrap(row), {size})
+          value = if row < height & {guard} then grid.get({index}).ok_or(246) else 7
+          host.exit!(value)
+        )
+    "
+        ),
+    )
+    .count(Pattern::Yield(246))
+}
+
+#[test]
+fn flat_positions_need_both_dimensions_and_the_right_stride() {
+    let size = "width * height";
+    let index = "column + width * row";
+    let guard = "column < width";
+    assert_eq!(flat_grid(size, index, guard), 0);
+    assert_eq!(
+        flat_grid("height * width", "row * width + column", guard),
+        0
+    );
+    assert_eq!(flat_grid(size, index, "column <= width"), 1);
+    assert_eq!(flat_grid("width * row", index, guard), 1);
+    assert_eq!(flat_grid(size, "column + height * row", guard), 1);
+}
+
+#[test]
+fn a_nested_walk_may_stop_early_but_must_stay_inside_the_grid() {
+    for (limit, checks) in [("i.min(m)", 0), ("i.max(m)", 1)] {
+        let grid = Emitted::of(
+            Stage::Target,
+            &format!(
+                "
+            main!(host) -> (
+              n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
+              m = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(4)
+              grid = List.range(n * n).map(|i| U8.wrap(i + m))
+              sum = List.range(n).fold(0, |sum, i| List.range({limit}).fold(sum, |total, j|
+                total + grid.get(j * n + i).ok_or(246).to_nat()
+              ))
+              host.exit!(U8.wrap(sum))
+            )
+        "
+            ),
+        );
+        assert_eq!(grid.count(Pattern::Yield(246)), checks);
+    }
+}
