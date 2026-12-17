@@ -403,7 +403,7 @@ fn update_a_record() {
 Player : {x: U8, y: U8, health: U8}
 
 hit : (Player, U8) -> Player
-hit(player, damage) -> Player({health: player.health - damage, *player})
+hit(Player(fields), damage) -> Player({health: fields.health - damage, *fields})
 
 main! : Host => []
 main!(host) -> (
