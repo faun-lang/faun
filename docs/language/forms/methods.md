@@ -52,8 +52,10 @@ what the type contains.
 - **A sum's values** are equal where they are one constructor with equal
   fields. They are ordered by which constructor the type declares first,
   then by their fields in turn, and written as a tag is.
-- **A wrapper's member** is that of what it wraps. A record has no order, so
-  neither has a wrapper of one.
+- **A wrapper is a sum of one constructor.** `Email : Str` is
+  `Email : [Email(Str)]`, so its members are that sum's: it is written
+  `Email("a@b.c")`, and it is equal and ordered as its field is. A record
+  has no order, so neither has a wrapper of one.
 - **A field whose type is a variable** is reached through a `where` bound
   that the signature writes: `equals : (Box(a), Box(a)) -> Bool where
   a.equals : (a, a) -> Bool`.
@@ -194,6 +196,9 @@ NaN equals itself, and IEEE 754's comparison is the named `numeric_equals`
 - **2026-12-17:** a method call on a receiver whose type nothing decides
   stopped choosing the one type in scope with that method. It is a bound of
   an unsigned definition, and an error elsewhere.
+- **2026-12-17:** a wrapper's derived `to_str` came to write its
+  constructor, `Email("a@b.c")`, as the sum it is short for does, where it
+  had written only what it wraps.
 
 ## Related
 

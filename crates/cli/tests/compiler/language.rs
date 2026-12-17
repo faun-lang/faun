@@ -1382,7 +1382,7 @@ const RUNNING: &[Program] = &[
          main! : Host => []
          main!(host) -> (
            p = Point({x: 1, y: 2})
-           points = bit(p == Point({y: 2, x: 1})) + bit(p != Point({x: 1, y: 3})) * 2 + bit(p.to_str() == \"{x: 1, y: 2}\") * 4
+           points = bit(p == Point({y: 2, x: 1})) + bit(p != Point({x: 1, y: 3})) * 2 + bit(p.to_str() == \"Point({x: 1, y: 2})\") * 4
            slots = bit(filled(\"a\", 1) == filled(\"a\", 1)) * 8 + bit(filled(\"a\", 1) != removed) * 16
            ordered = bit(filled(\"a\", 2) < filled(\"b\", 1)) * 32 + bit(removed > filled(\"z\", 9)) * 64
            both = [filled(\"a\", 1), removed]
@@ -1391,6 +1391,29 @@ const RUNNING: &[Program] = &[
            host.exit!(U8.wrap(points + slots + ordered + printed - keyed.len() - keyed.get(removed).ok_or(0) + keyed.get(filled(\"a\", 1)).ok_or(0)))
          )",
         expected: 255 - 2 - 2 + 4,
+    },
+    Program {
+        name: "a type of one constructor named like it is the wrapper `T : X` is short for",
+        source: "Point : [Point({x: Nat, y: Nat})].(
+           to_str : Point -> Str
+         )
+
+         Email : Str.(
+           to_str : Email -> Str
+         )
+
+         bit : Bool -> Nat
+         bit(b) -> b.to_nat()
+
+         main! : Host => []
+         main!(host) -> (
+           p = Point({x: 3, y: 4})
+           e = Email(\"a\")
+           moved = Point({x: 5, *p})
+           printed = bit(\"${p} ${e}\" == \"Point({x: 3, y: 4}) Email(\\\"a\\\")\") * 100
+           host.exit!(U8.wrap(printed + p.x * 10 + moved.y))
+         )",
+        expected: 100 + 30 + 4,
     },
     Program {
         name: "constraint aliases compose, each keeping its own variables",

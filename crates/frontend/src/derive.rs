@@ -248,19 +248,18 @@ fn derive(
         name: signature.name,
         spelling: signature.spelling,
     };
-    let clauses = match (member, &data.wrapper) {
-        (Member::ToStr, Some(wrapper)) => vec![writer.payload_to_str(wrapper.constructor)],
-        (Member::ToStr, None) => data
-            .constructors
+    let clauses = match member {
+        // A wrapper is written as the one constructor it is short for.
+        Member::ToStr => constructors(data)
             .iter()
-            .map(|constructor| {
-                let text = symbols.spelling(constructor.name);
-                writer.constructor_to_str(constructor.name, text, constructor.fields.len())
+            .map(|shape| {
+                let text = symbols.spelling(shape.constructor);
+                writer.constructor_to_str(shape.constructor, text, shape.arity)
             })
             .collect(),
-        (Member::Equals, _) => writer.equals(&constructors(data)),
-        (Member::Cmp, _) => writer.cmp(&constructors(data)),
-        (Member::HashInto, _) => writer.hash_into(&constructors(data)),
+        Member::Equals => writer.equals(&constructors(data)),
+        Member::Cmp => writer.cmp(&constructors(data)),
+        Member::HashInto => writer.hash_into(&constructors(data)),
     };
     Ok(clauses)
 }
@@ -460,13 +459,6 @@ impl Writer<'_> {
         let text = self.expr(h::ExprKind::String(parts));
         let pattern = h::Pattern::Constructor(constructor, binds(0..count));
         self.clause(vec![pattern], text, count)
-    }
-
-    /// Use the payload's text for a wrapper.
-    fn payload_to_str(&mut self, constructor: Symbol) -> h::Clause {
-        let text = self.field_to_str(0);
-        let pattern = h::Pattern::Constructor(constructor, binds(0..1));
-        self.clause(vec![pattern], text, 1)
     }
 
     fn compare_fields(&mut self, index: usize, count: usize) -> h::Expr {
