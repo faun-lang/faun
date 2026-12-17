@@ -183,37 +183,17 @@ fn copies_a_word_in_one_piece() {
 
 #[test]
 fn word_search_finds_the_first_match_including_the_overlapping_tail() {
-    use super::{
-        Class, WordWidth,
-        block::{Block, BlockKind, Match, expand_owned},
-    };
+    use super::block::{BlockKind, Match};
     for word_bits in [32, 64] {
-        for (kind, bound) in [(Match::Above, 127), (Match::Equal, 255)] {
-            for len in 1..=17 {
+        for kind in [
+            BlockKind::Find(Match::Above),
+            BlockKind::Find(Match::Equal),
+            BlockKind::Difference,
+        ] {
+            for len in 0..=17 {
                 for first in 0..=len {
-                    let (mut p, main) = Program::new("main");
-                    p.bind_word(WordWidth::new(word_bits)).unwrap();
-                    let mut bytes = vec![42; len];
-                    bytes[first..].fill(255);
-                    let data = p.global(&bytes);
-                    p.define(main, |b, _| {
-                        let start = b.address_of(data);
-                        let count = b.constant(Class::fixed(8), u64::try_from(len).unwrap());
-                        let key = b.constant(Class::fixed(8), bound);
-                        let found = b
-                            .block(Block::new(BlockKind::Find(kind)), &[start, count, key])
-                            .unwrap();
-                        b.ret(&[found]);
-                    });
-                    expand_owned(
-                        &mut p,
-                        Native::Nothing,
-                        Words::Anywhere { word_bits },
-                        barb::Counts::ALL,
-                    );
-                    super::validate(&p).unwrap();
                     assert_eq!(
-                        returned(&p, word_bits),
+                        search_result(kind, word_bits, len, first),
                         BigUint::from(first),
                         "{kind:?} {word_bits} {len}"
                     );
@@ -221,4 +201,47 @@ fn word_search_finds_the_first_match_including_the_overlapping_tail() {
             }
         }
     }
+}
+
+fn search_result(
+    kind: super::block::BlockKind,
+    word_bits: u16,
+    len: usize,
+    first: usize,
+) -> BigUint {
+    use super::{
+        Class, WordWidth,
+        block::{Block, BlockKind, Match, expand_owned},
+    };
+    let (mut p, main) = Program::new("main");
+    p.bind_word(WordWidth::new(word_bits)).unwrap();
+    let mut bytes = vec![42; len];
+    let other = p.global(&bytes);
+    bytes[first..].fill(255);
+    let data = p.global(&bytes);
+    p.define(main, |b, _| {
+        let start = b.address_of(data);
+        let count = b.constant(Class::fixed(8), u64::try_from(len).unwrap());
+        let args = match kind {
+            BlockKind::Difference => [start, b.address_of(other), count],
+            BlockKind::Find(matching) => {
+                let bound = match matching {
+                    Match::Above => 127,
+                    Match::Equal => 255,
+                };
+                [start, count, b.constant(Class::fixed(8), bound)]
+            }
+            _ => unreachable!(),
+        };
+        let found = b.block(Block::new(kind), &args).unwrap();
+        b.ret(&[found]);
+    });
+    expand_owned(
+        &mut p,
+        Native::Nothing,
+        Words::Anywhere { word_bits },
+        barb::Counts::ALL,
+    );
+    super::validate(&p).unwrap();
+    returned(&p, word_bits)
 }
