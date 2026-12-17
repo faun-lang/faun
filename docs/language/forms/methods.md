@@ -71,7 +71,7 @@ follow its constructors, so outside the module a sealed type's fields are
 reached through its methods: a getter named like the field,
 `count(Counter(r)) -> r.count`, and a `with_count` that returns a copy with one
 field changed, which takes the place of `{count: n, *p}`
-([naming](naming.md#getters-and-setters)). A derived `to_str` writes every
+([libraries](libraries.md#getters-and-setters)). A derived `to_str` writes every
 field, so a sealed type that derives it publishes its fields as text.
 
 A method has no visibility of its own: whoever has a value can call every
