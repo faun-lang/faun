@@ -350,7 +350,7 @@ fn emitted_loop(step: &str) -> Emitted {
             {step}
 
             main!(host) -> (
-              n = host.args.len()
+              n = host.args().len()
               host.exit!(U8.wrap(walk(walk(List.repeat(U32.wrap(n), n + 40), 0, 1), 1, 2).sum()))
             )
             "
@@ -416,7 +416,7 @@ fn gap_function_replacing_elements_reads_no_count() {
         stamp(marks, at, depth) -> stamp(stamp(marks, at, depth - 1), at + depth, depth - 1)
 
         main!(host) -> (
-          n = host.args.len()
+          n = host.args().len()
           host.exit!(U8.wrap(stamp(List.repeat(U32.wrap(n), n + 40), 0, 4).sum()))
         )
         ",
@@ -438,7 +438,7 @@ fn loop_every_caller_starts_empty_reads_no_count() {
           else walk(marks.append(value), value * 5 + 1)
 
         main!(host) -> (
-          n = U32.wrap(host.args.len())
+          n = U32.wrap(host.args().len())
           host.exit!(U8.wrap(walk([], n).sum() + walk([], n + 1).sum()))
         )
         ",
@@ -670,7 +670,7 @@ fn a_private_recursive_map_needs_no_reference_count_test() {
               rounds(next, left - 1, sum + weight{extra})
             )
             main!(host) -> (
-              host.println!(rounds(build(host.args.len() + 1, 1), 5, 0).to_str())
+              host.println!(rounds(build(host.args().len() + 1, 1), 5, 0).to_str())
               host.exit!(0)
             )"
         );
@@ -722,7 +722,7 @@ fn update_writes_only_the_changed_packed_field() {
         total(rs) -> rs.fold(0, |sum, r| sum + r.a.to_nat() * 100 + r.b.to_nat() * 10 + r.c.to_nat())
 
         main!(host) -> (
-          read = host.stdin.read_to_end!()
+          read = host.stdin().read_to_end!()
           n = read.ok_or([]).len()
           k = U8.wrap(n)
           rs = [{a: k, b: 2, c: 3}, {a: 4, b: k, c: 6}]

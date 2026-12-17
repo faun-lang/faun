@@ -102,7 +102,7 @@ fn built_at_run_time(elements: u32) -> Package {
         })
         .collect();
     let source = format!(
-        "main! : Host => []\nmain!(host) -> (\n  n = host.args.len()\n  table = [{}]\n  host.exit!(U8.wrap(table.sum() % 100))\n)",
+        "main! : Host => []\nmain!(host) -> (\n  n = host.args().len()\n  table = [{}]\n  host.exit!(U8.wrap(table.sum() % 100))\n)",
         elements.join(", ")
     );
     Package::new("built-list-literal", &source)

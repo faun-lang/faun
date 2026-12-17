@@ -230,7 +230,7 @@ impl Widening {
                 "import std.host {{Host}}\n\n\
                  main! : Host => []\n\
                  main!(host) -> (\n  \
-                 host.args.drop(1).each!(|arg| (\n    \
+                 host.args().drop(1).each!(|arg| (\n    \
                  n = Nat.from_utf8(arg).ok_or(0)\n    \
                  x = {}\n    \
                  host.println!(\"{}\")\n  \

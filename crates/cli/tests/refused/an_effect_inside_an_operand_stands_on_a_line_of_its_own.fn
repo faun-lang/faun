@@ -2,6 +2,6 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  read = host.stdin.read_to_end!().is_ok() & host.args.is_empty()
+  read = host.stdin().read_to_end!().is_ok() & host.args().is_empty()
   host.exit!(U8.wrap(read))
 )

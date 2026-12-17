@@ -45,7 +45,7 @@ split(n) if n < 2 then n
 split(n) -> split(n - 1) + split(n - 2)
 
 main!(host) -> (
-  n = 300 + host.argument_count
+  n = 300 + host.argument_count()
   numbers = List.range(n)
   words = numbers.map(U64.wrap)
   checks = [
@@ -58,7 +58,7 @@ main!(host) -> (
     mixed(words) == words.filter(|x| x % 3 != 0).fold(0, |bits, x| bits ^ (x * 40503)),
     mixed([4, 6, 1000, 5]) == (12345 ^ (4 * 40503)),
     polynomial(words) == words.reverse().fold(1, |value, x| value * 31 + x),
-    split(15 + host.argument_count) == 987,
+    split(15 + host.argument_count()) == 987,
   ]
   host.println!("${checks}")
   host.exit!(0)
@@ -87,7 +87,7 @@ fn takes_no_stack_for_each_step() {
         triangle(n) -> n + triangle(n - 1)
 
         main!(host) -> (
-          host.println!("${triangle(50000000 * host.argument_count)}")
+          host.println!("${triangle(50000000 * host.argument_count())}")
           host.exit!(0)
         )
         "#,

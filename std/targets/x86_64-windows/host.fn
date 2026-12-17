@@ -29,7 +29,7 @@ Host : [Host].(
 
   # How many there are.
   argument_count : Host -> Nat
-  argument_count(host) -> host.args.len()
+  argument_count(host) -> host.args().len()
 
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
@@ -65,7 +65,7 @@ Host : [Host].(
   # `text` on standard output, all of it.
   print! : (Host, Str) => Result({}, WriteError)
   print!(host, text) -> (
-    wrote = host.stdout.write_all!(text.to_utf8())
+    wrote = host.stdout().write_all!(text.to_utf8())
     wrote.map_ok(|_| {})
   )
 
@@ -85,7 +85,7 @@ Host : [Host].(
   # that must finish with another status writes its own `main!`.
   run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
   run!(host, app) -> (
-    status = finish!(host.stdout, app({args: host.args}))
+    status = finish!(host.stdout(), app({args: host.args()}))
     host.exit!(status)
   )
 
@@ -95,8 +95,8 @@ Host : [Host].(
   # standard error, and the app is not run.
   run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => [] where Printable(a)
   run_stdin!(host, app) -> (
-    input = host.stdin.read_to_end!()
-    status = serve_stdin!(host.stdout, host.stderr, input, host.args, app)
+    input = host.stdin().read_to_end!()
+    status = serve_stdin!(host.stdout(), host.stderr(), input, host.args(), app)
     host.exit!(status)
   )
 )

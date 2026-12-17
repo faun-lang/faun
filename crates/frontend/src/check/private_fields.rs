@@ -33,7 +33,7 @@ impl Checker<'_> {
         let message = match used {
             FieldUse::Read(field) => {
                 let field = self.symbols.text(field);
-                format!("type `{owner}` has no visible field `{field}`")
+                format!("field `{field}` is private to `{owner}`'s module")
             }
             FieldUse::Copy => format!("this update cannot copy the fields of type `{owner}`"),
         };

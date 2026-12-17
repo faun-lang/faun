@@ -28,7 +28,7 @@ const SHARED_TREE: &str = "
     evaluate(Add(left, right)) -> evaluate(left) + evaluate(right)
 
     main!(host) -> (
-      tree = simplify(build(host.args.len() + 3, U64.wrap(host.args.len())))
+      tree = simplify(build(host.args().len() + 3, U64.wrap(host.args().len())))
       host.exit!(U8.wrap(evaluate(tree)))
     )
 ";
@@ -90,7 +90,7 @@ fn cell_laid_out_in_the_image_keeps_its_tag_in_its_address() {
 
         main! : Host => []
         main!(host) -> (
-          n = U64.wrap(host.args.len())
+          n = U64.wrap(host.args().len())
           fixed = [Square(U64.wrap(5), U64.wrap(7)), Dot, Circle(U64.wrap(2))]
           all = fixed.append(Circle(n))
           host.exit!(U8.wrap(all.fold(U64.wrap(0), |sum, shape| sum + area(shape))))
@@ -152,7 +152,7 @@ fn deep_chain_is_given_up_in_no_stack() {
 
         main! : Host => []
         main!(host) -> (
-          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
+          n = Nat.from_utf8(host.args().get(1).ok_or([])).ok_or(7)
           t = List.range(n).fold(A0, |a, x| B0(x, a))
           top = (t is (
             B0(k, _) then k
@@ -180,7 +180,7 @@ fn buffer_release_walks_no_descriptor() {
         built(n) -> List.range(n).fold([], |words, i| words.append(i.to_str()))
 
         main!(host) -> (
-          words = built(host.args.len() + 3)
+          words = built(host.args().len() + 3)
           host.exit!(U8.wrap(words.len()))
         )
         ",

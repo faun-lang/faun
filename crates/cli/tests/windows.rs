@@ -83,12 +83,12 @@ fn arguments_arrive_whole() {
     let package = Package::new(
         "windows-arguments",
         r#"main!(host) -> (
-          lines = host.args.drop(1).map(|bytes| (
+          lines = host.args().drop(1).map(|bytes| (
             argument = Str.from_utf8(bytes).ok_or("")
             "[${argument}]"
           ))
           host.print_lines!(lines)
-          host.exit!(U8.wrap(199 + host.args.len()))
+          host.exit!(U8.wrap(199 + host.args().len()))
         )"#,
     );
     let args = [
@@ -116,9 +116,9 @@ fn streams_carry_every_byte() {
     let package = Package::new(
         "windows-streams",
         r#"main!(host) -> (
-          read = host.stdin.read_to_end!()
-          wrote = host.stdout.write_all!(read.ok_or([]))
-          _ = host.stderr.write_all!("${wrote}".to_utf8())
+          read = host.stdin().read_to_end!()
+          wrote = host.stdout().write_all!(read.ok_or([]))
+          _ = host.stderr().write_all!("${wrote}".to_utf8())
           host.exit!(0)
         )"#,
     );
@@ -139,7 +139,7 @@ fn stack_overflow_is_reported() {
         down(0) -> 0
         down(n) -> 1 + down(n - 1) * 3 % 7
         main!(host) -> (
-          depth = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+          depth = Nat.from_utf8(host.args().get(1).ok_or([])).ok_or(0)
           host.println!("${down(depth)}")
           host.exit!(0)
         )"#,
@@ -163,11 +163,11 @@ fn clock_sleeps_and_entropy_draws() {
     let package = Package::new(
         "windows-clock",
         r"main!(host) -> (
-          before = host.monotonic.now!()
-          host.monotonic.sleep!(Duration.of_millis(60))
-          after = host.monotonic.now!()
-          time = host.wall_clock.now!()
-          drawn = host.entropy.bytes!(70000)
+          before = host.monotonic().now!()
+          host.monotonic().sleep!(Duration.of_millis(60))
+          after = host.monotonic().now!()
+          time = host.wall_clock().now!()
+          drawn = host.entropy().bytes!(70000)
           bytes = drawn.ok_or([])
           slept = after.since(before) >= Duration.of_millis(60)
           late = time > Timestamp.of_unix_nanos(Int.of_nat(1700000000000000000))
@@ -223,33 +223,33 @@ read!(Ok(file)) -> (
 
 main! : Host => []
 main!(host) -> (
-  act!(host, host.args.drop(1).map(|arg| Str.from_utf8(arg).ok_or("")))
+  act!(host, host.args().drop(1).map(|arg| Str.from_utf8(arg).ok_or("")))
   host.exit!(0)
 )
 
 act! : (Host, List(Str)) => {}
 act!(host, ["get", name, *rest]) -> (
-  said = get!(host.files, name)
+  said = get!(host.files(), name)
   host.println!(said)
   act!(host, rest)
 )
 act!(host, ["overwrite", name, *rest]) -> (
-  said = put!(host.files, name, Overwrite)
+  said = put!(host.files(), name, Overwrite)
   host.println!(said)
   act!(host, rest)
 )
 act!(host, ["append", name, *rest]) -> (
-  said = put!(host.files, name, Append)
+  said = put!(host.files(), name, Append)
   host.println!(said)
   act!(host, rest)
 )
 act!(host, ["new", name, *rest]) -> (
-  said = put!(host.files, name, CreateNew)
+  said = put!(host.files(), name, CreateNew)
   host.println!(said)
   act!(host, rest)
 )
 act!(host, ["edit", name, *rest]) -> (
-  said = open!(host.files, name, Edit)
+  said = open!(host.files(), name, Edit)
   host.println!(said)
   act!(host, rest)
 )
@@ -338,8 +338,8 @@ fn typed_text_arrives_whole() {
         r#"import std.host {File, Mode.*, OpenError}
 
         main!(host) -> (
-          read = host.stdin.read_to_str!()
-          opened = host.files.open!("typed.txt", CreateNew)
+          read = host.stdin().read_to_str!()
+          opened = host.files().open!("typed.txt", CreateNew)
           save!(opened, read.ok_or("not text"))
           host.exit!(0)
         )

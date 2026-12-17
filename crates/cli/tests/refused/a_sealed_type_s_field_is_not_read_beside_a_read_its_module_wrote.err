@@ -1,4 +1,4 @@
-error: type `Counter` has no visible field `count`
+error: field `count` is private to `Counter`'s module
  --> a_sealed_type_s_field_is_not_read_beside_a_read_its_module_wrote/main.fn:6:19
   |
 3 | both(value) -> count_of(value) + value.count

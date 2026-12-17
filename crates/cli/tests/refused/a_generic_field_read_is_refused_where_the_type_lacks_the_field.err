@@ -1,4 +1,4 @@
-error: `Box` has no field or method `x`
+error: `Box` has no field `x`
   --> a_generic_field_read_is_refused_where_the_type_lacks_the_field.fn:10:35
    |
 10 | main!(host) -> host.exit!(U8.wrap(x_of(Box.of(1))))

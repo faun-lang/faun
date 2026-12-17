@@ -8,7 +8,7 @@ weekday(5) -> "Sat"
 weekday(_) -> "Sun"
 
 main!(host) -> (
-  count = host.argument_count
+  count = host.argument_count()
   labels = List.range(count + 1).map(|day| weekday(day % 7))
   host.println!(labels.reverse().get(count / 2).ok_or("Mon"))
   host.exit!(0)

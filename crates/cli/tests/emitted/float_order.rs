@@ -7,7 +7,7 @@ use faun_machine::ir::Binary;
 
 const BELOW_ZERO: &str = "
     main!(host) -> (
-      n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)
+      n = Nat.from_utf8(host.args().get(1).ok_or([])).ok_or(0)
       x = F32.of_bits(U32.wrap(n))
       host.exit!(if x.cmp(0.0) == Lt then 13 else 17)
     )
@@ -75,7 +75,7 @@ fn unordered_float_comparison_does_not_use_the_total_order_interval() {
 fn variable_float_less_compares_nonnegative_patterns_without_constructing_ranks() {
     let source = BELOW_ZERO.replace(
         "host.exit!(if x.cmp(0.0)",
-        "m = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(0)
+        "m = Nat.from_utf8(host.args().get(2).ok_or([])).ok_or(0)
       y = F32.of_bits(U32.wrap(m))
       host.exit!(if x.cmp(y)",
     );

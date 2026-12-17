@@ -1,0 +1,7 @@
+error: field `count` is private to `Counter`'s module
+ --> a_hidden_field_s_getter_is_called_with_parentheses/main.fn:4:13
+  |
+4 | total(p) -> p.count + 1
+  |             ^^^^^^^
+  |
+  = help: call the method: `p.count()`

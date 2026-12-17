@@ -24,11 +24,11 @@ import std.host {Host, Files, File, Mode.*}
 
 main! : Host => []
 main!(host) -> (
-  index = text!(host.files, "tools/input/jiff-tzdb/tzname.rs")
-  data = read!(host.files, "tools/input/jiff-tzdb/concatenated-zoneinfo.dat")
-  version = text!(host.files, "tools/input/tzdata/version")
-  links = region_links!(host.files, regions, [])
-  root = text!(host.files, "src/datetime.fn")
+  index = text!(host.files(), "tools/input/jiff-tzdb/tzname.rs")
+  data = read!(host.files(), "tools/input/jiff-tzdb/concatenated-zoneinfo.dat")
+  version = text!(host.files(), "tools/input/tzdata/version")
+  links = region_links!(host.files(), regions, [])
+  root = text!(host.files(), "src/datetime.fn")
   status = written!(host, ((index, data), (version, links)), root)
   host.exit!(status)
 )
@@ -44,7 +44,7 @@ written!(host, ((Ok(index), Ok(data)), (Ok(version), Ok(links))), Ok(root)) -> (
   wrote!(host, outcome)
 )
 written!(host, _, _) -> (
-  _ = host.stderr.write_all!("run from the library's root, with tools/input as tools/tzdb.fn says\n".to_utf8())
+  _ = host.stderr().write_all!("run from the library's root, with tools/input as tools/tzdb.fn says\n".to_utf8())
   1
 )
 
@@ -64,14 +64,14 @@ generated(release, _, (index, data), (links, root)) -> (
 
 wrote! : (Host, Result((Str, Str), Str)) => U8
 wrote!(host, Ok((module, root))) -> (
-  first = overwritten!(host.files, "src/tzdb.fn", module)
-  second = overwritten!(host.files, "src/datetime.fn", root)
+  first = overwritten!(host.files(), "src/tzdb.fn", module)
+  second = overwritten!(host.files(), "src/datetime.fn", root)
   status = first.is_ok().select(0, 1) + second.is_ok().select(0, 1)
   host.println!("wrote src/tzdb.fn and the zones of src/datetime.fn")
   U8.wrap(status)
 )
 wrote!(host, Err(why)) -> (
-  _ = host.stderr.write_all!("${why}\n".to_utf8())
+  _ = host.stderr().write_all!("${why}\n".to_utf8())
   1
 )
 

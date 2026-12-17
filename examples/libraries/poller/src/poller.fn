@@ -36,9 +36,9 @@ Next(c) : [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
   open! : Host => Result(Poller(c), WatchError)
   open!(host) -> (
-    opened = host.monotonic.now!()
+    opened = host.monotonic().now!()
     watcher = host.open_watcher!()
-    started(watcher, Clock({monotonic: host.monotonic, opened}))
+    started(watcher, Clock({monotonic: host.monotonic(), opened}))
   )
 
   # Wait on `source` as well.
@@ -126,12 +126,12 @@ Hearing : [Deaf, Hearing(Stops, Signals)].(
 
 Socket : [Listener(TcpListener), Stream(TcpStream)].(
   id : Socket -> Nat
-  id(Listener(listener)) -> listener.id
-  id(Stream(stream)) -> stream.id
+  id(Listener(listener)) -> listener.id()
+  id(Stream(stream)) -> stream.id()
 
   is_watched : Socket -> Bool
-  is_watched(Listener(listener)) -> listener.is_watched
-  is_watched(Stream(stream)) -> stream.is_watched
+  is_watched(Listener(listener)) -> listener.is_watched()
+  is_watched(Stream(stream)) -> stream.is_watched()
 
   watched! : (Socket, Watcher) => Socket
   watched!(Listener(listener), watcher) -> (
@@ -158,14 +158,14 @@ Socket : [Listener(TcpListener), Stream(TcpStream)].(
 # watcher knows already is not told again: an id is used again once its socket is
 # closed, and then the next socket to have it is not watched yet.
 hold! : (Poller(c), Socket, Pending(c), U64) => Poller(c)
-hold!(Poller(tools, sockets, state), socket, pending, deadline) if socket.is_watched & registered(state, socket.id) then (
-  id = socket.id
+hold!(Poller(tools, sockets, state), socket, pending, deadline) if socket.is_watched() & registered(state, socket.id()) then (
+  id = socket.id()
   kept = put!(sockets, id, socket)
   Poller(tools, kept, pend(state, id, pending, deadline))
 )
 hold!(Poller(tools, sockets, state), socket, pending, deadline) -> (
   watched = socket.watched!(tools.watcher)
-  id = watched.id
+  id = watched.id()
   kept = put!(sockets, id, watched)
   Poller(tools, kept, pend(enrolled(state, id), id, pending, deadline))
 )
