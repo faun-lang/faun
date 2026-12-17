@@ -3,9 +3,7 @@
 //! A function's frame holds its outgoing call area, its locals, the
 //! allocator's slots and its callee-saved registers. The link register is among them when the
 //! function makes calls. As on x86-64, a function opens its frame only on
-//! the paths that need it. The kernel reports a failed `svc` by setting the
-//! carry flag and returning the error number. This module turns that into
-//! `-errno`, as Linux returns it.
+//! the paths that need it.
 
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
 use crate::machine::{
@@ -14,7 +12,9 @@ use crate::machine::{
     logical_immediate,
 };
 use crate::machine::{IndexScale, SelectOp, ZeroTest};
+use crate::select::Counter;
 use crate::select::{Arm64, BlockId, Extra, Immediate, Opcode, Selected, Sign, Terminator, VReg};
+use crate::system::{SYS_EXIT, SYS_SIGACTION, SYS_WRITE, SYS_WRITEV};
 use barb::float::Format;
 use faun_machine::ir::{Direction, Offset, Width};
 use faun_regalloc::FunctionId;
@@ -26,37 +26,11 @@ use faun_regalloc::{FrameOrder, FrameSlot};
 
 type PlannedMove = CopyMove<Reg>;
 
-const SYS_EXIT: u64 = 1;
-const SYS_READ: u64 = 3;
-const SYS_WRITE: u64 = 4;
-const SYS_CLOSE: u64 = 6;
-const SYS_SIGACTION: u64 = 46;
 const SYS_SIGALTSTACK: u64 = 53;
-const SYS_SELECT: u64 = 93;
-const SYS_MMAP: u64 = 197;
-const SYS_OPENAT: u64 = 463;
-const SYS_KEVENT: u64 = 363;
-const SYS_FSTAT64: u64 = 339;
-/// Darwin's `struct stat64`, and where in it the size is.
-const STAT64_BYTES: i64 = 144;
-const STAT64_SIZE: i64 = 96;
-/// What `write_pieces!` is bound to in the selector's table of system calls.
-const SYS_WRITEV: u64 = 121;
-/// A `struct kevent` is 32 bytes.
-const KEVENT_SHIFT: u8 = 5;
-const SYS_GETTIMEOFDAY: u64 = 116;
-const NANOS_PER_SECOND: u64 = 1_000_000_000;
-const SYS_GETENTROPY: u64 = 500;
-const PROT_READ_WRITE: u64 = 3;
-const MAP_PRIVATE_ANONYMOUS: u64 = 0x1002;
 const SIGPIPE: u64 = 13;
 const SIGSEGV: u64 = 11;
 const SIGBUS: u64 = 10;
 const SIG_IGN: u64 = 1;
-/// Darwin uses this descriptor for the current working directory.
-const AT_FDCWD: u64 = (-2i64).cast_unsigned();
-/// `getentropy` returns at most this many bytes in one call.
-const ENTROPY_MAX_BYTES: u64 = 256;
 const STACK_OVERFLOW_MESSAGE: &[u8] = b"stack overflow\n";
 const STACK_OVERFLOW_STATUS: u64 = 3;
 const SIGNAL_STACK_BYTES: u64 = 32 * 1024;
@@ -254,9 +228,8 @@ impl<'a> Lowering<'a> {
     /// Darwin's `sigaction` reads a handler, a trampoline, a mask and flags.
     fn ignore_broken_pipes(&mut self) {
         let writes = self.selected.instructions.iter().any(|inst| {
-            inst.opcode == Opcode::WriteFd
-                || (inst.opcode == Opcode::Syscall
-                    && inst.immediate == Immediate::Integer(SYS_WRITEV))
+            inst.opcode == Opcode::Target(Extra::SystemCall)
+                && matches!(inst.immediate, Immediate::Integer(SYS_WRITE | SYS_WRITEV))
         });
         if !writes {
             return;
@@ -394,12 +367,6 @@ impl<'a> Lowering<'a> {
     fn syscall(&mut self, number: u64) {
         self.asm.mov_imm(COPY, number);
         self.asm.svc();
-    }
-
-    fn syscall_with_errno(&mut self, number: u64) {
-        self.syscall(number);
-        // csneg x0, x0, x0, cc
-        self.asm.push(Inst::Raw(0xDA80_3400));
     }
 
     #[expect(
@@ -1190,116 +1157,33 @@ impl<'a> Lowering<'a> {
                     .ok_or_else(|| format!("aarch64 call has no body for {callee:?}"))?;
                 self.asm.push(Inst::Call { target });
             }
-            (Opcode::WriteFd | Opcode::ReadFd | Opcode::CloseFd, _) => {
-                let number = match inst.opcode {
-                    Opcode::WriteFd => SYS_WRITE,
-                    Opcode::ReadFd => SYS_READ,
-                    _ => SYS_CLOSE,
+            (Opcode::Target(Extra::SystemCall), Immediate::Integer(number)) => self.syscall(number),
+            (Opcode::Target(Extra::Errno), _) => {
+                let src = reg(0)?;
+                self.asm.push(Inst::Select {
+                    dst: result()?,
+                    left: src,
+                    right: src,
+                    cond: Cond::Lo,
+                    op: SelectOp::NegateRight,
+                    width: RegisterWidth::Word,
+                });
+            }
+            (Opcode::Target(Extra::Counter(counter)), _) => {
+                let register = match counter {
+                    Counter::Ticks => 0xD53B_E040,
+                    Counter::Frequency => 0xD53B_E000,
                 };
-                self.syscall_with_errno(number);
+                self.asm.push(Inst::Raw(register | result()?.code()));
             }
-            (Opcode::Random, _) => {
-                // `getentropy` fills at most 256 bytes and returns zero, so
-                // the result is the count asked for, capped at 256.
-                self.asm
-                    .compare_imm(Reg::x(1), ENTROPY_MAX_BYTES, RegisterWidth::Word);
-                self.asm.mov_imm(Reg::x(2), ENTROPY_MAX_BYTES);
-                self.asm.push(Inst::Select {
-                    dst: Reg::x(1),
-                    left: Reg::x(1),
-                    right: Reg::x(2),
-                    cond: Cond::Ls,
-                    op: SelectOp::Copy,
-                    width: RegisterWidth::Word,
-                });
-                self.asm.mov(Reg::x(3), Reg::x(1));
-                self.syscall_with_errno(SYS_GETENTROPY);
-                self.asm.compare_imm(Reg::x(0), 0, RegisterWidth::Word);
-                self.asm.push(Inst::Select {
-                    dst: Reg::x(0),
-                    left: Reg::x(3),
-                    right: Reg::x(0),
-                    cond: Cond::Eq,
-                    op: SelectOp::Copy,
-                    width: RegisterWidth::Word,
-                });
-            }
-            (Opcode::OpenAt, _) => {
-                self.asm.mov(Reg::x(1), Reg::x(0));
-                self.asm.mov_imm(Reg::x(0), AT_FDCWD);
-                self.syscall_with_errno(SYS_OPENAT);
+            (Opcode::Target(Extra::Arguments), _) => {
+                let slot = self
+                    .selected
+                    .arguments
+                    .ok_or("aarch64 keeps no arguments for the program")?;
+                self.asm.data_address(result()?, slot);
             }
             (Opcode::Digits, Immediate::Run(run)) => crate::runs::emit(&mut self.asm, run),
-            (Opcode::Syscall, Immediate::Integer(number)) => self.syscall_with_errno(number),
-            (Opcode::Target(Extra::SignalAction), _) => {
-                // The kernel takes where to write the old action in place of the
-                // length of the new one, and zero says not to write it.
-                self.asm.mov_imm(Reg::x(2), 0);
-                self.syscall_with_errno(SYS_SIGACTION);
-            }
-            (Opcode::Target(Extra::PollerChange), _) => {
-                // Linux's call reads an operation and a descriptor, which the
-                // changes carry here: kevent(kq, changes, changes / 32, NULL,
-                // 0, NULL).
-                self.asm.mov(Reg::x(1), Reg::x(3));
-                self.asm.shift(
-                    ShiftKind::Lsr,
-                    Reg::x(2),
-                    Reg::x(4),
-                    KEVENT_SHIFT,
-                    RegisterWidth::Word,
-                );
-                for n in 3..6 {
-                    self.asm.mov_imm(Reg::x(n), 0);
-                }
-                self.syscall_with_errno(SYS_KEVENT);
-            }
-            (Opcode::Target(Extra::PollerWait), _) => self.poller_wait(),
-            (Opcode::Target(Extra::Wait), _) => self.wait(),
-            (Opcode::Target(Extra::FileSize), _) => {
-                // `fstat64` fills a `struct stat64` on the stack, and the
-                // routine returns the size it holds, or `-errno`.
-                self.asm
-                    .add_imm(Reg::SP, Reg::SP, -STAT64_BYTES, RegisterWidth::Word);
-                self.asm.mov(Reg::x(1), Reg::SP);
-                self.syscall_with_errno(SYS_FSTAT64);
-                self.asm
-                    .load(MemWidth::B64, Reg::x(3), Reg::SP, STAT64_SIZE);
-                self.asm.compare_imm(Reg::x(0), 0, RegisterWidth::Word);
-                self.asm.push(Inst::Select {
-                    dst: Reg::x(0),
-                    left: Reg::x(3),
-                    right: Reg::x(0),
-                    cond: Cond::Eq,
-                    op: SelectOp::Copy,
-                    width: RegisterWidth::Word,
-                });
-                self.asm
-                    .add_imm(Reg::SP, Reg::SP, STAT64_BYTES, RegisterWidth::Word);
-            }
-            (Opcode::Exit, _) => self.syscall(SYS_EXIT),
-            (Opcode::Clock, _) => self.clock_named(),
-            (Opcode::Grow, _) => {
-                self.asm.mov_imm(Reg::x(0), 0);
-                self.asm.mov_imm(Reg::x(2), PROT_READ_WRITE);
-                self.asm.mov_imm(Reg::x(3), MAP_PRIVATE_ANONYMOUS);
-                self.asm.mov_imm(Reg::x(4), u64::MAX);
-                self.asm.mov_imm(Reg::x(5), 0);
-                self.syscall_with_errno(SYS_MMAP);
-            }
-            (
-                Opcode::Target(Extra::ArgumentCount | Extra::ArgumentArray),
-                Immediate::Data(slot),
-            ) => {
-                let dst = result()?;
-                self.asm.data_address(dst, slot);
-                let offset = if inst.opcode == Opcode::Target(Extra::ArgumentCount) {
-                    0
-                } else {
-                    8
-                };
-                self.asm.load(MemWidth::B64, dst, dst, offset);
-            }
             (opcode, immediate) => {
                 return Err(format!(
                     "aarch64 has no expansion of {opcode:?} with {immediate:?}"
@@ -1368,180 +1252,6 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
-    }
-
-    /// Needs the poller in x0, a timeout in milliseconds in x1, and a buffer
-    /// at x2 of x3 bytes, and returns in x0 the bytes the events fill, or
-    /// `-errno`.
-    #[expect(clippy::too_many_lines, reason = "one step per instruction")]
-    fn poller_wait(&mut self) {
-        let (timeout, seconds, rest) = (Reg::x(1), Reg::x(6), Reg::x(7));
-        self.asm.mov_imm(rest, 1000);
-        self.asm.push(Inst::UDiv {
-            dst: seconds,
-            left: timeout,
-            right: rest,
-            width: RegisterWidth::Word,
-        });
-        self.asm.push(Inst::MulAdd {
-            dst: rest,
-            left: seconds,
-            right: rest,
-            add: timeout,
-            op: ProductOp::Subtract,
-            width: RegisterWidth::Word,
-        });
-        self.asm.mov_imm(Reg::x(5), 1_000_000);
-        self.asm.push(Inst::MulAdd {
-            dst: rest,
-            left: rest,
-            right: Reg::x(5),
-            add: Reg::ZR,
-            op: ProductOp::Add,
-            width: RegisterWidth::Word,
-        });
-        self.asm.add_imm(Reg::SP, Reg::SP, -16, RegisterWidth::Word);
-        self.asm.store(MemWidth::B64, seconds, Reg::SP, 0);
-        self.asm.store(MemWidth::B64, rest, Reg::SP, 8);
-        // kevent(kq, NULL, 0, buffer, bytes / 32, &timeout)
-        self.asm.shift(
-            ShiftKind::Lsr,
-            Reg::x(4),
-            Reg::x(3),
-            KEVENT_SHIFT,
-            RegisterWidth::Word,
-        );
-        self.asm.mov(Reg::x(3), Reg::x(2));
-        self.asm.mov_imm(Reg::x(1), 0);
-        self.asm.mov_imm(Reg::x(2), 0);
-        self.asm.mov(Reg::x(5), Reg::SP);
-        self.syscall_with_errno(SYS_KEVENT);
-        self.asm.add_imm(Reg::SP, Reg::SP, 16, RegisterWidth::Word);
-        let done = self.asm.label();
-        self.asm.push(Inst::TestBit {
-            reg: Reg::x(0),
-            bit: 63,
-            test: ZeroTest::Nonzero,
-            target: done,
-        });
-        self.asm.shift(
-            ShiftKind::Lsl,
-            Reg::x(0),
-            Reg::x(0),
-            KEVENT_SHIFT,
-            RegisterWidth::Word,
-        );
-        self.asm.bind(done);
-    }
-
-    /// Returns the monotonic clock in nanoseconds in x0 and writes x1 to x4.
-    ///
-    /// Whole seconds and the rest are computed apart so that nothing
-    /// overflows.
-    #[expect(clippy::too_many_lines, reason = "one step per instruction")]
-    fn clock(&mut self) {
-        self.asm.push(Inst::Raw(0xD53B_E040)); // mrs x0, cntvct_el0
-        self.asm.push(Inst::Raw(0xD53B_E001)); // mrs x1, cntfrq_el0
-        let (ticks, frequency, seconds, rest, billion) =
-            (Reg::x(0), Reg::x(1), Reg::x(2), Reg::x(3), Reg::x(4));
-        self.asm.push(Inst::UDiv {
-            dst: seconds,
-            left: ticks,
-            right: frequency,
-            width: RegisterWidth::Word,
-        });
-        self.asm.push(Inst::MulAdd {
-            dst: rest,
-            left: seconds,
-            right: frequency,
-            add: ticks,
-            op: ProductOp::Subtract,
-            width: RegisterWidth::Word,
-        });
-        self.asm.mov_imm(billion, NANOS_PER_SECOND);
-        self.asm.push(Inst::MulAdd {
-            dst: rest,
-            left: rest,
-            right: billion,
-            add: Reg::ZR,
-            op: ProductOp::Add,
-            width: RegisterWidth::Word,
-        });
-        self.asm.push(Inst::UDiv {
-            dst: rest,
-            left: rest,
-            right: frequency,
-            width: RegisterWidth::Word,
-        });
-        self.asm.push(Inst::MulAdd {
-            dst: Reg::x(0),
-            left: seconds,
-            right: billion,
-            add: rest,
-            op: ProductOp::Add,
-            width: RegisterWidth::Word,
-        });
-    }
-
-    /// Returns in x0 the clock x0 names, in nanoseconds: 0 is the wall clock,
-    /// counted from the Unix epoch, and any other value the monotonic one.
-    fn clock_named(&mut self) {
-        let monotonic = self.asm.label();
-        let done = self.asm.label();
-        self.asm.compare_imm(Reg::x(0), 0, RegisterWidth::Word);
-        self.asm.jump_if(Cond::Ne, monotonic);
-        self.wall_clock();
-        self.asm.jump(done);
-        self.asm.bind(monotonic);
-        self.clock();
-        self.asm.bind(done);
-    }
-
-    /// Returns nanoseconds after the Unix epoch in x0 and writes x1 to x2.
-    ///
-    /// `gettimeofday` gives microseconds, which is all the precision
-    /// Darwin's realtime clock has.
-    fn wall_clock(&mut self) {
-        self.asm.add_imm(Reg::SP, Reg::SP, -16, RegisterWidth::Word);
-        self.asm.mov(Reg::x(0), Reg::SP);
-        self.asm.mov_imm(Reg::x(1), 0);
-        self.asm.mov_imm(Reg::x(2), 0);
-        self.syscall(SYS_GETTIMEOFDAY);
-        self.asm.load(MemWidth::B64, Reg::x(0), Reg::SP, 0);
-        self.asm.load(MemWidth::B32, Reg::x(1), Reg::SP, 8);
-        self.asm.add_imm(Reg::SP, Reg::SP, 16, RegisterWidth::Word);
-        self.asm.mov_imm(Reg::x(2), NANOS_PER_SECOND);
-        self.asm.push(Inst::MulAdd {
-            dst: Reg::x(0),
-            left: Reg::x(0),
-            right: Reg::x(2),
-            add: Reg::ZR,
-            op: ProductOp::Add,
-            width: RegisterWidth::Word,
-        });
-        self.asm.mov_imm(Reg::x(2), 1000);
-        self.asm.push(Inst::MulAdd {
-            dst: Reg::x(0),
-            left: Reg::x(1),
-            right: Reg::x(2),
-            add: Reg::x(0),
-            op: ProductOp::Add,
-            width: RegisterWidth::Word,
-        });
-    }
-
-    /// Waits the seconds in x0 and microseconds in x1 at most, as `select`
-    /// on no descriptors does, and returns zero or `-errno` in x0.
-    fn wait(&mut self) {
-        self.asm.add_imm(Reg::SP, Reg::SP, -16, RegisterWidth::Word);
-        self.asm.store(MemWidth::B64, Reg::x(0), Reg::SP, 0);
-        self.asm.store(MemWidth::B64, Reg::x(1), Reg::SP, 8);
-        for n in 0..4 {
-            self.asm.mov_imm(Reg::x(n), 0);
-        }
-        self.asm.mov(Reg::x(4), Reg::SP);
-        self.syscall_with_errno(SYS_SELECT);
-        self.asm.add_imm(Reg::SP, Reg::SP, 16, RegisterWidth::Word);
     }
 
     /// One instruction reaches a base and an offset, or a base and an index

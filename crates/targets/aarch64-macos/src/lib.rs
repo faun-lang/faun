@@ -11,10 +11,11 @@ mod machine;
 mod macho;
 mod runs;
 mod select;
+mod system;
 #[cfg(all(test, runs_images))]
 mod tests;
 
-use faun_machine::ir::{DataId, Program};
+use faun_machine::ir::Program;
 use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning};
 
 pub(crate) const WORD_BITS: u16 = 64;
@@ -44,7 +45,7 @@ impl Target for Aarch64Macos {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        select::performs(routine)
+        system::find(routine).is_some()
     }
 
     fn instructions(&self) -> Instructions {
@@ -77,12 +78,21 @@ impl Target for Aarch64Macos {
     }
 
     fn emit_with(&self, program: &Program, symbols: SymbolTable) -> Vec<u8> {
-        let extended = arguments_slot(program);
-        let (program, arguments) = extended.as_ref().map_or((program, None), |extended| {
-            (&extended.program, Some(extended.slot))
-        });
-        let allocated = select::select_and_allocate(program, arguments)
-            .expect("accepted machine IR has an aarch64 allocation");
+        let mut selected =
+            select::select(program).expect("accepted machine IR has an aarch64 selection");
+        // dyld passes the arguments' count and address in registers, so the
+        // start keeps them in two words of globals for the program to read.
+        let extended;
+        let program = if selected.reads_arguments() {
+            let mut with_slot = program.clone();
+            selected.arguments = Some(with_slot.global(&[0; 16]));
+            extended = with_slot;
+            &extended
+        } else {
+            program
+        };
+        let allocated =
+            select::allocate(&selected).expect("accepted machine IR has an aarch64 allocation");
         let code = encode::encode(&allocated);
         macho::image(&code, program, symbols)
     }
@@ -90,27 +100,4 @@ impl Target for Aarch64Macos {
     fn image_file(&self) -> ImageFile {
         ImageFile::Executable("")
     }
-}
-
-struct ProgramSlot {
-    program: Program,
-    slot: DataId,
-}
-
-/// dyld passes the arguments' count and address in registers, so the start
-/// keeps them in two words of globals.
-fn arguments_slot(program: &Program) -> Option<ProgramSlot> {
-    let reads_arguments = program
-        .functions()
-        .iter()
-        .filter_map(faun_machine::ir::Function::external)
-        .any(|symbol| ["argument_count!", "argument_array"].contains(&program.name(symbol)));
-    reads_arguments.then(|| {
-        let mut extended = program.clone();
-        let slot = extended.global(&[0; 16]);
-        ProgramSlot {
-            program: extended,
-            slot,
-        }
-    })
 }

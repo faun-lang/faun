@@ -164,7 +164,7 @@ impl Machine for X86<'_> {
         name: &str,
         result: Option<ValueId>,
         args: &[ValueId],
-    ) -> Result<(), String> {
+    ) -> Result<BlockId, String> {
         let (at, &(_, plan)) = selector
             .machine
             .routines
@@ -174,7 +174,7 @@ impl Machine for X86<'_> {
             .ok_or_else(|| format!("x86 has no selected call for `{name}`"))?;
         let opcode = Opcode::Target(Extra::Routine(at, plan));
         selector.emit(block, opcode, result, args, Immediate::None);
-        Ok(())
+        Ok(block)
     }
 }
 

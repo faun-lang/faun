@@ -142,20 +142,56 @@ in [crates/targets](../../crates/targets) and register the target in
 
 Each target keeps its system routines in its own table, each a name and a small
 function that performs the routine with the target's code generator, as
-[the mkr1010's](../../crates/targets/armv6m-mkr1010/src/system/mod.rs) does.
+[the mkr1010's](../../crates/targets/armv6m-mkr1010/src/system/mod.rs) and
+[the 6502's](../../crates/targets/mos6502/src/system/mod.rs) do. The table is the
+only list of the routines: `provides` asks it, and the code generator finds each
+call's routine in it.
+
 Where the image must be settled before any code is written, an entry also says
 what its routine needs, as each entry in
 [wasm's](../../crates/targets/wasm32-wasi/src/system/mod.rs) names the WASI
-functions it imports. On x86-64 a body is written after registers are allocated,
-so each entry of [Linux's](../../crates/targets/x86-64-linux/src/system/mod.rs)
-and [Windows's](../../crates/targets/x86-64-windows/src/system/table.rs) tables
-has a plan: the register each operand and the result must be in, what the body
-overwrites, and whether the program's start or end must know of it.
+functions it imports.
+
+A target that allocates registers with
+[the shared selector](../../crates/codegen/regalloc/src/selection.rs) builds each
+routine where the program calls it, during selection, as
+[macOS's table](../../crates/targets/aarch64-macos/src/system/mod.rs) does. An
+entry is a function that takes the call's operands and returns what holds its
+result, and it builds the routine from the same instructions selection uses for
+everything else, appended with `Selector::emit_vregs` over registers from
+`Selector::temporary`: constants, arithmetic, loads and stores, selects, a slot of the
+frame (`Selector::routine_bytes`), and branches between blocks it adds
+(`Selector::split` and `Selector::terminate`). `Selector::define_as` then reads the
+call's result as what the routine left it in, so no copy is written. It adds a target instruction only
+for what nothing else does. On macOS those are the system call, `svc #0x80`, whose
+operands are fixed to x0 to x5 and its result to x0 and which overwrites x0 to x5,
+the `csneg` that turns the carry flag it sets into `-errno`, the reads of the system
+counter, and the address where the start keeps the arguments. The allocator places
+those by the operand constraints and clobbers it reads of any instruction, and
+lowering writes each as one instruction, so selection, allocation and lowering each
+finish their work before the next begins. What the program's start must do is read
+from the instructions selected: macOS ignores `SIGPIPE` where a system call writes,
+and keeps the arguments where an instruction asks for them.
+
+[Linux's](../../crates/targets/x86-64-linux/src/system/mod.rs) and
+[Windows's](../../crates/targets/x86-64-windows/src/system/table.rs) tables still
+give each routine a plan, which the allocator places one x86-only routine opcode by,
+and a body that lowering writes after allocation. They are to be built during
+selection next, as macOS's are.
+
+A test beside each table, `routines_match_declarations`, checks that it performs
+exactly what the target's `system.fn` declares without a body and what the compiler
+calls itself, and `routines_are_named_once` beside the x86-64 and macOS tables checks
+that no name is listed twice. No code generator has an operation of its own for any
+routine, and nothing shared between targets names one: two targets that perform the
+same routine each write it in their own table.
 
 Look in [crates/codegen](../../crates/codegen) for reusable instruction
 selection, register allocation and encoding. For example, Linux and
-Windows both use [x86-64](../../crates/codegen/x86-64). Each supplies
-its own startup code, system calls and executable format.
+Windows both use [x86-64](../../crates/codegen/x86-64), and macOS
+uses the shared selector and allocator of
+[regalloc](../../crates/codegen/regalloc) with its own lowering and encoding.
+Each supplies its own startup code, system routines and executable format.
 
 ## Tests
 
