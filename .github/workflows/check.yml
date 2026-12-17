@@ -50,8 +50,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: nix develop .#nes --command cargo nextest run --locked -p faun --test nes --run-ignored all
 
-  # What the Windows target builds, run on Windows. Wine runs it on Linux, in
-  # the flake's `windows` shell, and forgives some of what Windows does not.
+  # What the Windows target builds, run on Windows.
   windows:
     runs-on: windows-latest
     steps:

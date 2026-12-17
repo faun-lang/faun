@@ -301,5 +301,5 @@ for one.
 
 - [Numbers](../language/values/numbers.md): `Nat`, and how one is stored in a word
 - [Barb](barb.md): the tier the analysis runs in
-- [Specializing by ownership](../design/ownership-specialization.md): one fact per
-  definition, as ranges are
+- [Memory](memory.md#open-questions): compiling a definition once per way
+  its arguments are shared, as ranges could be

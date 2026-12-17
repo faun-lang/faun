@@ -82,9 +82,15 @@ every path, by closing it or by returning it.
 - **FFI.** How a program reaches a C library.
   [Bindings](../effects/README.md#bindings-to-c-libraries) sketches wrapping one behind a
   Faun-native host module, with no pointers in the language.
-- **Concurrency.** [Concurrency](../../design/concurrency.md) proposes pure work on
-  other cores, then workers that share nothing. Waiting for many things at
-  once is the [poller](../effects/README.md#events)'s.
+- **Concurrency.** Nothing is built. The direction is that only a value,
+  or a resource passed whole, crosses between pieces running at once, so
+  there is no shared variable and no lock. Pure work on other cores would
+  come first, as a parallel map or a task whose result is an event, then
+  workers: loops on threads with heaps of their own, each taking one
+  message at a time from a bounded inbox. A thread or an interrupt step is
+  a second place to enter a program, which Barb would have to allow.
+  Waiting for many things at once is the
+  [poller](../effects/README.md#events)'s.
 
 ## Rationale
 

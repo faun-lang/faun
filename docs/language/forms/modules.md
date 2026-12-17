@@ -172,7 +172,7 @@ standard library's source, `std/`, is written this way.
   calls a method as a caller does. An `expect` in a block with no method
   directly above it is rejected.
 - **`faun docs` shows them** on the definition's page, by the same rule
-  ([documentation websites](../../design/documentation.md)).
+  ([documentation websites](../../compiler/documentation.md)).
 
 ## Open questions
 
