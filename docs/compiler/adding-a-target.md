@@ -118,6 +118,10 @@ in [crates/targets](../../crates/targets) and register the target in
 - **What every program needs**: `exit!`, and memory. A target either grows its memory
   on request or owns all of it ([memory](memory.md)).
 
+Each target keeps its system routines in its own table, each a name and a small
+function that performs the routine with the target's code generator, as
+[the mkr1010's](../../crates/targets/armv6m-mkr1010/src/system/mod.rs) does.
+
 Look in [crates/codegen](../../crates/codegen) for reusable instruction
 selection, register allocation and encoding. For example, Linux and
 Windows both use [x86-64](../../crates/codegen/x86-64). Each supplies

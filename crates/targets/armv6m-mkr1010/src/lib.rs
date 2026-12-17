@@ -8,6 +8,7 @@
 //! `faun_thumb`, and this crate is what is the board's own.
 
 mod image;
+mod system;
 #[cfg(test)]
 mod tests;
 
@@ -32,7 +33,7 @@ impl Target for Armv6mMkr1010 {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        faun_thumb::performs(routine)
+        system::ROUTINES.iter().any(|&(name, _)| name == routine)
     }
 
     fn heap(&self) -> Heap {

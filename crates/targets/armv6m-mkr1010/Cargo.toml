@@ -11,6 +11,7 @@ faun-thumb.workspace = true
 
 [dev-dependencies]
 faun-machine = { workspace = true, features = ["test-support"] }
+faun-syntax.workspace = true
 
 [lints]
 workspace = true
