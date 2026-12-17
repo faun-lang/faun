@@ -62,6 +62,13 @@ Bool : [False, True].(
   expect True.to_nat() == 1
   expect [True, False, True].map(Bool.to_nat).sum() == 2
 
+  # Returns 1 for `True` and 0 for `False`, as an integer.
+  #
+  # It lets a word's `wrap` take a `Bool`.
+  to_int : Bool -> Int
+  to_int(flag) -> Int.of_nat(to_nat(flag))
+  expect True.to_int() == 1
+
   # Compares two values, with `False` before `True`.
   cmp : (Bool, Bool) -> Order
 

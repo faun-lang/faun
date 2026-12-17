@@ -3,6 +3,7 @@
 # where out-of-range literals are errors.
 
 import hasher {Hasher}
+import int {Pos, NegSucc}
 
 export {U32}
 
@@ -15,18 +16,28 @@ U32 : Nat.(
   # Returns the value modulo 2^32, its low 32 bits, without checking that
   # it fits.
   #
-  # It takes any value with a `to_nat`, so it narrows a wider word as well as a
-  # `Nat`. See also `from_nat`, which rejects a natural that does not fit.
-  wrap : a -> U32 where a.to_nat : a -> Nat
-  wrap(value) -> U32(value.to_nat() % 4294967296)
+  # It takes any value with a `to_int`, so it narrows a `Nat`, an `Int` or a
+  # wider word. The reduction is modular, so `-1` gives the largest word. See
+  # also `from_nat`, which rejects a natural that does not fit.
+  wrap : a -> U32 where a.to_int : a -> Int
+  wrap(value) -> U32(residue(value.to_int()))
   expect U32.wrap(4294967300) == 4
   expect U32.wrap(U64.wrap(0x1122334455667788)) == 0x55667788
   expect U32.wrap(4294967296) == 0
+  expect U32.wrap(-1) == 0xffffffff
+  expect U32.wrap(-4294967297) == 0xffffffff
 
   # Returns the word's value as a natural.
   to_nat : U32 -> Nat
   to_nat(U32(value)) -> value
   expect U32.wrap(70000).to_nat() == 70000
+
+  # Returns the word's value as an integer.
+  #
+  # It lets `wrap` take a word.
+  to_int : U32 -> Int
+  to_int(U32(value)) -> Int.of_nat(value)
+  expect U32.wrap(70000).to_int() == 70000
 
   # Adds two words, wrapping modulo 2^32.
   add : (U32, U32) -> U32
@@ -346,3 +357,9 @@ u32_checked([byte, *rest], value) -> (
   if rest.all(.is_digit()) then Err(TooBig)
   else Err(Malformed)
 )
+
+# The integer modulo 2^32. `NegSucc(n)` is `-(n + 1)`. Matching the
+# constructors, not `Int.mod`, leaves a natural's `wrap` one remainder.
+residue : Int -> Nat
+residue(Pos(n)) -> n % 4294967296
+residue(NegSucc(n)) -> 4294967295 - n % 4294967296
