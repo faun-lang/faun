@@ -125,6 +125,15 @@ pub enum Alu {
     Test,
 }
 
+impl Alu {
+    const fn writes_plain_result(self) -> bool {
+        matches!(
+            self,
+            Self::Add | Self::Subtract | Self::And | Self::Or | Self::Xor
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Condition {
     Equal,
@@ -1027,26 +1036,32 @@ impl Assembler {
         });
     }
 
-    /// # Panics
-    /// Never: a load it replaces was just matched.
-    pub fn narrow(&mut self, dst: Reg, bits: u16) {
-        let len = self.code.insts().len();
-        if matches!(bits, 8 | 16)
-            && !self.code.labelled_from(len)
-            && let Some(Inst::LoadStack {
-                dst: loaded,
-                displacement,
-            }) = self.code.insts().last().copied()
-            && loaded == dst
+    pub fn narrow(&mut self, target: Reg, bits: u16) {
+        if !self.code.labelled_from(self.code.insts().len())
+            && let Some(inst) = self.code.insts_mut().last_mut()
         {
-            *self.code.insts_mut().last_mut().expect("the matched load") = Inst::LoadStackNarrow {
-                dst,
-                displacement,
-                bits,
-            };
-            return;
+            match (bits, &mut *inst) {
+                // A 32-bit result clears the high half. The low half is the same
+                // even for an immediate sign-extended to 64 bits.
+                (
+                    32,
+                    Inst::Alu { op, dst, bits, .. } | Inst::AluImmediate { op, dst, bits, .. },
+                ) if *dst == target && op.writes_plain_result() => {
+                    *bits = 32;
+                    return;
+                }
+                (8 | 16, Inst::LoadStack { dst, displacement }) if *dst == target => {
+                    *inst = Inst::LoadStackNarrow {
+                        dst: target,
+                        displacement: *displacement,
+                        bits,
+                    };
+                    return;
+                }
+                _ => {}
+            }
         }
-        self.push(Inst::Narrow { dst, bits });
+        self.push(Inst::Narrow { dst: target, bits });
     }
 
     /// Tests the low `bits` of what `dst` was just copied from, in place of
@@ -1871,8 +1886,7 @@ impl Narrowing {
 /// any width reads it alike, but the flags of a whole word do not describe
 /// its low half.
 const fn can_skip_zero_test(op: Alu, wrote: u16, tested: u16) -> bool {
-    matches!(op, Alu::Add | Alu::Subtract | Alu::And | Alu::Or | Alu::Xor)
-        && (wrote <= 32 || tested > 32)
+    op.writes_plain_result() && (wrote <= 32 || tested > 32)
 }
 
 struct WrittenConstant {
@@ -1944,6 +1958,42 @@ mod tests {
                 slot
             }]
         );
+    }
+
+    #[test]
+    fn arithmetic_can_write_just_the_low_half() {
+        let mut b = Assembler::default();
+        b.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
+        b.narrow(Reg::Rax, 32);
+        assert!(b.is_carry_of_sum(Reg::Rax, Reg::Rcx, 32));
+        assert!(!b.is_carry_of_sum(Reg::Rax, Reg::Rcx, 64));
+        b.alu_immediate(Alu::Xor, Reg::Rcx, -1, 64);
+        b.narrow(Reg::Rcx, 32);
+        assert!(matches!(
+            b.finish().unwrap().instructions(),
+            [
+                Inst::Alu { bits: 32, .. },
+                Inst::AluImmediate {
+                    bits: 32,
+                    immediate: -1,
+                    ..
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn narrowing_keeps_other_inputs_and_carries() {
+        let mut b = Assembler::default();
+        b.alu(Alu::AddCarry, Reg::Rax, Reg::Rcx, 64);
+        b.narrow(Reg::Rax, 32);
+        b.alu(Alu::Xor, Reg::Rax, Reg::Rcx, 64);
+        b.narrow(Reg::Rcx, 32);
+        b.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
+        let join = b.label();
+        b.bind(join);
+        b.narrow(Reg::Rax, 32);
+        assert_eq!(b.finish().unwrap().instructions().len(), 6);
     }
 
     #[test]
