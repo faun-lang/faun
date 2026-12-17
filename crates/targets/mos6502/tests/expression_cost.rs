@@ -31,7 +31,9 @@ const BASELINES: &[(Case, usize, u64)] = &[
     (Case::Chain, 2, 2),
     // An exit status is a `U8`, so the sum is taken modulo 256 where the arm
     // is not seen to bound it. Narrowing a refined local would save this.
-    (Case::Shared, 8, 11),
+    // The sum is eleven cycles; the twelfth is a taken branch past it that
+    // the sum's eight bytes move across a page.
+    (Case::Shared, 8, 12),
     (Case::ConstantLeft, 2, 2),
     // The guard branches on the count rather than a narrowed copy, and the
     // arm that proves the count small adds at its word width. Narrowing a

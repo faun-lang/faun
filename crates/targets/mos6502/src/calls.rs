@@ -65,6 +65,39 @@ pub(crate) fn depth(program: &Program, sizes: &[u32]) -> Option<Depth> {
     Some(Depth { pushed, framed })
 }
 
+/// Where each function that never calls itself may keep its frame at a
+/// fixed offset, given each function's frame size: past every frame that a
+/// chain of calls reaching it holds at once, so no two frames live at the
+/// same time overlap. Only one call of such a function is ever live. A
+/// function in a call cycle gets `None`, and its frame, on the stack, adds
+/// nothing to the offsets of those it calls.
+pub(crate) fn fixed_offsets(program: &Program, sizes: &[u32]) -> Vec<Option<u32>> {
+    let callees = callees(program);
+    let cycles = cycles(&callees);
+    let mut start = vec![0u32; callees.len()];
+    // Only a function outside every cycle adds to what follows it, so the
+    // offsets stop rising once they cover the longest chain.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (caller, called) in callees.iter().enumerate() {
+            let own = if cycles[caller] { 0 } else { sizes[caller] };
+            let end = start[caller].saturating_add(own);
+            for &callee in called.iter().flatten() {
+                if start[callee] < end {
+                    start[callee] = end;
+                    changed = true;
+                }
+            }
+        }
+    }
+    start
+        .into_iter()
+        .zip(cycles)
+        .map(|(start, in_cycle)| (!in_cycle).then_some(start))
+        .collect()
+}
+
 /// `None` is a routine the simulator provides, which a `jsr` to one of its
 /// hooks reaches.
 fn callees(program: &Program) -> Vec<Vec<Option<usize>>> {
