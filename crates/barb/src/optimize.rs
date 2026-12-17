@@ -190,6 +190,7 @@ const SPECIALIZATION: &[Pass] = &[
 
 const CLEANUP: &[Pass] = &[
     ("resweep", super::sweep::sweep),
+    ("inline-loops", super::normalize::inline_loops),
     ("slices", slices),
     ("unreverse", super::reversed::unreversed),
     ("products", super::unpack::products),

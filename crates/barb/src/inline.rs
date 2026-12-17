@@ -49,10 +49,7 @@ impl InlineLimits {
 pub(super) struct Inlining {
     /// Calls that break cycles unless the caller can bound the recursion.
     breakers: Vec<bool>,
-    /// The definitions called from one place only, in a breaker they call
-    /// back, which is never copied: expanding that call moves the definition
-    /// there, so it is expanded once whatever it costs.
-    moved: Vec<bool>,
+    moved: Vec<Move>,
     costs: Vec<usize>,
     limits: InlineLimits,
     function_left: usize,
@@ -83,24 +80,42 @@ impl Inlining {
         })
     }
 
+    pub(super) fn loop_callers(&self) -> Vec<FnId> {
+        let mut callers = Vec::new();
+        for (movement, &cost) in self.moved.iter().zip(&self.costs) {
+            if let Move::IntoLoop(from) = movement
+                && cost > self.limits.max_callee
+                && cost <= self.limits.per_function
+            {
+                callers.push(*from);
+            }
+        }
+        callers.sort_unstable_by_key(|id| id.index());
+        callers.dedup();
+        callers
+    }
+
     pub(super) const fn begin_function(&mut self) {
         self.function_left = self.limits.per_function;
     }
 
     pub(super) fn breaks_cycle(&self, called: FnId) -> bool {
-        self.breakers[called.index()] && !self.moved[called.index()]
+        self.breakers[called.index()]
     }
 
     /// A permitted expansion, charged before the rewriter copies its body.
     /// The caller protects recognized definitions and checks cycles.
     pub(super) fn callee(&mut self, program: &Program, called: FnId, depth: usize) -> Option<Body> {
-        if self.moved[called.index()] && depth < self.limits.max_depth {
-            self.moved[called.index()] = false;
+        if depth >= self.limits.max_depth {
+            return None;
+        }
+        let movement = &mut self.moved[called.index()];
+        if matches!(movement, Move::Cycle) {
+            *movement = Move::No;
             return program.function(called).body();
         }
         let cost = self.costs[called.index()];
-        if depth >= self.limits.max_depth
-            || cost > self.limits.max_callee
+        if (cost > self.limits.max_callee && matches!(movement, Move::No))
             || (cost > self.function_left
                 && cost > self.limits.small_callee + field_allowance(program, called))
             || cost > self.total_left
@@ -108,15 +123,24 @@ impl Inlining {
             return None;
         }
         let body = program.function(called).body()?;
+        *movement = Move::No;
         self.function_left = self.function_left.saturating_sub(cost);
         self.total_left -= cost;
         Some(body)
     }
 }
 
-/// Each definition called from exactly one place, which is in a breaker
-/// that the definition calls back: the two are one loop, once joined.
-fn moved(program: &Program, breakers: &[bool]) -> Vec<bool> {
+enum Move {
+    No,
+    /// A helper used once inside a loop can see the loop's counter bounds
+    /// there. Moving it does not duplicate code, so charge the caller and
+    /// program budgets but waive the per-copy limit.
+    IntoLoop(FnId),
+    /// The helper calls its caller back. Join the cycle regardless of cost.
+    Cycle,
+}
+
+fn moved(program: &Program, breakers: &[bool]) -> Vec<Move> {
     let calls = super::calls::graph(program);
     let mut sites = vec![0usize; calls.len()];
     let mut caller = vec![None; calls.len()];
@@ -128,11 +152,25 @@ fn moved(program: &Program, breakers: &[bool]) -> Vec<bool> {
     }
     (0..calls.len())
         .map(|at| {
-            sites[at] == 1
-                && !breakers[at]
-                && caller[at].is_some_and(|from| {
-                    breakers[from.index()] && reaches(&calls, FnId::at(at), from)
-                })
+            let Some(from) = caller[at] else {
+                return Move::No;
+            };
+            if sites[at] != 1 || breakers[at] || !breakers[from.index()] {
+                Move::No
+            } else if reaches(&calls, FnId::at(at), from) {
+                Move::Cycle
+            } else if !program.params(FnId::at(at)).is_empty()
+                && !matches!(
+                    super::type_shape(program, program.function(from).result),
+                    super::TypeShape::Sequence { .. }
+                )
+            {
+                // Preserve small producer bodies for fusion. Reanalysing
+                // a large map body on every loop visit can be expensive.
+                Move::IntoLoop(from)
+            } else {
+                Move::No
+            }
         })
         .collect()
 }
