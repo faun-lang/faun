@@ -1,0 +1,4 @@
+Box : [Wrap({x: Nat})]
+
+x_of : Box -> Nat
+x_of(b) -> b.x

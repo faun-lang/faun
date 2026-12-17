@@ -270,6 +270,14 @@ impl Checker<'_> {
             if let Some(owner) = self.type_value(pending, *receiver) {
                 return self.type_member_called(pending, owner, TypeMemberKind::Value);
             }
+            if let Some(constructor) = self.misnamed_wrapper(pending.name, receiver) {
+                let owner = show(receiver, &self.names);
+                return error
+                    .note("a record's fields are read through a constructor named like its type")
+                    .help(format!(
+                        "name the constructor `{owner}`, or take the record out first: `{constructor}(fields) = …`"
+                    ));
+            }
         }
         if let Some(data) = self.record_to_order(pending.name, receiver) {
             let name = self.symbols.spelling(data.name);
@@ -371,6 +379,30 @@ impl Checker<'_> {
         let data = self.declaration(owner)?;
         let is_wrapper = || self.wrapped_record(data).is_some();
         (self.prelude.cmp == Some(member) && is_wrapper()).then_some(data)
+    }
+
+    /// The constructor of a type of one constructor, holding one record
+    /// with the field, that is named otherwise than its type, so the type is
+    /// no wrapper and the field is not read through it.
+    fn misnamed_wrapper(&self, field: Symbol, receiver: &Ty) -> Option<&str> {
+        let View::Named(owner, _) = receiver.view() else {
+            return None;
+        };
+        let data = self.declaration(owner)?;
+        let [only] = data.constructors.as_slice() else {
+            return None;
+        };
+        let scheme = self.env.constructors.get(&only.name)?;
+        let View::Function([record], _) = scheme.ty.view() else {
+            return None;
+        };
+        let View::Record(fields, _) = record.view() else {
+            return None;
+        };
+        fields
+            .iter()
+            .any(|(name, _)| *name == field)
+            .then(|| self.symbols.spelling(only.name))
     }
 
     pub(in crate::check) fn unshow(&mut self, root: usize, pending: &PendingMethod) {

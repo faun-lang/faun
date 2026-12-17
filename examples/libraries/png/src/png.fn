@@ -122,13 +122,13 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
   # Whether two images are the same size and colour, with the same pixels.
   equals : (Image, Image) -> Bool
 
-  # The image written out, its pixels and all, as a record is.
+  # The image written out as its constructor and record, pixels and all.
   to_str : Image -> Str
 )
 
 expect Image.from_pixels(1, 1, Grey, [3]).equals(Image.from_pixels(1, 1, Grey, [3]))
 expect Image.from_pixels(1, 1, Grey, [3]) != Image.from_pixels(1, 1, Grey, [4])
-expect Image.from_pixels(1, 1, Grey, [3]).map_ok(Image.to_str) == Ok("{color: Grey, height: 1, pixels: [3], width: 1}")
+expect Image.from_pixels(1, 1, Grey, [3]).map_ok(Image.to_str) == Ok("Image({color: Grey, height: 1, pixels: [3], width: 1})")
 
 # Pixels of `color` as red, green, blue and alpha, appended to `out`.
 rgba_of : (List(U8), Color, List(U8)) -> List(U8)

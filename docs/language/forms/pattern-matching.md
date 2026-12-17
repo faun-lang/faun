@@ -12,8 +12,8 @@ The [grammar](../../../crates/syntax/src/grammar.ebnf) states the forms.
 - **Where a pattern stands:** a clause's parameters, a test `value is
   pattern`, an arm of `value is ( … )`, a binding, and a lambda's
   parameters. A binding and a lambda's parameters cannot fail, so their
-  pattern must match every value it is passed: a name, a tuple, a wrapper
-  with one constructor, such as `|Box(n)|` or `|Point({x, y})|`, and any
+  pattern must match every value it is passed: a name, a tuple, a type of
+  one constructor, such as `|Box(n)|` or `|Point({x, y})|`, and any
   nesting of those. A pattern that can fail, `|Ok(v)|` or one constructor of
   several whose others can be built ([coverage](#coverage)), is rejected; name the argument and test it on a line of the
   body, `value is Ok(v) else return …`.

@@ -41,8 +41,9 @@ name, as `Line = [Line(List(U8)), End]` does.
 ## Nominal types
 
 A capitalised `:` declaration creates a type and its constructors, `Light :
-[Low, High]`. `Email : Str` is short for a type with one constructor,
-`Email(Str)`. A constructor belongs to its type, so two types may declare
+[Low, High]`. `Email : Str` is short for
+`Email : [Email(Str)]`, and the two are one declaration: either is written
+`Email("a@b.c")`, and either reads a wrapped record's fields through it. A constructor belongs to its type, so two types may declare
 the same word. A nominal type never unifies with a structural row of the
 same shape. Its methods and derived members are in the type's block
 ([methods](../forms/methods.md)).
@@ -215,6 +216,8 @@ bot's own.
   and `T.*` is rejected for a type exported as `T`.
 - **2026-12-17:** a declared type's name stopped being a structural tag
   where it is used as a value. Before, `x = Str` was the tag `Str`.
+- **2026-12-17:** `T : X` and `T : [T(X)]` became one declaration, written
+  alike and reading a record's fields through alike.
 
 ## Related
 
