@@ -730,6 +730,7 @@ impl<'a> Lowering<'a> {
         let inst = self.selected.instructions[points.instruction];
         let operands = &self.selected.operands[inst.operands.range()];
         let uses = &self.allocation.operands[inst.operands.range()];
+        let written = self.asm.code.insts().len();
         let reg = |at: usize| match uses[at] {
             Location::Register(reg) => Ok(reg),
             Location::Spill(_) => Err("aarch64 instruction operand is spilled".to_owned()),
@@ -769,6 +770,23 @@ impl<'a> Lowering<'a> {
             (Opcode::Select, Immediate::None) => {
                 let condition = reg(0)?;
                 self.asm.compare_imm(condition, 0, RegisterWidth::Word);
+                self.asm.push(Inst::Select {
+                    dst: result()?,
+                    left: reg(1)?,
+                    right: reg(2)?,
+                    cond: Cond::Ne,
+                    op: SelectOp::Copy,
+                    width: RegisterWidth::Word,
+                });
+            }
+            (Opcode::Target(Extra::SelectBit), Immediate::Integer(bit)) => {
+                self.asm.push(Inst::LogicImm {
+                    op: Alu::Ands,
+                    dst: Reg::ZR,
+                    left: reg(0)?,
+                    imm: bit,
+                    width: RegisterWidth::Word,
+                });
                 self.asm.push(Inst::Select {
                     dst: result()?,
                     left: reg(1)?,
@@ -1201,7 +1219,17 @@ impl<'a> Lowering<'a> {
             }
         }
         // A branch may test an extracted bit in its source register
-        // instead: see [`Lowering::emit_terminator`].
+        // instead: see [`Lowering::emit_terminator`]. An instruction that
+        // writes nothing, such as a folded constant, leaves the bit as the
+        // last one extracted, and so does a comparison that only the branch
+        // reads, which the branch takes in where it compares with zero.
+        let branch_only = inst.result.is_some()
+            && self
+                .pending_comparison
+                .is_some_and(|(value, _)| Some(value) == inst.result);
+        if self.asm.code.insts().len() == written || branch_only {
+            return Ok(());
+        }
         self.extracted_bit = inst.result.zip(result_reg).and_then(|(value, dst)| {
             let (source, bit) = match self.asm.last()? {
                 Inst::LogicImm {

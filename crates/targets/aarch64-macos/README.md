@@ -27,6 +27,8 @@ target/release/faun build --target aarch64-macos examples/hello.fn -o target/hel
 - An integer product that only a sum or difference reads is one `madd`
   or `msub`. Float products never are, since Faun rounds each float
   operation on its own.
+- A choice or branch on one bit, such as a sign, tests that bit where it
+  is, with `tst` and `csel` or with `tbz` and `tbnz`.
 - Files open beneath the working directory by `O_RESOLVE_BENEATH`.
 - Sockets are opened and then closed on `exec` by `fcntl`, since Darwin's
   `socket` and `accept` have no flag for it. Their addresses start with a
