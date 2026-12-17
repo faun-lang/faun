@@ -834,6 +834,14 @@ struct InferenceWork<'a> {
     clause_types: Vec<ClauseType>,
     widenings: Vec<TypedSite>,
     rest_flows: Vec<RestFlow>,
+    /// Top-level values, which are monomorphic: their uses across the
+    /// program decide what their numerals and members are.
+    held: HashSet<Symbol>,
+    /// Every top-level value, with the type its own body gives it.
+    values: HashMap<Symbol, Ty>,
+    /// Members left waiting on a held value's types, settled once every
+    /// definition is checked.
+    held_methods: Vec<usize>,
     checked: Facts,
 }
 

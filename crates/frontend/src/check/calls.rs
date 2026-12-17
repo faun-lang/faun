@@ -606,13 +606,20 @@ impl Checker<'_> {
     }
 
     /// Leave variables free when definitions outside the current component
-    /// refer to them.
+    /// refer to them, and in a top-level value, which is never generic.
     pub(super) fn fixed(&self, excluded: &HashSet<Symbol>) -> HashSet<u32> {
         self.env
             .open
             .iter()
-            .filter(|name| !excluded.contains(name))
-            .flat_map(|name| free_scheme(&self.env.values[name]))
+            .filter(|name| !excluded.contains(name) || self.work.held.contains(name))
+            .flat_map(|name| {
+                let scheme = &self.env.values[name];
+                // A held value's type is still its provisional one, which
+                // inference has since linked to what its body built.
+                free_variables(self.env.infer.resolve(scheme.ty))
+                    .into_iter()
+                    .filter(|variable| !scheme.variables.contains(variable))
+            })
             .collect()
     }
 }

@@ -235,8 +235,70 @@ impl Checker<'_> {
             .flat_map(|ty| free_variables(self.env.infer.resolve(ty)))
             .collect();
         let fixed = self.fixed(names);
-        generic.retain(|variable| !fixed.contains(variable));
+        let held = self.held_variables(self.work.pending_methods.len());
+        generic.retain(|variable| !fixed.contains(variable) && !held.contains(variable));
         generic
+    }
+
+    /// The unknown types of the top-level values, and of what the members
+    /// waiting on them, from `start` or held earlier, are called with and
+    /// answer. They are decided by uses anywhere in the program.
+    pub(in crate::check) fn held_variables(&self, start: usize) -> HashSet<u32> {
+        let types = |pending: &PendingMethod| {
+            [pending.receiver, pending.result]
+                .into_iter()
+                .chain(pending.arguments.iter().copied())
+                .flat_map(|ty| free_variables(self.env.infer.resolve(ty)))
+                .collect::<Vec<_>>()
+        };
+        let mut held: HashSet<u32> = self
+            .work
+            .held
+            .iter()
+            .filter_map(|name| self.env.values.get(name))
+            .flat_map(|scheme| free_variables(self.env.infer.resolve(scheme.ty)))
+            .chain(
+                self.work
+                    .held_methods
+                    .iter()
+                    .map(|&index| &self.work.pending_methods[index])
+                    .filter(|pending| !pending.resolved)
+                    .flat_map(types),
+            )
+            .collect();
+        if held.is_empty() {
+            return held;
+        }
+        let waiting: Vec<usize> = (start..self.work.pending_methods.len())
+            .filter(|&index| !self.work.pending_methods[index].resolved)
+            .collect();
+        loop {
+            let before = held.len();
+            for &index in &waiting {
+                let pending = &self.work.pending_methods[index];
+                let receiver = free_variables(self.env.infer.resolve(pending.receiver));
+                let result = free_variables(self.env.infer.resolve(pending.result));
+                if receiver
+                    .iter()
+                    .chain(&result)
+                    .any(|variable| held.contains(variable))
+                {
+                    held.extend(receiver);
+                    held.extend(result);
+                    for ty in &pending.arguments {
+                        held.extend(free_variables(self.env.infer.resolve(ty)));
+                    }
+                }
+            }
+            if held.len() == before {
+                return held;
+            }
+        }
+    }
+
+    /// Whether `ty` is one of `held`'s unknown types.
+    pub(in crate::check) fn is_held(&self, ty: Ty, held: &HashSet<u32>) -> bool {
+        matches!(self.env.infer.resolve(ty).view(), View::Var(variable) if held.contains(&variable))
     }
 
     /// Use the method shape common to all candidates before defaulting. In

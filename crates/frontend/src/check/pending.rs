@@ -427,10 +427,15 @@ impl Checker<'_> {
             self.settle_by(marks, pass, &open)?;
         }
         let generic = self.link_generic_shapes(marks, finish)?;
-        let generic = self.default_numerals(marks, generic)?;
+        let held = self.held_variables(marks.methods);
+        let mut generic = self.default_numerals(marks, generic, &held)?;
+        generic.retain(|variable| !held.contains(variable));
         self.defer_generic_numerals(marks.numerals, &generic)?;
-        self.settle_methods(marks.methods, Pass::Final, &generic)?;
-        self.elaborate_numerals(marks.numerals)?;
+        let waiting = generic.union(&held).copied().collect();
+        self.settle_methods(marks.methods, Pass::Final, &waiting)?;
+        let held = self.held_variables(marks.methods);
+        self.hold_methods(marks.methods, &held);
+        self.elaborate_numerals(marks.numerals, &held)?;
         let closings = self.work.pending_closings.split_off(marks.closings);
         for closing in closings {
             self.close_rows(&closing.ty, closing.rows)
@@ -493,15 +498,18 @@ impl Checker<'_> {
         &mut self,
         marks: Marks,
         mut generic: HashSet<u32>,
+        held: &HashSet<u32>,
     ) -> Result<HashSet<u32>, PassError> {
         // Only spread genericity when there is a potential default. A method
         // on a generic receiver can keep its argument generic too.
         if !generic.is_empty() && self.next_default(marks, &generic).is_some() {
             self.spread_generic(marks.methods, &mut generic);
         }
+        // A top-level value's numerals wait for the program's uses of it.
+        let waiting: HashSet<u32> = generic.union(held).copied().collect();
         // Settle one default at a time. In `-2 < 1`, choosing Int for -2
         // also decides the type of 1.
-        while let Some(candidate) = self.next_default(marks, &generic) {
+        while let Some(candidate) = self.next_default(marks, &waiting) {
             let default = match (candidate.decimal, self.prelude.floats.first()) {
                 (true, Some(float)) => Ty::named(float.ty, Vec::new()),
                 (true, None) => return Err(defect("the prelude has no float").at(candidate.site)),
@@ -568,6 +576,56 @@ impl Checker<'_> {
         None
     }
 
+    /// Keep the members from `start` that wait on a top-level value's
+    /// types, for when every definition is checked.
+    fn hold_methods(&mut self, start: usize, held: &HashSet<u32>) {
+        let methods = &self.work.pending_methods;
+        let touches = |ty: Ty| {
+            free_variables(self.env.infer.resolve(ty))
+                .iter()
+                .any(|variable| held.contains(variable))
+        };
+        let mut kept: Vec<usize> = self
+            .work
+            .held_methods
+            .iter()
+            .copied()
+            .chain(start..methods.len())
+            .filter(|&index| {
+                let pending = &methods[index];
+                !pending.resolved
+                    && (index < start || touches(pending.receiver) || touches(pending.result))
+            })
+            .collect();
+        kept.sort_unstable();
+        kept.dedup();
+        self.work.held_methods = kept;
+    }
+
+    /// Settle what waited on the top-level values once every definition is
+    /// checked, so each value has the type its uses agree on, and a numeral
+    /// that no use decides takes its default.
+    pub(super) fn settle_held(&mut self) -> Result<(), PassError> {
+        if self.work.held.is_empty() {
+            return Ok(());
+        }
+        let held_methods: HashSet<usize> = self.work.held_methods.iter().copied().collect();
+        // What waits on nothing held is a bound of a generic definition.
+        for (index, pending) in self.work.pending_methods.iter_mut().enumerate() {
+            if !held_methods.contains(&index) {
+                pending.resolved = true;
+            }
+        }
+        self.work.held.clear();
+        self.work.held_methods.clear();
+        let marks = Marks {
+            methods: 0,
+            numerals: 0,
+            ..self.marks()
+        };
+        self.finish_pending(marks, Finish::Signed)
+    }
+
     fn defer_generic_numerals(
         &mut self,
         start: usize,
@@ -591,9 +649,10 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn elaborate_numerals(&mut self, start: usize) -> Result<(), PassError> {
+    fn elaborate_numerals(&mut self, start: usize, held: &HashSet<u32>) -> Result<(), PassError> {
         for index in start..self.work.pending_numerals.len() {
-            if self.work.pending_numerals[index].resolved {
+            let numeral = &self.work.pending_numerals[index];
+            if numeral.resolved || self.is_held(numeral.ty, held) {
                 continue;
             }
             let numeral = self.work.pending_numerals[index].clone();

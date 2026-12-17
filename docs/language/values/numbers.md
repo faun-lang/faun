@@ -12,10 +12,17 @@ note.
   `U16`, `U32` or `U64`. With no other context it is a `Nat`, or an `Int`
   if negated. The list is closed: a custom type does not gain literal
   syntax by defining a conversion from `Nat`.
-- **In an unsigned definition**, a numeral that only the called members
-  constrain is decided by each use of the definition. In `double(x) ->
+- **In an unsigned function**, a numeral that only the called members
+  constrain is decided by each call of the function. In `double(x) ->
   x.mul(2)` the `2` takes the type of `x`, so `double` works for the six
   integer types and not for every type with `mul`.
+- **In a signed generic function**, a numeral at a type variable is
+  rejected at the numeral. A type of one's own takes no numeral, so the
+  value comes from a parameter, or from a member the signature requires,
+  such as `a.two : a`.
+- **A value's numeral has one type**, as a local's does. `n = 200` is one
+  type at every use, the one its uses across the program agree on
+  ([types](../types.md#signatures)).
 - **The called members choose among the numeral types alone.** A
   numeral's method, and a method of what that returns, is one of those
   types' methods, so `'7'.is_digit()` is a `U8` whatever else in scope has
@@ -23,6 +30,8 @@ note.
 - **The default applies last**, after the arguments, the result, the
   called members and their bounds. All undecided numerals take their
   defaults together, so the order of a definition's calls does not matter.
+  A numeral that is negated, or any of whose members is `neg`, defaults to
+  an `Int`, so `x = 5` then `-x` is `-5`, as `-(2 + 3)` is.
 - **A numeral at an `Int` or a word** is shorthand for what the type's
   `from_nat` returns for the number written, evaluated at compile time. So
   `300` or `-1` written where a `U8` is expected is rejected, as a pattern
@@ -200,6 +209,14 @@ in Faun. Rust's `div_euclid` and `rem_euclid` give Faun's results.
   `Bool` and every word have, and `Int` gained `of_u8` through `of_u64`.
 - **2026-12-17:** a numeral's methods became the numeral types' alone.
   Before, any type in scope with a method that fit could be chosen.
+- **2026-12-17:** a top-level value's numeral got one type, fixed by the
+  value's uses across the program. Before, it stayed generic and took a
+  type at each use.
+- **2026-12-17:** a numeral whose members include `neg` defaults to `Int`
+  wherever it is written. Before, `x = 5` then `-x`, and `-(2 + 3)`, were
+  rejected because the numeral defaulted to `Nat`.
+- **2026-12-17:** a numeral at a signature's type variable stopped
+  suggesting a `from_nat` bound, which only the numeral types meet.
 
 ## Related
 

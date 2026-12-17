@@ -1,0 +1,5 @@
+count : Nat -> Nat
+count(n) -> n
+
+below : Nat -> Int
+below(n) -> -count(n)
