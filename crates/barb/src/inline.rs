@@ -1,6 +1,11 @@
 //! Helper-expansion policy and budgets, separate from structural rebuilding.
 
-use super::{Body, Expr, FnId, Program};
+use super::{
+    Arm, Atom, Body, Bounds, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, copy,
+    walk,
+};
+use super::{Assumed, facts::Recognised, ranges::Ranges};
+use rustc_hash::FxHashMap as HashMap;
 
 /// Copied arena entries, rather than call count, bound helper expansion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,4 +206,197 @@ fn field_allowance(program: &Program, called: FnId) -> usize {
     };
     // A binding, expression and operand per extra field.
     3 * (first + second + fields.sum::<usize>())
+}
+
+// A large definition can have a small arm. The range at one call can
+// decide which arm runs even when the join of all calls cannot.
+struct Guard {
+    test: Operation,
+    inputs: [Atom; 2],
+    constants: Vec<Bounds>,
+    arms: [Arm; 2],
+    costs: [Option<usize>; 2],
+}
+
+impl Guard {
+    fn of(p: &Program, recognised: &Recognised, id: FnId) -> Option<Self> {
+        let body = p.function(id).body()?;
+        let (comparison, prefix) = p.bindings(body.bindings).split_last()?;
+        let Expr::Call(cmp, args) = p.expr(*comparison) else {
+            return None;
+        };
+        let test @ (Operation::LessThan { .. } | Operation::Equals { .. }) =
+            recognised.operations[cmp.index()]?
+        else {
+            return None;
+        };
+        let Expr::Match(on, arms) = p.expr(body.tail) else {
+            return None;
+        };
+        if on.0.index() != p.params(id).len() + prefix.len() {
+            return None;
+        }
+        // Only constants can precede the comparison. Its chosen arm may
+        // still read them or the comparison result.
+        let constants = prefix
+            .iter()
+            .map(|&id| constant_bound(p, id))
+            .collect::<Option<Vec<_>>>()?;
+        let arms: [Arm; 2] = p.arms(arms).try_into().ok()?;
+        let costs = arms.map(|arm| {
+            if walk::within(p, arm.body).any(|e| matches!(p.expr(e), Expr::Match(..))) {
+                return None;
+            }
+            Some(cost(p, arm.body).saturating_add(2 * (prefix.len() + 2)))
+        });
+        Some(Self {
+            test,
+            inputs: p.atoms(args).try_into().ok()?,
+            constants,
+            arms,
+            costs,
+        })
+    }
+
+    fn selected(&self, args: &[Bounds]) -> Option<usize> {
+        let range = |a: Atom| args.iter().chain(&self.constants).nth(a.0.index()).copied();
+        let [Some(a), Some(b)] = self.inputs.map(range) else {
+            return None;
+        };
+        let below = a.high.is_some_and(|hi| hi < b.low);
+        let ctor = match self.test {
+            Operation::LessThan { yes, .. } if below => yes,
+            Operation::LessThan { no, .. } if b.high.is_some_and(|hi| hi <= a.low) => no,
+            Operation::Equals { no, .. } if below || b.high.is_some_and(|hi| hi < a.low) => no,
+            Operation::Equals { yes, .. } if a == b && a.high == Some(a.low) => yes,
+            _ => return None,
+        };
+        self.arms.iter().position(|arm| arm.ctor == ctor)
+    }
+}
+
+fn constant_bound(p: &Program, id: ExprId) -> Option<Bounds> {
+    let Expr::Static(value) = p.expr(id) else {
+        return None;
+    };
+    let ConstantView::Natural(n) = p.constant(value).view() else {
+        return None;
+    };
+    Some(Bounds::at(n.try_u64().ok()?))
+}
+
+fn expansion(
+    p: &Program,
+    ranges: &Ranges,
+    guards: &HashMap<FnId, Guard>,
+    site: ExprId,
+) -> Option<(Arm, usize)> {
+    let Expr::Call(f, _) = p.expr(site) else {
+        return None;
+    };
+    let guard = guards.get(&f)?;
+    let args = ranges.arguments.get(site.index())?;
+    if args.len() != p.params(f).len() {
+        return None;
+    }
+    let at = guard.selected(args)?;
+    Some((guard.arms[at], guard.costs[at]?))
+}
+
+/// Inline only the selected straight-line arm. Leave recursive functions
+/// intact for lowering to loops and for whole-function recognition.
+pub(super) fn bounded(p: &mut Program, assumed: &Assumed) {
+    let recognised = p.recognised().clone();
+    let Some(mut guards) = candidates(p, &recognised) else {
+        return;
+    };
+    let ranges = super::ranges::for_inlining(p, &recognised, assumed);
+    guards.retain(|id, g| g.selected(&ranges.parameter_bounds[id.index()]).is_none());
+    rewrite_calls(p, &recognised, &ranges, &guards);
+}
+
+fn rewrite_calls(
+    p: &mut Program,
+    recognised: &Recognised,
+    ranges: &Ranges,
+    guards: &HashMap<FnId, Guard>,
+) {
+    let limits = InlineLimits::for_program(p);
+    let mut changes = vec![];
+    let mut total = limits.total;
+    for id in (0..p.functions().len()).map(FnId::at) {
+        let Some(body) = p
+            .function(id)
+            .body()
+            .filter(|_| !recognised.is_recognised(id))
+        else {
+            continue;
+        };
+        let mut left = limits.per_function.min(total);
+        let sites: HashMap<_, _> = walk::within(p, body)
+            .filter_map(|site| {
+                let (arm, size) = expansion(p, ranges, guards, site)?;
+                if size > limits.max_callee.min(left) {
+                    return None;
+                }
+                left -= size;
+                total -= size;
+                Some((site, arm))
+            })
+            .collect();
+        if !sites.is_empty() {
+            let new = expand(p, id, body, &sites);
+            changes.push(super::program::FunctionBody::new(id, new));
+        }
+    }
+    if !changes.is_empty() {
+        p.replace_bodies(changes);
+        p.redefined();
+    }
+}
+
+fn candidates(p: &Program, recognised: &Recognised) -> Option<HashMap<FnId, Guard>> {
+    let mut guards: HashMap<_, _> = (0..p.functions().len())
+        .map(FnId::at)
+        .filter_map(|id| Some((id, Guard::of(p, recognised, id)?)))
+        .collect();
+    if guards.is_empty() {
+        return None;
+    }
+    let recursive = super::calls::recursive(p);
+    let mut sites = vec![0usize; p.functions().len()];
+    for callee in super::calls::graph(p).into_iter().flatten() {
+        sites[callee.index()] += 1;
+    }
+    guards.retain(|id, _| sites[id.index()] > 1 && !recursive[id.index()]);
+    (!guards.is_empty()).then_some(guards)
+}
+
+fn expand(p: &mut Program, id: FnId, body: Body, sites: &HashMap<ExprId, Arm>) -> Body {
+    let n = p.params(id).len();
+    let locals = (0..n).map(|i| Atom(Local::at(i))).collect();
+    copy::body(
+        p,
+        body,
+        locals,
+        n,
+        Some(&mut |p, scope, site, expr| {
+            let (Some(arm), Expr::Call(f, args)) = (sites.get(&site), expr) else {
+                return expr;
+            };
+            let mut locals = p.atoms(args).to_vec();
+            let callee = p.function(f).body().expect("a guarded definition");
+            let prefix = p.bindings(callee.bindings);
+            let prefix = prefix[..prefix.len() - 1].to_vec();
+            for id in prefix {
+                locals.push(copy::push(p, scope, p.expr(id)));
+            }
+            locals.push(copy::push(
+                p,
+                scope,
+                Expr::Con(arm.ctor, super::Range::default()),
+            ));
+            Expr::Atom(copy::into(p, arm.body, locals, scope, None))
+        }),
+    )
 }
