@@ -1272,3 +1272,26 @@ fn rectangular_planes_keep_the_height_through_column_and_element_folds() {
     );
     assert_eq!(program.count(Pattern::Yield(246)), 0);
 }
+
+#[test]
+fn a_rectangular_product_preserves_only_the_rows_it_builds() {
+    let source = "
+        import std.combinatorics {product2}
+
+        main!(host) -> (
+          args = host.args!()
+          h = Nat.from_utf8(args.get(1).ok_or([])).ok_or(2)
+          w = Nat.from_utf8(args.get(2).ok_or([])).ok_or(3)
+          a = product2(List.range(h + 2), List.range(w)).map(|(y, x)| U8.wrap(x + y))
+          grids = [a, a]
+          total = product2(List.range(h), List.range(w)).map(|(y, x)|
+            grids.fold(0, |s, grid| s + grid.get((y + 2) * w + x).ok_or(246).to_nat())
+          ).sum()
+          host.exit!(U8.wrap(total))
+        )
+    ";
+    for (height, checks) in [("h + 2", 0), ("h + 1", 1)] {
+        let program = Emitted::of(Stage::Target, &source.replace("h + 2", height));
+        assert_eq!(program.count(Pattern::Yield(246)), checks, "{height}");
+    }
+}

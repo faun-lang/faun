@@ -144,11 +144,9 @@ impl Read<'_, '_> {
                 }
                 for side in 0..2 {
                     let stride = &grids.factors[side];
-                    let Some(width) = args
-                        .iter()
-                        .enumerate()
-                        .position(|(i, v)| stepping.stable(i) && v.origin.as_ref() == Some(stride))
-                    else {
+                    let Some(width) = args.iter().enumerate().rposition(|(i, v)| {
+                        stepping.stable(i) && v.origin.as_ref() == Some(stride)
+                    }) else {
                         continue;
                     };
                     if let Some((flat, pad)) =

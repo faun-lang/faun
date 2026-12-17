@@ -1,6 +1,8 @@
 //! Products and row bounds across calls, record fields and uniform sequence elements.
 
+mod rectangle;
 mod rows;
+use rectangle::Rectangle;
 
 use std::collections::VecDeque;
 
@@ -226,7 +228,11 @@ impl Value {
 }
 
 #[derive(Default)]
-pub(super) struct Extents(FxHashMap<(usize, usize), Observation>);
+pub(super) struct Extents {
+    observed: FxHashMap<(usize, usize), Observation>,
+    rectangles: Vec<Option<Rectangle>>,
+    coordinates: Vec<bool>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Observation {
@@ -255,13 +261,25 @@ pub(super) struct Row {
 }
 
 impl Extents {
+    pub(super) fn coordinates(&self, id: usize) -> bool {
+        self.coordinates.get(id) == Some(&true)
+    }
+
+    pub(super) fn rectangle(&self, call: &Call) -> Option<[Var; 3]> {
+        Some(self.rectangles.get(call.callee)?.as_ref()?.inputs(call))
+    }
+
     pub(super) fn at(&self, function: usize, expr: usize) -> Option<[Var; 2]> {
-        self.0.get(&(function, expr))?.factors
+        self.observed.get(&(function, expr))?.factors
     }
 
     pub(super) fn row(&self, function: usize, expr: usize) -> Option<Row> {
-        self.0.get(&(function, expr))?.row
+        self.observed.get(&(function, expr))?.row
     }
+}
+
+fn reads_grid(evaluation: &Evaluation) -> bool {
+    matches!(evaluation,Evaluation::Body(body) if super::walk::reads_coordinates(body))
 }
 
 pub(super) fn solve(
@@ -271,7 +289,9 @@ pub(super) fn solve(
     loops: &[Option<super::steps::Loop>],
 ) -> Extents {
     let count = numeric.functions.len();
+    let rectangles = Rectangle::infer(numeric, lengths);
     let mut flow = Flow {
+        rectangles: &rectangles,
         numeric,
         loops,
         lengths,
@@ -285,32 +305,25 @@ pub(super) fn solve(
             flow.enter(at, vec![Value::default(); function.counts.len()]);
         }
     }
-    while let Some(at) = flow.queue.pop_front() {
-        flow.queued[at] = false;
-        let scan = flow.scan(at, false);
-        for (callee, args) in scan.calls {
-            flow.enter(callee, args);
-        }
-        if let Some(result) = scan.result
-            && join(&mut flow.returns[at], result)
-        {
-            for &caller in &callers[at] {
-                flow.schedule(caller);
-            }
-        }
+    flow.propagate(callers);
+    let coordinates: Vec<_> = numeric
+        .functions
+        .iter()
+        .map(|f| reads_grid(&f.evaluation))
+        .collect();
+    let observed = (0..count)
+        .filter(|&at| coordinates[at])
+        .flat_map(|at| flow.scan(at, true).observed)
+        .collect();
+    Extents {
+        observed,
+        rectangles,
+        coordinates,
     }
-    Extents(
-        (0..count)
-            .filter(|&at| {
-                matches!(&numeric.functions[at].evaluation,
-            Evaluation::Body(body) if super::walk::reads_coordinates(body))
-            })
-            .flat_map(|at| flow.scan(at, true).observed.0)
-            .collect(),
-    )
 }
 
 struct Flow<'a> {
+    rectangles: &'a [Option<Rectangle>],
     numeric: &'a Numeric,
     loops: &'a [Option<super::steps::Loop>],
     lengths: &'a [Option<Length>],
@@ -321,6 +334,23 @@ struct Flow<'a> {
 }
 
 impl Flow<'_> {
+    fn propagate(&mut self, callers: &[Vec<usize>]) {
+        while let Some(at) = self.queue.pop_front() {
+            self.queued[at] = false;
+            let scan = self.scan(at, false);
+            for (callee, args) in scan.calls {
+                self.enter(callee, args);
+            }
+            if let Some(result) = scan.result
+                && join(&mut self.returns[at], result)
+            {
+                for &caller in &callers[at] {
+                    self.schedule(caller);
+                }
+            }
+        }
+    }
+
     fn schedule(&mut self, at: usize) {
         if !std::mem::replace(&mut self.queued[at], true) {
             self.queue.push_back(at);
@@ -350,7 +380,9 @@ impl Flow<'_> {
         };
         let mut scope = args.clone();
         for (arg, value) in scope.iter_mut().enumerate() {
-            value.locate(Some(Path::argument(arg)));
+            value.locate(Some(
+                value.origin.clone().unwrap_or_else(|| Path::argument(arg)),
+            ));
         }
         let mut read = Read {
             at,
@@ -391,7 +423,7 @@ fn join(stored: &mut Option<Value>, found: Value) -> bool {
 #[derive(Default)]
 struct Scan {
     calls: Vec<(usize, Vec<Value>)>,
-    observed: Extents,
+    observed: FxHashMap<(usize, usize), Observation>,
     result: Option<Value>,
 }
 
@@ -597,9 +629,15 @@ impl Read<'_, '_> {
             Evaluation::Body(_) => {}
         }
         if !self.recording {
-            let mut entry = call_entry(&args, self.flow.loops[call.callee].as_ref());
+            let mut entry = call_entry(&call.args, &args, self.flow.loops[call.callee].as_ref());
             self.enter_rows(call, &args, &mut entry);
             self.scan.calls.push((call.callee, entry));
+        }
+        if let Some(rect) = self.flow.rectangles[call.callee] {
+            let [a, b, seed] = rect.inputs(call);
+            if self.scope[seed].zero {
+                return Some(self.arithmetic(Operation::Mul, &[a, b]));
+            }
         }
         // Use an exact product immediately, even before recursive calls
         // return. An ordinary count says nothing about element lengths.
@@ -664,24 +702,40 @@ impl Read<'_, '_> {
         let observation = Observation { factors, row };
         self.scan
             .observed
-            .0
             .entry((self.at, expr))
             .and_modify(|stored| stored.join(observation))
             .or_insert(observation);
     }
 }
 
-fn call_entry(args: &[&Value], stepping: Option<&super::steps::Loop>) -> Vec<Value> {
+fn call_entry(
+    inputs: &[Var],
+    args: &[&Value],
+    stepping: Option<&super::steps::Loop>,
+) -> Vec<Value> {
     // A dimension may also be passed as a countdown. Prefer the
     // unchanged argument so the product survives the recursive edge.
+    // Among ties prefer the later capture over the inner loop count.
     let rename = |factor: &Path| {
         args.iter()
             .enumerate()
+            .rev()
             .filter_map(|(at, value)| Some((at, value.points_to(factor, &Path::argument(at))?)))
             .min_by_key(|(at, _)| !stepping.is_some_and(|s| s.stable(*at)))
             .map(|(_, path)| path)
     };
-    args.iter()
+    let mut entry: Vec<_> = args
+        .iter()
         .map(|arg| arg.map_products(0, &rename))
-        .collect()
+        .collect();
+    // Calls may pass one dimension as both counts and the stride.
+    // Keep that identity only if every incoming edge agrees.
+    for (at, value) in entry.iter_mut().enumerate() {
+        if let Some(other) = inputs.iter().rposition(|&arg| arg == inputs[at])
+            && other != at
+        {
+            value.origin = Some(Path::argument(other));
+        }
+    }
+    entry
 }
