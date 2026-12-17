@@ -1,0 +1,17 @@
+error: an update copies a record, and this is a `Scheduler`
+ --> an_update_copies_a_record_and_not_a_wrapper_s.fn:4:54
+  |
+4 | bumped(scheduler) -> {queued: scheduler.queued + 1, *scheduler}
+  |                                                      ^^^^^^^^^ this `Scheduler` wraps a record
+  |
+  = note: an update builds a record from a record, and takes no wrapper apart
+  = help: take the record out with a pattern, `Scheduler(fields) = …`, and wrap the update again: `Scheduler({queued: …, *fields})`
+
+error: an update copies a record, and this is a `Scheduler`
+ --> an_update_copies_a_record_and_not_a_wrapper_s.fn:7:47
+  |
+7 | renamed(scheduler) -> Scheduler({waiting: 1, *scheduler})
+  |                                               ^^^^^^^^^ this `Scheduler` wraps a record
+  |
+  = note: an update builds a record from a record, and takes no wrapper apart
+  = help: take the record out with a pattern, `Scheduler(fields) = …`, and wrap the update again: `Scheduler({waiting: …, *fields})`

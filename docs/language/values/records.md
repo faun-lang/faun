@@ -46,17 +46,18 @@ builders.
   A signature cannot yet write a bound on a field alone
   ([types](../types.md)).
 - **An update `{x: e, *r}`** is `r` with `x` replaced. It adds no field
-  and changes no field's type. It builds a record, never a declared type,
-  since that would build the type without its constructor.
-- **An update may copy a wrapped record** whose fields it sees. Where `r`
-  is a `Scheduler : {queued: Nat, held: Nat}`, `{queued: q + 1, *r}` reads the
-  fields through the wrapper, as `r.queued` does, and is a plain record.
-  The program wraps it again, `Scheduler({queued: q + 1, *r})`, which costs
-  what `Scheduler(fields) = r` and an update of `fields` cost: a wrapper
-  nothing else reads is rebuilt in place. A name whose type is not known
-  where the update is written, such as a lambda's parameter in
-  `xs.fold(r, |r, x| Scheduler({queued: r.queued + x, *r}))`, waits for
-  the call to say what it is, and is a record if nothing does.
+  and changes no field's type. `r` is a record, and the update builds a
+  record, never a declared type, since that would build the type without
+  its constructor.
+- **An update does not copy a wrapper.** Where `r` is a `Scheduler :
+  {queued: Nat, held: Nat}`, `{queued: q + 1, *r}` is rejected, with help
+  to take the record out first: `Scheduler(fields) = r`, then
+  `Scheduler({queued: q + 1, *fields})`. A wrapper nothing else reads is
+  rebuilt in place. A name whose type is not known where the update is
+  written, such as a lambda's parameter in
+  `xs.fold(r, |r, x| {queued: r.queued + x, *r})`, is a record, since an
+  update copies nothing else; the call it is passed to is checked first,
+  so a wrapper there is rejected as one.
 - **An update's field may be a path.** `{a.b: e, *r}` is
   `{a: {b: e, *r.a}, *r}`, with `r` evaluated once. One update replaces a
   field whole or in part, never both. Paths are for updates only.
@@ -204,6 +205,19 @@ both, where its module sees the type's fields. The cost is that a
 signature cannot yet say "anything with an `x`". The recourse is to leave
 that definition unsigned.
 
+### Why does an update not copy a wrapper's record?
+
+An update once read through a wrapper, so `{queued: q + 1, *r}` of a
+`Scheduler` quietly took the constructor off and built a plain record. That
+is the conversion the answer above rejects for an expected type, done by
+the update's base instead, and a reader of the update could not see it.
+Written out, `Scheduler(fields) = r` shows where the wrapper comes off and
+`Scheduler({queued: q + 1, *fields})` where it goes back on, and an update
+of a name not yet known needs no rule of its own: it copies a record,
+because an update copies nothing else. A field read still reads through a
+wrapper, since it builds nothing. The cost is a line for each update of a
+wrapper.
+
 ### Why do fields follow the constructor?
 
 Reading or copying a field out of a sealed record is the record's version
@@ -235,6 +249,8 @@ could be added later if getters pile up.
 - **2026-12-17:** a builder came to take any record of the shape, not only
   a literal written in its call, and to pair its fields in name order, not
   the order written.
+- **2026-12-17:** an update stopped copying a wrapper's record, which it had
+  read through the wrapper.
 
 ## Related
 
