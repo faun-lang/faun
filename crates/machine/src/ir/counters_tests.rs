@@ -389,6 +389,85 @@ fn carries_the_address_of_an_updated_slot() {
     }
 }
 
+fn strided_sum(word_bits: u16, limit: u64, step: u8, class: Class) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits }).unwrap();
+    let mut bytes = [0; 120];
+    bytes[0] = step;
+    for i in 0..5 {
+        bytes[24 * i + 1] = u8::try_from(i + 1).unwrap();
+    }
+    let data = p.global(&bytes);
+    p.define(main, |b, _| {
+        let buffer = b.address_of(data);
+        let base = b.convert(Class::Word, buffer);
+        let stride = b.load(Width::Byte, buffer, Offset::Bytes(0));
+        let limit = b.constant(class, limit);
+        let first = b.constant(class, 0);
+        let zero = b.constant(Class::Word, 0);
+        let result = b.loop_(&[zero, first, zero], &[Class::Word], |b, args| {
+            let done = b.compare(Relation::Equal, args[1], limit);
+            b.exit_if(done, |b| b.break_(&[args[0]]));
+            let mut sum = args[0];
+            for index in [args[1], args[2]] {
+                let at = element_address(b, base, index);
+                let address = b.convert(Class::Address, at);
+                let byte = b.load(Width::Byte, address, Offset::Bytes(1));
+                sum = b.binary(Binary::Add, sum, byte);
+            }
+            let one = b.constant(class, 1);
+            let next = b.binary(Binary::Add, args[1], one);
+            let other = b.binary(Binary::Add, args[2], stride);
+            b.continue_(&[sum, next, other]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn advances_independent_reads_without_losing_the_sum() {
+    for bits in [32, 64] {
+        for (limit, step) in [(0, 2), (3, 0), (3, 2)] {
+            for (class, products) in [(Class::fixed(16), 0), (Class::Word, 1)] {
+                // A full word times 24 can alias the end address before the limit.
+                let source = strided_sum(bits, limit, step, class);
+                let value = counters(&source);
+                validate(&value).unwrap();
+                let body = first_loop(&value);
+                assert_eq!(
+                    value
+                        .every(body)
+                        .filter(|op| matches!(
+                            op,
+                            Op::Binary {
+                                op: Binary::Mul,
+                                ..
+                            }
+                        ))
+                        .count(),
+                    products
+                );
+                for p in [&source, &value] {
+                    let result = super::evaluate::evaluate(
+                        p,
+                        p.entry(),
+                        &[],
+                        super::evaluate::Config {
+                            word_bits: bits,
+                            ..Default::default()
+                        },
+                        &mut super::evaluate::RejectHost,
+                    )
+                    .unwrap();
+                    let expected = if limit == 0 { 0u8 } else { 9 + 3 * step };
+                    assert_eq!(result.returned().unwrap(), &[expected.into()]);
+                }
+            }
+        }
+    }
+}
+
 fn divided(width: u64, step: u64) -> Program {
     divided_from(0, width, step)
 }
