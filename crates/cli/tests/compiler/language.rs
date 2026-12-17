@@ -1115,19 +1115,39 @@ const RUNNING: &[Program] = &[
          n = -3
          half = 0.5
 
-         byte : U8
-         byte = t + 0
-         nat : Nat
-         nat = t + 0
-
          said = (t + t).to_str().len()
 
          main! : Host => []
-         main!(host) -> (
-           both = if byte.to_nat() + nat == 400 then 100 else 0
-           host.exit!(U8.wrap(said + (n + n).to_str().len() * 10 + (half + half).to_str().len() * 40 + both))
-         )",
-        expected: 3 + 20 + 120 + 100,
+         main!(host) -> host.exit!(U8.wrap(said + (n + n).to_str().len() * 10 + (half + half).to_str().len() * 40))",
+        expected: 3 + 20 + 120,
+    },
+    Program {
+        name: "a numeral negated through a name or a sum defaults to an Int",
+        source: "below(k) -> (
+           x = 5
+           -x
+         )
+         sum(k) -> -(2 + 3)
+
+         main! : Host => []
+         main!(host) -> host.exit!(U8.wrap(below(0) + sum(0) + 20))",
+        expected: 10,
+    },
+    Program {
+        name: "a top-level value takes the one type its uses across the program give it",
+        source: "t = 200
+         u = t + t
+         digits = ['1', '2']
+
+         byte : U8 -> U8
+         byte(b) -> b
+
+         first : List(U8) -> U8
+         first(bytes) -> bytes.get(0).ok_or(0)
+
+         main! : Host => []
+         main!(host) -> host.exit!(byte(u) + byte(t) + first(digits))",
+        expected: (144 + 200 + 49) % 256,
     },
     Program {
         name: "a field's numeral a generic definition answers takes its default where nothing types it",

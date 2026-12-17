@@ -35,7 +35,7 @@ impl Prefix {
                 };
                 error
                     .note(format!(
-                        "a call, a field and `?` bind tighter than `{operator}`"
+                        "a method call, a field and `?` bind tighter than `{operator}`"
                     ))
                     .help(format!(
                         "group the operand to apply `{operator}` first: `({operator}x).f()`"

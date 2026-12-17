@@ -1,0 +1,9 @@
+limit = 200
+
+byte : U8 -> U8
+byte(b) -> b
+
+total : Nat
+total = Nat.add(limit, 1)
+
+expect byte(limit) == 200

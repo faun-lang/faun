@@ -288,13 +288,67 @@ impl Checker<'_> {
                 actual = self.type_of(part.expression);
             }
         }
-        self.mismatch(
+        let error = self.mismatch(
             module,
             wrong.expression.span,
             &actual,
             &wrong.expected,
             reason,
-        )
+        );
+        match self.decided_elsewhere(wrong) {
+            Some(name) => {
+                let name = self.symbols.spelling(name);
+                error
+                    .note(format!(
+                        "`{name}` is a top-level value, so every use of it has one type"
+                    ))
+                    .help(format!(
+                        "give `{name}` a signature, or define a value for each type"
+                    ))
+            }
+            _ => error,
+        }
+    }
+
+    /// The top-level value `wrong` names, where its own body would fit
+    /// what is expected and another use decided its type.
+    fn decided_elsewhere(&self, wrong: Part<'_>) -> Option<Symbol> {
+        let h::ExprKind::Call(callee, arguments) = &wrong.expression.kind else {
+            return None;
+        };
+        let h::ExprKind::Global(name) = callee.kind else {
+            return None;
+        };
+        let own = *self.work.values.get(&name)?;
+        (arguments.is_empty() && self.could_be(own, wrong.expected)).then_some(name)
+    }
+
+    /// Whether `own`, as its definition left it, with each unknown type
+    /// standing for any, could be `expected`. Rows count as fitting, so
+    /// this errs toward yes.
+    fn could_be(&self, own: Ty, expected: Ty) -> bool {
+        let expected = self.env.infer.resolve(expected);
+        let all = |left: &[Ty], right: &[Ty]| {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| self.could_be(*left, *right))
+        };
+        match (own.view(), expected.view()) {
+            (View::Var(_), _)
+            | (_, View::Var(_))
+            | (View::Record(..), View::Record(..))
+            | (View::Variants(..), View::Variants(..)) => true,
+            (View::Named(left, left_arguments), View::Named(right, right_arguments)) => {
+                left == right && all(left_arguments, right_arguments)
+            }
+            (View::Function(left, left_result), View::Function(right, right_result)) => {
+                all(left, right) && self.could_be(left_result, right_result)
+            }
+            (View::Tuple(left), View::Tuple(right)) => all(left, right),
+            _ => own == expected,
+        }
     }
 
     fn only_wrong_part<'e>(&self, module: ModuleId, whole: Part<'e>) -> Option<Part<'e>> {
