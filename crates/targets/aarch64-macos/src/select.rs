@@ -13,8 +13,9 @@
 //! arguments.
 
 mod allocate;
+mod combine;
 
-use crate::machine::Reg;
+use crate::machine::{ProductOp, Reg};
 use crate::system;
 use crate::{ARG_COUNT, WORD_BITS};
 use barb::index::{Pool, Range};
@@ -38,6 +39,9 @@ pub(crate) enum Extra {
     AddOffset,
     /// A constant that only float arithmetic reads, in a vector register.
     FloatConstant,
+    /// `madd` or `msub`: its third operand plus or less the product of
+    /// its first two, at the width of its immediate.
+    MultiplyAdd(ProductOp),
     /// `fneg` and `fabs`, which flip or clear the sign bit of a float's
     /// pattern alone, as the standard's exclusive or and and do.
     FloatSign(Sign),
@@ -166,6 +170,7 @@ impl Machine for Arm64 {
     fn drafted(selector: &mut Selector<'_, Self>) {
         insert_offset_bases(selector);
         float_signs(selector);
+        combine::products(selector);
         float_constants(selector);
     }
 }

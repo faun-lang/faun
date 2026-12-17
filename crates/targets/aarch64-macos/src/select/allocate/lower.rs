@@ -870,6 +870,16 @@ impl<'a> Lowering<'a> {
                     }
                 }
             }
+            (Opcode::Target(Extra::MultiplyAdd(op)), Immediate::Bits(bits)) => {
+                self.asm.push(Inst::MulAdd {
+                    dst: result()?,
+                    left: reg(0)?,
+                    right: reg(1)?,
+                    add: reg(2)?,
+                    op,
+                    width: RegisterWidth::for_bits(bits),
+                });
+            }
             (Opcode::MultiplyHigh, _) => self.asm.push(Inst::UMulHigh {
                 dst: result()?,
                 left: reg(0)?,
@@ -1636,7 +1646,7 @@ impl<'a> Lowering<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum Multiplier {
+pub(crate) enum Multiplier {
     Zero,
     Power(u8),
     /// `2^then * (2^by + 1)`.
@@ -1651,7 +1661,7 @@ enum Multiplier {
     },
 }
 
-fn multiplier(number: u64) -> Option<Multiplier> {
+pub(crate) fn multiplier(number: u64) -> Option<Multiplier> {
     if number == 0 {
         return Some(Multiplier::Zero);
     }
