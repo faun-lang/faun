@@ -52,11 +52,11 @@ total(a, b) ->
       (identifier))))
 
 ========================================
-A shift binds tighter than a comparison, and a line may begin with one
+A shift binds tighter than a comparison, and a line may end with one
 ========================================
 
-f(x, y) -> (x >> 5) & 7 == y
-  << 1
+f(x, y) -> (x >> 5) & 7 == y <<
+  1
 
 ---
 
