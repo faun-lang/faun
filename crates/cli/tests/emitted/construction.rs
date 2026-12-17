@@ -1855,3 +1855,46 @@ fn a_private_product_maps_without_building_the_coordinate_list() {
     let run = support::run_file(&package.entry(), b"ab");
     assert_eq!(run.written.trim(), "[0, 1, 10, 11, 20, 21]");
 }
+
+#[test]
+fn rectangular_maps_require_matching_strides_and_current_reads_to_overwrite() {
+    let source = "
+        import std.combinatorics {product2}
+
+        main!(host) -> (
+          args = host.args!()
+          h = Nat.from_utf8(args.get(1).ok_or([])).ok_or(2)
+          w = Nat.from_utf8(args.get(2).ok_or([])).ok_or(3)
+          n = Nat.from_utf8(args.get(3).ok_or([])).ok_or(6)
+          src = List.range(n).map(U8.wrap)
+          dst = product2(List.range(h), List.range(w)).map(|(y, x)| (
+            i = y * w + x
+            src.get(i).ok_or(99) + 1
+          ))
+          host.println!(dst.to_str())
+          host.exit!(0)
+        )
+    ";
+    for (index, overwrites) in [
+        ("y * w + x", true),
+        ("y * (w + 1) + x", false),
+        ("x * h + y", false),
+        ("y * w + x - 1", false),
+    ] {
+        let text = source.replace("y * w + x", index);
+        let package = support::Package::new("pixels", &text);
+        let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        assert_eq!(
+            result.stdout.contains(".indexed.destination("),
+            overwrites,
+            "{index}"
+        );
+    }
+    let package = support::Package::new("pixels", source);
+    for (length, expected) in [("6", "[1, 2, 3, 4, 5, 6]"), ("4", "[1, 2, 3, 4, 100, 100]")] {
+        let result = support::faun(&["run"], &package.entry(), &["2", "3", length], b"");
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        assert_eq!(result.stdout.trim(), expected);
+    }
+}
