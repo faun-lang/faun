@@ -931,6 +931,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
         if D::DIRECT_FACTS && !computed.is_nothing() {
             computed = self.direct_result(arithmetic, call.recognition.sequence, args, computed);
             computed = self.grid_result(arithmetic, call.recognition.sequence, args, computed);
+            if call.recognition.sequence == Some(SequenceOperation::Replace) {
+                let (list, index) = (args[0], args[1]);
+                let within = self.difference(index, list) < 0 || self.below_product(index, list);
+                self.found.written.push(RecordedBounds::Check {
+                    expr: self.site,
+                    omitted: within.then_some(super::Check::Replacement),
+                });
+            }
         }
         // A remainder is below its divisor, so `n % 2^64` fits in a word.
         if matches!(
@@ -1454,9 +1462,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 &[left, right],
             ) if !self.plan.extent_lengths.is_empty() => {
                 let least = self.neighbour_difference(left, right);
-                self.found.written.push(RecordedBounds::Difference {
+                self.found.written.push(RecordedBounds::Check {
                     expr: self.site,
-                    exact: least.is_some(),
+                    omitted: least.map(|_| super::Check::Subtraction),
                 });
                 bounds_of(least, None)
             }

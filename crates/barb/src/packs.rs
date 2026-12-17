@@ -222,12 +222,16 @@ impl Relating<'_> {
     ) {
         let operation = recognized.arithmetic.map(|arithmetic| arithmetic.operation);
         let sequence = recognized.sequence;
-        if matches!(
+        let indexed = matches!(
+            sequence,
+            Some(SequenceOperation::Drop | SequenceOperation::Replace)
+        );
+        let compared = matches!(
             operation,
             Some(Operation::Equals { .. } | Operation::LessThan { .. })
-        ) || (self.context.direct_facts && sequence == Some(SequenceOperation::Drop))
-        {
-            self.group(args.iter().copied());
+        );
+        if compared || (self.context.direct_facts && indexed) {
+            self.group(args.iter().take(2).copied());
         }
         let Some(site) = site else {
             return self.goes_round(callee, args);
@@ -242,15 +246,11 @@ impl Relating<'_> {
                         | SequenceOperation::Take
                 )
             );
-        let first = matches!(operation, Some(Operation::Monus))
+        let first = indexed
+            || matches!(operation, Some(Operation::Monus))
             || matches!(
                 sequence,
-                Some(
-                    SequenceOperation::Length
-                        | SequenceOperation::Replace
-                        | SequenceOperation::Append
-                        | SequenceOperation::Drop
-                )
+                Some(SequenceOperation::Length | SequenceOperation::Append)
             );
         for &arg in args.iter().take(if both { 2 } else { usize::from(first) }) {
             self.edge(site, arg);
