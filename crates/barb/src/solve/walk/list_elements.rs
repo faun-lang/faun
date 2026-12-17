@@ -28,7 +28,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
             }
             None => {
                 let r = record?;
-                Record::of(r.ctor, r.fields.clone())
+                let mut result = Record::of(r.ctor, r.fields.clone());
+                result.set_payload(r.payload);
+                result
             }
         }))
     }
@@ -62,7 +64,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
             let elements = args.iter().map(|&arg| self.elements(arg)).collect();
             Record::of_fields(ctor, fields, elements)
         } else {
-            Record::of(ctor, fields)
+            let mut record = Record::of(ctor, fields);
+            if let [arg] = args
+                && let Some(inner) = &self.records[*arg]
+            {
+                record.set_payload(inner.unary());
+            }
+            record
         }
     }
 
@@ -93,18 +101,24 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    pub(super) fn destructured_elements(
+    pub(super) fn destructured_record(
         &self,
         on: Var,
         arm: &Arm,
         at: usize,
         field: Field,
         record: Option<&Record>,
-    ) -> Option<Bounds> {
-        match field {
-            Field::Slot { .. } => record?.field_elements(arm.ctor, at),
+    ) -> Option<Rc<Record>> {
+        let elements = match field {
+            Field::Slot { .. } => {
+                if let Some(inner) = record?.payload(arm.ctor) {
+                    return Some(inner);
+                }
+                record?.field_elements(arm.ctor, at)
+            }
             Field::Rest | Field::Whole => self.elements(on),
-        }
+        };
+        elements.map(|bounds| Rc::new(Record::list(bounds)))
     }
 
     pub(super) fn remember_list(&mut self, on: Var, arm: &Arm, level: usize) {

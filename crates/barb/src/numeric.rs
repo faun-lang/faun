@@ -177,8 +177,33 @@ pub(super) struct ParameterTest {
     pub number: u64,
 }
 
+/// One more field through a pair of unary constructors, e.g. Ok(Pos(n)).
+/// Fixed depth keeps recursive values from growing the abstract state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Payload {
+    pub ctor: usize,
+    pub field: Bounds,
+}
+
+impl Payload {
+    fn constant(program: &Program, fields: &[super::Constant<'_>]) -> Option<Self> {
+        let [value] = fields else { return None };
+        let super::ConstantView::Constructor(inner) = value.view() else {
+            return None;
+        };
+        let [field] = *inner.fields().as_slice() else {
+            return None;
+        };
+        Some(Self {
+            ctor: inner.constructor().index(),
+            field: constant_bounds(program, field),
+        })
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct ConstructorBounds {
+    pub payload: Option<Payload>,
     pub ctor: usize,
     pub fields: Vec<Bounds>,
 }
@@ -390,6 +415,7 @@ impl Numeric {
                     .collect();
                 Some(ConstructorBounds {
                     ctor: constructor.index(),
+                    payload: None,
                     fields: bounds,
                 })
             })
@@ -588,14 +614,17 @@ impl Reading<'_> {
         };
         found.fields(constant);
         let record = match constant.view() {
-            super::ConstantView::Constructor(ctor) => Some(ConstructorBounds {
-                ctor: ctor.constructor().index(),
-                fields: ctor
-                    .fields()
-                    .into_iter()
-                    .map(|field| constant_bounds(self.program, field))
-                    .collect(),
-            }),
+            super::ConstantView::Constructor(ctor) => {
+                let fields = ctor.fields();
+                Some(ConstructorBounds {
+                    ctor: ctor.constructor().index(),
+                    payload: Payload::constant(self.program, &fields),
+                    fields: fields
+                        .into_iter()
+                        .map(|field| constant_bounds(self.program, field))
+                        .collect(),
+                })
+            }
             _ => None,
         };
         Kind::Const {

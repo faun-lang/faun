@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use crate::Bounds;
+use crate::numeric::Payload;
 use crate::octagon::{Constraint, Domain, Sign, node};
 use crate::packs::{Layout, PackPosition};
 
@@ -212,6 +213,7 @@ pub(super) struct Record {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Case {
+    payload: Option<Payload>,
     ctor: usize,
     fields: Vec<Bounds>,
     elements: Vec<Option<Bounds>>,
@@ -236,6 +238,7 @@ impl Record {
     ) -> Self {
         Self {
             cases: Some(vec![Case {
+                payload: None,
                 ctor,
                 fields,
                 elements,
@@ -255,6 +258,7 @@ impl Record {
         let cases = cases
             .iter()
             .map(|&(ctor, count)| Case {
+                payload: None,
                 ctor,
                 fields: vec![Bounds::ANY; count],
                 elements: Vec::new(),
@@ -281,6 +285,30 @@ impl Record {
     /// where it never is.
     pub(super) fn fields(&self, ctor: usize) -> Option<&[Bounds]> {
         self.case(ctor).map(|case| case.fields.as_slice())
+    }
+
+    pub(super) fn set_payload(&mut self, payload: Option<Payload>) {
+        if let Some([case]) = self.cases.as_deref_mut() {
+            case.payload = payload;
+        }
+    }
+
+    pub(super) fn unary(&self) -> Option<Payload> {
+        let [case] = self.cases.as_deref()? else {
+            return None;
+        };
+        let [field] = case.fields.as_slice() else {
+            return None;
+        };
+        Some(Payload {
+            ctor: case.ctor,
+            field: *field,
+        })
+    }
+
+    pub(super) fn payload(&self, ctor: usize) -> Option<Rc<Self>> {
+        let Payload { ctor: inner, field } = self.case(ctor)?.payload?;
+        Some(Rc::new(Self::of(inner, vec![field])))
     }
 
     pub(super) fn field_elements(&self, ctor: usize, at: usize) -> Option<Bounds> {
@@ -336,6 +364,15 @@ impl Case {
             settle(&mut kept, field, widen);
             *stored = kept.unwrap_or(*stored);
         }
+        self.payload = match (self.payload, other.payload) {
+            (Some(a), Some(b)) if a.ctor == b.ctor => {
+                widen_elements(Some(a.field), Some(b.field), widen).map(|field| Payload {
+                    ctor: a.ctor,
+                    field,
+                })
+            }
+            _ => None,
+        };
         if other.elements.is_empty() {
             self.elements.clear();
         }

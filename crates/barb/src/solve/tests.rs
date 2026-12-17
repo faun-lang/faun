@@ -1381,6 +1381,7 @@ fn external_record(known: Option<Bounds>) -> Numeric {
         external_records: vec![
             None,
             known.map(|bounds| crate::numeric::ConstructorBounds {
+                payload: None,
                 ctor: 0,
                 fields: vec![bounds],
             }),
@@ -1821,4 +1822,28 @@ fn guard_arguments_come_only_from_selected_callers_after_convergence() {
     assert_eq!(calls.parameters, full.parameter_bounds);
     assert_eq!(calls.arguments[made], full.arguments[made]);
     assert!(full.arguments.iter().filter(|a| !a.is_empty()).count() > 1);
+}
+
+#[test]
+fn joins_nested_fields_only_for_matching_constructors() {
+    use super::state::{Record, Shape};
+    use std::rc::Rc;
+    let wrapped = |ctor, n| {
+        let mut outer = Record::of(0, vec![Bounds::at(0)]);
+        outer.set_payload(Record::of(ctor, vec![Bounds::at(n)]).unary());
+        Rc::new(outer)
+    };
+    let mut shape = Shape::default();
+    shape.take(Some(&wrapped(1, 0)), None);
+    shape.take(Some(&wrapped(1, 15)), None);
+    let inner = shape.record().unwrap().payload(0).unwrap();
+    assert_eq!(
+        inner.fields(1).unwrap(),
+        &[Bounds {
+            low: 0,
+            high: Some(15)
+        }]
+    );
+    shape.take(Some(&wrapped(2, 99)), None);
+    assert!(shape.record().unwrap().payload(0).is_none());
 }
