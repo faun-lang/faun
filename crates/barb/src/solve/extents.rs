@@ -411,6 +411,9 @@ impl Read<'_, '_> {
         if let Some(operation) = call.recognition.sequence {
             return Some(match operation {
                 SequenceOperation::Replace | SequenceOperation::Length => {
+                    if operation == SequenceOperation::Replace {
+                        self.observe(expr, call.args[0]);
+                    }
                     self.scope[call.args[0]].clone()
                 }
                 SequenceOperation::Drop => {
