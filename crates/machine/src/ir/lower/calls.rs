@@ -265,6 +265,7 @@ impl Lowering<'_> {
             Callee::Sequence(barb::SequenceOperation::Replace) => {
                 return ReturnValue::Value(self.replaced(
                     b,
+                    expr,
                     CallSite {
                         function,
                         arguments,
@@ -599,7 +600,13 @@ impl Lowering<'_> {
     /// A sequence with the element a count reaches replaced by a value: the
     /// same buffer written where nothing else holds it, and the sequence
     /// unchanged where the count reaches past its last.
-    fn replaced(&self, b: &mut Builder, call: CallSite, locals: &Locals) -> LoweredValue {
+    fn replaced(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        call: CallSite,
+        locals: &Locals,
+    ) -> LoweredValue {
         let &[sequence, count, value] = self.barb.atoms(call.arguments) else {
             unreachable!("a replacement is of a sequence, a count and a value");
         };
@@ -621,9 +628,15 @@ impl Lowering<'_> {
         let element = usize::from(recursive == 0);
         let fields = self.element_leaves(b, push, element, value, locals);
         let shape = self.element_shape(b, push, element);
-        let index = Self::skipped(b, Self::scalar(locals, count), len, None);
+        let count = Self::scalar(locals, count);
         let sequence = BufferSlice::new(buffer, first, len);
-        let written = Self::replace_in_range(b, sequence, index, shape, &fields);
+        let written = if self.facts.replacement_in_bounds(expr) || below(b, count, len) {
+            let index = met(b, count, Class::Word);
+            b.buffer_replace(sequence, index, shape, &fields).to_vec()
+        } else {
+            let index = Self::skipped(b, count, len, None);
+            Self::checked_replace(b, sequence, index, shape, &fields)
+        };
         LoweredValue::list(
             leaves,
             b.list_form(written[0]),
@@ -631,28 +644,24 @@ impl Lowering<'_> {
         )
     }
 
-    fn replace_in_range(
+    fn checked_replace(
         b: &mut Builder,
         sequence: BufferSlice,
         index: ValueId,
         shape: super::ShapeId,
         fields: &[ValueId],
     ) -> Vec<ValueId> {
-        if below(b, index, sequence.len) {
-            b.buffer_replace(sequence, index, shape, fields).to_vec()
-        } else {
-            let within = b.compare(Relation::Less, index, sequence.len);
-            let classes = [b.class(sequence.buffer), Class::Word];
-            b.if_(
-                within,
-                &classes,
-                |b| {
-                    let written = b.buffer_replace(sequence, index, shape, fields);
-                    b.yield_(&written);
-                },
-                |b| b.yield_(&[sequence.buffer, sequence.start]),
-            )
-        }
+        let within = b.compare(Relation::Less, index, sequence.len);
+        let classes = [b.class(sequence.buffer), Class::Word];
+        b.if_(
+            within,
+            &classes,
+            |b| {
+                let written = b.buffer_replace(sequence, index, shape, fields);
+                b.yield_(&written);
+            },
+            |b| b.yield_(&[sequence.buffer, sequence.start]),
+        )
     }
 
     /// As many of `len` as `count` says, or all of them where it says more:

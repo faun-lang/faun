@@ -41,3 +41,30 @@ fn checks_fused_range_length_once() {
         }
     }
 }
+
+#[test]
+fn checked_index_reaches_the_replacement_inside_update() {
+    let package = Package::new(
+        "checked-update",
+        "
+        main!(host) -> (
+          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
+          j = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(1)
+          xs = List.repeat(2, n)
+          ys = if j < xs.len() then xs.update(j, |x| x + 7) else xs
+          host.exit!(U8.wrap(ys.sum()))
+        )
+        ",
+    );
+    let Ran {
+        status,
+        stdout,
+        stderr,
+    } = faun(&["emit", "barb", "--facts"], &package.entry(), &[], b"");
+    assert_eq!(status, Some(0), "{stderr}");
+    assert!(stdout.contains("# index in bounds"), "{stdout}");
+    for (n, j, expected) in [("3", "2", 13), ("3", "3", 6), ("0", "0", 0)] {
+        let run = faun(&["run"], &package.entry(), &[n, j], b"");
+        assert_eq!(run.status, Some(expected), "{}", run.stderr);
+    }
+}

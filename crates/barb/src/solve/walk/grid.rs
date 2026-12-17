@@ -1,6 +1,6 @@
 //! Relate flat positions to the coordinates that the program computes.
 
-use crate::facts::Operation;
+use crate::facts::{Operation, SequenceOperation};
 use crate::numeric::{Evaluation, Kind, Numeric, Var};
 use crate::octagon::{Bound, Domain};
 
@@ -13,16 +13,16 @@ pub(in crate::solve) fn has_coordinates(numeric: &Numeric) -> bool {
 }
 
 pub(in crate::solve) fn reads_coordinates(body: &crate::numeric::Block) -> bool {
-    let mut drop = false;
+    let mut indexed = false;
     let mut multiply = false;
     let mut add = false;
     let mut quotients = Vec::new();
     let mut remainders = Vec::new();
     super::super::visit(body, &mut |term| {
         if let Kind::Call(call) = &term.kind {
-            drop |= matches!(
+            indexed |= matches!(
                 call.recognition.sequence,
-                Some(crate::facts::SequenceOperation::Drop)
+                Some(SequenceOperation::Drop | SequenceOperation::Replace)
             );
             let &[dividend, divisor] = call.args.as_slice() else {
                 return;
@@ -40,7 +40,7 @@ pub(in crate::solve) fn reads_coordinates(body: &crate::numeric::Block) -> bool 
             }
         }
     });
-    (drop && multiply && add) || quotients.iter().any(|pair| remainders.contains(pair))
+    (indexed && multiply && add) || quotients.iter().any(|pair| remainders.contains(pair))
 }
 
 #[derive(Clone, Copy)]
