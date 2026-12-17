@@ -77,8 +77,11 @@ pub(crate) enum Extra {
     /// A bitwise operation of a float's pattern in a vector register with a
     /// constant, such as a negation's exclusive or with the sign bit.
     FloatBits(Bitwise),
+    VexBits(Bitwise),
     ScaledAdd,
     ByteMap(usize),
+    RotateImmediate,
+    FloatBinary,
     /// One where the processor has FMA3, from the byte the start wrote.
     FmaAvailable,
 }
@@ -428,7 +431,10 @@ impl Placed for Inst {
     fn allowed(self, role: Role, use_at: usize) -> RegSet {
         match self.opcode {
             Opcode::FloatNotAbove if role == Role::Use => XMMS,
-            Opcode::Float | Opcode::Target(Extra::FloatConstant | Extra::FloatBits(_)) => XMMS,
+            Opcode::Float
+            | Opcode::Target(
+                Extra::FloatConstant | Extra::FloatBits(_) | Extra::VexBits(_) | Extra::FloatBinary,
+            ) => XMMS,
             // Every scalar already fits a word, so this conversion emits no
             // instruction and must not force an otherwise floating chain
             // through the integer bank.
@@ -510,7 +516,30 @@ pub(crate) fn allocate(
     options: Options,
     system: &mut dyn System,
 ) -> Result<crate::machine::Allocated, String> {
-    let selected = selection::select(source, X86 { system: &*system })?.selected;
+    let mut selected = selection::select(source, X86 { system: &*system })?.selected;
+    if options.level >= crate::Level::V3 {
+        for inst in &mut selected.instructions {
+            // Untie the result only after shared selection has seen the
+            // ordinary opcodes. The encoder can still use the legacy form
+            // if allocation gives the result the left operand's register.
+            inst.opcode = match (inst.opcode, inst.immediate) {
+                (
+                    Opcode::RotateLeft,
+                    Immediate::Rotate {
+                        bits: 32 | 64,
+                        by: Some(_),
+                    },
+                ) => Opcode::Target(Extra::RotateImmediate),
+                (Opcode::Float, Immediate::Float(float))
+                    if float.operation.arity() == 2 && !float.operation.is_fused() =>
+                {
+                    Opcode::Target(Extra::FloatBinary)
+                }
+                (Opcode::Target(Extra::FloatBits(op)), _) => Opcode::Target(Extra::VexBits(op)),
+                (opcode, _) => opcode,
+            };
+        }
+    }
     register_allocate::allocate(
         &selected,
         source.byte_chunks(),
@@ -528,6 +557,7 @@ pub(crate) fn select(source: &Program, system: &dyn System) -> Result<Selected, 
 #[cfg(test)]
 pub(crate) fn select_and_allocate(source: &Program) -> Result<crate::machine::Allocated, String> {
     let options = Options {
+        level: crate::Level::DEFAULT,
         frame_pointers: FramePointers::Omitted,
     };
     crate::allocate(source, options, &mut crate::tests::NoSystem)

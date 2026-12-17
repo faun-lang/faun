@@ -18,7 +18,7 @@ pub enum Level {
     V1,
     /// Adds `popcnt` among what the compiler uses.
     V2,
-    /// Adds FMA3, so `fma` is one instruction with no question at start.
+    /// Adds BMI2 for constant rotations and FMA3, so `fma` is one instruction with no question at start.
     /// The default. Intel's processors have it from Haswell (2013) and
     /// AMD's from Excavator (2015), though not some later Pentiums,
     /// Celerons and Atoms.

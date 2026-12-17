@@ -40,6 +40,7 @@ impl Patterns {
 struct Rank {
     patterns: Patterns,
     raw: ValueId,
+    native: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -250,7 +251,13 @@ impl Wrote<'_> {
             },
             truth,
         )?;
-        Some(Rank { patterns, raw })
+        let native = matches!(self.op(raw), Some(Op::Float { float, .. }) if float.format == patterns.format)
+            && patterns.format.bits() <= source.word().bits();
+        Some(Rank {
+            patterns,
+            raw,
+            native,
+        })
     }
 
     fn tested_magnitude(
@@ -381,16 +388,28 @@ impl Rank {
         let patterns = self.patterns;
         let value = b.convert(patterns.class(), rebuild.value(self.raw));
         let result = match test {
-            Predicate::Less | Predicate::AtLeast => patterns.below(b, value, constant),
+            Predicate::Less | Predicate::AtLeast => self.below(b, value, constant),
             Predicate::Equal | Predicate::Different => patterns.equal(b, value, constant),
             Predicate::Greater | Predicate::AtMost => {
-                patterns.below(b, value, constant.saturating_add(1))
+                self.below(b, value, constant.saturating_add(1))
             }
         };
         match test {
             Predicate::AtLeast | Predicate::Different | Predicate::Greater => invert(b, result),
             _ => result,
         }
+    }
+
+    fn below(self, b: &mut Builder, value: ValueId, rank: u64) -> ValueId {
+        let p = self.patterns;
+        // Both zeros precede a positive threshold. Reversing the comparison
+        // excludes both signs of NaN, which rank after every number.
+        if self.native && rank > p.sign && rank <= p.sign + p.infinity {
+            let limit = b.constant(p.class(), rank - p.sign);
+            let at_least_or_nan = b.float_not_above(p.format, limit, value);
+            return invert(b, at_least_or_nan);
+        }
+        p.below(b, value, rank)
     }
 }
 

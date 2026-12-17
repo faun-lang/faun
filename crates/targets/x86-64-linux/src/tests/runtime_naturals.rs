@@ -67,7 +67,8 @@ main!(host) -> (
   c = U32.wrap(x * 16777216 + 5)
   d = U64.wrap(x * 72057594037927936 + 5)
   host.print!([a.rotate_left(n).to_str(), b.rotate_left(n).to_str(),
-    c.rotate_left(n).to_str(), d.rotate_left(7).to_str()].join(","))
+    c.rotate_left(9).to_str(), c.rotate_left(n).to_str(),
+    d.rotate_left(7).to_str(), d.rotate_left(11).to_str()].join(","))
   host.exit!(0)
 )
 "#;
@@ -92,11 +93,13 @@ fn rotates_use_native_widths_and_wrap_count() {
         let input = [0x81, n];
         let n = u32::from(n);
         let expected = format!(
-            "{},{},{},{}",
+            "{},{},{},{},{},{}",
             0x81_u8.rotate_left(n),
             0x8105_u16.rotate_left(n),
+            0x8100_0005_u32.rotate_left(9),
             0x8100_0005_u32.rotate_left(n),
-            0x8100_0000_0000_0005_u64.rotate_left(7)
+            0x8100_0000_0000_0005_u64.rotate_left(7),
+            0x8100_0000_0000_0005_u64.rotate_left(11)
         );
         assert_eq!(
             super::shared::execute_with_input(&prepared, &input),
@@ -206,5 +209,32 @@ fn sign_bit_comparison_tests_full_width() {
             "missing {bits}-bit sign test"
         );
         assert_eq!(super::shared::status(&prepared), 0b1100);
+    }
+}
+
+#[test]
+fn only_bmi2_unties_wide_constant_rotations() {
+    use faun_x86_64::{FramePointers, Inst, Level, Options};
+    let target = crate::X86_64_LINUX;
+    let mut program = target
+        .prepare(&faun::lower(ROTATE_PROGRAM, &target).unwrap())
+        .unwrap();
+    let mut linux = crate::linux_for(&mut program);
+    for level in Level::ALL {
+        let options = Options {
+            level,
+            frame_pointers: FramePointers::Omitted,
+        };
+        let code = faun_x86_64::allocate(&program, options, &mut linux).unwrap();
+        let mut separate = false;
+        for inst in code.instructions() {
+            if let Inst::RotateLeft { dst, src, bits, by } = inst
+                && dst != src
+            {
+                assert!(matches!(bits, 32 | 64) && by.is_some());
+                separate = true;
+            }
+        }
+        assert_eq!(separate, level >= Level::V3);
     }
 }

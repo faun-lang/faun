@@ -125,6 +125,15 @@ pub enum Alu {
     Test,
 }
 
+impl Alu {
+    const fn writes_plain_result(self) -> bool {
+        matches!(
+            self,
+            Self::Add | Self::Subtract | Self::And | Self::Or | Self::Xor
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Condition {
     Equal,
@@ -358,6 +367,7 @@ pub enum Inst {
     /// register.
     RotateLeft {
         dst: Reg,
+        src: Reg,
         bits: u16,
         by: Option<u8>,
     },
@@ -426,7 +436,7 @@ pub enum Inst {
         right: Reg,
         bits: u16,
     },
-    /// Binary operations tie their result to the left input, sqrt has
+    /// Binary operations before V3 tie their result to the left input, sqrt has
     /// independent operands, and a fused multiply-add adds the product of
     /// `left` and `right` to `dst`.
     Float {
@@ -440,7 +450,8 @@ pub enum Inst {
     FloatBits {
         op: Bitwise,
         dst: Reg,
-        src: Reg,
+        left: Reg,
+        right: Reg,
     },
     /// The number from the program's constants, zero-extended to the whole
     /// vector register: `movss` where it fits 32 bits, else `movsd`.
@@ -448,9 +459,10 @@ pub enum Inst {
         dst: Reg,
         value: u64,
     },
-    /// A binary operation of `dst` with a number from the program's
+    /// A binary operation of `left` with a number from the program's
     /// constants, read where it is.
     FloatWithConstant {
+        left: Reg,
         float: barb::float::Float,
         dst: Reg,
         value: u64,
@@ -557,10 +569,12 @@ impl Inst {
                     && !a.index.is_xmm()
                     && a.index != Reg::Rsp
             }
-            Self::Packed { dst, src, .. } | Self::FloatBits { dst, src, .. } => {
-                dst.is_xmm() && src.is_xmm()
-            }
-            Self::LoadConstant { dst, .. } | Self::FloatWithConstant { dst, .. } => dst.is_xmm(),
+            Self::Packed { dst, src, .. } => dst.is_xmm() && src.is_xmm(),
+            Self::FloatBits {
+                dst, left, right, ..
+            } => dst.is_xmm() && left.is_xmm() && right.is_xmm(),
+            Self::LoadConstant { dst, .. } => dst.is_xmm(),
+            Self::FloatWithConstant { dst, left, .. } => dst.is_xmm() && left.is_xmm(),
             Self::FloatCompareConstant { left, bits, .. } => {
                 left.is_xmm() && matches!(bits, 32 | 64)
             }
@@ -577,7 +591,6 @@ impl Inst {
                     && left.is_xmm()
                     && right.is_none_or(Reg::is_xmm)
                     && (float.operation.arity() >= 2) == right.is_some()
-                    && (right.is_none() || dst == left || float.operation.arity() == 3)
             }
             Self::Load {
                 width, dst, base, ..
@@ -630,7 +643,6 @@ impl Inst {
             | Self::Narrow { dst, .. }
             | Self::Shift { dst, .. }
             | Self::ShiftByCount { dst, .. }
-            | Self::RotateLeft { dst, .. }
             | Self::LoadStackNarrow { dst, .. }
             | Self::AluImmediate { dst, .. }
             | Self::SetIf { dst, .. }
@@ -639,6 +651,7 @@ impl Inst {
             | Self::TestLowBits { src, .. }
             | Self::CallRegister { target: src } => !src.is_xmm(),
             Self::Multiply { dst, src }
+            | Self::RotateLeft { dst, src, .. }
             | Self::BitScan { dst, src, .. }
             | Self::PopCount { dst, src, .. }
             | Self::MultiplyImmediate { dst, src, .. }
@@ -829,6 +842,13 @@ impl Allocated {
                 Inst::RotateLeft { bits, .. } if !matches!(bits, 8 | 16 | 32 | 64) => {
                     return Err(format!("x86 rotate has unsupported width {bits}"));
                 }
+                Inst::RotateLeft { dst, src, bits, by }
+                    if dst != src && (by.is_none() || bits < 32) =>
+                {
+                    return Err(format!(
+                        "x86 rotate at {at} needs its input in the destination"
+                    ));
+                }
                 Inst::LoadStackNarrow { bits, .. } if !matches!(bits, 8 | 16) => {
                     return Err(format!(
                         "x86 instruction {at} has unsupported stack-load width {bits}"
@@ -1016,26 +1036,32 @@ impl Assembler {
         });
     }
 
-    /// # Panics
-    /// Never: a load it replaces was just matched.
-    pub fn narrow(&mut self, dst: Reg, bits: u16) {
-        let len = self.code.insts().len();
-        if matches!(bits, 8 | 16)
-            && !self.code.labelled_from(len)
-            && let Some(Inst::LoadStack {
-                dst: loaded,
-                displacement,
-            }) = self.code.insts().last().copied()
-            && loaded == dst
+    pub fn narrow(&mut self, target: Reg, bits: u16) {
+        if !self.code.labelled_from(self.code.insts().len())
+            && let Some(inst) = self.code.insts_mut().last_mut()
         {
-            *self.code.insts_mut().last_mut().expect("the matched load") = Inst::LoadStackNarrow {
-                dst,
-                displacement,
-                bits,
-            };
-            return;
+            match (bits, &mut *inst) {
+                // A 32-bit result clears the high half. The low half is the same
+                // even for an immediate sign-extended to 64 bits.
+                (
+                    32,
+                    Inst::Alu { op, dst, bits, .. } | Inst::AluImmediate { op, dst, bits, .. },
+                ) if *dst == target && op.writes_plain_result() => {
+                    *bits = 32;
+                    return;
+                }
+                (8 | 16, Inst::LoadStack { dst, displacement }) if *dst == target => {
+                    *inst = Inst::LoadStackNarrow {
+                        dst: target,
+                        displacement: *displacement,
+                        bits,
+                    };
+                    return;
+                }
+                _ => {}
+            }
         }
-        self.push(Inst::Narrow { dst, bits });
+        self.push(Inst::Narrow { dst: target, bits });
     }
 
     /// Tests the low `bits` of what `dst` was just copied from, in place of
@@ -1086,8 +1112,8 @@ impl Assembler {
         true
     }
 
-    pub fn rotate_left(&mut self, dst: Reg, bits: u16, by: Option<u8>) {
-        self.push(Inst::RotateLeft { dst, bits, by });
+    pub fn rotate_left(&mut self, dst: Reg, src: Reg, bits: u16, by: Option<u8>) {
+        self.push(Inst::RotateLeft { dst, src, bits, by });
     }
 
     pub fn shift_by_count(&mut self, direction: ShiftDirection, dst: Reg) {
@@ -1176,8 +1202,13 @@ impl Assembler {
         self.push(Inst::FloatCompare { left, right, bits });
     }
 
-    pub fn float_bits(&mut self, op: Bitwise, dst: Reg, src: Reg) {
-        self.push(Inst::FloatBits { op, dst, src });
+    pub fn float_bits(&mut self, op: Bitwise, dst: Reg, left: Reg, right: Reg) {
+        self.push(Inst::FloatBits {
+            op,
+            dst,
+            left,
+            right,
+        });
     }
 
     /// Reads a constant just loaded into `src` where it is instead, past
@@ -1208,8 +1239,19 @@ impl Assembler {
         Some(value)
     }
 
-    pub fn float_with_constant(&mut self, float: barb::float::Float, dst: Reg, value: u64) {
-        self.push(Inst::FloatWithConstant { float, dst, value });
+    pub fn float_with_constant(
+        &mut self,
+        float: barb::float::Float,
+        dst: Reg,
+        left: Reg,
+        value: u64,
+    ) {
+        self.push(Inst::FloatWithConstant {
+            float,
+            dst,
+            left,
+            value,
+        });
     }
 
     pub fn float_compare_constant(&mut self, left: Reg, value: u64, bits: u16) {
@@ -1219,7 +1261,7 @@ impl Assembler {
     /// Zero is written by clearing the register, and any other number loaded.
     pub fn float_constant(&mut self, dst: Reg, value: u64) {
         if value == 0 {
-            self.float_bits(Bitwise::Xor, dst, dst);
+            self.float_bits(Bitwise::Xor, dst, dst, dst);
         } else {
             self.push(Inst::LoadConstant { dst, value });
         }
@@ -1730,6 +1772,32 @@ impl Assembler {
         }
     }
 
+    /// A comparison used only to test its result against zero can branch
+    /// on the opposite condition without materializing a boolean.
+    pub(crate) fn fold_test_of_condition(&mut self, reg: Reg) -> Option<Condition> {
+        let insts = self.code.insts();
+        let [
+            ..,
+            Inst::SetIf { condition, dst },
+            Inst::Alu {
+                op: Alu::Test,
+                dst: left,
+                src: right,
+                ..
+            },
+        ] = *insts
+        else {
+            return None;
+        };
+        let last = insts.len() - 1;
+        if dst != reg || left != reg || right != reg || self.code.labelled_from(last) {
+            return None;
+        }
+        self.code.remove(last);
+        self.code.remove(last - 1);
+        Some(condition.inverse())
+    }
+
     /// After a drop, only whether `reg` is zero reads the same; the carry
     /// flag differs.
     pub(crate) fn drop_zero_test(&mut self, reg: Reg, bits: u16) -> bool {
@@ -1844,8 +1912,7 @@ impl Narrowing {
 /// any width reads it alike, but the flags of a whole word do not describe
 /// its low half.
 const fn can_skip_zero_test(op: Alu, wrote: u16, tested: u16) -> bool {
-    matches!(op, Alu::Add | Alu::Subtract | Alu::And | Alu::Or | Alu::Xor)
-        && (wrote <= 32 || tested > 32)
+    op.writes_plain_result() && (wrote <= 32 || tested > 32)
 }
 
 struct WrittenConstant {
@@ -1917,6 +1984,63 @@ mod tests {
                 slot
             }]
         );
+    }
+
+    #[test]
+    fn a_zero_test_can_reverse_a_condition_only_inside_one_block() {
+        for join in [false, true] {
+            let mut b = Assembler::default();
+            b.set_if(Condition::NotAbove, Reg::Rax);
+            if join {
+                let label = b.label();
+                b.bind(label);
+            }
+            b.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+            assert_eq!(
+                b.fold_test_of_condition(Reg::Rax),
+                (!join).then_some(Condition::Above)
+            );
+            assert_eq!(
+                b.finish().unwrap().instructions().len(),
+                if join { 2 } else { 0 }
+            );
+        }
+    }
+
+    #[test]
+    fn arithmetic_can_write_just_the_low_half() {
+        let mut b = Assembler::default();
+        b.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
+        b.narrow(Reg::Rax, 32);
+        assert!(b.is_carry_of_sum(Reg::Rax, Reg::Rcx, 32));
+        assert!(!b.is_carry_of_sum(Reg::Rax, Reg::Rcx, 64));
+        b.alu_immediate(Alu::Xor, Reg::Rcx, -1, 64);
+        b.narrow(Reg::Rcx, 32);
+        assert!(matches!(
+            b.finish().unwrap().instructions(),
+            [
+                Inst::Alu { bits: 32, .. },
+                Inst::AluImmediate {
+                    bits: 32,
+                    immediate: -1,
+                    ..
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn narrowing_keeps_other_inputs_and_carries() {
+        let mut b = Assembler::default();
+        b.alu(Alu::AddCarry, Reg::Rax, Reg::Rcx, 64);
+        b.narrow(Reg::Rax, 32);
+        b.alu(Alu::Xor, Reg::Rax, Reg::Rcx, 64);
+        b.narrow(Reg::Rcx, 32);
+        b.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
+        let join = b.label();
+        b.bind(join);
+        b.narrow(Reg::Rax, 32);
+        assert_eq!(b.finish().unwrap().instructions().len(), 6);
     }
 
     #[test]

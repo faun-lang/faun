@@ -32,6 +32,35 @@ fn float_order_below_positive_zero_tests_one_interval() {
 }
 
 #[test]
+fn positive_threshold_compares_a_float_result_directly() {
+    use barb::float::Format::Binary32;
+    use faun_machine::ir::Relation::FloatNotAbove;
+
+    let source = BELOW_ZERO.replace("x.cmp(0.0) == Lt", "(x * x).cmp(0.0) == Gt");
+    let emitted = Emitted::of(Stage::Target, &source);
+    let main = emitted.function("main!");
+    assert_eq!(
+        main.count(Pattern::Compare(FloatNotAbove(Binary32))),
+        1,
+        "{main:?}"
+    );
+    let package = Package::new("positive-threshold", &source);
+    for (bits, expected) in [
+        (0_u32, 17),
+        (0x8000_0000, 17),
+        (0x3f80_0000, 13),
+        (0x8000_0001, 17),
+        (0x7f80_0000, 13),
+        (0xff80_0000, 13),
+        (0x7fc0_0000, 13),
+        (0xffc0_0000, 13),
+    ] {
+        let ran = faun(&["run"], &package.entry(), &[&bits.to_string()], b"");
+        assert_eq!(ran.status, Some(expected), "{bits:x}: {}", ran.stderr);
+    }
+}
+
+#[test]
 fn unordered_float_comparison_does_not_use_the_total_order_interval() {
     let source = BELOW_ZERO.replace("x.cmp(0.0) == Lt", "x.partial_cmp(0.0) == Ok(Lt)");
     let emitted = Emitted::of(Stage::Target, &source);
