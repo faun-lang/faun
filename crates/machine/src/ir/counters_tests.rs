@@ -822,3 +822,41 @@ fn strides_require_a_stable_factor_and_unit_steps() {
         );
     }
 }
+
+#[test]
+fn a_counted_walk_multiplies_its_captures_once() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let three = b.constant(Class::Word, 3);
+        let result = b.loop_(&[zero, three, zero], &[Class::Word], |b, vars| {
+            let done = b.compare(Relation::Equal, vars[1], zero);
+            b.exit_if(done, |b| b.break_(&[vars[2]]));
+            let base = b.binary(Binary::Mul, three, three);
+            let term = b.binary(Binary::Mul, vars[0], base);
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, vars[0], one);
+            let left = b.binary(Binary::Sub, vars[1], one);
+            let sum = b.binary(Binary::Add, vars[2], term);
+            b.continue_(&[next, left, sum]);
+        });
+        b.ret(&result);
+    });
+    let result = counters(&p);
+    validate(&result).unwrap();
+    let body = result.function(main).body().unwrap();
+    let products = result
+        .walk(body)
+        .filter(|(op, _)| {
+            matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Mul,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(products, 1);
+    assert_eq!(returned(&result, main), [27u8.into()]);
+}
