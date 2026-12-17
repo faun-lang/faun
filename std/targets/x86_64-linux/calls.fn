@@ -2,9 +2,9 @@
 # everything here is Faun.
 
 import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, sockaddr}
-import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!}
+import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!, sleep!}
 
-export {Handle, Stops, input, output, errors, number, longest_read, longest_append, outcome, opened, is_passing, path, flags, rights, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
+export {Handle, Stops, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, flags, rights, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
 
 input : Stream
 input = Stream(0)

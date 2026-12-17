@@ -17,8 +17,8 @@ target/release/faun build --target aarch64-macos examples/hello.fn -o target/hel
 - Darwin reports a failed call by setting the carry, with the error's
   number in x0. The target turns that into `-errno`, as Linux returns.
 - The monotonic clock is the system counter over its frequency, read
-  without a system call. Sleeping is `select` on nothing until the clock
-  passes the deadline.
+  without a system call. Sleeping is a loop in Faun that calls `select` on
+  nothing until the clock passes the deadline.
 - Files open beneath the working directory by `O_RESOLVE_BENEATH`.
 - Sockets are opened and then closed on `exec` by `fcntl`, since Darwin's
   `socket` and `accept` have no flag for it. Their addresses start with a
