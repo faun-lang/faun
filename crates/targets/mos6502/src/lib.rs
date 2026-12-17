@@ -4,9 +4,10 @@
 //! differ, and `nes` holds what a cartridge has in place of sim65's hooks.
 //!
 //! A word is sixteen bits and the registers are eight, so every word
-//! operation is two byte operations with a carry. Frames live on a software
-//! stack, and the hardware stack holds only return addresses, so recursion
-//! is bounded at 128 deep. A program without recursion is rejected if its
+//! operation is two byte operations with a carry. A function that never
+//! calls itself again keeps its frame at a fixed address in the zero page
+//! where it fits; other frames live on a software stack. The hardware stack
+//! holds only return addresses, so recursion is bounded at 128 deep. A program without recursion is rejected if its
 //! calls or frames would not fit, and a recursive one checks its stack.
 
 #[cfg(test)]
@@ -51,6 +52,10 @@ const RESULT_COUNT: u8 = 4;
 /// what was past four cost 6% of the suite's cycles and 3% of its images.
 const ARGS: u8 = FQ + 2 * 15;
 const ARG_COUNT: u8 = 16;
+/// What is left of the zero page holds the frames of functions that never
+/// call themselves, each at an offset of its own.
+const FIXED_FRAMES: u8 = ARGS + 2 * ARG_COUNT;
+
 /// Each home costs a save and a restore around calls, so the count is
 /// modest.
 const HOMES: u8 = 0x16;

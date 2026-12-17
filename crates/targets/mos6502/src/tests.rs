@@ -624,3 +624,46 @@ fn rejects_acyclic_frames_too_deep_for_memory() {
     let result = chain_result(LINKS, KEPT);
     assert_eq!(status, Some(i32::from(result.to_le_bytes()[0])));
 }
+
+/// Whether any code reaches a slot through the frame pointer.
+fn reaches_through_frame_pointer(image: &[u8]) -> bool {
+    // lda (FP),y and sta (FP),y.
+    image
+        .windows(2)
+        .any(|pair| pair == [0xB1, crate::FP] || pair == [0x91, crate::FP])
+}
+
+/// A function that never calls itself keeps what a call outlives at a fixed
+/// address in the zero page, past its callers' frames, while one that does,
+/// or whose frame does not fit there, keeps it on the stack.
+#[test]
+fn fixes_frames_that_never_recur() {
+    for (links, kept, fixed) in [(4, 4, true), (2, 80, false)] {
+        let program = chain(links, kept, 0);
+        let image = TARGET.compile_machine_ir(&program).expect("a chain");
+        assert_eq!(
+            reaches_through_frame_pointer(&image),
+            !fixed,
+            "{links} links keeping {kept}"
+        );
+        let Run {
+            status,
+            stdout,
+            stderr,
+        } = run_reporting(&program);
+        assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
+        let result = chain_result(links, kept);
+        assert_eq!(status, Some(i32::from(result.to_le_bytes()[0])));
+    }
+    let (mut program, main) = Program::new("main");
+    let down = define_countdown(&mut program, 4);
+    program.define(main, |b, _| {
+        let three = b.constant(Class::Word, 3);
+        let result = b.call(down, &[three]);
+        b.ret(&result);
+    });
+    let image = TARGET.compile_machine_ir(&program).expect("a countdown");
+    assert!(reaches_through_frame_pointer(&image), "a recursive call");
+    // 3 + 2 + 1, times 1 + 2 + 3 + 4.
+    assert_eq!(run_reporting(&program).status, Some(60));
+}
