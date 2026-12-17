@@ -48,8 +48,9 @@ fn checked_index_reaches_the_replacement_inside_update() {
         "checked-update",
         "
         main!(host) -> (
-          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
-          j = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(1)
+          args = host.args!()
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+          j = Nat.from_utf8(args.get(2).ok_or([])).ok_or(1)
           xs = List.repeat(2, n)
           ys = if j < xs.len() then xs.update(j, |x| x + 7) else xs
           host.exit!(U8.wrap(ys.sum()))
