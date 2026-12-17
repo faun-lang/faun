@@ -293,6 +293,7 @@ dependencies = [
  "faun-frontend",
  "faun-machine",
  "faun-regalloc",
+ "faun-syntax",
  "rustc-hash",
  "sha2",
 ]

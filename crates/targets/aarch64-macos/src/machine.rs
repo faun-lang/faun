@@ -229,6 +229,8 @@ pub(crate) enum IndexScale {
 pub(crate) enum SelectOp {
     Copy,
     IncrementRight,
+    /// `csneg`.
+    NegateRight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -832,10 +834,6 @@ impl Builder {
 
     pub(crate) fn jump(&mut self, target: Label) {
         self.push(Inst::Jump { target });
-    }
-
-    pub(crate) fn jump_if(&mut self, cond: Cond, target: Label) {
-        self.push(Inst::JumpIf { cond, target });
     }
 
     pub(crate) fn set_if(&mut self, cond: Cond, dst: Reg) {
