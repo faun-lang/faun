@@ -10,6 +10,7 @@
 
 use faun_machine::ir::Program;
 
+use super::system::{self, Table};
 use super::{CSTACK_TOP, HOOK_EXIT, LOAD, globals_offset, nes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +74,14 @@ impl Machine {
         match self {
             Self::Sim65 => CSTACK_TOP - 0x0100,
             Self::Nes => nes::RAM_END,
+        }
+    }
+
+    /// The routines the machine performs itself.
+    pub(crate) const fn routines(self) -> &'static Table {
+        match self {
+            Self::Sim65 => system::SIM65,
+            Self::Nes => system::NES,
         }
     }
 
