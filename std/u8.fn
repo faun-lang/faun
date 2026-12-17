@@ -21,6 +21,7 @@ U8 : Nat.(
   wrap : a -> U8 where a.to_nat : a -> Nat
   wrap(value) -> U8(value.to_nat() % 256)
   expect U8.wrap(300) == 44
+  expect U8.wrap(U64.wrap(0x1ff)) == 0xff
   expect U8.wrap(256) == 0
   expect U8.wrap(U16.wrap(0x1234)) == 0x34
   expect U8.wrap(U32.wrap(0x12345678)) == 0x78
