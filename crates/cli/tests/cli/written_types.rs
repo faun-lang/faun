@@ -1,0 +1,177 @@
+//! Every type the checker infers can be written as a signature. Each unsigned
+//! top-level definition of a program is given its inferred type as a
+//! signature, and the program must still check, with each definition's type
+//! as it was.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use faun_frontend::check::written_scheme;
+use faun_x86_64_linux::X86_64_LINUX;
+
+use crate::support::{self, Package};
+
+/// The written type of each top-level definition in `entry`'s own file, by
+/// the line its definition starts on.
+fn inferred(entry: &Path) -> Result<BTreeMap<usize, (String, String)>, String> {
+    let platform = faun_driver::platform(&X86_64_LINUX);
+    let resolved = faun_frontend::resolve_package(entry, &platform, support::packages(entry))
+        .map_err(|error| error.message)?;
+    let checked = faun_frontend::check_resolved(resolved).map_err(|error| error.message)?;
+    let symbols = &checked.context.symbols;
+    let mut types = BTreeMap::new();
+    for function in &checked.program.functions {
+        let location = checked.context.location(function.module, function.span);
+        let name = symbols.spelling(function.name);
+        // A method is indented in its type's block.
+        if location.path != entry || location.column != 1 || !location.text.starts_with(name) {
+            continue;
+        }
+        let written = written_scheme(&function.scheme, symbols);
+        // A result row a caller may extend is written `_`, by design
+        // (docs/language/values/records.md), so it is not checked here.
+        if result(&written).contains('*') {
+            continue;
+        }
+        types.insert(location.line, (name.to_owned(), written));
+    }
+    Ok(types)
+}
+
+/// The result of a written function type, after its outermost arrow.
+fn result(written: &str) -> &str {
+    let written = written.split(" where ").next().unwrap_or(written);
+    let mut depth = 0_i32;
+    let mut after = 0;
+    let bytes = written.as_bytes();
+    for (at, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'-' | b'=' if depth == 0 && bytes.get(at + 1) == Some(&b'>') => after = at + 2,
+            _ => {}
+        }
+    }
+    &written[after..]
+}
+
+/// A program's imports with `Host` among them, which a signature of `main!`
+/// names.
+fn importing_host(source: &str) -> String {
+    if source.contains("import std.host {") {
+        if source.contains("import std.host {Host") {
+            return source.to_owned();
+        }
+        return source.replacen("import std.host {", "import std.host {Host, ", 1);
+    }
+    format!("import std.host {{Host}}\n{source}")
+}
+
+/// `source` with each unsigned definition among `types` given its type as a
+/// signature. A value's signature is its result's type.
+fn signed(source: &str, types: &BTreeMap<usize, (String, String)>) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut output = String::new();
+    for (at, line) in lines.iter().enumerate() {
+        if let Some((name, written)) = types.get(&(at + 1)) {
+            let previous = at.checked_sub(1).map_or("", |before| lines[before]);
+            if !previous.starts_with(&format!("{name} :")) {
+                let after = line[name.len()..].trim_start();
+                let written = match written.strip_prefix("() -> ") {
+                    Some(result) if after.starts_with('=') => result,
+                    _ => written,
+                };
+                writeln!(output, "{name} : {written}").unwrap();
+            }
+        }
+        output.push_str(line);
+        output.push('\n');
+    }
+    output
+}
+
+/// Each unsigned definition's inferred type, written as its signature, checks
+/// and gives the definition the same type. Returns how many were signed.
+fn assert_writable(name: &str, source: &str) -> usize {
+    let source = &importing_host(source);
+    let package = Package::verbatim(name, source);
+    let before = inferred(&package.entry()).unwrap_or_else(|error| panic!("{name}: {error}"));
+    let rewritten = signed(source, &before);
+    let signed_count = rewritten.lines().count() - source.lines().count();
+    fs::write(package.entry(), &rewritten).unwrap();
+    let after = inferred(&package.entry()).unwrap_or_else(|error| {
+        panic!("{name} with its inferred signatures: {error}\n{rewritten}")
+    });
+    let after: BTreeMap<_, _> = after.into_values().collect();
+    for (name_written, written) in before.values() {
+        assert_eq!(
+            after.get(name_written),
+            Some(written),
+            "{name}: `{name_written}` signed as `{written}`"
+        );
+    }
+    signed_count
+}
+
+/// Unsigned definitions that read fields, update records, take bounds and
+/// build tags.
+const FIXTURE: &str = "import std.host {Host}
+
+Point : {x: Nat, y: Nat}.(
+  of(x, y) -> Point({x, y})
+  sum(p) -> p.x + p.y
+)
+
+x_of(v) -> v.x
+both(v) -> v.x + v.y
+deep(r) -> r.at.x
+xs(ps) -> ps.map(|p| p.x)
+named(r) -> r.name.len() + r.x
+bumped(r) -> {x: r.x + 1, *r}
+double(n) -> n.add(n)
+total(xs) -> xs.fold(0, |sum, x| sum + x)
+found(n) -> if n > 3 then Found(n) else Missing
+point_x(p) -> Point.sum(p) + p.x
+limit = 7
+
+main! : Host => []
+main!(host) -> (
+  r = {x: 1, y: 2, name: \"r\", at: {x: 3}}
+  n = x_of(r) + both(r) + deep(r) + named(r) + bumped(r).x + double(2) + total([1, 2])
+  m = xs([r]).len() + point_x(Point.of(1, 2)) + limit
+  host.exit!(U8.wrap(n + m + (if found(n) is Found(k) then k else 0)))
+)
+";
+
+#[test]
+fn inferred_types_of_field_reads_are_writable() {
+    assert_eq!(assert_writable("written-fields", FIXTURE), 9);
+}
+
+/// The examples, whose definitions are mostly unsigned.
+#[test]
+fn inferred_types_of_the_examples_are_writable() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut programs: Vec<PathBuf> = ["", "aoc"]
+        .iter()
+        .flat_map(|directory| fs::read_dir(root.join(directory)).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "fn"))
+        .collect();
+    programs.sort();
+    let mut signed = 0;
+    for program in &programs {
+        let source = fs::read_to_string(program).unwrap();
+        // A program that imports a module beside it is not one file.
+        if source
+            .lines()
+            .any(|line| line.starts_with("import ") && !line.contains("std."))
+        {
+            continue;
+        }
+        signed += assert_writable(support::file_name(program), &source);
+    }
+    assert!(signed > 20, "only {signed} definitions were unsigned");
+}

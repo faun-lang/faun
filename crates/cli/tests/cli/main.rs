@@ -13,3 +13,4 @@ mod targets;
 mod urls;
 mod usage;
 mod warnings;
+mod written_types;
