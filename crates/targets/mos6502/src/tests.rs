@@ -136,7 +136,7 @@ fn byte_arm_result_read_in_full() {
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count() * 4030 + 1
+           n = host.argument_count * 4030 + 1
            bits = U64.wrap(n % 512).shift_left(n % 32)
            kept = if n % 32 < 23 then bits else bits.shift_right(32)
            host.println!(kept.to_nat().to_str())
@@ -446,7 +446,7 @@ fn deep_recursion_reports_stack_overflow() {
 
          main! : Host => []
          main!(host) -> (
-           host.println!(again(200 + host.argument_count()).to_str())
+           host.println!(again(200 + host.argument_count).to_str())
            host.exit!(0)
          )",
     )

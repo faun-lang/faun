@@ -46,7 +46,7 @@ fn preserves_values_across_list_layouts() {
 
              main! : Host => []
              main!(host) -> (
-               n = host.argument_count() % 4
+               n = host.argument_count % 4
                host.exit!(U8.wrap(held({first}(n)) + held({second}(n)) * 2))
              )
 
@@ -123,7 +123,7 @@ fn preserves_effect_order_in_recursive_walks() {
 
          main! : Host => []
          main!(host) -> (
-           tried = counted!(host.stdout(), host.argument_count())
+           tried = counted!(host.stdout, host.argument_count)
            answer = tried.ok_or(99)
            host.exit!(U8.wrap(answer))
          )",
@@ -146,9 +146,9 @@ fn reads_optional_greeting_argument() {
 
          main! : Host => []
          main!(host) -> (
-           name = Str.from_utf8(host.args().get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
+           name = Str.from_utf8(host.args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            host.println!(\"Hello, ${name}!\")
-           host.exit!(U8.wrap(host.argument_count()))
+           host.exit!(U8.wrap(host.argument_count))
          )",
     )
     .expect("a program reading its arguments");
@@ -177,7 +177,7 @@ fn reads_wall_clock_epoch_seconds() {
 
          main! : Host => []
          main!(host) -> (
-           now = host.wall_clock().now!()
+           now = host.wall_clock.now!()
            told = host.println!(\"${now.unix_secs()}\")
            host.exit!(0)
          )",
@@ -212,8 +212,8 @@ fn keeps_argument_strings_distinct_from_number_lists() {
 
          main! : Host => []
          main!(host) -> (
-           name = Str.from_utf8(host.args().get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
-           sizes = [name.len(), host.argument_count()]
+           name = Str.from_utf8(host.args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
+           sizes = [name.len(), host.argument_count]
            host.println!(\"Hello, ${name}!\")
            host.exit!(U8.wrap((sizes.len() + sizes.sum()) % 8))
          )",
@@ -275,7 +275,7 @@ fn builds_recursive_lists_in_constant_stack() {
 
          main! : Host => []
          main!(host) -> (
-           xs = List.range({length} + host.argument_count() - 1)
+           xs = List.range({length} + host.argument_count - 1)
            (last, totals) = running(odd(xs), 0)
            both = doubled(xs).len() + totals.len()
            host.exit!(U8.wrap((both + last) % 100))
@@ -378,7 +378,7 @@ fn runs_nested_walks_in_constant_stack() {
 
          main! : Host => []
          main!(host) -> (
-           count = {rounds} + host.argument_count() - 1
+           count = {rounds} + host.argument_count - 1
            two = marked(count) + first_past(count, count - 2)
            three = nested(count) + skipping(count)
            host.exit!(U8.wrap((two + three) % 100))
@@ -423,7 +423,7 @@ fn preserves_sums_across_loop_specialization_threshold() {
 
          main! : Host => []
          main!(host) -> (
-           n = {base} + host.argument_count()
+           n = {base} + host.argument_count
            down = summed(List.range(n).map(|i| i * 7919 % 251), 0)
            printed = host.println!(\"${{down}} ${{below(0, n, 0)}}\")
            host.exit!(0)
@@ -542,7 +542,7 @@ fn indexes_mapped_ranges_and_checks_bounds() {
 
              main! : Host => []
              main!(host) -> (
-               n = 3 + host.argument_count()
+               n = 3 + host.argument_count
                printed = host.println!(\"{}\")
                host.exit!(0)
              )",
@@ -582,7 +582,7 @@ fn runs_animated_lights_example() {
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
-           cell = U8.wrap(host.argument_count() % 2)
+           cell = U8.wrap(host.argument_count % 2)
            row = [cell, 1, cell]
            next = row.map2(row_sums(row), |current, total| next_light(current, total - current))
            ordinary = next.count(|light| light == 1)
@@ -640,7 +640,7 @@ fn replaces_overlapping_molecule_matches() {
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
-           count = host.argument_count()
+           count = host.argument_count
            rule = Rule(\"AA\".to_utf8(), \"B\".to_utf8())
            made = replace_each(rule, [], List.repeat('A', count), [])
            valid = made.all(|molecule| molecule.len() == count - 1 & molecule.count(|byte| byte == 'B') == 1)
@@ -723,7 +723,7 @@ fn orders_molecule_search_by_estimated_cost() {
 
          main!(host) -> (
            queue = List.range(6).fold(Empty, |queue, at|
-             merge_work(Queued((at + host.argument_count()) % 6, at, [], Empty, Empty), queue))
+             merge_work(Queued((at + host.argument_count) % 6, at, [], Empty, Empty), queue))
            host.exit!(U8.wrap(ordered(queue, 0, 6).select(0, 1)))
          )",
     );
@@ -781,7 +781,7 @@ fn preserves_distinct_generated_callbacks() {
                   show(x) -> "${x}"
 
                   main!(host) -> (
-                    n = host.argument_count()
+                    n = host.argument_count
                     r = built(n).ok_or({a: 0, b: 0, c: False})
                     host.println!("${show(r.a)} ${r.b.to_str()} ${r.c}")
                     host.exit!(0)

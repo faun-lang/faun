@@ -73,6 +73,28 @@ fn hosts_in_tier_agree() {
     }
 }
 
+/// A program may build a `Host`, since each capability inside one keeps its
+/// constructor in the target's package. So a host exports open only `Host`,
+/// records of capabilities, and plain data that grants nothing.
+#[test]
+fn no_capability_is_exported_open() {
+    const OPEN: [&str; 7] = ["Host", "Pins", "Mode", "Change", "Ip", "Pull", "Source"];
+    for target in &targets() {
+        let host = std::fs::read_to_string(standard().join("targets").join(target).join("host.fn"))
+            .unwrap();
+        let exports = host
+            .lines()
+            .find_map(|line| line.strip_prefix("export {"))
+            .unwrap_or_else(|| panic!("{target} exports nothing"));
+        for open in exports
+            .split([',', '}'])
+            .filter_map(|name| name.trim().strip_suffix(".*"))
+        {
+            assert!(OPEN.contains(&open), "{target} exports `{open}.*`");
+        }
+    }
+}
+
 /// The standard package's tests do not reach the expectations of what targets
 /// share, such as the poller's bookkeeping, or of how each system lays out what
 /// it reads and writes.

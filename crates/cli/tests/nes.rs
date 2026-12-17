@@ -146,8 +146,8 @@ fn exits_with_computed_status() {
         "held(True) -> 1
         held(False) -> 0
         main!(host) -> (
-          host.ppu().wait_frame!()
-          pad = host.pad().read!()
+          host.ppu.wait_frame!()
+          pad = host.pad.read!()
           squares = List.range(10 + held(pad.a())).map(|n| n * n)
           host.exit!(U8.wrap(squares.reverse().sum()))
         )",
@@ -175,10 +175,10 @@ fn bus_leaves_memory_alone() {
         )
 
         main!(host) -> (
-          host.ppu().wait_frame!()
-          pad = host.pad().read!()
+          host.ppu.wait_frame!()
+          pad = host.pad.read!()
           squares = List.range(10 + held(pad.a())).map(|n| n * n)
-          wipe!(host.bus(), 0)
+          wipe!(host.bus, 0)
           host.exit!(U8.wrap(squares.reverse().sum()))
         )",
     );

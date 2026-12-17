@@ -38,8 +38,8 @@ close_all!([file, *rest]) -> (
 
 main! : Host => []
 main!(host) -> (
-  opened = host.files().open!("a.tmp", Overwrite)
-  status = first!(opened, host.files())
+  opened = host.files.open!("a.tmp", Overwrite)
+  status = first!(opened, host.files)
   host.exit!(status)
 )
 

@@ -4,8 +4,8 @@ kind(',') -> "comma"
 kind(_) -> "word"
 
 main!(host) -> (
-  bytes = host.args().get(1).ok_or([])
+  bytes = host.args.get(1).ok_or([])
   tokens = bytes.map(kind)
-  host.println!(tokens.get(host.argument_count() / 2).ok_or("space"))
+  host.println!(tokens.get(host.argument_count / 2).ok_or("space"))
   host.exit!(0)
 )

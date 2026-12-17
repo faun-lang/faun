@@ -1,7 +1,7 @@
 # `Pcg32` implements PCG-XSH-RR with 64 bits of private state.
 # Pass the returned state into the next draw. Save the original seed
 # before drawing if the run needs to be reproducible.
-# Use `host.entropy().bytes!` directly for secrets. Copying a generator
+# Use `host.entropy.bytes!` directly for secrets. Copying a generator
 # state repeats its draws.
 
 package {}
@@ -18,7 +18,7 @@ Pcg32 : U64.(
   seed(value) -> Pcg32((value + 0x14057b7ef767814f) * 0x5851f42d4c957f2d + 0x14057b7ef767814f)
 
   # A generator seeded from 8 bytes `entropy` draws, its whole state, so no
-  # two runs are alike: `Pcg32.from_entropy!(host.entropy())`.
+  # two runs are alike: `Pcg32.from_entropy!(host.entropy)`.
   from_entropy! : e => Result(Pcg32, error) where
     e.bytes! : (e, Nat) => Result(List(U8), error)
   from_entropy!(entropy) -> (

@@ -1,6 +1,6 @@
-# The streams every host supports, each method's type spelled out. Every
-# target checks this, so a host whose method drifts from the others' fails
-# here, rather than in a program that ran on the others.
+# The streams every host supports, each field's and method's type spelled
+# out. Every target checks this, so a host whose method drifts from the
+# others' fails here, rather than in a program that ran on the others.
 
 import std.host {Host, Stdin, Stdout, Stderr, Files, File, Reader, Line, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError}
 
@@ -8,22 +8,26 @@ host_exit! : (Host, U8) => []
 host_exit!(host, status) -> host.exit!(status)
 
 host_args : Host -> List(List(U8))
-host_args(host) -> host.args()
+host_args(host) -> host.args
 
 host_argument_count : Host -> Nat
-host_argument_count(host) -> host.argument_count()
+host_argument_count(host) -> host.argument_count
+
+# A test passes a host with chosen arguments, built from the one it holds.
+host_with_args : (Host, List(List(U8))) -> Host
+host_with_args(host, args) -> Host({args: args, argument_count: args.len(), *host})
 
 host_stdin : Host -> Stdin
-host_stdin(host) -> host.stdin()
+host_stdin(host) -> host.stdin
 
 host_stdout : Host -> Stdout
-host_stdout(host) -> host.stdout()
+host_stdout(host) -> host.stdout
 
 host_stderr : Host -> Stderr
-host_stderr(host) -> host.stderr()
+host_stderr(host) -> host.stderr
 
 host_files : Host -> Files
-host_files(host) -> host.files()
+host_files(host) -> host.files
 
 host_print! : (Host, Str) => Result({}, WriteError)
 host_print!(host, text) -> host.print!(text)

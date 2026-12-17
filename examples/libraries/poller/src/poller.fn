@@ -36,9 +36,9 @@ Next(c) : [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
   open! : Host => Result(Poller(c), WatchError)
   open!(host) -> (
-    opened = host.monotonic().now!()
+    opened = host.monotonic.now!()
     watcher = host.open_watcher!()
-    started(watcher, Clock({monotonic: host.monotonic(), opened}))
+    started(watcher, Clock({monotonic: host.monotonic, opened}))
   )
 
   # Wait on `source` as well.

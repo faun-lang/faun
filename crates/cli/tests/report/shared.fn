@@ -5,4 +5,4 @@ tally(counts, _, left) -> (
   tally(counts.set(key, counts.get(key).ok_or(0) + 1), counts, left - 1)
 )
 
-main!(host) -> host.exit!(U8.wrap(tally(List.repeat(0, 1000), [], host.argument_count()).to_nat()))
+main!(host) -> host.exit!(U8.wrap(tally(List.repeat(0, 1000), [], host.argument_count).to_nat()))
