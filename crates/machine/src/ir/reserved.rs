@@ -22,13 +22,14 @@ pub(super) enum End {
     Back,
 }
 
-/// A loop whose parameter `count` is how many times it has yet to write one
-/// element at `end` of the list its parameters from `sequence` hold: the
-/// buffer, its start and its length.
+/// The loop writes `count` rows of `width` elements (one if absent).
+/// Both refer to loop parameters. The three starting at `sequence`
+/// hold the output buffer, start and length.
 #[derive(Clone, Copy)]
 pub(super) struct Counted {
     pub(super) sequence: usize,
     pub(super) count: usize,
+    pub(super) width: Option<usize>,
     pub(super) end: End,
     pub(super) shape: ShapeId,
     pub(super) prefix: u8,
@@ -47,6 +48,7 @@ pub(super) struct Reserved {
     pub(super) pieces: HashMap<ValueId, (RegionId, usize)>,
     // A successful transfer consumes the immediately following release.
     pub(super) transferred: std::cell::Cell<Option<ValueId>>,
+    covered: HashSet<RegionId>,
     fronts: HashMap<ValueId, RegionId>,
     // Only entries for which lowering actually provided fresh front room.
     pub(super) prefixed: std::cell::RefCell<HashSet<RegionId>>,
@@ -65,6 +67,7 @@ pub(super) fn reserved(
     }
     if batches {
         found.batches(source, plain, &uses);
+        found.loops.retain(|id, _| !found.covered.contains(id));
     }
     found
 }
@@ -85,7 +88,7 @@ impl Reserved {
         while let Some((&op, results)) = walk.next() {
             if let Op::Loop { body, .. } = op
                 && let Some(c) = countdown(source, body)
-                && let Some((plan, written)) = counted(source, body, &c)
+                && let Some((plan, written)) = self.builder(source, body, &c, batches)
                 && plain(plan.shape)
             {
                 self.loops.insert(body, plan);
@@ -93,7 +96,7 @@ impl Reserved {
                 if batches.is_some()
                     && plan.end == End::Back
                     && results.len() == 2
-                    && returns_builder(source, body, c.done, plan.sequence)
+                    && returns_builder(source, body, c.done, plan.sequence, 2)
                 {
                     room.insert(results[0], (results[1], body));
                 }
@@ -118,6 +121,23 @@ impl Reserved {
                 }
             }
         }
+    }
+
+    fn builder(
+        &mut self,
+        p: &Program,
+        body: RegionId,
+        c: &Countdown,
+        uses: Option<&std::cell::OnceCell<Vec<usize>>>,
+    ) -> Option<(Counted, ValueId)> {
+        if let Some(single) = counted(p, body, c) {
+            return Some(single);
+        }
+        let (plan, written, inner) = nested(p, body, c, uses?)?;
+        // Visit order is arbitrary. Remove the inner reservation only
+        // after every region has been scanned.
+        self.covered.insert(inner);
+        Some((plan, written))
     }
 
     fn reserve_front(&mut self, output: ValueId, body: RegionId, shape: ShapeId) -> bool {
@@ -184,7 +204,7 @@ fn placement(
     None
 }
 
-fn returns_builder(p: &Program, body: RegionId, done: RegionId, at: usize) -> bool {
+fn returns_builder(p: &Program, body: RegionId, done: RegionId, at: usize, fields: usize) -> bool {
     let params = p.values(p.region(body).params);
     let Some((_, results)) = p.walk(body).last() else {
         return false;
@@ -192,7 +212,7 @@ fn returns_builder(p: &Program, body: RegionId, done: RegionId, at: usize) -> bo
     if p.class(params[at + 1]) != Class::Word {
         return false;
     }
-    p.yielded(done) == Some(&params[at..at + 2])
+    p.yielded(done) == Some(&params[at..at + fields])
         && p.region(body)
             .terminator
             .is_some_and(|t| t.exit == Exit::Break)
@@ -291,11 +311,13 @@ const fn nests(op: &Op) -> bool {
     matches!(op, Op::If { .. } | Op::Loop { .. })
 }
 
-/// Whether `op` only works out numbers, in any choice it makes: such a
-/// choice writes no element and reads no list.
+/// A branch may read other inputs but must yield without writing or
+/// escaping. Reads of the builder itself are checked separately.
 fn reckons(source: &Program, op: &Op) -> bool {
     match *op {
-        Op::Constant { .. }
+        Op::BufferField { .. }
+        | Op::Float { .. }
+        | Op::Constant { .. }
         | Op::Binary { .. }
         | Op::Compare { .. }
         | Op::Shift { .. }
@@ -306,27 +328,36 @@ fn reckons(source: &Program, op: &Op) -> bool {
             else_region,
             ..
         } => [then_region, else_region].into_iter().all(|region| {
-            source.yielded(region).is_some()
+            source
+                .yielded(region)
+                .is_some_and(|values| values.iter().all(|&v| !source.class(v).is_buffer()))
                 && source.walk(region).all(|(op, _)| reckons(source, op))
         }),
         _ => false,
     }
 }
 
-/// The instructions of a region holding no region of its own, by result.
+/// The top-level instructions of a region, in order.
 struct Flat<'a> {
-    source: &'a Program,
     ops: Vec<(Op, &'a [ValueId])>,
 }
 
 impl<'a> Flat<'a> {
+    fn collect(source: &'a Program, region: RegionId) -> Self {
+        Self {
+            ops: source
+                .walk(region)
+                .map(|(op, results)| (*op, results))
+                .collect(),
+        }
+    }
+
     fn of(source: &'a Program, region: RegionId) -> Option<Self> {
-        let ops: Vec<_> = source
-            .walk(region)
-            .map(|(op, results)| (*op, results))
-            .collect();
-        let nested = |op: &Op| nests(op) && !reckons(source, op);
-        (!ops.iter().any(|(op, _)| nested(op))).then_some(Self { source, ops })
+        let flat = Self::collect(source, region);
+        flat.ops
+            .iter()
+            .all(|(op, _)| !nests(op) || reckons(source, op))
+            .then_some(flat)
     }
 
     fn wrote(&self, value: ValueId) -> Option<Op> {
@@ -354,13 +385,6 @@ impl<'a> Flat<'a> {
         let one_more = |from: ValueId, by: ValueId| from == of && self.is_number(by, 1);
         op == step && (one_more(left, right) || (step == Binary::Add && one_more(right, left)))
     }
-
-    fn reads(&self, value: ValueId) -> usize {
-        let source = self.source;
-        let ops = self.ops.iter();
-        ops.map(|(op, _)| source.operands(op).filter(|&read| read == value).count())
-            .sum()
-    }
 }
 
 /// The loop of `body` as a counted one, and the buffer its write answers.
@@ -368,23 +392,25 @@ impl<'a> Flat<'a> {
 /// The body asks last whether the count is zero. Where it is, the loop is
 /// left; where it is not, one element is written to the list, which nothing
 /// else in the loop reads, and the loop continues with one fewer to come.
-fn counted(source: &Program, body: RegionId, c: &Countdown<'_>) -> Option<(Counted, ValueId)> {
+fn counted(source: &Program, body: RegionId, c: &Countdown) -> Option<(Counted, ValueId)> {
     let params = source.values(source.region(body).params);
-    let Countdown {
-        ref asked,
-        count,
-        done,
-        step,
-    } = *c;
+    let Countdown { count, done, step } = *c;
     let leaves = |region: RegionId| source.region(region).terminator.map(|end| end.exit);
     if leaves(done) == Some(Exit::Continue) || leaves(step) != Some(Exit::Continue) {
         return None;
     }
     let next = source.outgoing(step);
-    let (done, step) = (Flat::of(source, done)?, Flat::of(source, step)?);
+    Flat::of(source, done)?;
+    let step = Flat::of(source, step)?;
     let (counted, written) = written(source, &step, params, count)?;
     let list = params[counted.sequence];
-    let read_once = asked.reads(list) + done.reads(list) == 0 && step.reads(list) == 1;
+    // Include reads in branches computing the element. Only the write
+    // may use the old buffer, and its result goes straight to Continue.
+    let mut reads = source
+        .walk_within(body)
+        .flat_map(|(op, _)| source.operands(op))
+        .filter(|&v| v == list || v == written);
+    let read_once = reads.next() == Some(list) && reads.next().is_none();
     let at = counted.sequence;
     let carried = next[at] == written
         && step.wrote(next[at + 1]) == step.wrote(written)
@@ -393,22 +419,16 @@ fn counted(source: &Program, body: RegionId, c: &Countdown<'_>) -> Option<(Count
     (read_once && carried).then_some((counted, written))
 }
 
-/// A loop body asking last whether its parameter `count` is zero: what it
-/// does before asking, and the regions for where it is and is not.
-struct Countdown<'a> {
-    asked: Flat<'a>,
+/// A loop asking last whether its parameter `count` is zero.
+struct Countdown {
     count: usize,
     done: RegionId,
     step: RegionId,
 }
 
-fn countdown(source: &Program, body: RegionId) -> Option<Countdown<'_>> {
+fn countdown(source: &Program, body: RegionId) -> Option<Countdown> {
     let params = source.values(source.region(body).params);
-    let ops = source.walk(body).map(|(op, results)| (*op, results));
-    let mut asked = Flat {
-        source,
-        ops: ops.collect(),
-    };
+    let mut asked = Flat::collect(source, body);
     let (
         Op::If {
             condition,
@@ -435,7 +455,6 @@ fn countdown(source: &Program, body: RegionId) -> Option<Countdown<'_>> {
         (param == left && asked.is_number(right, 0)) || (param == right && asked.is_number(left, 0))
     })?;
     (source.class(params[count]) != Class::Natural).then_some(Countdown {
-        asked,
         count,
         done: then_region,
         step: else_region,
@@ -461,6 +480,7 @@ fn written(
             sequence,
             count,
             end,
+            width: None,
             prefix: 0,
             minimum: 0,
             shape,
@@ -470,4 +490,73 @@ fn written(
     let write = writes.next()?;
     let apart = write.0.sequence > count || write.0.sequence + 2 < count;
     (writes.next().is_none() && apart).then_some(write)
+}
+
+/// Each outer step hands its builder to an inner countdown, then carries
+/// the entire result forward. The inner trip count must be the same outer
+/// parameter on every iteration. Reject data-dependent rows and aliases.
+fn nested(
+    p: &Program,
+    body: RegionId,
+    c: &Countdown,
+    uses: &std::cell::OnceCell<Vec<usize>>,
+) -> Option<(Counted, ValueId, RegionId)> {
+    let params = p.values(p.region(body).params);
+    let next = p.outgoing(c.step);
+    let (inner, args, results) = inner_loop(p, c, params)?;
+    let inner_countdown = countdown(p, inner)?;
+    let (mut plan, written) = counted(p, inner, &inner_countdown)?;
+
+    let width = params.iter().position(|&x| x == args[plan.count])?;
+    let at = params
+        .windows(3)
+        .position(|s| s == &args[plan.sequence..plan.sequence + 3])?;
+    if next[width] != params[width]
+        || &next[at..at + 3] != results
+        || !returns_builder(p, inner, inner_countdown.done, plan.sequence, 3)
+        || p.yielded(c.done) != Some(&params[at..at + 3])
+        || !matches!(p.region(body).terminator?.exit, Exit::Return | Exit::Break)
+    {
+        return None;
+    }
+    let list = p.values(p.region(inner).params)[plan.sequence];
+    let uses = uses.get_or_init(|| p.use_counts());
+    if uses[params[at].index()] != 2
+        || uses[list.index()] != 2
+        || uses[written.index()] != 1
+        || uses[results[0].index()] != 1
+    {
+        return None;
+    }
+    plan.count = c.count;
+    plan.width = Some(width);
+    plan.sequence = at;
+    Some((plan, written, inner))
+}
+
+fn inner_loop<'a>(
+    p: &'a Program,
+    c: &Countdown,
+    params: &[ValueId],
+) -> Option<(RegionId, &'a [ValueId], &'a [ValueId])> {
+    let next = p.outgoing(c.step);
+    let mut step = Flat::collect(p, c.step);
+    let (
+        Op::Loop {
+            initial,
+            body: inner,
+        },
+        results,
+    ) = step.ops.pop()?
+    else {
+        return None;
+    };
+    if p.region(c.step).terminator?.exit != Exit::Continue
+        || !step.steps(next[c.count], Binary::Sub, params[c.count])
+        || !step.ops.iter().all(|(op, _)| reckons(p, op))
+        || results.len() != 3
+    {
+        return None;
+    }
+    Some((inner, p.values(initial), results))
 }

@@ -7,7 +7,7 @@ use super::{
 use crate::ir::cell::{Built, CodeTag, Families, Family};
 use crate::ir::data_layout::StorageSite as Storage;
 use crate::ir::model::Comparison;
-use crate::ir::reserved::{Counted, End};
+use crate::ir::reserved::End;
 use crate::ir::reuse::{Reuse, Site};
 use crate::ir::uniqueness::{Owned, Rewrite};
 use crate::ir::{BufferMove, BufferPosition, BufferSlice, FunctionId, Relation};
@@ -1046,6 +1046,46 @@ impl Pass<'_> {
         initial
     }
 
+    /// Neither the product nor the rounded buffer size may wrap before
+    /// unchecked writes. A zero dimension contributes no elements.
+    fn reserve_product(
+        &self,
+        b: &mut Builder,
+        [rows, cols]: [ValueId; 2],
+        sequence: BufferSlice,
+        element: sequence::Element<'_>,
+        end: End,
+    ) -> [ValueId; 2] {
+        let BufferSlice { buffer, start, len } = sequence;
+        let high = b.binary(Binary::MulHigh, rows, cols);
+        b.fail_if(high, self.library.fail);
+        let count = b.binary(Binary::Mul, rows, cols);
+        let max = u64::MAX >> (64 - self.word_bits());
+        let header = element.form.header(element.packed).words() * self.word_bytes;
+        let limit = max.saturating_sub(header) / element.packed.size.max(1);
+        let limit = b.constant(Class::Word, limit.saturating_sub(1));
+        // The capacity check also includes the slice offset. A wrapped
+        // end could otherwise make a short buffer look large enough.
+        let used = b.binary(Binary::Add, start, len);
+        let remaining = b.binary(Binary::Monus, limit, used);
+        let too_many = b.compare(Relation::Less, remaining, count);
+        b.fail_if(too_many, self.library.fail);
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let result = b.if_(
+            count,
+            &[Class::Address, Class::Word],
+            |b| {
+                let room = sequences.reserved(b, element, sequence, count, end);
+                b.yield_(&room);
+            },
+            |b| b.yield_(&[buffer, start]),
+        );
+        [result[0], result[1]]
+    }
+
     /// A counted loop's first state, its list made a buffer nothing else
     /// holds with room for every element the loop is to write.
     fn reserved_on_entry(
@@ -1058,38 +1098,34 @@ impl Pass<'_> {
         if self.scratch_at(body) {
             return initial;
         }
-        let Some(&Counted {
-            sequence: at,
-            prefix,
-            minimum,
-            count,
-            end,
-            shape,
-        }) = self.reserved.loops.get(&body)
-        else {
+        let Some(plan) = self.reserved.loops.get(&body) else {
             return initial;
         };
+        let at = plan.sequence;
+        let (end, prefix, minimum) = (plan.end, plan.prefix, plan.minimum);
         let sequences = self
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
         let (start, len) = (word(b, initial[at + 1]), word(b, initial[at + 2]));
-        let count = word(b, initial[count]);
+        let count = word(b, initial[plan.count]);
         let sequence = BufferSlice::new(initial[at], start, len);
         let params = self.source.values(self.source.region(body).params);
-        let element = self.element(params[at], shape);
+        let element = self.element(params[at], plan.shape);
         self.record(Storage::Reserve);
         let fresh = end == End::Back
             && (prefix != 0 || minimum != 0)
             && b.constant_value(len) == Some(0)
             && self.immortal.get_or_init(|| super::immortal(self.source))[roots[at].index()];
-        let [room, front] =
-            if fresh && let Some(room) = sequences.prefixed(b, element, count, prefix, minimum) {
-                self.reserved.prefixed.borrow_mut().insert(body);
-                room
-            } else {
-                sequences.reserved(b, element, sequence, count, end)
-            };
+        let [room, front] = if let Some(width) = plan.width {
+            let width = word(b, initial[width]);
+            self.reserve_product(b, [count, width], sequence, element, end)
+        } else if fresh && let Some(room) = sequences.prefixed(b, element, count, prefix, minimum) {
+            self.reserved.prefixed.borrow_mut().insert(body);
+            room
+        } else {
+            sequences.reserved(b, element, sequence, count, end)
+        };
         initial[at] = room;
         initial[at + 1] = b.convert(b.class(initial[at + 1]), front);
         initial

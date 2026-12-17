@@ -7,6 +7,7 @@
 
 pub(super) mod branches;
 mod saved;
+mod segments;
 mod spine;
 mod stream;
 mod together;
@@ -52,6 +53,7 @@ fn apply<'a>(
         consumers: HashMap::default(),
         fused: HashMap::default(),
         paired: HashMap::default(),
+        segments: HashMap::default(),
         prepends: HashMap::default(),
         as_lengths: HashMap::default(),
         within: FnId::at(0),
@@ -87,6 +89,7 @@ fn revisit(fusion: &mut Fusion<'_>, count: usize) {
         if let Some(rewritten) = fusion.rewrite_function(id) {
             fusion.program.replace_body(id, rewritten);
             fusion.producers.remove(&id);
+            fusion.segments.remove(&id);
             fusion.consumers.remove(&id);
         }
     }
@@ -211,6 +214,7 @@ struct Fusion<'a> {
     producers: HashMap<FnId, Option<Producer>>,
     consumers: HashMap<FnId, Option<Consumer>>,
     fused: HashMap<(FnId, FnId), FnId>,
+    segments: HashMap<FnId, Option<segments::Segments>>,
     paired: HashMap<(FnId, FnId), FnId>,
     prepends: HashMap<TypeId, FnId>,
     as_lengths: HashMap<TypeId, FnId>,
@@ -256,9 +260,11 @@ impl Fusion<'_> {
                 _ => None,
             })
             .collect();
-        callees
-            .into_iter()
-            .any(|callee| self.producer(callee).is_some() || self.reversal(callee))
+        callees.into_iter().any(|callee| {
+            self.producer(callee).is_some()
+                || self.reversal(callee)
+                || self.segments(callee).is_some()
+        })
     }
 
     /// Each recursive path reads the accumulator at most once and adds at most
@@ -619,7 +625,11 @@ impl Fusion<'_> {
         }
         let mut pair = self.declared(producer, consumer);
         self.fused.insert((producer, consumer), pair.id);
-        self.fuse_pair(producer, consumer, &mut pair);
+        if self.producer(producer).is_some() {
+            self.fuse_pair(producer, consumer, &mut pair);
+        } else {
+            self.join_segments(producer, &pair);
+        }
         pair.id
     }
 
@@ -704,8 +714,13 @@ impl Fusion<'_> {
         }
     }
 
+    fn producer_shape(&mut self, id: FnId) -> Producer {
+        self.producer(id)
+            .unwrap_or_else(|| self.segments[&id].expect("a segmented producer").outer)
+    }
+
     fn declared(&mut self, producer: FnId, consumer: FnId) -> Pair {
-        let Producer { list, acc, .. } = self.producers[&producer].expect("a producer");
+        let Producer { list, acc, .. } = self.producer_shape(producer);
         let Consumer { list: taken, step } = self.consumers[&consumer].expect("a consumer");
         let mut params: Vec<_> = but(self.program.params(producer), acc).collect();
         let before = params.len();
@@ -1358,7 +1373,7 @@ impl Fusion<'_> {
         let Some(prior) = deferred.remove(&written[taken].0.index()) else {
             return plain;
         };
-        let producer = self.producer(prior.callee).expect("deferred producers are");
+        let producer = self.producer_shape(prior.callee);
         let acc = producer.acc;
 
         let written_args = but(&prior.written, acc)
@@ -1418,8 +1433,10 @@ impl Fusion<'_> {
         if self
             .seeded(call.callee, body, base, |_, i| call.written[i])
             .is_none()
-            || self.reads_after(body, base, level) != 1
         {
+            return self.runs.is_none() && self.reads_segments(call, body, base, level);
+        }
+        if self.reads_after(body, base, level) != 1 {
             return false;
         }
         self.has_consumer(body, base, level, self.program.function(call.callee).result)

@@ -197,7 +197,7 @@ const EXAMPLES: [&str; 10] = [
 /// which leaves with that count.
 const SIZES: &[(&str, [usize; 3])] = &[
     ("reading the count", [4616, 6129, 4157]),
-    ("an empty write", [210, 115, 258]),
+    ("an empty write", [206, 115, 250]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
     // a rung's arm that leaves early now lies past the loop that builds the
@@ -233,12 +233,12 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("two-and-two", [128, 17, 96]),
     ("double", [128, 17, 96]),
     ("leave", [128, 17, 96]),
-    ("bool", [6, 54, 18]),
+    ("bool", [6, 54, 16]),
     ("nat", [20, 71, 23]),
-    ("width", [10, 42, 20]),
+    ("width", [10, 42, 19]),
     ("argc", [11, 48, 33]),
     ("expressions", [14, 46, 26]),
-    ("hello", [229, 190, 254]),
+    ("hello", [229, 190, 246]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
     ("runtime Mul", [164, 209, 142]),

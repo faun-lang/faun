@@ -15,6 +15,21 @@ enum DroppedStart {
 }
 
 impl Lowering<'_> {
+    // A float instruction produces a full word. Keep any tighter
+    // interval proved for its bit pattern without masking the result.
+    fn float_result(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        result: ValueId,
+    ) -> ReturnValue<LoweredValue> {
+        let value = match self.width(expr) {
+            class @ Class::Bounded(_) => b.fit_word(class, result),
+            _ => result,
+        };
+        ReturnValue::Value(LoweredValue::One(value))
+    }
+
     /// The value of the next local, `binding`, which the expressions of
     /// `later` may read.
     pub(super) fn bound(
@@ -203,7 +218,8 @@ impl Lowering<'_> {
             }
             Callee::Float(float) => {
                 let args = self.call_arguments(function, arguments, locals);
-                return ReturnValue::Value(LoweredValue::One(b.float(*float, &args)));
+                let result = b.float(*float, &args);
+                return self.float_result(b, expr, result);
             }
             &Callee::Detected { float, fallback } => {
                 let args = self.call_arguments(function, arguments, locals);
@@ -225,7 +241,8 @@ impl Lowering<'_> {
             }
             &Callee::WideFloat(routine) => {
                 let args = self.call_arguments(function, arguments, locals);
-                return ReturnValue::Value(LoweredValue::One(b.call(routine, &args)[0]));
+                let result = b.call(routine, &args)[0];
+                return self.float_result(b, expr, result);
             }
             &Callee::Count(count, plan) => {
                 let args = self.call_arguments(function, arguments, locals);
@@ -265,6 +282,7 @@ impl Lowering<'_> {
             Callee::Sequence(barb::SequenceOperation::Replace) => {
                 return ReturnValue::Value(self.replaced(
                     b,
+                    expr,
                     CallSite {
                         function,
                         arguments,
@@ -599,7 +617,13 @@ impl Lowering<'_> {
     /// A sequence with the element a count reaches replaced by a value: the
     /// same buffer written where nothing else holds it, and the sequence
     /// unchanged where the count reaches past its last.
-    fn replaced(&self, b: &mut Builder, call: CallSite, locals: &Locals) -> LoweredValue {
+    fn replaced(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        call: CallSite,
+        locals: &Locals,
+    ) -> LoweredValue {
         let &[sequence, count, value] = self.barb.atoms(call.arguments) else {
             unreachable!("a replacement is of a sequence, a count and a value");
         };
@@ -621,9 +645,15 @@ impl Lowering<'_> {
         let element = usize::from(recursive == 0);
         let fields = self.element_leaves(b, push, element, value, locals);
         let shape = self.element_shape(b, push, element);
-        let index = Self::skipped(b, Self::scalar(locals, count), len, None);
+        let count = Self::scalar(locals, count);
         let sequence = BufferSlice::new(buffer, first, len);
-        let written = Self::replace_in_range(b, sequence, index, shape, &fields);
+        let written = if self.facts.replacement_in_bounds(expr) || below(b, count, len) {
+            let index = met(b, count, Class::Word);
+            b.buffer_replace(sequence, index, shape, &fields).to_vec()
+        } else {
+            let index = Self::skipped(b, count, len, None);
+            Self::checked_replace(b, sequence, index, shape, &fields)
+        };
         LoweredValue::list(
             leaves,
             b.list_form(written[0]),
@@ -631,28 +661,24 @@ impl Lowering<'_> {
         )
     }
 
-    fn replace_in_range(
+    fn checked_replace(
         b: &mut Builder,
         sequence: BufferSlice,
         index: ValueId,
         shape: super::ShapeId,
         fields: &[ValueId],
     ) -> Vec<ValueId> {
-        if below(b, index, sequence.len) {
-            b.buffer_replace(sequence, index, shape, fields).to_vec()
-        } else {
-            let within = b.compare(Relation::Less, index, sequence.len);
-            let classes = [b.class(sequence.buffer), Class::Word];
-            b.if_(
-                within,
-                &classes,
-                |b| {
-                    let written = b.buffer_replace(sequence, index, shape, fields);
-                    b.yield_(&written);
-                },
-                |b| b.yield_(&[sequence.buffer, sequence.start]),
-            )
-        }
+        let within = b.compare(Relation::Less, index, sequence.len);
+        let classes = [b.class(sequence.buffer), Class::Word];
+        b.if_(
+            within,
+            &classes,
+            |b| {
+                let written = b.buffer_replace(sequence, index, shape, fields);
+                b.yield_(&written);
+            },
+            |b| b.yield_(&[sequence.buffer, sequence.start]),
+        )
     }
 
     /// As many of `len` as `count` says, or all of them where it says more:
@@ -976,9 +1002,7 @@ impl Lowering<'_> {
             && self.facts.is_exact_difference(expr)
             && word.bits() >= 32
             && class.fits(Class::Word, word)
-            && args
-                .iter()
-                .all(|&value| b.class(value).fits(Class::Word, word))
+            && args.iter().all(|&value| b.class(value).fits(class, word))
         {
             b.binary_at(class, Binary::Sub, args[0], args[1])
         } else {

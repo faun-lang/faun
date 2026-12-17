@@ -139,6 +139,7 @@ impl Value {
                 .as_ref()
                 .and_then(|product| product.mapped(map)),
             fields,
+            zero: self.zero,
             ..Self::default()
         }
     }
@@ -166,10 +167,12 @@ pub(super) fn solve(
     numeric: &Numeric,
     lengths: &[Option<Length>],
     callers: &[Vec<usize>],
+    loops: &[Option<super::steps::Loop>],
 ) -> Extents {
     let count = numeric.functions.len();
     let mut flow = Flow {
         numeric,
+        loops,
         lengths,
         entries: vec![None; count],
         returns: vec![None; count],
@@ -208,6 +211,7 @@ pub(super) fn solve(
 
 struct Flow<'a> {
     numeric: &'a Numeric,
+    loops: &'a [Option<super::steps::Loop>],
     lengths: &'a [Option<Length>],
     entries: Vec<Option<Vec<Value>>>,
     returns: Vec<Option<Value>>,
@@ -354,6 +358,7 @@ impl Read<'_, '_> {
 
     fn branch(&mut self, on: Var, arms: &[Arm], path: Option<&Path>) -> Option<Value> {
         let mut found = None;
+        let mut empty = None;
         let level = self.scope.len();
         for arm in arms {
             for binding in &arm.fields {
@@ -370,9 +375,28 @@ impl Read<'_, '_> {
                 });
             }
             if let Some(value) = self.block(&arm.body, path) {
-                join(&mut found, value);
+                if value.zero && matches!(arm.test, Test::Empty) && empty.is_none() {
+                    empty = Some(value);
+                } else {
+                    join(&mut found, value);
+                }
             }
             self.scope.truncate(level);
+        }
+        // With a zero dimension, any product containing it is zero.
+        // Prefer the other arm's extent. While its callee has no result
+        // yet, use a matching extent in scope on the recursive edge.
+        if let Some(mut value) = empty {
+            if let Some(factor) = &self.scope[on].origin
+                && let Some(product) = found
+                    .iter()
+                    .chain(self.scope.iter().rev())
+                    .filter_map(|v| v.product.as_ref())
+                    .find(|p| p.factors.contains(factor))
+            {
+                value.product = Some(product.clone());
+            }
+            join(&mut found, value);
         }
         found
     }
@@ -390,6 +414,9 @@ impl Read<'_, '_> {
         if let Some(operation) = call.recognition.sequence {
             return Some(match operation {
                 SequenceOperation::Replace | SequenceOperation::Length => {
+                    if operation == SequenceOperation::Replace {
+                        self.observe(expr, call.args[0]);
+                    }
                     self.scope[call.args[0]].clone()
                 }
                 SequenceOperation::Drop => {
@@ -428,7 +455,10 @@ impl Read<'_, '_> {
             Evaluation::Body(_) => {}
         }
         if !self.recording {
-            self.scan.calls.push((call.callee, call_entry(&args)));
+            self.scan.calls.push((
+                call.callee,
+                call_entry(&args, self.flow.loops[call.callee].as_ref()),
+            ));
         }
         if let Some(length) = &self.flow.lengths[call.callee]
             && let Some(same) =
@@ -480,11 +510,15 @@ impl Read<'_, '_> {
     }
 }
 
-fn call_entry(args: &[&Value]) -> Vec<Value> {
+fn call_entry(args: &[&Value], stepping: Option<&super::steps::Loop>) -> Vec<Value> {
+    // A dimension may also be passed as a countdown. Prefer the
+    // unchanged argument so the product survives the recursive edge.
     let rename = |factor: &Path| {
         args.iter()
             .enumerate()
-            .find_map(|(at, value)| value.points_to(factor, &Path::argument(at)))
+            .filter_map(|(at, value)| Some((at, value.points_to(factor, &Path::argument(at))?)))
+            .min_by_key(|(at, _)| !stepping.is_some_and(|s| s.stable(*at)))
+            .map(|(_, path)| path)
     };
     args.iter()
         .map(|arg| arg.map_products(0, &rename))

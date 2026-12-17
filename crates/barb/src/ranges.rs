@@ -37,7 +37,7 @@ pub(super) struct Ranges {
     pub result_bounds: Vec<Bounds>,
     pub fields: Vec<Bounds>,
     pub forwarded: Vec<Option<u16>>,
-    pub exact_differences: Vec<bool>,
+    pub omitted: Vec<Option<super::solve::Check>>,
 }
 
 pub(super) fn analyze(
@@ -134,7 +134,7 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
         result_bounds: solution.result_bounds.into_iter().map(anything).collect(),
         fields: field_bounds(program, solution.slots),
         forwarded: solution.forwarded,
-        exact_differences: solution.exact_differences,
+        omitted: solution.omitted,
     }
 }
 

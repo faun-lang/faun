@@ -128,3 +128,22 @@ fn only_constants_repeated_on_every_back_edge_leave_the_loop() {
     assert_eq!(carried(&rewritten), [2]);
     assert_eq!(returned(&rewritten, main), [15u8.into()]);
 }
+
+#[test]
+fn drops_a_changing_parameter_only_when_the_body_never_reads_it() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let one = b.constant(Class::Word, 1);
+        let result = b.loop_(&[zero, zero], &[Class::Word], |b, now| {
+            let done = b.compare(Relation::Equal, now[0], one);
+            b.exit_if(done, |b| b.break_(&[now[0]]));
+            b.continue_(&[one, one]);
+        });
+        b.ret(&result);
+    });
+    let rewritten = steady(&p);
+    validate(&rewritten).unwrap();
+    assert_eq!(carried(&rewritten), [1]);
+    assert_eq!(returned(&rewritten, main), [1u8.into()]);
+}

@@ -125,6 +125,10 @@ pub(super) fn stepped(
 }
 
 impl Loop {
+    pub(super) fn stable(&self, at: usize) -> bool {
+        self.stepped[at].is_some_and(|s| s.least == 0 && s.most == 0)
+    }
+
     fn new(calls: &[Vec<Option<Moved>>], params: usize, caps: Caps, direct: bool) -> Option<Self> {
         let moves = |param: usize| -> Option<Vec<Moved>> {
             calls
@@ -752,6 +756,7 @@ mod tests {
             .entry::<super::super::super::octagon::Intervals>(
                 &[Bounds::at(10), Bounds::at(0)],
                 None,
+                &[],
             )
             .unwrap();
         assert_eq!(
@@ -769,6 +774,33 @@ mod tests {
     }
 
     #[test]
+    fn the_quotient_bound_requires_an_invariant_factor_on_every_entry() {
+        use crate::octagon::Intervals;
+        use crate::solve::ProductLimit;
+
+        let product = ProductLimit {
+            product: 0,
+            divisor: 2,
+            high: 17,
+        };
+        let values = [Bounds::ANY, Bounds::at(2), Bounds::ANY];
+        for step in [0, -1] {
+            let edges = moves(&[&[Some(-1), Some(1), Some(step)]], None);
+            let plan = Loop::new(&edges, 3, Caps::default(), true).unwrap();
+            let pair = &plan.pairs[0];
+            let entry = pair
+                .entry::<Intervals>(&values, None, std::slice::from_ref(&product))
+                .unwrap();
+            assert_eq!(pair.quotient(&entry, 1, 2), (step == 0).then_some(19));
+            let mut joined = Some(entry);
+            pair.entry::<Intervals>(&values, None, &[])
+                .unwrap()
+                .merge(&mut joined, None);
+            assert_eq!(pair.quotient(joined.as_ref().unwrap(), 1, 2), None);
+        }
+    }
+
+    #[test]
     fn reset_bounds_the_run_after_a_multi_byte_separator() {
         let options = [&[Some(-1), Some(1)][..], &[Some(-3), None]];
         let mut edges = moves(&options, None);
@@ -777,7 +809,7 @@ mod tests {
         let stepping = Loop::new(&edges, 2, Caps::default(), true).unwrap();
         let pair = &stepping.pairs[0];
         let entry = pair
-            .entry::<crate::octagon::Intervals>(&[Bounds::at(100), Bounds::at(0)], None)
+            .entry::<crate::octagon::Intervals>(&[Bounds::at(100), Bounds::at(0)], None, &[])
             .unwrap();
         assert_eq!(
             pair.bounds(&entry, Bounds::at(2), Bounds::ANY).1,
@@ -801,7 +833,7 @@ mod tests {
         for limit in [Bounds::ANY, bounds(0, 255)] {
             pair.limits[0] = limit;
             let entry = pair
-                .entry::<crate::octagon::Intervals>(&[Bounds::ANY, Bounds::at(0)], None)
+                .entry::<crate::octagon::Intervals>(&[Bounds::ANY, Bounds::at(0)], None, &[])
                 .unwrap();
             assert_eq!(pair.bounds(&entry, Bounds::ANY, Bounds::ANY).1, limit);
         }
@@ -814,7 +846,7 @@ mod tests {
         let stepping = Loop::new(&edges, 2, Caps::default(), true).unwrap();
         let pair = &stepping.pairs[0];
         let entry = pair
-            .entry::<crate::octagon::Intervals>(&[Bounds::at(1), Bounds::at(1)], None)
+            .entry::<crate::octagon::Intervals>(&[Bounds::at(1), Bounds::at(1)], None, &[])
             .unwrap();
         let mut parameters = [Bounds::ANY, bounds(1, 16)];
         pair.bound_ordered_parameters(&entry, &mut parameters);

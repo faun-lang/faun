@@ -130,6 +130,7 @@ pub(super) struct Call {
     pub args: Vec<Var>,
     pub recognition: CallRecognition,
     pub float: Option<FloatBounds>,
+    pub count: Option<crate::BitCount>,
     pub exit: CallExit,
 }
 
@@ -190,6 +191,7 @@ pub(super) struct ComparisonTags {
 
 #[derive(Debug)]
 pub(super) struct FloatBounds {
+    pub operation: crate::float::Float,
     pub pattern: Bounds,
     pub slots: Vec<usize>,
 }
@@ -674,6 +676,7 @@ impl Reading<'_> {
                 sequence: self.recognised.sequences[called.index()],
             },
             float: self.float_bounds(called),
+            count: self.recognised.counts[called.index()],
             exit: if self.program.ctors(function.result).is_empty() {
                 CallExit::Diverges
             } else {
@@ -694,7 +697,11 @@ impl Reading<'_> {
                 .into_iter()
                 .map(|wrapper| super::ranges::slot(self.program, wrapper, 0))
                 .collect();
-            Some(FloatBounds { pattern, slots })
+            Some(FloatBounds {
+                operation: float,
+                pattern,
+                slots,
+            })
         })
     }
 

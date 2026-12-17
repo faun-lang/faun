@@ -60,3 +60,27 @@ fn count_sets_track_membership() {
     assert_eq!(Counts::NONE.iter().count(), 0);
     assert_eq!(Counts::default(), Counts::NONE);
 }
+
+#[test]
+fn only_leading_zeros_reverse_an_interval_within_the_word() {
+    use crate::Bounds;
+    for bits in [8, 16, 32, 64] {
+        let leading = BitCount {
+            count: Count::LeadingZeros,
+            bits,
+        };
+        let width = u64::from(bits);
+        let input = Bounds::at(0).or(Bounds::at(31));
+        assert_eq!(
+            leading.bounds(input),
+            Some(Bounds::at(width - 5).or(Bounds::at(width)))
+        );
+        assert_eq!(leading.bounds(Bounds::ANY), None);
+        if bits < 64 {
+            assert_eq!(leading.bounds(Bounds::at(1 << bits)), None);
+        }
+        for count in [Count::Ones, Count::TrailingZeros] {
+            assert_eq!(BitCount { count, bits }.bounds(input), None);
+        }
+    }
+}

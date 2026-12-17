@@ -334,6 +334,9 @@ impl BodyPrinter<'_> {
             if facts.is_exact_difference(id) {
                 self.out.push_str("  # exact subtraction");
             }
+            if facts.replacement_in_bounds(id) {
+                self.out.push_str("  # index in bounds");
+            }
         }
         let Some(floats) = self.floats else {
             return;
