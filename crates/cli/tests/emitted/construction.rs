@@ -1824,13 +1824,31 @@ fn a_private_product_maps_without_building_the_coordinate_list() {
         main!(host) -> host.run_stdin!(app)
     ";
     let shared = source.replace("pairs.map", "pairs.concat(pairs).map");
-    for (text, private) in [(source, true), (shared.as_str(), false)] {
+    let repeated = source.replace(", List.range(n))", ", List.repeat(7, n))");
+    let mapped = source.replace(", List.range(n))", ", List.range(n).map(|x| x * x))");
+    let shared_columns = source
+        .replace(
+            "pairs = product2",
+            "cols = List.range(n)\n          pairs = product2",
+        )
+        .replace(", List.range(n))", ", cols)")
+        .replace("x).to_str()", "x).concat(cols).to_str()");
+    for (text, private, indexed) in [
+        (source, true, true),
+        (&repeated, true, true),
+        (&mapped, true, false),
+        (&shared_columns, true, false),
+        (&shared, false, false),
+    ] {
         let package = support::Package::new("product", text);
         let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
         assert_eq!(result.status, Some(0), "{}", result.stderr);
+        let reader = "flat_map_into+List.map.forward";
+        assert_eq!(result.stdout.contains(reader), private, "{text}");
         assert_eq!(
-            result.stdout.contains("flat_map_into+List.map.forward("),
-            private
+            result.stdout.contains(&format!("{reader}.indexed(")),
+            indexed,
+            "{text}"
         );
     }
     let package = support::Package::new("rectangle", source);
