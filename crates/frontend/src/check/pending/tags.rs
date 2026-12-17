@@ -45,23 +45,9 @@ impl Checker<'_> {
                     && bound.reach == pending.reach
                     && self.env.infer.resolve(bound.owner) == owner
             };
-            // A field read keeps the module that wrote it, which decides
-            // whether a sealed type's field meets the bound.
-            let reader = pending.origin.unwrap_or(site).module;
-            let same_reader = |bound: &Bound| {
-                pending.reach != Reach::Bare
-                    || bound.origin.is_some_and(|origin| origin.module == reader)
-            };
             let found = bounds
                 .iter()
-                .position(|RequiredBound { bound, .. }| shares(bound) && same_reader(bound));
-            let read_elsewhere = bounds
-                .iter()
-                .find(|RequiredBound { bound, .. }| shares(bound))
-                .map(|RequiredBound { bound, .. }| bound.ty);
-            if let (None, Some(existing)) = (found, read_elsewhere) {
-                self.unify_at(pending.module, pending.span, &ty, &existing)?;
-            }
+                .position(|RequiredBound { bound, .. }| shares(bound));
             match found {
                 Some(at) => {
                     let RequiredBound { bound, sites } = &mut bounds[at];
