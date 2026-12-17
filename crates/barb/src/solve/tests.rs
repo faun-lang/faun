@@ -1743,3 +1743,20 @@ fn scaling_by_a_remainder_needs_the_same_divisor() {
     // still be wider than one word after division by d.
     assert_eq!(scaled_remainder(Bounds::at(256)).high, None);
 }
+
+#[test]
+fn one_unproved_caller_keeps_the_replacement_check() {
+    let proved = super::RecordedBounds::Check {
+        expr: 0,
+        omitted: Some(super::Check::Replacement),
+    };
+    let unknown = super::RecordedBounds::Check {
+        expr: 0,
+        omitted: None,
+    };
+    for records in [[proved, unknown], [unknown, proved]] {
+        let mut proofs = [super::Proof::default()];
+        super::record_proofs(&mut proofs, &records);
+        assert_eq!(proofs[0].omitted, None);
+    }
+}
