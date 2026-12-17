@@ -226,6 +226,7 @@ impl Checker<'_> {
             parent_requirement: None,
             numeral: None,
             origin: None,
+            block: self.work.block,
             defaulted: None,
             places,
             shown: self
@@ -292,6 +293,7 @@ impl Checker<'_> {
                 parent_requirement: self.work.resolving_requirement,
                 numeral: bound.numeral,
                 origin: bound.origin,
+                block: None,
                 defaulted: None,
                 places: None,
                 shown: self

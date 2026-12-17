@@ -15,6 +15,10 @@ member it uses of a value becomes a `where` bound on that value's type. So
 `double(x) -> x.mul(2)` accepts every type with a `mul`, and a use whose
 type lacks the member is rejected at the use.
 
+Every inferred type can be written as a signature, with `_` for a result
+whose row a caller may extend. A field read is no bound: it reads a record
+where the value's type is not known ([records](values/records.md)).
+
 Records and tag unions are row-polymorphic: a row is a set of fields or
 tags that may be open (a caller's value can have more) or closed. Rows are
 unified like any other type, so `{name: Str, *}` accepts any record with a
@@ -289,6 +293,8 @@ with scope checked by the program and not by the type.
   definition it is a bound; elsewhere it is an error.
 - **2026-12-17:** defaulting to `[]` became a rule here. It had been
   stated only as a reason in the rationale.
+- **2026-12-17:** a field read stopped being a bound, so every inferred
+  type became one a signature can write.
 
 ## Related
 

@@ -1,5 +1,8 @@
 # Two quick flashes of an Arduino MKR WiFi 1010's light, every second.
 
+import std.host {Host}
+
+flash! : Host => {}
 flash!(host) -> (
   host.led.on!()
   host.timer.sleep_ms!(100)
@@ -7,6 +10,7 @@ flash!(host) -> (
   host.timer.sleep_ms!(100)
 )
 
+blink! : Host => []
 blink!(host) -> (
   flash!(host)
   flash!(host)

@@ -34,17 +34,20 @@ builders.
   is `Point : [Point({x: Nat, y: Nat})]`, so `p.x` reads the field of
   either. A type of one constructor named otherwise, or of more than one
   field, is not a wrapper, and its value is taken apart by a pattern.
-- **A field read `r.name`** in an unsigned definition is a bound, met by
-  any value with the field: a record with any other fields, or a declared
-  type whose record has it, where the module that wrote the read sees that
-  type's fields. A method of that name never meets it
-  ([methods](../forms/methods.md#type-blocks)). So a module's own
-  `x_of(v) -> v.x` reads its sealed
-  type's `x` for any caller, and an importer's does not. A signature that
-  writes a record,
-  `{x: Nat, *}`, requires a record, so it does not accept a declared type.
-  A signature cannot yet write a bound on a field alone
-  ([types](../types.md)).
+- **A field read `v.name` reads a declared type's field where `v`'s type
+  is known to be that type.** Where it is not, `v` is a record: `x_of(v) ->
+  v.x` has the type `{x: a, *} -> a`, which a signature can write, and a
+  `Point` passed to it is rejected, with help to give `x_of` a signature
+  naming `Point`. No definition takes both a record and a declared type
+  with a field. A method of that name never answers a read
+  ([methods](../forms/methods.md#type-blocks)).
+- **Inside a type's block, the type's own names are its own.** A bare word
+  the type declares is its constructor ([tags](tags.md)), and a field read
+  of a value whose type is not known reads the type's field where the type
+  has one, so the getter `count(c) -> c.count` needs no signature. A read
+  of a field the type lacks is a record's, as outside the block. A record
+  passed where the block made the value its type is rejected:
+  `Counter.count({count: 3})` is a type error.
 - **An update `{x: e, *r}`** is `r` with `x` replaced. It adds no field
   and changes no field's type. `r` is a record, and the update builds a
   record, never a declared type, since that would build the type without
@@ -200,10 +203,41 @@ help lists its options: both follow the names.
 not a record, and an expected type checks an identity and converts
 nothing. Accepting a `Point` where `{x: Nat, *}` is written would use the
 expected type to remove a constructor, a conversion the language has
-nowhere else. An unsigned field read, `x_of(v) -> v.x`, already accepts
-both, where its module sees the type's fields. The cost is that a
-signature cannot yet say "anything with an `x`". The recourse is to leave
-that definition unsigned.
+nowhere else.
+
+### Why does an unsigned field read mean a record?
+
+An unsigned field read was once a bound that a record or a declared type
+with the field met, so `x_of(v) -> v.x` took both. No signature could
+write that type, so the most general type of such a definition was one a
+reader could not state, and the bound was judged by the module that wrote
+the read, to keep a sealed type's fields private. A function generic over
+"a record, or a type with a field `x`" is also a smell: a declared type is
+declared to be told apart from the records of its shape, and a helper that
+takes both erases the difference. Programs used it only for helpers whose
+callers passed one type.
+
+So the read means a record unless the type is known, and every inferred
+type is one a signature can write. Elm, PureScript and Gleam do the same:
+Elm's and PureScript's `.x` is a read of an extensible record, and
+Gleam's is a read of a known custom type, and none has a bound met by
+both. Roc's open record annotations, which let any record with more
+fields pass, were considered, and Faun's `*` already writes them. The
+cost is a
+signature on a helper that reads a declared type's fields, `x_of : Point
+-> _`, or the read moved to where the type is known.
+
+### Why does a type's block read its own fields?
+
+A getter, `count(c) -> c.count`, is the commonest method there is, and its
+receiver is the type whose block it is in. Read as a record, it would be a
+function of `{count: a, *}` that no `Counter` could call. The block already
+makes its own constructors win over other declarations of the same word,
+so its own fields winning over a record's is the same rule. A block's
+function that reads a field the type has on a value meant to be some other
+record is told so at its use, as a type error, never by a silent
+conversion. The cost is that a block's helper over plain records of the
+type's shape must say so in a signature.
 
 ### Why does an update not copy a wrapper's record?
 
@@ -251,6 +285,10 @@ could be added later if getters pile up.
   the order written.
 - **2026-12-17:** an update stopped copying a wrapper's record, which it had
   read through the wrapper.
+- **2026-12-17:** an unsigned field read on a value of unknown type came to
+  mean a record, except inside a type's block, where it means the type's
+  own field. Before, it was a bound that a record or a declared type with
+  the field met, judged by the module that wrote the read.
 
 ## Related
 

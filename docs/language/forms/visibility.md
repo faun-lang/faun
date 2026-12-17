@@ -33,9 +33,8 @@ then exports ([modules](modules.md#exports)).
   re-export cannot write `T.*` for a type exported as `T`.
 - **Fields follow the constructor**
   ([records](../values/records.md#why-do-fields-follow-the-constructor)).
-  A field read in an unsigned definition, `x_of(v) -> v.x`, is judged by
-  the module that wrote it, so a library's own generic read works on its
-  sealed type and an importer's does not.
+  A field read reaches a sealed type's field only in its module, which
+  includes the getters in the type's block.
 - **A method has no visibility of its own.** Whoever has a value can call
   every method of its type. A helper that should stay private is a
   top-level definition the module does not export.
@@ -99,6 +98,6 @@ then exports ([modules](modules.md#exports)).
 
 - [Modules](modules.md): export lists, imports, packages and `expect`
 - [Tags](../values/tags.md): constructors and the three forms of a type
-- [Records](../values/records.md): fields, updates and generic reads
+- [Records](../values/records.md): fields, updates and field reads
 - [Methods](methods.md): type blocks, getters and derived members
 - [Style](../../development/STYLE.md#getters-and-setters): getters and `with_` setters

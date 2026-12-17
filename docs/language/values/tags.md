@@ -57,7 +57,8 @@ Where nothing decides, a word one declaration claims takes that
 declaration, and a word several declarations claim is an error.
 `Type.Ctor` names a constructor directly, in expressions and patterns.
 Inside a type's block, a bare word the type declares always means its own
-constructor.
+constructor, as a field read there of a value of unknown type means its own
+field ([records](records.md)).
 
 ## Constructor visibility
 
