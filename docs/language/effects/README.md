@@ -728,7 +728,7 @@ a Faun program that writes ignores and a child would inherit
 
 Processes give coarse parallelism with no new language semantics: each
 child has its own heap and `Host`, and talks through pipes.
-[Concurrency](../../design/concurrency.md) owns the finer forms.
+Finer forms are an [open question](../forms/effects.md#open-questions).
 
 ## Audio
 

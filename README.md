@@ -1,7 +1,6 @@
 # Faun
 
 [![Website](https://img.shields.io/badge/website-faun--lang.org-2f6f5e)](https://faun-lang.org)
-[![Guide](https://img.shields.io/badge/guide-tutorial-2f6f5e)](https://faun-lang.org/guide/)
 [![Language reference](https://img.shields.io/badge/docs-language_reference-35577d)](docs/README.md)
 [![Standard library](https://img.shields.io/badge/docs-standard_library-35577d)](https://faun-lang.org/std/)
 [![Examples](https://img.shields.io/badge/examples-everyday_programs-7a4f2f)](https://faun-lang.org/examples/)

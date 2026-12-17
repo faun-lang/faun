@@ -13,13 +13,10 @@ passes as one string of UTF-16, and turns a name into a path.
 ```sh
 nix develop -c cargo run -- build --target x86_64-windows \
   examples/hello.fn -o hello
-nix develop .#windows --command cargo nextest run -p faun --test windows \
-  --run-ignored all
 ```
 
-The second command runs the tests in Wine. CI runs them on Windows, and
-that result is the one that counts: Wine follows a link where Windows
-rejects it, and does not always report that a stack ran out.
+The target's tests run on Windows, as CI runs them, and are ignored
+elsewhere.
 
 ## How a program differs from Linux's
 

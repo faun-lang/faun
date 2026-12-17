@@ -1,13 +1,6 @@
 //! The x86-64 Windows target, through the real CLI.
 //!
-//! On Windows these tests run. Elsewhere a program needs Wine, half a gigabyte
-//! to fetch, so they are ignored unless asked for in the flake's `windows`
-//! shell:
-//!
-//! ```sh
-//! nix develop .#windows --command \
-//!   cargo nextest run -p faun --test windows --run-ignored all
-//! ```
+//! These tests run on Windows, as CI runs them, and are ignored elsewhere.
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -40,7 +33,7 @@ fn run_within(package: &Package) -> Command {
 /// Each probe prints what its twin prints, by another way there, so nothing
 /// but the programs says what is right.
 #[test]
-#[cfg_attr(not(windows), ignore = "needs Wine, which the `windows` shell has")]
+#[cfg_attr(not(windows), ignore = "runs only on Windows")]
 fn probes_match_their_twins() {
     let mut count = 0;
     for entry in std::fs::read_dir(repository("eval/probes")).unwrap() {
@@ -62,7 +55,7 @@ fn probes_match_their_twins() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs Wine, which the `windows` shell has")]
+#[cfg_attr(not(windows), ignore = "runs only on Windows")]
 fn expectations_hold() {
     for package in [
         "syntax/main.fn",
@@ -78,7 +71,7 @@ fn expectations_hold() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs Wine, which the `windows` shell has")]
+#[cfg_attr(not(windows), ignore = "runs only on Windows")]
 fn arguments_arrive_whole() {
     let package = Package::new(
         "windows-arguments",
@@ -111,7 +104,7 @@ fn arguments_arrive_whole() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs Wine, which the `windows` shell has")]
+#[cfg_attr(not(windows), ignore = "runs only on Windows")]
 fn streams_carry_every_byte() {
     let package = Package::new(
         "windows-streams",
@@ -131,7 +124,7 @@ fn streams_carry_every_byte() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs Wine, which the `windows` shell has")]
+#[cfg_attr(not(windows), ignore = "runs only on Windows")]
 fn stack_overflow_is_reported() {
     let package = Package::new(
         "windows-overflow",
@@ -158,7 +151,7 @@ fn stack_overflow_is_reported() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs Wine, which the `windows` shell has")]
+#[cfg_attr(not(windows), ignore = "runs only on Windows")]
 fn clock_sleeps_and_entropy_draws() {
     let package = Package::new(
         "windows-clock",
@@ -270,7 +263,7 @@ fn act(package: &Package, steps: &[(&str, &str)]) -> Vec<String> {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "needs Wine, which the `windows` shell has")]
+#[cfg_attr(not(windows), ignore = "runs only on Windows")]
 fn files_open_by_mode_and_name() {
     let package = Package::new("windows-files", FILES);
     std::fs::create_dir(package.entry().with_file_name("sub")).unwrap();
