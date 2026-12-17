@@ -1843,3 +1843,33 @@ fn products_share_across_lower_bounds_but_keep_different_widths() {
         );
     }
 }
+
+#[test]
+fn cancels_matching_offsets_only_when_both_sums_fit() {
+    for (left, right, adds) in [(128, 128, 0), (128, 127, 2), (129, 129, 2)] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let small = Class::fixed(7);
+            let byte = Class::fixed(8);
+            let x = unknown(b, small, 1);
+            let y = unknown(b, small, 2);
+            let left_offset = b.constant(byte, left);
+            let right_offset = b.constant(byte, right);
+            let first = b.binary_at(byte, Binary::Add, x, left_offset);
+            let second = b.binary_at(byte, Binary::Add, right_offset, y);
+            let less = b.compare(Relation::Less, first, second);
+            b.ret(&[less]);
+        });
+        let held = settled(&p);
+        assert_eq!(
+            count(&held, |op| matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Add,
+                    ..
+                }
+            )),
+            adds
+        );
+    }
+}
