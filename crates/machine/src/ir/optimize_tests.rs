@@ -1812,3 +1812,34 @@ fn unchanged_loop_inputs_expose_a_shared_product() {
         1
     );
 }
+
+#[test]
+fn products_share_across_lower_bounds_but_keep_different_widths() {
+    for (high, expected) in [(255, 1), (65535, 2)] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let x = b.constant(Class::fixed(4), 3);
+            let y = b.constant(Class::fixed(4), 5);
+            let first = b.binary_at(Class::fixed(8), Binary::Mul, x, y);
+            let range = Class::Bounded(Bounds {
+                low: 2,
+                high: Some(high),
+            });
+            let second = b.binary_at(range, Binary::Mul, x, y);
+            let sum = b.binary_at(Class::Word, Binary::Add, first, second);
+            b.ret(&[sum]);
+        });
+        let shared = super::common::common(p);
+        assert_eq!(returns(&shared), BigUint::from(30u8));
+        assert_eq!(
+            count(&shared, |op| matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Mul,
+                    ..
+                }
+            )),
+            expected
+        );
+    }
+}
