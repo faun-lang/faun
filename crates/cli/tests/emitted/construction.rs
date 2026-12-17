@@ -2004,3 +2004,29 @@ fn a_fold_streams_through_arbitrarily_nested_flat_maps_in_order() {
         assert_eq!(run.written.trim(), expected);
     }
 }
+
+#[test]
+fn three_mapped_outputs_reduce_without_building_the_lists() {
+    let source = "
+        channels(n) -> (
+          xs = List.range(n).map(|i| i + 1)
+          (xs.map(|x| x + 2), xs.map(|x| x * 2), xs.map(|x| x * x))
+        )
+
+        app(input) -> (
+          (a, b, c) = channels(input.stdin.len())
+          a.sum() + b.sum() + c.sum()
+        ).to_str()
+
+        main!(host) -> host.run_stdin!(app)
+    ";
+    let package = support::Package::new("channels", source);
+    let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+    assert_eq!(result.status, Some(0), "{}", result.stderr);
+    assert!(result.stdout.contains("+together("));
+    assert!(!result.stdout.contains("List.map.forward+List.fold("));
+    for (input, expected) in [("", "0"), ("abcd", "68")] {
+        let run = support::run_file(&package.entry(), input.as_bytes());
+        assert_eq!(run.written.trim(), expected);
+    }
+}

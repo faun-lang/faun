@@ -2030,6 +2030,35 @@ fn suffix_score(p: &mut Program, w: &Walks, width: u64) -> FnId {
 }
 
 #[test]
+fn a_group_of_folds_requires_independent_seeds_and_exhaustive_reads() {
+    for dependent in [false, true] {
+        let (mut p, w) = walks();
+        let length = crate::sequence::write_length(&mut p, w.list, w.nat);
+        let main = p.declare("summary", &[w.list, w.nat], w.nat);
+        p.define(main, |b, args| {
+            let empty = b.con(w.nil, &[]);
+            let xs = b.call(w.bump, &[args[0], empty]);
+            let first = b.call(w.total, &[xs, args[1]]);
+            let n = b.call(length, &[xs]);
+            let seed = if dependent { first } else { args[1] };
+            let second = b.call(w.total, &[xs, seed]);
+            let sum = b.call(w.add, &[first, second]);
+            b.call(w.add, &[sum, n])
+        });
+        p.set_entry(main);
+        let original = p.clone();
+        crate::fuse::fuse(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(callees(&p, main).contains(&w.bump), dependent);
+        for values in [&[][..], &[0, 3, 2]] {
+            let args = vec![w.list_of(&p, values), crate::tests::nat(&p, w.nat, 7)];
+            let expected = run(&original, main, args.clone(), &mut vec![]);
+            assert_eq!(run(&p, main, args, &mut vec![]), expected);
+        }
+    }
+}
+
+#[test]
 fn pairs_independent_folds_across_a_write_only_when_the_second_finishes() {
     for width in [0, 1, 2] {
         let (mut p, w) = walks();
