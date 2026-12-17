@@ -58,7 +58,10 @@ jobs:
         name: Count them
         env:
           NEW: ${{ steps.find.outputs.new }}
+        # The programs counted are faun-lang/benchmarks' newest.
         run: |
+          git clone --depth 1 https://github.com/faun-lang/benchmarks target/benchmarks
+          export FAUN_BENCHMARKS=$PWD/target/benchmarks
           counted=0
           for commit in $NEW; do
             if nix develop .#site --command just site::count "$commit"; then

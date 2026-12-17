@@ -1,0 +1,90 @@
+# Copied from faun-lang/benchmarks at 6e320a4, suites/benchmarks-game/k-nucleotide,
+# under the Revised BSD license of the Computer Language Benchmarks Game in
+# LICENSE beside this file.
+#
+# K-nucleotide, after the benchmarks-game program of the same name: read
+# the third sequence of a FASTA file from standard input, and count how
+# often each run of `k` bases occurs in it. Print the share of each single
+# base and each pair, most frequent first, then how often five given runs
+# occur.
+#
+# Every place in the sequence adds one to some run's count, for seven
+# lengths of run, so this measures a hash map under load.
+
+import std {Reverse}
+
+# A base as its two bits: A, C, G and T are 0 to 3, capitals or not.
+code : U8 -> U64
+code(base) -> base is (
+  'A' | 'a' then 0
+  'C' | 'c' then 1
+  'G' | 'g' then 2
+  _ then 3
+)
+
+# The letter of a base's two bits.
+letter : U64 -> U8
+letter(bits) -> bits is (
+  0 then 'A'
+  1 then 'C'
+  2 then 'G'
+  _ then 'T'
+)
+
+# The bases of the sequence named `>THREE`.
+third : List(Str) -> List(U64)
+third(lines) -> lines.drop_while(|line| !line.starts_with(">THREE")).drop(1)
+  .flat_map(.to_utf8().map(code))
+
+# How often each run of `k` bases occurs in `codes`, each run keyed by its
+# bases' bits in a 64-bit word, the first the most significant: a key
+# rolls on a base at a time, keeping its last `k`.
+runs : (List(U64), Nat) -> Map(U64, U32)
+runs(codes, k) -> (
+  mask = 1.shift_left(2 * k) - 1
+  (front, rest) = codes.split_at(k - 1)
+  key = front.fold(0, |key, base| key.shift_left(2) | base)
+  (_, counts) = rest.fold((key, Map.empty), |(key, counts), base| (
+    key = (key.shift_left(2) | base) & mask
+    (key, counts.update_or(key, 0, .add(1)))
+  ))
+  counts
+)
+
+# The bases a key of `k` stands for, as letters.
+named : (U64, Nat) -> Str
+named(key, k) -> (
+  letters = List.range(k).map(|at| letter(key.shift_right(2 * (k - 1 - at)) & 3))
+  Str.from_ascii(letters).ok_or("")
+)
+
+# Each run of `k` bases by its share of all of them, the most frequent
+# first and runs as frequent in order.
+shares : (List(U64), Nat) -> List(Str)
+shares(codes, k) -> (
+  total = codes.len() - k + 1
+  runs(codes, k).to_list().sort_on(|(key, count)| (Reverse(count), key)).map(|(key, count)| (
+    share = 100.0 * F64.of_u32(count) / F64.of_nat(total)
+    "${named(key, k)} ${share.to_fixed(3)}"
+  ))
+)
+
+# How often `run` occurs in `codes`.
+occurrences : (List(U64), Str) -> Str
+occurrences(codes, run) -> (
+  key = run.to_utf8().fold(0, |key, base| key.shift_left(2) | code(base))
+  "${runs(codes, run.len()).get(key).ok_or(0)}\t${run}"
+)
+
+counted : List(Str) -> List(Str)
+counted(lines) -> (
+  codes = third(lines)
+  given = ["GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"]
+  [*shares(codes, 1), "", *shares(codes, 2), "", *given.map(|run| occurrences(codes, run))]
+)
+
+main!(host) -> (
+  host.stdin.lines!() is Ok(lines) else return host.exit!(1)
+  host.print_lines!(counted(lines))
+  host.exit!(0)
+)

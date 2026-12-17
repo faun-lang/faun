@@ -33,6 +33,11 @@ Follow [the benchmarking note](eval/RATCHET.md#choosing-an-optimisation)
 when choosing a pass and comparing compiler revisions. The ratchet measures the
 compiler here. Comparisons with other languages belong in
 [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks), and
-performance work compares against its results there. Benchmarks are not
-copied here: the ratchet, the tests, the [site](site) and the
-[history](history) read them from the flake's `benchmarks` input.
+performance work compares against its results there. Faun does not depend
+on that repository: no flake input pins it, and no test or pull-request
+check reads it, so a change to the standard library or the syntax needs no
+change there first. The tests keep the few benchmarks game programs they
+need in [crates/cli/tests/benchmarks-game](crates/cli/tests/benchmarks-game),
+copied under that game's license. The ratchet, the [site](site) and the
+[history](history) read a checkout of it, named in `FAUN_BENCHMARKS` or
+beside this one at `../benchmarks`, when run by hand or to publish.
