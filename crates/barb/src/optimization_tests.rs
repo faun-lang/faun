@@ -1498,6 +1498,11 @@ fn allows_extra_fields_to_offset_a_call() {
 
 #[test]
 fn inlines_only_the_arm_decided_by_a_callers_range() {
+    check_guarded_calls(false, 1);
+    check_guarded_calls(true, 0);
+}
+
+fn check_guarded_calls(both_small: bool, remaining: usize) {
     let lib = super::fixture::Library::new();
     let nat = lib.nat;
     let mut p = lib.program;
@@ -1519,14 +1524,18 @@ fn inlines_only_the_arm_decided_by_a_callers_range() {
         let modulus = b.known(eight);
         let residue = b.call(lib.modulo, &[args[0], modulus]);
         let small = b.call(choose, &[residue]);
-        let any = b.call(choose, args);
-        b.call(lib.add, &[small, any])
+        let other = if both_small {
+            b.call(choose, &[residue])
+        } else {
+            b.call(choose, args)
+        };
+        b.call(lib.add, &[small, other])
     });
     p.set_entry(entry);
     let original = p.clone();
     super::inline::bounded(&mut p, &super::Assumed::default());
     validate(&p).unwrap();
-    assert_eq!(calls_to(&p, entry, choose), 1, "{}", p.render());
+    assert_eq!(calls_to(&p, entry, choose), remaining, "{}", p.render());
     for n in [0, 7, 8, 9, 16] {
         let args = vec![super::tests::nat(&p, nat, n)];
         assert_eq!(

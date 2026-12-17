@@ -4,7 +4,7 @@ use super::{
     Arm, Atom, Body, Bounds, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, copy,
     walk,
 };
-use super::{Assumed, facts::Recognised, solve::CallBounds};
+use super::{Assumed, facts::Recognised};
 use rustc_hash::FxHashMap as HashMap;
 
 /// Copied arena entries, rather than call count, bound helper expansion.
@@ -325,7 +325,7 @@ fn constant_bound(p: &Program, id: ExprId) -> Option<Bounds> {
 
 fn expansion(
     p: &Program,
-    ranges: &CallBounds,
+    ranges: &[Vec<Bounds>],
     guards: &HashMap<FnId, Guard>,
     site: ExprId,
 ) -> Option<(Arm, usize)> {
@@ -333,7 +333,7 @@ fn expansion(
         return None;
     };
     let guard = guards.get(&f)?;
-    let args = ranges.arguments.get(site.index())?;
+    let args = ranges.get(site.index())?;
     if args.len() != p.params(f).len() {
         return None;
     }
@@ -345,22 +345,17 @@ fn expansion(
 /// intact for lowering to loops and for whole-function recognition.
 pub(super) fn bounded(p: &mut Program, assumed: &Assumed) {
     let recognised = p.recognised().clone();
-    let Some((mut guards, callers)) = candidates(p, &recognised) else {
+    let Some((guards, callers)) = candidates(p, &recognised) else {
         return;
     };
     let ranges = super::ranges::for_inlining(p, &recognised, assumed, &callers);
-    guards.retain(|id, g| {
-        ranges.parameters[id.index()]
-            .as_ref()
-            .is_some_and(|args| g.selected(args).is_none())
-    });
     rewrite_calls(p, &recognised, &ranges, &guards, &callers);
 }
 
 fn rewrite_calls(
     p: &mut Program,
     recognised: &Recognised,
-    ranges: &CallBounds,
+    ranges: &[Vec<Bounds>],
     guards: &HashMap<FnId, Guard>,
     callers: &[usize],
 ) {

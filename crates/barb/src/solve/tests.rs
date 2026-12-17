@@ -1810,18 +1810,21 @@ fn guard_arguments_come_only_from_selected_callers_after_convergence() {
         never,
     } = counting_three_and_never_five();
     let calls = super::solve_calls::<Intervals<true, true>>(&program, &[0]);
-    assert_eq!(calls.arguments[made], [Bounds::at(3), Bounds::at(1 << 40)]);
-    assert!(calls.arguments[never].is_empty());
-    assert_eq!(calls.arguments.iter().filter(|a| !a.is_empty()).count(), 1);
+    assert_eq!(calls[made], [Bounds::at(3), Bounds::at(1 << 40)]);
+    assert!(calls[never].is_empty());
+    assert_eq!(calls.iter().filter(|a| !a.is_empty()).count(), 1);
 
-    // Recursive propagation still takes place when the recursive
-    // definition isn't one of the callers recording arguments.
+    // Recording only the recursive caller still sees the arguments
+    // propagated from the entry.
     let plan = super::Plan::<Intervals<true, true>>::new(&program);
     let stored = super::climb_fields(&program, &plan, program.terms);
     let full = super::trusted(&program, &plan, stored);
-    assert_eq!(calls.parameters, full.parameter_bounds);
-    assert_eq!(calls.arguments[made], full.arguments[made]);
-    assert!(full.arguments.iter().filter(|a| !a.is_empty()).count() > 1);
+    let recursive = super::solve_calls::<Intervals<true, true>>(&program, &[1]);
+    assert!(recursive[made].is_empty());
+    assert!(recursive.iter().any(|args| !args.is_empty()));
+    for (args, expected) in recursive.iter().zip(&full.arguments) {
+        assert!(args.is_empty() || args == expected);
+    }
 }
 
 #[test]
