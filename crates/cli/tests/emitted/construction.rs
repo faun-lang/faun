@@ -1086,9 +1086,9 @@ fn tagged_result_destructured_at_once_is_not_built() {
         following(perm, _, r) if r == perm.len() then Err(Done)
         following(perm, count, r) -> (
           left = count.get(r).ok_or(1) - 1
-          perm = perm.put(r, perm.get(r).ok_or(0) + 1)
-          if left > 0 then Ok((perm, count.put(r, left), r))
-          else following(perm, count.put(r, 3), r + 1)
+          perm = perm.set(r, perm.get(r).ok_or(0) + 1)
+          if left > 0 then Ok((perm, count.set(r, left), r))
+          else following(perm, count.set(r, 3), r + 1)
         )
 
         walk : (List(U8), List(U8), Nat, Nat) -> Nat

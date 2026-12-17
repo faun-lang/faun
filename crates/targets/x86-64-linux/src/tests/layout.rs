@@ -173,7 +173,7 @@ main!(host) -> (
   d = List.repeat(byte, 93)
   large = List.repeat(byte, 300)
   previous = c.drop(12)
-  changed = c.put(12, 17)
+  changed = c.set(12, 17)
   host.print!(Str.hex([a.get(6).ok_or(0), b.get(30).ok_or(0), previous.get(0).ok_or(0), changed.get(12).ok_or(0), d.get(92).ok_or(0), large.get(299).ok_or(0)]))
   host.exit!(0)
 )

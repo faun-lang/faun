@@ -96,7 +96,7 @@ const STRINGS: &str = r#"
       joined = fronted.concat(grown)
       known = ["a", "bb", "ccc"].concat(grown).concat(["dddd"])
       turned = joined.reverse()
-      changed = grown.put(3, word(left + 5))
+      changed = grown.set(3, word(left + 5))
       regrown = grown.take(10).append("x")
       rounds(left, (sum + weight(joined) + weight(known) + weight(turned) + weight(changed) + weight(regrown)) % 1000003)
     )

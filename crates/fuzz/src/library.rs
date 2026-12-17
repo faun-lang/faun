@@ -594,7 +594,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{0}.drop({1}).prepend({2})", replaced),
     entry("{0}.drop({1}).append({2})", replaced),
     entry("{0}.take({1}).append({2})", replaced),
-    replacing("{0}.put({1}, {2})", replaced),
+    replacing("{0}.set({1}, {2})", replaced),
     replacing("{0}.update({1}, {2})", updated),
     entry("{0}.zip({1})", zipped),
     entry("{0}.enumerate()", enumerated),

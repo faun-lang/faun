@@ -320,7 +320,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # past the end.
   #
   # Indexes count from zero. Takes time proportional to the index. See also
-  # `first`, `put` and `set`.
+  # `first` and `set`.
   get : (List(a), Nat) -> Result(a, [OutOfBounds])
   get(values, index) -> front(drop(values, index))
   expect ["a", "b"].get(1) == Ok("b")
@@ -329,26 +329,26 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns the list with the element at an index replaced by a value.
   #
-  # An index past the end gives the list unchanged; `set` gives
-  # `Err(OutOfBounds)` instead.
+  # An index past the end gives the list unchanged. To learn whether the index
+  # is in the list, `get` it or compare it with `len` first.
   #
   # Where nothing else holds the list, the compiler writes the value over the
   # element rather than copying the elements before it, so a list threaded
-  # through repeated `put`s is not copied. See also `update`, `replace` and
+  # through repeated `set`s is not copied. See also `update`, `replace` and
   # `swap`.
-  put : (List(a), Nat, a) -> List(a)
-  put([], _, _) -> []
-  put([_, *tail], 0, value) -> [value, *tail]
-  put([head, *tail], Succ(index), value) -> [head, *put(tail, index, value)]
-  expect [1, 2, 3].put(1, 9) == [1, 9, 3]
-  expect [1].put(5, 9) == [1]
+  set : (List(a), Nat, a) -> List(a)
+  set([], _, _) -> []
+  set([_, *tail], 0, value) -> [value, *tail]
+  set([head, *tail], Succ(index), value) -> [head, *set(tail, index, value)]
+  expect [1, 2, 3].set(1, 9) == [1, 9, 3]
+  expect [1].set(5, 9) == [1]
 
   # Returns the element at an index, and the list with a value in its place.
   #
   # An index past the end gives the value back, with the list unchanged. No
   # element is dropped or held twice, so an element that must not be copied,
-  # such as an open file, can be taken from a list this way. Like `put`, it does
-  # not copy a list nothing else holds. See also `put` and `swap`.
+  # such as an open file, can be taken from a list this way. Like `set`, it does
+  # not copy a list nothing else holds. See also `set` and `swap`.
   replace : (List(a), Nat, a) -> (a, List(a))
   replace([], _, value) -> (value, [])
   replace([found, *tail], 0, value) -> (found, [value, *tail])
@@ -362,14 +362,14 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns the list with the elements at two indexes exchanged.
   #
-  # An index past the end, either one, gives the list unchanged, as `put` does.
+  # An index past the end, either one, gives the list unchanged, as `set` does.
   # Exchanging an element with itself gives the list unchanged too. To learn
-  # whether both indexes are in the list, `get` them first. Like `put`, it does
+  # whether both indexes are in the list, `get` them first. Like `set`, it does
   # not copy a list nothing else holds. See also `replace`.
   swap : (List(a), Nat, Nat) -> List(a)
   swap(values, i, j) -> drop(values, i) is (
     [found, *_] then drop(values, j) is (
-      [other, *_] then put(values, i, other).put(j, found)
+      [other, *_] then set(values, i, other).set(j, found)
       [] then values
     )
     [] then values
@@ -386,31 +386,20 @@ List(a) : [Nil, Cons(a, List(a))].(
   # Applies a function to the element at an index, and returns the list with the
   # result in its place.
   #
-  # An index past the end gives the list unchanged, as `put` does, and as
+  # An index past the end gives the list unchanged, as `set` does, and as
   # `Map.update` gives a map without the key unchanged.
   #
   # The list is left without the element while the function runs, so an element
-  # nothing else holds is changed without being copied, as `replace` and `put`
+  # nothing else holds is changed without being copied, as `replace` and `set`
   # change one.
   update : (List(a), Nat, a -> a) -> List(a)
   update(values, index, change) -> drop(values, index) is (
-    [found, *_] then put(values, index, found).put(index, change(found))
+    [found, *_] then set(values, index, found).set(index, change(found))
     [] then values
   )
   expect [1, 2, 3].update(0, |n| n * 10) == [10, 2, 3]
   expect [1, 2, 3].update(3, |n| n + 1) == [1, 2, 3]
   expect [[1], [2]].update(1, .append(3)) == [[1], [2, 3]]
-
-  # Returns the list with the element at an index replaced by a value, or
-  # `Err(OutOfBounds)` when the index is past the end.
-  #
-  # It is `put` with an index past the end reported. See also `replace`.
-  set : (List(a), Nat, a) -> Result(List(a), [OutOfBounds])
-  set(values, index, value)
-    if index < len(values) then Ok(put(values, index, value))
-    else Err(OutOfBounds)
-  expect [1, 2].set(0, 9) == Ok([9, 2])
-  expect [1, 2].set(2, 9) == Err(OutOfBounds)
 
   # Applies a function that may fail to each element, or returns the first `Err`
   # it gives.

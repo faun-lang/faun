@@ -15,7 +15,7 @@ const STRIKE: &str = "
   strike : (List(U8), Nat, Nat) -> List(U8)
   strike(bytes, at, step)
     if at >= bytes.len() then bytes
-    else strike(bytes.put(at, 1), at + step, step)
+    else strike(bytes.set(at, 1), at + step, step)
 
   main!(host) -> (
     length = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(19)

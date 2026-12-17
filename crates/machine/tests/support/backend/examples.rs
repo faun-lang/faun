@@ -324,7 +324,7 @@ fn runs_nested_walks_in_constant_stack() {
 
          walked : (List(Nat), List(Bool)) -> List(Bool)
          walked([], seen) -> seen
-         walked([*stack, node], seen) -> walked(stack, seen.put(node, True))
+         walked([*stack, node], seen) -> walked(stack, seen.set(node, True))
 
          first_past : (Nat, Nat) -> Nat
          first_past(count, limit) -> past(List.range(count), limit)

@@ -69,6 +69,10 @@ references, so the three are one, `to_`.
   function, and leaves a container without one unchanged.
   `update_or(key, missing, change)` changes `missing` where there is
   nothing.
+- **A write at an index or a key past the end leaves the container
+  unchanged,** `list.set(i, x)`, and returns the container, not a `Result`.
+  A caller that needs to know checks with `get` or `len` first. There is no
+  `checked_set`.
 - **`try_x`** is the version of `x` that stops at the first `Err`:
   `try_map`.
 - **`checked_x`** is the version of an operator's method that returns an

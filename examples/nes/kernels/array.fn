@@ -2,7 +2,7 @@
 fill : (List(U8), Nat, U8) -> List(U8)
 fill(bytes, at, seed)
   if at >= bytes.len() then bytes
-  else fill(bytes.put(at, U8.wrap(at) * 7 + seed), at + 1, seed)
+  else fill(bytes.set(at, U8.wrap(at) * 7 + seed), at + 1, seed)
 
 total : (List(U8), Nat, U16) -> U16
 total(bytes, at, sum)

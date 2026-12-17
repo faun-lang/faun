@@ -510,10 +510,10 @@ scatter_passes(raw, [pass, *rest], bits, width, format, at, out) -> (
 # A pixel's red, green, blue and alpha written at `at` as `color`'s
 # channels.
 written : (List(U8), Nat, Color, (U8, U8, U8, U8)) -> List(U8)
-written(out, at, Grey, (level, _, _, _)) -> out.put(at, level)
-written(out, at, GreyAlpha, (level, _, _, alpha)) -> out.put(at, level).put(at + 1, alpha)
-written(out, at, Rgb, (red, green, blue, _)) -> out.put(at, red).put(at + 1, green).put(at + 2, blue)
-written(out, at, Rgba, (red, green, blue, alpha)) -> out.put(at, red).put(at + 1, green).put(at + 2, blue).put(at + 3, alpha)
+written(out, at, Grey, (level, _, _, _)) -> out.set(at, level)
+written(out, at, GreyAlpha, (level, _, _, alpha)) -> out.set(at, level).set(at + 1, alpha)
+written(out, at, Rgb, (red, green, blue, _)) -> out.set(at, red).set(at + 1, green).set(at + 2, blue)
+written(out, at, Rgba, (red, green, blue, alpha)) -> out.set(at, red).set(at + 1, green).set(at + 2, blue).set(at + 3, alpha)
 
 # The pixel at `column` of the row starting at `row`, as red, green,
 # blue and alpha.
@@ -641,7 +641,7 @@ expect (
   file = built(ihdr(1, 1, 0), [[0, 0]])
   decode(file.take(33).concat(chunk("QQQQ", [])).concat(file.drop(33))) == Err(UnknownCriticalChunk("QQQQ"))
     & decode(file.take(33).concat(chunk("qqQQ", [1])).concat(file.drop(33))).is_ok()
-    & decode(file.put(32, file.get(32).ok_or(0) ^ 1)) == Err(ChecksumMismatch)
+    & decode(file.set(32, file.get(32).ok_or(0) ^ 1)) == Err(ChecksumMismatch)
 )
 
 # --- Encoding ---

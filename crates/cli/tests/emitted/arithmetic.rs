@@ -847,7 +847,7 @@ fn repeated_update(index: &str, item: &str, next: &str) -> usize {
             "
             bump : (List(Nat), Nat) -> List(Nat)
             bump(xs, i) -> xs.drop(i) is (
-              [x, *_] then bump(xs.put({index}, {item}), {next})
+              [x, *_] then bump(xs.set({index}, {item}), {next})
               _ then xs
             )
             main!(host) -> (

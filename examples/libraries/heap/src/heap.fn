@@ -81,27 +81,27 @@ taken((key, value), rest) -> {key, value, rest}
 # `entries` with `entry` written where it stops climbing from `hole`: each
 # parent costing more comes down into the hole, and the hole goes up to it.
 climb : (List((k, v)), Nat, (k, v)) -> List((k, v)) where Ordered(k)
-climb(entries, 0, entry) -> entries.put(0, entry)
+climb(entries, 0, entry) -> entries.set(0, entry)
 climb(entries, hole, entry is (key, _)) -> (
   above = (hole - 1) / 2
   (parent_key, parent) = entries.get(above).ok_or(entry)
   if key < parent_key
-    then climb(entries.put(hole, (parent_key, parent)), above, entry)
-    else entries.put(hole, entry)
+    then climb(entries.set(hole, (parent_key, parent)), above, entry)
+    else entries.set(hole, entry)
 )
 
 # `entries`, the first `count` of them a heap but for `hole`, with `entry`
 # written where it stops sinking from there: the cheaper child, where it
 # costs less, comes up into the hole, and the hole goes down to it.
 sink : (List((k, v)), Nat, (k, v), Nat) -> List((k, v)) where Ordered(k)
-sink(entries, hole, entry, count) if hole * 2 + 1 >= count then entries.put(hole, entry)
+sink(entries, hole, entry, count) if hole * 2 + 1 >= count then entries.set(hole, entry)
 sink(entries, hole, entry is (key, _), count) -> (
   left = hole * 2 + 1
   child = cheaper(entries, left, count, entry)
   (child_key, lower) = entries.get(child).ok_or(entry)
   if child_key < key
-    then sink(entries.put(hole, (child_key, lower)), child, entry, count)
-    else entries.put(hole, entry)
+    then sink(entries.set(hole, (child_key, lower)), child, entry, count)
+    else entries.set(hole, entry)
 )
 
 # The index of the cheaper child: the right one only where there is one and
