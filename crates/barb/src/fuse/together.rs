@@ -32,16 +32,16 @@ fn local(i: usize) -> Atom {
 impl Fusion<'_> {
     pub(super) fn close(&mut self, scope: Scope, result: Atom) -> Body {
         let base = scope.level - scope.bindings.len();
-        let mut body = copy::close(self.program, scope, result);
+        let body = copy::close(self.program, scope, result);
         if self.runs.is_some() {
             return body;
         }
-        let binding_count = self.program.bindings(body.bindings).len();
-        if binding_count < 2 {
+        let bindings = self.program.bindings(body.bindings);
+        if bindings.len() < 2 {
             return body;
         }
-        let mut counts = None;
-        for at in 0..binding_count {
+        let mut reads = None;
+        for at in 0..bindings.len() - 1 {
             let binding = self.program.bindings(body.bindings)[at];
             let Expr::Call(id, args) = self.program.expr(binding) else {
                 continue;
@@ -49,15 +49,8 @@ impl Fusion<'_> {
             let Some(producer) = self.seeded(id, body, base, |p, i| p.atoms(args)[i]) else {
                 continue;
             };
-            let reads = counts.get_or_insert_with(|| walk::live_reads(self.program, body, base));
-            if reads[at] == 1
-                && let Some(new) = self.replay(body, base, at, producer)
-            {
-                body = new;
-                counts = None;
-                continue;
-            }
-            if reads[at] != 2 || at + 1 == binding_count {
+            let reads = reads.get_or_insert_with(|| walk::live_reads(self.program, body, base));
+            if reads[at] != 2 {
                 continue;
             }
             let source = Call { at, id, args };
