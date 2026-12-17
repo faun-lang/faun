@@ -152,6 +152,7 @@ fn optimize(
     let merged = crate::ir::optimize_runtime(
         program,
         target.tuning().constant_division_bits,
+        target.tuning().software_division,
         target.word(),
         target.budget().transfers(),
         watch,

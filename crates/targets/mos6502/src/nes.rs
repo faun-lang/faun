@@ -14,10 +14,10 @@ use std::collections::HashMap;
 
 use faun_machine::ir::natural::Heap;
 use faun_machine::ir::{Budget, Program};
-use faun_machine::targets::{CodeSpace, ImageFile, Target};
+use faun_machine::targets::{CodeSpace, ImageFile, Target, Tuning};
 
 use super::machine::Machine;
-use super::{Code, T0, T1, WORD_BITS, budget, check_limits, lower};
+use super::{Code, T0, T1, WORD_BITS, budget, check_limits, lower, tuning};
 
 const PRG: u16 = 0x8000;
 const PRG_SIZE: usize = 0x8000;
@@ -106,6 +106,10 @@ impl Target for Mos6502Nes {
 
     fn budget(&self) -> Budget {
         budget()
+    }
+
+    fn tuning(&self) -> Tuning {
+        tuning()
     }
 
     fn limits(&self, program: &Program) -> Result<(), String> {
