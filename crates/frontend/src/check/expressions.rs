@@ -683,9 +683,16 @@ impl Checker<'_> {
                 self.record_tag(ModuleSite { module, span }, label, ty);
                 Ok(ty)
             }
-            h::ExprKind::Call(head, arguments) => {
-                self.call(module, expression.span, head, arguments, locals)
-            }
+            h::ExprKind::Call(head, arguments) => self.call(
+                module,
+                ExpressionSite {
+                    site: expression.site,
+                    span: expression.span,
+                },
+                head,
+                arguments,
+                locals,
+            ),
             h::ExprKind::Member(receiver, member) => {
                 let receiver = self.expr(module, receiver, locals)?;
                 Ok(self.defer_method(

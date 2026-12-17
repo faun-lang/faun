@@ -1,0 +1,6 @@
+both(Ok(x), Ok(y), f) -> Ok(f(x, y))
+both(Err(e), _, _) -> Err(e)
+both(_, Err(e), _) -> Err(e)
+
+dims : (Str, Str) -> Result({width: Nat, height: Nat}, [Malformed])
+dims(w, h) -> both({width: Nat.from_str(w), height: Nat.from_str(h)})

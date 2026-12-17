@@ -80,13 +80,26 @@ a record may derive `equals`, `to_str` and `hash_into`. It cannot derive
 
 ## Record builders
 
-A record literal passed alone to a function whose signature pairs two values
-of one shape, `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)`, is that function
+A record passed alone to a function whose signature pairs two values of one
+shape, `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)`, is that function
 applied a field at a time. `Result.map2({width: Nat.from_str(w), height:
 Nat.from_str(h)})` is `Ok` of a record of two numbers, or the first `Err`.
-Each field is evaluated once, in the order written. The `e` is fixed, as
-`Result`'s error type is. A builder needs two fields or more, and a function
-with a written signature.
+
+- **Any record of that shape builds**, written in place or not: with
+  `dims = {width: Nat.from_str(w), height: Nat.from_str(h)}`,
+  `Result.map2(dims)` is the same value. Each field is an `F` of the same
+  `e`, as each `Result` here has `Result`'s error type.
+- **Each field is evaluated once**, in the order written, as in any record.
+  The fields are then paired in name order, the order a record's text uses,
+  so of two `Err`s the one returned is the field's that comes first by
+  name, and a record held by a name builds what the record written in place
+  does.
+- **A builder needs two fields or more**, a record whose fields are known
+  where it is called, and a function with a written signature. A call of
+  one argument that has the shape and misses one of these is rejected as
+  a builder: it names the field of another shape, as in `` field `height` is
+  a `Nat`, not a `Result(_, e)` ``, or says the function needs a written
+  signature or the record another field.
 
 ## Rationale
 
@@ -164,6 +177,22 @@ a three-parameter function called with one record is otherwise always a
 type error. The cost is that the function must have a written signature,
 since the shape is read from it.
 
+### Why may a builder take any record, and why name order?
+
+A builder first accepted only a record literal written in its call, and
+paired the fields in the order written. Binding that literal to a name
+first, `dims = {…}`, then made `Result.map2(dims)` a bare error about the
+number of arguments, though the name and the literal hold the same record.
+A builder now reads the fields from the record's type, so any expression
+of a record works, and a mistake is reported as a builder's: the field of
+another shape, a missing signature, too few fields.
+
+A record's type has no written order, so a record held by a name can only
+be paired in name order, and the literal is paired the same way, so the
+two agree. The cost is that the order written no longer chooses which of
+two failing fields is reported, or the order in which a command line's
+help lists its options: both follow the names.
+
 ### Why not let a declared type pass where a record is written?
 
 `Point : {x: Nat, y: Nat}` declares a wrapper. A value of it is a `Point`,
@@ -203,6 +232,9 @@ could be added later if getters pile up.
   parameter, so `r.name` reads only a field.
 - **2026-12-17:** `T : [T({x: Nat})]` came to read its fields through,
   as `T : {x: Nat}` does, since the two are one declaration.
+- **2026-12-17:** a builder came to take any record of the shape, not only
+  a literal written in its call, and to pair its fields in name order, not
+  the order written.
 
 ## Related
 
