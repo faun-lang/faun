@@ -1160,13 +1160,23 @@ fn sleep_never_wakes_early() {
            host.exit!((long_enough & on_time).select(0, 1))
          )",
     );
-    for target in ["x86_64-linux", "wasm32-wasi"] {
+    // macOS sleeps by a loop of its own, which runs only on a Mac and is
+    // built everywhere else.
+    let image = package.entry().with_file_name("sleep");
+    let image = image.to_str().unwrap();
+    let mac: &[&str] = if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        &["run", "--target", "aarch64-macos"]
+    } else {
+        &["build", "--target", "aarch64-macos", "-o", image]
+    };
+    let linux: &[&str] = &["run", "--target", "x86_64-linux"];
+    for command in [linux, &["run", "--target", "wasm32-wasi"], mac] {
         let Ran {
             status,
             stderr: error,
             ..
-        } = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
-        assert_eq!(status, Some(0), "{target}: {error}");
+        } = support::faun(command, &package.entry(), &[], b"");
+        assert_eq!(status, Some(0), "{command:?}: {error}");
     }
 }
 
