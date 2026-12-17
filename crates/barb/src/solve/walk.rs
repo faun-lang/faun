@@ -1482,21 +1482,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
             }
             (
                 Some(ArithmeticRecognition {
-                    operation: Operation::Monus,
-                    ..
-                }),
-                _,
-                &[left, right],
-            ) if !self.plan.extent_lengths.is_empty() => {
-                let least = self.neighbour_difference(left, right);
-                self.found.written.push(RecordedBounds::Check {
-                    expr: self.site,
-                    omitted: least.map(|_| super::Check::Subtraction),
-                });
-                bounds_of(least, None)
-            }
-            (
-                Some(ArithmeticRecognition {
                     operation: Operation::LessThan { .. },
                     tags,
                 }),
@@ -1513,7 +1498,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn direct_result(
-        &self,
+        &mut self,
         arithmetic: Option<ArithmeticRecognition>,
         sequence: Option<SequenceOperation>,
         args: &[Var],
@@ -1531,10 +1516,25 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 }
                 self.division_bounds(args)
             }
-            (Some(Operation::Monus), _) | (None, Some(SequenceOperation::Drop)) => bounds_of(
-                Some((-self.difference(args[1], args[0])).max(0)),
-                Some(self.difference(args[0], args[1]).max(0)),
-            ),
+            (Some(Operation::Monus), _) | (None, Some(SequenceOperation::Drop)) => {
+                let (left, right) = (args[0], args[1]);
+                let mut least = -self.difference(right, left);
+                if operation == Some(Operation::Monus) {
+                    if !self.plan.extent_lengths.is_empty()
+                        && let Some(grid) = self.neighbour_difference(left, right)
+                    {
+                        least = least.max(grid);
+                    }
+                    self.found.written.push(RecordedBounds::Check {
+                        expr: self.site,
+                        omitted: (least >= 0).then_some(super::Check::Subtraction),
+                    });
+                }
+                bounds_of(
+                    Some(least.max(0)),
+                    Some(self.difference(left, right).max(0)),
+                )
+            }
             (Some(Operation::LessThan { .. } | Operation::Equals { .. }), _) => {
                 let tags = arithmetic.expect("a comparison has tags").tags;
                 let x = self.difference(args[0], args[1]);
