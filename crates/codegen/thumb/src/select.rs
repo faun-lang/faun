@@ -175,8 +175,77 @@ struct Comparison {
     right: ValueId,
 }
 
+/// What performs a system routine where a program calls it.
+pub type Body = fn(&mut Site<'_, '_>);
+
+/// A call of a system routine, which its [`Body`] performs with the
+/// operations here, each on the call's operands and result.
+pub struct Site<'s, 'a> {
+    selector: &'s mut Selector<'a>,
+    block: BlockId,
+    result: Option<ValueId>,
+    operands: &'s [ValueId],
+}
+
+impl std::fmt::Debug for Site<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Site")
+            .field("result", &self.result)
+            .field("operands", &self.operands)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Site<'_, '_> {
+    /// The values the program passes the routine.
+    #[must_use]
+    pub const fn operands(&self) -> &[ValueId] {
+        self.operands
+    }
+
+    /// The number `operand` always is, where selection knows it.
+    #[must_use]
+    pub fn number(&self, operand: ValueId) -> Option<u32> {
+        match self.selector.constant(operand) {
+            Some(Literal::Number(number)) => Some(number),
+            _ => None,
+        }
+    }
+
+    /// The result is what is at the address the first operand gives.
+    pub fn load(&mut self, width: Width) {
+        self.perform(Operation::Load { width, offset: 0 });
+    }
+
+    /// Writes the second operand at the address the first gives.
+    pub fn store(&mut self, width: Width) {
+        self.perform(Operation::Store { width, offset: 0 });
+    }
+
+    pub fn literal(&mut self, literal: Literal) {
+        self.perform(Operation::Constant(literal));
+    }
+
+    /// Returns once an interrupt is pending.
+    pub fn wait_for_interrupt(&mut self) {
+        self.perform(Operation::WaitForInterrupt);
+    }
+
+    /// Ends the program with the first operand as its status, where the
+    /// target binds [`crate::Generated::stop`].
+    pub fn exit(&mut self) {
+        self.perform(Operation::Exit);
+    }
+
+    fn perform(&mut self, operation: Operation) {
+        self.selector
+            .emit(self.block, operation, self.result, self.operands);
+    }
+}
+
 struct Selector<'a> {
     source: &'a Program,
+    system: &'a [(&'static str, Body)],
     constants: Vec<Option<Literal>>,
     /// A conversion that changes no bit reads as the value it converts.
     forwarded: Vec<Option<ValueId>>,
@@ -213,10 +282,12 @@ pub(crate) fn owner_of(function: FunctionId) -> Owner {
     Owner::at(function.index())
 }
 
-/// `source` must be one the target accepts.
-pub(crate) fn select(source: &Program) -> Selected {
+/// `source` must be one the target accepts, so `system` performs each
+/// routine it calls.
+pub(crate) fn select(source: &Program, system: &[(&'static str, Body)]) -> Selected {
     let mut selector = Selector {
         source,
+        system,
         constants: constants(source),
         forwarded: vec![None; source.values_count()],
         whole: faun_machine::ir::conversions_taking_nothing(source),
@@ -624,9 +695,18 @@ impl Selector<'_> {
         results: &[ValueId],
     ) {
         if let Some(symbol) = self.source.function(function).external() {
-            let operation = crate::routines::operation(self.source.name(symbol))
+            let name = self.source.name(symbol);
+            let &(_, body) = self
+                .system
+                .iter()
+                .find(|&&(routine, _)| routine == name)
                 .expect("acceptance rejects any other routine");
-            self.emit(block, operation, results.first().copied(), args);
+            body(&mut Site {
+                selector: self,
+                block,
+                result: results.first().copied(),
+                operands: args,
+            });
             return;
         }
         let (registers, stacked) = args.split_at(args.len().min(CALL_REGISTERS.len()));

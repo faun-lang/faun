@@ -302,6 +302,7 @@ name = "faun-armv6m-mkr1010"
 version = "0.1.0"
 dependencies = [
  "faun-machine",
+ "faun-syntax",
  "faun-thumb",
 ]
 
