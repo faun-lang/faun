@@ -373,8 +373,8 @@ impl Indexed<'_> {
     }
 
     fn find_producer(&self, id: FnId) -> Option<Producer> {
-        if self.recognised.is_recognised(id) || !self.pure.get(id.index()).copied().unwrap_or(false)
-        {
+        // Row analysis can reach workers created after both fact tables were built.
+        if !self.pure.get(id.index()).copied()? || self.recognised.is_recognised(id) {
             return None;
         }
         let program = &*self.program;
