@@ -65,7 +65,7 @@ dropped, and only the entry's parameters and the results of routines come
 from outside. A library has no entry, so it stops at the frontend's checks
 and never becomes Barb. The cost is that a second place to enter a program,
 such as a thread or an interrupt step, needs a change to this rule
-([concurrency](../design/concurrency.md#what-the-compiler-has-to-know)).
+([concurrency](../language/forms/effects.md#open-questions)).
 
 ### Why is a bit count recognized on every target?
 

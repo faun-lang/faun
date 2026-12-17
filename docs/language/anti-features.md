@@ -86,5 +86,5 @@ links the note that owns the reason and the recourse.
 These are open rather than rejected:
 
 - a foreign-function interface ([effects](forms/effects.md))
-- concurrency ([concurrency](../design/concurrency.md))
+- concurrency ([effects](forms/effects.md#open-questions))
 - indexed types ([indexed types](dependent-types.md#indexed-types))

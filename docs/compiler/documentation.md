@@ -1,28 +1,12 @@
 # Documentation websites
 
 This note owns `faun docs`: how a package's public surface becomes a
-static website, what a page shows, and how a library publishes one. The
-first version is built. What is still open is at the end.
+static website, what a page shows, and how a library publishes one.
 
-## What others do
-
-| Tool              | Run as             | A definition shows                        | Hosted                    |
-| ----------------- | ------------------ | ----------------------------------------- | ------------------------- |
-| Rust's rustdoc    | `cargo doc`        | signature, comment, examples, source link | docs.rs builds each crate |
-| Roc               | `roc docs`         | signature, comment                        | the package's own site    |
-| Gleam             | `gleam docs build` | signature, comment                        | HexDocs, on publish       |
-| Elm               | `elm make --docs`  | signature, comment                        | package.elm-lang.org      |
-| Haskell's Haddock | `cabal haddock`    | signature, comment, source link           | Hackage, on upload        |
-| Go                | `go doc`, pkgsite  | signature, comment, runnable `Example`s   | pkg.go.dev, on fetch      |
-| DevDocs           | a separate scraper | other tools' pages, searched as one       | devdocs.io                |
-
-Every language tool is a command of the compiler or its build tool, reads
-the compiler's own parse, and writes static files. Each takes the
-documentation from comments beside the definition, and the type from the
-signature or the checker. Go and Rust show examples that the test runner
-checks. rustdoc, Haddock and DevDocs search on the page, from an index
-loaded with it, with no server. rustdoc and Haddock link to the source;
-none shows it in place.
+It follows rustdoc, Haddock, Gleam, Elm and Go's tools: a command of the
+compiler that reads the compiler's own parse, takes documentation from
+comments beside each definition, and writes static files searched on the
+page, with no server.
 
 ## The command
 

@@ -31,17 +31,6 @@ target/release/faun build --target aarch64-macos examples/hello.fn -o target/hel
 - `--symbols` writes a symbol table, which `nm`, `sample` and `lldb` read.
 - Images are whole 16 KiB pages, so their sizes say little.
 
-## Measuring
-
-`mac/suite.py` builds the ratchet's suite for this target, runs it on a
-Mac over ssh beside the C twins built there with Apple clang `-O3`, and
-checks each output against the x86-64 build's. Each count is less what a
-program doing nothing takes, which is mostly dyld.
-
-The C twins read and write through libSystem's stdio and allocate through
-its malloc, which are slower than glibc's. That flatters Faun on programs
-that mostly read, write or allocate.
-
 ## Testing on a Mac from elsewhere
 
 The shared conformance cases run what this target builds. On an Apple
@@ -52,5 +41,4 @@ Mac that `FAUN_MAC` names:
 ```sh
 FAUN_MAC=mac FAUN_AARCH64_RUNNER=$PWD/crates/targets/aarch64-macos/mac/run \
   nix develop -c cargo test --release -p faun-aarch64-macos
-python3 crates/targets/aarch64-macos/mac/suite.py --host mac --timing
 ```

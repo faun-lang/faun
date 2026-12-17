@@ -23,18 +23,10 @@ parser, as `runtime/grammars/faun.so`; and the queries, as
 `runtime/queries/faun/`. The runtime is `~/.config/helix/runtime`. The queries
 here use Helix's scopes; another editor would need its own.
 
-Declare the language in `~/.config/helix/languages.toml`. Editing inside this
-repository, `.helix/languages.toml` already does.
-
-```toml
-[[language]]
-name = "faun"
-scope = "source.faun"
-file-types = ["fn"]
-comment-token = "#"
-indent = { tab-width = 2, unit = "  " }
-roots = []
-```
+Declare the language in `~/.config/helix/languages.toml` with the
+`[[language]]` stanza in this repository's
+[`.helix/languages.toml`](../../.helix/languages.toml), which already
+declares it when editing inside the repository.
 
 Then install the parser and queries one of three ways, and check with
 `hx --health faun`, which should tick the parser and all three queries.
