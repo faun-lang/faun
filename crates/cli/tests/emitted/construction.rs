@@ -1846,7 +1846,11 @@ fn a_private_product_maps_without_building_the_coordinate_list() {
         let reader = "flat_map_into+List.map.forward";
         assert_eq!(result.stdout.contains(reader), private, "{text}");
         assert_eq!(
-            result.stdout.contains(&format!("{reader}.indexed(")),
+            result.stdout.lines().any(|line| {
+                // Formatting may fuse another map before the indexed walk.
+                let name = line.split('(').next().unwrap_or_default();
+                name.contains(reader) && name.ends_with(".indexed")
+            }),
             indexed,
             "{text}"
         );
@@ -1871,6 +1875,8 @@ fn rectangular_maps_require_matching_strides_and_current_reads_to_overwrite() {
             i = y * w + x
             src.get(i).ok_or(99) + 1
           ))
+          # Observe the length too so formatting cannot consume the map directly.
+          host.println!(dst.len().to_str())
           host.println!(dst.to_str())
           host.exit!(0)
         )
@@ -1895,7 +1901,7 @@ fn rectangular_maps_require_matching_strides_and_current_reads_to_overwrite() {
     for (length, expected) in [("6", "[1, 2, 3, 4, 5, 6]"), ("4", "[1, 2, 3, 4, 100, 100]")] {
         let result = support::faun(&["run"], &package.entry(), &["2", "3", length], b"");
         assert_eq!(result.status, Some(0), "{}", result.stderr);
-        assert_eq!(result.stdout.trim(), expected);
+        assert_eq!(result.stdout.trim(), format!("6\n{expected}"));
     }
 }
 
