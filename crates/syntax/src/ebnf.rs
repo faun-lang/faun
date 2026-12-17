@@ -539,9 +539,15 @@ fn grammar_matches_parser_on_repository_programs() {
     let grammar = Grammar::read(GRAMMAR);
     for SourceFile { path, source } in repository_programs() {
         // A program in `tests/refused` or `tests/refused_syntax` may fail to
-        // parse; both must agree.
+        // parse; both must agree, unless a late check refuses what the
+        // grammar reads, which `only_late_checks_reject_what_the_grammar_reads`
+        // checks.
+        let refused = path.contains("tests/refused");
+        if refused && first_error(&source).is_some_and(|error| error.late.is_some()) {
+            continue;
+        }
         let read = parse_with_both(&grammar, &path, &source);
-        assert!(read || path.contains("tests/refused"), "{path} is read");
+        assert!(read || refused, "{path} is read");
     }
 }
 
