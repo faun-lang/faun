@@ -317,7 +317,8 @@ fn only_avx_unties_binary_float_results() {
             frame_pointers: FramePointers::Omitted,
             level,
         };
-        let code = faun_x86_64::allocate(&program, options, &mut linux).unwrap();
+        let code =
+            faun_x86_64::allocate(&program, options, &mut linux, crate::system::ROUTINES).unwrap();
         let separate = code
             .instructions()
             .iter()

@@ -146,7 +146,11 @@ function that performs the routine with the target's code generator, as
 Where the image must be settled before any code is written, an entry also says
 what its routine needs, as each entry in
 [wasm's](../../crates/targets/wasm32-wasi/src/system/mod.rs) names the WASI
-functions it imports.
+functions it imports. On x86-64 a body is written after registers are allocated,
+so each entry of [Linux's](../../crates/targets/x86-64-linux/src/system/mod.rs)
+and [Windows's](../../crates/targets/x86-64-windows/src/system/table.rs) tables
+has a plan: the register each operand and the result must be in, what the body
+overwrites, and whether the program's start or end must know of it.
 
 Look in [crates/codegen](../../crates/codegen) for reusable instruction
 selection, register allocation and encoding. For example, Linux and
