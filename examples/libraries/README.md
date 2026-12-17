@@ -63,7 +63,5 @@ release's notes give: [base64](https://github.com/faun-lang/base64),
 - [unionfind](unionfind/README.md): Track connected components over a fixed
   range of integer IDs with a disjoint-set forest.
 
-Public API comments start with what the function returns or does. Put
-ordering, units, errors, and other caller-visible details next. Use a nearby
-`expect` for behavior that benefits from an executable example. Keep API
-listings, usage examples and measurements out of the README.
+The [style guide](../../docs/development/STYLE.md) has the conventions for
+a library's names, documentation comments and README.
