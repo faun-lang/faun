@@ -504,6 +504,40 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
+    fn selection(&mut self, level: Var, on: Var, arms: &[Arm]) {
+        let Some(Defined::Operation(Operation::LessThan { .. }, a, b)) = self.defined[on] else {
+            return;
+        };
+        let Some(tags) = self.implied[on].as_ref() else {
+            return;
+        };
+        // compared records the true and false outcomes in that order.
+        let [(yes, _), (no, _)] = tags.as_slice() else {
+            return;
+        };
+        let mut min = true;
+        let mut max = true;
+        for arm in arms {
+            let (Test::Tag(tag), Kind::Copy(from)) = (arm.test, &arm.body.tail.kind) else {
+                return;
+            };
+            let (smaller, larger) = if *yes == Bounds::at(tag) {
+                (a, b)
+            } else if *no == Bounds::at(tag) {
+                (b, a)
+            } else {
+                return;
+            };
+            min &= *from == smaller;
+            max &= *from == larger;
+        }
+        if min || max {
+            for arg in [a, b] {
+                self.between(level, arg, max.then_some(0), min.then_some(0));
+            }
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one arm for each kind of term a statement relates to its operands"
@@ -591,6 +625,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     _ => {}
                 }
             }
+            Kind::Match { on, arms, .. } if D::DIRECT_FACTS => self.selection(level, *on, arms),
             Kind::Const { .. } | Kind::Match { .. } => {}
         }
     }

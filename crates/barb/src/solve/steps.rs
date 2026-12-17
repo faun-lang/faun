@@ -125,6 +125,10 @@ pub(super) fn stepped(
 }
 
 impl Loop {
+    pub(super) fn stable(&self, at: usize) -> bool {
+        self.stepped[at].is_some_and(|s| s.least == 0 && s.most == 0)
+    }
+
     fn new(calls: &[Vec<Option<Moved>>], params: usize, caps: Caps, direct: bool) -> Option<Self> {
         let moves = |param: usize| -> Option<Vec<Moved>> {
             calls

@@ -643,7 +643,7 @@ impl<D: Domain> Plan<D> {
         let extents = if extent_lengths.is_empty() {
             extents::Extents::default()
         } else {
-            extents::solve(numeric, &extent_lengths, &callers)
+            extents::solve(numeric, &extent_lengths, &callers, &loops)
         };
         let result_parameters: Vec<_> = counted_results
             .iter()
