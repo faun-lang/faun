@@ -1,4 +1,8 @@
-//! Exact products across returning calls and record fields.
+//! Products and row bounds across calls, record fields and uniform sequence elements.
+
+mod rectangle;
+mod rows;
+use rectangle::Rectangle;
 
 use std::collections::VecDeque;
 
@@ -11,6 +15,7 @@ use crate::numeric::{
 use crate::octagon::Bound;
 
 use super::counted_result::Length;
+use rows::{Position, Rows};
 
 const FIELD_DEPTH: usize = 4;
 
@@ -78,6 +83,12 @@ struct Value {
     origin: Option<Path>,
     zero: bool,
     product: Option<Product>,
+    // All elements of this sequence have the same product as their length.
+    elements: Option<Box<Product>>,
+    // Relative to this function's parameters. Remap only at call entry.
+    rows: Option<Box<Rows>>,
+    // A selected grid and an optional path that must be nonempty.
+    selected: Option<Box<(Rows, Option<Path>)>>,
     fields: Vec<(usize, Self)>,
 }
 
@@ -102,6 +113,15 @@ impl Value {
         if self.product != other.product {
             self.product = None;
         }
+        if self.zero {
+            self.rows.clone_from(&other.rows);
+        } else if !other.zero && self.rows != other.rows {
+            self.rows = None;
+        }
+        if self.selected != other.selected {
+            self.selected = None;
+        }
+        self.elements = self.combined(other);
         self.zero &= other.zero;
         self.fields.retain_mut(|(slot, value)| {
             let Some((_, other)) = other.fields.iter().find(|(other, _)| other == slot) else {
@@ -110,6 +130,51 @@ impl Value {
             value.join(other);
             true
         });
+    }
+
+    // An empty sequence puts no constraint on the length of an element.
+    fn combined(&self, other: &Self) -> Option<Box<Product>> {
+        if self.zero {
+            other.elements.clone()
+        } else if other.zero || self.elements == other.elements {
+            self.elements.clone()
+        } else {
+            None
+        }
+    }
+
+    fn pushed(&self, item: &Self) -> Self {
+        let elements = item
+            .product
+            .as_ref()
+            .filter(|product| self.zero || self.elements.as_deref() == Some(*product));
+        Self {
+            elements: elements.cloned().map(Box::new),
+            ..Self::default()
+        }
+    }
+
+    fn subsequence(&self) -> Self {
+        Self {
+            zero: self.zero,
+            rows: self.rows.clone(),
+            elements: self.elements.clone(),
+            ..Self::default()
+        }
+    }
+
+    fn binding(&self, field: Field, test: Test) -> Self {
+        match (field, test) {
+            (Field::Whole, _) => self.clone(),
+            (Field::Rest, _) => self.subsequence(),
+            (Field::Slot { .. }, Test::Step(_)) => Self {
+                product: self.elements.as_deref().cloned(),
+                selected: self.rows.as_deref().map(|r| Box::new((*r, None))),
+                ..Self::default()
+            },
+            (Field::Slot { slot, .. }, Test::Tag(_)) => self.field(slot),
+            (Field::Slot { .. }, _) => Self::default(),
+        }
     }
 
     fn points_to(&self, origin: &Path, here: &Path) -> Option<Path> {
@@ -129,7 +194,10 @@ impl Value {
                 .iter()
                 .filter_map(|(slot, value)| {
                     let field = value.map_products(depth + 1, map);
-                    (field.product.is_some() || !field.fields.is_empty()).then_some((*slot, field))
+                    (field.product.is_some()
+                        || field.elements.is_some()
+                        || !field.fields.is_empty())
+                    .then_some((*slot, field))
                 })
                 .collect()
         };
@@ -139,6 +207,11 @@ impl Value {
                 .as_ref()
                 .and_then(|product| product.mapped(map)),
             fields,
+            elements: self
+                .elements
+                .as_ref()
+                .and_then(|p| p.mapped(map))
+                .map(Box::new),
             zero: self.zero,
             ..Self::default()
         }
@@ -155,12 +228,58 @@ impl Value {
 }
 
 #[derive(Default)]
-pub(super) struct Extents(FxHashMap<(usize, usize), Option<[Var; 2]>>);
+pub(super) struct Extents {
+    observed: FxHashMap<(usize, usize), Observation>,
+    rectangles: Vec<Option<Rectangle>>,
+    coordinates: Vec<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Observation {
+    factors: Option<[Var; 2]>,
+    row: Option<Row>,
+}
+
+impl Observation {
+    fn join(&mut self, other: Self) {
+        if self.row != other.row {
+            self.row = None;
+        }
+        if self.factors != other.factors {
+            self.factors = None;
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Row {
+    pub(super) width: Var,
+    pub(super) anchor: Var,
+    pub(super) column: Option<Var>,
+    pub(super) pad: u64,
+    pub(super) guard: Option<Var>,
+}
 
 impl Extents {
-    pub(super) fn at(&self, function: usize, expr: usize) -> Option<[Var; 2]> {
-        self.0.get(&(function, expr)).copied().flatten()
+    pub(super) fn coordinates(&self, id: usize) -> bool {
+        self.coordinates.get(id) == Some(&true)
     }
+
+    pub(super) fn rectangle(&self, call: &Call) -> Option<[Var; 3]> {
+        Some(self.rectangles.get(call.callee)?.as_ref()?.inputs(call))
+    }
+
+    pub(super) fn at(&self, function: usize, expr: usize) -> Option<[Var; 2]> {
+        self.observed.get(&(function, expr))?.factors
+    }
+
+    pub(super) fn row(&self, function: usize, expr: usize) -> Option<Row> {
+        self.observed.get(&(function, expr))?.row
+    }
+}
+
+fn reads_grid(evaluation: &Evaluation) -> bool {
+    matches!(evaluation,Evaluation::Body(body) if super::walk::reads_coordinates(body))
 }
 
 pub(super) fn solve(
@@ -170,7 +289,9 @@ pub(super) fn solve(
     loops: &[Option<super::steps::Loop>],
 ) -> Extents {
     let count = numeric.functions.len();
+    let rectangles = Rectangle::infer(numeric, lengths);
     let mut flow = Flow {
+        rectangles: &rectangles,
         numeric,
         loops,
         lengths,
@@ -184,32 +305,25 @@ pub(super) fn solve(
             flow.enter(at, vec![Value::default(); function.counts.len()]);
         }
     }
-    while let Some(at) = flow.queue.pop_front() {
-        flow.queued[at] = false;
-        let scan = flow.scan(at, false);
-        for (callee, args) in scan.calls {
-            flow.enter(callee, args);
-        }
-        if let Some(result) = scan.result
-            && join(&mut flow.returns[at], result)
-        {
-            for &caller in &callers[at] {
-                flow.schedule(caller);
-            }
-        }
+    flow.propagate(callers);
+    let coordinates: Vec<_> = numeric
+        .functions
+        .iter()
+        .map(|f| reads_grid(&f.evaluation))
+        .collect();
+    let observed = (0..count)
+        .filter(|&at| coordinates[at])
+        .flat_map(|at| flow.scan(at, true).observed)
+        .collect();
+    Extents {
+        observed,
+        rectangles,
+        coordinates,
     }
-    Extents(
-        (0..count)
-            .filter(|&at| {
-                matches!(&numeric.functions[at].evaluation,
-            Evaluation::Body(body) if super::walk::reads_coordinates(body))
-            })
-            .flat_map(|at| flow.scan(at, true).observed.0)
-            .collect(),
-    )
 }
 
 struct Flow<'a> {
+    rectangles: &'a [Option<Rectangle>],
     numeric: &'a Numeric,
     loops: &'a [Option<super::steps::Loop>],
     lengths: &'a [Option<Length>],
@@ -220,6 +334,23 @@ struct Flow<'a> {
 }
 
 impl Flow<'_> {
+    fn propagate(&mut self, callers: &[Vec<usize>]) {
+        while let Some(at) = self.queue.pop_front() {
+            self.queued[at] = false;
+            let scan = self.scan(at, false);
+            for (callee, args) in scan.calls {
+                self.enter(callee, args);
+            }
+            if let Some(result) = scan.result
+                && join(&mut self.returns[at], result)
+            {
+                for &caller in &callers[at] {
+                    self.schedule(caller);
+                }
+            }
+        }
+    }
+
     fn schedule(&mut self, at: usize) {
         if !std::mem::replace(&mut self.queued[at], true) {
             self.queue.push_back(at);
@@ -249,13 +380,16 @@ impl Flow<'_> {
         };
         let mut scope = args.clone();
         for (arg, value) in scope.iter_mut().enumerate() {
-            value.locate(Some(Path::argument(arg)));
+            value.locate(Some(
+                value.origin.clone().unwrap_or_else(|| Path::argument(arg)),
+            ));
         }
         let mut read = Read {
             at,
             flow: self,
             scan: Scan::default(),
             recording,
+            locals: rows::Locals::default(),
             scope,
         };
         let result = read.block(body, None);
@@ -289,7 +423,7 @@ fn join(stored: &mut Option<Value>, found: Value) -> bool {
 #[derive(Default)]
 struct Scan {
     calls: Vec<(usize, Vec<Value>)>,
-    observed: Extents,
+    observed: FxHashMap<(usize, usize), Observation>,
     result: Option<Value>,
 }
 
@@ -298,6 +432,7 @@ struct Read<'a, 'flow> {
     flow: &'a Flow<'flow>,
     scan: Scan,
     recording: bool,
+    locals: rows::Locals,
     scope: Vec<Value>,
 }
 
@@ -305,6 +440,7 @@ impl Read<'_, '_> {
     fn block(&mut self, block: &Block, result: Option<&Path>) -> Option<Value> {
         let level = self.scope.len();
         let computed = self.statements(block, result);
+        self.locals.truncate(level);
         self.scope.truncate(level);
         computed
     }
@@ -313,6 +449,7 @@ impl Read<'_, '_> {
         for statement in &block.statements {
             let path = Path::local(statement.site);
             let value = self.term(&statement.term, Some(&path))?;
+            self.locals.define(self.scope.len(), &statement.term.kind);
             self.scope.push(value);
         }
         self.term(&block.tail, result)
@@ -344,6 +481,7 @@ impl Read<'_, '_> {
                 ..Value::default()
             },
             Built::Wrap if !args.is_empty() => self.scope[args[0]].clone(),
+            Built::Push(rest) => self.scope[args[*rest]].pushed(&self.scope[args[1 - *rest]]),
             Built::Tag(_) => Value {
                 fields: args
                     .iter()
@@ -362,19 +500,21 @@ impl Read<'_, '_> {
         let level = self.scope.len();
         for arm in arms {
             for binding in &arm.fields {
-                let field = match binding.field {
-                    Field::Whole => self.scope[on].clone(),
-                    Field::Slot { slot, .. } if matches!(arm.test, Test::Tag(_)) => {
-                        self.scope[on].field(slot)
-                    }
-                    _ => Value::default(),
-                };
+                let field = self.scope[on].binding(binding.field, arm.test);
                 self.scope.push(Value {
                     origin: field.origin.or_else(|| Some(Path::local(binding.site))),
                     ..field
                 });
             }
-            if let Some(value) = self.block(&arm.body, path) {
+            let step = matches!(arm.test, Test::Step(_));
+            if step {
+                self.locals.active.push(on);
+            }
+            let result = self.block(&arm.body, path);
+            if step {
+                self.locals.active.pop();
+            }
+            if let Some(value) = result {
                 if value.zero && matches!(arm.test, Test::Empty) && empty.is_none() {
                     empty = Some(value);
                 } else {
@@ -383,20 +523,38 @@ impl Read<'_, '_> {
             }
             self.scope.truncate(level);
         }
+        let Some(value) = empty else { return found };
+        self.join_empty(&self.scope[on], found, value)
+    }
+
+    fn join_empty(
+        &self,
+        source: &Value,
+        mut found: Option<Value>,
+        mut value: Value,
+    ) -> Option<Value> {
         // With a zero dimension, any product containing it is zero.
         // Prefer the other arm's extent. While its callee has no result
         // yet, use a matching extent in scope on the recursive edge.
-        if let Some(mut value) = empty {
-            if let Some(factor) = &self.scope[on].origin
-                && let Some(product) = found
-                    .iter()
-                    .chain(self.scope.iter().rev())
-                    .filter_map(|v| v.product.as_ref())
-                    .find(|p| p.factors.contains(factor))
-            {
-                value.product = Some(product.clone());
-            }
-            join(&mut found, value);
+        if let Some(factor) = &source.origin
+            && let Some(product) = found
+                .iter()
+                .chain(self.scope.iter().rev())
+                .filter_map(|v| v.product.as_ref())
+                .find(|p| p.factors.contains(factor))
+        {
+            value.product = Some(product.clone());
+        }
+        // The fallback may be an empty grid. Keep the row bound only
+        // under a nonempty guard that the numeric walk must discharge.
+        let guarded = found
+            .as_ref()
+            .and_then(|v| v.selected.as_deref())
+            .filter(|(_, guard)| guard.is_none())
+            .and_then(|(rows, _)| Some(Box::new((*rows, Some(source.origin.clone()?)))));
+        join(&mut found, value);
+        if guarded.is_some() {
+            found.as_mut()?.selected = guarded;
         }
         found
     }
@@ -412,21 +570,38 @@ impl Read<'_, '_> {
             return Some(self.arithmetic(arithmetic.operation, &call.args));
         }
         if let Some(operation) = call.recognition.sequence {
-            return Some(match operation {
-                SequenceOperation::Replace | SequenceOperation::Length => {
-                    if operation == SequenceOperation::Replace {
-                        self.observe(expr, call.args[0]);
-                    }
-                    self.scope[call.args[0]].clone()
-                }
-                SequenceOperation::Drop => {
-                    self.observe(expr, call.args[0]);
-                    Value::default()
-                }
-                _ => Value::default(),
-            });
+            return Some(self.sequence(expr, operation, &call.args));
         }
         self.call_body(call)
+    }
+
+    fn sequence(&mut self, expr: usize, op: SequenceOperation, args: &[Var]) -> Value {
+        use SequenceOperation::{Append, Drop, Length, Prepend, Replace, ReverseOnto, Take};
+        if matches!(op, Drop | Replace) {
+            self.observe(expr, args[0]);
+        }
+        let list = &self.scope[args[0]];
+        match op {
+            Replace | Length => Value {
+                origin: list.origin.clone(),
+                zero: list.zero,
+                product: list.product.clone(),
+                selected: list.selected.clone(),
+                elements: if op == Replace && !list.zero {
+                    list.pushed(&self.scope[args[2]]).elements
+                } else {
+                    None
+                },
+                ..Value::default()
+            },
+            Drop | Take => list.subsequence(),
+            Append => list.pushed(&self.scope[args[1]]),
+            ReverseOnto | Prepend => Value {
+                zero: list.zero && self.scope[args[1]].zero,
+                elements: list.combined(&self.scope[args[1]]),
+                ..Value::default()
+            },
+        }
     }
 
     fn arithmetic(&self, op: Operation, args: &[Var]) -> Value {
@@ -455,19 +630,30 @@ impl Read<'_, '_> {
             Evaluation::Body(_) => {}
         }
         if !self.recording {
-            self.scan.calls.push((
-                call.callee,
-                call_entry(&args, self.flow.loops[call.callee].as_ref()),
-            ));
+            let mut entry = call_entry(&args, self.flow.loops[call.callee].as_ref());
+            self.enter_rows(call, &args, &mut entry);
+            self.scan.calls.push((call.callee, entry));
         }
+        if let Some(rect) = self.flow.rectangles[call.callee] {
+            let [a, b, seed] = rect.inputs(call);
+            if self.scope[seed].zero {
+                return Some(self.arithmetic(Operation::Mul, &[a, b]));
+            }
+        }
+        self.call_result(call, &args)
+    }
+
+    fn call_result(&self, call: &Call, args: &[&Value]) -> Option<Value> {
+        // Use an exact product immediately, even before recursive calls
+        // return. An ordinary count says nothing about element lengths.
         if let Some(length) = &self.flow.lengths[call.callee]
             && let Some(same) =
                 length.equal_argument(|param| args[param].zero.then_some(Bound::from(0)))
+            && (args[same].product.is_some() || args[same].selected.is_some())
         {
-            let same = args[same];
             return Some(Value {
-                zero: same.zero,
-                product: same.product.clone(),
+                product: args[same].product.clone(),
+                selected: args[same].selected.clone(),
                 ..Value::default()
             });
         }
@@ -485,42 +671,98 @@ impl Read<'_, '_> {
         })
     }
 
+    // Use distinct names when a square grid passes one dimension
+    // both as the stride and as the height in a row guard.
+    fn factors(&self, product: &Product) -> Option<[Var; 2]> {
+        let [x, y] = &product.factors;
+        let first = self
+            .scope
+            .iter()
+            .position(|v| v.origin.as_ref() == Some(x))?;
+        let mut others = self
+            .scope
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| (v.origin.as_ref() == Some(y)).then_some(i));
+        let second = others.next()?;
+        Some([
+            first,
+            if first == second {
+                others.next().unwrap_or(first)
+            } else {
+                second
+            },
+        ])
+    }
+
     fn observe(&mut self, expr: usize, value: Var) {
         if !self.recording {
             return;
         }
-        let factors = self.scope[value].product.as_ref().and_then(|product| {
-            let find = |factor: &Path| {
-                self.scope
-                    .iter()
-                    .position(|v| v.origin.as_ref() == Some(factor))
+        let find = |path: &Path| {
+            self.scope
+                .iter()
+                .position(|v| v.origin.as_ref() == Some(path))
+        };
+        let value = &self.scope[value];
+        let factors = value.product.as_ref().and_then(|p| self.factors(p));
+        let row = value.selected.as_deref().and_then(|(r, guard)| {
+            let (anchor, column) = match r.position {
+                Position::At { row, column } => (row, column),
+                Position::Columns {
+                    row,
+                    index,
+                    remaining,
+                } if self.locals.active.contains(&remaining) => (row, Some(index)),
+                _ => return None,
             };
-            Some([find(&product.factors[0])?, find(&product.factors[1])?])
+            let guard = match guard {
+                None => None,
+                Some(path) => Some(find(path)?),
+            };
+            Some(Row {
+                width: r.width,
+                anchor,
+                column,
+                pad: r.pad,
+                guard,
+            })
         });
+        let observation = Observation { factors, row };
         self.scan
             .observed
-            .0
             .entry((self.at, expr))
-            .and_modify(|stored| {
-                if *stored != factors {
-                    *stored = None;
-                }
-            })
-            .or_insert(factors);
+            .and_modify(|stored| stored.join(observation))
+            .or_insert(observation);
     }
 }
 
 fn call_entry(args: &[&Value], stepping: Option<&super::steps::Loop>) -> Vec<Value> {
     // A dimension may also be passed as a countdown. Prefer the
     // unchanged argument so the product survives the recursive edge.
+    // Among ties prefer the later capture over the inner loop count.
     let rename = |factor: &Path| {
         args.iter()
             .enumerate()
+            .rev()
             .filter_map(|(at, value)| Some((at, value.points_to(factor, &Path::argument(at))?)))
             .min_by_key(|(at, _)| !stepping.is_some_and(|s| s.stable(*at)))
             .map(|(_, path)| path)
     };
-    args.iter()
+    let mut entry: Vec<_> = args
+        .iter()
         .map(|arg| arg.map_products(0, &rename))
-        .collect()
+        .collect();
+    // Calls may pass one dimension as both counts and the stride.
+    // Keep that identity only if every incoming edge agrees.
+    for (at, value) in entry.iter_mut().enumerate() {
+        if let Some(other) = args
+            .iter()
+            .rposition(|arg| arg.origin.is_some() && arg.origin == args[at].origin)
+            && other != at
+        {
+            value.origin = Some(Path::argument(other));
+        }
+    }
+    entry
 }

@@ -1810,6 +1810,14 @@ fn a_stopped_reader_must_not_resume_at_the_next_segment() {
     assert_eq!(run.written.trim(), "[0]");
 }
 
+fn has_indexed_reader(barb: &str, reader: &str) -> bool {
+    barb.lines().any(|line| {
+        // Formatting may fuse another map before the indexed walk.
+        let name = line.split('(').next().unwrap_or_default();
+        name.contains(reader) && name.ends_with(".indexed")
+    })
+}
+
 #[test]
 fn a_private_product_maps_without_building_the_coordinate_list() {
     let source = "
@@ -1824,16 +1832,175 @@ fn a_private_product_maps_without_building_the_coordinate_list() {
         main!(host) -> host.run_stdin!(app)
     ";
     let shared = source.replace("pairs.map", "pairs.concat(pairs).map");
-    for (text, private) in [(source, true), (shared.as_str(), false)] {
+    let repeated = source.replace(", List.range(n))", ", List.repeat(7, n))");
+    let mapped = source.replace(", List.range(n))", ", List.range(n).map(|x| x * x))");
+    let shared_columns = source
+        .replace(
+            "pairs = product2",
+            "cols = List.range(n)\n          pairs = product2",
+        )
+        .replace(", List.range(n))", ", cols)")
+        .replace("x).to_str()", "x).concat(cols).to_str()");
+    for (text, private, indexed) in [
+        (source, true, true),
+        (&repeated, true, true),
+        (&mapped, true, false),
+        (&shared_columns, true, false),
+        (&shared, false, false),
+    ] {
         let package = support::Package::new("product", text);
         let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
         assert_eq!(result.status, Some(0), "{}", result.stderr);
+        let reader = "flat_map_into+List.map.forward";
+        assert_eq!(result.stdout.contains(reader), private, "{text}");
         assert_eq!(
-            result.stdout.contains("flat_map_into+List.map.forward("),
-            private
+            has_indexed_reader(&result.stdout, reader),
+            indexed,
+            "{text}"
         );
     }
     let package = support::Package::new("rectangle", source);
     let run = support::run_file(&package.entry(), b"ab");
     assert_eq!(run.written.trim(), "[0, 1, 10, 11, 20, 21]");
+}
+
+#[test]
+fn rectangular_maps_require_matching_strides_and_current_reads_to_overwrite() {
+    let source = "
+        import std.combinatorics {product2}
+
+        main!(host) -> (
+          args = host.args!()
+          h = Nat.from_utf8(args.get(1).ok_or([])).ok_or(2)
+          w = Nat.from_utf8(args.get(2).ok_or([])).ok_or(3)
+          n = Nat.from_utf8(args.get(3).ok_or([])).ok_or(6)
+          src = List.range(n).map(U8.wrap)
+          dst = product2(List.range(h), List.range(w)).map(|(y, x)| (
+            i = y * w + x
+            src.get(i).ok_or(99) + 1
+          ))
+          # Observe the length too so formatting cannot consume the map directly.
+          host.println!(dst.len().to_str())
+          host.println!(dst.to_str())
+          host.exit!(0)
+        )
+    ";
+    for (index, overwrites) in [
+        ("y * w + x", true),
+        ("y * (w + 1) + x", false),
+        ("x * h + y", false),
+        ("y * w + x - 1", false),
+    ] {
+        let text = source.replace("y * w + x", index);
+        let package = support::Package::new("pixels", &text);
+        let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        assert_eq!(
+            result.stdout.contains(".indexed.destination("),
+            overwrites,
+            "{index}"
+        );
+    }
+    let package = support::Package::new("pixels", source);
+    for (length, expected) in [("6", "[1, 2, 3, 4, 5, 6]"), ("4", "[1, 2, 3, 4, 100, 100]")] {
+        let result = support::faun(&["run"], &package.entry(), &["2", "3", length], b"");
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        assert_eq!(result.stdout.trim(), format!("6\n{expected}"));
+    }
+}
+
+#[test]
+fn a_fold_over_mapped_rows_carries_its_state_across_row_boundaries() {
+    let source = "
+        import std.combinatorics {product2}
+
+        app(input) -> (
+          n = input.stdin.len()
+          product2(List.range(n + 1), List.range(n))
+            .map(|(y, x)| y * 10 + x)
+            .fold(7, |sum, item| sum * 2 + item).to_str()
+        )
+
+        main!(host) -> host.run_stdin!(app)
+    ";
+    let package = support::Package::new("segments", source);
+    let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+    assert_eq!(result.status, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stdout
+            .contains("flat_map_into+List.map.forward+List.fold.indexed(")
+    );
+    for (input, expected) in [("", "7"), ("ab", "649")] {
+        let run = support::run_file(&package.entry(), input.as_bytes());
+        assert_eq!(run.written.trim(), expected);
+    }
+}
+
+#[test]
+fn nested_products_replay_the_inner_ranges_and_respect_a_shared_result() {
+    let source = "
+        import std.combinatorics {product3}
+
+        app(input) -> (
+          n = input.stdin.len()
+          points = product3(List.range(n), List.range(n + 1), List.range(n + 2))
+          points.map(|(a, b, c)| a * 100 + b * 10 + c).to_str()
+        )
+
+        main!(host) -> host.run_stdin!(app)
+    ";
+    let shared = source.replace("points.map", "points.concat(points).map");
+    for (text, private) in [(source, true), (shared.as_str(), false)] {
+        let package = support::Package::new("volume", text);
+        let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        assert!(result.stdout.contains(".indexed.indexed("));
+        assert_eq!(
+            result.stdout.contains("flat_map_into+List.map.forward"),
+            private
+        );
+        let run = support::run_file(&package.entry(), b"a");
+        let expected = if private {
+            "[0, 1, 2, 10, 11, 12]"
+        } else {
+            "[0, 1, 2, 10, 11, 12, 0, 1, 2, 10, 11, 12]"
+        };
+        assert_eq!(run.written.trim(), expected);
+    }
+}
+
+#[test]
+fn a_fold_streams_through_arbitrarily_nested_flat_maps_in_order() {
+    let source = "
+        app(input) -> (
+          n = input.stdin.len()
+          points = List.range(n).flat_map(|a|
+            List.range(n).flat_map(|b|
+              List.range(n).flat_map(|c|
+                List.range(n).map(|d| (a, b, c, d)))))
+          points.map(|(a, b, c, d)| a * 8 + b * 4 + c * 2 + d)
+            .fold(7, |s, x| s * 2 + x).to_str()
+        )
+
+        main!(host) -> host.run_stdin!(app)
+    ";
+    let package = support::Package::new("nested", source);
+    let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+    assert_eq!(result.status, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stdout
+            .contains("flat_map_into+List.map.forward+List.fold(")
+    );
+    assert!(
+        !result
+            .stdout
+            .lines()
+            .any(|line| line.starts_with("List.fold("))
+    );
+    for (input, expected) in [("", "7"), ("ab", "524271")] {
+        let run = support::run_file(&package.entry(), input.as_bytes());
+        assert_eq!(run.written.trim(), expected);
+    }
 }

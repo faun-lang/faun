@@ -339,6 +339,22 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let Kind::Call(call) = &term.kind else {
             return true;
         };
+        if D::DIRECT_FACTS
+            && let Some([a, b, _]) = self.plan.extents.rectangle(call)
+            && let Some(&Some(limit)) = self.numeric.result_length_limits.get(call.callee)
+        {
+            // Even a nonempty seed only reduces space for the product.
+            let product = Bounds {
+                low: 0,
+                high: Some(limit),
+            };
+            let holds = if a == b {
+                self.narrow(a, crate::backward::square_root(product))
+            } else {
+                self.ordered_product(a, b, product)
+            };
+            return holds && self.backward();
+        }
         let &[checked] = &call.args[..] else {
             return true;
         };
@@ -372,7 +388,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     fn define(&mut self, level: Var, term: &Term) {
         let definition = defined_by(term);
         if D::DIRECT_FACTS {
-            self.coordinates.record(level, definition);
+            self.record_index(level, definition);
             if let Some(source) = self.forwarded(term) {
                 self.coordinates.forward(level, source);
             }
@@ -530,6 +546,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
             };
             min &= *from == smaller;
             max &= *from == larger;
+        }
+        if min {
+            self.coordinates.minimum(level, a, b);
         }
         if min || max {
             for arg in [a, b] {
@@ -1460,7 +1479,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
 
     fn comparison(&self, op: Operation, tags: ComparisonTags, args: &[Var]) -> Implications {
         let mut implications = compared(op, tags, args);
-        if D::DIRECT_FACTS && self.coordinates.has_pair() {
+        if D::DIRECT_FACTS && self.plan.extents.coordinates(self.id) {
             // Keep the comparison of the underlying values even when the sums
             // themselves are local to a short-circuiting arm.
             for (_, said) in &mut implications {
@@ -1472,7 +1491,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     let (a, more) = self.added_offset(left);
                     let (b, less) = self.added_offset(right);
                     let bound = constraint.bound - Bound::from(more) + Bound::from(less);
-                    if bound < -1 && (a != left || b != right) && self.coordinates.contains(a) {
+                    if bound < -1 && (a != left || b != right) {
                         said.push(Said::Shift(Constraint::difference(a, b, bound)));
                     }
                 }

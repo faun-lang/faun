@@ -1,4 +1,4 @@
-//! A walk can emit a whole segment at a time. Reversing each segment
+//! A walk can append a whole segment at a time. Reversing each segment
 //! onto the accumulator and reversing once at the end concatenates them
 //! in order. Feed each segment to the same fold, carrying its answer
 //! across boundaries. This requires the empty arm to return the state
@@ -18,6 +18,8 @@ pub(super) struct Segments {
     inner: FnId,
     args: Range,
     producer: Producer,
+    prefix: usize,
+    forward: bool,
 }
 
 fn local(i: usize) -> Atom {
@@ -29,6 +31,8 @@ impl Fusion<'_> {
         if let Some(&known) = self.segments.get(&id) {
             return known;
         }
+        // Nested segments can call back into a walk being classified.
+        self.segments.insert(id, None);
         let found = self.find_segments(id);
         self.segments.insert(id, found);
         found
@@ -46,7 +50,7 @@ impl Fusion<'_> {
         } = walk::top_match(p, p.function(id).body()?)?;
         let input = walked(p, p.params(id)[list])?;
         let [end, step] = walk::split_arms(p, arms, input.empty, input.push)?;
-        let (reverse, acc) = self.reversed_end(id, end.body)?;
+        let (reverse, acc) = self.segment_end(id, end.body)?;
         if acc == list {
             return None;
         }
@@ -55,7 +59,11 @@ impl Fusion<'_> {
             acc,
             exact: false,
         };
-        let (inner, args, producer) = self.segment(id, reverse, acc, step)?;
+        let size = p.bindings(step.body.bindings).len();
+        let (inner, args, producer) = match reverse {
+            Some(f) => self.segment(id, f, acc, step)?,
+            None => self.forward_segment(id, acc, step)?,
+        };
         Some(Segments {
             outer,
             arms,
@@ -63,12 +71,76 @@ impl Fusion<'_> {
             inner,
             args,
             producer,
+            forward: reverse.is_none(),
+            prefix: size - 1 - usize::from(reverse.is_some()),
         })
     }
 
-    fn reversed_end(&self, id: FnId, end: Body) -> Option<(FnId, usize)> {
+    // After fusing a map into a segmented walk the inner producer may
+    // append directly to the running output. Only append preserves an
+    // existing prefix, even when a prepend would work on an empty seed.
+    fn forward_segment(
+        &mut self,
+        id: FnId,
+        acc: usize,
+        step: Arm,
+    ) -> Option<(FnId, Range, Producer)> {
+        let p = &*self.program;
+        let body = step.body;
+        let base = p.params(id).len() + p.fields(step.ctor).len();
+        let (&last, prefix) = p.bindings(body.bindings).split_last()?;
+        let Expr::Call(inner, args) = p.expr(last) else {
+            return None;
+        };
+        let Expr::Call(f, next) = p.expr(body.tail) else {
+            return None;
+        };
+        let result = base + prefix.len();
+        if f != id
+            || inner == id
+            || p.atoms(next)[acc] != local(result)
+            || self.reads(body, acc) != 1
+            || self.reads_after(body, base, result) != 1
+        {
+            return None;
+        }
+        let producer = self.appending(inner)?;
+        (self.program.atoms(args)[producer.acc] == local(acc)).then_some((inner, args, producer))
+    }
+
+    // A nested walk preserves the incoming prefix only if each level
+    // appends. A reversed segment starts afresh and cannot do so.
+    fn appending(&mut self, inner: FnId) -> Option<Producer> {
+        let Some(producer) = self.producer(inner) else {
+            let nested = self.segments(inner)?;
+            return nested.forward.then_some(nested.outer);
+        };
+        if !producer.exact {
+            return None;
+        }
+        let p = &*self.program;
+        let input = walked(p, p.params(inner)[producer.list])?;
+        let arms = walk::top_match(p, p.function(inner).body()?)?.arms;
+        let [_, item] = walk::split_arms(p, arms, input.empty, input.push)?;
+        let Expr::Call(again, tail) = p.expr(item.body.tail) else {
+            return None;
+        };
+        let at = p.atoms(tail).get(producer.acc)?.0.index();
+        let push = walk::bound(
+            p,
+            item.body,
+            p.params(inner).len() + p.fields(item.ctor).len(),
+            at,
+        )?;
+        (again == inner && self.appends(push)).then_some(producer)
+    }
+
+    fn segment_end(&self, id: FnId, end: Body) -> Option<(Option<FnId>, usize)> {
         let p = &*self.program;
         let arity = p.params(id).len();
+        if let Expr::Atom(Atom(acc)) = p.expr(end.tail) {
+            return (end.bindings.is_empty() && acc.index() < arity).then_some((None, acc.index()));
+        }
         let Expr::Call(reverse, args) = p.expr(end.tail) else {
             return None;
         };
@@ -86,7 +158,7 @@ impl Fusion<'_> {
         if acc >= arity || onto != local(arity) || p.constructor_of(nil) != Some(output.empty) {
             return None;
         }
-        Some((reverse, acc))
+        Some((Some(reverse), acc))
     }
 
     fn segment(
@@ -123,7 +195,18 @@ impl Fusion<'_> {
         let Expr::Call(inner, args) = p.expr(*inner_call) else {
             return None;
         };
-        let producer = self.seeded(inner, body, base, |p, i| p.atoms(args)[i])?;
+        // A segment may itself concatenate segments. Each level has
+        // to start empty or we would discard its prefix.
+        let producer = self
+            .producer(inner)
+            .or_else(|| self.segments(inner).map(|s| s.outer))?;
+        self.empty_seed(
+            inner,
+            producer,
+            body,
+            base,
+            self.program.atoms(args)[producer.acc],
+        )?;
         Some((inner, args, producer))
     }
 
@@ -138,13 +221,11 @@ impl Fusion<'_> {
             return false;
         };
         let p = &*self.program;
-        let Some(seed) = walk::bound(p, body, base, call.written[s.outer.acc].0.index()) else {
-            return false;
-        };
-        let empty = crate::sequence::sequence(p, p.function(call.callee).result)
-            .unwrap()
-            .empty;
-        if p.constructor_of(seed) != Some(empty) || self.reads_after(body, base, level) != 1 {
+        if self
+            .empty_seed(call.callee, s.outer, body, base, call.written[s.outer.acc])
+            .is_none()
+            || self.reads_after(body, base, level) != 1
+        {
             return false;
         }
         let reader = p.bindings(body.bindings)[level + 1 - base..]
@@ -212,7 +293,7 @@ impl Fusion<'_> {
         let mut locals = pair.p_locals.clone();
         locals.extend((pair.arity..scope.level).map(local));
         let bindings = self.program.bindings(body.bindings).to_vec();
-        for &e in &bindings[..bindings.len() - 2] {
+        for &e in &bindings[..s.prefix] {
             locals.push(copy::expr(self.program, e, &locals, &mut scope, None));
         }
         let source = OriginalCall::mapped(s.inner, self.program.atoms(s.args), &locals);

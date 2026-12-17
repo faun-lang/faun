@@ -59,12 +59,18 @@ struct Offset {
 
 #[derive(Default)]
 pub(super) struct Coordinates {
+    explicit: Vec<Grid>,
+    minima: Vec<(Var, [Var; 2])>,
     divisions: Vec<Var>,
     remainders: Vec<Var>,
     forwards: Vec<(Var, Var)>,
 }
 
 impl Coordinates {
+    pub(super) fn minimum(&mut self, level: Var, a: Var, b: Var) {
+        self.minima.push((level, [a, b]));
+    }
+
     pub(super) fn record(&mut self, value: Var, definition: Option<Defined>) {
         match definition {
             Some(Defined::Operation(Operation::Div, ..)) => self.divisions.push(value),
@@ -77,16 +83,11 @@ impl Coordinates {
         self.forwards.push((value, source));
     }
 
-    pub(super) const fn has_pair(&self) -> bool {
-        !self.divisions.is_empty() && !self.remainders.is_empty()
-    }
-
-    pub(super) fn contains(&self, value: Var) -> bool {
-        self.divisions.binary_search(&value).is_ok()
-            || self.remainders.binary_search(&value).is_ok()
-    }
-
     pub(super) fn truncate(&mut self, level: Var) {
+        self.explicit
+            .truncate(self.explicit.partition_point(|g| g.index < level));
+        self.minima
+            .truncate(self.minima.partition_point(|&(value, _)| value < level));
         self.forwards
             .truncate(self.forwards.partition_point(|&(value, _)| value < level));
         self.divisions
@@ -145,6 +146,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     pub(super) fn below_product(&self, index: Var, product: Var) -> bool {
+        if let Some(r) = self.plan.extents.row(self.id, self.site)
+            && r.guard.is_none_or(|g| self.state.values[g].low > 0)
+            && self.flat(index, r.width, r.column, |row| {
+                self.within_padding(row, r.anchor, r.pad)
+            })
+        {
+            return true;
+        }
         let factors = self.plan.extents.at(self.id, self.site).or_else(|| {
             let Defined::Operation(Operation::Mul, first, second) =
                 self.defined[self.grid_source(product)]?
@@ -159,7 +168,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         [(first, second), (second, first)]
             .into_iter()
             .any(|(width, height)| {
-                self.flat(index, width, height)
+                self.flat(index, width, None, |row| self.difference(row, height) < 0)
                     || self
                         .grids()
                         .filter(|grid| self.grid_source(grid.width) == self.grid_source(width))
@@ -169,23 +178,89 @@ impl<D: Domain> FunctionWalk<'_, D> {
 
     // A position row * width + column is below height * width when
     // both coordinates are in range. The column test also excludes zero width.
-    fn flat(&self, index: Var, width: Var, height: Var) -> bool {
-        let Some(Defined::Operation(Operation::Add, a, b)) = self.defined[self.grid_source(index)]
-        else {
-            return false;
-        };
-        [(a, b), (b, a)].into_iter().any(|(base, column)| {
-            let Some(Defined::Operation(Operation::Mul, x, y)) =
-                self.defined[self.grid_source(base)]
-            else {
-                return false;
-            };
-            [(x, y), (y, x)].into_iter().any(|(row, stride)| {
-                self.grid_source(stride) == self.grid_source(width)
-                    && self.difference(row, height) < 0
-                    && self.difference(column, width) < 0
-            })
+    fn flat(
+        &self,
+        index: Var,
+        width: Var,
+        known_column: Option<Var>,
+        below: impl Fn(Var) -> bool,
+    ) -> bool {
+        let index = self.grid_source(index);
+        self.coordinates.explicit.iter().any(|grid| {
+            grid.index == index
+                && self.grid_source(grid.width) == self.grid_source(width)
+                && below(grid.row)
+                && (known_column == Some(grid.column) || self.column_below(grid.column, width))
         })
+    }
+
+    // A product traversal supplies the coordinates directly. Keep both
+    // possible strides until an extent or a guard identifies the width.
+    pub(super) fn record_index(&mut self, index: Var, definition: Option<Defined>) {
+        self.coordinates.record(index, definition);
+        let Some(Defined::Operation(Operation::Add, a, b)) = definition else {
+            return;
+        };
+        for (base, column) in [(a, b), (b, a)] {
+            if let Some(Defined::Operation(Operation::Mul, x, y)) =
+                self.defined[self.grid_source(base)]
+            {
+                for (row, width) in [(x, y), (y, x)] {
+                    self.coordinates.explicit.push(Grid {
+                        index,
+                        width,
+                        row,
+                        column,
+                    });
+                }
+            }
+        }
+    }
+
+    // Packed order relations can lose constant shifts. Natural subtraction
+    // never increases a row, even when it saturates at zero.
+    fn within_padding(&self, mut row: Var, anchor: Var, mut pad: u64) -> bool {
+        loop {
+            row = self.grid_source(row);
+            if self.difference(row, anchor) <= Bound::from(pad) {
+                return true;
+            }
+            match self.defined[row] {
+                Some(Defined::Operation(Operation::Monus, a, _)) => row = a,
+                Some(Defined::Operation(Operation::Add, a, b)) => {
+                    let Some((base, remaining)) =
+                        [(a, b), (b, a)].into_iter().find_map(|(base, n)| {
+                            Some((base, pad.checked_sub(self.state.values[n].high?)?))
+                        })
+                    else {
+                        return false;
+                    };
+                    row = base;
+                    pad = remaining;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn column_below(&self, column: Var, width: Var) -> bool {
+        if self.offset_below(column, 0, width) {
+            return true;
+        }
+        // min(x, width - n) is strictly below width for positive width
+        // and n. The subtraction alone only implies a non-strict bound.
+        self.state.values[width].low > 0
+            && self.coordinates.minima.iter().any(|&(v, args)| {
+                v == column
+                    && args.into_iter().any(|arg| {
+                        let Some(Defined::Operation(Operation::Monus, base, n)) = self.defined[arg]
+                        else {
+                            return false;
+                        };
+                        self.grid_source(base) == self.grid_source(width)
+                            && self.state.values[n].low > 0
+                    })
+            })
     }
 
     pub(super) fn quotient_below(&self, quotient: Var, height: Var) -> bool {
@@ -218,7 +293,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn grids(&self) -> impl Iterator<Item = Grid> + '_ {
-        self.coordinates.divisions.iter().filter_map(|&row| {
+        let explicit = self
+            .coordinates
+            .explicit
+            .iter()
+            .copied()
+            .filter(|g| self.column_below(g.column, g.width));
+        explicit.chain(self.coordinates.divisions.iter().filter_map(|&row| {
             let Some(Defined::Operation(Operation::Div, index, width)) = self.defined[row] else {
                 return None;
             };
@@ -232,7 +313,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 if self.grid_source(base) == index && self.grid_source(divisor) == width)
             })?;
             Some(Grid { index, width, row, column })
-        })
+        }))
     }
 
     fn neighbour_below(&self, index: Var, grid: Grid, height: Var) -> bool {

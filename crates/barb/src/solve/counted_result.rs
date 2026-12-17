@@ -113,6 +113,13 @@ impl Length {
             .unwrap_or(Bounds::ANY)
     }
 
+    pub(super) fn sum_arguments(&self) -> Option<[Var; 2]> {
+        let &[(a, 1), (b, 1)] = self.terms.as_slice() else {
+            return None;
+        };
+        (self.constant == 0).then_some([a, b])
+    }
+
     pub(super) fn equal_argument(&self, known: impl Fn(Var) -> Option<Bound>) -> Option<Var> {
         let mut offset = self.constant;
         let mut argument = None;
