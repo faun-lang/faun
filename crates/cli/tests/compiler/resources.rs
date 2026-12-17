@@ -92,10 +92,10 @@ fn diverging_branch_closes_file() {
 
          main! : Host => []
          main!(host) -> (
-           opened = host.files().open!(\"a.txt\", Overwrite)
+           opened = host.files.open!(\"a.txt\", Overwrite)
            opened is (
              Ok(file) then (
-               n = if host.args().len() > 1 then 3 else (
+               n = if host.args.len() > 1 then 3 else (
                  closed = file.close!()
                  host.exit!(2)
                )
@@ -124,7 +124,7 @@ fn if_closes_file_once() {
 
          main! : Host => []
          main!(host) -> (
-           ran = program!(host.files(), host.args().len())
+           ran = program!(host.files, host.args.len())
            host.exit!(if ran == Ok(1) then 0 else 1)
          )
 
@@ -155,11 +155,11 @@ fn fileless_value_needs_no_close() {
 
          main! : Host => []
          main!(host) -> (
-           opened = host.files().open!(\"a.txt\", Overwrite)
-           other = host.files().open!(\"b.txt\", Overwrite)
+           opened = host.files.open!(\"a.txt\", Overwrite)
+           other = host.files.open!(\"b.txt\", Overwrite)
            none = close_all!([])
            some = close_all!([other])
-           shut = shut!(opened, host.args().len() == 0)
+           shut = shut!(opened, host.args.len() == 0)
            host.exit!(U8.wrap(none + some + shut))
          )
 
@@ -199,8 +199,8 @@ fn consumes_record_fields() {
 
          main! : Host => []
          main!(host) -> (
-           a = host.files().open!(\"a.txt\", Overwrite)
-           b = host.files().open!(\"b.txt\", Overwrite)
+           a = host.files.open!(\"a.txt\", Overwrite)
+           b = host.files.open!(\"b.txt\", Overwrite)
            pair = {a, b, count: 3}
            wrote = done!(pair.a)
            closed = done!(pair.b)
@@ -253,13 +253,13 @@ fn lends_fake_to_generic() {
 
          main! : Host => []
          main!(host) -> (
-           opened = host.files().open!(\"log.txt\", Overwrite)
+           opened = host.files.open!(\"log.txt\", Overwrite)
            if opened is Ok(file) then logging!(host, Logged(file)) else host.exit!(2)
          )
 
          logging!(host, log) -> (
            a = say!(log, \"one \")
-           b = say!(host.stdout(), \"two\")
+           b = say!(host.stdout, \"two\")
            c = say!(log, \"three\")
            closed = log.close!()
            host.exit!(U8.wrap(closed))
@@ -285,7 +285,7 @@ fn rejects_zero_byte_name() {
 
          main! : Host => []
          main!(host) -> (
-           opened = host.files().open!(\"bad\\0name\", Overwrite)
+           opened = host.files.open!(\"bad\\0name\", Overwrite)
            status = shut!(opened)
            host.exit!(U8.wrap(status))
          )
@@ -317,7 +317,7 @@ fn pieces_into_closed_pipe_return_broken_pipe() {
 
          main! : Host => []
          main!(host) -> (
-           wrote = host.stdout().write_all_pieces!([\"one\".to_utf8(), \"two\".to_utf8()])
+           wrote = host.stdout.write_all_pieces!([\"one\".to_utf8(), \"two\".to_utf8()])
            host.exit!(if wrote == Err(BrokenPipe) then 0 else 1)
          )",
     );

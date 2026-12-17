@@ -1,7 +1,7 @@
 # This module provides `std.host` for an Arduino MKR WiFi 1010. The board
 # has no operating system, so there are no streams, files or arguments: a
 # program gets the board's light, its pins and a timer, and can sleep until
-# one of them has something to say. `host.bus()` is for the chip's other
+# one of them has something to say. `host.bus` is for the chip's other
 # devices, which a package can support with it.
 
 package {
@@ -13,33 +13,39 @@ package {
 import shared.types {dbg_hidden}
 import system {peek8!, peek16!, peek32!, poke8!, poke16!, poke32!, wait_interrupt!, exit!}
 
-export {Host, Led, Timer, Pins, Pin, Pull.*, Input, Output, Source.*, Bus}
+export {Host.*, Led, Timer, Pins.*, Pin, Pull.*, Input, Output, Source.*, Bus}
 
-# A program is `start!` of its `main!`, so what `main!` takes is said here. This is
-# not exported: whoever called it would have a `Host`.
+# A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
-start!(main!) -> main!(Host)
+start!(main!) -> main!(Host({
+  led: Led,
+  timer: Timer,
+  pins: Pins({
+    d0: Pin({port: port_a, number: 22, line: 6}),
+    d1: Pin({port: port_a, number: 23, line: 7}),
+    d4: Pin({port: port_b, number: 10, line: 10}),
+    d5: Pin({port: port_b, number: 11, line: 11}),
+    d7: Pin({port: port_a, number: 21, line: 5}),
+    d8: Pin({port: port_a, number: 16, line: 0}),
+    a1: Pin({port: port_b, number: 2, line: 2}),
+    a2: Pin({port: port_b, number: 3, line: 3}),
+  }),
+  bus: Bus,
+}))
 
-Host : [Host].(
+Host : {
+  # The orange light beside the 5V pin.
+  led: Led,
+  timer: Timer,
+  pins: Pins,
+  # The registers of the chip's devices, for what the rest of the host leaves
+  # out.
+  bus: Bus,
+}.(
   # Stop with `status` and restart the board in its loader, ready for the
   # next program. The status stays in memory, where a test reads it.
   exit! : (Host, U8) => []
   exit!(_, status) -> exit!(status)
-
-  # The orange light beside the 5V pin.
-  led : Host -> Led
-  led(_) -> Led
-
-  timer : Host -> Timer
-  timer(_) -> Timer
-
-  pins : Host -> Pins
-  pins(_) -> Pins
-
-  # The registers of the chip's devices, for what the rest of the host leaves
-  # out.
-  bus : Host -> Bus
-  bus(_) -> Bus
 
   # Sleep until one of `sources` is ready, and return what it was given. Of
   # several that are ready, the first in the list returns. A change that
@@ -89,31 +95,16 @@ Timer : [Timer].(
 
 # The pins a program can use, by the names printed beside them. Their
 # signals are 3.3 volts, and 5 volts on one damages the board.
-Pins : [Pins].(
-  d0 : Pins -> Pin
-  d0(_) -> Pin({port: port_a, number: 22, line: 6})
-
-  d1 : Pins -> Pin
-  d1(_) -> Pin({port: port_a, number: 23, line: 7})
-
-  d4 : Pins -> Pin
-  d4(_) -> Pin({port: port_b, number: 10, line: 10})
-
-  d5 : Pins -> Pin
-  d5(_) -> Pin({port: port_b, number: 11, line: 11})
-
-  d7 : Pins -> Pin
-  d7(_) -> Pin({port: port_a, number: 21, line: 5})
-
-  d8 : Pins -> Pin
-  d8(_) -> Pin({port: port_a, number: 16, line: 0})
-
-  a1 : Pins -> Pin
-  a1(_) -> Pin({port: port_b, number: 2, line: 2})
-
-  a2 : Pins -> Pin
-  a2(_) -> Pin({port: port_b, number: 3, line: 3})
-)
+Pins : {
+  d0: Pin,
+  d1: Pin,
+  d4: Pin,
+  d5: Pin,
+  d7: Pin,
+  d8: Pin,
+  a1: Pin,
+  a2: Pin,
+}
 
 # A pin is read or driven once it is made an input or an output. Each pin
 # here has an interrupt line of its own, so any of them can be waited for

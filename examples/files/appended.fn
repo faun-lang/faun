@@ -41,7 +41,7 @@ read_rest!(file, bytes) -> (
 
 main! : Host => []
 main!(host) -> (
-  wrote = appended!(host.files())
+  wrote = appended!(host.files)
   host.println!("${wrote}")
   host.exit!(0)
 )

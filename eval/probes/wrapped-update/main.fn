@@ -15,7 +15,7 @@ step(scheduler, n) -> step(
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_utf8(host.args().get(1).ok_or([])).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   s = step(Scheduler({queued: 0, held: 3, names: []}), n)
   host.println!("${s.queued} ${s.held} ${s.names.len()}")
   host.exit!(0)

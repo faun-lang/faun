@@ -15,57 +15,49 @@ import entropy {Entropy.*}
 import clocks {WallClock.*, Monotonic.*}
 import system {argument_count, argument, exit!}
 
-export {Host, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
+export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
-# A program is `start!` of its `main!`, so what `main!` takes is said here. This is
-# not exported: whoever called it would have a `Host`.
+# A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
-start!(main!) -> main!(Host)
+start!(main!) -> main!(Host({
+  args: arguments(argument_count({}), argument),
+  argument_count: argument_count({}),
+  stdin: Stdin,
+  stdout: Stdout,
+  stderr: Stderr,
+  files: Files,
+  entropy: Entropy,
+  monotonic: Monotonic,
+  wall_clock: WallClock,
+}))
 
-Host : [Host].(
+Host : {
   # The arguments the program was run with, its own name first.
-  args : Host -> List(List(U8))
-  args(_) -> arguments(argument_count({}), argument)
-
-  # How many there are, which needs none of them to be text.
-  argument_count : Host -> Nat
-  argument_count(_) -> argument_count({})
-
+  args: List(List(U8)),
+  # How many there are. Reading it builds none of them.
+  argument_count: Nat,
+  stdin: Stdin,
+  stdout: Stdout,
+  stderr: Stderr,
+  # The files beneath where the program runs.
+  files: Files,
+  # Cryptographically secure random bytes.
+  entropy: Entropy,
+  # The monotonic clock: moments to measure between, never the time of day.
+  monotonic: Monotonic,
+  # The wall clock: the moment it is now, as anyone anywhere would agree
+  # on it, to read the date and time of day from.
+  wall_clock: WallClock,
+}.(
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) => []
   exit!(_, status) -> exit!(status)
 
-  stdin : Host -> Stdin
-  stdin(_) -> Stdin
-
-  stdout : Host -> Stdout
-  stdout(_) -> Stdout
-
-  stderr : Host -> Stderr
-  stderr(_) -> Stderr
-
-  # The files beneath where the program runs.
-  files : Host -> Files
-  files(_) -> Files
-
-  # Cryptographically secure random bytes.
-  entropy : Host -> Entropy
-  entropy(_) -> Entropy
-
-  # The monotonic clock: moments to measure between, never the time of day.
-  monotonic : Host -> Monotonic
-  monotonic(_) -> Monotonic
-
-  # The wall clock: the moment it is now, as anyone anywhere would agree
-  # on it, to read the date and time of day from.
-  wall_clock : Host -> WallClock
-  wall_clock(_) -> WallClock
-
   # `text` on standard output, all of it.
   print! : (Host, Str) => Result({}, WriteError)
   print!(host, text) -> (
-    wrote = host.stdout().write_all!(text.to_utf8())
+    wrote = host.stdout.write_all!(text.to_utf8())
     wrote.map_ok(|_| {})
   )
 
@@ -85,7 +77,7 @@ Host : [Host].(
   # that must finish with another status writes its own `main!`.
   run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
   run!(host, app) -> (
-    status = finish!(host.stdout(), app({args: host.args()}))
+    status = finish!(host.stdout, app({args: host.args}))
     host.exit!(status)
   )
 
@@ -95,8 +87,8 @@ Host : [Host].(
   # standard error, and the app is not run.
   run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => [] where Printable(a)
   run_stdin!(host, app) -> (
-    input = host.stdin().read_to_end!()
-    status = serve_stdin!(host.stdout(), host.stderr(), input, host.args(), app)
+    input = host.stdin.read_to_end!()
+    status = serve_stdin!(host.stdout, host.stderr, input, host.args, app)
     host.exit!(status)
   )
 )

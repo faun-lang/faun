@@ -13,7 +13,7 @@ pending. Only that module can call them.
 
 ## Other devices
 
-`host.bus()` is for what the host module leaves out. It reads and writes the
+`host.bus` is for what the host module leaves out. It reads and writes the
 registers of the chip's devices, so support for one, such as a serial port, can
 be an ordinary package that `main!` passes the bus.
 

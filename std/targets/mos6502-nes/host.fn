@@ -14,33 +14,31 @@ package {
 import shared.types {dbg_hidden}
 import system {peek!, poke!, frame_shown!, exit!}
 
-export {Host, Ppu, Pad, Buttons, Bus}
+export {Host.*, Ppu, Pad, Buttons, Bus}
 
-# A program is `start!` of its `main!`, so what `main!` takes is said here. This is
-# not exported: whoever called it would have a `Host`.
+# A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
-start!(main!) -> main!(Host)
+start!(main!) -> main!(Host({
+  ppu: Ppu,
+  pad: Pad,
+  bus: Bus,
+}))
 
-Host : [Host].(
+Host : {
+  # The picture.
+  ppu: Ppu,
+  # The first controller.
+  pad: Pad,
+  # The console's registers, for what the rest of the host leaves out, such
+  # as sound.
+  bus: Bus,
+}.(
   # Stop with `status`, which a console has nowhere to hand: the picture
   # stays as it was, and the status is kept where a debugger or a test
   # reads it. A game never asks this; a test of one does, to say how it
   # went.
   exit! : (Host, U8) => []
   exit!(_, status) -> exit!(status)
-
-  # The picture.
-  ppu : Host -> Ppu
-  ppu(_) -> Ppu
-
-  # The first controller.
-  pad : Host -> Pad
-  pad(_) -> Pad
-
-  # The console's registers, for what the rest of the host leaves out, such
-  # as sound.
-  bus : Host -> Bus
-  bus(_) -> Bus
 )
 
 # The picture: the sprites, their pictures and the colours.

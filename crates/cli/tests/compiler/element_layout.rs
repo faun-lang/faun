@@ -29,7 +29,7 @@ const SYMBOLS: &str = r#"
     ))
 
     main!(host) -> (
-      n = 200 + host.args().len()
+      n = 200 + host.args.len()
       symbols = gather(n, 1, [])
       changed = [Literal(9)].concat(symbols).set(3, Match(258, 32768))
       pairs = List.range(n).map(|i| (i * 7 % 4, i * 37 % 300)).sort()
@@ -78,7 +78,7 @@ fn write_gathering_program(
     main!(host) -> (
       symbols = gather(1000000, 1, [])
       printed = host.println!("${{symbols.fold(0, |total, symbol| {weighed})}}")
-      waited = host.stdin().read!(1)
+      waited = host.stdin.read!(1)
       host.exit!(if symbols.len() == 1000000 & symbols.get(999999).is_ok() then 0 else 1)
     )
 "#
@@ -181,7 +181,7 @@ const APART: &str = r#"
     large(n) -> List.repeat(n * n * n * n * n * n * n * n * n * n * n * n, n)
 
     main!(host) -> (
-      n = 40 + host.args().len()
+      n = 40 + host.args.len()
       a = small(n)
       b = large(n)
       printed = host.println!("${a.fold(0, |s, x| s + x)} ${a.get(n / 2)} ${b.fold(0, |s, x| s + x)} ${b.get(n / 2)}")
@@ -197,7 +197,7 @@ const PAIRS_APART: &str = r#"
     large(n) -> [n * n * n * n * n * n * n * n * n * n * n * n]
 
     main!(host) -> (
-      n = 40 + host.args().len()
+      n = 40 + host.args.len()
       (a, b) = List.range(n).fold((1, 2), |(a, b), i| ((a * 5 + b + i) % 16, (b + 3) % 16))
       (c, d) = List.range(n).fold((2, 1), |(c, d), i| (c * 3 + d, d * 2 + i))
       e = small(n)
@@ -263,7 +263,7 @@ const PAIR_AFTER_NEVER: &str = r#"
     ends([*_, last]) -> (last, last * 1000)
 
     main!(host) -> (
-      n = 40 + host.args().len()
+      n = 40 + host.args.len()
       e = small(n)
       f = large(n)
       (a, b) = ends(e)

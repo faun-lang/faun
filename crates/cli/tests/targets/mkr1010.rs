@@ -82,9 +82,9 @@ fn waits_keep_changes_and_return_each_once() {
         )
 
         main!(host) -> (
-          first = host.pins().a2().input!(Down)
-          second = host.pins().d1().input!(Up)
-          host.timer().sleep_ms!(20)
+          first = host.pins.a2.input!(Down)
+          second = host.pins.d1.input!(Up)
+          host.timer.sleep_ms!(20)
           seen = waits!(host, first, second, 2, 0)
           host.exit!(U8.wrap(seen))
         )",
@@ -122,15 +122,15 @@ const PULL: &str = "import std.host {Pull.*, Source.*}
     )
 
     main!(host) -> (
-      pins = host.pins()
-      a = tried!(host, pins.d0())
-      b = tried!(host, pins.d1())
-      c = tried!(host, pins.d4())
-      d = tried!(host, pins.d5())
-      e = tried!(host, pins.d7())
-      f = tried!(host, pins.d8())
-      g = tried!(host, pins.a1())
-      h = tried!(host, pins.a2())
+      pins = host.pins
+      a = tried!(host, pins.d0)
+      b = tried!(host, pins.d1)
+      c = tried!(host, pins.d4)
+      d = tried!(host, pins.d5)
+      e = tried!(host, pins.d7)
+      f = tried!(host, pins.d8)
+      g = tried!(host, pins.a1)
+      h = tried!(host, pins.a2)
       host.exit!(U8.wrap(115 + a + b + c + d + e + f + g + h))
     )";
 
@@ -149,7 +149,7 @@ fn exits_with_computed_status() {
         )
 
         main!(host) -> (
-          steps = collatz!(host.timer(), 27, 0)
+          steps = collatz!(host.timer, 27, 0)
           host.exit!(U8.wrap(steps.to_nat()))
         )",
     );
@@ -171,7 +171,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         )
 
         main!(host) -> (
-          squares = build!(host.timer(), 100, [])
+          squares = build!(host.timer, 100, [])
           kept = squares.map(|n| n + 1).filter(|n| n % 3 == 0)
           host.exit!(U8.wrap(kept.sum() + squares.reverse().len()))
         )",
@@ -189,7 +189,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         )
 
         main!(host) -> (
-          out = shift!(host.timer(), 33, start)
+          out = shift!(host.timer, 33, start)
           total = out.fold(0, |acc, b| (acc * 31 + b.to_nat()) % 251)
           host.exit!(U8.wrap(total))
         )",
@@ -203,7 +203,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         )
 
         main!(host) -> (
-          text = say!(host.timer(), 30, \"x\")
+          text = say!(host.timer, 30, \"x\")
           host.exit!(U8.wrap(text.to_utf8().map(|b| b.to_nat()).sum()))
         )",
     ),
@@ -217,7 +217,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         )
 
         main!(host) -> (
-          big = fact!(host.timer(), 60, 1)
+          big = fact!(host.timer, 60, 1)
           host.exit!(U8.wrap(big.to_str().to_utf8().map(|b| b.to_nat() - 48).sum()))
         )",
     ),
@@ -232,7 +232,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         )
 
         main!(host) -> (
-          kept = turn!(host.timer(), 3000, [])
+          kept = turn!(host.timer, 3000, [])
           host.exit!(U8.wrap(kept.map(|row| row.sum()).sum()))
         )",
     ),
@@ -246,7 +246,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
         )
 
         main!(host) -> (
-          kept = more!(host.timer(), 100000, [])
+          kept = more!(host.timer, 100000, [])
           host.exit!(U8.wrap(kept.sum()))
         )",
     ),
@@ -286,8 +286,8 @@ fn bus_reaches_only_devices() {
     let package = Package::new(
         "mkr1010-bus",
         "main!(host) -> (
-          host.bus().write32!(0x01004408, 0x100000)
-          host.bus().write32!(0x01004418, 0x100000)
+          host.bus.write32!(0x01004408, 0x100000)
+          host.bus.write32!(0x01004418, 0x100000)
           host.exit!(7)
         )",
     );

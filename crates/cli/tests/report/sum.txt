@@ -35,4 +35,5 @@ events
   result can be built in the region of parameter 2
 
 Destination calls
-start main! calling events at line 21 of sum.fn: result may build in a region owned here, reset after generated expression 129
+start main! calling events at line 21 of sum.fn: result may build in a region owned here, reset after generated expression 174
+arguments_from calling bytes_from at line 13 of arguments.fn: result is carried across a recursive call

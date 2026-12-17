@@ -1,14 +1,14 @@
 # What an operating-system host provides beyond streams: the
-# generator, the monotonic clock and the wall clock, each method's type
-# spelled out.
+# generator, the monotonic clock and the wall clock, each field's and
+# method's type spelled out.
 
 import std.host {Host, Entropy, Monotonic, Instant, WallClock, EntropyError}
 
 host_entropy : Host -> Entropy
-host_entropy(host) -> host.entropy()
+host_entropy(host) -> host.entropy
 
 host_monotonic : Host -> Monotonic
-host_monotonic(host) -> host.monotonic()
+host_monotonic(host) -> host.monotonic
 
 entropy_bytes! : (Entropy, Nat) => Result(List(U8), EntropyError)
 entropy_bytes!(entropy, count) -> entropy.bytes!(count)
@@ -23,7 +23,7 @@ monotonic_sleep! : (Monotonic, Duration) => {}
 monotonic_sleep!(clock, duration) -> clock.sleep!(duration)
 
 host_wall_clock : Host -> WallClock
-host_wall_clock(host) -> host.wall_clock()
+host_wall_clock(host) -> host.wall_clock
 
 wall_clock_now! : WallClock => Timestamp
 wall_clock_now!(clock) -> clock.now!()

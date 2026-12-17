@@ -10,7 +10,7 @@ fn census_keeps_stdout_and_balances_a_growing_list() {
         "census",
         r#"
     main!(host) -> (
-        Nat.from_utf8(host.args().get(1).ok_or([])) is Ok(n) else return host.exit!(2)
+        Nat.from_utf8(host.args.get(1).ok_or([])) is Ok(n) else return host.exit!(2)
         values = n.times([], |xs| xs.append(xs.len() % 251))
         host.println!("${values.len()} ${values.last().ok_or(0)}")
         host.exit!(0)
@@ -43,7 +43,7 @@ fn code_counts_bulk_bytes_and_skips_the_continuation_on_early_exit() {
         "code",
         r#"
         main!(host) -> (
-            host.args().get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(0)
+            host.args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(0)
             bytes = List.repeat(U8.wrap(n), n)
             sum = bytes.fold(0, |total, byte| total + byte.to_nat())
             if sum != n * U8.wrap(n).to_nat() return host.exit!(1)
@@ -91,7 +91,7 @@ fn a_fold_stops_at_the_first_decisive_element() {
           Ok(n) then (if x == '!' then Err(x) else Ok(n + 1))
         ))
         main!(host) -> (
-          read = host.stdin().read_to_end!()
+          read = host.stdin.read_to_end!()
           bytes = read.ok_or([])
           found = bytes.fold(False, |seen, x| seen | x == '!')
           host.println!(found.to_str())
@@ -118,7 +118,7 @@ fn a_fused_range_stops_at_the_first_decisive_element() {
         "range-search",
         r"
         main!(host) -> (
-          host.args().get(1).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          host.args.get(1).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
           found = List.range(8192).fold(False, |seen, x| seen | x == at)
           answer = List.range(8192).fold(Ok(0), |state, x| state is (
             Err(e) then Err(e)
@@ -146,8 +146,8 @@ fn a_decisive_update_needs_no_next_element() {
         Search : [Looking, Hit(Nat), Past]
 
         main!(host) -> (
-          host.args().get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
-          host.args().get(2).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          host.args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+          host.args.get(2).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
           found = List.range(n).filter(|x| x < 8).fold(True, |ok, x| ok & x != at)
           answer = List.range(n).filter(|x| x < 8).fold(Looking, |state, x| state is (
             Hit(i) then Hit(i)
@@ -180,7 +180,7 @@ fn distinct_continuing_states_survive_until_the_exit() {
         State : [Start, Pending, Found(Nat)]
 
         main!(host) -> (
-          host.args().get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+          host.args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
           answer = List.range(n).filter(|x| x < 8).fold(Start, |state, x| state is (
             Start then (if x == 6 then Pending else Start)
             Pending then (if x == 7 then Found(x) else Start)
@@ -216,7 +216,7 @@ fn a_search_and_a_sum_still_share_their_producer() {
         "shared-search",
         r"
         main!(host) -> (
-          host.args().get(1).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          host.args.get(1).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
           xs = List.range(8192).map(|n| (n * 7) % 8192)
           found = xs.fold(False, |seen, x| seen | x == at)
           host.println!(found.to_str())

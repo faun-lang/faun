@@ -15,7 +15,7 @@ const FOUND: &str = r#"
     Fault = [Bad, Worse(Nat)]
 
     main!(host) -> (
-      n = Nat.from_utf8(host.args().get(1).ok_or([])).ok_or(7)
+      n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
       v125 = List.repeat(False, 0).is_empty()
       v140 = (
         b143 = U8.wrap(2)
@@ -40,28 +40,28 @@ const EVERY_LIST: &str = r#"
     import std.host {File, Mode.*}
 
     main!(host) -> (
-      n = host.args().len()
+      n = host.args.len()
       turned = U8.wrap(65).rotate_left(n * 8)
       built = List.range(n + 2).map(|i| turned + U8.wrap(i))
       plain = List.range(n + 2).map(|i| U8.wrap(i + 97))
       empty = if n > 50 then [turned] else []
       fixed = if n > 50 then [turned] else [66, 67]
-      read = host.stdin().read_to_end!() is (
+      read = host.stdin.read_to_end!() is (
         Ok(bytes) then bytes
         Err(_) then []
       )
       name = Str.from_utf8(built.append(turned)).ok_or("none")
-      opened = host.files().open!(name, Read) is (
+      opened = host.files.open!(name, Read) is (
         Ok(file) then closed!(file)
         Err(_) then "absent"
       )
-      _ = host.stdout().write!([turned, 10])
-      _ = host.stdout().write!(built.append(10))
-      _ = host.stdout().write!(plain.append(10))
-      _ = host.stdout().write!(empty.append(10))
-      _ = host.stdout().write!(fixed.append(10))
-      _ = host.stdout().write!(built.drop(1).take(2).append(10))
-      _ = host.stdout().write!(read.concat(built).append(10))
+      _ = host.stdout.write!([turned, 10])
+      _ = host.stdout.write!(built.append(10))
+      _ = host.stdout.write!(plain.append(10))
+      _ = host.stdout.write!(empty.append(10))
+      _ = host.stdout.write!(fixed.append(10))
+      _ = host.stdout.write!(built.drop(1).take(2).append(10))
+      _ = host.stdout.write!(read.concat(built).append(10))
       host.println!("${name} ${opened}")
       host.exit!(0)
     )
@@ -77,10 +77,10 @@ const EVERY_LIST: &str = r#"
 /// only the exit status says which byte was read.
 const READ_ONLY: &str = r"
     main!(host) -> (
-      n = host.argument_count()
+      n = host.argument_count
       turned = U8.wrap(2).rotate_right(n)
       appended = if n > 5 then List.range(n).map(|_| turned) else []
-      read = host.stdin().read_to_end!() is (
+      read = host.stdin.read_to_end!() is (
         Ok(bytes) then bytes.concat(appended)
         Err(_) then appended
       )
@@ -189,7 +189,7 @@ fn only_unit_steps_can_skip_to_the_first_matching_byte() {
         index(['!', *_], at) -> at
         index([_, *rest], at) -> index(rest, at + 1)
         main!(host) -> (
-          text = host.stdin().read_to_end!()
+          text = host.stdin.read_to_end!()
           host.println!("${index(text.ok_or([]), 7)}")
           host.exit!(0)
         )
@@ -224,7 +224,7 @@ fn singleton_bytes_survive_validation_and_a_decimal_suffix() {
           "${first}${rest.len()}${show(rest)}"
         )
         main!(host) -> (
-          bytes = host.stdin().read_to_end!()
+          bytes = host.stdin.read_to_end!()
           host.print!(show(bytes.ok_or([])))
           host.exit!(0)
         )

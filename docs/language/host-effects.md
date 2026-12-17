@@ -10,9 +10,21 @@ shape, and the contracts still to come, are owned by the
 
 ## The host is the target's
 
-- **`Host` is an ordinary type.** The target's package keeps its
-  constructor, so a program cannot build one. The language has no notion of
-  a capability beyond that.
+- **`Host` is an ordinary record type, exported open.** Its fields are the
+  program's capabilities and the data fixed when it starts, and its `!`
+  methods are effects on the whole program, such as `exit!`.
+- **What a program is handed is a field, and what it does is a `!`
+  method.** `host.stdout` and `host.args` are fields, and
+  `host.stdout.write!(bytes)` and `host.exit!(0)` are methods. A capability
+  reached from another, such as a board's pin, is a field too:
+  `host.pins.d0.output!()`.
+- **No capability type is exported with its constructors.** Each, such as
+  `Stdout` or `Files`, keeps its constructor in the target's package, so a
+  program cannot create one, and a `Host` a program builds contains only
+  capabilities it already held. A host exports open only `Host`, records of
+  capabilities such as the board's `Pins`, and plain data such as `Mode`. A
+  test checks each target's export list. The language has no notion of a
+  capability beyond that.
 - **A host is divided into narrower values.** A program passes a library
   only the part it needs.
 - **A target defines its host's API.** A program uses the methods it needs
@@ -21,7 +33,7 @@ shape, and the contracts still to come, are owned by the
   calls it there is rejected at compile time.
 - **What hosts share has one type on every host that has it.** The shared
   surface is in tiers, and `crates/cli/tests/host-surface/` writes every
-  method's type for each tier. Each target is checked against the tiers it
+  field's and method's type for each tier. Each target is checked against the tiers it
   implements.
 - **A resource is an opaque type that the host defines** for external state
   with identity: a file, a socket, a GPU buffer. An effect on one may
@@ -56,10 +68,11 @@ where:
 ### Why does the compiler have no rule about `Host`?
 
 A program is the host's `start!` of its `main!`, and `start!` says in Faun
-what a `main!` is passed. It is not exported, since whoever called it would
-have a `Host`. A private constructor makes `Host` unforgeable. So authority
-needs no feature of its own, and a target can pass its `main!` something
-different without a change to the compiler.
+what a `main!` is passed: it builds the `Host` once, from capabilities only
+the target's package can create. A private constructor makes each
+capability unforgeable. So authority needs no feature of its own, and a
+target can pass its `main!` something different without a change to the
+compiler.
 
 The compiler does know `dbg`, which writes although it is pure, and the
 printing methods, whose results a program may ignore without a warning.
@@ -116,6 +129,12 @@ implementation in the target may call a dynamic library and use pointers,
 ABI layouts and callbacks. So Metal, Vulkan or Win32 can be supported
 without bringing C's pointers, aliasing and lifetimes into a program. The
 cost is that every library needs a wrapper before a program can use it.
+
+## History
+
+- **2026-12-17:** `Host` became a record exported open, whose capabilities
+  and arguments are fields. Before, it was a sealed token and each was a
+  method, `host.stdout()`.
 
 ## Related
 

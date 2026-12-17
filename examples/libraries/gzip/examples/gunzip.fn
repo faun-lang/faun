@@ -34,26 +34,26 @@ text(Err(Missing)) -> "-"
 
 main! : Host => []
 main!(host) -> (
-  list = host.args().drop(1).map(|arg| Str.from_utf8(arg).ok_or("")) is (
+  list = host.args.drop(1).map(|arg| Str.from_utf8(arg).ok_or("")) is (
     [] then False
     ["--list"] then True
     _ return (
-      _ = host.stderr().write_all!("${usage}\n".to_utf8())
+      _ = host.stderr.write_all!("${usage}\n".to_utf8())
       host.exit!(2)
     )
   )
-  read = host.stdin().read_to_end!()
+  read = host.stdin.read_to_end!()
   read is Ok(input) else return host.exit!(1)
   found = members(input) is (
     Ok(found) then found
     Err(why) return (
-      _ = host.stderr().write_all!("gunzip: ${why}\n".to_utf8())
+      _ = host.stderr.write_all!("gunzip: ${why}\n".to_utf8())
       host.exit!(1)
     )
   )
   output = if list then found.map(|member| listing(member).to_utf8()).flatten()
     else found.map(.data).flatten()
-  wrote = host.stdout().write_all!(output)
+  wrote = host.stdout.write_all!(output)
   host.exit!(if wrote.is_ok() then 0 else 1)
 )
 

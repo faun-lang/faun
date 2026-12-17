@@ -11,7 +11,7 @@ weight(amount) -> (
 )
 
 main!(host) -> (
-  count = host.argument_count()
+  count = host.argument_count
   weights = List.range(count + 1).map(weight)
   row = weights.reverse().get(count / 2).ok_or({amount: 0, unit: "kg"})
   host.println!("${row.amount} ${row.unit}")
