@@ -78,6 +78,7 @@ U16 : Nat.(
 
   # Returns the word as decimal text, with no leading zeros.
   to_str : U16 -> Str
+  to_str(U16(value)) -> value.to_str()
 
   # Computes the bitwise and of two words, setting each bit that both have.
   #

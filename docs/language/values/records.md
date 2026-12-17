@@ -30,6 +30,10 @@ builders.
   module, a sealed type's fields cannot be read, copied by an update, or
   taken apart by a pattern. Its module exports methods for what callers
   need, such as a getter `count(c) -> c.count`, called as `p.count()`.
+- **A wrapper's record is read through it.** `Point : {x: Nat, y: Nat}`
+  is `Point : [Point({x: Nat, y: Nat})]`, so `p.x` reads the field of
+  either. A type of one constructor named otherwise, or of more than one
+  field, is not a wrapper, and its value is taken apart by a pattern.
 - **A field read `r.name`** in an unsigned definition is a bound, met by
   any value with the field: a record with any other fields, or a declared
   type whose record has it, where the module that wrote the read sees that
@@ -197,6 +201,8 @@ could be added later if getters pile up.
   update.
 - **2026-12-16:** a field read stopped falling back to a method of one
   parameter, so `r.name` reads only a field.
+- **2026-12-17:** `T : [T({x: Nat})]` came to read its fields through,
+  as `T : {x: Nat}` does, since the two are one declaration.
 
 ## Related
 
