@@ -4617,6 +4617,15 @@ impl Lowering<'_> {
                 self.test_equal(left.byte(0), right.byte(0));
                 Cc::Equal
             }
+            Relation::Less if self.compares_back(left.byte(0), right.byte(0)) => {
+                // Below is above the other way round: carry without equal.
+                let no = self.asm.label();
+                self.compare_byte(right.byte(0), left.byte(0));
+                self.asm.branch(Cc::Equal, no);
+                self.asm.branch(Cc::Carry, yes);
+                self.asm.bind(no);
+                return;
+            }
             Relation::Less => {
                 self.compare_byte(left.byte(0), right.byte(0));
                 Cc::NoCarry
@@ -4626,6 +4635,13 @@ impl Lowering<'_> {
             }
         };
         self.asm.branch(cc, yes);
+    }
+
+    /// Whether a byte comparison is cheaper the other way round: the right
+    /// byte is in A, and the left would be loaded over it, where comparing
+    /// A with the left byte reads both where they are.
+    const fn compares_back(&self, left: ByteOperand, right: ByteOperand) -> bool {
+        self.asm.needs_load(left) && !self.asm.is_in_x(left) && !self.asm.needs_load(right)
     }
 
     fn branch_if_holds(
@@ -4683,6 +4699,16 @@ impl Lowering<'_> {
                     self.test_equal(left.byte(1), right.byte(1));
                     self.asm.branch(Cc::NotEqual, no);
                 }
+            }
+            Relation::Less
+                if left.byte(1) == right.byte(1)
+                    && self.compares_back(left.byte(0), right.byte(0)) =>
+            {
+                // Not below is not above the other way round: no carry, or
+                // equal.
+                self.compare_byte(right.byte(0), left.byte(0));
+                self.asm.branch(Cc::NoCarry, no);
+                self.asm.branch(Cc::Equal, no);
             }
             Relation::Less if left.byte(1) == right.byte(1) => {
                 self.compare_byte(left.byte(0), right.byte(0));
