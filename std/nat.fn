@@ -26,6 +26,14 @@ Nat : [Zero, Succ(Nat)].(
   to_nat(n) -> n
   expect Nat.to_nat(3) == 3
 
+  # Returns the natural as an integer.
+  #
+  # It lets code generic over anything with a `to_int`, such as a word's
+  # `wrap`, take a `Nat`. See also `Int.of_nat`.
+  to_int : Nat -> Int
+  to_int(n) -> Int.of_nat(n)
+  expect Nat.to_int(3) == 3
+
   # Widens a `U8` to a `Nat`, keeping its value.
   #
   # Widening never wraps. See also `U8.wrap`, which narrows.

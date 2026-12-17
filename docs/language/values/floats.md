@@ -27,6 +27,14 @@ conversion whose name says whether it may round
   round. `F64.from_nat(2.pow(53) + 1)` is `Err(Inexact)`, and
   `F64.round_of_nat(2.pow(53) + 1)` is `2^53`.
 
+One float becomes the other by the same names. `F64.of_f32` is exact,
+since every `F32` is an `F64`, and `F64.from_f32` is it in an `Ok`.
+`F32.round_of_f64` rounds to the nearest `F32`, ties to even: a value too
+large becomes an infinity of its sign, one too small a zero of its sign,
+and the NaN stays the NaN. `F32.from_f64` returns `Err(Inexact)` where it
+would round, so `F32.from_f64(0.1)` is `Err(Inexact)` and
+`F32.from_f64(0.5)` is `Ok(0.5)`.
+
 ## The contract
 
 Every exported operation keeps these rules. `examples/floats/` checks each
@@ -93,7 +101,10 @@ too. x86-64, AArch64 and wasm32 emit the machine's instruction for a
 recognized call, and constant folding uses the compiler's host arithmetic.
 ARMv6-M and the 6502 run the definitions, as does every unrecognized
 operation: `of_decimal`, the other conversions and the text. Each of those
-costs thousands of instructions.
+costs thousands of instructions. No conversion between `F32` and `F64` is
+recognized, though x86-64, AArch64 and wasm32 have an instruction for each:
+every target runs the definition, which rounds once on naturals, so the
+result is the same bits everywhere.
 
 `fma` has an instruction on fewer machines. AArch64 emits `fmadd`. An
 x86-64 program is built for x86-64-v3 unless `--level` names another, so it
@@ -236,6 +247,9 @@ and the definition elsewhere.
   `F64.of_nat`, `of_int` and `of_u64`, rounded. They became `round_of_*`,
   and `F64` gained `round_of_u32` to match `F32`. Every remaining `of_*` is
   exact.
+- **2026-12-16:** a float became the other float only through text. `F64`
+  gained `of_f32` and `from_f32`, and `F32` gained `round_of_f64` and
+  `from_f64`.
 
 ## Related
 

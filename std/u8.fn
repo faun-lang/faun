@@ -4,6 +4,7 @@
 # String syntax can construct the private wrapper directly.
 
 import hasher {Hasher}
+import int {Pos, NegSucc}
 
 export {U8}
 
@@ -16,21 +17,31 @@ U8 : Nat.(
   # Returns the value modulo 2^8, its low 8 bits, without checking that
   # it fits.
   #
-  # It takes any value with a `to_nat`, so it narrows a wider word as well as a
-  # `Nat`. See also `from_nat`, which rejects a natural that does not fit.
-  wrap : a -> U8 where a.to_nat : a -> Nat
-  wrap(value) -> U8(value.to_nat() % 256)
+  # It takes any value with a `to_int`, so it narrows a `Nat`, an `Int` or a
+  # wider word. The reduction is modular, so `-1` gives the largest word. See
+  # also `from_nat`, which rejects a natural that does not fit.
+  wrap : a -> U8 where a.to_int : a -> Int
+  wrap(value) -> U8(residue(value.to_int()))
   expect U8.wrap(300) == 44
   expect U8.wrap(U64.wrap(0x1ff)) == 0xff
   expect U8.wrap(256) == 0
   expect U8.wrap(U16.wrap(0x1234)) == 0x34
   expect U8.wrap(U32.wrap(0x12345678)) == 0x78
   expect U8.wrap(True) == 1 & U8.wrap(False) == 0
+  expect U8.wrap(-1) == 255
+  expect U8.wrap(-256) == 0 & U8.wrap(-257) == 255
 
   # Returns the word's value as a natural.
   to_nat : U8 -> Nat
   to_nat(U8(value)) -> value
   expect U8.wrap(200).to_nat() == 200
+
+  # Returns the word's value as an integer.
+  #
+  # It lets `wrap` take a word.
+  to_int : U8 -> Int
+  to_int(U8(value)) -> Int.of_nat(value)
+  expect U8.wrap(200).to_int() == 200
 
   # Adds two words, wrapping modulo 2^8.
   add : (U8, U8) -> U8
@@ -355,3 +366,9 @@ u8_checked([byte, *rest], value) -> (
   if rest.all(.is_digit()) then Err(TooBig)
   else Err(Malformed)
 )
+
+# The integer modulo 2^8. `NegSucc(n)` is `-(n + 1)`. Matching the
+# constructors, not `Int.mod`, leaves a natural's `wrap` one remainder.
+residue : Int -> Nat
+residue(Pos(n)) -> n % 256
+residue(NegSucc(n)) -> 255 - n % 256
