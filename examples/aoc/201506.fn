@@ -50,8 +50,8 @@ adjust_brightness(brightness, TurnOff) -> brightness - 1
 adjust_brightness(brightness, Toggle) -> brightness + 2
 
 inside : (Nat, Nat, Area) -> Bool
-inside(x, y, area) -> area.left <= x & x <= area.right
-  & area.top <= y & y <= area.bottom
+inside(x, y, area) -> area.left <= x & x <= area.right &
+  area.top <= y & y <= area.bottom
 
 # One light's part-1 contribution: fold the instructions over a Bool.
 lit_cell : (List(Instruction), Nat, Nat) -> Nat

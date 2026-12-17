@@ -39,8 +39,6 @@ listed! {
         /// token that can begin one, outside a splice and every bracket but
         /// `.(` and a plain `(`.
         LineEnd,
-        /// A line beginning `-` with space after it continues the line before.
-        LeadingMinus,
         /// A line beginning `if` continues the line before where items are
         /// written, or where that line has an `if` with no `else` or `return`.
         LeadingIf,
@@ -177,7 +175,9 @@ impl Kind {
 
     /// A line beginning with one of these continues the one before, because
     /// no line begins with it, and a closing bracket ends the line inside it,
-    /// so a block's `)` may sit on its own line.
+    /// so a block's `)` may sit on its own line. An infix operator is not
+    /// one: a line continues only past an operator at its end, so `-b` or
+    /// `|x| …` beginning a line begins an expression.
     const fn can_continue_line(self) -> bool {
         matches!(
             self,
@@ -193,21 +193,6 @@ impl Kind {
                 | Self::Arrow
                 | Self::FatArrow
                 | Self::Eq
-                | Self::EqEq
-                | Self::Ne
-                | Self::Lt
-                | Self::Le
-                | Self::Gt
-                | Self::Ge
-                | Self::Shl
-                | Self::Shr
-                | Self::Plus
-                | Self::Star
-                | Self::Slash
-                | Self::Percent
-                | Self::Amp
-                | Self::Bar
-                | Self::Caret
                 | Self::KwWhere
                 | Self::KwThen
                 | Self::KwElse
@@ -519,7 +504,6 @@ impl Lexer<'_> {
                     && operand()
                     && !kind.can_continue_line()
             }
-            Context::LeadingMinus => self.space_after(),
             Context::LeadingIf => items || bracket == Some(Bracket::Lines(Choice::Unfinished)),
             Context::Splice => self.in_splice,
         }
@@ -536,7 +520,6 @@ impl Lexer<'_> {
     /// condition. An `if … return …` line is whole.
     fn is_line_end_before(&self, kind: Kind) -> bool {
         self.holds(Context::LineEnd, kind)
-            && !(kind == Kind::Minus && self.holds(Context::LeadingMinus, kind))
             && !(kind == Kind::KwIf && self.holds(Context::LeadingIf, kind))
     }
 
@@ -863,7 +846,7 @@ mod tests {
     }
 
     #[test]
-    fn context_rules_are_the_listed_nine() {
+    fn context_rules_are_the_listed_eight() {
         let names: Vec<String> = Context::ALL
             .iter()
             .map(|rule| format!("{rule:?}"))
@@ -877,7 +860,6 @@ mod tests {
                 "Spacing",
                 "EffectMark",
                 "LineEnd",
-                "LeadingMinus",
                 "LeadingIf",
                 "Splice"
             ],
@@ -1047,8 +1029,14 @@ mod tests {
         assert_eq!(kinds("a # note\n\n\nb")[..3], [Ident, Newline, Ident]);
         assert_eq!(kinds("a ->\nb"), [Ident, Arrow, Ident, Kind::Eof]);
         assert_eq!(kinds("a\n  .b"), [Ident, Dot, Ident, Kind::Eof]);
-        assert_eq!(kinds("a\n- b"), [Ident, Minus, Ident, Kind::Eof]);
+        assert_eq!(kinds("a -\nb"), [Ident, Minus, Ident, Kind::Eof]);
         assert_eq!(kinds("a\n-b"), [Ident, Newline, Minus, Ident, Kind::Eof]);
+        assert_eq!(
+            kinds("a\n- b"),
+            [Ident, Newline, Kind::Apart, Ident, Kind::Eof]
+        );
+        assert_eq!(kinds("a ==\nb"), [Ident, Kind::EqEq, Ident, Kind::Eof]);
+        assert_eq!(kinds("a\n== b")[..3], [Ident, Newline, Kind::Apart]);
         assert_eq!(
             kinds("f(a,\nb)"),
             [
@@ -1112,7 +1100,8 @@ mod tests {
             ("[-4, -5]", 1, Minus),
             ("!ready", 0, Bang),
             ("! ready", 0, Apart),
-            ("a\n  - b", 1, Minus),
+            ("a -\n  b", 1, Minus),
+            ("a\n  - b", 2, Apart),
             ("a\n  -b", 2, Minus),
             ("a * b", 1, Star),
             ("[a, *rest]", 3, Star),
@@ -1156,8 +1145,8 @@ mod tests {
             ("a<-1", &[Ident, Lt, Minus, Number]),
             ("a -> b", &[Ident, Arrow, Ident]),
             ("a ->> b", &[Ident, Arrow, Gt, Ident]),
-            ("a\n  << b", &[Ident, Shl, Ident]),
-            ("a\n  >> b", &[Ident, Shr, Ident]),
+            ("a <<\n  b", &[Ident, Shl, Ident]),
+            ("a >>\n  b", &[Ident, Shr, Ident]),
         ] {
             let mut expected = expected.to_vec();
             expected.push(Kind::Eof);

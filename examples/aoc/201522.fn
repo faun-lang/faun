@@ -184,14 +184,14 @@ easy = {damage: 8, drain: 0}
 # The statement's first fight: 10 hit points and 250 mana against a boss of
 # 13 and 8. Poison, then a missile, and the poison finishes the boss on its
 # own turn, with the wizard at 2 hit points and 24 mana.
-expect play(begin(10, 250, 13), [Poison, Missile], easy)
-  == Won({spent: 226, boss: 0, hit_points: 2, mana: 24, shield: 0, poison: 3, recharge: 0})
+expect play(begin(10, 250, 13), [Poison, Missile], easy) ==
+  Won({spent: 226, boss: 0, hit_points: 2, mana: 24, shield: 0, poison: 3, recharge: 0})
 expect cheapest(begin(10, 250, 13), easy) == Ok(226)
 
 # The second: a boss of 14. Recharge, shield, drain, poison and a missile;
 # the wizard ends at 1 hit point, with 114 mana left of what recharge gave.
-expect play(begin(10, 250, 14), [Recharge, Shield, Drain, Poison, Missile], easy)
-  == Won({spent: 641, boss: 0, hit_points: 1, mana: 114, shield: 0, poison: 3, recharge: 0})
+expect play(begin(10, 250, 14), [Recharge, Shield, Drain, Poison, Missile], easy) ==
+  Won({spent: 641, boss: 0, hit_points: 1, mana: 114, shield: 0, poison: 3, recharge: 0})
 expect (
   won = cheapest(begin(10, 250, 14), easy)
   won.is_ok() & won.ok_or(0) <= 641
@@ -200,8 +200,8 @@ expect (
 # Midway through the second fight, as the statement shows it: after
 # recharge and shield and the boss's second blow, the wizard has 1 hit
 # point and 211 mana, the shield turning 8 damage into 1.
-expect play(begin(10, 250, 14), [Recharge, Shield], easy)
-  == Going({spent: 342, boss: 14, hit_points: 1, mana: 211, shield: 5, poison: 0, recharge: 2})
+expect play(begin(10, 250, 14), [Recharge, Shield], easy) ==
+  Going({spent: 342, boss: 14, hit_points: 1, mana: 211, shield: 5, poison: 0, recharge: 2})
 
 # Armor never cuts a blow below one, and an effect can be recast on the
 # turn it wears off, as its tick comes before the cast.

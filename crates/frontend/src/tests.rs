@@ -140,7 +140,7 @@ fn preserves_block_statement_order() {
 
 #[test]
 fn continues_multiline_expressions() {
-    let (tree, written) = body("f(x) ->\n  x\n    .g()\n    + 1 *\n    2\n");
+    let (tree, written) = body("f(x) ->\n  x\n    .g() +\n    1 *\n    2\n");
     assert!(matches!(
         tree[written].kind,
         ExprKind::Binary {
@@ -745,9 +745,9 @@ fn suggests_xor_groupings() {
     );
     let error = parse("f(a, b, c, d) -> a | b & c ^ d").unwrap_err();
     assert_eq!(error.advice.help, ["write `(b & c) ^ d` or `b & (c ^ d)`"]);
-    let error = parse("f(a, b, c) -> a & b\n  ^ c").unwrap_err();
+    let error = parse("f(a, b, c) -> a & b ^\n  c").unwrap_err();
     assert!(error.message.contains("needs parentheses"), "{error}");
-    assert_eq!((error.line, error.column), (2, 3), "{error}");
+    assert_eq!((error.line, error.column), (1, 21), "{error}");
 }
 
 /// `&` binds tighter than `|` without parentheses, and each of `&`, `|`
@@ -809,8 +809,8 @@ fn combines_comparisons_with_connectives() {
         "f(x, y, z) -> ((x ^ y) | z) == x",
         "f(a, b, c) -> a ^ (b | c) ^ (a & b)",
         "f(a, b, c) -> a &\n  b |\n  c",
-        "f(a, b, c) -> a\n  ^ b\n  ^ c",
-        "f(a, b, c) -> (a ^ b)\n  | c",
+        "f(a, b, c) -> a ^\n  b ^\n  c",
+        "f(a, b, c) -> (a ^ b) |\n  c",
     ] {
         parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
@@ -930,16 +930,16 @@ fn suggests_shift_groupings() {
         let error = parse(source).unwrap_err();
         assert_eq!(error.advice.help, [help], "{source}");
     }
-    let error = parse("f(x, y) -> x\n  << 8\n  | y").unwrap_err();
+    let error = parse("f(x, y) -> x <<\n  8 |\n  y").unwrap_err();
     assert!(
         error
             .message
             .starts_with("`<<` beside `|` needs parentheses"),
         "{error}"
     );
-    assert_eq!((error.line, error.column), (3, 3), "{error}");
-    let error = parse("f(x, y) -> x & y\n  << 8").unwrap_err();
-    assert_eq!((error.line, error.column), (2, 3), "{error}");
+    assert_eq!((error.line, error.column), (2, 5), "{error}");
+    let error = parse("f(x, y) -> x & y <<\n  8").unwrap_err();
+    assert_eq!((error.line, error.column), (1, 18), "{error}");
 }
 
 const SHIFTS_BESIDE_COMPARISONS: [&str; 13] = [
@@ -955,7 +955,7 @@ const SHIFTS_BESIDE_COMPARISONS: [&str; 13] = [
     "f(x, y) -> (x << 8) | y",
     "f(x, y) -> ((x << 8) | y) >> 4 == (x + 1) << 2",
     "f(x, y) -> x.shift_left(3) == x << 3",
-    "f(x, y) -> x\n  << 3\n  == y",
+    "f(x, y) -> x <<\n  3 ==\n  y",
 ];
 
 /// A shift binds tighter than a comparison and looser than a call or a
@@ -1064,13 +1064,9 @@ fn validates_lambdas_and_list_rests() {
 /// `==name` compares a part, so an arm cannot begin with one, and the
 /// message says how to compare the whole value.
 #[test]
-fn rejects_equality_at_arm_start() {
-    let error = parse("f(n) -> n is (\n  0 then 1\n  ==limit then 2\n  _ then 3\n)").unwrap_err();
-    assert!(
-        error.message.contains("cannot compare the whole value"),
-        "{error}"
-    );
-    assert!(parse("f(n) -> n is (\n  0 then 1\n    == 2\n  _ then 3\n)").is_ok());
+fn reads_equality_at_arm_start_as_an_arm() {
+    assert!(parse("f(n) -> n is (\n  0 then 1\n  ==limit then 2\n  _ then 3\n)").is_ok());
+    assert!(parse("f(n) -> n is (\n  0 then 1 ==\n    2\n  _ then 3\n)").is_ok());
 }
 
 /// A body leaves only by a leaving line, whose `else` is followed by a

@@ -287,8 +287,8 @@ position_in(index, mask, at, tag, slots, key) -> (
 expect (
   slots = [Filled(1, 0), Removed, Filled(2, 0), Filled(3, 0)]
   index = [0x22, 0x23, 0x24, 0, 0, 0, 0, 0x11]
-  position_in(index, 7, 7, 0x20, slots, 3) == Ok(3)
-    & position_in(index, 7, 7, 0x20, slots, 4) == Err(Missing)
+  position_in(index, 7, 7, 0x20, slots, 3) == Ok(3) &
+    position_in(index, 7, 7, 0x20, slots, 4) == Err(Missing)
 )
 
 # The first free place from the one the key's hash names.

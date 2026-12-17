@@ -404,14 +404,14 @@ expect (
   header = [0x1f, 0x8b, 8, 2, 0, 0, 0, 0, 0, 3]
   (a, b, _, _) = crc32(header).le_bytes()
   rest = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-  decompress(header.concat([a, b]).concat(rest)) == Ok([])
-    & decompress(header.concat([a ^ 1, b]).concat(rest)) == Err(HeaderChecksumMismatch)
+  decompress(header.concat([a, b]).concat(rest)) == Ok([]) &
+    decompress(header.concat([a ^ 1, b]).concat(rest)) == Err(HeaderChecksumMismatch)
 )
 
 # Every input at every level reads back, and as one file when joined.
 expect (
   inputs = [[], "a".to_utf8(), List.range(1000).map(|i| U8.wrap(i * i % 251)), List.repeat(U8.wrap(7), 600)]
   file = [0, 1, 6, 9].flat_map(|n| inputs.map(|input| compress(input, Level.of_nat(n)))).flatten()
-  [0, 1, 6, 9].all(|n| inputs.all(|input| decompress(compress(input, Level.of_nat(n))) == Ok(input)))
-    & decompress(file) == Ok(inputs.flatten().concat(inputs.flatten()).concat(inputs.flatten()).concat(inputs.flatten()))
+  [0, 1, 6, 9].all(|n| inputs.all(|input| decompress(compress(input, Level.of_nat(n))) == Ok(input))) &
+    decompress(file) == Ok(inputs.flatten().concat(inputs.flatten()).concat(inputs.flatten()).concat(inputs.flatten()))
 )

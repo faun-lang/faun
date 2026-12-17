@@ -80,14 +80,14 @@ main!(host) -> (
   host.exit!(if wrote.is_ok() then 0 else 1)
 )
 
-expect options_of(["-9", "--unfiltered"], {level: Level.default, filter: Adaptive})
-  == Ok({level: Level.best, filter: Unfiltered})
+expect options_of(["-9", "--unfiltered"], {level: Level.default, filter: Adaptive}) ==
+  Ok({level: Level.best, filter: Unfiltered})
 expect options_of(["-x"], {level: Level.default, filter: Adaptive}) == Err(Usage)
 
 expect (
   pam = "P7\nWIDTH 2\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n".to_utf8().concat([1, 2, 3, 4, 5, 6])
   image = image_of(pam)
-  image.map_ok(|i| (i.color(), i.pixels())) == Ok((Rgb, [1, 2, 3, 4, 5, 6]))
-    & image.map_ok(|i| decode(encode_with(i, {level: Level.default, filter: Adaptive})) == Ok(i)) == Ok(True)
+  image.map_ok(|i| (i.color(), i.pixels())) == Ok((Rgb, [1, 2, 3, 4, 5, 6])) &
+    image.map_ok(|i| decode(encode_with(i, {level: Level.default, filter: Adaptive})) == Ok(i)) == Ok(True)
 )
 expect image_of("P6\n".to_utf8()) == Err(NotPam)

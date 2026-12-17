@@ -374,8 +374,8 @@ fn three_positions_shift_in_index_order() {
         app(input) -> List.range(input.stdin.len()).fold(0, |sum, n| (
           xs = List.range(n + 2).map(|i| i + 1)
           List.range(n).fold(sum, |s, i|
-            s + xs.get(i + 2).ok_or(0) * 3
-              + xs.get(i).ok_or(0) + xs.get(i + 1).ok_or(0) * 2
+            s + xs.get(i + 2).ok_or(0) * 3 +
+              xs.get(i).ok_or(0) + xs.get(i + 1).ok_or(0) * 2
           )
         )).to_str()
         ",

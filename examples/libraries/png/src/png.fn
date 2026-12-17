@@ -225,8 +225,8 @@ read_info(file) -> (
   (info, _) = read_header(file)?
   Ok(info)
 )
-expect read_info(built(ihdr(2, 1, 2), [[0, 1, 2, 3, 4, 5, 6]]))
-  == Ok({width: 2, height: 1, color_type: Rgb, depth: 8, interlaced: False})
+expect read_info(built(ihdr(2, 1, 2), [[0, 1, 2, 3, 4, 5, 6]])) ==
+  Ok({width: 2, height: 1, color_type: Rgb, depth: 8, interlaced: False})
 
 # The header, and where the chunk after IHDR starts.
 read_header : List(U8) -> Result((Info, Nat), PngError)
@@ -616,8 +616,8 @@ expect (
   plain = built(header, [[0, 1, 0]])
   with_palette = plain.take(33).concat(palette).concat(plain.drop(33))
   see_through = plain.take(33).concat(palette).concat(chunk("tRNS", [128])).concat(plain.drop(33))
-  decoded(with_palette) == Ok((Rgb, [40, 50, 60, 10, 20, 30]))
-    & decoded(see_through) == Ok((Rgba, [40, 50, 60, 255, 10, 20, 30, 128]))
+  decoded(with_palette) == Ok((Rgb, [40, 50, 60, 10, 20, 30])) &
+    decoded(see_through) == Ok((Rgba, [40, 50, 60, 255, 10, 20, 30, 128]))
 )
 expect (
   plain = built(ihdr(2, 1, 0), [[0, 7, 9]])
@@ -639,9 +639,9 @@ expect (
 # A chunk no decoder may skip, and a CRC-32 a bit off.
 expect (
   file = built(ihdr(1, 1, 0), [[0, 0]])
-  decode(file.take(33).concat(chunk("QQQQ", [])).concat(file.drop(33))) == Err(UnknownCriticalChunk("QQQQ"))
-    & decode(file.take(33).concat(chunk("qqQQ", [1])).concat(file.drop(33))).is_ok()
-    & decode(file.set(32, file.get(32).ok_or(0) ^ 1)) == Err(ChecksumMismatch)
+  decode(file.take(33).concat(chunk("QQQQ", [])).concat(file.drop(33))) == Err(UnknownCriticalChunk("QQQQ")) &
+    decode(file.take(33).concat(chunk("qqQQ", [1])).concat(file.drop(33))).is_ok() &
+    decode(file.set(32, file.get(32).ok_or(0) ^ 1)) == Err(ChecksumMismatch)
 )
 
 # --- Encoding ---
@@ -785,8 +785,8 @@ expect (
   filters = [Adaptive, Unfiltered, Sub, Up, Average, Paeth]
   List.map2(images, codes, |image, code| image.map_ok(|image| (
     file = encode(image)
-    file.get(25) == Ok(code)
-      & [Level.none, Level.fastest, Level.best].all(|level| filters.all(|filter|
+    file.get(25) == Ok(code) &
+      [Level.none, Level.fastest, Level.best].all(|level| filters.all(|filter|
         decode(encode_with(image, {level, filter})) == Ok(image)))
   )) == Ok(True)).all(|held| held)
 )
