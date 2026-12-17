@@ -73,7 +73,7 @@ pub(super) fn for_inlining(
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
     callers: &[usize],
-) -> super::solve::CallBounds {
+) -> Vec<Vec<Bounds>> {
     let numeric = super::numeric::extract(program, recognised, assumed);
     super::solve::solve_calls::<Intervals<true, true>>(&numeric, callers)
 }
