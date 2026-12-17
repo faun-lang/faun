@@ -1,5 +1,6 @@
 import shared.types {Instant.*}
-import system {clock!, sleep!, outcome, is_passing}
+import system {clock!, sleep!}
+import calls {outcome, is_passing}
 
 export {WallClock.*, Monotonic.*}
 

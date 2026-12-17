@@ -1,0 +1,93 @@
+# What WASI's answers mean, and what is made of the calls `system` declares:
+# everything here is Faun.
+
+import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
+import system {Handle.*, Stream.*}
+
+export {Handle, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, path, flags, rights, open_error, read_error, write_error, close_error}
+
+input : Stream
+input = Stream(0)
+
+output : Stream
+output = Stream(1)
+
+errors : Stream
+errors = Stream(2)
+
+# No error is more than 4095, so an answer that near the top of a word is one.
+outcome : Nat -> Result(Nat, Nat)
+outcome(answer) -> if answer < 4294963201 then Ok(answer) else Err(4294967295 - (answer - 1))
+
+# What an answer opened, where the system answered one by opening something.
+opened : Nat -> Result(Handle, Nat)
+opened(answer) -> handled(outcome(answer))
+
+handled : Result(Nat, Nat) -> Result(Handle, Nat)
+handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
+handled(Err(code)) -> Err(code)
+
+# The most bytes one read asks for.
+longest_read : Nat
+longest_read = 65536
+
+# The most one read onto a list asks for.
+longest_append : Nat
+longest_append = 2147479552
+
+# A name as WASI reads it, to its length. The runner may read a zero byte as
+# ending it, so none may be in it.
+path : Str -> Result(List(U8), OpenError)
+path(name) -> if name.to_utf8().contains(0) then Err(Other(28)) else Ok(name.to_utf8())
+
+# Whether an error says only to ask again: a signal came first, or the name was
+# moving.
+is_passing : Nat -> Bool
+is_passing(code) -> code == 27 | code == 6
+
+# WASI's `path_open` flags for each mode, with its descriptor flags above
+# the low byte. WASI starts no programs, so nothing need be kept from one.
+flags : Mode -> Nat
+flags(Read) -> 0
+flags(Overwrite) -> 9
+flags(Append) -> 257
+flags(CreateNew) -> 5
+flags(Edit) -> 0
+flags(Load) -> 1
+
+# What may be done with what a mode opens, as WASI's rights: read it, or
+# write it, or both.
+rights : Mode -> Nat
+rights(Read) -> 2097190
+rights(Overwrite) -> 6291829
+rights(Append) -> 6291829
+rights(CreateNew) -> 6291829
+rights(_) -> 6291831
+
+open_error : Nat -> OpenError
+open_error(2) -> Denied
+open_error(19) -> NoSpace
+open_error(20) -> AlreadyExists
+open_error(31) -> IsADirectory
+open_error(44) -> NotFound
+open_error(51) -> NoSpace
+open_error(54) -> NotADirectory
+open_error(58) -> Unsupported
+open_error(63) -> Denied
+open_error(76) -> Escapes
+open_error(code) -> Other(code)
+
+read_error : Nat -> ReadError
+read_error(31) -> IsADirectory
+read_error(code) -> Other(code)
+
+write_error : Nat -> WriteError
+write_error(19) -> NoSpace
+write_error(51) -> NoSpace
+write_error(64) -> BrokenPipe
+write_error(code) -> Other(code)
+
+close_error : Nat -> CloseError
+close_error(19) -> NoSpace
+close_error(51) -> NoSpace
+close_error(code) -> Other(code)
