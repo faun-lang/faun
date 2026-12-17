@@ -6,7 +6,7 @@ package {}
 import std.host {Host}
 
 total : Nat -> F64
-total(n) -> List.range(n).fold(0.0, |sum, i| sum + 1.0 / F64.of_nat(i * (i + 1) / 2 + 1))
+total(n) -> List.range(n).fold(0.0, |sum, i| sum + 1.0 / F64.round_of_nat(i * (i + 1) / 2 + 1))
 
 main! : Host => []
 main!(host) -> (

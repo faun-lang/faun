@@ -11,11 +11,18 @@ are the nearest counterpart. Where Faun differs, this note says why.
 Name a conversion by the source or destination type, unless the caller is
 choosing a particular way to lose information:
 
-- **`T.of_x(x) -> T`** builds a `T` from an `x`, always: `Int.of_nat`. Use
-  it for exact conversions. Some floating-point `of_*` conversions round.
+- **`T.of_x(x) -> T`** builds a `T` from an `x`, exactly and always:
+  `Int.of_nat`, `F64.of_u32`. The one exception is a float's `of_decimal`,
+  the hook a numeral with a point calls, which rounds as the numeral does
+  ([floats](../values/floats.md)).
+- **`T.round_of_x(x) -> T`** builds a `T` from an `x`, always, rounding to
+  the nearest `T` with ties to even: `F64.round_of_nat`. A value too large
+  for the float becomes infinity. The prefix marks the rounding, as
+  `checked_` marks an operator's checked version, and keeps the source
+  beside the argument: `F64.round_of_nat(n)`.
 - **`T.from_x(x) -> Result(T, …)`** builds a `T` from an `x` where one
-  fits: `U8.from_nat`. Use it when a value must fit. It returns an `Err`
-  that says why, and does not wrap or round.
+  fits exactly: `U8.from_nat`, `F64.from_nat`. Use it when a value must
+  fit. It returns an `Err` that says why, and does not wrap or round.
 - **`t.to_x() -> X`** is an `X` from a `t`: `to_str`, `to_nat`. A new
   numeric `to_*` preserves the numeric value.
 - **`T.wrap(x)`** is deliberate modular reduction, not clamping, rounding
@@ -38,6 +45,12 @@ one. So a conversion's name is an interface that a type opts into.
 - **Offer the checked `from_x` beside an `of_x` that cannot fail.** The two
   are redundant for a caller who knows the type. `from_x` is what generic
   code can require of every type, narrow or not.
+- **Offer `round_of_x` at every float whenever any float may round from
+  `x`,** so generic code can require `where a.round_of_nat : Nat -> a` of
+  either float. `F32` and `F64` both have `round_of_nat`, `round_of_int`,
+  `round_of_u32` and `round_of_u64`, though `F64.round_of_u32` is exact. A
+  source that is exact at every float, such as `U8` or `U16`, gets only
+  `of_x`.
 - **Where the conversion cannot fail, return an empty error,** `Result(T,
   [])`. The signature then says that it never rejects, as `Int.from_nat`'s
   does.
@@ -149,9 +162,14 @@ represented. `fma(a, b, c)` rounds once, unlike `a * b + c`.
 
 ## Open questions
 
-- **How to name existing rounded conversions.** The word types have `wrap`
-  for modular conversions. Float rounding is a separate policy, and the
-  names for `F64.of_nat` and similar functions are open.
 - **Whether `Str.is_ascii` and `Str.is_utf8` should remain** beside
   `Str.from_ascii(bytes).is_ok()`. Compare the generated code size of both
   forms on small targets such as the 6502 first.
+
+## History
+
+- **2026-12-16:** the integer-to-float conversions that can round were
+  `F32.of_nat`, `of_int`, `of_u32` and `of_u64`, and `F64.of_nat`,
+  `of_int` and `of_u64`, so an `of_` could round. They became
+  `round_of_*`, offered at both floats for every source either may round,
+  and `of_` became exact.
