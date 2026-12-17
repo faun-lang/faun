@@ -121,7 +121,7 @@ fn globals_bytes(program: &Program) -> Result<u32, String> {
 /// # Errors
 /// Reports a program too large for the board.
 pub(crate) fn image(program: &Program) -> Result<Vec<u8>, String> {
-    let mut generated = generate(program)?;
+    let mut generated = generate(program, crate::system::ROUTINES)?;
     let memory = Memory::new(program, generated.stack)?;
     let handlers = handlers(&mut generated, globals_bytes(program)?);
     let laid = generated.asm.lay_out(&[handlers.start, handlers.fault]);
