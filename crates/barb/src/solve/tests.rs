@@ -77,6 +77,7 @@ impl Terms {
                 sequence: None,
             },
             float: None,
+            count: None,
             exit: CallExit::Returns,
         }))
     }
@@ -1051,6 +1052,7 @@ fn reversing_lists_never_built() -> Numeric {
             sequence: Some(SequenceOperation::ReverseOnto),
         },
         float: None,
+        count: None,
         exit: CallExit::Returns,
     }));
     let again = terms.call(1, vec![3, 4], None);

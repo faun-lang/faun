@@ -69,6 +69,18 @@ pub struct BitCount {
 }
 
 impl BitCount {
+    // Leading zeros decrease monotonically until the input wraps at
+    // the word width. Neither of the other counts has this property.
+    pub(crate) fn bounds(self, input: crate::Bounds) -> Option<crate::Bounds> {
+        if self.count != Count::LeadingZeros || input.is_nothing() || input.width()? > self.bits {
+            return None;
+        }
+        Some(crate::Bounds {
+            low: self.calculate(input.high?),
+            high: Some(self.calculate(input.low)),
+        })
+    }
+
     /// What it answers for `value`, read at its width.
     #[must_use]
     pub fn calculate(self, value: u64) -> u64 {

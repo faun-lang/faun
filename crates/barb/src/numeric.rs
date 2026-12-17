@@ -130,6 +130,7 @@ pub(super) struct Call {
     pub args: Vec<Var>,
     pub recognition: CallRecognition,
     pub float: Option<FloatBounds>,
+    pub count: Option<crate::BitCount>,
     pub exit: CallExit,
 }
 
@@ -675,6 +676,7 @@ impl Reading<'_> {
                 sequence: self.recognised.sequences[called.index()],
             },
             float: self.float_bounds(called),
+            count: self.recognised.counts[called.index()],
             exit: if self.program.ctors(function.result).is_empty() {
                 CallExit::Diverges
             } else {
