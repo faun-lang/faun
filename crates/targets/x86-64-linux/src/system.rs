@@ -443,7 +443,7 @@ fn handle_stack_fault(out: &mut Emitter) {
 
 pub(crate) fn number(routine: &str) -> Option<u64> {
     match routine {
-        "argument_count" => Some(ARGUMENT_COUNT),
+        "argument_count!" => Some(ARGUMENT_COUNT),
         "argument_array" => Some(ARGUMENT_ARRAY),
         "signal_mask!" => Some(SIGNAL_MASK),
         "remap" => Some(REMAP),

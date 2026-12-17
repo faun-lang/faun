@@ -1,7 +1,7 @@
 error: effect `println!` needs its own line
- --> an_effect_in_a_block_on_the_right_of_an_and_stands_on_a_line_of_its_own.fn:6:15
+ --> an_effect_in_a_block_on_the_right_of_an_and_stands_on_a_line_of_its_own.fn:7:15
   |
-6 |     printed = host.println!("the right side ran")
+7 |     printed = host.println!("the right side ran")
   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this call is in a block inside an expression
   |
   = note: an expression can skip a block, as on the right of `&` or `|`

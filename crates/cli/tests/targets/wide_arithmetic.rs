@@ -73,7 +73,8 @@ fn folding_program() -> Package {
             "import std.host {{Host}}\n\n\
              main! : Host => []\n\
              main!(host) -> (\n  \
-             n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)\n  \
+             args = host.args!()\n  \
+             n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)\n  \
              list = List.range(n)\n\
              {}  \
              host.println!(\"{}\")\n  \
@@ -252,8 +253,9 @@ fn operations_program() -> Package {
              )\n\n\
              main! : Host => []\n\
              main!(host) -> (\n  \
-             s = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)\n  \
-             values = host.args.drop(2).map(|bytes| U64.wrap(Nat.from_utf8(bytes).ok_or(0)))\n  \
+             args = host.args!()\n  \
+             s = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)\n  \
+             values = args.drop(2).map(|bytes| U64.wrap(Nat.from_utf8(bytes).ok_or(0)))\n  \
              rows = values.flat_map(|a| values.map(|b| row(a, b, s)))\n  \
              host.println!(rows.join(\"\\n\"))\n  \
              host.exit!(0)\n\

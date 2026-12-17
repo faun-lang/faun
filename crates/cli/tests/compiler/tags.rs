@@ -260,7 +260,10 @@ const RUNNING: &[Program] = &[
          code(Err(B)) -> 60
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(code(wide(host.args.len() - 1)) + code(wide(7))))",
+         main!(host) -> (
+           args = host.args!()
+           host.exit!(U8.wrap(code(wide(args.len() - 1)) + code(wide(7))))
+         )",
         expected: 57,
     },
     Program {

@@ -92,7 +92,8 @@ const WRITTEN: &[(&str, &str, i32)] = &[
          finish!(host, False, _) -> host.exit!(0)
          main! : Host => []
          main!(host) -> (
-           count = host.argument_count
+           wrote = host.stdout.write!([])
+           count = wrote.ok_or(0) + 1
            finish!(host, below(count, 2), count)
          )",
         2,
@@ -110,7 +111,8 @@ const WRITTEN: &[(&str, &str, i32)] = &[
          finish!(host, False, _) -> host.exit!(7)
          main! : Host => []
          main!(host) -> (
-           count = host.argument_count
+           wrote = host.stdout.write!([])
+           count = wrote.ok_or(0) + 1
            finish!(host, below(count, 1), count)
          )",
         7,
@@ -193,7 +195,9 @@ const COLUMNS_SAME: &str = columns!("rank(cmp(3, 3))");
 const COLUMNS_MORE: &str = columns!("rank(cmp(3, 1))");
 
 /// Runtime arithmetic: the count cannot fold, and the guard is what makes
-/// what follows fit even on the smallest target.
+/// what follows fit even on the smallest target. The count is one more than
+/// what standard output took of an empty write: one when the program runs,
+/// and nothing a compiler knows, with nothing allocated to learn it.
 macro_rules! arithmetic {
     ($expected:literal) => {
         concat!(
@@ -215,7 +219,8 @@ macro_rules! arithmetic {
              )
              main! : Host => []
              main!(host) -> (
-               count = host.argument_count
+               wrote = host.stdout.write!([])
+               count = wrote.ok_or(0) + 1
                finish!(host, below(count, 2), count)
              )"
         )
@@ -246,7 +251,8 @@ macro_rules! listed {
              small(Succ(_)) -> 1
              main! : Host => []
              main!(host) -> (
-               n = 4 + small(host.argument_count)
+               args = host.args!()
+               n = 4 + small(args.len())
                xs = [0, 1, 2, 3, n - 1]
                host.exit!(U8.wrap(",
             $expected,
@@ -313,7 +319,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count % 4
+           args = host.args!()
+           n = args.len() % 4
            symbols = [Literal(U8.wrap(n + 6))].concat([Match(n + 257, n + 32767), Literal(200)]).append(Match(3, 1))
            changed = symbols.set(2, Match(258, 32768)).reverse()
            same = symbols.reverse().reverse() == symbols & symbols != changed
@@ -331,7 +338,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           x = U16.wrap(host.argument_count * 1000 + 300)
+           args = host.args!()
+           x = U16.wrap(args.len() * 1000 + 300)
            host.exit!(U8.wrap((x.shift_right(9) & 0x7f).to_nat()))
          )",
         &[1],
@@ -364,7 +372,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           bits = 0x4008000000000000 + host.argument_count - 1
+           args = host.args!()
+           bits = 0x4008000000000000 + args.len() - 1
            field = bits / 0x10000000000000 % 2048
            host.exit!(U8.wrap(add(classify(field, bits % 0x10000000000000)) % 251))
          )",
@@ -383,7 +392,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count
+           args = host.args!()
+           n = args.len()
            answer = if n > 1 then 99 else (
              more = n + 4
              count(more)
@@ -405,7 +415,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count
+           args = host.args!()
+           n = args.len()
            r = parsed(n)
            a = if r is Ok(v) & v < 25 then v else 1
            b = if (r, n) is (Ok(_), 2) then 2 else 3
@@ -429,7 +440,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count
+           args = host.args!()
+           n = args.len()
            listed = if n > 1 then [n] else []
            answer = first_or(listed, 7)
            host.exit!(U8.wrap(answer))
@@ -459,7 +471,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count
+           args = host.args!()
+           n = args.len()
            merged = merge([n, 5], [2, 4])
            second = lookup(merged, 1)
            found = if merged is [_, ==n, *_] then 100 else 0
@@ -497,7 +510,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count
+           args = host.args!()
+           n = args.len()
            answer = picked([1, n + 1, 0, 7]) + picked([0, 5])
            host.exit!(U8.wrap(answer))
          )",
@@ -530,7 +544,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count
+           args = host.args!()
+           n = args.len()
            shape = if n > 1 then Square(n) else Dot
            counted = sized([n]) + sized([])
            answer = area(shape) + counted
@@ -563,7 +578,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count
+           args = host.args!()
+           n = args.len()
            text = if n > 1 then \"x\" else \"5\"
            tried = parsed(True, text).ok_or(9) + parsed(False, text).ok_or(9)
            answer = tried + scaled(4, n - 1)
@@ -590,7 +606,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           count = host.argument_count
+           args = host.args!()
+           count = args.len()
            n = if count > 1 then 3 else host.exit!(2)
            p = port!(host, if count == 3 then \"x\" else \"1\")
            m = count is (
@@ -610,7 +627,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count
+           args = host.args!()
+           n = args.len()
            count = n
            count = count * 10
            label = if n > 1 then (
@@ -632,7 +650,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count % 4
+           args = host.args!()
+           n = args.len() % 4
            host.exit!(U8.wrap(held(threaded(n)) + held(shared(n)) * 2 + held(strings(n)) * 4 + held(past(n)) * 8))
          )
 

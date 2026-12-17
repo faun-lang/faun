@@ -11,13 +11,18 @@ shape, and the contracts still to come, are owned by the
 ## The host is the target's
 
 - **`Host` is an ordinary record type, exported open.** Its fields are the
-  program's capabilities and the data fixed when it starts, and its `!`
-  methods are effects on the whole program, such as `exit!`.
+  capabilities the program is handed, and its `!` methods are actions on
+  the whole program, such as `args!` and `exit!`.
 - **What a program is handed is a field, and what it does is a `!`
-  method.** `host.stdout` and `host.args` are fields, and
-  `host.stdout.write!(bytes)` and `host.exit!(0)` are methods. A capability
-  reached from another, such as a board's pin, is a field too:
-  `host.pins.d0.output!()`.
+  method.** `host.stdout` is a field, and `host.stdout.write!(bytes)`,
+  `host.args!()` and `host.exit!(0)` are methods. A capability reached from
+  another, such as a board's pin, is a field too: `host.pins.d0.output!()`.
+- **Whatever comes from outside the program comes through an effect.** A
+  value is pure only if it is computed from the program alone. The command
+  line, the clock, the environment and random bytes come from the system,
+  so each is read with a `!` call, and every routine a target declares is
+  an effect. `host.args!()` reads the arguments each time it is called; a
+  program that wants them once binds them once.
 - **No capability type is exported with its constructors.** Each, such as
   `Stdout` or `Files`, keeps its constructor in the target's package, so a
   program cannot create one, and a `Host` a program builds contains only
@@ -77,6 +82,17 @@ compiler.
 The compiler does know `dbg`, which writes although it is pure, and the
 printing methods, whose results a program may ignore without a warning.
 
+### Why is reading the command line an effect?
+
+A pure function's result follows from the program alone, so the compiler
+may run it early, run it once for every call, or drop it when its result is
+unused. None of that holds for what the system hands over, which can
+differ from one run to the next. The arguments were a field `start!` filled
+before `main!` ran, so every program paid to build the list, read or not,
+and the system routines that read them had to pass for pure. As an effect,
+`args!` costs a program only where it is called, and the rule has no
+exception: every system routine is an effect.
+
 ### Why is `Host` not a resource?
 
 `Host` is authority. It is passed freely and never consumed, and effects
@@ -135,6 +151,10 @@ cost is that every library needs a wrapper before a program can use it.
 - **2026-12-17:** `Host` became a record exported open, whose capabilities
   and arguments are fields. Before, it was a sealed token and each was a
   method, `host.stdout()`.
+- **2026-12-17:** Reading the command line became an effect, `host.args!()`,
+  and the `args` and `argument_count` fields went: a field holds only a
+  capability, and whatever comes from the system comes through an effect.
+  A program counts its arguments with `host.args!()` and `len()`.
 
 ## Related
 

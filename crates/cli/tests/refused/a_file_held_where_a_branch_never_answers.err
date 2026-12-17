@@ -4,7 +4,7 @@ error: `main!` does not consume or return the `File` from `Files.open!` on every
 7  |   opened = host.files.open!("a.txt", Read)
    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
 ...
-10 |       n = if host.args.len() > 1 then 3 else host.exit!(2)
-   |                                              ------------- not consumed before this call, which never returns
+11 |       n = if args.len() > 1 then 3 else host.exit!(2)
+   |                                         ------------- not consumed before this call, which never returns
    |
    = help: consume it first, as `close!` does

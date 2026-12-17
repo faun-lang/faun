@@ -4,8 +4,10 @@ use crate::support::emitted::{Emitted, Pattern, Stage};
 
 const FUSED: &str = "
     main!(host) -> (
-      x = F64.round_of_nat(host.args.len())
-      y = F32.round_of_nat(host.args.len())
+      args = host.args!()
+      x = F64.round_of_nat(args.len())
+      args = host.args!()
+      y = F32.round_of_nat(args.len())
       host.println!(x.fma(x, x).to_str())
       host.println!(y.fma(y, y).to_str())
       host.exit!(0)
@@ -63,7 +65,8 @@ fn fma_runs_its_definition_on_wasm32() {
 
 const PRODUCT_ERROR: &str = "
     main!(host) -> (
-      x = F64.round_of_nat(host.args.len()) * 0.1
+      args = host.args!()
+      x = F64.round_of_nat(args.len()) * 0.1
       host.println!((x * x).to_str())
       host.println!(x.product_error(x).to_str())
       host.exit!(0)

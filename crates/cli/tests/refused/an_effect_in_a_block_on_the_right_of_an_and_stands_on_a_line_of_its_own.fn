@@ -2,7 +2,8 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  ok = host.args.is_empty() & (
+  args = host.args!()
+  ok = args.is_empty() & (
     printed = host.println!("the right side ran")
     printed.is_ok()
   )

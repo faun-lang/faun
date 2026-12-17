@@ -23,26 +23,29 @@ add next are in [effects](../effects/README.md).
   omitted where nothing reads it.
 - **Only an effect may stand alone on a line.** A line `call!()?` passes a
   failure on.
+- **Whatever comes from outside the program comes through an effect.** A
+  pure value is computed from the program alone. Every routine a target
+  declares is an effect, so whatever the system hands over, such as the
+  command line, the clock or random bytes, is read with a `!` call.
 
 ## Host
 
 - **`main!` is passed the program's `Host`,** and is `Host => []`
   whether or not it says so.
 - **What a program is handed is a field, and what it does is a `!`
-  method.** `Host` is a record. Its fields are data fixed when the program
-  starts, `host.args`, and capabilities, `host.stdin`, `host.stdout`,
-  `host.stderr` and `host.files`, each a value of its own type that can be
-  passed alone. Reading and writing are methods of each capability,
-  `host.stdin.read_to_end!()`, and an effect on the whole program, such as
-  `host.exit!(0)`, is a method of `Host`. A `copy!(host.files,
+  method.** `Host` is a record. Its fields are the capabilities it is
+  handed, `host.stdin`, `host.stdout`, `host.stderr` and `host.files`, each
+  a value of its own type that can be passed alone. Reading and writing are
+  methods of each capability, `host.stdin.read_to_end!()`, and an action on
+  the whole program is a method of `Host`: `host.args!()` reads the
+  arguments, and `host.exit!(0)` ends the program. A `copy!(host.files,
   host.stdout)` can open files and write to standard output, and nothing
   else.
 - **No program can create a capability.** The constructor of each
   capability type, such as `Stdout` or `Files`, is private to the target's
   package, which is imported as `std.host`. `Host` itself is open: a
-  program may build one from capabilities it already holds, as a test does
-  to pass chosen arguments, `Host({args: args, argument_count: args.len(),
-  *host})`, and gains nothing by it.
+  program may build one from capabilities it already holds, and gains
+  nothing by it.
 - **A definition with no clauses,** which the target implements, may be
   written only in the target's own package.
 - **`exit! : (Host, U8) => []` ends the program with a status.** `[]`, the
@@ -144,8 +147,8 @@ capability passed down every call on the way. Pass the narrowest one, as
 
 ### Why are capabilities fields, and effects methods?
 
-So the spelling says which is which. Reading a field does nothing: `host.args`
-and `host.stdout` are values the program was handed, and reading them twice
+So the spelling says which is which. Reading a field does nothing:
+`host.stdout` is a value the program was handed, and reading it twice
 reads the same value. A `!` method does something, and only a `!` method
 does. When capabilities were methods, `host.stdout()` looked like a call
 that might do something, and a program could not tell a selector from an
@@ -153,18 +156,17 @@ effect without its signature.
 
 `Host` needs no seal for this. Authority is in the capability types, whose
 constructors only the target's package can call, so a `Host` built by a
-program contains only what it already held. Opening `Host` lets a test pass
-chosen arguments and lets a program take a host apart with a pattern or an
-update. The cost is that the fields are the host's interface: a target
+program contains only what it already held. Opening `Host` lets a program
+take a host apart with a pattern or an update. The cost is that the fields are the host's interface: a target
 that renames one breaks the programs that read it, as renaming a method
 would.
 
-The arguments are a field, built when the program starts. A field nothing
-reads is never built: the target produces a startup value only if the
-program reads it ([host API design](../effects/README.md#startup-values-and-standard-streams)),
-so a program that never reads `host.args` compiles to the same bytes as
-when `args` was a method. `argument_count` stays beside it, since
-`host.args.len()` builds every argument to count them.
+The arguments are not a field, because they come from the system: a field
+holds only a capability. `host.args!()` reads them each time it is called,
+and builds their list then, so a program that never calls it pays nothing,
+and one that calls it in a loop pays each time round. A program counts its
+arguments with `args = host.args!()` and `args.len()`, two lines, since an
+effect stands at the top of a line.
 
 ### Why no effect handlers, IO monad, effect polymorphism or `async`?
 
@@ -279,6 +281,10 @@ The cost is that a failed print is silent where nothing checks it.
 - **2026-12-17:** `Host` became an open record whose capabilities and
   arguments are fields, `host.stdout` and `host.args`. Before, it was a
   sealed token, and each was a method, `host.stdout()`.
+- **2026-12-17:** reading the command line became an effect,
+  `host.args!()`, and the `args` and `argument_count` fields went. Before,
+  `start!` built the arguments into a field and the routines that read them
+  passed for pure.
 
 ## Related
 

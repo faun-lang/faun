@@ -1,5 +1,6 @@
-# Arithmetic on the argument count, which a guard keeps below 32. The
-# constants fold; what depends on the count is evaluated as it runs.
+# Arithmetic on a count nothing knows before the program runs, one more than
+# what standard output took of an empty write, which a guard keeps below
+# 32. The constants fold; what depends on the count is evaluated as it runs.
 
 import std.host {Host}
 import std {Succ}
@@ -24,6 +25,7 @@ main!(host) -> (
   eight = four + four
   sixteen = eight + eight
   limit = sixteen + sixteen
-  count = host.argument_count
+  wrote = host.stdout.write!([])
+  count = wrote.ok_or(0) + 1
   finish!(host, below(count, limit), count)
 )

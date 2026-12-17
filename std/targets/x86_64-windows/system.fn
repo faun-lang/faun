@@ -8,7 +8,7 @@
 import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
 import text {located, utf8_lossy}
 
-export {Handle, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, stop, command_unit, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
+export {Handle, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, open!, path, flags, rights, exit!, command_unit!, random!, clock!, sleep!, open_error, read_error, write_error, close_error}
 
 # Something open, by Windows's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -96,13 +96,9 @@ sleep! : (Nat, U64) => Nat
 exit! : U8 => []
 
 # The unit at a place in the program's command line, which is in UTF-16 and ends
-# with a zero. Nothing checks the place.
-command_unit : Nat -> U16
-
-# End the program with status one after writing these bytes on standard
-# error, as running out of memory would. It is pure, for code that is and has
-# no answer to give.
-stop : List(U8) -> []
+# with a zero. Nothing checks the place. The command line comes from outside
+# the program, so reading it is an effect.
+command_unit! : Nat => U16
 
 # No error is more than 65535, so an answer that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)

@@ -126,8 +126,8 @@ fn shows_host_calls_on_request() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/tree.fn");
     let brief = report_file("x86_64-linux", &source, &[]);
     let detailed = report_file("x86_64-linux", &source, &["--runtime"]);
-    assert!(!brief.lines().any(|line| line == "argument_count"));
-    assert!(detailed.lines().any(|line| line == "argument_count"));
+    assert!(!brief.lines().any(|line| line == "write!"));
+    assert!(detailed.lines().any(|line| line == "write!"));
     assert!(detailed.contains("word (copied by the host)"));
 }
 
@@ -170,10 +170,7 @@ fn distinguishes_local_storage_from_callee_and_host_effects() {
         main.contains("Mutation: reuse cell if unshared via bump"),
         "{main}"
     );
-    assert!(
-        main.contains("Host effects: unknown via argument_count"),
-        "{main}"
-    );
+    assert!(main.contains("Host effects: unknown via write!"), "{main}");
     assert!(!main.contains("Storage:"), "{main}");
 
     let bump = only("bump");
@@ -217,9 +214,9 @@ fn selects_one_layout_or_contract_and_its_call_sites() {
         !function.contains("Types") && !function.contains("tree reader"),
         "{function}"
     );
-    let host = query(&["--runtime", "--only", "argument_count"]);
+    let host = query(&["--runtime", "--only", "write!"]);
     assert!(
-        host.contains("argument_count\n") && host.contains("by the host"),
+        host.contains("write!\n") && host.contains("by the host"),
         "{host}"
     );
 }

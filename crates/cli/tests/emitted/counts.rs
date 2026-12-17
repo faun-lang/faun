@@ -41,8 +41,10 @@ fn records_of_numbers_are_not_counted() {
         merged(depth, body) -> center(merged(depth - 1, {x: body.y, *body}), merged(depth - 1, {y: body.x + 1, *body}))
 
         main!(host) -> (
-          n = U32.wrap(host.args.len())
-          body = merged(host.args.len() + 3, {x: n, y: n * 3, vx: n + 1, vy: n + 2})
+          args = host.args!()
+          n = U32.wrap(args.len())
+          args = host.args!()
+          body = merged(args.len() + 3, {x: n, y: n * 3, vx: n + 1, vy: n + 2})
           host.exit!(U8.wrap(body.x + body.y + body.vx + body.vy))
         )
         ",
@@ -61,7 +63,10 @@ fn nat_fitting_a_word_is_not_counted() {
         mixed(0, seed) -> seed % 251
         mixed(depth, seed) -> (mixed(depth - 1, seed * 7 % 1009) + mixed(depth - 1, (seed + 3) % 1009)) % 1009
 
-        main!(host) -> host.exit!(U8.wrap(mixed(host.args.len() + 3, 5)))
+        main!(host) -> (
+          args = host.args!()
+          host.exit!(U8.wrap(mixed(args.len() + 3, 5)))
+        )
         ",
     );
     let mixed = emitted.function("mixed");
@@ -79,7 +84,10 @@ fn unbounded_nat_is_counted() {
         grown(0, seed) -> seed
         grown(depth, seed) -> grown(depth - 1, seed * seed) + grown(depth - 1, seed + 3)
 
-        main!(host) -> host.exit!(U8.wrap(grown(host.args.len() + 3, 5)))
+        main!(host) -> (
+          args = host.args!()
+          host.exit!(U8.wrap(grown(args.len() + 3, 5)))
+        )
         ",
     );
     let grown = emitted.function("grown");
@@ -97,7 +105,10 @@ fn read_only_cell_parameter_is_borrowed() {
             repeated(_, 0) -> 1
             repeated(tree, depth) -> repeated(tree, depth - 1) * 3 + total(tree) + repeated(tree, depth - 1)
 
-            main!(host) -> host.exit!(U8.wrap(repeated(build(host.args.len() + 3, 1), 3)))
+            main!(host) -> (
+              args = host.args!()
+              host.exit!(U8.wrap(repeated(build(args.len() + 3, 1), 3)))
+            )
             "
         ),
     );
@@ -122,7 +133,8 @@ fn read_only_list_parameter_is_borrowed() {
         repeated(values, depth) -> repeated(values, depth - 1) * 3 + between(values, 0, values.len()) + repeated(values, depth - 1)
 
         main!(host) -> (
-          values = List.range(host.args.len() + 9).map(|at| U32.wrap(at * at))
+          args = host.args!()
+          values = List.range(args.len() + 9).map(|at| U32.wrap(at * at))
           host.exit!(U8.wrap(repeated(values, 3)))
         )
         ",
@@ -146,7 +158,8 @@ fn row_read_from_borrowed_list_is_borrowed() {
           else sum(rows, from, (from + to) / 2) + sum(rows, (from + to) / 2, to)
 
         main!(host) -> (
-          rows = List.range(8).map(|y| List.range(8).map(|x| U8.wrap(x * y + host.args.len())))
+          args = host.args!()
+          rows = List.range(8).map(|y| List.range(8).map(|x| U8.wrap(x * y + args.len())))
           host.exit!(sum(rows, 0, 64))
         )
         ",
@@ -173,7 +186,8 @@ fn nat_read_from_borrowed_cell_is_borrowed() {
         deepest(Node(left, key, right)) -> deepest(left).max(key).max(deepest(right))
 
         main!(host) -> (
-          tree = build(host.args.len() + 3, 3)
+          args = host.args!()
+          tree = build(args.len() + 3, 3)
           root = tree is (
             Leaf then 0
             Node(_, key, _) then key
@@ -210,7 +224,10 @@ fn value_is_released_after_its_last_use() {
               spun(sum) + measured(depth - 1) * measured(depth - 1)
             )
 
-            main!(host) -> host.exit!(U8.wrap(measured(host.args.len() + 3)))
+            main!(host) -> (
+              args = host.args!()
+              host.exit!(U8.wrap(measured(args.len() + 3)))
+            )
             "
         ),
     );

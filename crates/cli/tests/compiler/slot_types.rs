@@ -49,7 +49,8 @@ fn tokens(other: &str, pairs: bool) -> String {
     weight(Nothing) -> 0
 
     main!(host) -> (
-      tokens = List.range(host.args.len() + 9).map(|i| token(i))
+      args = host.args!()
+      tokens = List.range(args.len() + 9).map(|i| token(i))
       host.exit!(U8.wrap(tokens.fold(0, |sum, each| sum + weight(each))))
     )
     "
@@ -96,7 +97,8 @@ fn cell_read_from_a_leaf_holding_two_types_is_read_as_its_own() {
         )
 
         main!(host) -> (
-          n = host.args.len() + 5
+          args = host.args!()
+          n = args.len() + 5
           none = A0({a: "", b: 0}, List.repeat(U32.wrap(0), 0))
           built = List.range(n).fold(none, |_, _| D0(none, 0, none))
           host.println!("${built}")

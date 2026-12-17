@@ -1,4 +1,6 @@
-# The argument count, kept below two before arithmetic can widen it.
+# A count nothing knows before the program runs, kept below two before
+# arithmetic can widen it: one more than what standard output took of an
+# empty write, which reads no arguments and allocates nothing.
 
 import std.host {Host}
 import std {Succ}
@@ -14,6 +16,7 @@ finish!(host, False, _) -> host.exit!(0)
 
 main! : Host => []
 main!(host) -> (
-  count = host.argument_count
+  wrote = host.stdout.write!([])
+  count = wrote.ok_or(0) + 1
   finish!(host, below(count, 2), count)
 )

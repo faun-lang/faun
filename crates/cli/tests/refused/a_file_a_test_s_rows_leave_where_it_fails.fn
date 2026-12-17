@@ -3,7 +3,8 @@ import std.host {Host, Files, File, IoError, Mode.*}
 main! : Host => []
 main!(host) -> (
   opened = host.files.open!("a.tmp", Overwrite)
-  ran = program!(opened, host.args.len() == 0)
+  args = host.args!()
+  ran = program!(opened, args.len() == 0)
   host.exit!(0)
 )
 

@@ -3,16 +3,20 @@ use crate::support::{Package, faun};
 
 const BYTES: &str = "
   main!(host) -> (
-    left = host.args.get(1).ok_or([])
-    right = host.args.get(2).ok_or([])
+    args = host.args!()
+    left = args.get(1).ok_or([])
+    args = host.args!()
+    right = args.get(2).ok_or([])
     host.exit!(if left == right then 0 else 1)
   )
 ";
 
 const STRINGS: &str = r#"
   main!(host) -> (
-    left = Str.from_utf8(host.args.get(1).ok_or([])).ok_or("")
-    right = Str.from_utf8(host.args.get(2).ok_or([])).ok_or("")
+    args = host.args!()
+    left = Str.from_utf8(args.get(1).ok_or([])).ok_or("")
+    args = host.args!()
+    right = Str.from_utf8(args.get(2).ok_or([])).ok_or("")
     host.exit!(if left == right then 0 else 1)
   )
 "#;
@@ -63,8 +67,10 @@ fn equality_checks_full_words_and_the_tail() {
 fn ordering_still_finds_the_first_difference() {
     let source = r#"
       main!(host) -> (
-        left = Str.from_utf8(host.args.get(1).ok_or([])).ok_or("")
-        right = Str.from_utf8(host.args.get(2).ok_or([])).ok_or("")
+        args = host.args!()
+        left = Str.from_utf8(args.get(1).ok_or([])).ok_or("")
+        args = host.args!()
+        right = Str.from_utf8(args.get(2).ok_or([])).ok_or("")
         code = left.cmp(right) is (
           Lt then 1
           Eq then 0
@@ -86,9 +92,12 @@ fn ordering_still_finds_the_first_difference() {
 fn ordering_and_inequality_share_the_scan() {
     let source = r#"
       main!(host) -> (
-        left = Str.from_utf8(host.args.get(1).ok_or([])).ok_or("")
-        right = Str.from_utf8(host.args.get(2).ok_or([])).ok_or("")
-        other = host.args.get(3).ok_or([])
+        args = host.args!()
+        left = Str.from_utf8(args.get(1).ok_or([])).ok_or("")
+        args = host.args!()
+        right = Str.from_utf8(args.get(2).ok_or([])).ok_or("")
+        args = host.args!()
+        other = args.get(3).ok_or([])
         code = left.cmp(right) is (
           Lt then 1
           Eq then 0

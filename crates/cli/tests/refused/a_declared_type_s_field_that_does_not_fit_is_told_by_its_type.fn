@@ -5,6 +5,7 @@ count(xs) -> xs.len()
 
 main! : Host => []
 main!(host) -> (
-  n = count(host.args)
+  args = host.args!()
+  n = count(args)
   host.exit!(U8.wrap(n))
 )

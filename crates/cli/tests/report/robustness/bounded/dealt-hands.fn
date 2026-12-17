@@ -2,8 +2,10 @@ hand : (List(U8), Nat) -> List(U8)
 hand(deck, player) -> deck.drop(player * 5).take(5)
 
 main!(host) -> (
-  deck = host.args.get(1).ok_or([])
-  count = host.argument_count
+  args = host.args!()
+  deck = args.get(1).ok_or([])
+  args = host.args!()
+  count = args.len()
   hands = List.range(count + 1).map(|player| hand(deck, player))
   cards = hands.get(count / 2).ok_or([])
   host.println!(cards.get(count % 5).ok_or(0).to_str())
