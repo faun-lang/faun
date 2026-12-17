@@ -1810,6 +1810,14 @@ fn a_stopped_reader_must_not_resume_at_the_next_segment() {
     assert_eq!(run.written.trim(), "[0]");
 }
 
+fn has_indexed_reader(barb: &str, reader: &str) -> bool {
+    barb.lines().any(|line| {
+        // Formatting may fuse another map before the indexed walk.
+        let name = line.split('(').next().unwrap_or_default();
+        name.contains(reader) && name.ends_with(".indexed")
+    })
+}
+
 #[test]
 fn a_private_product_maps_without_building_the_coordinate_list() {
     let source = "
@@ -1846,11 +1854,7 @@ fn a_private_product_maps_without_building_the_coordinate_list() {
         let reader = "flat_map_into+List.map.forward";
         assert_eq!(result.stdout.contains(reader), private, "{text}");
         assert_eq!(
-            result.stdout.lines().any(|line| {
-                // Formatting may fuse another map before the indexed walk.
-                let name = line.split('(').next().unwrap_or_default();
-                name.contains(reader) && name.ends_with(".indexed")
-            }),
+            has_indexed_reader(&result.stdout, reader),
             indexed,
             "{text}"
         );
