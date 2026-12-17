@@ -531,6 +531,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
             min &= *from == smaller;
             max &= *from == larger;
         }
+        if min {
+            self.coordinates.minimum(level, a, b);
+        }
         if min || max {
             for arg in [a, b] {
                 self.between(level, arg, max.then_some(0), min.then_some(0));
