@@ -172,11 +172,25 @@ impl Relating<'_> {
                 site.map(Value::Runtime)
             }
             Kind::Match { on, arms, .. } => {
-                for arm in arms {
-                    self.arm(*on, arm);
-                }
+                self.branches(*on, arms, site);
                 site.map(Value::Runtime)
             }
+        }
+    }
+
+    fn branches(&mut self, on: Var, arms: &[Arm], site: Option<Site>) {
+        // Keep a selected minimum or maximum with both operands.
+        if self.context.direct_facts
+            && let Some(site) = site
+            && let [first, second] = arms
+            && let (Kind::Copy(a), Kind::Copy(b)) = (&first.body.tail.kind, &second.body.tail.kind)
+            && (*a).max(*b) < self.scope.len()
+        {
+            self.edge(site, *a);
+            self.edge(site, *b);
+        }
+        for arm in arms {
+            self.arm(on, arm);
         }
     }
 
@@ -211,16 +225,15 @@ impl Relating<'_> {
         if matches!(
             operation,
             Some(Operation::Equals { .. } | Operation::LessThan { .. })
-        ) {
-            self.group(args.iter().copied());
-        }
-        if self.context.direct_facts && sequence == Some(SequenceOperation::Drop) {
+        ) || (self.context.direct_facts && sequence == Some(SequenceOperation::Drop))
+        {
             self.group(args.iter().copied());
         }
         let Some(site) = site else {
             return self.goes_round(callee, args);
         };
         let both = matches!(operation, Some(Operation::Add))
+            || (self.context.direct_facts && matches!(operation, Some(Operation::Mul)))
             || matches!(
                 sequence,
                 Some(
@@ -260,6 +273,13 @@ impl Relating<'_> {
             Some(Operation::Div) if self.value(args[1]).is_none() => self.edge(site, args[0]),
             None if let Some(Some(param)) = self.context.result_parameters.get(callee) => {
                 self.edge(site, args[*param]);
+                if matches!(
+                    self.functions[callee].evaluation,
+                    super::numeric::Evaluation::Capped(_)
+                ) {
+                    // Checked lengths can bound counters in a different function.
+                    self.groups.push(vec![site]);
+                }
             }
             _ => {}
         }
