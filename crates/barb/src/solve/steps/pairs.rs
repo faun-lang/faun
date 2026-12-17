@@ -4,7 +4,7 @@ use crate::Bounds;
 use crate::octagon::{Bound, Domain, INFINITE, Sign, node};
 
 use super::{CONSTANT, Moved, OffsetLimit};
-use crate::solve::Thresholds;
+use crate::solve::{ProductLimit, Thresholds};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pair {
@@ -27,7 +27,13 @@ struct Span {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PairBounds {
     span: Span,
-    ceilings: Vec<Bound>,
+    ceilings: Vec<Ceiling>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Ceiling {
+    difference: Bound,
+    quotient: Bound,
 }
 
 pub(super) fn find(calls: &[Vec<Option<Moved>>], params: usize) -> Vec<Pair> {
@@ -144,7 +150,21 @@ impl Pair {
         &self,
         values: &[Bounds],
         relations: Option<&D>,
+        products: &[ProductLimit],
     ) -> Option<PairBounds> {
+        let span = self.entry_span(values, relations)?;
+        let ceilings = self
+            .anchors
+            .iter()
+            .map(|&anchor| Ceiling {
+                difference: self.ceiling(anchor, values, relations),
+                quotient: self.quotient_limit(anchor, values, products),
+            })
+            .collect();
+        Some(PairBounds { span, ceilings })
+    }
+
+    fn entry_span<D: Domain>(&self, values: &[Bounds], relations: Option<&D>) -> Option<Span> {
         // A list crossing the call has a target length limit, even if
         // the caller read it from a field with no known upper bound.
         let a = values[self.first].and(self.limits[0]);
@@ -180,12 +200,7 @@ impl Pair {
             span.low = span.low.min(reset.low);
             span.high = span.high.max(reset.high);
         }
-        let ceilings = self
-            .anchors
-            .iter()
-            .map(|&anchor| self.ceiling(anchor, values, relations))
-            .collect();
-        Some(PairBounds { span, ceilings })
+        Some(span)
     }
 
     fn ceiling<D: Domain>(&self, anchor: usize, values: &[Bounds], relations: Option<&D>) -> Bound {
@@ -224,6 +239,48 @@ impl Pair {
         limit
     }
 
+    // Anchors are invariant and the sum of the pair cannot grow.
+    // Starting at d*k + offset bounds either counter divided by d
+    // by k + offset, including d = 0 where division gives zero.
+    fn quotient_limit(
+        &self,
+        divisor: usize,
+        values: &[Bounds],
+        products: &[ProductLimit],
+    ) -> Bound {
+        if !self.resets.is_empty() {
+            return INFINITE;
+        }
+        products
+            .iter()
+            .filter(|p| p.divisor == divisor)
+            .filter_map(|p| {
+                let offset = if p.product == self.first {
+                    self.second
+                } else if p.product == self.second {
+                    self.first
+                } else {
+                    return None;
+                };
+                Some(Bound::from(p.high) + Bound::from(values[offset].high?))
+            })
+            .min()
+            .unwrap_or(INFINITE)
+    }
+
+    pub(in crate::solve) fn quotient(
+        &self,
+        starting: &PairBounds,
+        index: usize,
+        divisor: usize,
+    ) -> Option<u64> {
+        if index != self.first && index != self.second {
+            return None;
+        }
+        let at = self.anchors.iter().position(|&a| a == divisor)?;
+        u64::try_from(starting.ceilings[at].quotient).ok()
+    }
+
     pub(crate) fn ceilings<'a>(
         &'a self,
         starting: &'a PairBounds,
@@ -231,7 +288,7 @@ impl Pair {
         self.anchors
             .iter()
             .copied()
-            .zip(starting.ceilings.iter().copied())
+            .zip(starting.ceilings.iter().map(|v| v.difference))
             .filter(|&(_, limit)| limit < INFINITE / 2)
     }
 
@@ -445,7 +502,10 @@ impl PairBounds {
         let mut grew = Span { low, high } != old.span;
         old.span = Span { low, high };
         for (old, found) in old.ceilings.iter_mut().zip(self.ceilings) {
-            let next = widen_bound(*old, found);
+            let next = Ceiling {
+                difference: widen_bound(old.difference, found.difference),
+                quotient: widen_bound(old.quotient, found.quotient),
+            };
             grew |= next != *old;
             *old = next;
         }

@@ -1235,6 +1235,7 @@ fn carries_parameter_order_through_copies() {
         let mut orders = Orders::top(2);
         orders.assume(Constraint::difference(x, y, -1));
         let inputs = super::CallInputs {
+            products: Vec::new(),
             values: vec![Bounds::ANY; 2],
             records: vec![None; 2],
             relations: Some(orders),
@@ -1607,6 +1608,7 @@ fn an_omitted_record_still_widens_a_known_constructor() {
     let mut entry = Entry::new::<Intervals>(3, &Layout::default());
     let known = Rc::new(Record::of(0, vec![Bounds::at(2)]));
     let mut inputs = CallInputs::<Intervals> {
+        products: Vec::new(),
         values: vec![Bounds::at(3), Bounds::at(2), Bounds::NOTHING],
         records: vec![None, Some(Rc::clone(&known))],
         relations: None,

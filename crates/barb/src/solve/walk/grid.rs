@@ -97,6 +97,53 @@ impl Coordinates {
 }
 
 impl<D: Domain> FunctionWalk<'_, D> {
+    pub(super) fn product_limits(
+        &self,
+        called: usize,
+        args: &[Var],
+    ) -> Vec<crate::solve::ProductLimit> {
+        let mut limits = Vec::new();
+        if !D::DIRECT_FACTS
+            || self.plan.loops[called]
+                .as_ref()
+                .is_none_or(|s| s.pairs.is_empty())
+        {
+            return limits;
+        }
+        for (product, &atom) in args.iter().enumerate() {
+            let Some(Defined::Operation(Operation::Mul, a, b)) =
+                self.defined[self.grid_source(atom)]
+            else {
+                continue;
+            };
+            for (factor, other) in [(a, b), (b, a)] {
+                let Some(high) = self.state.values[other].high else {
+                    continue;
+                };
+                for (divisor, &arg) in args.iter().enumerate() {
+                    if arg == factor {
+                        limits.push(crate::solve::ProductLimit {
+                            product,
+                            divisor,
+                            high,
+                        });
+                    }
+                }
+            }
+        }
+        limits
+    }
+
+    pub(super) fn counter_quotient(&self, index: Var, divisor: Var) -> Option<u64> {
+        self.plan.loops[self.id]
+            .as_ref()?
+            .pairs
+            .iter()
+            .zip(self.induction)
+            .filter_map(|(pair, start)| pair.quotient(start.as_ref()?, index, divisor))
+            .min()
+    }
+
     pub(super) fn below_product(&self, index: Var, product: Var) -> bool {
         let factors = self.plan.extents.at(self.id, self.site).or_else(|| {
             let Defined::Operation(Operation::Mul, first, second) =
