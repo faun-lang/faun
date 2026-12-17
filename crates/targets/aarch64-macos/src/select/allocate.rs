@@ -3,6 +3,8 @@
 
 mod lower;
 
+pub(super) use lower::multiplier;
+
 use super::{Immediate, Inst, OperandSpec, Placed, RESULT_REGISTERS, Selected};
 use crate::machine::{Allocated, COPY, Reg};
 use barb::index::Range;
