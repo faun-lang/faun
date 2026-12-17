@@ -13,12 +13,12 @@ Result(a, e) : [Ok(a), Err(e)].(
   map_ok(Ok(value), f) -> Ok(f(value))
   map_ok(Err(error), _) -> Err(error)
   expect Nat.from_str("3").map_ok(|n| n + 1) == Ok(4)
-  expect Err(Missing).map_ok(|n| n + 1) == Err(Missing)
+  expect Err(Missing).map_ok(|n| Nat.add(n, 1)) == Err(Missing)
 
   # Applies a function to the error of an `Err`, leaving an `Ok` unchanged.
   #
   # See also `err_as`, which replaces every error with one value.
-  map_err : (Result(a, e), e -> f) -> Result(a, f)
+  map_err : (Result(a, e), e -> g) -> Result(a, g)
   map_err(Ok(value), _) -> Ok(value)
   map_err(Err(error), f) -> Err(f(error))
   expect Nat.from_str("x").map_err(|_| Gone) == Err(Gone)
@@ -72,7 +72,7 @@ Result(a, e) : [Ok(a), Err(e)].(
   #
   # When both fail, the error is the first one's.
   map2 : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
-  map2(Ok(a), Ok(b), f) -> Ok(f(a, b))
+  map2(Ok(x), Ok(y), f) -> Ok(f(x, y))
   map2(Err(error), _, _) -> Err(error)
   map2(_, Err(error), _) -> Err(error)
   expect Nat.from_str("2").map2(Nat.from_str("3"), |a, b| a * b) == Ok(6)

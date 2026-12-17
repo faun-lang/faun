@@ -16,10 +16,17 @@ and values, as the top level has.
   `v.add(w)`, or qualified by its type, `Vec2.add(v, w)`. A value of the
   block is named by its type, `Vec2.zero`. A bare `add(v, w)` is an unknown
   name.
-- **Inside the block** a sibling is called by its bare name.
+- **Inside the block** a sibling is called by its bare name. A bare name
+  that is both a sibling and a top-level or imported definition is an error,
+  whose help writes the sibling as `T.helper(…)`, so adding an import never
+  changes what a method calls.
 - **`receiver.method(arguments)` calls the method with the receiver first.**
   The method is chosen while type-checking, by the receiver's type. There is
-  no runtime dispatch.
+  no runtime dispatch. Where the receiver's type is not yet decided, the call
+  is a `where` bound of an unsigned definition, as a field read is, and
+  where nothing ever decides it, an error. No method is chosen because it is
+  the only one in scope. A numeral's type is one of the numeral types
+  ([numbers](../values/numbers.md)), so its methods are theirs alone.
 - **The spelling decides between a field and a method.** `p.count` reads
   the field, `p.count()` calls the method, and `Counter.count` names the
   method as a value. There are no bound methods and no partial
@@ -181,6 +188,12 @@ NaN equals itself, and IEEE 754's comparison is the named `numeric_equals`
 - **2026-12-16:** `p.count` stopped calling a method. Before, it called a
   method of one parameter where no field of that name answered, and for
   part of the day a method won over a field of its name.
+- **2026-12-17:** a bare name in a block that is also a top-level or
+  imported definition became an error. Before, the definition outside the
+  block won.
+- **2026-12-17:** a method call on a receiver whose type nothing decides
+  stopped choosing the one type in scope with that method. It is a bound of
+  an unsigned definition, and an error elsewhere.
 
 ## Related
 

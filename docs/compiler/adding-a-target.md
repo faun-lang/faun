@@ -25,7 +25,7 @@ exit! : U8 => []
 ```ruby ignore
 package {}
 
-import system {write!, exit!}
+import system {write!, exit!: system_exit!}
 
 export {Host}
 
@@ -40,7 +40,7 @@ Host : [Host].(
   )
 
   exit! : (Host, U8) => []
-  exit!(_, status) -> exit!(status)
+  exit!(_, status) -> system_exit!(status)
 )
 ```
 

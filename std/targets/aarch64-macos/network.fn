@@ -39,10 +39,6 @@ settled!(socket, Err(code)) -> (
 # Whether a watcher was told of a socket, after which it never waits.
 Watched : [Unwatched, Watched]
 
-is_watched : Watched -> Bool
-is_watched(Watched) -> True
-is_watched(Unwatched) -> False
-
 # A socket taking connections: what `Listen.bind!` returns, and the
 # program's to close.
 TcpListener : [TcpListener(Handle, Watched)].(
@@ -56,7 +52,7 @@ TcpListener : [TcpListener(Handle, Watched)].(
   id(TcpListener(socket, _)) -> socket.number()
 
   is_watched : TcpListener -> Bool
-  is_watched(TcpListener(_, watched)) -> is_watched(watched)
+  is_watched(TcpListener(_, watched)) -> watched is Watched
 
   # Done with it: no more connections are taken.
   close! : TcpListener => Result({}, CloseError)
@@ -110,7 +106,7 @@ TcpStream : [TcpStream(Handle, Watched)].(
   id(TcpStream(socket, _)) -> socket.number()
 
   is_watched : TcpStream -> Bool
-  is_watched(TcpStream(_, watched)) -> is_watched(watched)
+  is_watched(TcpStream(_, watched)) -> watched is Watched
 
   # Done with it: the peer reads the end of what was sent.
   close! : TcpStream => Result({}, CloseError)

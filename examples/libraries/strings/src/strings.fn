@@ -83,7 +83,7 @@ extended(values, length, at, n)
 
 # The fewest insertions, deletions and substitutions that make `a` into
 # `b`, Levenshtein's distance, a row of the table at a time.
-edit_distance : (List(a), List(a)) -> Nat where Equatable(a)
+edit_distance : (List(t), List(t)) -> Nat where Equatable(t)
 edit_distance(a, b) -> (
   last = a.fold(List.range(b.len() + 1), |above, x| row_below(above, x, b))
   last.last().ok_or(0)
@@ -112,7 +112,7 @@ text_distance(a, b) -> edit_distance(scalars(a), scalars(b))
 
 # A longest list that is a subsequence of both: elements of each in order,
 # not necessarily neighbours.
-common_subsequence : (List(a), List(a)) -> List(a) where Equatable(a)
+common_subsequence : (List(t), List(t)) -> List(t) where Equatable(t)
 common_subsequence(a, b) -> (
   # A row for each suffix of `a`, the whole of it first, each saying how
   # long a common subsequence it has with each suffix of `b`, shortest

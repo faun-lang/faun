@@ -772,8 +772,8 @@ fn reports_failed_package_expectations() {
 fn preserves_distinct_generated_callbacks() {
     let text = r#"both : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
                   both(Ok(x), Ok(y), f) -> Ok(f(x, y))
-                  both(Err(e), _, _) -> Err(e)
-                  both(_, Err(e), _) -> Err(e)
+                  both(Err(error), _, _) -> Err(error)
+                  both(_, Err(error), _) -> Err(error)
 
                   built : Nat -> Result({a: Nat, b: Nat, c: Bool}, [Malformed])
                   built(n) -> both({a: Ok([n, 2].map(|x| x + n).sum()), b: Ok(n + 3), c: Ok(True)})

@@ -67,7 +67,7 @@ round(table) -> (
 
 # One match of `rounds` rounds: both players open, that round is scored, and
 # the table is played `rounds - 1` more times.
-play : (a, b, Nat) -> Tally where Player(a), Player(b)
+play : (p, q, Nat) -> Tally where Player(p), Player(q)
 play(_, _, 0) -> empty
 play(a, b, rounds) -> (
   opening = score({left: seat(a), right: seat(b), tally: empty})
@@ -89,7 +89,7 @@ Score = {name: Str, wins: Nat, draws: Nat, losses: Nat}
 # Round robin: every pairing plays one match, and both bots' lines take the
 # result. Each bot is keyed by its place in the lineup, so two bots may share
 # a name, and the standings come back in lineup order.
-tournament : (List(b), Nat) -> List(Score) where Player(b)
+tournament : (List(p), Nat) -> List(Score) where Player(p)
 tournament(bots, rounds) -> (
   seats = bots.enumerate()
   lines = seats.map(|(place, bot)| (place, blank(bot.name())))

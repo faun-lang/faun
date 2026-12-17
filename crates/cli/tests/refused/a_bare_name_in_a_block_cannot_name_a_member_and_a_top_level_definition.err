@@ -1,0 +1,8 @@
+error: `helper` names both a member of `Counter` and a top-level definition
+ --> a_bare_name_in_a_block_cannot_name_a_member_and_a_top_level_definition.fn:9:31
+  |
+9 |   next(Counter(n)) -> Counter(helper(n))
+  |                               ^^^^^^
+  |
+  = note: a bare name in a type's block could mean either
+  = help: write `Counter.helper(…)` for the member, or rename one of them

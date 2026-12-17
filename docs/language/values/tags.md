@@ -9,7 +9,10 @@ is resolved, and how a module keeps its constructors to itself.
 
 A capitalised word that no visible declaration claims is a structural tag.
 It exists by being written: it belongs to no module, needs no import, and is
-identified by its spelling and its payload types.
+identified by its spelling and its payload types. A declared type's name is
+claimed too, so `x = Shape` is an error whose help gives a constructor,
+`Shape.Circle`; an alias's name is not, since its row may hold a tag of that
+name, as `Line = [Line(List(U8)), End]` does.
 
 - **A variant row** is a set of tags, each with its payload types,
   `[Empty, Invalid(Nat)]`. Where two rows meet, unification joins them into
@@ -210,6 +213,8 @@ bot's own.
   comparison may no longer name a tag that its value cannot have.
 - **2026-12-16:** a sealed record's fields became private to its module,
   and `T.*` is rejected for a type exported as `T`.
+- **2026-12-17:** a declared type's name stopped being a structural tag
+  where it is used as a value. Before, `x = Str` was the tag `Str`.
 
 ## Related
 

@@ -1,0 +1,8 @@
+error: `permutations` names both a member of `Deck` and an imported definition
+ --> an_import_cannot_share_a_name_with_a_member_its_block_calls.fn:8:26
+  |
+8 |   orders(Deck(cards)) -> permutations(cards)
+  |                          ^^^^^^^^^^^^
+  |
+  = note: a bare name in a type's block could mean either
+  = help: write `Deck.permutations(…)` for the member, or rename one of them

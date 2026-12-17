@@ -1,0 +1,11 @@
+Lamp : [On, Off].(
+  toggle : Lamp -> Lamp
+  toggle(On) -> Off
+  toggle(Off) -> On
+)
+
+flipped : Nat -> Nat
+flipped(n) -> (
+  toggled = |lamp| lamp.toggle()
+  [].map(toggled).len() + n
+)

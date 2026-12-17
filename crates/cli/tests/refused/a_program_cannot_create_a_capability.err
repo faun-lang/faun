@@ -1,7 +1,7 @@
-error: mismatched types
+error: `Stdout` is a type, not a value
  --> a_program_cannot_create_a_capability.fn:7:21
   |
 7 |   _ = Host({stdout: Stdout, *host})
-  |                     ^^^^^^   ---- expected because of this
-  |                     |
-  |                     expected `Stdout`, found `[Stdout, *]`
+  |                     ^^^^^^
+  |
+  = note: a type's name is never a structural tag

@@ -78,10 +78,10 @@ counted([]) -> ([], 0)
 counted(one is [_]) -> (one, 0)
 counted(values) -> (
   (front, back) = values.split_at(values.len() / 2)
-  (left, a) = counted(front)
-  (right, b) = counted(back)
-  (merged, c) = merged_counting(left, left.len(), right, [], 0)
-  (merged, a + b + c)
+  (left, within_left) = counted(front)
+  (right, within_right) = counted(back)
+  (merged, across) = merged_counting(left, left.len(), right, [], 0)
+  (merged, within_left + within_right + across)
 )
 
 # The merge, `waiting` the length of `left`, so a right element taken

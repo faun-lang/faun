@@ -24,7 +24,9 @@ unified like any other type, so `{name: Str, *}` accepts any record with a
 
 A signature is optional. Where one is written, the body is checked against
 it and may use only what it states: a body that calls a member of a type
-variable is rejected until the signature's `where` has that member.
+variable is rejected until the signature's `where` has that member. In the
+body, `a.zero` reads the member of type variable `a`, so no parameter or
+local may be named as one of the signature's type variables.
 
 A signature can also choose a type that nothing else decides. An unsigned
 value's numeral stays generic, and is a `Nat` wherever a use leaves its
@@ -251,6 +253,12 @@ with scope checked by the program and not by the type.
 
 - **2026-11-04:** a path whose type is `[]` fits any join. Before,
   `if ok then 3 else host.exit!(2)` was rejected.
+- **2026-12-17:** a parameter or local named as a type variable of its
+  definition's signature became an error. Before, the local hid the type
+  variable, so `a.zero` read a field of the local.
+- **2026-12-17:** a method call whose receiver nothing decides stopped
+  taking the method of the one type in scope that has it. In an unsigned
+  definition it is a bound; elsewhere it is an error.
 
 ## Related
 
