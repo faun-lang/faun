@@ -71,6 +71,10 @@ impl Plan {
         let [result] = p.values(p.results[at]) else {
             return None;
         };
+        // A fit proof is transparent to the arithmetic it describes.
+        if matches!(p.ops[at], Op::Convert { .. }) && !p.fitted.contains(result) {
+            return None;
+        }
         let Reads::One(arm) = self.reads[result.index()] else {
             return None;
         };
@@ -110,7 +114,7 @@ impl Plan {
                     }
                 }
                 Op::Loop { body, .. } => self.visit(p, body),
-                Op::Float { .. } | Op::Load { .. } => {
+                Op::Float { .. } | Op::Load { .. } | Op::Convert { .. } => {
                     if let Some(arm) = self.destination(p, id, at, barrier) {
                         self.moved[at] = true;
                         self.prefix[arm.index()].push(at);
@@ -161,6 +165,7 @@ mod tests {
             let shared = b.float(add, &[x, x]);
             let twice = b.float(add, &[shared, shared]);
             let more = b.float(add, &[twice, shared]);
+            let more = b.fit_word(Class::fixed(63), more);
             let cond = b.constant(Class::Word, 1);
             let result = b.if_(cond, &[f], |b| b.yield_(&[more]), |b| b.yield_(&[shared]))[0];
             let word = b.convert(Class::Word, result);
