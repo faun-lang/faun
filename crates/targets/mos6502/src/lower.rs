@@ -4,6 +4,8 @@
 //! pair or a two-byte frame slot. A slot is reached as `(FP),Y`, or, past
 //! the first 256 bytes, through a pointer to its page of the frame. The
 //! first of those pointers is `FQ`, and a frame holds up to sixteen pages.
+//! A function that never calls itself again has its frame at a fixed
+//! address in the zero page instead, where it fits, and its slots are pairs.
 //! Two-operand forms load their operands into the scratch pairs and compute
 //! there, which is slow but obviously correct.
 
@@ -12,8 +14,8 @@ use super::machine::Machine;
 use super::split::MemorySplit;
 use super::system;
 use super::{
-    ARG_COUNT, ARGC, ARGS, ARGV, CSP, CSTACK_TOP, Code, FP, FQ, HOME_COUNT, HOMES, HOOK_ARGS,
-    HOOK_BYTES, HOOK_CLOSE, HOOK_OPEN, HOOK_WRITE, PTR, R0, RESULT_COUNT, T0, T1,
+    ARG_COUNT, ARGC, ARGS, ARGV, CSP, CSTACK_TOP, Code, FIXED_FRAMES, FP, FQ, HOME_COUNT, HOMES,
+    HOOK_ARGS, HOOK_BYTES, HOOK_CLOSE, HOOK_OPEN, HOOK_WRITE, PTR, R0, RESULT_COUNT, T0, T1,
 };
 use crate::WORD_BITS;
 use faun_machine::ir::{
@@ -190,6 +192,9 @@ fn note_read(read: &mut Vec<SlotReads>, slot: u16, value: ValueId) {
 struct Plan {
     frame: u16,
     homes: Vec<u8>,
+    /// The values given a frame slot, to move if the frame gets an address
+    /// of its own.
+    slotted: Vec<ValueId>,
 }
 
 /// A value may share with one that shares with another, and each lives
@@ -935,6 +940,7 @@ fn plan_frames(program: &Program, machine: Machine) -> Result<Lowering<'_>, Stri
         })?;
         state.plans.push(plan);
     }
+    state.fix_frames();
     Ok(state)
 }
 
@@ -1455,9 +1461,44 @@ impl Lowering<'_> {
         for Sharing { value, with: param } in shared {
             self.source[value.index()] = self.source[param.index()];
             self.framed[value.index()] = self.framed[param.index()];
+            if self.framed[param.index()] {
+                plan.slotted.push(value);
+            }
         }
         self.lend(&spans, &mut plan);
         Ok(plan)
+    }
+
+    /// A function that never calls itself has one call live at most, so its
+    /// frame can lie at a fixed address in the zero page rather than on the
+    /// stack, past every frame a chain of calls to it holds at once. Its
+    /// slots become pairs, read in three cycles rather than some twenty, and
+    /// it neither moves `FP` nor checks the stack for them. A frame that does
+    /// not fit what is left of the zero page stays on the stack.
+    fn fix_frames(&mut self) {
+        let offsets = super::calls::fixed_offsets(self.program, &self.frame_sizes());
+        let room = 0x100 - u32::from(FIXED_FRAMES);
+        for (plan, offset) in self.plans.iter_mut().zip(offsets) {
+            let (Some(plan), Some(offset)) = (plan.as_mut(), offset) else {
+                continue;
+            };
+            if plan.frame == 0 || offset + u32::from(plan.frame) > room {
+                continue;
+            }
+            let base = FIXED_FRAMES + u8::try_from(offset).expect("within the zero page");
+            for &value in &plan.slotted {
+                if let Source::Slot(slot) = self.source[value.index()] {
+                    let slot = u8::try_from(slot).expect("within the zero page");
+                    self.source[value.index()] = Source::Home(base + slot);
+                    self.framed[value.index()] = false;
+                }
+            }
+            plan.frame = 0;
+        }
+        // A slot copied to a pair around a loop is already a pair.
+        let framed = &self.framed;
+        self.kept_slots
+            .retain(|kept| kept.values.iter().all(|value| framed[value.index()]));
     }
 
     /// A frame read costs some twenty cycles to a pair's three, and a value
@@ -1829,6 +1870,7 @@ impl Lowering<'_> {
             plan.frame = plan.frame.max(slot + 2);
             self.source[value.index()] = Source::Slot(slot);
             self.framed[value.index()] = true;
+            plan.slotted.push(value);
         }
         self.home_spans = homes;
         if slots.len() > MOST_SLOTS {
