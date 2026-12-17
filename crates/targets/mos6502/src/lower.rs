@@ -707,12 +707,13 @@ fn low_settles(
 /// Tracking the bits that are read, not the bits a value can hold, keeps a
 /// machine from computing bits nobody reads, such as those above a sum that
 /// is narrowed at once.
-fn reads(program: &Program) -> Vec<u16> {
+fn reads(program: &Program, machine: Machine) -> Vec<u16> {
     let mut needs = vec![0u16; program.values_count()];
     for function in program.functions() {
         if let Some(body) = function.body() {
             Reads {
                 program,
+                machine,
                 needs: &mut needs,
             }
             .region(body, Edges::default());
@@ -733,6 +734,7 @@ struct Edges<'p> {
 /// so a region is walked backwards once, and a loop body until it settles.
 struct Reads<'p, 'n> {
     program: &'p Program,
+    machine: Machine,
     needs: &'n mut [u16],
 }
 
@@ -814,9 +816,16 @@ impl<'p> Reads<'p, '_> {
         let read = results
             .first()
             .map_or(0, |result| self.needs[result.index()]);
-        // The simulator's exit hook reads only its one-byte status.
-        if let Some(status) = exit_status(program, op) {
-            return self.require(status, 8);
+        // A routine may read fewer bits of its operands than they hold.
+        if let Op::Call { function, args } = *op
+            && let Some(symbol) = program.function(function).external()
+        {
+            let routine = system::find(self.machine.routines(), program.name(symbol))
+                .expect("acceptance rejects any other routine");
+            for &value in program.values(args) {
+                self.require(value, routine.reads);
+            }
+            return;
         }
         match *op {
             // A conversion reads only the bits it keeps.
@@ -867,18 +876,6 @@ impl<'p> Reads<'p, '_> {
     }
 }
 
-fn exit_status(program: &Program, op: &Op) -> Option<ValueId> {
-    let Op::Call { function, args } = *op else {
-        return None;
-    };
-    program
-        .function(function)
-        .external()
-        .is_some_and(|symbol| program.name(symbol) == "exit!")
-        .then(|| program.values(args).first().copied())
-        .flatten()
-}
-
 /// The heap start only moves up and an address is two bytes however high,
 /// so every program here settles in two rounds; reaching this many means a
 /// round undid what an earlier one settled.
@@ -925,7 +922,7 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
 /// does not prove recursion stack depth or image/stack separation.
 fn plan_frames(program: &Program, machine: Machine) -> Result<Lowering<'_>, String> {
     let mut state = Lowering::new(program, machine, Assembler::new(0));
-    state.needs = reads(program);
+    state.needs = reads(program, machine);
     for (at, function) in program.functions().iter().enumerate() {
         let body = function.body().filter(|_| state.called[at]);
         let plan = body.map(|body| state.plan(body)).transpose();
@@ -1172,7 +1169,7 @@ impl Lowering<'_> {
         if self.plans.iter().flatten().any(|plan| plan.frame > 0) {
             self.set_pair(FP, self.machine.frames_top());
         }
-        if self.program.reaches("argument_count!") || self.program.reaches("argument_array") {
+        if system::called(self.machine.routines(), self.program).any(|routine| routine.arguments) {
             self.fetch_arguments();
         }
 
@@ -4884,9 +4881,9 @@ impl Lowering<'_> {
             }
             Op::Call { function, args } => {
                 if let Some(symbol) = program.function(*function).external() {
-                    let body = system::find(self.machine.routines(), program.name(symbol))
+                    let routine = system::find(self.machine.routines(), program.name(symbol))
                         .expect("acceptance rejects any other routine");
-                    body(&mut Site {
+                    (routine.body)(&mut Site {
                         lowering: self,
                         operands: program.values(*args),
                         results,

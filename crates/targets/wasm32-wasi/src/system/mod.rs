@@ -27,6 +27,9 @@ pub(crate) struct Routine {
     /// Whether each call writes through a vector of its own, which memory
     /// keeps for it.
     pub(crate) iovec: bool,
+    /// Whether the body ends the program with its operand as the status, by
+    /// `proc_exit`, or by a return from `_start` where that is a known zero.
+    pub(crate) ends: bool,
 }
 
 const fn performs(body: Body, imports: &'static [&'static str]) -> Routine {
@@ -34,15 +37,24 @@ const fn performs(body: Body, imports: &'static [&'static str]) -> Routine {
         body,
         imports,
         iovec: false,
+        ends: false,
     }
 }
 
 /// A routine that moves bytes through a vector of its own.
 const fn transfers(body: Body, imports: &'static [&'static str]) -> Routine {
     Routine {
-        body,
-        imports,
         iovec: true,
+        ..performs(body, imports)
+    }
+}
+
+/// A routine that ends the program, which imports `proc_exit` unless every
+/// call is a return from `_start`.
+const fn ends(body: Body) -> Routine {
+    Routine {
+        ends: true,
+        ..performs(body, &[])
     }
 }
 
@@ -61,9 +73,7 @@ pub(crate) const ROUTINES: &[(&str, Routine)] = &[
     ("random!", performs(clocks::random, &["random_get"])),
     ("clock!", performs(clocks::clock, &["clock_time_get"])),
     ("sleep!", performs(clocks::sleep, &["poll_oneoff"])),
-    // Whether `proc_exit` is imported depends on the status, as exiting
-    // `_start` with zero is a return.
-    ("exit!", performs(control::exit, &[])),
+    ("exit!", ends(control::exit)),
     ("grow", performs(memory::grow, &[])),
     (
         "argument_count!",

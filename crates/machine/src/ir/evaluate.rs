@@ -1510,27 +1510,25 @@ impl<H: Host> Machine<'_, H> {
             .get(symbol.range())
             .and_then(|n| std::str::from_utf8(n).ok())
             .ok_or_else(|| invalid("platform name"))?;
-        // The interpreter owns memory beyond the globals.
-        let result = if name == "grow" {
-            let [bytes] = args else {
-                return Err(invalid("grow takes one size"));
-            };
-            let bytes = bytes.index().ok_or(Error::InvalidMemory)?;
-            vec![Number::from(self.memory.grow(bytes)?)]
-        } else if let Some(routine) = MemoryRoutine::named(name) {
-            self.memory.perform(routine, args)?
-        } else if name == "heap_start" {
-            vec![Number::from(self.owned_heap()?)]
-        } else if name == "heap_bytes" {
-            vec![Number::from(OWNED_HEAP_BYTES)]
-        } else if let Some(run) = Run::ALL.into_iter().find(|run| run.name() == name) {
-            vec![Number::from(self.digit_run(run, args)?)]
-        } else {
-            let args: Vec<BigUint> = args.iter().map(Number::to_big).collect();
-            self.memory.fuel = self.config.fuel;
-            match self.host.call(name, &args, &mut self.memory)? {
-                HostResult::Halt(values) => return Ok(ExternalOutcome::Halt(values)),
-                HostResult::Return(values) => values.iter().map(Number::from).collect(),
+        let result = match Own::named(name) {
+            Some(Own::Grow) => {
+                let [bytes] = args else {
+                    return Err(invalid("grow takes one size"));
+                };
+                let bytes = bytes.index().ok_or(Error::InvalidMemory)?;
+                vec![Number::from(self.memory.grow(bytes)?)]
+            }
+            Some(Own::Memory(routine)) => self.memory.perform(routine, args)?,
+            Some(Own::HeapStart) => vec![Number::from(self.owned_heap()?)],
+            Some(Own::HeapBytes) => vec![Number::from(OWNED_HEAP_BYTES)],
+            Some(Own::Digits(run)) => vec![Number::from(self.digit_run(run, args)?)],
+            None => {
+                let args: Vec<BigUint> = args.iter().map(Number::to_big).collect();
+                self.memory.fuel = self.config.fuel;
+                match self.host.call(name, &args, &mut self.memory)? {
+                    HostResult::Halt(values) => return Ok(ExternalOutcome::Halt(values)),
+                    HostResult::Return(values) => values.iter().map(Number::from).collect(),
+                }
             }
         };
         let Returns::Values(classes) = returns else {
@@ -1543,6 +1541,41 @@ impl<H: Host> Machine<'_, H> {
 
 /// This fits beside a small program in a 16-bit address space.
 const OWNED_HEAP_BYTES: u64 = 16 * 1024;
+
+/// A routine the interpreter performs itself, as a target performs its own:
+/// it owns memory beyond the globals and computes runs of digits. The host
+/// performs every other routine.
+#[derive(Clone, Copy)]
+enum Own {
+    Grow,
+    Memory(MemoryRoutine),
+    HeapStart,
+    HeapBytes,
+    Digits(Run),
+}
+
+/// The interpreter's table of the routines it performs itself, beside those
+/// [`MemoryRoutine`] and [`Run`] name.
+const OWN: [(&str, Own); 3] = [
+    ("grow", Own::Grow),
+    ("heap_start", Own::HeapStart),
+    ("heap_bytes", Own::HeapBytes),
+];
+
+impl Own {
+    fn named(name: &str) -> Option<Self> {
+        OWN.iter()
+            .find(|&&(routine, _)| routine == name)
+            .map(|&(_, own)| own)
+            .or_else(|| MemoryRoutine::named(name).map(Self::Memory))
+            .or_else(|| {
+                Run::ALL
+                    .into_iter()
+                    .find(|run| run.name() == name)
+                    .map(Self::Digits)
+            })
+    }
+}
 
 impl<H: Host> Machine<'_, H> {
     fn owned_heap(&mut self) -> Result<u64, Error> {

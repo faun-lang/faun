@@ -83,14 +83,20 @@ struct Memory {
 impl Memory {
     /// Without a heap the stack takes everything. With one it takes what the
     /// deepest calls need, and a program whose calls recur keeps a quarter.
-    fn new(program: &Program, stack: StackUse) -> Result<Self, String> {
+    /// A program has a heap where its code loads where the heap is or how
+    /// large.
+    fn new(program: &Program, generated: &Generated) -> Result<Self, String> {
+        let stack = generated.stack;
+        let has_heap = [Literal::HeapStart, Literal::HeapBytes]
+            .into_iter()
+            .any(|literal| generated.asm.loads(literal));
         let room = (LOADER_REQUEST - MEMORY) / 8 * 8;
         let globals = globals_bytes(program)?;
         let left = room.checked_sub(globals).ok_or_else(|| {
             format!("the program's globals take {globals} bytes, and the board has {room}")
         })?;
         let kept = match stack {
-            _ if !program.reaches("heap_start") => left,
+            _ if !has_heap => left,
             StackUse::AtMost(bytes) => bytes.next_multiple_of(8),
             StackUse::Unbounded => left / 4 / 8 * 8,
         };
@@ -122,7 +128,7 @@ fn globals_bytes(program: &Program) -> Result<u32, String> {
 /// Reports a program too large for the board.
 pub(crate) fn image(program: &Program) -> Result<Vec<u8>, String> {
     let mut generated = generate(program, crate::system::ROUTINES)?;
-    let memory = Memory::new(program, generated.stack)?;
+    let memory = Memory::new(program, &generated)?;
     let handlers = handlers(&mut generated, globals_bytes(program)?);
     let laid = generated.asm.lay_out(&[handlers.start, handlers.fault]);
     write(program, &laid, &handlers, memory)
