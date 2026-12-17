@@ -958,6 +958,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 high: Some(greatest),
             });
         }
+        if let Some(count) = call.count
+            && let [input] = stored.as_slice()
+            && let Some(bounds) = count.bounds(*input)
+        {
+            computed = computed.and(bounds);
+        }
         // Recognized arithmetic has IEEE semantics even when its reference
         // body was analyzed with wider arguments. Keep the full format
         // for unknown inputs, including every possible NaN payload.
