@@ -75,6 +75,11 @@ What moved the 6502 most, for whoever works on it next:
   more of the cycles from the rungs without a loop, and a third to a
   half of every rung's bytes. Loops gained little: their slots were
   already copied to pairs around them.
+- **A number below twice a constant divisor is divided by comparing.**
+  The 6502 divides sixteen bits with a routine of some 600 cycles,
+  where a remainder of a sum of two remainders, as in Fletcher's
+  checksum, needs one comparison and a subtraction: the ladder's
+  checksum went from 1,670 cycles a byte to 132.
 - **Reading small programs side by side** found what the suite's totals
   did not: a byte less one computed in sixteen bits, routines nothing
   calls written into the image, and code after a jump that nothing
