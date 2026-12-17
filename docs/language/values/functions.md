@@ -39,8 +39,10 @@ unwritten parameter whose body is a chain of members, calls and `?` on that
 parameter: `.cost` is `|x| x.cost`, and `.trim().len()` is
 `|x| x.trim().len()`. A section stops before an operator, so `.damage >= 5`
 is rejected. A section inside a section's arguments is a separate section,
-and reads its own argument. A section names a field or a method, never a
-tuple's position ([tuples](tuples.md)).
+and reads its own argument. A section follows the rule of a dot
+([methods](../forms/methods.md#type-blocks)): `.len` reads a field and
+`.len()` calls a method, so `xs.map(.len())` calls `len` on each. A
+section never names a tuple's position ([tuples](tuples.md)).
 
 ## Callbacks
 
@@ -216,6 +218,8 @@ code assigns: `total = xs.fold(total, |t, x| t + x)`.
 
 - **2026-10-02:** values replaced definitions of no parameters, `pi() ->
   3.14159`.
+- **2026-12-16:** a section without parentheses, `.len`, stopped calling a
+  method of one parameter, and reads only a field.
 
 ## Related
 

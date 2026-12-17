@@ -31,9 +31,9 @@ add next are in [effects](../effects/README.md).
 - **No program can build a `Host`.** Its constructor is private to the
   target's package, which is imported as `std.host`.
 - **Every effect is a method of `Host` or of something reached from it:**
-  `host.stdout`, `host.stdin`, `host.stderr` and `host.files`, each a value
-  of its own type that can be passed alone. `host.args` is read as a field
-  is. A `copy!(host.files, host.stdout)` can open files and write to
+  `host.stdout()`, `host.stdin()`, `host.stderr()` and `host.files()`, each
+  a value of its own type that can be passed alone, and `host.args()`. A
+  `copy!(host.files(), host.stdout())` can open files and write to
   standard output, and nothing else.
 - **A definition with no clauses,** which the target implements, may be
   written only in the target's own package.
@@ -202,7 +202,7 @@ is reduced, `U8.wrap(n)`.
 ### Why not reject an effect's result dropped on a line of its own?
 
 An effect alone on a line discards its result, so
-`host.stdin.read_to_end!()` there drops a `Result`, and a failed read is
+`host.stdin().read_to_end!()` there drops a `Result`, and a failed read is
 not seen. Requiring `_ = call!(…)` wherever a result other than `{}` or
 `[]` is dropped was tried on 2026-10-04 and rejected: it would cost every
 program that prints, and catch little.
