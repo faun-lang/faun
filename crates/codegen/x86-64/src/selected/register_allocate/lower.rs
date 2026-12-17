@@ -417,7 +417,7 @@ impl<'a> Lowering<'a> {
                 .fold_alu_immediate(Alu::Compare, left, right_reg, bits)
         {
             self.out.forget(right_reg);
-            self.compared_immediate(op, left_value, left, bits);
+            return self.compared_immediate(op, left_value, left, bits);
         } else if bits == 64
             && self.code.uses.reads(right) == 1
             && self.out.asm.fold_word_load_compare(left, right_reg)
@@ -433,17 +433,23 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn compared_immediate(&mut self, op: Opcode, value: VReg, reg: Reg, bits: u16) {
-        if bits == 64
-            && self.code.uses.reads(value) == 1
-            && self.out.asm.fold_word_immediate_compare(reg)
-        {
-            self.out.forget(reg);
+    fn compared_immediate(&mut self, op: Opcode, value: VReg, reg: Reg, bits: u16) -> Condition {
+        if self.code.uses.reads(value) == 1 {
+            if op == Opcode::Equal
+                && let Some(condition) = self.out.asm.fold_test_of_condition(reg)
+            {
+                self.out.forget(reg);
+                return condition;
+            }
+            if bits == 64 && self.out.asm.fold_word_immediate_compare(reg) {
+                self.out.forget(reg);
+            }
         }
-        // Comparing for equality with zero is a test, and the instruction
-        // that wrote the register may already have set the flags.
         if op == Opcode::Equal {
             self.out.asm.drop_zero_test(reg, bits);
+            Condition::Equal
+        } else {
+            Condition::Below
         }
     }
 

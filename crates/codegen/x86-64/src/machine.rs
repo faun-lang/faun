@@ -1772,6 +1772,32 @@ impl Assembler {
         }
     }
 
+    /// A comparison used only to test its result against zero can branch
+    /// on the opposite condition without materializing a boolean.
+    pub(crate) fn fold_test_of_condition(&mut self, reg: Reg) -> Option<Condition> {
+        let insts = self.code.insts();
+        let [
+            ..,
+            Inst::SetIf { condition, dst },
+            Inst::Alu {
+                op: Alu::Test,
+                dst: left,
+                src: right,
+                ..
+            },
+        ] = *insts
+        else {
+            return None;
+        };
+        let last = insts.len() - 1;
+        if dst != reg || left != reg || right != reg || self.code.labelled_from(last) {
+            return None;
+        }
+        self.code.remove(last);
+        self.code.remove(last - 1);
+        Some(condition.inverse())
+    }
+
     /// After a drop, only whether `reg` is zero reads the same; the carry
     /// flag differs.
     pub(crate) fn drop_zero_test(&mut self, reg: Reg, bits: u16) -> bool {
@@ -1958,6 +1984,27 @@ mod tests {
                 slot
             }]
         );
+    }
+
+    #[test]
+    fn a_zero_test_can_reverse_a_condition_only_inside_one_block() {
+        for join in [false, true] {
+            let mut b = Assembler::default();
+            b.set_if(Condition::NotAbove, Reg::Rax);
+            if join {
+                let label = b.label();
+                b.bind(label);
+            }
+            b.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+            assert_eq!(
+                b.fold_test_of_condition(Reg::Rax),
+                (!join).then_some(Condition::Above)
+            );
+            assert_eq!(
+                b.finish().unwrap().instructions().len(),
+                if join { 2 } else { 0 }
+            );
+        }
     }
 
     #[test]
