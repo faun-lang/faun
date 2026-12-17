@@ -548,18 +548,18 @@ impl Program {
         })
     }
 
-    #[must_use]
-    pub fn reaches(&self, name: &str) -> bool {
+    /// The name of the routine each call of one makes, as often as it is
+    /// called.
+    pub fn called_externals(&self) -> impl Iterator<Item = &str> + '_ {
         self.functions
             .iter()
             .filter_map(Function::body)
             .flat_map(|body| self.every(body))
-            .any(|op| match *op {
-                Op::Call { function, .. } => self.functions[function]
-                    .external()
-                    .is_some_and(|symbol| self.name(symbol) == name),
-                _ => false,
+            .filter_map(|op| match *op {
+                Op::Call { function, .. } => self.functions[function].external(),
+                _ => None,
             })
+            .map(|symbol| self.name(symbol))
     }
 
     #[must_use]
