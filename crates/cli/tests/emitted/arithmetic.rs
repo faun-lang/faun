@@ -1046,3 +1046,37 @@ fn a_nested_walk_may_stop_early_but_must_stay_inside_the_grid() {
         assert_eq!(grid.count(Pattern::Yield(246)), checks);
     }
 }
+
+#[test]
+fn alternating_grids_need_the_same_extent_on_every_round() {
+    for (width, checks) in [("n", 0), ("rounds", 2)] {
+        let grid = Emitted::of(
+            Stage::Target,
+            &format!(
+                "
+            step(src, dst, n) -> List.range(n * n).map(|k| (
+              i = k / n
+              j = k % n
+              if i >= 1 & i + 1 < n & j >= 1 & j + 1 < n then
+                U8.wrap(src.get(k + n).ok_or(246).to_nat() + 1)
+              else dst.get(k).ok_or(0)
+            ))
+
+            main!(host) -> (
+              n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
+              rounds = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(2)
+              a = List.range(n * {width}).map(|i| U8.wrap(i))
+              b = List.range(n * n).map(|i| U8.wrap(i + 1))
+              (answer, _) = List.range(rounds).fold((a, b), |pair, _| (
+                (x, y) = pair
+                z = step(x, y, n)
+                (step(z, x, n), z)
+              ))
+              host.exit!(answer.get(n + 1).ok_or(0))
+            )
+        "
+            ),
+        );
+        assert_eq!(grid.count(Pattern::Yield(246)), checks);
+    }
+}
