@@ -417,6 +417,7 @@ dependencies = [
  "faun-driver",
  "faun-frontend",
  "faun-machine",
+ "faun-syntax",
 ]
 
 [[package]]

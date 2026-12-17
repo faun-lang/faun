@@ -3,6 +3,7 @@
 
 mod lower;
 mod module;
+mod system;
 #[cfg(test)]
 mod tests;
 
@@ -42,7 +43,7 @@ impl Target for Wasm32Wasi {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        lower::Performed::named(routine).is_some()
+        system::find(routine).is_some()
     }
 
     // Keep default division tuning. Widening multiplies are cheap, but a

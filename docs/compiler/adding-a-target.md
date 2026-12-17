@@ -134,6 +134,10 @@ in [crates/targets](../../crates/targets) and register the target in
 Each target keeps its system routines in its own table, each a name and a small
 function that performs the routine with the target's code generator, as
 [the mkr1010's](../../crates/targets/armv6m-mkr1010/src/system/mod.rs) does.
+Where the image must be settled before any code is written, an entry also says
+what its routine needs, as each entry in
+[wasm's](../../crates/targets/wasm32-wasi/src/system/mod.rs) names the WASI
+functions it imports.
 
 Look in [crates/codegen](../../crates/codegen) for reusable instruction
 selection, register allocation and encoding. For example, Linux and

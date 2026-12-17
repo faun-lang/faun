@@ -9,6 +9,7 @@
 //!   ever exits with zero imports nothing, and the imports would be most of
 //!   a small module.
 
+use super::system;
 use super::{Body, CALL, Code, DROP, END, F64, I32, I32_CONST, I64, Segment};
 use crate::WORD_BITS;
 use barb::float::{Float, Format, Operation};
@@ -202,46 +203,6 @@ struct WidthOpcodes {
     word: u8,
 }
 
-/// What the target does for a program.
-#[derive(Clone, Copy)]
-pub(crate) enum Performed {
-    Write,
-    WritePieces,
-    Read,
-    Size,
-    Open,
-    Close,
-    Random,
-    Clock,
-    Sleep,
-    Exit,
-    Grow,
-    ArgumentCount,
-    ArgumentArray,
-    Float(WideFloat),
-}
-
-impl Performed {
-    pub(crate) fn named(routine: &str) -> Option<Self> {
-        Some(match routine {
-            "write!" => Self::Write,
-            "write_pieces!" => Self::WritePieces,
-            "read!" => Self::Read,
-            "size!" => Self::Size,
-            "open!" => Self::Open,
-            "close!" => Self::Close,
-            "random!" => Self::Random,
-            "clock!" => Self::Clock,
-            "sleep!" => Self::Sleep,
-            "exit!" => Self::Exit,
-            "grow" => Self::Grow,
-            "argument_count!" => Self::ArgumentCount,
-            "argument_array" => Self::ArgumentArray,
-            _ => return WideFloat::named(routine).map(Self::Float),
-        })
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Source {
     Const(u64),
@@ -406,10 +367,7 @@ fn read_by_floats_only(program: &Program) -> Vec<bool> {
         for op in program.every(body) {
             if let Op::Call { function, args } = *op
                 && let Some(symbol) = program.function(function).external()
-                && matches!(
-                    Performed::named(program.name(symbol)),
-                    Some(Performed::Float(_))
-                )
+                && WideFloat::named(program.name(symbol)).is_some()
             {
                 for &arg in program.values(args) {
                     by_floats[arg.index()] += 1;
@@ -669,30 +627,15 @@ impl Plan {
         }
     }
 
-    fn plan_call(&mut self, performed: Option<Performed>) {
-        match performed {
-            Some(Performed::Write) => {
-                self.iovec_count += 1;
-                self.require("fd_write");
-            }
-            Some(Performed::Read) => {
-                self.iovec_count += 1;
-                self.require("fd_read");
-            }
-            Some(Performed::WritePieces) => self.require("fd_write"),
-            Some(Performed::Size) => self.require("fd_filestat_get"),
-            Some(Performed::Open) => self.require("path_open"),
-            Some(Performed::Close) => self.require("fd_close"),
-            Some(Performed::Random) => self.require("random_get"),
-            Some(Performed::Clock) => self.require("clock_time_get"),
-            Some(Performed::Sleep) => self.require("poll_oneoff"),
-            Some(Performed::ArgumentCount) => self.require("args_sizes_get"),
-            // Asking for the arguments needs their size as well.
-            Some(Performed::ArgumentArray) => {
-                self.require("args_sizes_get");
-                self.require("args_get");
-            }
-            Some(Performed::Exit | Performed::Grow | Performed::Float(_)) | None => {}
+    /// What `routine` needs before any body is lowered: the imports it
+    /// calls, and a vector of its own where it writes one.
+    fn plan_call(&mut self, routine: &str) {
+        let routine = system::find(routine).expect("acceptance rejects any other routine");
+        if routine.iovec {
+            self.iovec_count += 1;
+        }
+        for &import in routine.imports {
+            self.require(import);
         }
     }
 
@@ -725,7 +668,7 @@ impl Plan {
             if let Op::Call { function, .. } = *op
                 && let Some(symbol) = program.function(function).external()
             {
-                self.plan_call(Performed::named(program.name(symbol)));
+                self.plan_call(program.name(symbol));
             }
             match *op {
                 Op::If {
@@ -1547,31 +1490,13 @@ impl Lowering<'_> {
         results: &[ValueId],
         position: Position,
     ) {
-        match Performed::named(name).expect("acceptance rejects any other routine") {
-            Performed::Write => self.stream("fd_write", args, results[0]),
-            Performed::Read => self.stream("fd_read", args, results[0]),
-            Performed::WritePieces => self.write_pieces(args, results[0]),
-            Performed::Size => self.size(args[0], results[0]),
-            Performed::Open => self.open_at(args, results[0]),
-            Performed::Close => self.close_fd(args[0], results[0]),
-            Performed::Random => self.random(args, results[0]),
-            Performed::Clock => self.clock(args[0], results),
-            Performed::Sleep => self.sleep(args, results[0]),
-            Performed::Exit => self.exit(args[0], position),
-            Performed::ArgumentCount => self.argument_count(results[0]),
-            Performed::ArgumentArray => {
-                let cell = self.arguments.expect("the plan has a cell for them");
-                self.constant_i32(cell);
-                self.access(Width::Word, Offset::Bytes(0), LOADS);
-                self.set(results[0]);
-            }
-            Performed::Grow => {
-                self.push(args[0]);
-                self.grow_memory();
-                self.set(results[0]);
-            }
-            Performed::Float(float) => self.wide_float(float, args, results),
-        }
+        let routine = system::find(name).expect("acceptance rejects any other routine");
+        (routine.body)(&mut Site {
+            lowering: self,
+            operands: args,
+            results,
+            position,
+        });
     }
 
     fn wide_float(&mut self, float: WideFloat, args: &[ValueId], results: &[ValueId]) {
@@ -2146,6 +2071,98 @@ impl Lowering<'_> {
     fn close(&mut self) {
         self.depth -= 1;
         self.body.byte(END);
+    }
+}
+
+/// A call of a system routine, which its body in [`system`] performs with
+/// the operations here, each on the call's operands and results.
+pub(crate) struct Site<'s, 'a> {
+    lowering: &'s mut Lowering<'a>,
+    operands: &'s [ValueId],
+    results: &'s [ValueId],
+    position: Position,
+}
+
+impl Site<'_, '_> {
+    fn result(&self) -> ValueId {
+        self.results[0]
+    }
+
+    /// Moves bytes through one vector of the routine's own, by `import`:
+    /// `fd_write` or `fd_read`.
+    pub(crate) fn stream(&mut self, import: &str) {
+        let result = self.result();
+        self.lowering.stream(import, self.operands, result);
+    }
+
+    /// Writes pieces that are already the vectors `fd_write` reads.
+    pub(crate) fn write_pieces(&mut self) {
+        let result = self.result();
+        self.lowering.write_pieces(self.operands, result);
+    }
+
+    pub(crate) fn size(&mut self) {
+        let result = self.result();
+        self.lowering.size(self.operands[0], result);
+    }
+
+    pub(crate) fn open(&mut self) {
+        let result = self.result();
+        self.lowering.open_at(self.operands, result);
+    }
+
+    pub(crate) fn close(&mut self) {
+        let result = self.result();
+        self.lowering.close_fd(self.operands[0], result);
+    }
+
+    pub(crate) fn random(&mut self) {
+        let result = self.result();
+        self.lowering.random(self.operands, result);
+    }
+
+    pub(crate) fn clock(&mut self) {
+        self.lowering.clock(self.operands[0], self.results);
+    }
+
+    pub(crate) fn sleep(&mut self) {
+        let result = self.result();
+        self.lowering.sleep(self.operands, result);
+    }
+
+    /// Ends the program with the first operand as its status.
+    pub(crate) fn exit(&mut self) {
+        self.lowering.exit(self.operands[0], self.position);
+    }
+
+    pub(crate) fn argument_count(&mut self) {
+        let result = self.result();
+        self.lowering.argument_count(result);
+    }
+
+    /// The result is where the program keeps the arguments' addresses,
+    /// which it asks for as it starts.
+    pub(crate) fn argument_array(&mut self) {
+        let result = self.result();
+        let lowering = &mut *self.lowering;
+        let cell = lowering.arguments.expect("the plan has a cell for them");
+        lowering.constant_i32(cell);
+        lowering.access(Width::Word, Offset::Bytes(0), LOADS);
+        lowering.set(result);
+    }
+
+    /// The result is the address of as many more bytes as the first operand.
+    pub(crate) fn grow(&mut self) {
+        let result = self.result();
+        let lowering = &mut *self.lowering;
+        lowering.push(self.operands[0]);
+        lowering.grow_memory();
+        lowering.set(result);
+    }
+
+    /// Computes `float` with wasm's own `f64` instruction.
+    pub(crate) fn float(&mut self, float: WideFloat) {
+        self.lowering.wide_float(float, self.operands, self.results);
     }
 }
 

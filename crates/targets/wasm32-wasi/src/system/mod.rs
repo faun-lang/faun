@@ -1,0 +1,93 @@
+//! The routines the target performs itself, each expanded where a program
+//! calls it. This table is the only list of them: acceptance asks it for a
+//! routine by name, planning reads from it what each needs before any body
+//! is lowered, and lowering finds each call's body in it.
+
+mod arguments;
+mod clocks;
+mod control;
+mod floats;
+mod memory;
+mod streams;
+#[cfg(test)]
+mod tests;
+
+use crate::lower::Site;
+
+/// What performs a system routine where a program calls it.
+pub(crate) type Body = fn(&mut Site<'_, '_>);
+
+/// A routine's body, and what the module must hold for it, which is settled
+/// before any body is lowered.
+#[derive(Clone, Copy)]
+pub(crate) struct Routine {
+    pub(crate) body: Body,
+    /// The WASI functions the body calls, which the module imports.
+    pub(crate) imports: &'static [&'static str],
+    /// Whether each call writes through a vector of its own, which memory
+    /// keeps for it.
+    pub(crate) iovec: bool,
+}
+
+const fn performs(body: Body, imports: &'static [&'static str]) -> Routine {
+    Routine {
+        body,
+        imports,
+        iovec: false,
+    }
+}
+
+/// A routine that moves bytes through a vector of its own.
+const fn transfers(body: Body, imports: &'static [&'static str]) -> Routine {
+    Routine {
+        body,
+        imports,
+        iovec: true,
+    }
+}
+
+/// Each routine's name, in the target's Faun package or as the compiler
+/// calls it, and what performs it.
+pub(crate) const ROUTINES: &[(&str, Routine)] = &[
+    ("write!", transfers(streams::write, &["fd_write"])),
+    ("read!", transfers(streams::read, &["fd_read"])),
+    (
+        "write_pieces!",
+        performs(streams::write_pieces, &["fd_write"]),
+    ),
+    ("size!", performs(streams::size, &["fd_filestat_get"])),
+    ("open!", performs(streams::open, &["path_open"])),
+    ("close!", performs(streams::close, &["fd_close"])),
+    ("random!", performs(clocks::random, &["random_get"])),
+    ("clock!", performs(clocks::clock, &["clock_time_get"])),
+    ("sleep!", performs(clocks::sleep, &["poll_oneoff"])),
+    // Whether `proc_exit` is imported depends on the status, as exiting
+    // `_start` with zero is a return.
+    ("exit!", performs(control::exit, &[])),
+    ("grow", performs(memory::grow, &[])),
+    (
+        "argument_count!",
+        performs(arguments::count, &["args_sizes_get"]),
+    ),
+    // Asking for the arguments needs their size as well.
+    (
+        "argument_array",
+        performs(arguments::array, &["args_sizes_get", "args_get"]),
+    ),
+    // The compiler asks for a binary64 computation by a routine, as the
+    // pattern is wider than a word, and wasm computes it by an instruction.
+    (floats::ADD.name(), performs(floats::add, &[])),
+    (floats::SUB.name(), performs(floats::sub, &[])),
+    (floats::MUL.name(), performs(floats::mul, &[])),
+    (floats::DIV.name(), performs(floats::div, &[])),
+    (floats::SQRT.name(), performs(floats::sqrt, &[])),
+    (floats::NOT_ABOVE.name(), performs(floats::not_above, &[])),
+];
+
+/// The routine called `name`.
+pub(crate) fn find(name: &str) -> Option<Routine> {
+    ROUTINES
+        .iter()
+        .find(|&&(routine, _)| routine == name)
+        .map(|&(_, routine)| routine)
+}
