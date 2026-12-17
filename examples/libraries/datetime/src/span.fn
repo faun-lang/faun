@@ -131,8 +131,8 @@ Span : {
   # -1, 0 or 1: the sign every unit of the span has.
   signum : Span -> Int
   signum(Span(u)) -> (
-    total = u.years + u.months + u.weeks + u.days + u.hours + u.minutes
-      + u.seconds + u.milliseconds + u.microseconds + u.nanoseconds
+    total = u.years + u.months + u.weeks + u.days + u.hours + u.minutes +
+      u.seconds + u.milliseconds + u.microseconds + u.nanoseconds
     (total == 0).select(0, total.is_negative().select(-1, 1))
   )
   expect Span.zero.signum() == 0 & Span.zero.minutes(-3).signum() == -1
@@ -213,9 +213,9 @@ Span : {
 
   # The span's hours and the units below them, exactly, in nanoseconds.
   time_nanos : Span -> Int
-  time_nanos(Span(u)) -> u.hours * nanos_per_hour + u.minutes * nanos_per_minute
-    + u.seconds * nanos_per_second + u.milliseconds * 1000000
-    + u.microseconds * 1000 + u.nanoseconds
+  time_nanos(Span(u)) -> u.hours * nanos_per_hour + u.minutes * nanos_per_minute +
+    u.seconds * nanos_per_second + u.milliseconds * 1000000 +
+    u.microseconds * 1000 + u.nanoseconds
   expect Span.zero.minutes(1).milliseconds(5).time_nanos() == 60005000000
 
   # The span as an exact `Duration`, where it has no calendar units, whose
@@ -255,8 +255,8 @@ Span : {
     mark = clock.is_empty().select("", "T")
     "P${written(date)}${mark}${clock}"
   )
-  expect Span.zero.years(1).months(2).days(3).hours(4).minutes(5).seconds(6).milliseconds(500).to_str()
-    == "P1Y2M3DT4H5M6.5S"
+  expect Span.zero.years(1).months(2).days(3).hours(4).minutes(5).seconds(6).milliseconds(500).to_str() ==
+    "P1Y2M3DT4H5M6.5S"
   expect Span.zero.to_str() == "PT0S"
   expect Span.zero.weeks(-2).to_str() == "-P2W"
   expect Span.zero.milliseconds(1500).to_str() == "PT1.5S"
@@ -277,8 +277,8 @@ Span : {
     !parts.is_empty() else return Err(Malformed)
     Ok(parts.fold(Span.zero, |span, (unit, count)| span.plus_unit(unit, count)).times(direction))
   )
-  expect Span.from_str("P1Y2M3DT4H5M6.5S")
-    == Ok(Span.zero.years(1).months(2).days(3).hours(4).minutes(5).seconds(6).milliseconds(500))
+  expect Span.from_str("P1Y2M3DT4H5M6.5S") ==
+    Ok(Span.zero.years(1).months(2).days(3).hours(4).minutes(5).seconds(6).milliseconds(500))
   expect Span.from_str("-pt36h") == Ok(Span.zero.hours(-36))
   expect Span.from_str("PT1.5H") == Ok(Span.zero.hours(1).minutes(30))
   expect Span.from_str("P2W") == Ok(Span.zero.weeks(2))

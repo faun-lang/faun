@@ -25,7 +25,34 @@ impl Unexpected<'_> {
 
     /// Reports a mistake that says more than which token was expected.
     pub(crate) fn known_mistake(&self) -> Option<SyntaxError> {
-        self.unfinished_line().or_else(|| self.foreign())
+        self.unfinished_line()
+            .or_else(|| self.foreign())
+            .or_else(|| self.leading_operator())
+    }
+
+    /// An infix operator beginning a line, as other languages break a long
+    /// expression: only one ending the line above carries it on.
+    fn leading_operator(&self) -> Option<SyntaxError> {
+        let token = self.tokens[self.at];
+        let text = token.text(self.source);
+        let infix = crate::grammar::is_infix(token.kind)
+            || token.kind == Kind::Apart && matches!(text, "-" | "*" | "==");
+        if !infix || self.kind(-1) != Some(Kind::Newline) || !self.is_first_on_line(token) {
+            return None;
+        }
+        let help = if text == "-" {
+            "end the line above with `-` to subtract, or write `-x` to negate".to_owned()
+        } else {
+            format!("end the line above with `{text}`")
+        };
+        Some(
+            SyntaxError::new(
+                token.span(),
+                format!("this line cannot begin with `{text}`"),
+            )
+            .note("a line continues only past an operator at its end")
+            .help(help),
+        )
     }
 
     /// An operator at a line's end continues it with the next line, which
@@ -278,16 +305,6 @@ impl Unexpected<'_> {
 
     fn apart(&self, token: Token) -> SyntaxError {
         let text = token.text(self.source);
-        if text == "==" && self.is_first_on_line(token) && self.kind(1) == Some(Kind::Ident) {
-            let name = self.text(1);
-            return SyntaxError::new(
-                self.span(0, 1),
-                format!("`=={name}` cannot compare the whole value"),
-            )
-            .help(format!(
-                "compare the value in a guard: `x if x == {name} then …`"
-            ));
-        }
         if !self.follows_operand() {
             let error = SyntaxError::new(
                 token.span(),

@@ -94,8 +94,8 @@ expect part2("77") == Ok(4)
 # Divisor sums agree with a direct count, house by house, to two hundred.
 expect (
   sums = street(200, endless)
-  List.range(200).all(|n| sums.get(n + 1)
-    == Ok(10 * List.range(n + 1).filter(|d| (n + 1) % (d + 1) == 0).map(|d| d + 1).sum()))
+  List.range(200).all(|n| sums.get(n + 1) ==
+    Ok(10 * List.range(n + 1).filter(|d| (n + 1) % (d + 1) == 0).map(|d| d + 1).sum()))
 )
 # 180 is the first house whose divisors sum to 500 or more, at 546.
 expect part1("5000") == Ok(180)

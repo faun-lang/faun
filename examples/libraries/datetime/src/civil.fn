@@ -602,8 +602,8 @@ DateTime : [DateTime(Date, Time)].(
     rest = borrow.select(clock + direction * nanos_per_day, clock)
     joined(date_until(d1, end, largest), balanced(Hour, rest))
   )
-  expect DateTime(Date(2024, 1, 31), Time(12, 0, 0, 0)).until_in(Year, DateTime(Date(2025, 3, 1), Time(6, 0, 0, 0)))
-    == Span.zero.years(1).days(28).hours(18)
+  expect DateTime(Date(2024, 1, 31), Time(12, 0, 0, 0)).until_in(Year, DateTime(Date(2025, 3, 1), Time(6, 0, 0, 0))) ==
+    Span.zero.years(1).days(28).hours(18)
   expect sample_datetime.until_in(Hour, DateTime(Date(2024, 6, 18), Time(15, 22, 45, 0))) == Span.zero.hours(-24)
 
   since : (DateTime, DateTime) -> Span
@@ -726,8 +726,8 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
   # `timestamp` read in `tz`, where its civil time there is in range.
   new : (Timestamp, TimeZone) -> Result(Zoned, [OutOfRange])
   new(timestamp, tz) -> zoned_at(timestamp, tz)
-  expect Zoned.new(Timestamp.of_unix_secs(1718824965), TimeZone.utc).map_ok(Zoned.to_str)
-    == Ok("2024-06-19T19:22:45+00:00[UTC]")
+  expect Zoned.new(Timestamp.of_unix_secs(1718824965), TimeZone.utc).map_ok(Zoned.to_str) ==
+    Ok("2024-06-19T19:22:45+00:00[UTC]")
 
   timestamp : Zoned -> Timestamp
   timestamp(Zoned(z)) -> z.timestamp
@@ -841,8 +841,8 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
     civil = z.datetime.round(unit, increment)?
     civil.to_zoned(z.time_zone)
   )
-  expect noon_before.plus(Span.zero.minutes(31)).and_then(|z| z.round(Hour, 1).map_err(|_| OutOfRange)).map_ok(Zoned.to_str)
-    == Ok("2024-03-09T13:00:00-05:00[Test/Toronto]")
+  expect noon_before.plus(Span.zero.minutes(31)).and_then(|z| z.round(Hour, 1).map_err(|_| OutOfRange)).map_ok(Zoned.to_str) ==
+    Ok("2024-03-09T13:00:00-05:00[Test/Toronto]")
 
   # As RFC 9557 writes it, Jiff's and Temporal's form: the civil time,
   # its offset, and the zone's name in brackets,
@@ -1171,18 +1171,18 @@ expect noon_before.plus(Span.zero.days(1)).map_ok(Zoned.to_str) == Ok("2024-03-1
 expect noon_before.plus(Span.zero.hours(24)).map_ok(Zoned.to_str) == Ok("2024-03-10T13:00:00-04:00[Test/Toronto]")
 expect noon_before.plus(Span.zero.days(1)).map_ok(|later| noon_before.until(later)) == Ok(Span.zero.hours(23))
 expect noon_before.plus(Span.zero.days(1)).map_ok(|later| noon_before.until_in(Day, later)) == Ok(Span.zero.days(1))
-expect noon_before.plus(Span.zero.months(1).hours(1)).map_ok(|later| later.since_in(Year, noon_before))
-  == Ok(Span.zero.months(1).hours(1))
+expect noon_before.plus(Span.zero.months(1).hours(1)).map_ok(|later| later.since_in(Year, noon_before)) ==
+  Ok(Span.zero.months(1).hours(1))
 expect noon_before.plus(Span.zero.days(1)).map_ok(|later| later.until_in(Day, noon_before)) == Ok(Span.zero.days(-1))
 expect noon_before.format("%a %b %-d %H:%M %Z %z") == Ok("Sat Mar 9 12:00 EST -0500")
 
 # A fold's later hour reads back as itself; an offset the zone never has
 # then is rejected; `Z` names the moment.
-expect Zoned.from_str_in("2024-11-03T01:30:00-05:00[Test/Toronto]", [toronto]).map_ok(Zoned.to_str)
-  == Ok("2024-11-03T01:30:00-05:00[Test/Toronto]")
+expect Zoned.from_str_in("2024-11-03T01:30:00-05:00[Test/Toronto]", [toronto]).map_ok(Zoned.to_str) ==
+  Ok("2024-11-03T01:30:00-05:00[Test/Toronto]")
 expect Zoned.from_str_in("2024-07-01T12:00:00-05:00[Test/Toronto]", [toronto]) == Err(OffsetConflict)
-expect Zoned.from_str_in("2024-07-01T16:00:00Z[Test/Toronto]", [toronto]).map_ok(Zoned.to_str)
-  == Ok("2024-07-01T12:00:00-04:00[Test/Toronto]")
+expect Zoned.from_str_in("2024-07-01T16:00:00Z[Test/Toronto]", [toronto]).map_ok(Zoned.to_str) ==
+  Ok("2024-07-01T12:00:00-04:00[Test/Toronto]")
 expect Zoned.from_str_in("2024-07-01T12:00:00[Test/Toronto]", []) == Err(UnknownZone("Test/Toronto"))
 expect Zoned.from_str("2024-07-01T12:00:00-05:00") == Err(MissingTimeZone)
 expect Zoned.from_str("2024-07-01T12:00:00-05:00[-05:00]").map_ok(Zoned.to_str) == Ok("2024-07-01T12:00:00-05:00[-05:00]")

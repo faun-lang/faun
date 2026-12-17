@@ -1,0 +1,3 @@
+compared(a, b) -> a == b == True
+
+ordered(a, b, c) -> a < b <= c

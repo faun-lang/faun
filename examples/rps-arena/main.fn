@@ -154,5 +154,5 @@ expect tournament(lineup(1), 3).map(.name) == [
 
 # Two bots of one name keep a line each: a wall of Rock against itself draws
 # every round, and both lines count it.
-expect tournament([AlwaysRock.start, AlwaysRock.start], 3).map(.draws)
-  == [3, 3]
+expect tournament([AlwaysRock.start, AlwaysRock.start], 3).map(.draws) ==
+  [3, 3]

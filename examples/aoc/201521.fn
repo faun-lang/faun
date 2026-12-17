@@ -52,8 +52,8 @@ strike(damage, armor) -> (damage - armor).max(1)
 
 wins : (Fighter, Fighter) -> Bool
 wins(player, boss) ->
-  hits(boss.hit_points, strike(player.damage, boss.armor))
-    <= hits(player.hit_points, strike(boss.damage, player.armor))
+  hits(boss.hit_points, strike(player.damage, boss.armor)) <=
+    hits(player.hit_points, strike(boss.damage, player.armor))
 
 equipped : (Item, Nat) -> Fighter
 equipped(gear, hit_points) -> {hit_points, damage: gear.damage, armor: gear.armor}

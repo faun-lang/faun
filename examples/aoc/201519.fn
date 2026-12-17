@@ -170,12 +170,12 @@ expect (
 
 # Literal matching, overlapping occurrences, and matches at either end.
 expect part1("H => OO\n\nH2O") == Ok(1)
-expect products([Rule("H".to_utf8(), "OO".to_utf8())], "H2O".to_utf8())
-  == Set.of_list(["OO2O".to_utf8()])
+expect products([Rule("H".to_utf8(), "OO".to_utf8())], "H2O".to_utf8()) ==
+  Set.of_list(["OO2O".to_utf8()])
 expect part1("H => O\n\nHeH") == Ok(2)
 expect part1("AA => B\n\nAAA") == Ok(2)
-expect products([Rule("AA".to_utf8(), "B".to_utf8())], "AAA".to_utf8())
-  == Set.of_list(["AB".to_utf8(), "BA".to_utf8()])
+expect products([Rule("AA".to_utf8(), "B".to_utf8())], "AAA".to_utf8()) ==
+  Set.of_list(["AB".to_utf8(), "BA".to_utf8()])
 expect part1("HOH => O\n\nHOH") == Ok(1)
 expect part1("HOHO => O\n\nHOH") == Ok(0)
 expect part1("O => H\n\nHHH") == Ok(0)
@@ -185,8 +185,8 @@ expect part1("O => H\n\nHHH") == Ok(0)
 expect part1("H => HH\nH => HH\n\nHH") == Ok(1)
 expect part1("H => H\n\nHH") == Ok(1)
 # Neither replace every occurrence at once nor chain two different rules.
-expect products([Rule("H".to_utf8(), "O".to_utf8())], "HH".to_utf8())
-  == Set.of_list(["OH".to_utf8(), "HO".to_utf8()])
+expect products([Rule("H".to_utf8(), "O".to_utf8())], "HH".to_utf8()) ==
+  Set.of_list(["OH".to_utf8(), "HO".to_utf8()])
 expect part1("H => O\nO => OO\n\nH") == Ok(1)
 expect part1("H => O\r\n\r\nH\r\n") == Ok(1)
 

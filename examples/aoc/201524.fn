@@ -43,8 +43,8 @@ filling : (List(Nat), Nat, List(Nat), Nat, Nat) -> Bool
 filling(packages, 0, left, groups, goal) -> splits(left.concat(packages), groups - 1, goal)
 filling([], _, _, _, _) -> False
 filling([parcel, *rest], wanted, left, groups, goal) ->
-  (parcel <= wanted & filling(rest, wanted - parcel, left, groups, goal))
-    | filling(rest, wanted, [parcel, *left], groups, goal)
+  (parcel <= wanted & filling(rest, wanted - parcel, left, groups, goal)) |
+    filling(rest, wanted, [parcel, *left], groups, goal)
 
 # The packages of `all` not in `taken`; both heaviest first, and weights
 # are distinct in the puzzle, but a repeated one is removed once per take.
