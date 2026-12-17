@@ -96,6 +96,8 @@ impl Specializer<'_> {
                 KnownMember::Missing
             }
         };
+        // A bare read is met by a field and never by a method.
+        let structural = |is_structural| structural(is_structural && bound.reach != Reach::Bare);
         Ok(match owner.view() {
             View::Var(_) | View::Rigid(_) => KnownMember::Undetermined,
             View::Function(..) => KnownMember::Missing,
@@ -111,7 +113,6 @@ impl Specializer<'_> {
             }
             View::Named(name, arguments)
                 if bound.reach == Reach::Bare
-                    && !self.has_bare_method(name, bound.member)
                     && let Some(field) = self.wrapped_field(name, bound.member) =>
             {
                 let field = match field {
@@ -125,6 +126,7 @@ impl Specializer<'_> {
                 };
                 field.map_or(KnownMember::Undetermined, KnownMember::Field)
             }
+            View::Named(..) if bound.reach == Reach::Bare => KnownMember::Missing,
             View::Named(name, _) => self
                 .members
                 .get(&(name, bound.member))

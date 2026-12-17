@@ -71,14 +71,6 @@ impl Checker<'_> {
                     Some(false) => {}
                 }
                 let owned = self.owned_methods(&pending);
-                // Defer a bare access with an unknown receiver because it may
-                // denote a field.
-                let may_be_field = pending.reach == Reach::Bare
-                    && pending.arguments.is_empty()
-                    && matches!(
-                        self.env.infer.resolve(pending.receiver).view(),
-                        View::Var(_)
-                    );
                 // Wait for receiver inference before selecting among in-scope
                 // methods. A generic receiver needs a bound.
                 let unknown = matches!(
@@ -92,7 +84,7 @@ impl Checker<'_> {
                 let waits = unknown && (pass == Pass::Waiting || generic_receiver);
                 // Checking a known receiver's sole method gives an argument
                 // error at the call.
-                let candidates: Vec<_> = if may_be_field || waits {
+                let candidates: Vec<_> = if waits {
                     Vec::new()
                 } else if let [only] = owned.as_slice()
                     && (final_pass || !unknown)
@@ -140,7 +132,7 @@ impl Checker<'_> {
                     // Wait for the result type before suggesting a complete
                     // bound.
                     [] if !final_pass => next.push(index),
-                    [] if self.postpone(&pending) => {
+                    [] if pending.reach != Reach::Bare && self.postpone(&pending) => {
                         self.work.pending_methods[index].resolved = true;
                         progress = true;
                     }
@@ -163,7 +155,7 @@ impl Checker<'_> {
                         let receiver = self.env.infer.resolve(pending.receiver);
                         let error = match receiver.view() {
                             View::Var(_) => {
-                                let message = format!("unknown field or method `{name}`");
+                                let message = format!("unknown {} `{name}`", member_noun(&pending));
                                 PassError::at(pending.module, pending.span, message)
                             }
                             View::Rigid(_) => self.unbounded(&pending),
@@ -286,6 +278,14 @@ impl Checker<'_> {
             return prefix.explain(error);
         }
         let error = self.explain_use(error, pending);
+        if pending.reach == Reach::Bare {
+            if self.has_getter(pending, *receiver) {
+                return error.complete("call the method", "()");
+            }
+            if let Some(owner) = self.type_value(pending, *receiver) {
+                return self.type_member_called(pending, owner, TypeMemberKind::Value);
+            }
+        }
         if let Some(data) = self.record_to_order(pending.name, receiver) {
             let name = self.symbols.spelling(data.name);
             return error
@@ -640,6 +640,24 @@ impl Checker<'_> {
                 .help(add_bound(&bound));
         }
         let error = PassError::at(pending.module, pending.span, message);
+        // A signature bounds methods, never fields, so a bare read of a
+        // bounded variable is a missing `()` or a definition to leave
+        // unsigned.
+        if pending.reach == Reach::Bare && pending.required_by.is_none() {
+            let bounded = self.work.current.iter().any(|bound| {
+                bound.reach != Reach::Type
+                    && bound.member == pending.name
+                    && self.env.infer.resolve(bound.owner) == receiver
+                    && matches!(bound.ty.view(), View::Function([_], _))
+            });
+            return if bounded {
+                error.complete("call the method", "()")
+            } else {
+                error
+                    .note("a signature cannot bound a field")
+                    .help("remove the signature")
+            };
+        }
         let written = variable.and_then(|variable| self.written_bound(pending, variable));
         let help = written.map_or_else(
             || format!("add a bound for `{member}` to the signature's `where`"),
@@ -692,12 +710,9 @@ impl Checker<'_> {
         let View::Named(owner, _) = receiver.view() else {
             return Vec::new();
         };
-        // A method named like a field answers a bare read, so a getter reads
-        // the same everywhere. A sealed type's field is no candidate where it
-        // is hidden either.
-        if self.has_bare_method(pending, owner)
-            || self.sealed_record(receiver, reader(pending)).is_some()
-        {
+        // A sealed type's field is no candidate where it is hidden, so the
+        // read is refused below.
+        if self.sealed_record(receiver, reader(pending)).is_some() {
             return Vec::new();
         }
         let Some(fields) = self.env.fields.get(&pending.name) else {
@@ -715,13 +730,35 @@ impl Checker<'_> {
             .collect()
     }
 
-    /// Whether `owner` has a method of the pending name that takes only the
+    /// Whether `receiver`'s type has a method of the pending name that takes
+    /// only the receiver, which `p.name()` would call.
+    fn has_getter(&self, pending: &PendingMethod, receiver: Ty) -> bool {
+        let View::Named(owner, _) = self.env.infer.resolve(receiver).view() else {
+            return false;
+        };
+        self.env
+            .methods
+            .get(&pending.name)
+            .into_iter()
+            .flatten()
+            .any(|method| {
+                method.owner == owner
+                    && matches!(method.source, MethodSource::Definition)
+                    && matches!(method.scheme.ty.view(), View::Function(parameters, _) if parameters.len() == 1)
+            })
+    }
+
+    /// The type that `receiver` is, where its block has a value of the
+    /// pending name, which is named through the type and not read from a
     /// receiver.
-    fn has_bare_method(&mut self, pending: &PendingMethod, owner: Symbol) -> bool {
-        let methods = self.owned_methods(pending);
-        methods
-            .iter()
-            .any(|method| method.owner == owner && self.fits(pending, method))
+    fn type_value(&self, pending: &PendingMethod, receiver: Ty) -> Option<&str> {
+        let View::Named(owner, _) = self.env.infer.resolve(receiver).view() else {
+            return None;
+        };
+        let is_value = self.env.methods.get(&pending.name)?.iter().any(|method| {
+            method.owner == owner && matches!(method.scheme.ty.view(), View::Function([], _))
+        });
+        is_value.then(|| self.symbols.spelling(owner))
     }
 
     pub(in crate::check) fn declared_field(&self, pending: &PendingMethod) -> Option<Scheme> {
@@ -798,6 +835,10 @@ impl Checker<'_> {
         pending: &PendingMethod,
         pass: Pass,
     ) -> Result<Option<bool>, PassError> {
+        // A structural member is a method, which a bare read never calls.
+        if pending.reach == Reach::Bare {
+            return Ok(Some(false));
+        }
         let receiver = self.env.infer.resolve(pending.receiver);
         let components = match receiver.view() {
             View::Tuple(members) => members.to_vec(),
@@ -904,7 +945,11 @@ impl Checker<'_> {
         Ok(Some(true))
     }
 
+    /// The methods `pending` may call, of which a bare read has none.
     pub(in crate::check) fn owned_methods(&self, pending: &PendingMethod) -> Vec<MethodImpl> {
+        if pending.reach == Reach::Bare {
+            return Vec::new();
+        }
         let implementations = self
             .env
             .methods
@@ -981,7 +1026,8 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// A field read of a sealed type where [`reader`] cannot see it.
+    /// A field read of a sealed type where [`reader`] cannot see it. Where
+    /// the type has a getter of the field's name, the help calls it.
     fn sealed_read(&self, pending: &PendingMethod) -> Option<PassError> {
         let at = ModuleSite {
             module: pending.module,
@@ -991,6 +1037,9 @@ impl Checker<'_> {
         let data = self.sealed_record(pending.receiver, reader(pending))?;
         let error = self.sealed_fields(data, at, FieldUse::Read(pending.name));
         let error = self.explain_use(error, pending);
+        if written == at && self.has_getter(pending, pending.receiver) {
+            return Some(error.complete("call the method", "()"));
+        }
         let error = if written == at {
             error
         } else {
@@ -1293,10 +1342,10 @@ fn add_bound(bound: &str) -> String {
 }
 
 fn member_noun(pending: &PendingMethod) -> &'static str {
-    if names_member(pending) {
-        "field or method"
-    } else {
-        "method"
+    match pending.reach {
+        Reach::Bare => "field",
+        _ if names_member(pending) => "field or method",
+        _ => "method",
     }
 }
 

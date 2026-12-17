@@ -236,55 +236,51 @@ fn generic_field_read_across_modules() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
+/// A dot without parentheses reads the field, and with them calls the
+/// method, wherever the two share a name.
 #[test]
-fn bare_read_prefers_method() {
+fn field_and_method_share_a_name() {
     let package = Package::new(
-        "bare-read",
+        "shared-name",
         "Both : {a: Nat}.(
            of(a) -> Both({a})
-           a(Both(record)) -> record.a * 100
-           twice(Both({a})) -> a * 2
-           inside : Both -> Nat
-           inside(both) -> both.a
+           a(both) -> both.a * 100
          )
 
          read(v) -> v.a
          called(v) -> v.a()
-         doubled(v) -> v.twice
-         field(Both({a})) -> a
 
-         expect Both.of(2).a == 200 & read(Both.of(2)) == 200
-         expect called(Both.of(2)) == 200 & Both.inside(Both.of(2)) == 200
-         expect doubled(Both.of(4)) == 8 & field(Both.of(2)) == 2",
+         expect Both.of(2).a == 2 & Both.of(2).a() == 200
+         expect read(Both.of(2)) == 2 & called(Both.of(2)) == 200
+         expect Both.a(Both.of(2)) == 200
+         expect [Both.of(2)].map(.a) == [2] & [Both.of(2)].map(.a()) == [200]",
     );
-    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(4));
 }
 
-/// A library's getter answers a bare read inside and outside its module,
-/// and through a generic read in either.
+/// The natural getter reads its field rather than calling itself, and
+/// another module calls it with parentheses.
 #[test]
-fn getter_answers_a_bare_read_across_modules() {
+fn getter_named_like_its_field_reads_it() {
     let package = Package::new(
         "getter-modules",
         "import counter {Counter, count_of}
 
-         read(v) -> v.count
-
-         expect Counter.of(3).count == 103 & read(Counter.of(3)) == 103
-         expect count_of(Counter.of(3)) == 103 & Counter.of(3).inside() == 103",
+         expect Counter.of(3).count() == 3 & count_of(Counter.of(3)) == 3
+         expect [Counter.of(4)].map(.count()) == [4]",
     );
     fs::write(
         package.entry().with_file_name("counter.fn"),
         "export {Counter, count_of}\n\n\
          Counter : {count: Nat}.(\n  \
            of(count) -> Counter({count})\n  \
-           count(Counter(record)) -> record.count + 100\n  \
-           inside(counter) -> counter.count\n\
+           count(counter) -> counter.count\n\
          )\n\n\
-         count_of(v) -> v.count\n",
+         count_of(v) -> v.count\n\n\
+         expect Counter.of(5).count == 5 & Counter.of(5).count() == 5\n",
     )
     .unwrap();
-    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
 /// The expected strings follow Ori: a record's fields in the order of their
