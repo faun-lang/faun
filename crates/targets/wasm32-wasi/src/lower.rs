@@ -829,7 +829,8 @@ impl Lowering<'_> {
                     self.program
                         .function(function)
                         .external()
-                        .is_some_and(|symbol| self.program.name(symbol) == "exit!")
+                        .and_then(|symbol| system::find(self.program.name(symbol)))
+                        .is_some_and(|routine| routine.ends)
                         && !(role == FunctionRole::Entry && self.is_zero_status(args))
                 }
                 Op::If {
