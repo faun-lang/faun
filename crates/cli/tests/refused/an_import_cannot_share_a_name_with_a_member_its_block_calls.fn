@@ -1,0 +1,9 @@
+import std.combinatorics {permutations}
+
+Deck : [Deck(List(Nat))].(
+  permutations : List(Nat) -> Nat
+  permutations(cards) -> cards.len()
+
+  orders : Deck -> Nat
+  orders(Deck(cards)) -> permutations(cards)
+)

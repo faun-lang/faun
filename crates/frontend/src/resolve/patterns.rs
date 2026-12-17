@@ -50,6 +50,15 @@ impl ClauseResolver<'_> {
         match pattern {
             s::Pattern::Wild(_) => Ok(h::Pattern::Wild),
             s::Pattern::Bind(name) => {
+                if self.type_variables.contains(name.text(self.source)) {
+                    return Err(error(
+                        self.module,
+                        name.0,
+                        ResolveError::LocalNamesTypeVariable {
+                            name: name.text(self.source).to_owned(),
+                        },
+                    ));
+                }
                 let spelling = self.symbols.intern(name.text(self.source));
                 // A binding or test can shadow a name from the enclosing scope.
                 if let Some(bound) = &self.shadowing

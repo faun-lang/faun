@@ -20,6 +20,12 @@ pub(super) enum ResolveError {
     ModuleAsValue {
         module: String,
     },
+    /// A declared type's name, which is never a structural tag. `constructor`
+    /// is one of its visible constructors.
+    TypeAsValue {
+        name: String,
+        constructor: Option<String>,
+    },
     /// `verb` is what the reader does with the member once it is imported.
     ModuleMember {
         module: String,
@@ -38,6 +44,10 @@ pub(super) enum ResolveError {
         member: String,
         unimported: UnimportedMember,
     },
+    /// A local named as a type variable of the definition's signature.
+    LocalNamesTypeVariable {
+        name: String,
+    },
     /// A test binds the name, but may not have succeeded here.
     UntestedName {
         name: String,
@@ -45,6 +55,15 @@ pub(super) enum ResolveError {
     },
     CalledValue {
         written: String,
+    },
+    /// A bare name in `owner`'s block names a member and a definition
+    /// outside the block.
+    SiblingAndGlobal {
+        name: String,
+        /// Whether the member is a function, called as `T.name(…)`.
+        called: bool,
+        owner: String,
+        outside: Outside,
     },
     ExpectWithoutBool,
     /// A lambda bound to a name is used other than called or passed.
@@ -203,6 +222,12 @@ pub(super) enum Comparison {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Outside {
+    TopLevel,
+    Imported,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum HiddenPlace {
     Elsewhere,
     Arguments,
@@ -223,6 +248,16 @@ impl From<ResolveError> for Unplaced {
             E::ModuleAsValue { module } => {
                 Self::from(format!("`{module}` is a module, not a value"))
                     .label("this module cannot be used as a value")
+            }
+            E::TypeAsValue { name, constructor } => {
+                let error = Self::from(format!("`{name}` is a type, not a value"))
+                    .note("a type's name is never a structural tag");
+                match constructor {
+                    Some(constructor) => error.help(format!(
+                        "build a value with a constructor: `{name}.{constructor}`"
+                    )),
+                    None => error,
+                }
             }
             E::ModuleMember {
                 module,
@@ -261,6 +296,13 @@ impl From<ResolveError> for Unplaced {
             } => unimported.advise(Self::from(format!(
                 "constructor `{owner}.{member}` is not imported"
             ))),
+            E::LocalNamesTypeVariable { name } => {
+                Self::from(format!("this binding cannot be named `{name}`"))
+                    .note(format!(
+                        "the signature names a type variable `{name}`, and `{name}.member` reads its member"
+                    ))
+                    .help("rename the binding, or the type variable")
+            }
             E::UntestedName { name, place } => {
                 let error = Self::from(format!("`{name}` is not in scope here"))
                     .label(format!("the test that binds `{name}` might not succeed here"))
@@ -275,6 +317,25 @@ impl From<ResolveError> for Unplaced {
             E::CalledValue { written } => {
                 Self::from(format!("`{written}` is a value, not a function"))
                     .help(format!("remove the parentheses: `{written}`"))
+            }
+            E::SiblingAndGlobal {
+                name,
+                called,
+                owner,
+                outside,
+            } => {
+                let arguments = if called { "(…)" } else { "" };
+                let outside = match outside {
+                    Outside::TopLevel => "a top-level definition",
+                    Outside::Imported => "an imported definition",
+                };
+                Self::from(format!(
+                    "`{name}` names both a member of `{owner}` and {outside}"
+                ))
+                .note("a bare name in a type's block could mean either")
+                .help(format!(
+                    "write `{owner}.{name}{arguments}` for the member, or rename one of them"
+                ))
             }
             E::ExpectWithoutBool => Self::from("`expect` needs `Bool`, but it is not in scope"),
             E::StoredLambda { name } => {

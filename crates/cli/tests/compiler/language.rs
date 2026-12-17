@@ -1523,7 +1523,7 @@ const RUNNING: &[Program] = &[
          ends_in_digit(_) -> False
 
          last_two : List(a) -> Result((a, a), [Short])
-         last_two([*, a, b]) -> Ok((a, b))
+         last_two([*, x, y]) -> Ok((x, y))
          last_two(_) -> Err(Short)
 
          beside : ((List(Nat), Nat)) -> Nat
@@ -1768,6 +1768,41 @@ const RUNNING: &[Program] = &[
            host.exit!(if right then weigh(Bytes([1, 2])) else 0)
          )",
         expected: 144,
+    },
+    Program {
+        name: "a numeral's members choose among the numeral types alone",
+        source: "step(x, dx) -> x + dx
+         size(x) -> x.abs()
+
+         rotate((dx, dy), 'L') -> (-dy, dx)
+         rotate((dx, dy), _) -> (dy, -dx)
+         facing(turns) -> turns.fold((0, 1), |facing, turn| rotate(facing, turn))
+
+         main! : Host => []
+         main!(host) -> (
+           walked = size(step(0, 3))
+           (x, y) = facing(['L', 'L', 'R'])
+           host.exit!(U8.wrap(walked * 10 + (x + 2 * y + 5).abs()))
+         )",
+        expected: 34,
+    },
+    Program {
+        name: "an unsigned method call is a bound that each caller's type meets",
+        source: "A : [A(Nat)].(
+           frob : A -> Nat
+           frob(A(n)) -> n
+         )
+         B : [B(Nat)].(
+           frob : (B, Nat) -> Nat
+           frob(B(n), m) -> n * m
+         )
+
+         go(x) -> x.frob()
+         go2(x) -> x.frob(5)
+
+         main! : Host => []
+         main!(host) -> host.exit!(U8.wrap(go(A(3)) + go2(B(4))))",
+        expected: 23,
     },
     Program {
         name: "a type of the program's own is never a numeral's",

@@ -11,7 +11,7 @@ package {
 }
 
 import shared.types {dbg_hidden}
-import system {peek8!, peek16!, peek32!, poke8!, poke16!, poke32!, wait_interrupt!, exit!}
+import system {peek8!, peek16!, peek32!, poke8!, poke16!, poke32!, wait_interrupt!: system_wait_interrupt!, exit!: system_exit!}
 
 export {Host.*, Led, Timer, Pins.*, Pin, Pull.*, Input, Output, Source.*, Bus}
 
@@ -45,7 +45,7 @@ Host : {
   # Stop with `status` and restart the board in its loader, ready for the
   # next program. The status stays in memory, where a test reads it.
   exit! : (Host, U8) => []
-  exit!(_, status) -> exit!(status)
+  exit!(_, status) -> system_exit!(status)
 
   # Sleep until one of `sources` is ready, and return what it was given. Of
   # several that are ready, the first in the list returns. A change that
@@ -180,7 +180,7 @@ Bus : [Bus].(
   # Sleep until an interrupt is pending, and return at once if one is. None
   # runs a handler: what asked is read from the device that did.
   wait_interrupt! : Bus => {}
-  wait_interrupt!(_) -> wait_interrupt!({})
+  wait_interrupt!(_) -> system_wait_interrupt!({})
 )
 
 devices : U32
@@ -200,7 +200,7 @@ start_ticks!(control) -> (
 # that passed: none or one. Reading the counted flag clears it.
 ticked! : {} => U32
 ticked!(_) -> (
-  wait_interrupt!({})
+  system_wait_interrupt!({})
   control = peek32!(tick_control)
   poke32!(interrupt_state, tick_pending_clear)
   if control.and(tick_counted) == 0 then 0 else 1

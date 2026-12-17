@@ -1,4 +1,4 @@
-error: `Str` has no field or method `to_utf`
+error: `Str` has no method `to_utf`
  --> a_misspelled_method_suggests_the_type_s.fn:2:18
   |
 2 | encoded(text) -> text.to_utf()

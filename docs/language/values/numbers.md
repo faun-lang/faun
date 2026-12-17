@@ -16,6 +16,10 @@ note.
   constrain is decided by each use of the definition. In `double(x) ->
   x.mul(2)` the `2` takes the type of `x`, so `double` works for the six
   integer types and not for every type with `mul`.
+- **The called members choose among the numeral types alone.** A
+  numeral's method, and a method of what that returns, is one of those
+  types' methods, so `'7'.is_digit()` is a `U8` whatever else in scope has
+  an `is_digit`.
 - **The default applies last**, after the arguments, the result, the
   called members and their bounds. All undecided numerals take their
   defaults together, so the order of a definition's calls does not matter.
@@ -194,6 +198,8 @@ in Faun. Rust's `div_euclid` and `rem_euclid` give Faun's results.
 - **2026-12-16:** a word's `wrap` took any value with a `to_nat`, which
   left out `Int`. It takes any value with a `to_int`, which `Nat`, `Int`,
   `Bool` and every word have, and `Int` gained `of_u8` through `of_u64`.
+- **2026-12-17:** a numeral's methods became the numeral types' alone.
+  Before, any type in scope with a method that fit could be chosen.
 
 ## Related
 

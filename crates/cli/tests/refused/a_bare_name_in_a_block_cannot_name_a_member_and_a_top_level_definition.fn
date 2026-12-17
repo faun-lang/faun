@@ -1,0 +1,10 @@
+helper : Nat -> Nat
+helper(n) -> n + 100
+
+Counter : [Counter(Nat)].(
+  helper : Nat -> Nat
+  helper(n) -> n + 1
+
+  next : Counter -> Counter
+  next(Counter(n)) -> Counter(helper(n))
+)

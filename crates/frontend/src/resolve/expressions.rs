@@ -1,6 +1,7 @@
 use super::{
-    ClauseResolver, HashMap, HashSet, HiddenPlace, MemberKind, NameKind, PassError, QualifiedWord,
-    ResolveError, Symbol, UnimportedMember, capitalised, error, h, literal, repeated, s, similar,
+    ClauseResolver, HashMap, HashSet, HiddenPlace, MemberKind, NameKind, Outside, PassError,
+    QualifiedWord, ResolveError, Symbol, UnimportedMember, capitalised, error, h, literal,
+    repeated, s, similar,
 };
 
 struct PathUpdate<'a> {
@@ -418,6 +419,11 @@ impl ClauseResolver<'_> {
             return Ok(h::ExprKind::Local(local));
         }
         if let Some(global) = self.scope.use_value(spelling) {
+            if let Some(methods) = self.methods
+                && methods.methods.contains_key(&spelling)
+            {
+                return Err(self.sibling_and_global(name, methods.canonical, global));
+            }
             return Ok(self.value_or(name.0, h::ExprKind::Global(global)));
         }
         if let Some(methods) = self.methods
@@ -427,6 +433,26 @@ impl ClauseResolver<'_> {
         }
         if let Some(candidates) = self.scope.use_constructors(spelling) {
             return Ok(h::ExprKind::Dual(self.dual(spelling, candidates)));
+        }
+        // An alias names a structural type, whose row may hold a tag of the
+        // alias's own name.
+        if let Some(binding) = self.scope.use_type(spelling)
+            && !binding.alias
+        {
+            let mut constructors: Vec<_> = binding
+                .constructors
+                .keys()
+                .map(|constructor| self.symbols.text(*constructor).to_owned())
+                .collect();
+            constructors.sort_unstable();
+            return Err(error(
+                self.module,
+                name.0,
+                ResolveError::TypeAsValue {
+                    name: name.text(self.source).to_owned(),
+                    constructor: constructors.into_iter().next(),
+                },
+            ));
         }
         // An undeclared capitalized name denotes a structural tag in no module.
         if capitalised(name.text(self.source)) {
@@ -467,6 +493,30 @@ impl ClauseResolver<'_> {
             self.errors.add(error(self.module, name.0, problem));
         }
         Ok(h::ExprKind::Tuple(Vec::new()))
+    }
+
+    /// A bare name in a type's block that names both a member of the type
+    /// and a definition outside the block.
+    fn sibling_and_global(&self, name: s::Name, owner: Symbol, global: Symbol) -> PassError {
+        let prefix = |symbol| {
+            let text = self.symbols.text(symbol);
+            &text[..text.len() - self.symbols.spelling(symbol).len()]
+        };
+        let outside = if prefix(owner) == prefix(global) {
+            Outside::TopLevel
+        } else {
+            Outside::Imported
+        };
+        error(
+            self.module,
+            name.0,
+            ResolveError::SiblingAndGlobal {
+                name: name.text(self.source).to_owned(),
+                called: !self.values.contains(&global),
+                owner: self.symbols.spelling(owner).to_owned(),
+                outside,
+            },
+        )
     }
 
     /// The import to write for `name`, where a module imported whole exports

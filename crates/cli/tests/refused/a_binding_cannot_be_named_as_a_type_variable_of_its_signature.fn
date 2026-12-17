@@ -1,0 +1,2 @@
+pick : (a, Nat) -> a where a.zero : a
+pick(a, n) -> if n == 0 then a.zero else a
