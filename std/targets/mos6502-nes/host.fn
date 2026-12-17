@@ -12,7 +12,7 @@ package {
 }
 
 import shared.types {dbg_hidden}
-import system {peek!, poke!, frame_shown!, exit!}
+import system {peek!, poke!, frame_shown!, exit!: system_exit!}
 
 export {Host.*, Ppu, Pad, Buttons, Bus}
 
@@ -38,7 +38,7 @@ Host : {
   # reads it. A game never asks this; a test of one does, to say how it
   # went.
   exit! : (Host, U8) => []
-  exit!(_, status) -> exit!(status)
+  exit!(_, status) -> system_exit!(status)
 )
 
 # The picture: the sprites, their pictures and the colours.

@@ -47,10 +47,10 @@ Match(a) : [
     Documented(sequence(left, inner, combine), item)
   sequence(Failed(message), _, _) -> Failed(message)
   sequence(_, Failed(message), _) -> Failed(message)
-  sequence(Matched(a, used_a), Matched(b, used_b), combine)
-    if used_a.any(|index| used_b.contains(index)) then
+  sequence(Matched(x, used_x), Matched(y, used_y), combine)
+    if used_x.any(|index| used_y.contains(index)) then
       Failed("two option declarations claimed the same argument")
-    else Matched(combine(a, b), used_a.concat(used_b))
+    else Matched(combine(x, y), used_x.concat(used_y))
 
   # Require at least this many positional values. Intended for `args.rest()`:
   # the requirement lives on the Rest declaration item — stated where help

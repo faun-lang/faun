@@ -111,8 +111,8 @@ fn record_literal_uses_pairing() {
         "record-builder",
         "both : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
          both(Ok(x), Ok(y), f) -> Ok(f(x, y))
-         both(Err(e), _, _) -> Err(e)
-         both(_, Err(e), _) -> Err(e)
+         both(Err(error), _, _) -> Err(error)
+         both(_, Err(error), _) -> Err(error)
 
          dims : (Str, Str, Str) -> Result({width: Nat, height: Nat, depth: Nat}, [Malformed])
          dims(w, h, d) -> both({width: Nat.from_str(w), height: Nat.from_str(h), depth: Nat.from_str(d)})
@@ -132,8 +132,8 @@ fn record_builders_ignore_whitespace() {
             &format!(
                 "both : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
                  both(Ok(x), Ok(y), f) -> Ok(f(x, y))
-                 both(Err(e), _, _) -> Err(e)
-                 both(_, Err(e), _) -> Err(e)
+                 both(Err(error), _, _) -> Err(error)
+                 both(_, Err(error), _) -> Err(error)
 
                  built : Result({{a: Nat, b: Bool, c: Nat, d: Nat, e: Nat, f: Nat, g: Nat, h: Nat, i: Nat, j: Nat}}, [Malformed])
                  built = both({{a: Ok(1), b: Ok(True), c: Ok(3), d: Ok(4), e: Ok(5), f: Ok(6), g: Ok(7), h: Ok(8), i: Ok(9), j: Ok(10){padding}}})

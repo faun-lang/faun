@@ -1,4 +1,4 @@
-error: `List(Nat)` has no field or method `pad_start`
+error: `List(Nat)` has no method `pad_start`
  --> a_method_on_a_call_s_answer_waits_for_its_type.fn:6:15
   |
 6 | padded(xs) -> xs.pad_start(3).pad_start("x")

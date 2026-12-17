@@ -1,0 +1,4 @@
+Shape : [Circle(Nat), Square(Nat)]
+
+shape : [Shape, Other]
+shape = Shape

@@ -14,7 +14,7 @@ import shared.arguments {arguments}
 import entropy {Entropy.*}
 import clocks {WallClock.*, Monotonic.*}
 import network {Listen.*, TcpListener, TcpStream, Signals.*, Watcher, Stops, start_watcher!}
-import system {argument_count, argument, exit!}
+import system {argument_count, argument, exit!: system_exit!}
 
 export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
@@ -59,7 +59,7 @@ Host : {
   # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) => []
-  exit!(_, status) -> exit!(status)
+  exit!(_, status) -> system_exit!(status)
 
   # What says which of many sockets are ready. The `poller` library waits on many
   # connections and timers with it.

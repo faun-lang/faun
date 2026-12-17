@@ -1,0 +1,8 @@
+error: `Shape` is a type, not a value
+ --> a_declared_type_s_name_is_not_a_value.fn:4:9
+  |
+4 | shape = Shape
+  |         ^^^^^
+  |
+  = note: a type's name is never a structural tag
+  = help: build a value with a constructor: `Shape.Circle`
