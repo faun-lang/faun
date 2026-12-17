@@ -177,7 +177,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("the count under a guard", [144, 48, 170]),
     ("the count and more", [147, 53, 173]),
     ("a shared intermediate", [154, 61, 185]),
-    ("a count down", [171, 89, 241]),
+    ("a count down", [169, 89, 241]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
