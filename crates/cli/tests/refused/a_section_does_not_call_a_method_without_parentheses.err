@@ -1,0 +1,7 @@
+error: `Counter` has no field `doubled`
+ --> a_section_does_not_call_a_method_without_parentheses.fn:7:34
+  |
+7 | totals(counters) -> counters.map(.doubled)
+  |                                  ^^^^^^^^
+  |
+  = help: call the method: `.doubled()`

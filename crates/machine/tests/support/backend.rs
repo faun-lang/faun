@@ -55,7 +55,7 @@ fn corpus() -> [(&'static str, Program); 12] {
 macro_rules! counted {
     ($body:literal) => {
         concat!(
-            "import std.host {Host}\n\nmain! : Host => []\nmain!(host) -> (\n  count = host.argument_count\n",
+            "import std.host {Host}\n\nmain! : Host => []\nmain!(host) -> (\n  count = host.argument_count()\n",
             $body,
             "\n)\n"
         )
@@ -117,7 +117,7 @@ pub(super) const LADDER: [(&str, &str); 9] = [
 
          main! : Host => []
          main!(host) -> (
-           count = host.argument_count
+           count = host.argument_count()
            kept = if count < 12 then count else host.exit!(0)
            host.exit!(U8.wrap(total(kept, 0)))
          )",

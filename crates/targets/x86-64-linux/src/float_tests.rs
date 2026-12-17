@@ -829,10 +829,10 @@ orbit(x, n) -> (
 )
 main! : Host => []
 main!(host) -> (
-  read = host.stdin.read!({})
+  read = host.stdin().read!({})
   read is Ok(Data([{bytes}])) else return host.exit!(255)
   x = F{bits}.of_bits(U{bits}.of_le_bytes({bytes}))
-  host.exit!(orbit(x, host.argument_count - 1).select(0, 1))
+  host.exit!(orbit(x, host.argument_count() - 1).select(0, 1))
 )
 ",
         bits / 8

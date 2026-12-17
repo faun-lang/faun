@@ -14,8 +14,8 @@ seed(True) -> 1
 seed(False) -> 0
 
 main!(host) -> (
-  host.ppu.wait_frame!()
-  held = host.pad.read!()
+  host.ppu().wait_frame!()
+  held = host.pad().read!()
   x = turns(4000, 12345 + seed(held.a()))
   host.exit!(U8.wrap(x).xor(U8.wrap(x / 256)))
 )

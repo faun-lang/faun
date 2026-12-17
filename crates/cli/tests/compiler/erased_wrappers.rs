@@ -35,7 +35,7 @@ const TEMPLATE: &str = "
 
     main! : Host => []
     main!(host) -> (
-      n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(100)
+      n = Nat.from_utf8(host.args().get(1).ok_or([])).ok_or(100)
       chosen = picked(made(n), n, [])
       held = chosen.map(|item| {item: item, n: 1}).reverse()
       first = held.get(n / 3).map_ok(.item).map_ok(measure).ok_or(0)

@@ -14,7 +14,7 @@ fn checks_fused_range_length_once() {
         ways(size, rows) -> List.range(size).map(|column| ways(size, rows - 1) + column).sum()
 
         main!(host) -> (
-          printed = host.println!("${ways(host.args.len() + 2, 3)}")
+          printed = host.println!("${ways(host.args().len() + 2, 3)}")
           host.exit!(0)
         )
         "#,

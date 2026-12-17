@@ -1,0 +1,2 @@
+f : a -> Nat where a.count : a -> Nat
+f(v) -> v.count

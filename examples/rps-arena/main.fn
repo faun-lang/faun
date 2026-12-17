@@ -105,7 +105,7 @@ row(name, wins, draws, losses) -> "${name:<12}${wins:>7}${draws:>7}${losses:>7}\
 # The table on standard output, or the usage on standard error and status
 # two. A write that fails leaves nothing more to say.
 main!(host) -> (
-  said = configure(host.args).map_ok(report)
+  said = configure(host.args()).map_ok(report)
   status = finish!(host, said)
   host.exit!(status)
 )
@@ -116,7 +116,7 @@ finish!(host, Ok(table)) -> (
   0
 )
 finish!(host, Err(message)) -> (
-  _ = host.stderr.write_all!("${message}\n".to_utf8())
+  _ = host.stderr().write_all!("${message}\n".to_utf8())
   2
 )
 

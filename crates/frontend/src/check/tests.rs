@@ -731,19 +731,130 @@ fn refuses_a_sealed_type_s_field_outside_its_module() {
     ));
 }
 
+/// The message and help of the error a program whose `counter` module ends
+/// in `counter` and whose entry is `main` fails with.
+fn refused_with_counter(counter: &str, main: &str) -> (String, Vec<String>) {
+    let fixture = Fixture::new("check");
+    fixture.write("counter.fn", counter);
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load(main);
+    let failure = crate::checked(program, &mut cx).expect_err("the program is refused");
+    (failure.message, failure.help)
+}
+
+const GETTER_COUNTER: &str = "export {Counter}\n\
+    Counter : {count: Nat}.(\n\
+    of : Nat -> Counter\n\
+    of(count) -> Counter({count})\n\
+    count : Counter -> Nat\n\
+    count(counter) -> counter.count\n\
+    )\n";
+
 #[test]
-fn calls_a_sealed_type_s_getter_by_its_field_s_name() {
-    let counter = "export {Counter}\n\
-        Counter : {count: Nat}.(\n\
-        of : Nat -> Counter\n\
-        of(count) -> Counter({count})\n\
-        count : Counter -> Nat\n\
-        count(Counter(record)) -> record.count\n\
-        )\n";
+fn calls_a_sealed_type_s_getter_named_like_its_field() {
     assert!(checks_with_counter(
-        counter,
+        GETTER_COUNTER,
         "import counter {Counter}\n\
          count : Counter -> Nat\n\
-         count(counter) -> counter.count\n",
+         count(counter) -> counter.count()\n\
+         apply : (Counter, Counter -> Nat) -> Nat\n\
+         apply(counter, read) -> read(counter)\n\
+         section : Counter -> Nat\n\
+         section(counter) -> apply(counter, .count())\n\
+         named : Counter -> Nat\n\
+         named(counter) -> Counter.count(counter)\n",
     ));
+}
+
+#[test]
+fn refuses_a_hidden_field_and_calls_the_getter_in_its_help() {
+    let main = "import counter {Counter}\n\
+        count : Counter -> Nat\n\
+        count(p) -> p.count\n";
+    assert_eq!(
+        refused_with_counter(GETTER_COUNTER, main),
+        (
+            "field `count` is private to `Counter`'s module".to_owned(),
+            vec!["call the method: `p.count()`".to_owned()],
+        )
+    );
+}
+
+#[test]
+fn refuses_a_hidden_field_with_no_getter_and_names_the_export() {
+    let counter = format!("export {{Counter}}\n{SEALED_COUNTER}");
+    let main = "import counter {Counter}\n\
+        step : Counter -> Nat\n\
+        step(p) -> p.step\n";
+    let (message, help) = refused_with_counter(&counter, main);
+    assert_eq!(message, "field `step` is private to `Counter`'s module");
+    assert_eq!(
+        help,
+        ["use a method of `Counter`, or export the constructors: `export {Counter.*}`"]
+    );
+}
+
+#[test]
+fn reads_a_field_and_calls_a_method_of_the_same_name() {
+    assert_eq!(
+        checked_message(
+            "Both : {a: Nat}.(\n\
+             a : Both -> Both\n\
+             a(both) -> both\n\
+             )\n\
+             field : Both -> Nat\n\
+             field(both) -> both.a\n\
+             method : Both -> Both\n\
+             method(both) -> both.a()\n\
+             apply : (Both, Both -> b) -> b\n\
+             apply(both, read) -> read(both)\n\
+             fields : Both -> Nat\n\
+             fields(both) -> apply(both, .a)\n\
+             methods : Both -> Both\n\
+             methods(both) -> apply(both, .a())\n",
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn refuses_a_method_read_without_parentheses() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load(
+        "Counter : {count: Nat}.(\n\
+         doubled : Counter -> Nat\n\
+         doubled(counter) -> counter.count\n\
+         )\n\
+         twice : Counter -> Nat\n\
+         twice(p) -> p.doubled\n",
+    );
+    let failure = crate::checked(program, &mut cx).expect_err("the read is refused");
+    assert_eq!(failure.message, "`Counter` has no field `doubled`");
+    assert_eq!(failure.help, ["call the method: `p.doubled()`"]);
+}
+
+#[test]
+fn refuses_a_section_that_names_a_method_without_parentheses() {
+    let fixture = Fixture::new("check");
+    let crate::ResolvedProgram {
+        program,
+        context: mut cx,
+    } = fixture.load(
+        "Counter : {count: Nat}.(\n\
+         doubled : Counter -> Nat\n\
+         doubled(counter) -> counter.count\n\
+         )\n\
+         apply : (Counter, Counter -> Nat) -> Nat\n\
+         apply(counter, read) -> read(counter)\n\
+         twice : Counter -> Nat\n\
+         twice(counter) -> apply(counter, .doubled)\n",
+    );
+    let failure = crate::checked(program, &mut cx).expect_err("the section is refused");
+    assert_eq!(failure.message, "`Counter` has no field `doubled`");
+    assert_eq!(failure.help, ["call the method: `.doubled()`"]);
 }

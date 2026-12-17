@@ -1,0 +1,7 @@
+Counter : {count: Nat}.(
+  doubled : Counter -> Nat
+  doubled(counter) -> counter.count * 2
+)
+
+totals : List(Counter) -> List(Nat)
+totals(counters) -> counters.map(.doubled)

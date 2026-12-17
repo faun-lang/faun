@@ -22,7 +22,7 @@ edge(Leaf(code)) -> code.to_utf8().first().ok_or(0).to_nat()
 edge(Fork(_, right)) -> edge(right)
 
 main!(host) -> (
-  tree = leaves(host.argument_count, 4)
+  tree = leaves(host.argument_count(), 4)
   host.println!(total(tree).to_str())
   host.println!(edge(tree).to_str())
   host.exit!(0)
@@ -46,10 +46,10 @@ pick([name, *_], 0) -> name
 pick([_, *rest], n) -> pick(rest, n - 1)
 
 main!(host) -> (
-  items = names(host.argument_count + 6)
+  items = names(host.argument_count() + 6)
   host.println!(items.len().to_str())
   host.println!(pick(items, 0))
-  name = pick(items, host.argument_count)
+  name = pick(items, host.argument_count())
   host.println!(name)
   host.exit!(0)
 )
@@ -61,7 +61,7 @@ turn([]) -> []
 turn([word, *rest]) -> rest.append(word)
 
 main!(host) -> (
-  items = names(host.argument_count + 6)
+  items = names(host.argument_count() + 6)
   turned = turn(items)
   host.println!(turned.join(\" \"))
   host.println!(items.join(\" \"))
@@ -75,7 +75,7 @@ first([]) -> 0
 first([name, *_]) -> name.len()
 
 main!(host) -> (
-  items = names(host.argument_count + 6)
+  items = names(host.argument_count() + 6)
   host.println!(total(items).to_str())
   host.println!(first(items).to_str())
   host.exit!(0)
@@ -129,7 +129,7 @@ fn joins_copy_from_a_live_slot_at_either_end() {
         let source = format!(
             r#"{NAMES}
             main!(host) -> (
-              items = names(host.argument_count + 5)
+              items = names(host.argument_count() + 5)
               out = List.range(items.len() + 1).fold("", |text, i| (
                 word = items.get(i).ok_or("")
                 {join}
@@ -267,8 +267,8 @@ score(Say({code, text})) -> code + text.len()
 score(Add({left, right})) -> left + right
 
 main!(host) -> (
-  values = events(host.argument_count + 2)
-  at = values.get(host.argument_count).ok_or(Add({left: 0, right: 0}))
+  values = events(host.argument_count() + 2)
+  at = values.get(host.argument_count()).ok_or(Add({left: 0, right: 0}))
   host.println!(score(at).to_str())
   host.println!(values.map(score).sum().to_str())
   host.exit!(0)
@@ -280,8 +280,8 @@ main!(host) -> (
     assert!(!layout(&longer).contains("bounded text at byte"));
     assert_runs(&longer, "5\n13\n");
     let static_prefix = source.replace(
-        "events(host.argument_count + 2)",
-        "[Add({left: 1, right: 2}), Add({left: 3, right: 4})].concat(events(host.argument_count + 2))",
+        "events(host.argument_count() + 2)",
+        "[Add({left: 1, right: 2}), Add({left: 3, right: 4})].concat(events(host.argument_count() + 2))",
     );
     assert!(!layout(&static_prefix).contains("bounded text at byte"));
     assert_runs(&static_prefix, "7\n23\n");
@@ -302,7 +302,7 @@ fn replaces_a_bounded_element_in_a_unique_list() {
         "{NAMES}{}",
         "
 main!(host) -> (
-  items = names(host.argument_count + 1)
+  items = names(host.argument_count() + 1)
   updated = items.set(0, \"blue\")
   host.println!(updated.join(\" \"))
   host.exit!(0)

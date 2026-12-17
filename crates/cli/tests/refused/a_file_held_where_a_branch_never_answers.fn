@@ -4,10 +4,10 @@ import std.host {Host, Mode.*}
 # consumed before it, as anywhere `main!` ends.
 main! : Host => []
 main!(host) -> (
-  opened = host.files.open!("a.txt", Read)
+  opened = host.files().open!("a.txt", Read)
   opened is (
     Ok(file) then (
-      n = if host.args.len() > 1 then 3 else host.exit!(2)
+      n = if host.args().len() > 1 then 3 else host.exit!(2)
       closed = file.close!()
       host.exit!(U8.wrap(n))
     )

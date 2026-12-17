@@ -1,0 +1,8 @@
+error: type variable `a` has no field `count`
+ --> a_signature_cannot_bound_a_field.fn:2:9
+  |
+2 | f(v) -> v.count
+  |         ^^^^^^^
+  |
+  = note: a signature cannot bound a field
+  = help: remove the signature
