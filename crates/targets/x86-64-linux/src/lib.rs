@@ -11,8 +11,8 @@ mod vdso;
 use faun_machine::ir::Program;
 use faun_machine::ir::natural::Heap;
 use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning};
-use faun_x86_64::{Effect, FramePointers, Level, Options};
-use system::{Linux, SignalStack};
+use faun_x86_64::{FramePointers, Level, Options};
+use system::Linux;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct X86_64Linux {
@@ -106,16 +106,17 @@ impl Target for X86_64Linux {
         } else {
             FramePointers::Omitted
         };
-        let mut program = program.clone();
-        let mut linux = linux_for(&mut program);
         let options = Options {
             frame_pointers,
             level: self.level,
         };
+        let selection = faun_x86_64::select(program, options, system::ROUTINES)
+            .expect("accepted machine IR has an x86 selection");
+        let mut program = program.clone();
+        let mut linux = Linux::for_selection(&selection, &mut program);
         let base = elf::text_offset(&program);
-        let code =
-            faun_x86_64::generate_at(&mut program, options, &mut linux, system::ROUTINES, base)
-                .expect("accepted machine IR has a valid x86 selected allocation");
+        let code = faun_x86_64::generate_at(&mut program, &selection, options, &mut linux, base)
+            .expect("accepted machine IR has a valid x86 selected allocation");
         elf::image(&code, &program, symbols)
     }
 
@@ -124,25 +125,11 @@ impl Target for X86_64Linux {
     }
 }
 
-/// The start of a program that reads a clock writes the address of the vDSO's
-/// `clock_gettime` to a word of it, or zero where the kernel mapped none.
-fn linux_for(program: &mut Program) -> Linux {
-    let vdso = calls(program, Effect::Clock).then(|| program.global(&[0; 8]));
-    let signal_stack = SignalStack::in_program(program);
-    Linux {
-        vdso,
-        reads_arguments: calls(program, Effect::Arguments),
-        signal_stack,
-        fma: faun_x86_64::fma_slot(program),
-    }
-}
-
-/// Whether `program` calls a routine with `effect`.
-fn calls(program: &Program, effect: Effect) -> bool {
-    program
-        .functions()
-        .iter()
-        .filter_map(faun_machine::ir::Function::external)
-        .filter_map(|symbol| system::find(program.name(symbol)))
-        .any(|routine| routine.plan.effect == effect)
+/// The instructions of `program`, as [`X86_64Linux::emit`] writes them.
+#[cfg(test)]
+fn allocate(program: &Program, options: Options) -> Result<faun_x86_64::Allocated, String> {
+    let selection = faun_x86_64::select(program, options, system::ROUTINES)?;
+    let mut program = program.clone();
+    let mut linux = Linux::for_selection(&selection, &mut program);
+    faun_x86_64::allocate(&program, &selection, options, &mut linux)
 }

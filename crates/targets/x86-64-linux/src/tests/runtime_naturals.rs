@@ -225,17 +225,15 @@ fn sign_bit_comparison_tests_full_width() {
 fn only_bmi2_unties_wide_constant_rotations() {
     use faun_x86_64::{FramePointers, Inst, Level, Options};
     let target = crate::X86_64_LINUX;
-    let mut program = target
+    let program = target
         .prepare(&faun::lower(ROTATE_PROGRAM, &target).unwrap())
         .unwrap();
-    let mut linux = crate::linux_for(&mut program);
     for level in Level::ALL {
         let options = Options {
             level,
             frame_pointers: FramePointers::Omitted,
         };
-        let code =
-            faun_x86_64::allocate(&program, options, &mut linux, crate::system::ROUTINES).unwrap();
+        let code = crate::allocate(&program, options).unwrap();
         let mut separate = false;
         for inst in code.instructions() {
             if let Inst::RotateLeft { dst, src, bits, by } = inst

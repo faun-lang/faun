@@ -310,15 +310,13 @@ fn float_loops_keep_live_inputs() {
 fn only_avx_unties_binary_float_results() {
     use faun_x86_64::{FramePointers, Level, Options};
 
-    let mut program = float_loop();
-    let mut linux = crate::linux_for(&mut program);
+    let program = float_loop();
     for level in Level::ALL {
         let options = Options {
             frame_pointers: FramePointers::Omitted,
             level,
         };
-        let code =
-            faun_x86_64::allocate(&program, options, &mut linux, crate::system::ROUTINES).unwrap();
+        let code = crate::allocate(&program, options).unwrap();
         let separate = code
             .instructions()
             .iter()
