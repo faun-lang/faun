@@ -171,6 +171,49 @@ pub(super) fn same_expr(program: &Program, a: ExprId, b: ExprId) -> bool {
     }
 }
 
+/// Whether `deeper`, written after one more local, bound at `level`, than
+/// `body`, says the same thing: it reads each local `body` reads from
+/// before `level` as itself, each from `level` on one level further, and
+/// never reads the local bound at `level`.
+pub(super) fn same_body_deeper(program: &Program, body: Body, deeper: Body, level: usize) -> bool {
+    let (left, right) = (
+        program.bindings(body.bindings),
+        program.bindings(deeper.bindings),
+    );
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(&x, &y)| same_expr_deeper(program, x, y, level))
+        && same_expr_deeper(program, body.tail, deeper.tail, level)
+}
+
+fn same_expr_deeper(program: &Program, a: ExprId, b: ExprId, level: usize) -> bool {
+    let atom = |x: Atom, y: Atom| {
+        let (x, y) = (x.0.index(), y.0.index());
+        if x < level { x == y } else { y == x + 1 }
+    };
+    let atoms = |xs: Range, ys: Range| {
+        let (xs, ys) = (program.atoms(xs), program.atoms(ys));
+        xs.len() == ys.len() && xs.iter().zip(ys).all(|(&x, &y)| atom(x, y))
+    };
+    match (program.expr(a), program.expr(b)) {
+        (Expr::Atom(x), Expr::Atom(y)) => atom(x, y),
+        (Expr::Static(_), Expr::Static(_)) => same_expr(program, a, b),
+        (Expr::Con(x, xs), Expr::Con(y, ys)) => x == y && atoms(xs, ys),
+        (Expr::Call(x, xs), Expr::Call(y, ys)) => x == y && atoms(xs, ys),
+        (Expr::Match(x, xs), Expr::Match(y, ys)) => {
+            let (xs, ys) = (program.arms(xs), program.arms(ys));
+            atom(x, y)
+                && xs.len() == ys.len()
+                && xs.iter().zip(ys).all(|(l, r)| {
+                    l.ctor == r.ctor && same_body_deeper(program, l.body, r.body, level)
+                })
+        }
+        _ => false,
+    }
+}
+
 /// Check the possible results reached through tail matches.
 pub(super) fn tails(p: &Program, e: ExprId, test: &mut impl FnMut(ExprId) -> bool) -> bool {
     match p.expr(e) {
