@@ -530,10 +530,10 @@ main!(host) -> (
 
 /// Rung 16: Fletcher-16 over 100 bytes.
 ///
-/// By hand: 2440 cycles and 53 bytes. Faun: 166974 and 455, 68 times the
-/// cycles and 9 times the bytes. The main cost: 1,670 cycles a byte against
-/// 24: each `% 255` is a general 16-bit division, twice a byte, where the
-/// ranges prove one compare and subtract enough.
+/// By hand: 2440 cycles and 53 bytes. Faun: 13316 and 317, 5 times the
+/// cycles and 6 times the bytes. The main cost: 132 cycles a byte against
+/// 24: each `% 255` is now one compare and subtract, as by hand, but the
+/// sums are 16-bit, and the walk is rung 6's.
 #[test]
 fn fletcher() {
     rung(
@@ -558,8 +558,8 @@ main!(host) -> (
 ",
         &sequence(100),
         51,
-        166_974,
-        455,
+        13_316,
+        317,
     );
 }
 
