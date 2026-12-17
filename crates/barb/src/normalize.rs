@@ -889,16 +889,22 @@ impl Rewrite<'_> {
         let &[list, at, value] = args else {
             return None;
         };
-        let Expr::Call(first, inputs) = self.program.expr(scope.wrote(list)?) else {
+        let Expr::Call(first, inputs) = self.written_as(list)? else {
             return None;
         };
         let &[original, place, _] = self.program.atoms(inputs) else {
             return None;
         };
-        if called != first || at != place {
+        if called != first || at != place || self.shadowed.iter().any(|&(i, _)| i > list.0.index())
+        {
             return None;
         }
-        for &id in &scope.bindings[list.0.index() - scope.base + 1..] {
+        // Follow the path into enclosing matches. Pattern fields bind
+        // existing values and do no work of their own.
+        for &id in self.written[list.0.index() + 1..scope.level]
+            .iter()
+            .flatten()
+        {
             match self.program.expr(id) {
                 Expr::Atom(_) | Expr::Static(_) => (),
                 Expr::Con(ctor, _) => {
