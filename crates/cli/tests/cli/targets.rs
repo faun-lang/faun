@@ -95,7 +95,7 @@ fn shared_facts_lower() {
 const LEVELED: &str = r"sum : (Nat, F64, U64) -> (F64, U64)
         sum(0, total, ones) -> (total, ones)
         sum(n, total, ones) -> (
-          x = F64.of_nat(n) * 0.37
+          x = F64.round_of_nat(n) * 0.37
           sum(n - 1, x.fma(x + 0.1, total * 0.5) + x.sqrt(), ones + U64.wrap(U64.wrap(n * 2654435761).count_ones()))
         )
         main!(host) -> (

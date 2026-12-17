@@ -251,7 +251,7 @@ fn float_sign_keeps_signed_zero() {
             answer : (F64, Nat) -> Bool
             answer(value, 0) -> ({left} - value).sign_bit()
             answer(value, n) -> answer(value, n - 1)
-            main!(host) -> host.exit!(answer(F64.of_nat(host.args.len()), host.args.len()).select(1, 0))
+            main!(host) -> host.exit!(answer(F64.round_of_nat(host.args.len()), host.args.len()).select(1, 0))
         "
             ),
         );
@@ -348,7 +348,7 @@ fn rewrites_float_doubling_early() {
         twice(value, 0) -> value * 2.0 + value
         twice(value, n) -> twice(value, n - 1)
         main!(host) -> (
-          host.print!(twice(F64.of_nat(host.args.len()), host.args.len()).to_str())
+          host.print!(twice(F64.round_of_nat(host.args.len()), host.args.len()).to_str())
           host.exit!(0)
         )
     ",
@@ -435,8 +435,8 @@ fn every_float_operation() -> Package {
         r"
         main!(host) -> (
           n = host.args.len()
-          wide = F64.of_nat(n)
-          narrow = F32.of_nat(n)
+          wide = F64.round_of_nat(n)
+          narrow = F32.round_of_nat(n)
           host.print!((wide + wide - wide * wide / wide).sqrt().fma(wide, wide).to_str())
           host.print!(wide.product_error(wide).to_str())
           host.print!((narrow + narrow - narrow * narrow / narrow).sqrt().fma(narrow, narrow).to_str())
@@ -549,7 +549,7 @@ fn program_calling(float: &str, method: &str) -> Package {
         &format!(
             r"
         main!(host) -> (
-          x = {float}.of_nat(host.args.len())
+          x = {float}.round_of_nat(host.args.len())
           host.print!(({expression}).to_str())
           host.exit!(0)
         )

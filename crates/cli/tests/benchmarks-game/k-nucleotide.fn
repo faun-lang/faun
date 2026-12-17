@@ -64,7 +64,7 @@ shares : (List(U64), Nat) -> List(Str)
 shares(codes, k) -> (
   total = codes.len() - k + 1
   runs(codes, k).to_list().sort_on(|(key, count)| (Reverse(count), key)).map(|(key, count)| (
-    share = 100.0 * F64.of_u32(count) / F64.of_nat(total)
+    share = 100.0 * F64.of_u32(count) / F64.round_of_nat(total)
     "${named(key, k)} ${share.to_fixed(3)}"
   ))
 )

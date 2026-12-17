@@ -221,8 +221,8 @@ fn float_checks(float: &str, patterns: [u64; 5]) -> String {
 
          from : Nat -> Nat
          from(n) -> (
-           zero = {float}.of_nat(n).sub({float}.of_nat(n))
-           checks({float}.of_nat(n + 2), {float}.of_nat(n + 6), zero.div(zero))
+           zero = {float}.round_of_nat(n).sub({float}.round_of_nat(n))
+           checks({float}.round_of_nat(n + 2), {float}.round_of_nat(n + 6), zero.div(zero))
          )
 
          main! : Host => []

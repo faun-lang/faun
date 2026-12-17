@@ -62,11 +62,11 @@ expect 1.0e308.mul(10.0) == F64.infinity
 expect 5.0e-324.div(2.0) == 0.0
 expect F64.from_str("0.1") == Ok(0.1)
 expect F64.from_str(0.1.add(0.2).to_str()) == Ok(0.1.add(0.2))
-expect F64.of_nat(2.pow(100)).to_str() == "1.2676506002282294e30"
-expect F64.of_nat(0).to_bits() == 0                        # positive zero
-expect F64.of_nat(2.pow(52) - 1).to_bits() == 0x432ffffffffffffe
-expect F64.of_nat(2.pow(52)).to_bits() == 0x4330000000000000
-expect F64.of_nat(2.pow(53) + 1).to_bits() == 0x4340000000000000 # a tie, to even
+expect F64.round_of_nat(2.pow(100)).to_str() == "1.2676506002282294e30"
+expect F64.round_of_nat(0).to_bits() == 0                        # positive zero
+expect F64.round_of_nat(2.pow(52) - 1).to_bits() == 0x432ffffffffffffe
+expect F64.round_of_nat(2.pow(52)).to_bits() == 0x4330000000000000
+expect F64.round_of_nat(2.pow(53) + 1).to_bits() == 0x4340000000000000 # a tie, to even
 expect F64.of_bits(0x800fffffffffffff).integer_part() == Ok(0)
 expect F64.of_bits(0x3fefffffffffffff).integer_part() == Ok(0)
 expect F64.integer_part(-1.0) == Ok(-1)
@@ -87,9 +87,14 @@ expect F32.from_nat(10.pow(40)) == Err(Inexact)
 expect F64.of_u8(255) == 255.0
 expect F64.of_u16(65535) == 65535.0
 expect F64.of_u32(0xffffffff) == 4294967295.0
-expect F64.of_u64(0xffffffffffffffff).to_str() == "1.8446744073709552e19"
-expect F32.of_u32(0xffffffff) == 4294967296.0
+expect F64.round_of_u64(0xffffffffffffffff).to_str() == "1.8446744073709552e19"
+expect F32.round_of_u32(0xffffffff) == 4294967296.0
 expect F32.of_u8(200) == 200.0
+expect F32.of_u16(65535) == 65535.0
+
+# Both floats offer round_of_u32, though it is exact at F64.
+expect F64.round_of_u32(0xffffffff) == F64.of_u32(0xffffffff)
+expect F32.round_of_u64(0xffffffffffffffff) == 1.8446744e19
 
 # π is correctly rounded in each width and reads back as its digits.
 expect F64.pi.to_bits() == 0x400921fb54442d18
@@ -108,7 +113,7 @@ expect 3.5.to_fixed(0) == "4"
 expect (-0.001).to_fixed(2) == "-0.00"
 expect (-0.0).to_fixed(1) == "-0.0"
 expect 5.0e-324.to_fixed(3) == "0.000"
-expect F64.of_nat(2.pow(70)).to_fixed(0) == "1180591620717411303424"
+expect F64.round_of_nat(2.pow(70)).to_fixed(0) == "1180591620717411303424"
 expect F64.nan.to_fixed(2) == "NaN"
 expect F64.infinity.neg().to_fixed(2) == "-Infinity"
 expect 1234.5678.to_exponent(2) == "1.23e3"

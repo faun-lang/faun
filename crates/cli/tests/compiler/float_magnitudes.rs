@@ -37,7 +37,7 @@ computed(n, x, y) -> {computed}
 main! : Host => []
 main!(host) -> (
   n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
-  x = F64.of_nat(n) * 0.37
+  x = F64.round_of_nat(n) * 0.37
   host.println!(computed(n, x, x * x).to_str())
   host.exit!(0)
 )
@@ -117,7 +117,7 @@ repeated(x, n, s) -> if n == 0 then s else repeated(x, n - 1, s + x * 2.0)
 main! : Host => []
 main!(host) -> (
   n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
-  x = F64.of_nat(n) * 0.37
+  x = F64.round_of_nat(n) * 0.37
   y = if field(x) < 1030 then repeated(x, n, 0.0) else 0.0
   host.println!(y.to_str())
   host.exit!(0)
@@ -141,7 +141,7 @@ computed(x) -> {computed}
 main! : Host => []
 main!(host) -> (
   n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
-  host.println!(computed(F64.of_nat(n) * 0.37).to_str())
+  host.println!(computed(F64.round_of_nat(n) * 0.37).to_str())
   host.exit!(0)
 )
 "

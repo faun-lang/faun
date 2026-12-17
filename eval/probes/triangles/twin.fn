@@ -7,7 +7,7 @@ import std.host {Host}
 total : Nat -> F64
 total(n) -> List.range(n).fold(0.0, |sum, i| (
   at = U64.wrap(i)
-  sum + 1.0 / F64.of_u64(at * (at + 1) / 2 + 1)
+  sum + 1.0 / F64.round_of_u64(at * (at + 1) / 2 + 1)
 ))
 
 main! : Host => []

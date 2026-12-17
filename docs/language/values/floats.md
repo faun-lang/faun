@@ -13,10 +13,19 @@ nothing decides it is an `F64`. Its value is the decimal correctly rounded.
 A numeral without a point is never a float.
 
 A decimal is rejected at a `Nat` or a word, and it cannot be a pattern: a
-clause tests a float in a guard. Integers become floats through explicit,
-correctly rounded conversions: `of_nat`, `of_int`, and `of_u8` through
-`of_u64`. `from_nat` and `from_int` return `Err(Inexact)` where they would
-round, so `F64.from_nat(2.pow(53) + 1)` is `Err(Inexact)`.
+clause tests a float in a guard. An integer becomes a float through a
+conversion whose name says whether it may round
+([naming](../forms/naming.md#conversions)):
+
+- **`of_*` is exact:** `F32.of_u8` and `of_u16`, and `F64.of_u8`, `of_u16`
+  and `of_u32`, where every value of the source fits.
+- **`round_of_*` rounds** to the nearest float, ties to even, and a value
+  too large becomes infinity. Both floats have `round_of_nat`,
+  `round_of_int`, `round_of_u32` and `round_of_u64`, so generic code can
+  require one of either float, though `F64.round_of_u32` is exact.
+- **`from_nat` and `from_int` return `Err(Inexact)`** where they would
+  round. `F64.from_nat(2.pow(53) + 1)` is `Err(Inexact)`, and
+  `F64.round_of_nat(2.pow(53) + 1)` is `2^53`.
 
 ## The contract
 
@@ -79,7 +88,7 @@ alignment drops, and rounds once.
 
 Barb recognizes `add`, `sub`, `mul`, `div`, `sqrt` and `fma` at each
 float's type, and `F64.product_error`, by a fingerprint of their code, checked against a table that
-`just bless` writes. `of_nat` below `2^52` (`2^23` for `F32`) is recognized
+`just bless` writes. `round_of_nat` below `2^52` (`2^23` for `F32`) is recognized
 too. x86-64, AArch64 and wasm32 emit the machine's instruction for a
 recognized call, and constant folding uses the compiler's host arithmetic.
 ARMv6-M and the 6502 run the definitions, as does every unrecognized
@@ -220,6 +229,13 @@ It changes the result. `0.1 * 10.0 - 1.0` is `0.0`, and
 machine allowed it would return different results on different machines.
 `fma` requests one rounding, with an instruction where the machine has one
 and the definition elsewhere.
+
+## History
+
+- **2026-12-16:** `F32.of_nat`, `of_int`, `of_u32` and `of_u64`, and
+  `F64.of_nat`, `of_int` and `of_u64`, rounded. They became `round_of_*`,
+  and `F64` gained `round_of_u32` to match `F32`. Every remaining `of_*` is
+  exact.
 
 ## Related
 
