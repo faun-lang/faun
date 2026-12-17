@@ -439,6 +439,7 @@ dependencies = [
  "faun-frontend",
  "faun-machine",
  "faun-regalloc",
+ "faun-syntax",
  "faun-x86-64",
 ]
 
@@ -450,6 +451,7 @@ dependencies = [
  "faun-driver",
  "faun-frontend",
  "faun-machine",
+ "faun-syntax",
  "faun-x86-64",
 ]
 

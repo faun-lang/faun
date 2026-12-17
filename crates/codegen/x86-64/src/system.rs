@@ -1,21 +1,14 @@
+use faun_machine::ir::DataId;
+
 use crate::emitter::Emitter;
-use crate::machine::Reg;
+use crate::machine::{MemoryWidth, Reg};
 
-/// What the operating system does for a program, as code.
+/// How the operating system starts and ends a program.
 ///
-/// `rbx` is the system's, and no program changes it. An operation finds its operands in the
-/// registers Linux's system calls take and leaves its result in `rax`. It
-/// changes no other register but `rcx` and `r11`, unless its [`Operation`]
-/// says so.
+/// `rbx` is the system's, and no program changes it.
 pub trait System {
-    /// The number of a routine that only passes words to the system and
-    /// returns a word, for [`Operation::Numbered`].
-    fn number(&self, routine: &str) -> Option<u64>;
-
     /// Writes what runs before the program.
     fn start(&mut self, uses: ProgramUses, out: &mut Emitter);
-
-    fn perform(&mut self, operation: Operation, out: &mut Emitter);
 
     /// Ends the program with the low byte of `rdi` as its status.
     fn exit(&mut self, out: &mut Emitter);
@@ -25,7 +18,7 @@ pub trait System {
 
     /// The byte where the program's start records whether the processor has
     /// FMA3, from [`crate::fma_slot`], where the program asks.
-    fn fma_slot(&self) -> Option<faun_machine::ir::DataId> {
+    fn fma_slot(&self) -> Option<DataId> {
         None
     }
 }
@@ -38,30 +31,136 @@ pub struct ProgramUses {
     pub writes: bool,
 }
 
-/// A negative result is an error the host module understands.
+/// What performs a system routine where a program calls it, once its
+/// operands are where its [`Plan`] says, for the system `S`.
+pub type Body<S> = fn(&mut S, &mut Site<'_>);
+
+/// An entry of a target's table of system routines: what performs it, and
+/// what the code generator must know of it before any body is written.
+pub struct Routine<S> {
+    pub body: Body<S>,
+    pub plan: Plan,
+}
+
+// Derived, these would ask that `S` be copied too.
+impl<S> Clone for Routine<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for Routine<S> {}
+
+impl<S> std::fmt::Debug for Routine<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Routine")
+            .field("plan", &self.plan)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a routine's operands and result must be, what its body overwrites,
+/// and what the program's start and end must know of it. The allocator
+/// places a call by this alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Operation {
-    /// Writes `rdx` bytes at `rsi` to `rdi`. Returns how many were written.
-    WriteFd,
-    /// Reads up to `rdx` bytes from `rdi` into `rsi`. Returns how many.
-    ReadFd,
-    CloseFd,
-    /// Opens the path at `rsi`, changing `rdi`, `rdx` and `r10`.
-    OpenAt {
-        length: Reg,
-        flags: Reg,
-        mode: Reg,
-    },
-    /// Fills `rsi` bytes at `rdi`, changing `rdx`. Returns how many.
-    Random,
-    /// Reads the clock `rdi` in nanoseconds, as a C function call would.
+pub struct Plan {
+    /// The register each operand must be in, in order. An operand that is
+    /// `None`, or past the end, may be in any.
+    pub operands: &'static [Option<Reg>],
+    /// The register the result must be in, or `None` for any.
+    pub result: Option<Reg>,
+    /// What the body overwrites besides its result.
+    pub clobbers: &'static [Reg],
+    /// What the body writes while it still reads its operands.
+    pub scratch: &'static [Reg],
+    pub effect: Effect,
+}
+
+/// What a routine asks of the program's start or end, besides its call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    /// It reads a clock, which the start may prepare.
     Clock,
-    /// Sleeps until the clock `rdi` reads `rax` nanoseconds, changing `rdx`,
-    /// `rsi` and `r10`.
-    Sleep,
-    /// Returns the address of `rsi` new bytes of memory, changing `rdi`,
-    /// `rdx`, `r8`, `r9` and `r10`.
-    Grow,
-    EpollWait,
-    Numbered(u64),
+    /// It writes to a stream, which the start may prepare.
+    Writes,
+    /// It reads the program's arguments, which the start may keep.
+    Arguments,
+    /// It ends the program. Where a program ends in more than one place,
+    /// each jumps to one shared end.
+    Ends,
+}
+
+/// A call of a system routine, which its [`Body`] performs with the
+/// registers the allocator gave the call's operands and result.
+#[derive(Debug)]
+pub struct Site<'a> {
+    pub out: &'a mut Emitter,
+    operands: &'a [Reg],
+    result: Option<Reg>,
+}
+
+impl<'a> Site<'a> {
+    pub(crate) const fn new(
+        out: &'a mut Emitter,
+        operands: &'a [Reg],
+        result: Option<Reg>,
+    ) -> Self {
+        Self {
+            out,
+            operands,
+            result,
+        }
+    }
+
+    /// The register of the operand at `at`.
+    ///
+    /// # Panics
+    /// Where the call has no operand at `at`.
+    #[must_use]
+    pub fn operand(&self, at: usize) -> Reg {
+        self.operands[at]
+    }
+
+    /// The result's register.
+    ///
+    /// # Panics
+    /// Where the call's result is unused, as only a routine that answers
+    /// asks for it.
+    #[must_use]
+    pub const fn result(&self) -> Reg {
+        self.result.expect("a routine that answers has a result")
+    }
+
+    /// The result is the byte the start wrote at `slot`: one where the
+    /// processor has FMA3.
+    pub fn fma_available(&mut self, slot: DataId) {
+        let result = self.result();
+        self.out.load_data_address(result, slot);
+        self.out.asm.load(MemoryWidth::Byte, result, result, 0);
+        self.out.forget(result);
+    }
+}
+
+/// A system and its table, as lowering calls them.
+pub(crate) trait Platform {
+    fn system(&mut self) -> &mut dyn System;
+
+    /// Writes the body of the routine at `at` in the table.
+    fn expand(&mut self, at: usize, site: &mut Site<'_>);
+}
+
+pub(crate) struct Bound<'a, S: 'static> {
+    pub(crate) system: &'a mut S,
+    pub(crate) routines: &'static [(&'static str, Routine<S>)],
+}
+
+impl<S: System> Platform for Bound<'_, S> {
+    fn system(&mut self) -> &mut dyn System {
+        self.system
+    }
+
+    fn expand(&mut self, at: usize, site: &mut Site<'_>) {
+        (self.routines[at].1.body)(self.system, site);
+    }
 }

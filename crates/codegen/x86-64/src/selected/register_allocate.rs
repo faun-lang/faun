@@ -9,8 +9,9 @@ use super::{
     Described, FramePointers, Immediate, Inst, Opcode, OperandSpec, Placed, RESULT_REGISTERS, Reg,
     Selected,
 };
+use crate::Options;
 use crate::machine::Allocated;
-use crate::{Options, System};
+use crate::system::Platform;
 use barb::index::Range;
 use faun_regalloc as codegen;
 use faun_regalloc::FunctionId;
@@ -63,7 +64,7 @@ pub(super) fn allocate(
     chunks: &[faun_machine::ir::byte_lanes::Chunk],
     entry: FunctionId,
     options: Options,
-    system: &mut dyn System,
+    platform: &mut dyn Platform,
 ) -> Result<Allocated, String> {
     let code = code(selected, options.frame_pointers);
     let (liveness, allocation) = registers::allocate(&code)?;
@@ -78,7 +79,7 @@ pub(super) fn allocate(
         },
         entry,
         options,
-        system,
+        platform,
     )
 }
 
@@ -150,13 +151,12 @@ fn call_result_scratch(inst: &Inst) -> codegen::RegSet {
 mod tests {
     use super::*;
     use crate::selected::select;
-    use crate::tests::NoSystem;
     use faun_machine::ir::{Binary, Builder, Class, FunctionId, Program, Relation, ValueId};
 
     #[test]
     fn loops_record_results_and_edge_costs() {
         let program = faun_machine::programs::carries_a_total_into_an_arm(3);
-        let selected = select(&program, &NoSystem).unwrap();
+        let selected = select(&program).unwrap();
         let (_, allocation) =
             registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
         assert!(allocation.results.iter().any(Option::is_some));
@@ -173,7 +173,7 @@ mod tests {
             let quotient = builder.binary(Binary::Div, value, value);
             builder.ret(&[quotient]);
         });
-        let selected = select(&program, &NoSystem).unwrap();
+        let selected = select(&program).unwrap();
         let divide = selected
             .instructions
             .iter()
@@ -217,7 +217,7 @@ mod tests {
             }
             builder.ret(&values);
         });
-        let selected = select(&program, &NoSystem).unwrap();
+        let selected = select(&program).unwrap();
         let (_, allocation) =
             registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
         assert!(allocation.spill_slots.iter().any(|&slots| slots > 0));
@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn values_under_pressure_spill_across_leaf_and_recursive_calls() {
         for recursive in [true, false] {
-            let selected = select(&values_across_call(recursive), &NoSystem).unwrap();
+            let selected = select(&values_across_call(recursive)).unwrap();
             let (_, allocation) =
                 registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
             let spilled = allocation.transitions.iter().any(|transition| {

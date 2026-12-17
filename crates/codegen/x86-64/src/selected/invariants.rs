@@ -166,7 +166,7 @@ mod tests {
     fn float_literal_stays_in_a_register_across_a_call_free_loop() {
         for has_call in [false, true] {
             let program = adding(has_call);
-            let selected = super::super::select(&program, &crate::tests::NoSystem).unwrap();
+            let selected = super::super::select(&program).unwrap();
             let holding = |opcode| {
                 selected
                     .blocks

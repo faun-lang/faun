@@ -1,8 +1,10 @@
 //! x86-64 code for a program, for any target whose processor runs it.
 //!
 //! Enter at [`generate`]. It knows nothing of an operating system: a target
-//! passes a [`System`], which writes how a program starts, ends and asks for
-//! anything, and then chooses where the code and the data go in an image.
+//! passes a [`System`], which writes how a program starts and ends, and its
+//! table of system routines, each a [`Routine`] whose body is written where a
+//! program calls it. The target then chooses where the code and the data go
+//! in an image.
 //!
 //! `selected` turns machine-IR regions into a verified SSA CFG and allocates
 //! registers, planning transfers through `parallel_copy`. Copies and spills
@@ -33,8 +35,8 @@ pub use machine::{
     Address, Allocated, Alu, Assembler, Bitwise, Condition, IndexedAddress, Inst, MemoryWidth, Reg,
     RegisterWidth, ScanDirection, ShiftDirection,
 };
-pub use selected::{CALL_ABI, FramePointers};
-pub use system::{Operation, ProgramUses, System};
+pub use selected::{CALL_ABI, CALL_CLOBBERS, FramePointers};
+pub use system::{Body, Effect, Plan, ProgramUses, Routine, Site, System};
 
 /// Both x86-64 hosts have SSE2, `cmov`, double-width `mul` and carry flags.
 /// Each host decides how to handle block moves.
@@ -84,24 +86,22 @@ pub struct Options {
     pub frame_pointers: FramePointers,
 }
 
-/// Whether the generator has an operation of its own for `routine`, which its
-/// [`System`] performs.
-#[must_use]
-pub fn performs(routine: &str) -> bool {
-    <selected::Opcode as selected::Described>::performing(routine).is_some()
-}
+/// What a target performs its system routines with: each routine's name,
+/// in the target's Faun package or as the compiler calls it, and how.
+pub type Routines<S> = &'static [(&'static str, Routine<S>)];
 
-/// `program` must be one the target accepts. The numbers the code loads
-/// are added to its data.
+/// `program` must be one the target accepts, so `routines` performs each
+/// routine it calls. The numbers the code loads are added to its data.
 ///
 /// # Errors
 /// Reports code that cannot be selected or placed, which is a compiler bug.
-pub fn generate(
+pub fn generate<S: System>(
     program: &mut Program,
     options: Options,
-    system: &mut dyn System,
+    system: &mut S,
+    routines: Routines<S>,
 ) -> Result<Code, String> {
-    generate_at(program, options, system, 0)
+    generate_at(program, options, system, routines, 0)
 }
 
 /// [`generate`] for code whose first instruction is at `base` in the image,
@@ -109,13 +109,14 @@ pub fn generate(
 ///
 /// # Errors
 /// As [`generate`].
-pub fn generate_at(
+pub fn generate_at<S: System>(
     program: &mut Program,
     options: Options,
-    system: &mut dyn System,
+    system: &mut S,
+    routines: Routines<S>,
     base: usize,
 ) -> Result<Code, String> {
-    let mut allocated = allocate(program, options, system)?;
+    let mut allocated = allocate(program, options, system, routines)?;
     allocated.place_constants(program);
     Ok(encode_at(&allocated, base))
 }
@@ -124,12 +125,18 @@ pub fn generate_at(
 ///
 /// # Errors
 /// As [`generate`].
-pub fn allocate(
+pub fn allocate<S: System>(
     program: &Program,
     options: Options,
-    system: &mut dyn System,
+    system: &mut S,
+    routines: Routines<S>,
 ) -> Result<Allocated, String> {
-    selected::allocate(program, options, system)
+    let plans: Vec<_> = routines
+        .iter()
+        .map(|(name, routine)| (*name, &routine.plan))
+        .collect();
+    let mut bound = system::Bound { system, routines };
+    selected::allocate(program, options, &plans, &mut bound)
 }
 
 /// A count of ones needs `popcnt`, from [`Level::V2`].
