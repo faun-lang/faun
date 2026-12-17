@@ -126,6 +126,24 @@ pub(super) fn inline_with_identities(program: &mut Program, limits: InlineLimits
     rewrite(program, inlining, rules, FoldLimits::default(), None);
 }
 
+/// Fusion leaves both the old producer and the fused loop calling its
+/// helper. Only after sweeping is the surviving call known to be unique.
+pub(super) fn inline_loops(program: &mut Program) {
+    let Some(inlining) = Inlining::new(program, InlineLimits::for_program(program)) else {
+        return;
+    };
+    let changed = inlining.loop_callers();
+    if !changed.is_empty() {
+        rewrite(
+            program,
+            Some(inlining),
+            Rules::Inline,
+            FoldLimits::default(),
+            Some(&changed),
+        );
+    }
+}
+
 pub(super) fn reinline(program: &mut Program, changed: &[FnId]) {
     if changed.is_empty() {
         return;

@@ -1568,3 +1568,36 @@ fn leaves_recursive_guards_for_loop_lowering() {
     super::inline::bounded(&mut p, &super::Assumed::default());
     assert_eq!(calls_to(&p, entry, digits), 2);
 }
+
+#[test]
+fn moves_a_single_use_helper_into_a_loop_within_budget() {
+    for (uses, budget, moves) in [(1, 100, true), (2, 100, false), (1, 2, false)] {
+        let (mut p, ty, _, _) = super::tests::types();
+        let effect = p.declare("effect!", &[], ty);
+        let helper = p.declare("helper", &[ty], ty);
+        let caller = p.declare("caller", &[ty], ty);
+        p.define(helper, |b, _| {
+            b.call(effect, &[]);
+            b.call(effect, &[])
+        });
+        p.define(caller, |b, args| {
+            for _ in 0..uses {
+                b.call(helper, &[args[0]]);
+            }
+            b.call(caller, &[args[0]])
+        });
+        let mut policy = super::inline::Inlining::new(
+            &p,
+            InlineLimits {
+                max_callee: 1,
+                per_function: budget,
+                small_callee: 0,
+                ..InlineLimits::default()
+            },
+        )
+        .unwrap();
+        policy.begin_function();
+        assert_eq!(policy.callee(&p, helper, 0).is_some(), moves);
+        assert!(policy.callee(&p, helper, 0).is_none());
+    }
+}
