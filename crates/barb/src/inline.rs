@@ -4,7 +4,7 @@ use super::{
     Arm, Atom, Body, Bounds, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, copy,
     walk,
 };
-use super::{Assumed, facts::Recognised, ranges::Ranges};
+use super::{Assumed, facts::Recognised, solve::CallBounds};
 use rustc_hash::FxHashMap as HashMap;
 
 /// Copied arena entries, rather than call count, bound helper expansion.
@@ -287,7 +287,7 @@ fn constant_bound(p: &Program, id: ExprId) -> Option<Bounds> {
 
 fn expansion(
     p: &Program,
-    ranges: &Ranges,
+    ranges: &CallBounds,
     guards: &HashMap<FnId, Guard>,
     site: ExprId,
 ) -> Option<(Arm, usize)> {
@@ -307,24 +307,29 @@ fn expansion(
 /// intact for lowering to loops and for whole-function recognition.
 pub(super) fn bounded(p: &mut Program, assumed: &Assumed) {
     let recognised = p.recognised().clone();
-    let Some(mut guards) = candidates(p, &recognised) else {
+    let Some((mut guards, callers)) = candidates(p, &recognised) else {
         return;
     };
-    let ranges = super::ranges::for_inlining(p, &recognised, assumed);
-    guards.retain(|id, g| g.selected(&ranges.parameter_bounds[id.index()]).is_none());
-    rewrite_calls(p, &recognised, &ranges, &guards);
+    let ranges = super::ranges::for_inlining(p, &recognised, assumed, &callers);
+    guards.retain(|id, g| {
+        ranges.parameters[id.index()]
+            .as_ref()
+            .is_some_and(|args| g.selected(args).is_none())
+    });
+    rewrite_calls(p, &recognised, &ranges, &guards, &callers);
 }
 
 fn rewrite_calls(
     p: &mut Program,
     recognised: &Recognised,
-    ranges: &Ranges,
+    ranges: &CallBounds,
     guards: &HashMap<FnId, Guard>,
+    callers: &[usize],
 ) {
     let limits = InlineLimits::for_program(p);
     let mut changes = vec![];
     let mut total = limits.total;
-    for id in (0..p.functions().len()).map(FnId::at) {
+    for id in callers.iter().copied().map(FnId::at) {
         let Some(body) = p
             .function(id)
             .body()
@@ -355,7 +360,7 @@ fn rewrite_calls(
     }
 }
 
-fn candidates(p: &Program, recognised: &Recognised) -> Option<HashMap<FnId, Guard>> {
+fn candidates(p: &Program, recognised: &Recognised) -> Option<(HashMap<FnId, Guard>, Vec<usize>)> {
     let mut guards: HashMap<_, _> = (0..p.functions().len())
         .map(FnId::at)
         .filter_map(|id| Some((id, Guard::of(p, recognised, id)?)))
@@ -363,13 +368,23 @@ fn candidates(p: &Program, recognised: &Recognised) -> Option<HashMap<FnId, Guar
     if guards.is_empty() {
         return None;
     }
-    let recursive = super::calls::recursive(p);
+    let graph = super::calls::graph(p);
+    let recursive = super::calls::recursive_in(&graph);
     let mut sites = vec![0usize; p.functions().len()];
-    for callee in super::calls::graph(p).into_iter().flatten() {
+    for callee in graph.iter().flatten() {
         sites[callee.index()] += 1;
     }
     guards.retain(|id, _| sites[id.index()] > 1 && !recursive[id.index()]);
-    (!guards.is_empty()).then_some(guards)
+    if guards.is_empty() {
+        return None;
+    }
+    let callers: Vec<_> = graph
+        .iter()
+        .enumerate()
+        .filter(|(_, calls)| calls.iter().any(|f| guards.contains_key(f)))
+        .map(|(at, _)| at)
+        .collect();
+    Some((guards, callers))
 }
 
 fn expand(p: &mut Program, id: FnId, body: Body, sites: &HashMap<ExprId, Arm>) -> Body {

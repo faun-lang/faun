@@ -72,9 +72,10 @@ pub(super) fn for_inlining(
     program: &Program,
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
-) -> Ranges {
-    let numeric = numeric(program, recognised, assumed, true);
-    mapped(program, solve::<Intervals<true, true>>(&numeric))
+    callers: &[usize],
+) -> super::solve::CallBounds {
+    let numeric = super::numeric::extract(program, recognised, assumed);
+    super::solve::solve_calls::<Intervals<true, true>>(&numeric, callers)
 }
 
 pub(super) fn fields(

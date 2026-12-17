@@ -288,10 +288,15 @@ join tells the definition little. At the call passing the byte, however,
 the argument is below `2^23`, so the exact conversion suffices.
 
 After layout splitting, Barb looks for shared, nonrecursive definitions
-that branch on a natural comparison. When there are candidates, an
-interval analysis checks whether a call decides a comparison that the
-joined arguments leave open. Only a straight-line arm within the inline
-budget is copied. Arguments have already been evaluated. Recursive
+that branch on a natural comparison. When there are candidates, Barb
+uses the same widening algorithm as field layout to find conservative
+intervals. Once they settle, it revisits just the callers of candidates
+to record their arguments. Skipping narrowing can miss a chance to
+inline when an interval is too wide.
+
+If a call decides a comparison that the joined arguments leave open,
+Barb copies the selected arm when it is straight-line code within the
+inline budget. Arguments have already been evaluated. Recursive
 definitions stay intact so lowering can still recognize their loops.
 The usual relational analysis then runs on the resulting program.
 
