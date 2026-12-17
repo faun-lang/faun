@@ -423,7 +423,10 @@ fn tagged_value_is_returned_as_its_tag_and_fields() {
         Stage::Target,
         &format!(
             "{FOUND}
-            main!(host) -> host.exit!(U8.wrap(weigh(find(U32.wrap(host.args.len()), 3))))
+            main!(host) -> (
+              args = host.args!()
+              host.exit!(U8.wrap(weigh(find(U32.wrap(args.len()), 3))))
+            )
             "
         ),
     );

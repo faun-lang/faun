@@ -1,6 +1,21 @@
 Target mos6502-sim65
 Types
+Bool: scalar
+  Why: scalar width follows the value's bounds
+List<U8>: three words (buffer, start, length), 6 bytes
+  Why: slices share a buffer
 Nat: scalar
+  Why: scalar width follows the value's bounds
+Result<Nat, Nat>: tag and shared fields, 3 bytes. Tag comes first
+  Barb: Ok field 1 (Nat): 0..61440
+  Barb: Err field 1 (Nat): 1..4095
+  Why: acyclic sum fits the slot limit
+Result<Nat, [BrokenPipe NoSpace Other(Nat)]>: tag and shared fields, 5 bytes. Tag comes first
+  Barb: Ok field 1 (Nat): 0..61440
+  Barb: Err field 1 ([BrokenPipe NoSpace Other(Nat)]): tag 2
+  Why: acyclic sum fits the slot limit
+Stream: scalar
+  Barb: Stream field 1 (U16): 1
   Why: scalar width follows the value's bounds
 Tree: cell, 2 bytes
   Barb: Node field 1 (Tree): tag 0..1
@@ -16,6 +31,9 @@ Tree: cell, 2 bytes
 U8: scalar
   Barb: U8 field 1 (Nat): 0..255
   Why: scalar width follows the value's bounds
+[BrokenPipe NoSpace Other(Nat)]: tag and shared fields, 3 bytes. Tag comes first
+  Barb: Other field 1 (Nat): 1..4095
+  Why: acyclic sum fits the slot limit
 
 Functions
 main!
@@ -23,11 +41,11 @@ main!
   Faun heap allocation: possible via tree
   Mutation: none
   Buffer copies: none
-  Host effects: unknown via argument_count
+  Host effects: unknown via write!
 tree
-  parameter v0: word (copied in zero-page memory), by value
+  parameter v0: 0..61441 (copied in zero-page memory), by value
   result 1: Tree (owned in zero-page memory), by reference
-  Barb: pure, tree builder, parameter v0: 0..65535, result: tag 0..1
+  Barb: pure, tree builder, parameter v0: 0..61441, result: tag 0..1
   result can be built in the caller's region
   Faun heap allocation: possible
   Mutation: none
@@ -42,5 +60,4 @@ size
   Buffer copies: none
 
 Destination calls
-start main! calling tree at line 12 of tree.fn: result may build in a region owned here, reset after line 12 of tree.fn
-arguments_from calling bytes_from at line 13 of arguments.fn: result is carried across a recursive call
+start main! calling tree at line 15 of tree.fn: result may build in a region owned here, reset after line 15 of tree.fn

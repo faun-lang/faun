@@ -396,7 +396,8 @@ fn arm_byte_prints_unchanged() {
         "arm-byte",
         "main! : Host => []
          main!(host) -> (
-           n = host.args.len() * 4030 + 1
+           args = host.args!()
+           n = args.len() * 4030 + 1
            bits = U64.wrap(n % 512).shift_left(n % 32)
            kept = if n % 32 < 23 then bits else bits.shift_right(32)
            host.println!(kept.to_nat().to_str())
@@ -464,7 +465,8 @@ fn write_shift_program(name: &str, width: u32) -> String {
 
          main! : Host => []
          main!(host) -> (
-           x = host.args.len() * 0x8421842184218421
+           args = host.args!()
+           x = args.len() * 0x8421842184218421
            w = {one}
            top = w << {last}
            host.println!([
@@ -478,7 +480,7 @@ fn write_shift_program(name: &str, width: u32) -> String {
            host.exit!(0)
          )",
         x = of("x"),
-        one = of("host.args.len()"),
+        one = of("args.len()"),
         last = width - 1,
         nat = if name == "Nat" { "w" } else { "w.to_nat()" },
     )
@@ -499,7 +501,8 @@ fn records_sort_by_key_or_cmp() {
 
          main! : Host => []
          main!(host) -> (
-           n = 8 + host.args.len()
+           args = host.args!()
+           n = 8 + args.len()
            keyed = items(n).sort_on(|r| r.score).map(|r| r.id)
            written = items(n).map(|r| Item(r)).sort().map(|Item(r)| r.id)
            host.println!(\"${keyed} ${written == keyed}\")
@@ -538,7 +541,8 @@ fn reports_stack_overflow() {
          again(Succ(n)) -> again(n) * 3 % 7 + 1
 
          main!(host) -> (
-           host.println!(again(10000000 + host.args.len()).to_str())
+           args = host.args!()
+           host.println!(again(10000000 + args.len()).to_str())
            host.exit!(0)
          )",
     );
@@ -1211,7 +1215,8 @@ fn push_after_dropping_past_end() {
         "drop-past-end",
         "main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            left = [n].drop(300).drop(100)
            pushed = [n + 4, n + 5, *left]
            host.println!(\"${pushed.fold(0, |total, x| total * 100 + x) - n * 101}\")
@@ -1246,12 +1251,14 @@ fn constant_division_and_equality() {
 
          main! : Host => []
          main!(host) -> (
-           count = host.args.len() * 300
+           args = host.args!()
+           count = args.len() * 300
            small = List.range(count).all(|n| whole(n % 300))
            large = List.range(count).all(|n| whole(n * 1000003))
            same = List.range(count).count(|n| bytes.get(n % 5) == Ok('b'))
            different = List.range(count).count(|n| bytes.get(n % 5) != Ok('b'))
-           host.println!(\"${small} ${large} ${same / host.args.len()} ${different / host.args.len()}\")
+           args = host.args!()
+           host.println!(\"${small} ${large} ${same / args.len()} ${different / args.len()}\")
            host.exit!(0)
          )",
     );

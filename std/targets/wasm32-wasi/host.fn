@@ -10,18 +10,16 @@ import shared.types {Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadErr
 import shared.streams {finish!, serve_stdin!}
 import shared.reader {Reader, Line}
 import streams {Stdin.*, Stdout.*, Stderr.*, Files.*, File, dbg_shown}
-import shared.arguments {arguments}
+import shared.arguments {arguments!}
 import entropy {Entropy.*}
 import clocks {WallClock.*, Monotonic.*}
-import system {argument_count, argument, exit!: system_exit!}
+import system {argument_count!, argument_byte!, exit!: system_exit!}
 
 export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
 start!(main!) -> main!(Host({
-  args: arguments(argument_count({}), argument),
-  argument_count: argument_count({}),
   stdin: Stdin,
   stdout: Stdout,
   stderr: Stderr,
@@ -32,10 +30,6 @@ start!(main!) -> main!(Host({
 }))
 
 Host : {
-  # The arguments the program was run with, its own name first.
-  args: List(List(U8)),
-  # How many there are. Reading it builds none of them.
-  argument_count: Nat,
   stdin: Stdin,
   stdout: Stdout,
   stderr: Stderr,
@@ -53,6 +47,15 @@ Host : {
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) => []
   exit!(_, status) -> system_exit!(status)
+
+  # The arguments the program was run with, its own name first, each as the
+  # bytes it was given. They come from outside the program, so reading them
+  # is an effect.
+  args! : Host => List(List(U8))
+  args!(_) -> (
+    count = argument_count!({})
+    arguments!(count, argument_byte!)
+  )
 
   # `text` on standard output, all of it.
   print! : (Host, Str) => Result({}, WriteError)
@@ -77,7 +80,8 @@ Host : {
   # that must finish with another status writes its own `main!`.
   run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
   run!(host, app) -> (
-    status = finish!(host.stdout, app({args: host.args}))
+    args = host.args!()
+    status = finish!(host.stdout, app({args: args}))
     host.exit!(status)
   )
 
@@ -87,8 +91,9 @@ Host : {
   # standard error, and the app is not run.
   run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => [] where Printable(a)
   run_stdin!(host, app) -> (
+    args = host.args!()
     input = host.stdin.read_to_end!()
-    status = serve_stdin!(host.stdout, host.stderr, input, host.args, app)
+    status = serve_stdin!(host.stdout, host.stderr, input, args, app)
     host.exit!(status)
   )
 )

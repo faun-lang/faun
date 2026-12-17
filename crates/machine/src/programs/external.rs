@@ -10,7 +10,7 @@ use crate::ir::{Binary, Class, Offset, Program, Relation, Returns, Width};
 pub fn interleaved() -> Program {
     let (mut p, main) = Program::new("main");
     let count = declare_argument_count(&mut p);
-    let increment = p.declare("argument_count", &[Class::Word], &[Class::Word]);
+    let increment = p.declare("argument_count!", &[Class::Word], &[Class::Word]);
     let write = declare_write(&mut p);
     let wrapper = p.declare("exit!", &[Class::Word], &[Class::Word]);
     let again = declare_argument_count(&mut p);

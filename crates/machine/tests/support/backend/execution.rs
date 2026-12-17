@@ -172,7 +172,8 @@ pub(super) const PRODUCTS: &str = "import std.host {Host}
 
                         main! : Host => []
                         main!(host) -> (
-                          count = host.argument_count
+                          args = host.args!()
+                          count = args.len()
                           flag = is_one(count)
                           start = T(swap(P(False, flag)), True)
                           kept = unwrap(Just(start))
@@ -181,7 +182,9 @@ pub(super) const PRODUCTS: &str = "import std.host {Host}
 
 /// Numbers inside a product are as wide as what is built into them, so a
 /// pair of small counts is two small words: nothing allocated, and an exit
-/// status proven to fit.
+/// status proven to fit. The count is one more than what standard output
+/// took of an empty write: unknown to the compiler, and unlike the
+/// arguments it allocates nothing of its own.
 const NUMBER_PAIR: &str = "import std.host {Host}
                            import std {Succ}
 
@@ -199,7 +202,8 @@ const NUMBER_PAIR: &str = "import std.host {Host}
 
                            main! : Host => []
                            main!(host) -> (
-                             count = host.argument_count
+                             wrote = host.stdout.write!([])
+                             count = wrote.ok_or(0) + 1
                              p = swap(P(small(count), 2))
                              host.exit!(U8.wrap(both(p)))
                            )";
@@ -418,7 +422,8 @@ const LIST: &str = "import std.host {Host}
 
                     main! : Host => []
                     main!(host) -> (
-                      c = host.argument_count
+                      args = host.args!()
+                      c = args.len()
                       n = small(c)
                       counted = count(4 + n, [])
                       host.exit!(U8.wrap(head(turn(counted, []))))
@@ -452,7 +457,10 @@ const LENGTH: &str = "import std.host {Host}
                       count(Succ(k), acc) -> count(k, [k, *acc])
 
                       main! : Host => []
-                      main!(host) -> host.exit!(U8.wrap(count(4 + small(host.argument_count), []).len()))";
+                      main!(host) -> (
+                        args = host.args!()
+                        host.exit!(U8.wrap(count(4 + small(args.len()), []).len()))
+                      )";
 
 #[test]
 fn reads_list_length_without_traversal() {
@@ -516,7 +524,7 @@ fn preserves_managed_aliases_across_wide_calls() {
 fn sized(above: &str, body: &str) -> String {
     format!(
         "import std.host {{Host}}\n\n{above}\nmain! : Host => []\nmain!(host) -> (\n  \
-         n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)\n{body}\n  host.exit!(0)\n)\n"
+         args = host.args!()\n  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)\n{body}\n  host.exit!(0)\n)\n"
     )
 }
 
@@ -607,4 +615,19 @@ fn runs_block_operations() {
         .prepare(&programs::blocks::checked())
         .expect("every target must support block operations");
     assert_eq!(status(&program), 0);
+}
+
+/// Raw emission takes a prepared program. One that builds a list, as
+/// counting the arguments does, is refused before it is prepared and runs
+/// after: the crash first reported in #605 was a test emitting such a
+/// program unprepared.
+#[test]
+fn emits_lists_only_once_prepared() {
+    let program = read(LENGTH).expect("a program counting a list");
+    assert!(TARGET.accepts(&program).is_err(), "{}", program.render());
+    let prepared = TARGET
+        .prepare(&program)
+        .expect("every target must support this test program");
+    TARGET.accepts(&prepared).expect("a prepared program");
+    assert_eq!(status(&prepared), 5);
 }

@@ -33,7 +33,7 @@ pub(super) fn program(exit: NestedExit) -> Program {
         &[Class::Word, Class::Address, Class::Word],
         Returns::Values(&[Class::Word]),
     );
-    let argument_count = p.external("argument_count", &[], Returns::Values(&[Class::Word]));
+    let argument_count = p.external("argument_count!", &[], Returns::Values(&[Class::Word]));
     let buffer = p.global(&[0; OUTPUT_BYTES]);
     p.define(main, |b, _| {
         let argc = b.call_one(argument_count, &[]);

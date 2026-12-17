@@ -585,18 +585,14 @@ fn declare(
                     ));
                 }
                 match outside {
-                    "argument" => {
+                    "argument_byte!" => {
                         let returns = super::Returns::Values([Class::Address].as_slice());
                         Callee::Argument(machine.external("argument_array", &[], returns))
                     }
-                    "command_unit" => {
+                    "command_unit!" => {
                         let returns = super::Returns::Values([Class::Address].as_slice());
                         Callee::CommandUnit(machine.external("command_line", &[], returns))
                     }
-                    "stop" => Callee::External {
-                        id: stopping(machine),
-                        routine: required,
-                    },
                     _ => {
                         let taken = demand.host_parameter_names(id);
                         let borrowed: Vec<_> = taken.iter().map(String::as_str).collect();
@@ -621,24 +617,6 @@ fn out_of_room(machine: &mut Program) -> FunctionId {
         b.call(exit, &[status]);
     });
     fail
-}
-
-/// A routine that writes to standard error and ends the program.
-fn stopping(machine: &mut Program) -> FunctionId {
-    let write = machine.external(
-        "write!",
-        &[Class::Word, Class::Address, Class::Word],
-        super::Returns::Values(&[Class::Word]),
-    );
-    let exit = machine.external("exit!", &[Class::Word], super::Returns::Never);
-    let stop = machine.declare_never("stop", &[Class::Address, Class::Word]);
-    machine.define(stop, |b, args| {
-        let standard_error = b.constant(Class::Word, 2);
-        b.call(write, &[standard_error, args[0], args[1]]);
-        let status = b.constant(Class::Word, 1);
-        b.call(exit, &[status]);
-    });
-    stop
 }
 
 /// Reaching this routine means the reachability analysis was wrong.

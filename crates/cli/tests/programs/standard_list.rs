@@ -212,7 +212,8 @@ fn functions_match_ori() {
 
                  main! : Host => []
                  main!(host) -> (
-                   n = 4 + small(host.args.len())
+                   args = host.args!()
+                   n = 4 + small(args.len())
                    xs = [0, 1, 2, 3, n - 1]
                    host.exit!(U8.wrap({expression}))
                  )"

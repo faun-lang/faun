@@ -55,7 +55,7 @@ fn corpus() -> [(&'static str, Program); 12] {
 macro_rules! counted {
     ($body:literal) => {
         concat!(
-            "import std.host {Host}\n\nmain! : Host => []\nmain!(host) -> (\n  count = host.argument_count\n",
+            "import std.host {Host}\n\nmain! : Host => []\nmain!(host) -> (\n  args = host.args!()\n  count = args.len()\n",
             $body,
             "\n)\n"
         )
@@ -69,6 +69,12 @@ macro_rules! counted {
 /// branching: the two wrapping rungs work something out from the count
 /// without asking anything about it, and the guarded ones ask, with
 /// limits small enough that what the guard proves is a few bits.
+/// Every rung that reads the count reads it as this does and then leaves
+/// with nothing worked out from it: reading the arguments builds their list,
+/// which is the same code in each, so a rung's own work is what it adds to
+/// this.
+pub(super) const COUNTED_NOTHING: &str = counted!("  host.exit!(0)");
+
 pub(super) const LADDER: [(&str, &str); 9] = [
     ("a constant", EXIT_ZERO),
     ("the count", counted!("  host.exit!(U8.wrap(count))")),
@@ -117,7 +123,8 @@ pub(super) const LADDER: [(&str, &str); 9] = [
 
          main! : Host => []
          main!(host) -> (
-           count = host.argument_count
+           args = host.args!()
+           count = args.len()
            kept = if count < 12 then count else host.exit!(0)
            host.exit!(U8.wrap(total(kept, 0)))
          )",
@@ -127,6 +134,19 @@ pub(super) const LADDER: [(&str, &str); 9] = [
         include_str!("../../../../examples/minimal-hello.fn"),
     ),
 ];
+
+/// A program that leaves with one more than what standard output took of
+/// an empty write: what the examples read as a count nothing knows before
+/// the program runs, which allocates nothing.
+pub(super) const WROTE_NOTHING: &str = "import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  wrote = host.stdout.write!([])
+  count = wrote.ok_or(0) + 1
+  host.exit!(U8.wrap(count))
+)
+";
 
 /// The examples whose sizes are recorded.
 const EXAMPLES: [&str; 10] = [
@@ -167,17 +187,31 @@ const EXAMPLES: [&str; 10] = [
 /// bytes on every such program for the routine, the arguments it hands
 /// `write` and the message, and 5 on each function in a cycle, which checks
 /// the stack pointer on the way in.
+///
+/// Two programs are baselines, and the programs that read what they read
+/// are recorded by what they add to them. The rungs that read the count
+/// build the list of arguments first, a few thousand bytes alike in each,
+/// so each is recorded past "reading the count", which reads it the same way
+/// and leaves with zero. The examples that work on a count nothing knows
+/// read it from an empty write, and each is recorded past "an empty write",
+/// which leaves with that count.
 const SIZES: &[(&str, [usize; 3])] = &[
+    ("reading the count", [4616, 6129, 4157]),
+    ("an empty write", [210, 115, 258]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
-    // worse at the one thing small enough to read.
+    // worse at the one thing small enough to read. Where the count is read,
+    // a rung's arm that leaves early now lies past the loop that builds the
+    // list, too far for a short branch, and the count is a full word: the
+    // guarded rungs and the count down are larger than when the count came
+    // straight from the host, most of all on the 6502.
     ("a constant", [127, 17, 36]),
-    ("the count", [133, 32, 152]),
-    ("the count and a constant", [139, 35, 159]),
-    ("the low bits of a sum", [138, 33, 159]),
-    ("the count under a guard", [144, 48, 170]),
-    ("the count and more", [147, 53, 173]),
-    ("a shared intermediate", [154, 61, 185]),
-    ("a count down", [171, 89, 241]),
+    ("the count", [8, 33, 16]),
+    ("the count and a constant", [16, 36, 19]),
+    ("the low bits of a sum", [8, 34, 19]),
+    ("the count under a guard", [24, 66, 26]),
+    ("the count and more", [24, 70, 29]),
+    ("a shared intermediate", [32, 78, 41]),
+    ("a count down", [64, 104, 97]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
@@ -199,11 +233,11 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("two-and-two", [128, 17, 96]),
     ("double", [128, 17, 96]),
     ("leave", [128, 17, 96]),
-    ("bool", [152, 76, 193]),
-    ("nat", [201, 145, 280]),
-    ("width", [151, 55, 176]),
-    ("argc", [152, 61, 189]),
-    ("expressions", [155, 59, 182]),
+    ("bool", [6, 54, 18]),
+    ("nat", [20, 71, 23]),
+    ("width", [10, 42, 20]),
+    ("argc", [11, 48, 33]),
+    ("expressions", [14, 46, 26]),
     ("hello", [229, 190, 254]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
@@ -383,7 +417,13 @@ fn optimized(program: &Program) -> Program {
     faun_machine::ir::optimize(program)
 }
 
+/// The image of a program this target accepts as it stands: emitting one it
+/// does not, such as one holding a list not yet prepared, would panic inside
+/// the target rather than say so.
 pub(super) fn bytes(program: &Program) -> Vec<u8> {
+    TARGET
+        .accepts(program)
+        .expect("this target must support the test program");
     TARGET.emit(program)
 }
 

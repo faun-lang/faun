@@ -14,7 +14,8 @@ down(Succ(k)) -> k
 
 main! : Host => []
 main!(host) -> (
-  n = host.argument_count
+  wrote = host.stdout.write!([])
+  n = wrote.ok_or(0) + 1
   held = False.not().and(False.or(is_zero(down(n))))
   host.exit!(U8.wrap(held.select(4, 0)))
 )

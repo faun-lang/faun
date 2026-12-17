@@ -47,34 +47,7 @@ impl Case {
     }
 
     pub(super) fn source(self) -> String {
-        let expression = self.expression();
-        format!(
-            "import std.host {{Host}}
-             import std {{Succ}}
-
-             below : (Nat, Nat) -> Bool
-             below(_, 0) -> False
-             below(0, Succ(_)) -> True
-             below(Succ(a), Succ(b)) -> below(a, b)
-
-             finish! : (Host, Bool, Nat) => []
-             finish!(host, False, _) -> (
-               five = 5
-               host.exit!(U8.wrap(five * five * 4))
-             )
-             finish!(host, True, n) -> (
-               two = 2
-               three = two + 1
-               five = three + two
-               {expression}
-             )
-
-             main! : Host => []
-             main!(host) -> (
-               count = host.argument_count
-               finish!(host, below(count, 32), count)
-             )"
-        )
+        program(self.expression())
     }
 
     /// Independent host arithmetic, not the compiler's evaluator. No result
@@ -96,4 +69,43 @@ impl Case {
             }
         }
     }
+}
+
+/// The program every case is, reading and guarding the count as they do
+/// and leaving with the count itself where they work something out from it:
+/// what a case costs past this is its expression's own.
+#[allow(dead_code, reason = "only the cost measurements subtract it")]
+pub(super) fn baseline() -> String {
+    program("host.exit!(U8.wrap(n))")
+}
+
+fn program(expression: &str) -> String {
+    format!(
+        "import std.host {{Host}}
+             import std {{Succ}}
+
+             below : (Nat, Nat) -> Bool
+             below(_, 0) -> False
+             below(0, Succ(_)) -> True
+             below(Succ(a), Succ(b)) -> below(a, b)
+
+             finish! : (Host, Bool, Nat) => []
+             finish!(host, False, _) -> (
+               five = 5
+               host.exit!(U8.wrap(five * five * 4))
+             )
+             finish!(host, True, n) -> (
+               two = 2
+               three = two + 1
+               five = three + two
+               {expression}
+             )
+
+             main! : Host => []
+             main!(host) -> (
+               args = host.args!()
+               count = args.len()
+               finish!(host, below(count, 32), count)
+             )"
+    )
 }

@@ -1171,7 +1171,7 @@ impl Lowering<'_> {
         if self.plans.iter().flatten().any(|plan| plan.frame > 0) {
             self.set_pair(FP, self.machine.frames_top());
         }
-        if self.program.reaches("argument_count") || self.program.reaches("argument_array") {
+        if self.program.reaches("argument_count!") || self.program.reaches("argument_array") {
             self.fetch_arguments();
         }
 
@@ -3885,7 +3885,7 @@ impl Lowering<'_> {
             "poke!" => self.poke(args[0], args[1]),
             "peek!" => self.peek(args[0], results[0]),
             "frame_shown!" => self.jsr_hook(nes::SHOW_FRAME),
-            "argument_count" => self.commit(results[0], ARGC),
+            "argument_count!" => self.commit(results[0], ARGC),
             "argument_array" => self.commit(results[0], ARGV),
             "heap_start" => self.heap_start(results[0]),
             "heap_bytes" => self.heap_bytes(results[0]),

@@ -235,7 +235,7 @@ impl Performed {
             "sleep!" => Self::Sleep,
             "exit!" => Self::Exit,
             "grow" => Self::Grow,
-            "argument_count" => Self::ArgumentCount,
+            "argument_count!" => Self::ArgumentCount,
             "argument_array" => Self::ArgumentArray,
             _ => return WideFloat::named(routine).map(Self::Float),
         })

@@ -30,7 +30,10 @@ fn recognizes_rotations_by_equation() {
               moved = value * 2.pow(amount % 8)
               moved % 256 + moved / 256
             )
-            main!(host) -> host.exit!(U8.wrap(turn(host.args.len() % {modulus}, host.args.len())))
+            main!(host) -> (
+              args = host.args!()
+              host.exit!(U8.wrap(turn(args.len() % {modulus}, args.len())))
+            )
         "
             ),
         );
@@ -77,7 +80,9 @@ fn every_bit_count() -> Package {
     }
     Package::new(
         "every-bit-count",
-        &format!("main!(host) -> (\n  n = host.args.len()\n  host.exit!(U8.wrap(0{calls}))\n)"),
+        &format!(
+            "main!(host) -> (\n  args = host.args!()\n  n = args.len()\n  host.exit!(U8.wrap(0{calls}))\n)"
+        ),
     )
 }
 
@@ -142,7 +147,8 @@ fn recognizes_written_bit_counts() {
         )
 
         main!(host) -> (
-          n = host.args.len()
+          args = host.args!()
+          n = args.len()
           host.exit!(U8.wrap(weight(U32.wrap(n)) + lowest(U32.wrap(n)) + clear_above(U16.wrap(n))))
         )
     ",
@@ -210,7 +216,7 @@ fn near_misses_run_their_bodies() {
     );
     write!(
         source,
-        "main!(host) -> (\n  w = U32.wrap(host.args.len() + 0x57fff)\n  host.exit!(U8.wrap({sum} + clearing(w, 0)))\n)"
+        "main!(host) -> (\n  args = host.args!()\n  w = U32.wrap(args.len() + 0x57fff)\n  host.exit!(U8.wrap({sum} + clearing(w, 0)))\n)"
     )
     .unwrap();
     let package = Package::new("near-bit-counts", &source);
@@ -251,7 +257,10 @@ fn float_sign_keeps_signed_zero() {
             answer : (F64, Nat) -> Bool
             answer(value, 0) -> ({left} - value).sign_bit()
             answer(value, n) -> answer(value, n - 1)
-            main!(host) -> host.exit!(answer(F64.round_of_nat(host.args.len()), host.args.len()).select(1, 0))
+            main!(host) -> (
+              args = host.args!()
+              host.exit!(answer(F64.round_of_nat(args.len()), args.len()).select(1, 0))
+            )
         "
             ),
         );
@@ -281,7 +290,8 @@ const TREE: &str = r#"
     )
 
     main!(host) -> (
-      host.args.get(1).and_then(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
+      args = host.args!()
+      args.get(1).and_then(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
       tree = Tree.new(depth, 12345)
       host.println!("${tree.len()}")
       host.println!("${List.range(8).map(|pass| tree.sum(pass)).sum()}")
@@ -303,7 +313,8 @@ const CHECKED: &str = r#"
     check(Node(left, right)) -> 1 + check(left) + check(right)
 
     main!(host) -> (
-      host.args.get(1).and_then(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
+      args = host.args!()
+      args.get(1).and_then(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
       total = List.range(depth).map(|d| check(make(d))).sum()
       host.println!("${total}")
       host.exit!(0)
@@ -348,7 +359,8 @@ fn rewrites_float_doubling_early() {
         twice(value, 0) -> value * 2.0 + value
         twice(value, n) -> twice(value, n - 1)
         main!(host) -> (
-          host.print!(twice(F64.round_of_nat(host.args.len()), host.args.len()).to_str())
+          args = host.args!()
+          host.print!(twice(F64.round_of_nat(args.len()), args.len()).to_str())
           host.exit!(0)
         )
     ",
@@ -434,7 +446,8 @@ fn every_float_operation() -> Package {
         "every-float-operation",
         r"
         main!(host) -> (
-          n = host.args.len()
+          args = host.args!()
+          n = args.len()
           wide = F64.round_of_nat(n)
           narrow = F32.round_of_nat(n)
           host.print!((wide + wide - wide * wide / wide).sqrt().fma(wide, wide).to_str())
@@ -549,7 +562,8 @@ fn program_calling(float: &str, method: &str) -> Package {
         &format!(
             r"
         main!(host) -> (
-          x = {float}.round_of_nat(host.args.len())
+          args = host.args!()
+          x = {float}.round_of_nat(args.len())
           host.print!(({expression}).to_str())
           host.exit!(0)
         )
@@ -614,7 +628,10 @@ index : Note -> Nat
 at : Nat -> Note
 {at}at(_) -> H
 
-main!(host) -> host.exit!(U8.wrap(index(at(host.args.len())) + index(at(host.args.len() + 3))))
+main!(host) -> (
+  args = host.args!()
+  host.exit!(U8.wrap(index(at(args.len())) + index(at(args.len() + 3))))
+)
 "
     );
     let optimized = optimize_package(&Package::new(name, &source));
@@ -679,7 +696,8 @@ weighed(G) -> 200
 weighed(other) -> index(other) * 3 + 1
 
 main!(host) -> (
-  from = host.args.len()
+  args = host.args!()
+  from = args.len()
   host.println!("${List.range(9).map(|n| named(at(from + n - 1)))} ${List.range(9).map(|n| weighed(at(from + n - 1)))}")
   host.exit!(0)
 )
@@ -723,7 +741,8 @@ halved(1) -> None
 halved(n) -> More(halved(n - 2))
 
 main!(host) -> (
-  count = of_nat(host.args.len() + 6)
+  args = host.args!()
+  count = of_nat(args.len() + 6)
   host.println!("${to_nat(count)} ${doubled(count)} ${from_one(count)} ${to_nat(halved(to_nat(count)))}")
   host.exit!(0)
 )
@@ -776,7 +795,8 @@ close(D, D) -> True
 close(_, _) -> False
 
 main!(host) -> (
-  from = host.args.len()
+  args = host.args!()
+  from = args.len()
   pairs = List.range(5).map(|n| (at(from + n - 1), at((n * 2 + 1) % 5)))
   host.println!("${pairs.map(|(l, r)| same(l, r))} ${pairs.map(|(l, r)| differs(l, r))} ${pairs.map(|(l, r)| close(l, r))}")
   host.exit!(0)
@@ -854,7 +874,8 @@ fn calls_never_reached_pass_nothing() {
         )
 
         main!(host) -> (
-          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
+          args = host.args!()
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
           built = C0(A0(n), "abc")
           host.println!("${built}")
           walked = D1(A1([]), A1(List.range(n).map(|x| False)))
@@ -864,7 +885,8 @@ fn calls_never_reached_pass_nothing() {
     "#;
     let too_long = r#"
         main!(host) -> (
-          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
+          args = host.args!()
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
           l = (n is (
             140737488355328 then [List.range(n).map(|x| "abc")].flatten()
             _ then []
@@ -987,7 +1009,10 @@ fn a_scalar_choice_can_combine_children_but_must_not_skip_them() {
             height(Bold(a)) -> height(a) + 1
             height(Columns(a, b, c)) -> {combine}
 
-            main!(host) -> host.exit!(U8.wrap(height(page(host.args.len(), 1))))
+            main!(host) -> (
+              args = host.args!()
+              host.exit!(U8.wrap(height(page(args.len(), 1))))
+            )
         "
             ),
         );
@@ -1019,7 +1044,8 @@ fn recursive_folds_share_a_walk_with_fixed_keys() {
                   score(Fork(xs), key) -> 1 + xs.map(.score({key})).sum()
                 )
                 main!(host) -> (
-                  xs = host.args.map(|_| Fork([Leaf(host.args.len()), Fork([Leaf(4)])]))
+                  args = host.args!()
+                  xs = args.map(|_| Fork([Leaf(args.len()), Fork([Leaf(4)])]))
                   host.exit!(U8.wrap({expression}))
                 )
                 "
@@ -1055,7 +1081,8 @@ fn recursive_sums_keep_each_seed_once() {
                   score(Fork(xs), key) -> {child} xs.map(.score(key)).fold(7, |a, n| a + n)
                 )
                 main!(host) -> (
-                  xs = host.args.map(|_| Fork([Leaf(host.args.len()), Fork([Leaf(4)])]))
+                  args = host.args!()
+                  xs = args.map(|_| Fork([Leaf(args.len()), Fork([Leaf(4)])]))
                   sum = List.range(3).map(|i| {caller} xs.map(.score(i)).fold(3, |a, n| a + n)).sum()
                   host.println!(sum.to_str())
                   host.exit!(0)
@@ -1117,7 +1144,8 @@ fn composed_tree(extra: &str, scale: &str, answer: u32) -> Package {
             total : Tree -> Nat
             total(Tree({{children, n}})) -> n + children.map(total).sum()
             main!(host) -> (
-              leaf = Tree({{children: [], n: host.args.len()}})
+              args = host.args!()
+              leaf = Tree({{children: [], n: args.len()}})
               tree = Tree({{children: [leaf, leaf], n: 3}})
               a = grow(tree, 2)
               b = scale(a, 4)
@@ -1171,7 +1199,8 @@ fn signed_tree_sum_passes_one_total_through_children() {
         build(t, 0) -> t
         build(t, k) -> Tree({children: [build(t, k - 1), t], n: k})
         main!(host) -> (
-          tree = bump(build(Tree({children: [], n: 4}), host.args.len()))
+          args = host.args!()
+          tree = bump(build(Tree({children: [], n: 4}), args.len()))
           s = score(tree)
           host.println!(s.to_str())
           host.println!(tree.children.len().to_str())
@@ -1215,8 +1244,10 @@ fn scoring_tree(index: usize, step: &str) -> Package {
         main!(host) -> (
           a = Tree({{children: [], n: 2}})
           b = Tree({{children: [], n: 3}})
-          tree = Tree({{children: [a, b], n: host.args.len()}})
-          next = bump(build(tree, host.args.len()))
+          args = host.args!()
+          tree = Tree({{children: [a, b], n: args.len()}})
+          args = host.args!()
+          next = bump(build(tree, args.len()))
           s = score(next)
           host.println!((s + total(next)).to_str())
           host.exit!(0)
@@ -1237,7 +1268,8 @@ const RECURSIVE_CHILDREN: &str = r"
         score : Tree -> Nat
         score(Tree({children, n})) -> n + children.map(score).sum()
         main!(host) -> (
-          (n, tree) = build(host.args.len(), 1)
+          args = host.args!()
+          (n, tree) = build(args.len(), 1)
           host.println!((n + score(tree)).to_str())
           host.exit!(0)
         )
@@ -1252,7 +1284,7 @@ fn only_whole_child_lists_can_use_the_header_length() {
         ("if n % 2 == 0 then children else children.drop(1)", false),
     ] {
         let source = RECURSIVE_CHILDREN
-            .replace("host.args.len()", "host.args.len() + 3")
+            .replace("args.len()", "args.len() + 3")
             .replace(
                 "(after, Tree({children, n}))",
                 &format!("(after, Tree({{children: {stored}, n}}))"),
@@ -1311,7 +1343,8 @@ fn a_skipped_append_is_not_a_counted_builder() {
         collect(k, n, xs) -> if n % 2 == 0 then collect(k - 1, n + 1, xs)
           else collect(k - 1, n + 1, xs.append(n))
         main!(host) -> (
-          (n, xs) = collect(host.args.len(), 0, [])
+          args = host.args!()
+          (n, xs) = collect(args.len(), 0, [])
           host.println!((n + xs.sum()).to_str())
           host.exit!(0)
         )

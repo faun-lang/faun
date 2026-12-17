@@ -2,6 +2,7 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  host.args.len() + 1
+  args = host.args!()
+  args.len() + 1
   host.exit!(0)
 )

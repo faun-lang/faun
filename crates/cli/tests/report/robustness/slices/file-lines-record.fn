@@ -7,6 +7,8 @@ main!(host) -> (
   lines = text.lines()
   file = {lines: lines, size: text.len()}
   host.println!(file.size.to_str())
-  host.println!(file.lines.get(host.argument_count / 2).ok_or(""))
+  wrote = host.stdout.write!([])
+  count = wrote.ok_or(0) + 1
+  host.println!(file.lines.get(count / 2).ok_or(""))
   host.exit!(0)
 )

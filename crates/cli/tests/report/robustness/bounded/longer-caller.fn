@@ -4,7 +4,8 @@ make_hand : (Nat, List(U8)) -> Hand
 make_hand(player, cards) -> {player: player, cards: cards}
 
 main!(host) -> (
-  n = host.argument_count
+  wrote = host.stdout.write!([])
+  n = wrote.ok_or(0) + 1
   short = make_hand(n, [1, 2, 3, 4, 5])
   long = make_hand(n + 1, List.repeat(U8.wrap(n), 17 + n))
   hands = [short, long]

@@ -23,7 +23,8 @@ fn counted_loops_write_their_own_lists() {
         show(list) -> list.map(|each| each.to_str()).join(",")
 
         main!(host) -> (
-          n = host.args.len()
+          args = host.args!()
+          n = args.len()
           base = after(n + 2, 7, [])
           longer = after(n + 3, 20, base)
           fronted = before(n + 3, 30, base)

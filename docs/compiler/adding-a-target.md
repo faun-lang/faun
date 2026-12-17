@@ -87,14 +87,23 @@ The pairs of a list of byte strings are words in the caller's frame, for its fir
 
 - **A name ending in `!` is an effect.** Every call of one is made, in order. A call
   of any other routine may be dropped where nothing reads its result.
+- **Whatever reads from outside the program is an effect,** and is declared with
+  `!`, even when it changes nothing: the arguments, the clock, random bytes. A
+  routine without `!` must answer from what it is passed alone, since the compiler
+  may move its call, repeat it or drop it.
 - **`close!` consumes what it is passed.** That makes the type of its parameter a
   resource, which a program must consume exactly once.
 - **Nothing checks the signature against the target.** A routine declared with one
   parameter too few passes the target whatever is in that register, so read both
   together.
 
-The compiler generates three routines from others: `stop` from `write!` and `exit!`,
-`argument` from `argument_array`, and `command_unit` from `command_line`.
+The compiler generates two routines from others: `argument_byte!` from
+`argument_array`, and `command_unit!` from `command_line`. On Linux, macOS, WASI and
+sim65 the arguments are read with `argument_count! : {} => Nat` and
+`argument_byte! : (Nat, Nat) => U8`, the byte at a place in one argument, and on
+Windows with `command_unit! : Nat => U16`, a unit of the command line. A target's
+`Host` turns them into a list in Faun, in its effect `args! : Host => List(List(U8))`;
+`start!` reads nothing before `main!` runs.
 
 ## The Rust crate
 

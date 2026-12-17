@@ -111,7 +111,12 @@ fn folds_constants_in_guarded_runtime_arithmetic() {
             !has_constant_only_multiply(&program, &instructions),
             "{case:?}: constant-only multiplication must fold"
         );
-        let results = execute_counts(&program, expressions::COUNTS);
+        // Counting the arguments builds their list, whose storage only a
+        // prepared program holds.
+        let prepared = TARGET
+            .prepare(&program)
+            .expect("this target must support the test program");
+        let results = execute_counts(&prepared, expressions::COUNTS);
         for (&argc, (status, stdout)) in expressions::COUNTS.iter().zip(results) {
             assert_eq!(status, case.expected(argc), "{case:?}, argc={argc}");
             assert!(stdout.is_empty(), "{case:?}, argc={argc}: {stdout:?}");
@@ -132,7 +137,8 @@ fn wraps_u64_arithmetic() {
 
          main! : Host => []
          main!(host) -> (
-           n = U64.wrap(host.argument_count)
+           args = host.args!()
+           n = U64.wrap(args.len())
            state = n * 0x5851f42d4c957f2d + 0x14057b7ef767814f
            below = n - 2
            mixed = (state ^ below) * 0x100000001b3 - state
@@ -164,7 +170,8 @@ fn truncates_nat_conversions_to_low_bits() {
 
          main! : Host => []
          main!(host) -> (
-           n = (host.argument_count - 1) * 0x1000000000000000000 + 0xfedcba9876543210 + host.argument_count
+           args = host.args!()
+           n = (args.len() - 1) * 0x1000000000000000000 + 0xfedcba9876543210 + args.len()
            small = U8.wrap(n).to_nat() + U16.wrap(n).to_nat()
            word = U32.wrap(n).shift_right(24).to_nat() + U64.wrap(n).shift_right(56).to_nat()
            host.exit!(U8.wrap(small + word).shift_right(1))
@@ -188,18 +195,20 @@ fn truncates_nat_conversions_to_low_bits() {
     let program = TARGET
         .prepare(&program)
         .expect("this target must support the test program");
-    let results = execute_counts(&program, &[1, 3]);
-    let statuses: Vec<_> = results.iter().map(|(status, _)| *status).collect();
-    let expected: Vec<_> = [1u128, 3]
-        .iter()
-        .map(|&count| {
-            let n = (count - 1) * (1 << 72) + 0xfedc_ba98_7654_3210 + count;
-            let small = n % (1 << 8) + n % (1 << 16);
-            let word = ((n % (1 << 32)) >> 24) + ((n % (1 << 64)) >> 56);
-            i32::try_from(((small + word) % 256) >> 1).expect("a byte")
-        })
+    let statuses: Vec<_> = execute_counts(&program, &[1, 3])
+        .into_iter()
+        .map(|(status, _)| status)
         .collect();
-    assert_eq!(statuses, expected);
+    assert_eq!(statuses, [low_bits_status(1), low_bits_status(3)]);
+}
+
+/// What `truncates_nat_conversions_to_low_bits` answers for a count,
+/// worked out by the host.
+fn low_bits_status(count: u128) -> i32 {
+    let n = (count - 1) * (1 << 72) + 0xfedc_ba98_7654_3210 + count;
+    let small = n % (1 << 8) + n % (1 << 16);
+    let word = ((n % (1 << 32)) >> 24) + ((n % (1 << 64)) >> 56);
+    i32::try_from(((small + word) % 256) >> 1).expect("a byte")
 }
 
 fn has_constant_only_multiply(program: &Program, instructions: &[(&Op, &[ValueId])]) -> bool {
@@ -235,7 +244,8 @@ fn prints_factorial_beyond_machine_width() {
 
          main! : Host => []
          main!(host) -> (
-           said = host.stdout.write_all!(\"${fact(host.argument_count + 29, 1)}\\n\".to_utf8())
+           args = host.args!()
+           said = host.stdout.write_all!(\"${fact(args.len() + 29, 1)}\\n\".to_utf8())
            host.exit!(0)
          )",
     )
@@ -301,7 +311,8 @@ fn computes_wide_numbers_using_multiple_words() {
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count + 70000
+           args = host.args!()
+           n = args.len() + 70000
            m = n + n
            p = n * 3
            d = p - n
@@ -349,9 +360,19 @@ fn stores_long_string_once() {
     assert_eq!(execute(&long).0, 101);
 }
 
+/// The example reads a count nothing knows that allocates nothing; here it
+/// counts its arguments instead, so each count takes the guard's other way.
+/// Building the list of arguments needs storage, so the program is prepared
+/// before it runs.
 #[test]
 fn evaluates_expression_example_from_argc() {
-    let program = read(include_str!("../examples/expressions.fn")).unwrap();
+    let source = include_str!("../examples/expressions.fn");
+    let unknown = "wrote = host.stdout.write!([])\n  count = wrote.ok_or(0) + 1";
+    assert!(source.contains(unknown));
+    let source = source.replace(unknown, "args = host.args!()\n  count = args.len()");
+    let program = TARGET
+        .prepare(&read(&source).unwrap())
+        .expect("this target must support the test program");
     let counts = [1, 2, 3, 31, 32, 33];
     for (argc, (status, stdout)) in counts.into_iter().zip(execute_counts(&program, &counts)) {
         let expected = if argc < 32 {
@@ -372,7 +393,8 @@ const ZERO_WIDTH: &str = "import std.host {Host}
 
                           keep_zero! : (Host, Nat) => Nat
                           keep_zero!(host, n) -> (
-                            observed = host.argument_count
+                            args = host.args!()
+                            observed = args.len()
                             n
                           )
 
@@ -386,7 +408,8 @@ const ZERO_WIDTH: &str = "import std.host {Host}
 
                           main! : Host => []
                           main!(host) -> (
-                            count = host.argument_count
+                            args = host.args!()
+                            count = args.len()
                             first = count.equals(1)
                             z = select_zero!(host, first)
                             host.exit!(U8.wrap(zero_or_one(first, z)))
@@ -641,6 +664,9 @@ fn runs_every_rung_across_argument_counts() {
     const COUNTS: &[u16] = &[1, 3, 4, 5, 62];
     for (name, text) in LADDER {
         let program = read(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let program = TARGET
+            .prepare(&program)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         for (&argc, (status, stdout)) in COUNTS.iter().zip(execute_counts(&program, COUNTS)) {
             let said = if name == "a greeting" {
                 "Hello, world!"

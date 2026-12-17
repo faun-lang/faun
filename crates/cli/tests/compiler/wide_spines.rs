@@ -59,7 +59,8 @@ const SOURCE: &str = r#"
         rounds(Succ(left), n, sum) -> rounds(left, n, (sum + round(n, left)) % 1000003)
 
         main!(host) -> (
-          n = host.args.len()
+          args = host.args!()
+          n = args.len()
           host.println!("${round(n, 0)} ${rounds(50, n, 0)}")
           host.exit!(0)
         )
@@ -136,7 +137,8 @@ fn lists_of_only_the_empty_step_build_everywhere() {
         Steps : [End, Step(Nat, Nat, Steps)]
 
         main!(host) -> (
-          n = host.args.len()
+          args = host.args!()
+          n = args.len()
           count = List.repeat(End, n + 6).fold(0, |count, each| count + 1)
           host.println!("${count}")
           host.exit!(0)
@@ -149,7 +151,8 @@ fn lists_of_only_the_empty_step_build_everywhere() {
         Held : [Free, Held(List(Bool), Nat, List(Nat), Held)]
 
         main!(host) -> (
-          n = host.args.len()
+          args = host.args!()
+          n = args.len()
           count = List.range(n + 6).map(|at| Free).len()
           host.println!("${count}")
           host.exit!(0)

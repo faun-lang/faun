@@ -104,7 +104,7 @@ fn arguments_slot(program: &Program) -> Option<ProgramSlot> {
         .functions()
         .iter()
         .filter_map(faun_machine::ir::Function::external)
-        .any(|symbol| ["argument_count", "argument_array"].contains(&program.name(symbol)));
+        .any(|symbol| ["argument_count!", "argument_array"].contains(&program.name(symbol)));
     reads_arguments.then(|| {
         let mut extended = program.clone();
         let slot = extended.global(&[0; 16]);
