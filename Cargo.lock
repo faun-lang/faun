@@ -370,6 +370,7 @@ dependencies = [
  "faun-driver",
  "faun-frontend",
  "faun-machine",
+ "faun-syntax",
  "rustc-hash",
 ]
 
