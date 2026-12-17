@@ -78,7 +78,7 @@ bare name finds the type's method first.
 A public definition with no comment is a warning, so `--deny-warnings`
 keeps a package fully documented. A long comment begins with one sentence
 that reads alone, then a blank comment line, then the detail. The style
-guide's [documentation comments](../development/STYLE.md#documentation-comments)
+guide's [documentation comments](../development/STYLE.md#documentation)
 say how to write them.
 
 Code is coloured by the compiler's lexer, so the colours follow the

@@ -15,7 +15,7 @@ A numeral without a point is never a float.
 A decimal is rejected at a `Nat` or a word, and it cannot be a pattern: a
 clause tests a float in a guard. An integer becomes a float through a
 conversion whose name says whether it may round
-([naming](../forms/naming.md#conversions)):
+([style](../../development/STYLE.md#conversions)):
 
 - **`of_*` is exact:** `F32.of_u8` and `of_u16`, and `F64.of_u8`, `of_u16`
   and `of_u32`, where every value of the source fits.

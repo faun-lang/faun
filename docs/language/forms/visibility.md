@@ -88,4 +88,4 @@ then exports ([modules](modules.md#exports)).
 - [Tags](../values/tags.md): constructors and the three forms of a type
 - [Records](../values/records.md): fields, updates and generic reads
 - [Methods](methods.md): type blocks, getters and derived members
-- [Naming](naming.md#getters-and-setters): getters and `with_` setters
+- [Style](../../development/STYLE.md#getters-and-setters): getters and `with_` setters

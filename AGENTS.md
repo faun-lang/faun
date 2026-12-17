@@ -1,7 +1,21 @@
 # Faun
 
-Read [the style guide](docs/development/STYLE.md) before changing code
-or writing about it. Follow the guide where older code differs.
+Read [the style guide](docs/development/STYLE.md) before writing Faun code,
+such as the standard library, or writing about it. Follow the guide where older code differs.
+
+## Commits and pull requests
+
+- The subject is an instruction in about 70 characters: "Split register
+  allocation into liveness and assignment". Reasons go in the body.
+- One kind of change to a commit. A rename, a restructuring and a
+  behaviour change are three commits.
+- A refactor must not change what the compiler produces. `just eval::compare`
+  should report every program identical.
+- Leave a file you touch better than you found it: rename
+  what uses old vocabulary, replace tuple parameters with named types,
+  delete comments that restate the code, and make private what nothing
+  outside uses. Keep these as their own commits, apart from the change you
+  came to make.
 
 ## Compiler changes
 

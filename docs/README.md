@@ -36,7 +36,6 @@ not needed.
 [Syntax](language/forms/syntax.md), [pattern matching](language/forms/pattern-matching.md),
 [methods](language/forms/methods.md), [operators](language/forms/operators.md),
 [modules](language/forms/modules.md), [visibility](language/forms/visibility.md),
-[naming](language/forms/naming.md),
 [effects](language/forms/effects.md) and [debugging](language/forms/debugging.md).
 
 ### `compiler/`: how meaning becomes work
@@ -45,6 +44,11 @@ not needed.
 [memory](compiler/memory.md), [system memory](compiler/system-memory.md),
 [ranges](compiler/ranges.md) and
 [adding a target](compiler/adding-a-target.md).
+
+### `development/`: how Faun code is written
+
+[Style](development/STYLE.md): names, comments, and how a library shapes and
+documents what it offers.
 
 ### Decisions and explorations
 
