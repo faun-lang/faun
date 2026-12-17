@@ -1,0 +1,8 @@
+error: mismatched types
+ --> a_top_level_value_has_one_type_at_every_use.fn:9:13
+  |
+9 | expect byte(limit) == 200
+  |             ^^^^^ expected `U8`, found `Nat`
+  |
+  = note: `limit` is a top-level value, so every use of it has one type
+  = help: give `limit` a signature, or define a value for each type

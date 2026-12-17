@@ -1,0 +1,8 @@
+error: type variable `a` cannot be a numeral
+ --> a_numeral_cannot_be_a_signature_s_type_variable.fn:2:18
+  |
+2 | bumped(x) -> x + 3
+  |                  ^
+  |
+  = note: a numeral can only be `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`
+  = help: take the value as a parameter, or require a member such as `a.three : a`
