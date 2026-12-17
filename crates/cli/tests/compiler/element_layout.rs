@@ -29,7 +29,8 @@ const SYMBOLS: &str = r#"
     ))
 
     main!(host) -> (
-      n = 200 + host.args.len()
+      args = host.args!()
+      n = 200 + args.len()
       symbols = gather(n, 1, [])
       changed = [Literal(9)].concat(symbols).set(3, Match(258, 32768))
       pairs = List.range(n).map(|i| (i * 7 % 4, i * 37 % 300)).sort()
@@ -181,7 +182,8 @@ const APART: &str = r#"
     large(n) -> List.repeat(n * n * n * n * n * n * n * n * n * n * n * n, n)
 
     main!(host) -> (
-      n = 40 + host.args.len()
+      args = host.args!()
+      n = 40 + args.len()
       a = small(n)
       b = large(n)
       printed = host.println!("${a.fold(0, |s, x| s + x)} ${a.get(n / 2)} ${b.fold(0, |s, x| s + x)} ${b.get(n / 2)}")
@@ -197,7 +199,8 @@ const PAIRS_APART: &str = r#"
     large(n) -> [n * n * n * n * n * n * n * n * n * n * n * n]
 
     main!(host) -> (
-      n = 40 + host.args.len()
+      args = host.args!()
+      n = 40 + args.len()
       (a, b) = List.range(n).fold((1, 2), |(a, b), i| ((a * 5 + b + i) % 16, (b + 3) % 16))
       (c, d) = List.range(n).fold((2, 1), |(c, d), i| (c * 3 + d, d * 2 + i))
       e = small(n)
@@ -263,7 +266,8 @@ const PAIR_AFTER_NEVER: &str = r#"
     ends([*_, last]) -> (last, last * 1000)
 
     main!(host) -> (
-      n = 40 + host.args.len()
+      args = host.args!()
+      n = 40 + args.len()
       e = small(n)
       f = large(n)
       (a, b) = ends(e)

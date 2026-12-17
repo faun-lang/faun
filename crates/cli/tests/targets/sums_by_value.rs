@@ -51,7 +51,8 @@ const SOURCE: &str = r#"
         depth(Found(tree, depth)) -> size(tree) * 10 + depth
 
         main!(host) -> (
-          n = host.args.len()
+          args = host.args!()
+          n = args.len()
           list = List.range(n + 5)
           tree = [4, 2, 6, 1, 3].fold(Leaf, |tree, key| inserted(tree, key + n))
           cuts = [cut(list, n + 1), cut(list, n + 9), Short(7), Cut([n], [n + 1])]

@@ -123,9 +123,20 @@ mod tests {
             assert_eq!(machine.parameter_names(machine.entry()).count(), 0);
             // A status is a byte, so the program reduces the count modulo 256
             // where it requests that, not by whatever the target keeps.
+            // The count is the length of the list `args!` builds, so where
+            // it is held depends on that list; the status is what exit! gets.
             let rendered = machine.render();
-            assert!(rendered.contains("= convert v0 to 0..255"), "{rendered}");
-            assert!(rendered.contains("call exit!(v1)"), "{rendered}");
+            let status = rendered
+                .lines()
+                .find_map(|line| {
+                    let (value, rest) = line.trim().split_once(": 0..255 = convert ")?;
+                    rest.ends_with(" to 0..255").then_some(value)
+                })
+                .unwrap_or_else(|| panic!("no conversion to a byte\n{rendered}"));
+            assert!(
+                rendered.contains(&format!("call exit!({status})")),
+                "{rendered}"
+            );
         }
     }
 }

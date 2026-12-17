@@ -15,7 +15,8 @@ const FOUND: &str = r#"
     Fault = [Bad, Worse(Nat)]
 
     main!(host) -> (
-      n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
+      args = host.args!()
+      n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
       v125 = List.repeat(False, 0).is_empty()
       v140 = (
         b143 = U8.wrap(2)
@@ -40,7 +41,8 @@ const EVERY_LIST: &str = r#"
     import std.host {File, Mode.*}
 
     main!(host) -> (
-      n = host.args.len()
+      args = host.args!()
+      n = args.len()
       turned = U8.wrap(65).rotate_left(n * 8)
       built = List.range(n + 2).map(|i| turned + U8.wrap(i))
       plain = List.range(n + 2).map(|i| U8.wrap(i + 97))
@@ -77,7 +79,8 @@ const EVERY_LIST: &str = r#"
 /// only the exit status says which byte was read.
 const READ_ONLY: &str = r"
     main!(host) -> (
-      n = host.argument_count
+      args = host.args!()
+      n = args.len()
       turned = U8.wrap(2).rotate_right(n)
       appended = if n > 5 then List.range(n).map(|_| turned) else []
       read = host.stdin.read_to_end!() is (

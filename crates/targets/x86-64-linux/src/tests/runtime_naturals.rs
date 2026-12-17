@@ -109,7 +109,10 @@ fn rotates_use_native_widths_and_wrap_count() {
 }
 
 /// At the baseline a count of ones keeps the definition's arithmetic, which
-/// takes a multiplication, as rustc does, and writes no `popcnt`.
+/// takes a multiplication, as rustc does, and writes no `popcnt`. The word
+/// counted is one more than what an empty write took, which the compiler
+/// cannot know: the arguments would do, but building their list brings code
+/// of its own, with scans in it.
 #[test]
 fn bit_counts_use_scans_not_popcnt() {
     use faun_x86_64::{Inst, Level, ScanDirection};
@@ -123,7 +126,10 @@ fn bit_counts_use_scans_not_popcnt() {
             "import std.host {{Host}}
 
              main! : Host => []
-             main!(host) -> host.exit!(U8.wrap(U64.wrap(host.argument_count).{method}()))"
+             main!(host) -> (
+               wrote = host.stdout.write!([])
+               host.exit!(U8.wrap(U64.wrap(wrote.ok_or(0) + 1).{method}()))
+             )"
         );
         let prepared = target
             .prepare(&faun::lower(&source, &target).unwrap())
@@ -159,7 +165,10 @@ fn bit_counts_use_popcnt_from_x86_64_v2() {
     let source = "import std.host {Host}
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(U64.wrap(host.argument_count).count_ones()))";
+         main!(host) -> (
+           wrote = host.stdout.write!([])
+           host.exit!(U8.wrap(U64.wrap(wrote.ok_or(0) + 1).count_ones()))
+         )";
     let prepared = target
         .prepare(&faun::lower(source, &target).unwrap())
         .unwrap();

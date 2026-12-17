@@ -4,8 +4,10 @@ use faun_machine::ir::Relation;
 
 const TAKE: &str = "
   main!(host) -> (
-    bytes = host.args.get(1).ok_or([])
-    count = host.args.get(2).ok_or([]).first().ok_or(0).to_nat()
+    args = host.args!()
+    bytes = args.get(1).ok_or([])
+    args = host.args!()
+    count = args.get(2).ok_or([]).first().ok_or(0).to_nat()
     host.stdout.write_all!(bytes.take(count)) is Ok(_) else return host.exit!(2)
     host.exit!(0)
   )
@@ -18,7 +20,8 @@ const STRIKE: &str = "
     else strike(bytes.set(at, 1), at + step, step)
 
   main!(host) -> (
-    length = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(19)
+    args = host.args!()
+    length = Nat.from_utf8(args.get(1).ok_or([])).ok_or(19)
     bytes = List.repeat(0, length)
     host.stdout.write_all!(strike(bytes, 0, 3)) is Ok(_) else return host.exit!(2)
     host.exit!(0)
@@ -45,7 +48,8 @@ fn bounded_take_selects_the_shorter_length() {
 fn a_fixed_block_size_keeps_the_branch() {
     let source = "
       main!(host) -> (
-        bytes = host.args.get(1).ok_or([])
+        args = host.args!()
+        bytes = args.get(1).ok_or([])
         blocks = bytes.blocks(10)
         host.stdout.write_all_pieces!(blocks.complete) is Ok(_) else return host.exit!(2)
         host.exit!(0)
@@ -69,8 +73,8 @@ fn guarded_replacement_does_not_recheck_the_store_index() {
 #[test]
 fn a_heap_natural_can_still_truncate_to_the_list_length() {
     let source = TAKE.replace(
-        "host.args.get(2).ok_or([]).first().ok_or(0).to_nat()",
-        "Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(0)",
+        "args.get(2).ok_or([]).first().ok_or(0).to_nat()",
+        "Nat.from_utf8(args.get(2).ok_or([])).ok_or(0)",
     );
     let package = Package::new("take-big-count", &source);
     let ran = faun(

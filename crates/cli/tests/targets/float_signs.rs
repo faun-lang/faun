@@ -15,7 +15,8 @@ const SOURCE: &str = r#"
 
     main! : Host => []
     main!(host) -> (
-      host.args.drop(1).each!(|arg| (
+      args = host.args!()
+      args.drop(1).each!(|arg| (
         n = Nat.from_utf8(arg).ok_or(0)
         x = FLOAT.of_bits(WORD.wrap(n))
         y = x * 1.5

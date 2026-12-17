@@ -192,7 +192,7 @@ impl Described for Opcode {
             "events!" => POLLER_WAIT,
             "signal_action!" => SIGNAL_ACTION,
             "size!" => FILE_SIZE,
-            "argument_count" => ARGUMENT_COUNT,
+            "argument_count!" => ARGUMENT_COUNT,
             "argument_array" => ARGUMENT_ARRAY,
             _ => return None,
         })

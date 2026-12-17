@@ -41,7 +41,8 @@ fn hoists_string_list_from_loop() {
         )
 
         main!(host) -> (
-          printed = host.println!(walk(9 + host.args.len(), 0, []))
+          args = host.args!()
+          printed = host.println!(walk(9 + args.len(), 0, []))
           host.exit!(0)
         )
         "#,
@@ -70,7 +71,8 @@ fn lays_out_natural_list() {
         digits = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3]
 
         main!(host) -> (
-          n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(7)
+          args = host.args!()
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
           bumped = counts.update(n, |count| count + 1)
           printed = host.println!("${bumped.fold(0, |sum, count| sum + count)} ${digits.get(n % 16).ok_or(0)} ${digits.fold(0, |sum, d| sum + d)}")
           host.exit!(0)
@@ -135,7 +137,8 @@ fn write_records_source() -> String {
         measure(Wide(n)) -> if n > 123456789012345678901234567000 then 7 else 8
 
         main!(host) -> (
-          at = 149 + host.args.len()
+          args = host.args!()
+          at = 149 + args.len()
           row = rows.get(at).ok_or({{name: "none", tags: [], size: Small(0)}})
           grown = row.tags.append("more")
           tags = row.tags.join(",")

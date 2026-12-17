@@ -1,5 +1,7 @@
 Target x86_64-linux
 Types
+Bool: scalar
+  Why: scalar width follows the value's bounds
 Event: tag and shared fields, 3 bytes. Tag comes first
   Barb: Key field 1 (U8): 0..255
   Barb: Move field 1 (U8): 0..255
@@ -12,28 +14,44 @@ List<Event>: three words (buffer, start, length), 24 bytes
     Why: bit packing reduces element stride
   image element holds 2 bytes, header 24 bytes: block size, count, capacity
     Why: bit packing reduces element stride
+List<U8>: three words (buffer, start, length), 24 bytes
+  Why: slices share a buffer
 Nat: scalar
   Why: scalar width follows the value's bounds
 Result<Event, [OutOfBounds]>: tag and shared fields, 4 bytes. Tag comes first
   Barb: Ok field 1 (Event): tag 0..2
   Barb: Err field 1 ([OutOfBounds]): 0
   Why: acyclic sum fits the slot limit
+Result<Nat, Nat>: tag and shared fields, 9 bytes. Tag comes first
+  Barb: Ok field 1 (Nat): 0..18446744073709547520
+  Barb: Err field 1 (Nat): 1..4095
+  Why: acyclic sum fits the slot limit
+Result<Nat, [BrokenPipe NoSpace Other(Nat)]>: tag and shared fields, 11 bytes. Tag comes first
+  Barb: Ok field 1 (Nat): 0..18446744073709547520
+  Barb: Err field 1 ([BrokenPipe NoSpace Other(Nat)]): tag 0..2
+  Why: acyclic sum fits the slot limit
+Stream: scalar
+  Barb: Stream field 1 (U32): 1
+  Why: scalar width follows the value's bounds
 U8: scalar
   Barb: U8 field 1 (Nat): 0..255
   Why: scalar width follows the value's bounds
+[BrokenPipe NoSpace Other(Nat)]: tag and shared fields, 3 bytes. Tag comes first
+  Barb: Other field 1 (Nat): 1..4095
+  Why: acyclic sum fits the slot limit
 
 Functions
 main!
   result 1: word (copied at program entry), by value
   Faun heap allocation: possible
-  Mutation: in place on unique buffer
-  Buffer copies: possible on growth
-  Host effects: unknown via argument_count
-  Storage: append to unique buffer, may grow (1 site)
+  Mutation: writes to reserved capacity
+  Buffer copies: if reservation needs new storage
+  Host effects: unknown via write!
+  Storage: reserve buffer capacity, may allocate (1 site)
+  Storage: write into reserved buffer (1 site)
 events
-  Barb: pure, parameter v1: length 0..140737488355327, result: length 1..140737488355327
+  Barb: pure, parameter v0: 0..18446744073709547522, parameter v1: length 0..140737488355327, result: length 2..140737488355327
   result can be built in the region of parameter 2
 
 Destination calls
-start main! calling events at line 21 of sum.fn: result may build in a region owned here, reset after generated expression 174
-arguments_from calling bytes_from at line 13 of arguments.fn: result is carried across a recursive call
+start main! calling events at line 22 of sum.fn: result may build in a region owned here, reset after generated expression 220

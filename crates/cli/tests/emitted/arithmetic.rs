@@ -25,8 +25,10 @@ fn split_by_width_passed(passed: &str, split: &str) -> Emitted {
           else cells(image, {passed}, at + 1, {split})
 
         main!(host) -> (
-          width = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
-          image = List.range(host.args.len() + 40).map(|n| U8.wrap(n))
+          args = host.args!()
+          width = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+          args = host.args!()
+          image = List.range(args.len() + 40).map(|n| U8.wrap(n))
           host.exit!(U8.wrap(cells(image, width, 0, 0) + cells(image, width + 1, 1, 0)))
         )
         "
@@ -93,9 +95,12 @@ fn compared_with_limit(compared: &str) -> Emitted {
           else walk(limit * 3, other, left - 1, if limit < {compared} then sum + 1 else sum * 2 % 251)
 
         main!(host) -> (
-          limit = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
-          once = walk(limit, limit * limit, host.args.len() + 40, 0)
-          host.exit!(U8.wrap(once + walk(limit + 1, limit * limit, host.args.len() + 30, 1)))
+          args = host.args!()
+          limit = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+          args = host.args!()
+          once = walk(limit, limit * limit, args.len() + 40, 0)
+          args = host.args!()
+          host.exit!(U8.wrap(once + walk(limit + 1, limit * limit, args.len() + 30, 1)))
         )
         "
         ),
@@ -139,7 +144,8 @@ fn summed() -> Emitted {
           else sum
 
         main!(host) -> (
-          xs = List.range(host.args.len() + 40).map(|n| n * n)
+          args = host.args!()
+          xs = List.range(args.len() + 40).map(|n| n * n)
           host.exit!(U8.wrap(total(xs, 0, 0) + total(xs, 1, 2)))
         )
         ",
@@ -307,7 +313,8 @@ fn natural_split_into_words_leaves_no_division_unread() {
         walk(left, x, written) -> walk(left - 1, (x * 5 + 1) % 512, put(written, x, 9))
 
         main!(host) -> (
-          out = walk(host.args.len() * 100, 1, {out: [], bits: 0, count: 0}).out
+          args = host.args!()
+          out = walk(args.len() * 100, 1, {out: [], bits: 0, count: 0}).out
           host.exit!(U8.wrap(out.len()))
         )
         ",
@@ -333,8 +340,10 @@ fn machine_divisors(target: &str, ty: &str) -> Emitted {
           scan(x + 1, divisor, left - 1, sum + x / 7 + x % 5 + x / divisor)
 
         main!(host) -> (
-          x = {ty}.wrap(Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0))
-          divisor = {ty}.wrap(Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(3))
+          args = host.args!()
+          x = {ty}.wrap(Nat.from_utf8(args.get(1).ok_or([])).ok_or(0))
+          args = host.args!()
+          divisor = {ty}.wrap(Nat.from_utf8(args.get(2).ok_or([])).ok_or(3))
           host.exit!(U8.wrap(scan(x, divisor, x, 0)))
         )
         "
@@ -425,7 +434,8 @@ fn bounded_natural_division_follows_target_policy() {
             target,
             "
             main!(host) -> (
-              n = U64.wrap(Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0))
+              args = host.args!()
+              n = U64.wrap(Nat.from_utf8(args.get(1).ok_or([])).ok_or(0))
               x = n.to_nat()
               host.exit!(U8.wrap(x / 7 + x % 7))
             )
@@ -465,7 +475,10 @@ fn counted_down(target: &str) -> Emitted {
         kept(at, 0, sum) -> sum
         kept(at, left, sum) -> kept(at + 1, left - 1, sum + left * at % 7)
 
-        main!(host) -> host.exit!(U8.wrap(total(host.args.len() + 100) + kept(0, host.args.len() + 50, 0)))
+        main!(host) -> (
+          args = host.args!()
+          host.exit!(U8.wrap(total(args.len() + 100) + kept(0, args.len() + 50, 0)))
+        )
         ",
     )
 }
@@ -514,7 +527,8 @@ fn summed_terms(element: &str, term: &str) -> Emitted {
         walk(_, sum) -> sum
 
         main!(host) -> (
-          elements = List.range(host.args.len() * 4 + 40).map(|i| {element}.wrap(i * 7919))
+          args = host.args!()
+          elements = List.range(args.len() * 4 + 40).map(|i| {element}.wrap(i * 7919))
           host.exit!(U8.wrap(walk(elements, 0)))
         )
         "
@@ -561,8 +575,10 @@ fn dotted(count: &str) -> Emitted {
         dot(xs, ys) -> List.range({count}).fold(0, |sum, i| sum + xs.get(i).ok_or(0).to_nat() * ys.get(i).ok_or(0).to_nat())
 
         main!(host) -> (
-          xs = List.range(host.args.len() + 40).map(|i| U8.wrap(i * 7))
-          ys = List.range(host.args.len() + 30).map(|i| U8.wrap(i * 5))
+          args = host.args!()
+          xs = List.range(args.len() + 40).map(|i| U8.wrap(i * 7))
+          args = host.args!()
+          ys = List.range(args.len() + 30).map(|i| U8.wrap(i * 5))
           host.exit!(U8.wrap(dot(xs, ys)))
         )
         "
@@ -588,7 +604,8 @@ fn decimal_argument_has_no_startup_error_path() {
     let emitted = Emitted::of(
         Stage::Target,
         "main!(host) -> (
-          bytes = host.args.get(1).ok_or([])
+          args = host.args!()
+          bytes = args.get(1).ok_or([])
           host.exit!(U8.wrap(Nat.from_utf8(bytes).ok_or(0)))
         )",
     );
@@ -601,10 +618,14 @@ fn rectangular_grid(size: &str, row: &str) -> Emitted {
         &format!(
             "
         main!(host) -> (
-          width = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
-          height = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(5)
-          at = Nat.from_utf8(host.args.get(3).ok_or([])).ok_or(4)
-          count = Nat.from_utf8(host.args.get(4).ok_or([])).ok_or(0)
+          args = host.args!()
+          width = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+          args = host.args!()
+          height = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
+          args = host.args!()
+          at = Nat.from_utf8(args.get(3).ok_or([])).ok_or(4)
+          args = host.args!()
+          count = Nat.from_utf8(args.get(4).ok_or([])).ok_or(0)
           grid = List.repeat(U8.wrap(count), {size})
           x = at % width
           y = at / width
@@ -649,10 +670,14 @@ fn the_quotient_of_a_position_below_a_product_is_below_the_height() {
             &format!(
                 "
         main!(host) -> (
-          width = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
-          height = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(5)
-          at = Nat.from_utf8(host.args.get(3).ok_or([])).ok_or(4)
-          length = Nat.from_utf8(host.args.get(4).ok_or([])).ok_or(20)
+          args = host.args!()
+          width = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+          args = host.args!()
+          height = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
+          args = host.args!()
+          at = Nat.from_utf8(args.get(3).ok_or([])).ok_or(4)
+          args = host.args!()
+          length = Nat.from_utf8(args.get(4).ok_or([])).ok_or(20)
           value = if width > 0 then (
             if at < {extent} then (
               if at / width < height then 7 else 246
@@ -684,10 +709,14 @@ next(image, onto, width, height) -> onto.enumerate().map(|(at, old)| (
 ))
 
 main!(host) -> (
-  width = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
-  height = Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(5)
-  count = Nat.from_utf8(host.args.get(3).ok_or([])).ok_or(11)
-  rounds = Nat.from_utf8(host.args.get(4).ok_or([])).ok_or(3)
+  args = host.args!()
+  width = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+  args = host.args!()
+  height = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
+  args = host.args!()
+  count = Nat.from_utf8(args.get(3).ok_or([])).ok_or(11)
+  args = host.args!()
+  rounds = Nat.from_utf8(args.get(4).ok_or([])).ok_or(3)
   amount = width * height
   image = List.repeat(U8.wrap(count), amount)
   other = List.repeat(U8.wrap(count + 1), amount)
@@ -736,7 +765,10 @@ fn divides_past_nought(count: &str) -> bool {
             mixed : (Nat, Nat) -> Nat
             mixed(n, m) -> List.range({count}).fold(0, |sum, at| (sum + at * 31 % n) % 65521)
 
-            main!(host) -> host.exit!(U8.wrap(mixed(host.args.len() % 50, host.args.len() % 40)))
+            main!(host) -> (
+              args = host.args!()
+              host.exit!(U8.wrap(mixed(args.len() % 50, args.len() % 40)))
+            )
             "
         ),
     );
@@ -771,7 +803,10 @@ fn narrow_walk(count: &str) -> Emitted {
             mixed : Nat -> Nat
             mixed(n) -> List.range({count}).fold(0, |sum, at| (sum + at * 31 % n) % 65521)
 
-            main!(host) -> host.exit!(U8.wrap(mixed(Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(10))))
+            main!(host) -> (
+              args = host.args!()
+              host.exit!(U8.wrap(mixed(Nat.from_utf8(args.get(1).ok_or([])).ok_or(10))))
+            )
             "
         ),
     )
@@ -813,7 +848,8 @@ fn spelled(stage: Stage, letter: &str) -> Emitted {
             spelled(length, seed) -> Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or(\"\")
 
             main!(host) -> (
-              n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(5)
+              args = host.args!()
+              n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(5)
               host.println!(spelled(n % 12, n % 60000))
               host.exit!(0)
             )
@@ -851,8 +887,10 @@ fn repeated_update(index: &str, item: &str, next: &str) -> usize {
               _ then xs
             )
             main!(host) -> (
-              xs = List.range(host.args.len() + 5)
-              result = host.args.fold(xs, |row, _| bump(row, 0))
+              args = host.args!()
+              xs = List.range(args.len() + 5)
+              args = host.args!()
+              result = args.fold(xs, |row, _| bump(row, 0))
               host.print_lines!([result.to_str()])
               host.exit!(0)
             )
@@ -882,8 +920,10 @@ fn a_bounded_quotient_has_a_word_path_and_a_wide_product_fallback() {
         Stage::Target,
         "
         main!(host) -> (
-          a = U64.wrap(Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(0)).to_nat()
-          d = U64.wrap(Nat.from_utf8(host.args.get(2).ok_or([])).ok_or(0)).to_nat()
+          args = host.args!()
+          a = U64.wrap(Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)).to_nat()
+          args = host.args!()
+          d = U64.wrap(Nat.from_utf8(args.get(2).ok_or([])).ok_or(0)).to_nat()
           host.exit!(U8.wrap((a % d) * a / d))
         )
         ",
@@ -913,8 +953,10 @@ fn signed_addition_needs_both_mixed_sign_equations() {
         plus(NegSucc(a), Pos(b)) -> gap(b, Succ(a))
 
         main!(host) -> (
-          a = host.args.get(1).and_then(Int.from_utf8).ok_or(0)
-          b = host.args.get(2).and_then(Int.from_utf8).ok_or(0)
+          args = host.args!()
+          a = args.get(1).and_then(Int.from_utf8).ok_or(0)
+          args = host.args!()
+          b = args.get(2).and_then(Int.from_utf8).ok_or(0)
           {prints}
           host.exit!(0)
         )

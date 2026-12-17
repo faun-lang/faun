@@ -130,7 +130,7 @@ fn linux_for(program: &mut Program) -> Linux {
     let signal_stack = SignalStack::in_program(program);
     Linux {
         vdso,
-        reads_arguments: calls(program, &["argument_count", "argument_array"]),
+        reads_arguments: calls(program, &["argument_count!", "argument_array"]),
         signal_stack,
         fma: faun_x86_64::fma_slot(program),
     }

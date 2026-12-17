@@ -69,7 +69,8 @@ fn two_functions_count_down_by_turns() {
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count * STEPS
+           args = host.args!()
+           n = args.len() * STEPS
            host.exit!(U8.wrap((down(n, 0) + across(n, 0)) % 97))
          )",
         steps,
@@ -115,7 +116,8 @@ fn three_functions_hand_a_list_round() {
 
          main! : Host => []
          main!(host) -> (
-           xs = List.range(host.argument_count * STEPS)
+           args = host.args!()
+           xs = List.range(args.len() * STEPS)
            host.exit!(U8.wrap((first(xs, 0) + second(xs, 1) + third(xs, 2)) % 97))
          )",
         steps,
@@ -157,7 +159,8 @@ fn two_functions_walk_a_tree_releasing_before_each_call() {
 
          main! : Host => []
          main!(host) -> (
-           tree = built(host.argument_count * STEPS, Leaf)
+           args = host.args!()
+           tree = built(args.len() * STEPS, Leaf)
            host.exit!(U8.wrap((odd(tree, 0) + even(tree, 1)) % 97))
          )",
         steps,
@@ -197,7 +200,8 @@ fn two_functions_pass_each_other_pairs_they_build() {
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count * STEPS
+           args = host.args!()
+           n = args.len() * STEPS
            host.exit!(U8.wrap((odd(n, Pair(0, 1)) + even(n, Pair(2, 3))) % 97))
          )",
         steps,
@@ -236,8 +240,10 @@ fn two_functions_pass_each_other_lists_they_build() {
 
          main! : Host => []
          main!(host) -> (
-           n = host.argument_count * STEPS
-           xs = List.range(host.argument_count * 3)
+           args = host.args!()
+           n = args.len() * STEPS
+           args = host.args!()
+           xs = List.range(args.len() * 3)
            host.exit!(U8.wrap((odd(n, xs) + even(n, xs)) % 97))
          )",
         steps,

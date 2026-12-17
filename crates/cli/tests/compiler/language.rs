@@ -20,7 +20,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           s = bumped(bumped(Scheduler({queued: host.args.len(), held: 40})))
+           args = host.args!()
+           s = bumped(bumped(Scheduler({queued: args.len(), held: 40})))
            plain = {held: 2, *s}
            boxed = Boxed({value: \"ab\", count: 1})
            again = Boxed({count: boxed.count + 1, *boxed})
@@ -36,7 +37,8 @@ const RUNNING: &[Program] = &[
          main! : Host => []
          main!(host) -> (
            open = |(b is Box(k), p is Pair(c is Box(j), n)), m| k + [b].map(|Box(z)| z).sum() + j * 10 + n + m + [p].map(|Pair(_, x)| x).sum() + [c].map(|Box(y)| y).sum()
-           host.exit!(U8.wrap(open((Box(1), Pair(Box(2), 3)), host.args.len() + 4)))
+           args = host.args!()
+           host.exit!(U8.wrap(open((Box(1), Pair(Box(2), 3)), args.len() + 4)))
          )",
         expected: 35,
     },
@@ -52,7 +54,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            boxes = [Box(n), Box(2)].map(|Box(m)| m + 1).sum()
            points = [Point({x: n, y: 3})].map(|Point({x, y})| x + y).sum()
            nested = [(Pair(Box(4), Point({x: 5, y: 0})), n)].map(|(Pair(Box(a), Point({x, *})), b)| a + x + b).sum()
@@ -65,7 +68,8 @@ const RUNNING: &[Program] = &[
         name: "a lambda bound to a name is called and passed where it is used",
         source: "main! : Host => []
          main!(host) -> (
-           k = host.args.len() + 9
+           args = host.args!()
+           k = args.len() + 9
            scaled = |v| v * 2 + k
            k = 0
            pair = |(a, b), c| a * b + c
@@ -78,7 +82,8 @@ const RUNNING: &[Program] = &[
         name: "a list built with elements and lists after its rest joins them in order",
         source: "main! : Host => []
          main!(host) -> (
-           xs = List.range(host.args.len() + 2)
+           args = host.args!()
+           xs = List.range(args.len() + 2)
            one = [*xs, 7]
            several = [5, *xs, 8, 9]
            empty = [*[], 4]
@@ -100,7 +105,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           box = bump(Box({n: host.args.len(), label: \"ab\"}), [2, 3])
+           args = host.args!()
+           box = bump(Box({n: args.len(), label: \"ab\"}), [2, 3])
            boxed = counted(Boxed({value: \"abc\", count: 1}), [4, 5])
            plain = [1, 2].fold({n: 0, m: 7}, |record, x| {n: record.n + x, *record})
            host.exit!(U8.wrap(box.n * 10 + box.label.len() + boxed.count + boxed.value.len() + plain.n + plain.m))
@@ -221,7 +227,8 @@ const RUNNING: &[Program] = &[
          
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            host.exit!(U8.wrap(bucket(n + 69) * 10 + bucket(n + 199) + bucket(n)))
          )",
         expected: 12,
@@ -238,7 +245,8 @@ const RUNNING: &[Program] = &[
          
          main! : Host => []
          main!(host) -> (
-           k = host.args.len()
+           args = host.args!()
+           k = args.len()
            host.exit!(U8.wrap(f(k - 1) + f(k + 1999) * 10 + f(k + 69) * 20 + f(k + 9) + f(k + 300)))
          )",
         expected: 129,
@@ -318,7 +326,8 @@ const RUNNING: &[Program] = &[
          
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            host.exit!(U8.wrap(f([n, 2, 3]) + f([n]) + f([]) + f([n, 1, 1, 1, 1, 1, 1, 1, 1, 1])))
          )",
         expected: 123,
@@ -350,7 +359,8 @@ const RUNNING: &[Program] = &[
          
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            host.exit!(U8.wrap(g(Some(n + 4)) + g(Some(n + 40)) + g(None)))
          )",
         expected: 105,
@@ -363,7 +373,8 @@ const RUNNING: &[Program] = &[
          
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            host.exit!(U8.wrap(h(n == 1, False) * 10 + h(False, n == 2)))
          )",
         expected: 73,
@@ -401,7 +412,8 @@ const RUNNING: &[Program] = &[
          
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            host.exit!(U8.wrap(pick(Some(n + 6)) + pick(Some(n + 60)) + pick(None)))
          )",
         expected: 107,
@@ -447,7 +459,10 @@ const RUNNING: &[Program] = &[
          )
          
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(work([1, 2, 3], host.args.len())))",
+         main!(host) -> (
+           args = host.args!()
+           host.exit!(U8.wrap(work([1, 2, 3], args.len())))
+         )",
         expected: 31,
     },
     Program {
@@ -459,7 +474,10 @@ const RUNNING: &[Program] = &[
          )
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(w([1, 2, 3].take(host.args.len() + 1), [])))",
+         main!(host) -> (
+           args = host.args!()
+           host.exit!(U8.wrap(w([1, 2, 3].take(args.len() + 1), [])))
+         )",
         expected: 2,
     },
     Program {
@@ -477,7 +495,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           k = host.args.len()
+           args = host.args!()
+           k = args.len()
            host.exit!(U8.wrap(w(k, k) / 65536))
          )",
         expected: 64,
@@ -508,7 +527,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            order = n.cmp(n + 1) | forever(n).cmp(0)
            host.exit!(if order.lt() then 7 else 0)
          )",
@@ -518,7 +538,8 @@ const RUNNING: &[Program] = &[
         name: "a list of words mapped, written without asking, is read after as it was",
         source: "main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            xs = [U32.wrap(n), U32.wrap(n + 1), U32.wrap(n + 2)]
            ys = xs.map(|x| x + 10)
            host.exit!(U8.wrap(xs.fold(0, |s, x| s + x.to_nat()) * 10 + ys.fold(0, |s, y| s + y.to_nat()) + ys.len() - 3))
@@ -536,7 +557,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            xs = [n, n + 1, n + 2]
            ys = pass(xs)
            host.exit!(U8.wrap(xs.fold(0, |s, x| s * 10 + x) - 100 + ys.fold(0, |s, y| s + y) + ys.len() - 3))
@@ -554,7 +576,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            ys = pass([n, n + 1, n + 2]).map(|y| y * 2)
            host.exit!(U8.wrap(ys.fold(0, |s, y| s + y) + ys.len() - 3))
          )",
@@ -564,7 +587,8 @@ const RUNNING: &[Program] = &[
         name: "a list mapped is read after as it was",
         source: "main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            xs = [n, n + 1, n + 2]
            ys = xs.map(|x| x + 10)
            host.exit!(U8.wrap(xs.fold(0, |s, x| s + x) * 10 + ys.fold(0, |s, y| s + y) + ys.len() - 3))
@@ -575,7 +599,8 @@ const RUNNING: &[Program] = &[
         name: "a list nothing else holds is mapped where it lies",
         source: "main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            ys = [n, n + 1, n + 2].map(|x| x * 2)
            host.exit!(U8.wrap(ys.fold(0, |s, y| s * 10 + y) + ys.len() - 3))
          )",
@@ -585,7 +610,8 @@ const RUNNING: &[Program] = &[
         name: "a list mapped with a running state keeps the state and the order",
         source: "main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            (total, ys) = [n, n + 1, n + 2].map_accum(0, |s, x| (s + x, s))
            host.exit!(U8.wrap(total * 10 + ys.fold(0, |s, y| s * 10 + y)))
          )",
@@ -700,7 +726,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len() + 2
+           args = host.args!()
+           n = args.len() + 2
            a = bit(n < 5) + bit(n <= 3) * 2 + bit(n > 3) * 4 + bit(n >= 3) * 8
            b = bit(-2 < 1) * 16 + bit(-3 < -2) * 32 + bit(False < True) * 64 + bit(2 > 7) * 128
            host.exit!(U8.wrap(a + b))
@@ -812,7 +839,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            two = doubled([n, n]).select(1, 0) + doubled([n, n + 1]).select(10, 0)
            host.exit!(U8.wrap((two + same(n, n) + same(n, 2) + paired([(\"a\", n), (\"a\", 2)])) % 64))
          )",
@@ -840,7 +868,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            host.exit!(U8.wrap((upto(n, 5) + countdown(n + 2, 0) + bisect(n + 15, 0, n + 16)) % 64))
          )",
         expected: 5 + 3 + 4,
@@ -863,7 +892,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           heap = sift([host.args.len(), 9, 4, 7, 8], 0, 5)
+           args = host.args!()
+           heap = sift([args.len(), 9, 4, 7, 8], 0, 5)
            host.exit!(U8.wrap((at(heap, 0) * 10 + at(heap, 1)) % 128))
          )",
         expected: 98,
@@ -901,7 +931,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           xs = [host.args.len(), 2, 3]
+           args = host.args!()
+           xs = [args.len(), 2, 3]
            walked = walk(xs).fold(0, |sum, x| sum + x)
            host.exit!(U8.wrap(walked + shifted(xs) + carried(xs) + kept(xs)))
          )",
@@ -937,7 +968,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           xs = [5, host.args.len(), 4, 2, 3]
+           args = host.args!()
+           xs = [5, args.len(), 4, 2, 3]
            sorted = sort(xs)
            host.exit!(U8.wrap(sorted.get(0).ok_or(9) * 10 + tails(xs) + fronts(xs) + halvings(sorted.len())))
          )",
@@ -970,7 +1002,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            host.exit!(U8.wrap(digits(12345 * n, 0) + below(n, 1000, 1) + hundreds(n, 1000, 1) + narrow(50 * n, 0, 64)))
          )",
         expected: 5 + 3 + 2 + 8,
@@ -1008,7 +1041,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            (total, _) = value([0, 2, n, 3, 1]).ok_or((0, []))
            host.exit!(U8.wrap((total + skipped([n, 5, 7, 7, 6, n])) % 64))
          )",
@@ -1033,7 +1067,10 @@ const RUNNING: &[Program] = &[
          value(Bad(n)) -> n
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(value(scanned(host.args.len() + 2)) % 64))",
+         main!(host) -> (
+           args = host.args!()
+           host.exit!(U8.wrap(value(scanned(args.len() + 2)) % 64))
+         )",
         expected: 3,
     },
     Program {
@@ -1060,7 +1097,10 @@ const RUNNING: &[Program] = &[
          bump(n) -> n + 3
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(twice(bump, host.args.len()) % 64))",
+         main!(host) -> (
+           args = host.args!()
+           host.exit!(U8.wrap(twice(bump, args.len()) % 64))
+         )",
         expected: 7,
     },
     Program {
@@ -1070,7 +1110,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           Ok((low, high)) = pair(host.args.len())
+           args = host.args!()
+           Ok((low, high)) = pair(args.len())
            (Ok(i), _) = (Int.from_nat(4), 0)
            Ok(_) = pair(0)
            whole = pair(2) is (Ok((a, b)) then a + b)
@@ -1089,7 +1130,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           (value, Memo(entries)) = step(host.args.len())
+           args = host.args!()
+           (value, Memo(entries)) = step(args.len())
            Pair(left, right) = Pair(value, 10)
            Box({size, *}) = Box({size: right, name: \"b\"})
            Box(whole) = Box({size: left, name: \"bb\"})
@@ -1156,7 +1198,10 @@ const RUNNING: &[Program] = &[
            host.exit!(1)
          )
 
-         main!(host) -> if host.args.len() == 1 then fail!(host, \"x\") else fail!(Quiet(host), \"q\")",
+         main!(host) -> (
+           args = host.args!()
+           if args.len() == 1 then fail!(host, \"x\") else fail!(Quiet(host), \"q\")
+         )",
         expected: 1,
     },
     Program {
@@ -1176,7 +1221,10 @@ const RUNNING: &[Program] = &[
          )
 
          main! : Host => []
-         main!(host) -> if host.args.len() == 1 then fail!(host, \"x\") else fail!(Quiet(host), \"q\")",
+         main!(host) -> (
+           args = host.args!()
+           if args.len() == 1 then fail!(host, \"x\") else fail!(Quiet(host), \"q\")
+         )",
         expected: 5,
     },
     Program {
@@ -1217,7 +1265,8 @@ const RUNNING: &[Program] = &[
         name: "a splice is its value's text",
         source: "main! : Host => []
          main!(host) -> (
-           n = host.args.len() + 41
+           args = host.args!()
+           n = args.len() + 41
            host.exit!(U8.wrap(\"n is ${n}, big ${n > 3}, neg ${-7}!\".len() + \"${n}${n}\".len() * 10))
          )",
         expected: 66,
@@ -1477,7 +1526,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            host.exit!(U8.wrap(ends([n, 2, 3, n + 3]) + ends([n + 6]) + ends([])))
          )",
         expected: 141,
@@ -1494,7 +1544,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            host.exit!(U8.wrap(kind([n, 0]) + kind([n + 4, n, n]) + kind([n, n]) + kind([])))
          )",
         expected: 155,
@@ -1509,7 +1560,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            host.exit!(U8.wrap(shape([n, 2, 3, 4, 5, n + 6]) + shape([n, 2, 3]) + shape([n, 2, 3, 4])))
          )",
         expected: 137,
@@ -1532,7 +1584,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            digit = if ends_in_digit(['a', 'b', '7']) then 1 else 0
            letter = if ends_in_digit(['7', 'b']) then 1 else 0
            (a, b) = last_two([n, n + 1, n + 2]).ok_or((0, 0))
@@ -1548,7 +1601,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            yes = n < 100
            no = !yes
            a = if yes | spin(0) then 1 else 0
@@ -1568,7 +1622,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            yes = n < 100
            a = if either(yes, |_| spin(0)) then 1 else 0
            b = if both(!yes, |_| spin(0)) then 0 else 2
@@ -1613,7 +1668,8 @@ const RUNNING: &[Program] = &[
         name: "a branch that never answers takes the type of the other, which answers here",
         source: "main! : Host => []
          main!(host) -> (
-           n = if host.args.len() > 0 then 3 else host.exit!(2)
+           args = host.args!()
+           n = if args.len() > 0 then 3 else host.exit!(2)
            host.exit!(U8.wrap(n))
          )",
         expected: 3,
@@ -1622,7 +1678,8 @@ const RUNNING: &[Program] = &[
         name: "a branch that never answers takes the type of the other, and ends the program",
         source: "main! : Host => []
          main!(host) -> (
-           n = if host.args.len() > 1 then 3 else host.exit!(2)
+           args = host.args!()
+           n = if args.len() > 1 then 3 else host.exit!(2)
            host.exit!(U8.wrap(n))
          )",
         expected: 2,
@@ -1631,7 +1688,8 @@ const RUNNING: &[Program] = &[
         name: "an arm whose block never answers takes the type of the arm that does",
         source: "main! : Host => []
          main!(host) -> (
-           text = if host.args.len() > 1 then \"forty\" else \"42\"
+           args = host.args!()
+           text = if args.len() > 1 then \"forty\" else \"42\"
            v = Nat.from_str(text) is (
              Ok(v) then v
              Err(_) then (
@@ -1647,7 +1705,8 @@ const RUNNING: &[Program] = &[
         name: "an arm that never answers ends the program with the status it is given",
         source: "main! : Host => []
          main!(host) -> (
-           text = if host.args.len() > 0 then \"forty\" else \"42\"
+           args = host.args!()
+           text = if args.len() > 0 then \"forty\" else \"42\"
            v = Nat.from_str(text) is (
              Ok(v) then v
              Err(_) then host.exit!(1)
@@ -1687,7 +1746,8 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            a = pick!(host, n + 3)
            b = unsigned!(host, n)
            c = pick!(host, n + 1)
@@ -1882,7 +1942,8 @@ const BELOW_THE_LEAST: &[Program] = &[
         name: "each term of a sum may be below the least of the sum",
         source: r"main! : Host => []
          main!(host) -> (
-           steps = List.range(host.args.len() + 2)
+           args = host.args!()
+           steps = List.range(args.len() + 2)
            host.exit!(U8.wrap(steps.fold(0, |sum, x| (sum * 3 + x % 5 + 4) % 1009)))
          )",
         expected: 57,
@@ -1891,7 +1952,8 @@ const BELOW_THE_LEAST: &[Program] = &[
         name: "a remainder from the quotient beside it is below the dividend's least",
         source: r"main! : Host => []
          main!(host) -> (
-           second = (host.args.len() - 1) % 1000 + 1
+           args = host.args!()
+           second = (args.len() - 1) % 1000 + 1
            cycle = second + 9
            host.exit!(U8.wrap(second / cycle * 7 + second % cycle))
          )",
@@ -1903,7 +1965,8 @@ const BELOW_THE_LEAST: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           four = (host.args.len() - 1) % 5 + 4
+           args = host.args!()
+           four = (args.len() - 1) % 5 + 4
            less = four is (
              Succ(three) then three
              0 then 9
@@ -1918,7 +1981,8 @@ const BELOW_THE_LEAST: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = host.args.len()
+           args = host.args!()
+           n = args.len()
            done = List.repeat(0, 0).fold(Err(Bad), |_, _| Ok({a: n, b: False, c: U16.wrap(0)}))
            last = [Ok({a: 0, b: True, c: U16.wrap(0)}), done].last().ok_or(Err(Bad))
            host.exit!(last is (
@@ -1963,7 +2027,8 @@ fn drop_past_end_is_empty() {
 
         main! : Host => []
         main!(host) -> (
-          big = List.range(100 + host.args.len()).map(|n| n % 7)
+          args = host.args!()
+          big = List.range(100 + args.len()).map(|n| n % 7)
           ys = big.drop(110).append(9).append(3)
           zs = [1, 2, 3].drop(4).concat([5, 6])
           host.exit!(U8.wrap(ys.len() * 10 + ys.get(1).ok_or(0) + zs.get(1).ok_or(0) * 100))
@@ -1984,7 +2049,10 @@ fn wrapping_uses_projection() {
         )
 
         main! : Host => []
-        main!(host) -> host.exit!(U8.wrap(Count(299 + host.args.len())))
+        main!(host) -> (
+          args = host.args!()
+          host.exit!(U8.wrap(Count(299 + args.len())))
+        )
         ",
     );
     assert_eq!(package.run(), 44);
