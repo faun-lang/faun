@@ -6,7 +6,6 @@
 //! every producer step and moves only a pure, terminating reader.
 
 pub(super) mod branches;
-mod replay;
 mod saved;
 mod segments;
 mod spine;
@@ -54,7 +53,6 @@ fn apply<'a>(
         consumers: HashMap::default(),
         fused: HashMap::default(),
         paired: HashMap::default(),
-        replayed: HashMap::default(),
         segments: HashMap::default(),
         prepends: HashMap::default(),
         as_lengths: HashMap::default(),
@@ -218,7 +216,6 @@ struct Fusion<'a> {
     fused: HashMap<(FnId, FnId), FnId>,
     segments: HashMap<FnId, Option<segments::Segments>>,
     paired: HashMap<(FnId, FnId), FnId>,
-    replayed: HashMap<(FnId, FnId, usize), FnId>,
     prepends: HashMap<TypeId, FnId>,
     as_lengths: HashMap<TypeId, FnId>,
     within: FnId,
