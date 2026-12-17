@@ -11,9 +11,10 @@ use crate::machine::{
 };
 use crate::parallel_copy::{CopySource, Move as CopyMove, MovePlan, Place};
 use crate::selected::{
-    BlockId, EPOLL_WAIT, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86,
+    BlockId, Extra, FramePointers, Immediate, Opcode, Selected, Terminator, VReg, X86,
 };
-use crate::{Operation, Options, ProgramUses, System};
+use crate::system::Platform;
+use crate::{Effect, Options, ProgramUses, Site};
 use faun_machine::ir::byte_lanes::{Chunk, Step};
 use faun_machine::ir::{Direction, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
@@ -56,6 +57,14 @@ fn exchanged_cycle(moves: &[CopyMove]) -> Option<Vec<Reg>> {
     }
     None
 }
+/// What the routine `opcode` calls asks of the program's start or end.
+const fn routine_effect(opcode: Opcode) -> Option<Effect> {
+    match opcode {
+        Opcode::Target(Extra::Routine(_, plan)) => Some(plan.effect),
+        _ => None,
+    }
+}
+
 pub(crate) const CALLEE_SAVED: [Reg; 5] = [Reg::R12, Reg::R13, Reg::R14, Reg::R15, Reg::Rbp];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,9 +99,9 @@ pub(super) fn lower(
     assignment: Assignment<'_>,
     entry: FunctionId,
     options: Options,
-    system: &mut dyn System,
+    platform: &mut dyn Platform,
 ) -> Result<Allocated, String> {
-    let mut lowering = Lowering::new(assignment, system);
+    let mut lowering = Lowering::new(assignment, platform);
     lowering.frame_pointers = options.frame_pointers;
     lowering.run(entry)
 }
@@ -105,7 +114,7 @@ struct Lowering<'a> {
     order: &'a [BlockId],
     code: Assigned<'a, Extra, Reg>,
     out: Emitter,
-    system: &'a mut dyn System,
+    platform: &'a mut dyn Platform,
     block_labels: Vec<Label>,
     function_labels: Vec<Option<Label>>,
     /// Frame pointers let a profiler walk the stack. The entry pushes none:
@@ -137,7 +146,7 @@ struct Frame {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(assignment: Assignment<'a>, system: &'a mut dyn System) -> Self {
+    fn new(assignment: Assignment<'a>, platform: &'a mut dyn Platform) -> Self {
         let selected = assignment.selected;
         let mut out = Emitter::default();
         let block_labels: Vec<_> = (0..selected.blocks.len())
@@ -160,7 +169,7 @@ impl<'a> Lowering<'a> {
                 callee_saved: &CALLEE_SAVED,
             },
             out,
-            system,
+            platform,
             block_labels,
             function_labels,
             frame_pointers: FramePointers::Omitted,
@@ -186,10 +195,10 @@ impl<'a> Lowering<'a> {
             self.frame(self.selected.blocks[layout.block].owner) == 0
         });
         let uses = self.program_uses();
-        if let Some(slot) = self.system.fma_slot() {
+        if let Some(slot) = self.platform.system().fma_slot() {
             crate::features::detect_fma(&mut self.out, slot);
         }
-        self.system.start(uses, &mut self.out);
+        self.platform.system().start(uses, &mut self.out);
         let mut starts = vec![None; self.selected.blocks.len()];
         for function in self.selected.functions.iter().rev() {
             starts[function.entry.index()] = Some(*function);
@@ -226,31 +235,28 @@ impl<'a> Lowering<'a> {
         if let Some(epilogue) = self.exit_epilogue {
             self.out.asm.bind(epilogue);
             self.out.forget_all();
-            self.system.exit(&mut self.out);
+            self.platform.system().exit(&mut self.out);
         }
-        self.system.finish(&mut self.out);
+        self.platform.system().finish(&mut self.out);
         self.out.asm.finish()
     }
 
     fn program_uses(&self) -> ProgramUses {
-        let uses = |wanted: &dyn Fn(Opcode, Immediate) -> bool| {
-            self.liveness.blocks.iter().any(|layout| {
-                layout.instructions.iter().any(|points| {
-                    let instruction = &self.selected.instructions[points.instruction];
-                    wanted(instruction.opcode, instruction.immediate)
-                })
-            })
-        };
-        // A write of several pieces is a numbered call where the system has one.
-        let pieces = self.system.number("write_pieces!").map(Immediate::Integer);
         ProgramUses {
-            clock: uses(&|opcode, _| opcode == Opcode::Clock),
+            clock: self.performs(Effect::Clock),
             recursion: self.code.can_recurse(),
-            writes: uses(&|opcode, immediate| {
-                opcode == Opcode::WriteFd
-                    || (opcode == Opcode::Syscall && Some(immediate) == pieces)
-            }),
+            writes: self.performs(Effect::Writes),
         }
+    }
+
+    /// Whether the program calls a routine with `effect`.
+    fn performs(&self, effect: Effect) -> bool {
+        self.liveness.blocks.iter().any(|layout| {
+            layout.instructions.iter().any(|points| {
+                routine_effect(self.selected.instructions[points.instruction].opcode)
+                    == Some(effect)
+            })
+        })
     }
 
     fn enter_function(&mut self, function: FunctionId, entry: FunctionId) {
@@ -276,7 +282,7 @@ impl<'a> Lowering<'a> {
             .selected
             .instructions
             .iter()
-            .filter(|instruction| instruction.opcode == Opcode::Exit)
+            .filter(|instruction| routine_effect(instruction.opcode) == Some(Effect::Ends))
             .count();
         let returns = self
             .selected
@@ -651,16 +657,6 @@ impl<'a> Lowering<'a> {
             (Opcode::DataAddress, Immediate::Data(data)) => {
                 self.out.load_data_address(result()?, data);
             }
-            (Opcode::Target(Extra::FmaAvailable), Immediate::None) => {
-                let slot = self
-                    .system
-                    .fma_slot()
-                    .ok_or("a program asking for FMA3 has no slot for the answer")?;
-                let dst = result()?;
-                self.out.load_data_address(dst, slot);
-                self.out.asm.load(MemoryWidth::Byte, dst, dst, 0);
-                self.out.forget(dst);
-            }
             (Opcode::Target(Extra::FloatConstant), Immediate::Integer(value)) => {
                 self.out.asm.float_constant(result()?, value);
             }
@@ -991,17 +987,6 @@ impl<'a> Lowering<'a> {
                 self.lends_frame = callee.lends == Lends::Frame;
                 self.out.forget_all();
             }
-            (Opcode::Exit, Immediate::None) => {
-                self.out.asm.omit_redundant_exit_narrow();
-                if let Some(epilogue) = self.exit_epilogue {
-                    if Some(self.liveness.block_at(points.late)) != self.final_block {
-                        self.out.asm.jump(epilogue);
-                    }
-                } else {
-                    self.system.exit(&mut self.out);
-                    self.out.forget_all();
-                }
-            }
             (Opcode::Digits, Immediate::Run(run)) => {
                 crate::runs::emit(&mut self.out.asm, run);
                 self.out.forget_all();
@@ -1010,30 +995,29 @@ impl<'a> Lowering<'a> {
                 crate::blocks::emit(&mut self.out.asm, block);
                 self.out.forget_all();
             }
-            (opcode, immediate) => {
-                let operation = match (opcode, immediate) {
-                    (Opcode::WriteFd, Immediate::None) => Operation::WriteFd,
-                    (Opcode::ReadFd, Immediate::None) => Operation::ReadFd,
-                    (Opcode::CloseFd, Immediate::None) => Operation::CloseFd,
-                    (Opcode::OpenAt, Immediate::None) => Operation::OpenAt {
-                        length: reg(1)?,
-                        flags: reg(2)?,
-                        mode: reg(3)?,
-                    },
-                    (Opcode::Random, Immediate::None) => Operation::Random,
-                    (Opcode::Clock, Immediate::None) => Operation::Clock,
-                    (Opcode::Sleep, Immediate::None) => Operation::Sleep,
-                    (Opcode::Grow, Immediate::None) => Operation::Grow,
-                    (EPOLL_WAIT, Immediate::None) => Operation::EpollWait,
-                    (Opcode::Syscall, Immediate::Integer(number)) => Operation::Numbered(number),
-                    _ => {
-                        return Err("x86 selected opcode has an invalid late expansion".to_owned());
+            (Opcode::Target(Extra::Routine(at, plan)), Immediate::None) => {
+                if plan.effect == Effect::Ends {
+                    self.out.asm.omit_redundant_exit_narrow();
+                    if let Some(epilogue) = self.exit_epilogue {
+                        if Some(self.liveness.block_at(points.late)) != self.final_block {
+                            self.out.asm.jump(epilogue);
+                        }
+                        return Ok(());
                     }
-                };
-                self.system.perform(operation, &mut self.out);
-                if let Some(dst) = result_reg {
+                }
+                let operands = (0..uses.len()).map(reg).collect::<Result<Vec<_>, _>>()?;
+                let mut site = Site::new(&mut self.out, &operands, result_reg);
+                self.platform.expand(at, &mut site);
+                if plan.effect == Effect::Ends {
+                    self.out.forget_all();
+                } else if let Some(dst) = result_reg {
                     self.out.forget(dst);
                 }
+            }
+            (opcode, _) => {
+                return Err(format!(
+                    "x86 selected {opcode:?} has an invalid late expansion"
+                ));
             }
         }
         Ok(())
@@ -1320,7 +1304,7 @@ impl<'a> Lowering<'a> {
                             self.out.asm.jump(epilogue);
                         }
                     } else {
-                        self.system.exit(&mut self.out);
+                        self.platform.system().exit(&mut self.out);
                     }
                 } else {
                     // A last call whose result is the return value can be a

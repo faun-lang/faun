@@ -58,9 +58,7 @@ impl Target for X86_64Windows {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        // The generator's `events!` is Linux's.
-        routine != "events!"
-            && (faun_x86_64::performs(routine) || system::number(routine).is_some())
+        system::find(routine).is_some()
     }
 
     /// A process is given the low 47 bits of address.
@@ -105,14 +103,14 @@ impl Target for X86_64Windows {
         program.global(&vec![0; padding]);
         let slots = program.global(&[0; Import::SLOTS_BYTES + 8]);
         let fma = faun_x86_64::fma_slot(&mut program);
-        let mut system = Windows::new(slots, fma);
+        let mut windows = Windows::new(slots, fma);
         let options = Options {
             level: self.level,
             frame_pointers: FramePointers::Omitted,
         };
-        let code = faun_x86_64::generate(&mut program, options, &mut system)
+        let code = faun_x86_64::generate(&mut program, options, &mut windows, system::ROUTINES)
             .expect("accepted machine IR has a valid x86 selected allocation");
-        pe::image(&code, &program, slots, system.imports())
+        pe::image(&code, &program, slots, windows.imports())
     }
 
     fn image_file(&self) -> ImageFile {

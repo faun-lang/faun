@@ -234,7 +234,8 @@ fn only_bmi2_unties_wide_constant_rotations() {
             level,
             frame_pointers: FramePointers::Omitted,
         };
-        let code = faun_x86_64::allocate(&program, options, &mut linux).unwrap();
+        let code =
+            faun_x86_64::allocate(&program, options, &mut linux, crate::system::ROUTINES).unwrap();
         let mut separate = false;
         for inst in code.instructions() {
             if let Inst::RotateLeft { dst, src, bits, by } = inst
