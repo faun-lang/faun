@@ -20,15 +20,14 @@ and values, as the top level has.
 - **`receiver.method(arguments)` calls the method with the receiver first.**
   The method is chosen while type-checking, by the receiver's type. There is
   no runtime dispatch.
-- **A method of one parameter may be called without parentheses,**
-  `p.count` for `p.count()`.
-- **A method wins over a field of the same name.** Where a type has a
-  method `count` of one parameter, `p.count` calls it, inside the module
-  and out, and so does a generic `v.count` that the type meets. Otherwise
-  `p.count` reads the field. A pattern still reaches the field, as the
-  getter itself does: `count(Counter(r)) -> r.count`. So a getter named
-  like its field reads the same everywhere, sealing a type and adding
-  getters changes no caller, and opening `T` to `T.*` changes nothing.
+- **The spelling decides between a field and a method.** `p.count` reads
+  the field, `p.count()` calls the method, and `Counter.count` names the
+  method as a value. There are no bound methods and no partial
+  application, so a dot on a value never makes a function.
+- **A field and a method may share a name.** Each is reached by its own
+  spelling, so the getter `count(c) -> c.count` reads the field and does
+  not call itself. Where the field is hidden, `p.count` is an error whose
+  help calls the method.
 - **A method of a value's type can be called** whether or not the caller
   imported the type.
 - **A type has one block, in its declaration.** No other module, and no
@@ -69,8 +68,9 @@ Exporting a type exports its methods; its constructors stay private unless
 it is exported as `T.*` ([modules](modules.md)). A record wrapper's fields
 follow its constructors, so outside the module a sealed type's fields are
 reached through its methods: a getter named like the field,
-`count(Counter(r)) -> r.count`, and a `with_count` that returns a copy with one
-field changed, which takes the place of `{count: n, *p}`
+`count(c) -> c.count`, called as `p.count()`, and a `with_count` that
+returns a copy with one field changed, which takes the place of
+`{count: n, *p}`
 ([style](../../development/STYLE.md#getters-and-setters)). A derived `to_str` writes every
 field, so a sealed type that derives it publishes its fields as text.
 
@@ -103,6 +103,16 @@ declaration keeps every member, derived or written, readable in one place.
 The cost is the half of the expression problem this leaves open: adding an
 operation to a type you do not own means a top-level function, called as
 `triple(n)` rather than `n.triple()`, or a type of your own that wraps it.
+
+### Why does a dot without parentheses never call a method?
+
+So that a dot reads one way. When `p.count` could also call a method of one
+parameter, a field and a method of the same name made it ambiguous, and
+the rule that settled it, the method wins, made the natural getter
+`count(c) -> c.count` call itself forever. With the spelling deciding, a
+field and a method of one name do not interact, and a reader knows what
+`p.count` does without looking at the type's block. The cost is two
+characters at each call of a getter.
 
 ### Why is a derived member asked for by a bodyless signature?
 
@@ -167,8 +177,10 @@ NaN equals itself, and IEEE 754's comparison is the named `numeric_equals`
 - **2026-12-06:** a sum's name stopped standing for its constructors in a
   clause's parameters.
 - **2026-12-16:** a sealed type's fields became private to its module, and
-  are read outside it through methods. A method of one parameter now wins
-  over a field of the same name; before, `p.count` read the field.
+  are read outside it through methods.
+- **2026-12-16:** `p.count` stopped calling a method. Before, it called a
+  method of one parameter where no field of that name answered, and for
+  part of the day a method won over a field of its name.
 
 ## Related
 

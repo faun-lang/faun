@@ -39,10 +39,11 @@ then exports ([modules](modules.md#exports)).
 - **A method has no visibility of its own.** Whoever has a value can call
   every method of its type. A helper that should stay private is a
   top-level definition the module does not export.
-- **A method named like a field wins over it,** inside the module and out
-  ([methods](methods.md#type-blocks)). A getter named like its field reads
-  the same everywhere, and reaches the field by taking the record apart:
-  `count(Counter(r)) -> r.count`.
+- **A field and a method may share a name**
+  ([methods](methods.md#type-blocks)). `p.count` reads the field and
+  `p.count()` calls the method, so the getter `count(c) -> c.count` reads
+  its field. Where the field is hidden, `p.count` is an error whose help
+  calls the method.
 - **An `expect` lives in its module** and sees its private definitions, so
   nothing is exported only to be tested
   ([modules](modules.md#why-are-tests-expects-in-the-module)).
@@ -71,7 +72,13 @@ then exports ([modules](modules.md#exports)).
   caller could depend on a representation the module did not publish, such
   as the slots and index inside the standard library's `Map`.
 - **Refusing a field and a method of the same name.** It would force a
-  sealed type to rename its natural getter, so the method wins instead.
+  sealed type to rename its natural getter.
+- **Calling a method of one parameter without parentheses,** with a method
+  winning over a field of its name. Both were tried on 2026-12-16 and
+  dropped. The shorthand made a bare `p.count` ambiguous between a field
+  and a method, and the rule that settled it made the natural getter
+  `count(c) -> c.count` call itself forever
+  ([methods](methods.md#why-does-a-dot-without-parentheses-never-call-a-method)).
 - **Module names as namespaces,** `combinatorics.permutations`. A name
   would have two spellings, and types already group what belongs to them
   ([modules](modules.md#why-are-module-names-not-namespaces)).
@@ -81,6 +88,12 @@ then exports ([modules](modules.md#exports)).
 - **Private methods.** No note gives a reason. The one in
   [methods](methods.md#visibility) is that a private helper is a top-level
   definition the module does not export.
+
+## History
+
+- **2026-12-16:** a field and a method of the same name came to be reached
+  each by its spelling. Before, `p.count` could call a method of one
+  parameter, and for part of the day a method won over a field.
 
 ## Related
 
