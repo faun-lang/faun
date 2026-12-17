@@ -2,7 +2,7 @@
 
 use crate::Operation::{Equals, LessThan};
 use crate::rules::{self, Rule, Step::Done};
-use crate::{Arm, Atom, Body, ConstId, CtorId, Expr, ExprId, Local, Program, Range, walk};
+use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, Local, Program, Range, walk};
 
 use super::{BinaryCall, MatchStep, Matching, Rewrite, Scope, rebuilt};
 
@@ -59,6 +59,12 @@ fn match_rules<'a, 'l>() -> [MatchRule<'a, 'l>; 5] {
 
 /// The most answers a question of tags is composed through.
 const TAG_TREE_LEAVES: usize = 16;
+
+/// The most expressions reading through a built value works out again.
+const REWORKED: usize = 8;
+
+/// The most expressions more that reading through a built value writes.
+const COPIED: usize = 24;
 
 /// Questions about tags, answered with tags.
 #[derive(Clone)]
@@ -354,13 +360,25 @@ impl Rewrite<'_> {
         Some(Done(self.push(Expr::Match(on, arms), scope)))
     }
 
-    /// A match on a local another match wrote, each of whose arms only
-    /// builds a constructor, no two the same one, asks the other match's
-    /// question: each of its arms goes on to this match's arm for what it
-    /// built. So `get(i).ok_or(fallback)` reads the element or the fallback
-    /// without building the `Result`, which, read twice as `update` reads
-    /// it, would otherwise be built, and where too wide, in a cell. Nothing
-    /// is evaluated twice, and each arm of this match is written once.
+    /// A match on a local another match wrote, each of whose arms ends by
+    /// building a constructor, or by a match whose arms do, asks the other
+    /// match's question: each of its arms goes on to this match's arm for
+    /// what it built. So `get(i).ok_or(fallback)` reads the element or the
+    /// fallback without building the `Result`, which, read twice as
+    /// `update` reads it, would otherwise be built, and where too wide, in a
+    /// cell; and a `Result` a call answers is asked about once, where the
+    /// call decided it, rather than built and taken apart again.
+    ///
+    /// What the other match's arms work out before they build is pure, and
+    /// is worked out again here, where this match is the only reader of
+    /// what the other built, so nothing is worked out twice; at most
+    /// [`REWORKED`] expressions of it. An
+    /// arm of this match reached from more than one place is written at
+    /// each, at most [`COPIED`] expressions more in all, and only where it
+    /// calls no definition with a body: a second call of a definition
+    /// called once would keep it from being inlined, its arguments handed
+    /// over where they were known. Nor is an arm copied to read through a
+    /// value of bare tags, such as a `Bool`, which costs nothing to build.
     fn through_built<'l>(
         &mut self,
         scope: &mut Scope,
@@ -375,29 +393,150 @@ impl Rewrite<'_> {
         if (level + 1..scope.level).any(|at| self.writes_sequence(Atom(Local::at(at)))) {
             return None;
         }
-        let inner = self.program.arms(inner).to_vec();
         let outer = self.program.arms(site.arms).to_vec();
-        let mut known = self.built_once(&inner, &outer)?.into_iter();
+        let mut reached = vec![0usize; outer.len()];
+        // Work worked out again is not worked out twice where nothing else
+        // reads what the other match built, which is then left unread.
+        let sole = self.sole_readers.binary_search(&site.id).is_ok();
+        let mut reworked = 0;
+        for arm in self.program.arms(inner).to_vec() {
+            self.builds_into(arm.body, &outer, &mut reached, &mut reworked)?;
+        }
+        if reworked > 0 && !sole {
+            return None;
+        }
+        let copied: usize = outer
+            .iter()
+            .zip(&reached)
+            .map(|(arm, &times)| times.saturating_sub(1) * self.size(arm.body))
+            .sum();
+        if reworked > REWORKED || copied > COPIED {
+            return None;
+        }
+        // A value of bare tags, such as a `Bool`, costs nothing to build,
+        // and a target asks a condition such as a range in one test where
+        // it is built, which copying the arms that read it would split.
+        if copied > 0
+            && outer
+                .iter()
+                .all(|arm| self.program.fields(arm.ctor).is_empty())
+        {
+            return None;
+        }
+        if self.copies_a_call(&outer, &reached) {
+            return None;
+        }
+        // What the arms read from outside them is where it was, below the
+        // level the other match was written at.
+        let locals: Vec<_> = (0..level).map(|at| Atom(Local::at(at))).collect();
+        let answer = self.matched_into(on, inner, &locals, &outer, site.locals, scope);
+        Some(Done(answer))
+    }
+
+    /// Whether an arm of `outer` reached from more than one place calls a
+    /// definition with a body. Barb has no local join points, so such an
+    /// arm is copied, and the copy would call the definition again.
+    fn copies_a_call(&self, outer: &[Arm], reached: &[usize]) -> bool {
+        outer.iter().zip(reached).any(|(arm, &times)| {
+            times > 1
+                && walk::within(self.program, arm.body).any(|expr| {
+                    matches!(self.program.expr(expr), Expr::Call(callee, _)
+                        if self.program.function(callee).body().is_some()
+                            && !self.recognised.is_recognised(callee))
+                })
+        })
+    }
+
+    /// Whether `body` ends by building a constructor one of `outer` takes,
+    /// or by a match each of whose arms does, having worked out only what
+    /// is pure: counting the arms of `outer` it reaches, and what it works
+    /// out.
+    fn builds_into(
+        &mut self,
+        body: Body,
+        outer: &[Arm],
+        reached: &mut [usize],
+        reworked: &mut usize,
+    ) -> Option<()> {
+        for &binding in self.program.bindings(body.bindings) {
+            if !self.nothing_built(binding) && !self.quiet(binding, reworked) {
+                return None;
+            }
+        }
+        let ctor = match self.program.expr(body.tail) {
+            Expr::Con(ctor, _) => ctor,
+            Expr::Static(value) => self.known_fields(value)?.0,
+            Expr::Match(_, arms) => {
+                for arm in self.program.arms(arms).to_vec() {
+                    self.builds_into(arm.body, outer, reached, reworked)?;
+                }
+                return Some(());
+            }
+            Expr::Atom(_) | Expr::Call(..) => return None,
+        };
+        let at = outer.iter().position(|arm| arm.ctor == ctor)?;
+        reached[at] += 1;
+        Some(())
+    }
+
+    /// Whether `expr` evaluates nothing that does anything but answer,
+    /// adding how many expressions it holds to `size`.
+    fn quiet(&self, expr: ExprId, size: &mut usize) -> bool {
+        *size += 1;
+        match self.program.expr(expr) {
+            Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) => true,
+            Expr::Call(callee, _) => self.pure.get(callee.index()).copied().unwrap_or(false),
+            Expr::Match(_, arms) => self.program.arms(arms).iter().all(|arm| {
+                self.program
+                    .bindings(arm.body.bindings)
+                    .iter()
+                    .chain(std::iter::once(&arm.body.tail))
+                    .all(|&inner| self.quiet(inner, size))
+            }),
+        }
+    }
+
+    /// How many expressions `body` holds.
+    fn size(&self, body: Body) -> usize {
+        let mut size = 0;
+        for &expr in self
+            .program
+            .bindings(body.bindings)
+            .iter()
+            .chain(std::iter::once(&body.tail))
+        {
+            size += 1;
+            if let Expr::Match(_, arms) = self.program.expr(expr) {
+                size += self
+                    .program
+                    .arms(arms)
+                    .iter()
+                    .map(|arm| self.size(arm.body))
+                    .sum::<usize>();
+            }
+        }
+        size
+    }
+
+    /// The match `on` and `arms`, its arms written at `locals`, each going
+    /// on where it builds to the arm of `outer` for what it built.
+    fn matched_into(
+        &mut self,
+        on: Atom,
+        arms: Range,
+        locals: &[Atom],
+        outer: &[Arm],
+        site: &[Atom],
+        scope: &mut Scope,
+    ) -> Atom {
         let mut found = vec![];
-        for arm in &inner {
+        for arm in self.program.arms(arms).to_vec() {
             let fields = self.program.fields(arm.ctor).len();
-            // The arm's fields were bound at the level its match was
-            // written at, and are bound here at this one.
-            let mut locals: Vec<_> = (0..level).map(|at| Atom(Local::at(at))).collect();
-            locals.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
+            let mut inner = locals.to_vec();
+            inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
             self.written.truncate(scope.level);
             let body = self.body_with(scope.level + fields, |rewrite, arm_scope| {
-                for at in arm.body.bindings.range() {
-                    let binding = rewrite.program.terms.binding(at);
-                    let value = rewrite.expr(binding, &locals, arm_scope);
-                    locals.push(value);
-                }
-                let (ctor, built) = rewrite.built(arm.body.tail, &locals, &mut known, arm_scope);
-                let next = outer
-                    .iter()
-                    .find(|arm| arm.ctor == ctor)
-                    .expect("every constructor built has an arm");
-                rewrite.into(next.body, [site.locals, &built].concat(), arm_scope)
+                rewrite.built_into(arm.body, inner, outer, site, arm_scope)
             });
             found.push(Arm {
                 ctor: arm.ctor,
@@ -406,62 +545,46 @@ impl Rewrite<'_> {
         }
         self.written.truncate(scope.level);
         let arms = self.program.terms.store_arms(&found);
-        Some(Done(self.push(Expr::Match(on, arms), scope)))
+        self.push(Expr::Match(locals[on.0.index()], arms), scope)
     }
 
-    /// The constructor `tail` builds and its fields, written here: a known
-    /// value's fields are the next of `known`.
-    fn built(
+    /// `body`, going on where it builds to the arm of `outer` for what it
+    /// built.
+    fn built_into(
         &mut self,
-        tail: ExprId,
-        locals: &[Atom],
-        known: &mut impl Iterator<Item = Vec<ConstId>>,
+        body: Body,
+        mut locals: Vec<Atom>,
+        outer: &[Arm],
+        site: &[Atom],
         scope: &mut Scope,
-    ) -> (CtorId, Vec<Atom>) {
-        match self.program.expr(tail) {
-            Expr::Con(ctor, built) => (ctor, self.args(built, locals)),
+    ) -> Atom {
+        for at in body.bindings.range() {
+            let binding = self.program.terms.binding(at);
+            let value = self.expr(binding, &locals, scope);
+            locals.push(value);
+        }
+        let (ctor, built) = match self.program.expr(body.tail) {
+            Expr::Con(ctor, built) => (ctor, self.args(built, &locals)),
             Expr::Static(value) => {
-                let fields = known.next().expect("each known value was opened");
+                let (ctor, fields) = self
+                    .known_fields(value)
+                    .expect("each known value was opened");
                 let built = fields
                     .into_iter()
                     .map(|field| self.push(Expr::Static(field), scope))
                     .collect();
-                (self.program.constant(value).constructor(), built)
+                (ctor, built)
             }
-            _ => unreachable!("every arm was seen to build a constructor"),
-        }
-    }
-
-    /// The fields of each known value `inner`'s arms answer with, where
-    /// every arm builds, without evaluating anything, a constructor `outer`
-    /// takes, no two the same one.
-    fn built_once(&mut self, inner: &[Arm], outer: &[Arm]) -> Option<Vec<Vec<ConstId>>> {
-        let mut taken = vec![false; outer.len()];
-        let mut known = vec![];
-        for arm in inner {
-            if !self
-                .program
-                .bindings(arm.body.bindings)
-                .iter()
-                .all(|&binding| self.nothing_built(binding))
-            {
-                return None;
+            Expr::Match(on, arms) => {
+                return self.matched_into(on, arms, &locals, outer, site, scope);
             }
-            let ctor = match self.program.expr(arm.body.tail) {
-                Expr::Con(ctor, _) => ctor,
-                Expr::Static(value) => {
-                    let (ctor, fields) = self.known_fields(value)?;
-                    known.push(fields);
-                    ctor
-                }
-                Expr::Atom(_) | Expr::Call(..) | Expr::Match(..) => return None,
-            };
-            let at = outer.iter().position(|arm| arm.ctor == ctor)?;
-            if std::mem::replace(&mut taken[at], true) {
-                return None;
-            }
-        }
-        Some(known)
+            Expr::Atom(_) | Expr::Call(..) => unreachable!("every arm was seen to build"),
+        };
+        let next = outer
+            .iter()
+            .find(|arm| arm.ctor == ctor)
+            .expect("every constructor built has an arm");
+        self.into(next.body, [site, &built].concat(), scope)
     }
 
     /// Whether `atom` was written as a call that may write a list in place.
@@ -773,17 +896,15 @@ fn nothing_built(program: &Program, expr: ExprId) -> bool {
     }
 }
 
-/// Whether `expr` is a match each of whose arms only builds a constructor.
+/// Whether `expr` is a match each of whose arms ends by building a
+/// constructor, or by a match whose arms do.
 fn only_builds(program: &Program, expr: ExprId) -> bool {
     let Expr::Match(_, arms) = program.expr(expr) else {
         return false;
     };
     program.arms(arms).iter().all(|arm| {
         matches!(program.expr(arm.body.tail), Expr::Con(..) | Expr::Static(_))
-            && program
-                .bindings(arm.body.bindings)
-                .iter()
-                .all(|&binding| nothing_built(program, binding))
+            || only_builds(program, arm.body.tail)
     })
 }
 

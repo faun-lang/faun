@@ -664,8 +664,14 @@ impl<'a> Scan<'a> {
 
     fn decimal(&self, part: BufferSlice, run: usize) -> Option<Decimal> {
         let written = self.decimals.get(&part.buffer)?;
+        // A length narrowed to the bounds it is known to have is the same
+        // length, as a `Result` read through rather than built leaves it.
+        let len = match self.wrote.get(&part.len) {
+            Some(&Op::Convert { value }) => value,
+            _ => part.len,
+        };
         // A folded length can also name the whole run of digits.
-        let whole = written.bytes.len == part.len
+        let whole = written.bytes.len == len
             || written
                 .decimal
                 .exact()

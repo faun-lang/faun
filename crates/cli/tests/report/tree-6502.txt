@@ -6,14 +6,6 @@ List<U8>: three words (buffer, start, length), 6 bytes
   Why: slices share a buffer
 Nat: scalar
   Why: scalar width follows the value's bounds
-Result<Nat, Nat>: tag and shared fields, 3 bytes. Tag comes first
-  Barb: Ok field 1 (Nat): 0..61440
-  Barb: Err field 1 (Nat): 1..4095
-  Why: acyclic sum fits the slot limit
-Result<Nat, [BrokenPipe NoSpace Other(Nat)]>: tag and shared fields, 5 bytes. Tag comes first
-  Barb: Ok field 1 (Nat): 0..61440
-  Barb: Err field 1 ([BrokenPipe NoSpace Other(Nat)]): tag 2
-  Why: acyclic sum fits the slot limit
 Stream: scalar
   Barb: Stream field 1 (U16): 1
   Why: scalar width follows the value's bounds
@@ -31,9 +23,6 @@ Tree: cell, 2 bytes
 U8: scalar
   Barb: U8 field 1 (Nat): 0..255
   Why: scalar width follows the value's bounds
-[BrokenPipe NoSpace Other(Nat)]: tag and shared fields, 3 bytes. Tag comes first
-  Barb: Other field 1 (Nat): 1..4095
-  Why: acyclic sum fits the slot limit
 
 Functions
 main!

@@ -137,6 +137,38 @@ pub(super) fn live_reads(program: &Program, body: Body, base: usize) -> Vec<usiz
     reads
 }
 
+/// The matches in `body`, whose first binding takes level `base`, or in
+/// any body within it, that are the only reader of the local they take
+/// apart.
+pub(super) fn sole_readers(program: &Program, body: Body, base: usize) -> Vec<ExprId> {
+    let mut found = vec![];
+    sole_readers_within(program, body, base, &mut found);
+    found
+}
+
+fn sole_readers_within(program: &Program, body: Body, base: usize, found: &mut Vec<ExprId>) {
+    let reads = live_reads(program, body, base);
+    let bindings = program.bindings(body.bindings);
+    for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
+        // What a match within this expression takes apart is this body's
+        // where it is below the level the expression's own arms begin at.
+        for inner in nested(program, [expr]) {
+            if let Expr::Match(on, _) = program.expr(inner)
+                && (base..base + at).contains(&on.0.index())
+                && reads[on.0.index() - base] == 1
+            {
+                found.push(inner);
+            }
+        }
+        if let Expr::Match(_, arms) = program.expr(expr) {
+            for arm in program.arms(arms) {
+                let fields = program.fields(arm.ctor).len();
+                sole_readers_within(program, arm.body, base + at + fields, found);
+            }
+        }
+    }
+}
+
 /// Whether two bodies say the same thing, term for term. Known values
 /// are compared by what they are, since equal ones are held apart.
 pub(super) fn same_body(program: &Program, a: Body, b: Body) -> bool {
