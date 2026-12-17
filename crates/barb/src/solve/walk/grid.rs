@@ -59,6 +59,7 @@ struct Offset {
 
 #[derive(Default)]
 pub(super) struct Coordinates {
+    explicit: Vec<Grid>,
     minima: Vec<(Var, [Var; 2])>,
     divisions: Vec<Var>,
     remainders: Vec<Var>,
@@ -82,16 +83,9 @@ impl Coordinates {
         self.forwards.push((value, source));
     }
 
-    pub(super) const fn has_pair(&self) -> bool {
-        !self.divisions.is_empty() && !self.remainders.is_empty()
-    }
-
-    pub(super) fn contains(&self, value: Var) -> bool {
-        self.divisions.binary_search(&value).is_ok()
-            || self.remainders.binary_search(&value).is_ok()
-    }
-
     pub(super) fn truncate(&mut self, level: Var) {
+        self.explicit
+            .truncate(self.explicit.partition_point(|g| g.index < level));
         self.minima
             .truncate(self.minima.partition_point(|&(value, _)| value < level));
         self.forwards
@@ -191,22 +185,36 @@ impl<D: Domain> FunctionWalk<'_, D> {
         known_column: Option<Var>,
         below: impl Fn(Var) -> bool,
     ) -> bool {
-        let Some(Defined::Operation(Operation::Add, a, b)) = self.defined[self.grid_source(index)]
-        else {
-            return false;
-        };
-        [(a, b), (b, a)].into_iter().any(|(base, column)| {
-            let Some(Defined::Operation(Operation::Mul, x, y)) =
-                self.defined[self.grid_source(base)]
-            else {
-                return false;
-            };
-            [(x, y), (y, x)].into_iter().any(|(row, stride)| {
-                self.grid_source(stride) == self.grid_source(width)
-                    && below(row)
-                    && (known_column == Some(column) || self.column_below(column, width))
-            })
+        let index = self.grid_source(index);
+        self.coordinates.explicit.iter().any(|grid| {
+            grid.index == index
+                && self.grid_source(grid.width) == self.grid_source(width)
+                && below(grid.row)
+                && (known_column == Some(grid.column) || self.column_below(grid.column, width))
         })
+    }
+
+    // A product traversal supplies the coordinates directly. Keep both
+    // possible strides until an extent or a guard identifies the width.
+    pub(super) fn record_index(&mut self, index: Var, definition: Option<Defined>) {
+        self.coordinates.record(index, definition);
+        let Some(Defined::Operation(Operation::Add, a, b)) = definition else {
+            return;
+        };
+        for (base, column) in [(a, b), (b, a)] {
+            if let Some(Defined::Operation(Operation::Mul, x, y)) =
+                self.defined[self.grid_source(base)]
+            {
+                for (row, width) in [(x, y), (y, x)] {
+                    self.coordinates.explicit.push(Grid {
+                        index,
+                        width,
+                        row,
+                        column,
+                    });
+                }
+            }
+        }
     }
 
     // Packed order relations can lose constant shifts. Natural subtraction
@@ -285,7 +293,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 
     fn grids(&self) -> impl Iterator<Item = Grid> + '_ {
-        self.coordinates.divisions.iter().filter_map(|&row| {
+        let explicit = self
+            .coordinates
+            .explicit
+            .iter()
+            .copied()
+            .filter(|g| self.column_below(g.column, g.width));
+        explicit.chain(self.coordinates.divisions.iter().filter_map(|&row| {
             let Some(Defined::Operation(Operation::Div, index, width)) = self.defined[row] else {
                 return None;
             };
@@ -299,7 +313,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 if self.grid_source(base) == index && self.grid_source(divisor) == width)
             })?;
             Some(Grid { index, width, row, column })
-        })
+        }))
     }
 
     fn neighbour_below(&self, index: Var, grid: Grid, height: Var) -> bool {
