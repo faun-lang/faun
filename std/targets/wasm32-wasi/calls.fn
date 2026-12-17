@@ -2,9 +2,9 @@
 # everything here is Faun.
 
 import shared.types {Mode.*, OpenError, ReadError, WriteError, CloseError}
-import system {Handle.*, Stream.*}
+import system {Handle.*, Stream.*, sleep!}
 
-export {Handle, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, path, flags, rights, open_error, read_error, write_error, close_error}
+export {Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, flags, rights, open_error, read_error, write_error, close_error}
 
 input : Stream
 input = Stream(0)

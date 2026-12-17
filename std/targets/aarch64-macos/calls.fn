@@ -2,9 +2,9 @@
 # everything here is Faun.
 
 import shared.types {Mode.*, Ip.*, Address, Change.*, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ReceiveError, SendError, sockaddr: linux_sockaddr}
-import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!}
+import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, clock!, wait!}
 
-export {Handle, Stops, input, output, errors, number, longest_read, longest_append, outcome, opened, is_passing, path, flags, rights, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
+export {Handle, Stops, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, flags, rights, open_socket!, reuse!, sockaddr, accept!, open_watcher!, register!, changes!, catch_stops!, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, receive_error, send_error}
 
 input : Stream
 input = Stream(0)
@@ -261,3 +261,25 @@ ignored = [1].concat(List.repeat(0, 23))
 
 defaulted : List(U8)
 defaulted = List.repeat(0, 24)
+
+# Sleep until `clock` reads `deadline`, as other systems do in one call:
+# wait for what is left, and again where the wait ended sooner, since a
+# signal may end it. It answers zero.
+sleep! : (Nat, U64) => Nat
+sleep!(clock, deadline) -> (
+  now = clock!(clock)
+  slept!(clock, deadline, now)
+)
+
+slept! : (Nat, U64, U64) => Nat
+slept!(_, deadline, now) if deadline <= now then 0
+slept!(clock, deadline, now) -> (
+  wait_for!((deadline - now).to_nat())
+  sleep!(clock, deadline)
+)
+
+# Wait `nanoseconds` at least, unless a signal comes first. Darwin counts
+# whole microseconds, so this asks for one more than the nanoseconds round
+# down to.
+wait_for! : Nat => Nat
+wait_for!(nanoseconds) -> wait!(nanoseconds / 1000000000, nanoseconds % 1000000000 / 1000 + 1)

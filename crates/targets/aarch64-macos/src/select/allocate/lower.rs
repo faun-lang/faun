@@ -32,9 +32,9 @@ const SYS_WRITE: u64 = 4;
 const SYS_CLOSE: u64 = 6;
 const SYS_SIGACTION: u64 = 46;
 const SYS_SIGALTSTACK: u64 = 53;
+const SYS_SELECT: u64 = 93;
 const SYS_MMAP: u64 = 197;
 const SYS_OPENAT: u64 = 463;
-const SYS_SELECT: u64 = 93;
 const SYS_KEVENT: u64 = 363;
 const SYS_FSTAT64: u64 = 339;
 /// Darwin's `struct stat64`, and where in it the size is.
@@ -1255,6 +1255,7 @@ impl<'a> Lowering<'a> {
                 self.syscall_with_errno(SYS_KEVENT);
             }
             (Opcode::Target(Extra::PollerWait), _) => self.poller_wait(),
+            (Opcode::Target(Extra::Wait), _) => self.wait(),
             (Opcode::Target(Extra::FileSize), _) => {
                 // `fstat64` fills a `struct stat64` on the stack, and the
                 // routine returns the size it holds, or `-errno`.
@@ -1278,7 +1279,6 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::Exit, _) => self.syscall(SYS_EXIT),
             (Opcode::Clock, _) => self.clock_named(),
-            (Opcode::Sleep, _) => self.sleep(),
             (Opcode::Grow, _) => {
                 self.asm.mov_imm(Reg::x(0), 0);
                 self.asm.mov_imm(Reg::x(2), PROT_READ_WRITE);
@@ -1530,62 +1530,18 @@ impl<'a> Lowering<'a> {
         });
     }
 
-    /// Sleeps until the monotonic clock reads the deadline in x1.
-    ///
-    /// Each `select` waits a microsecond more than what is left, so that it
-    /// never wakes early.
-    #[expect(clippy::too_many_lines, reason = "one step per instruction")]
-    fn sleep(&mut self) {
-        let deadline = Reg::x(5);
-        self.asm.mov(deadline, Reg::x(1));
-        let again = self.asm.label();
-        let done = self.asm.label();
-        self.asm.bind(again);
-        self.clock();
-        self.asm.alu(
-            Alu::Subs,
-            Reg::x(0),
-            deadline,
-            Reg::x(0),
-            RegisterWidth::Word,
-        );
-        self.asm.jump_if(Cond::Ls, done);
-        self.asm.mov_imm(Reg::x(1), NANOS_PER_SECOND);
-        self.asm.push(Inst::UDiv {
-            dst: Reg::x(2),
-            left: Reg::x(0),
-            right: Reg::x(1),
-            width: RegisterWidth::Word,
-        });
-        self.asm.push(Inst::MulAdd {
-            dst: Reg::x(3),
-            left: Reg::x(2),
-            right: Reg::x(1),
-            add: Reg::x(0),
-            op: ProductOp::Subtract,
-            width: RegisterWidth::Word,
-        });
-        self.asm.mov_imm(Reg::x(1), 1000);
-        self.asm.push(Inst::UDiv {
-            dst: Reg::x(3),
-            left: Reg::x(3),
-            right: Reg::x(1),
-            width: RegisterWidth::Word,
-        });
-        self.asm
-            .add_imm(Reg::x(3), Reg::x(3), 1, RegisterWidth::Word);
+    /// Waits the seconds in x0 and microseconds in x1 at most, as `select`
+    /// on no descriptors does, and returns zero or `-errno` in x0.
+    fn wait(&mut self) {
         self.asm.add_imm(Reg::SP, Reg::SP, -16, RegisterWidth::Word);
-        self.asm.store(MemWidth::B64, Reg::x(2), Reg::SP, 0);
-        self.asm.store(MemWidth::B64, Reg::x(3), Reg::SP, 8);
+        self.asm.store(MemWidth::B64, Reg::x(0), Reg::SP, 0);
+        self.asm.store(MemWidth::B64, Reg::x(1), Reg::SP, 8);
         for n in 0..4 {
             self.asm.mov_imm(Reg::x(n), 0);
         }
         self.asm.mov(Reg::x(4), Reg::SP);
-        self.syscall(SYS_SELECT);
+        self.syscall_with_errno(SYS_SELECT);
         self.asm.add_imm(Reg::SP, Reg::SP, 16, RegisterWidth::Word);
-        self.asm.jump(again);
-        self.asm.bind(done);
-        self.asm.mov_imm(Reg::x(0), 0);
     }
 
     /// One instruction reaches a base and an offset, or a base and an index
