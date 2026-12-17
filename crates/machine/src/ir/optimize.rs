@@ -83,6 +83,9 @@ pub(crate) fn optimize_runtime(
     // Legalization has already lowered the buffer operations fronts matches.
     let simplified = simplify::simplify(program, optimization);
     watch("final-simplify", &simplified);
+    // Expose unchanged loop inputs before sharing expressions such as a row offset.
+    let simplified = super::steady_if_needed(&simplified).unwrap_or(simplified);
+    watch("steady", &simplified);
     let shared = common::common(simplified);
     watch("final-common", &shared);
     // Legalization can test the same natural's tag to compute a sum and

@@ -5,9 +5,7 @@
 use std::iter::once;
 
 use super::rewrite::{self, Declarations, Pass, Rebuild};
-use super::{
-    Binary, FunctionId, Op, Program, choices, counters, prune, remainders, rotate, steady,
-};
+use super::{Binary, FunctionId, Op, Program, choices, counters, prune, remainders, rotate};
 
 pub(crate) struct FinalPasses {
     pub choices: bool,
@@ -71,9 +69,6 @@ impl Buffers {
             std::mem::swap(current, spare);
         }
         if passes.remainders && apply(current, spare, id, remainders::plan(current, passes.word)) {
-            std::mem::swap(current, spare);
-        }
-        if apply(current, spare, id, steady::plan(current, once(body))) {
             std::mem::swap(current, spare);
         }
         if passes.word >= 32 {
