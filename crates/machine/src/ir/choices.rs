@@ -191,9 +191,34 @@ fn follows_choice(
     else {
         return false;
     };
-    [left, right].into_iter().any(|v| {
-        matches!(defined.op(v), Some(Op::If { condition, .. }) if is_unpredictable(defined, condition, 0))
-    }) && picks_operands(program, arms, left, right)
+    picks_operands(program, arms, left, right)
+        && [left, right]
+            .into_iter()
+            .any(|value| loaded_choice(program, defined, value, 0))
+}
+
+// A predictable bounds check may still yield unpredictable data.
+// Follow the selected field through one more choice for chained min/max.
+fn loaded_choice(program: &Program, defined: &Definitions<'_>, value: ValueId, depth: u8) -> bool {
+    let Some((op, at)) = defined.result(value) else {
+        return false;
+    };
+    let Op::If {
+        condition,
+        then_region,
+        else_region,
+    } = op
+    else {
+        return false;
+    };
+    is_unpredictable(defined, condition, 0)
+        || [then_region, else_region].into_iter().any(|arm| {
+            program.yielded(arm).is_some_and(|values| {
+                let input = values[at];
+                is_unpredictable(defined, input, 0)
+                    || (depth == 0 && loaded_choice(program, defined, input, depth + 1))
+            })
+        })
 }
 
 fn picks_operands(program: &Program, arms: [RegionId; 2], left: ValueId, right: ValueId) -> bool {
