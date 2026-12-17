@@ -600,11 +600,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     (Some(Operation::Mod), _) if D::DIRECT_FACTS && stored(1).low > 0 => {
                         self.between(level, args[1], None, Some(-1));
                     }
-                    (Some(Operation::Div), _) if D::DIRECT_FACTS => {
-                        if let Some(factor) = self.scale_limit(args) {
-                            self.between(level, factor, None, Some(0));
+                    (Some(op @ (Operation::Mul | Operation::Div)), _) if D::DIRECT_FACTS => {
+                        if let Some(limit) = self.scale_limit(op, args) {
+                            self.between(level, limit, None, Some(0));
                         }
-                        if let Some((low, high)) = self.midpoint(args) {
+                        if op == Operation::Div
+                            && let Some((low, high)) = self.midpoint(args)
+                        {
                             self.between(level, low, Some(0), None);
                             self.between(level, high, None, Some(-1));
                         }
@@ -1325,10 +1327,19 @@ impl<D: Domain> FunctionWalk<'_, D> {
         })
     }
 
-    // Scaling by a fraction at most one cannot increase a number,
-    // even if the intermediate product overflows a word. A zero
-    // denominator gives zero.
-    fn scale_limit(&self, args: &[Var]) -> Option<Var> {
+    // Both (x * m) / d and (x / d) * m are at most x when m <= d.
+    // Floor division only reduces the result and division by zero gives zero.
+    fn scale_limit(&self, op: Operation, args: &[Var]) -> Option<Var> {
+        if op == Operation::Mul {
+            let &[a, b] = args else { return None };
+            return [(a, b), (b, a)].into_iter().find_map(|(quotient, factor)| {
+                let Defined::Operation(Operation::Div, dividend, divisor) = self.defined[quotient]?
+                else {
+                    return None;
+                };
+                (self.difference(factor, divisor) <= 0).then_some(dividend)
+            });
+        }
         let Some(Defined::Operation(Operation::Mul, a, b)) = self.defined[args[0]] else {
             return None;
         };
@@ -1494,12 +1505,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
     ) -> Bounds {
         let operation = arithmetic.map(|recognized| recognized.operation);
         let bounds = match (operation, sequence) {
-            (Some(Operation::Div), _) => {
-                if let Some(factor) = self.scale_limit(args) {
-                    return stored.and(Bounds {
-                        low: 0,
-                        high: self.state.values[factor].high,
-                    });
+            (Some(op @ (Operation::Mul | Operation::Div)), _) => {
+                if let Some(limit) = self.scale_limit(op, args) {
+                    let high = self.state.values[limit].high;
+                    return stored.and(Bounds { low: 0, high });
+                }
+                if op != Operation::Div {
+                    return stored;
                 }
                 let Some((low, high)) = self.midpoint(args) else {
                     return stored;
