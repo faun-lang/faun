@@ -1898,3 +1898,31 @@ fn rectangular_maps_require_matching_strides_and_current_reads_to_overwrite() {
         assert_eq!(result.stdout.trim(), expected);
     }
 }
+
+#[test]
+fn a_fold_over_mapped_rows_carries_its_state_across_row_boundaries() {
+    let source = "
+        import std.combinatorics {product2}
+
+        app(input) -> (
+          n = input.stdin.len()
+          product2(List.range(n + 1), List.range(n))
+            .map(|(y, x)| y * 10 + x)
+            .fold(7, |sum, item| sum * 2 + item).to_str()
+        )
+
+        main!(host) -> host.run_stdin!(app)
+    ";
+    let package = support::Package::new("segments", source);
+    let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+    assert_eq!(result.status, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stdout
+            .contains("flat_map_into+List.map.forward+List.fold.indexed(")
+    );
+    for (input, expected) in [("", "7"), ("ab", "649")] {
+        let run = support::run_file(&package.entry(), input.as_bytes());
+        assert_eq!(run.written.trim(), expected);
+    }
+}

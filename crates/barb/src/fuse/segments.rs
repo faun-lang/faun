@@ -1,4 +1,4 @@
-//! A walk can emit a whole segment at a time. Reversing each segment
+//! A walk can append a whole segment at a time. Reversing each segment
 //! onto the accumulator and reversing once at the end concatenates them
 //! in order. Feed each segment to the same fold, carrying its answer
 //! across boundaries. This requires the empty arm to return the state
@@ -18,6 +18,7 @@ pub(super) struct Segments {
     inner: FnId,
     args: Range,
     producer: Producer,
+    prefix: usize,
 }
 
 fn local(i: usize) -> Atom {
@@ -46,7 +47,7 @@ impl Fusion<'_> {
         } = walk::top_match(p, p.function(id).body()?)?;
         let input = walked(p, p.params(id)[list])?;
         let [end, step] = walk::split_arms(p, arms, input.empty, input.push)?;
-        let (reverse, acc) = self.reversed_end(id, end.body)?;
+        let (reverse, acc) = self.segment_end(id, end.body)?;
         if acc == list {
             return None;
         }
@@ -55,7 +56,11 @@ impl Fusion<'_> {
             acc,
             exact: false,
         };
-        let (inner, args, producer) = self.segment(id, reverse, acc, step)?;
+        let size = p.bindings(step.body.bindings).len();
+        let (inner, args, producer) = match reverse {
+            Some(f) => self.segment(id, f, acc, step)?,
+            None => self.forward_segment(id, acc, step)?,
+        };
         Some(Segments {
             outer,
             arms,
@@ -63,12 +68,59 @@ impl Fusion<'_> {
             inner,
             args,
             producer,
+            prefix: size - 1 - usize::from(reverse.is_some()),
         })
     }
 
-    fn reversed_end(&self, id: FnId, end: Body) -> Option<(FnId, usize)> {
+    // After fusing a map into a segmented walk the inner producer may
+    // append directly to the running output. Only append preserves an
+    // existing prefix, even when a prepend would work on an empty seed.
+    fn forward_segment(&self, id: FnId, acc: usize, step: Arm) -> Option<(FnId, Range, Producer)> {
+        let p = &*self.program;
+        let body = step.body;
+        let base = p.params(id).len() + p.fields(step.ctor).len();
+        let (&last, prefix) = p.bindings(body.bindings).split_last()?;
+        let Expr::Call(inner, args) = p.expr(last) else {
+            return None;
+        };
+        let Expr::Call(f, next) = p.expr(body.tail) else {
+            return None;
+        };
+        let result = base + prefix.len();
+        if f != id
+            || inner == id
+            || p.atoms(next)[acc] != local(result)
+            || self.reads(body, acc) != 1
+            || self.reads_after(body, base, result) != 1
+        {
+            return None;
+        }
+        let producer = self.find_producer(inner)?;
+        if !producer.exact || p.atoms(args)[producer.acc] != local(acc) {
+            return None;
+        }
+        let input = walked(p, p.params(inner)[producer.list])?;
+        let arms = walk::top_match(p, p.function(inner).body()?)?.arms;
+        let [_, item] = walk::split_arms(p, arms, input.empty, input.push)?;
+        let Expr::Call(again, tail) = p.expr(item.body.tail) else {
+            return None;
+        };
+        let at = p.atoms(tail).get(producer.acc)?.0.index();
+        let push = walk::bound(
+            p,
+            item.body,
+            p.params(inner).len() + p.fields(item.ctor).len(),
+            at,
+        )?;
+        (again == inner && self.appends(push)).then_some((inner, args, producer))
+    }
+
+    fn segment_end(&self, id: FnId, end: Body) -> Option<(Option<FnId>, usize)> {
         let p = &*self.program;
         let arity = p.params(id).len();
+        if let Expr::Atom(Atom(acc)) = p.expr(end.tail) {
+            return (end.bindings.is_empty() && acc.index() < arity).then_some((None, acc.index()));
+        }
         let Expr::Call(reverse, args) = p.expr(end.tail) else {
             return None;
         };
@@ -86,7 +138,7 @@ impl Fusion<'_> {
         if acc >= arity || onto != local(arity) || p.constructor_of(nil) != Some(output.empty) {
             return None;
         }
-        Some((reverse, acc))
+        Some((Some(reverse), acc))
     }
 
     fn segment(
@@ -212,7 +264,7 @@ impl Fusion<'_> {
         let mut locals = pair.p_locals.clone();
         locals.extend((pair.arity..scope.level).map(local));
         let bindings = self.program.bindings(body.bindings).to_vec();
-        for &e in &bindings[..bindings.len() - 2] {
+        for &e in &bindings[..s.prefix] {
             locals.push(copy::expr(self.program, e, &locals, &mut scope, None));
         }
         let source = OriginalCall::mapped(s.inner, self.program.atoms(s.args), &locals);
