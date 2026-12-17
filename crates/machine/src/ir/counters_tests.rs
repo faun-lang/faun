@@ -703,3 +703,43 @@ fn runs_stop_on_both_row_and_input_boundaries() {
         }
     }
 }
+
+#[test]
+fn strides_require_a_stable_factor_and_unit_steps() {
+    for (varying, step) in [(false, 1), (true, 1), (false, 2)] {
+        let (mut p, entry) = Program::new("main");
+        p.define(entry, |b, _| {
+            let class = Class::fixed(16);
+            let zero = b.constant(class, 0);
+            let four = b.constant(class, 4);
+            let stride = b.loop_(&[four], &[class], |b, now| b.break_(&[now[0]]))[0];
+            let sum = b.loop_(&[zero, four, zero], &[class], |b, now| {
+                let done = b.compare(Relation::Equal, now[1], zero);
+                b.exit_if(done, |b| b.break_(&[now[2]]));
+                let by = b.constant(class, step);
+                let left = b.binary(Binary::Sub, now[1], by);
+                let next = b.binary(Binary::Add, now[0], by);
+                let factor = if varying { next } else { stride };
+                let product = b.binary(Binary::Mul, now[0], factor);
+                let index = b.binary(Binary::Add, product, four);
+                let sum = b.binary(Binary::Add, now[2], index);
+                b.continue_(&[next, left, sum]);
+            });
+            b.ret(&sum);
+        });
+        let after = counters(&p);
+        validate(&after).unwrap();
+        assert_eq!(returned(&after, entry), returned(&p, entry));
+        let body = after.function(entry).body().unwrap();
+        assert_eq!(
+            after.every(body).any(|op| matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Mul,
+                    ..
+                }
+            )),
+            varying || step != 1
+        );
+    }
+}
