@@ -248,7 +248,8 @@ From [docs/development/STYLE.md](../development/STYLE.md), these apply to the tu
 - Prefer one more `expect` to a sentence of explanation.
 - Say why, not what the code does. Do not narrate, and do not tell the
   language's history.
-- An error is explained as what is wrong and what to type instead.
+- An error is explained as what is wrong and what to type instead, as
+  [diagnostics](../compiler/diagnostics.md) says of the compiler's errors.
 
 ## The rest of the documentation
 

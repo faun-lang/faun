@@ -45,10 +45,10 @@ not needed.
 [ranges](compiler/ranges.md) and
 [adding a target](compiler/adding-a-target.md).
 
-### `development/`: how code here is written
+### `development/`: how Faun code is written
 
-[Style](development/STYLE.md): the rules for the compiler's Rust, for Faun
-code and its libraries, and for commits.
+[Style](development/STYLE.md): names, comments, and how a library shapes and
+documents what it offers.
 
 ### Decisions and explorations
 
