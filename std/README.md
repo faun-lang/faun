@@ -24,5 +24,5 @@ are recognized by a fingerprint of their code. After editing one, run
 `just bless` to write the table again.
 
 The [notes](../docs/README.md) say why the library is shaped as it
-is, and [libraries](../docs/language/forms/libraries.md) has the conventions for
+is, and the [style guide](../docs/development/STYLE.md#faun) has the conventions for
 its names.

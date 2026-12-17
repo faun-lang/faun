@@ -230,7 +230,7 @@ decision about aborting, under
   growing arena whose handles are only made by adding an entry. Without a
   brand on the handle, a handle from another arena of the same type still
   needs a placeholder or a meaningless value, as an `x_unchecked` function
-  returns ([libraries](../language/forms/libraries.md)).
+  returns ([style](../development/STYLE.md#questions-fallbacks-and-failures)).
 
 ## Rationale
 

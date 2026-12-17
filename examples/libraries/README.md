@@ -63,5 +63,5 @@ release's notes give: [base64](https://github.com/faun-lang/base64),
 - [unionfind](unionfind/README.md): Track connected components over a fixed
   range of integer IDs with a disjoint-set forest.
 
-[Libraries](../../docs/language/forms/libraries.md) has the conventions for
+The [style guide](../../docs/development/STYLE.md#faun) has the conventions for
 a library's names, documentation comments and README.

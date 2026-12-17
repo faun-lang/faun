@@ -36,7 +36,6 @@ not needed.
 [Syntax](language/forms/syntax.md), [pattern matching](language/forms/pattern-matching.md),
 [methods](language/forms/methods.md), [operators](language/forms/operators.md),
 [modules](language/forms/modules.md), [visibility](language/forms/visibility.md),
-[libraries](language/forms/libraries.md),
 [effects](language/forms/effects.md) and [debugging](language/forms/debugging.md).
 
 ### `compiler/`: how meaning becomes work
@@ -45,6 +44,11 @@ not needed.
 [memory](compiler/memory.md), [system memory](compiler/system-memory.md),
 [ranges](compiler/ranges.md) and
 [adding a target](compiler/adding-a-target.md).
+
+### `development/`: how code here is written
+
+[Style](development/STYLE.md): the rules for the compiler's Rust, for Faun
+code and its libraries, and for commits.
 
 ### Decisions and explorations
 
