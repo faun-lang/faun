@@ -1,8 +1,9 @@
-# Naming
+# Libraries
 
-This note owns how Faun names what a type or a library offers: the
-standard library's conventions for conversions, questions, fallbacks and
-errors, and where a library's names live. Rust's
+This note owns how a Faun library, the standard library first, shapes and
+documents what it offers: its conventions for conversions, questions,
+fallbacks and errors, where its names live, and how its public
+definitions are documented. Rust's
 [API guidelines](https://rust-lang.github.io/api-guidelines/naming.html)
 are the nearest counterpart. Where Faun differs, this note says why.
 
@@ -160,6 +161,43 @@ something the composition does not. `crc32(bytes)` is the whole-message
 checksum, and its caller need not know how incremental state is
 represented. `fma(a, b, c)` rounds once, unlike `a * b + c`.
 
+## Documentation
+
+A library's `expect` lines are its examples and its tests. They are run,
+so they do not go out of date. Prefer one more `expect` to a sentence of comment.
+
+A public definition's comment is its documentation, and `faun docs` shows
+it beside the signature. Its first paragraph is the summary, which search
+results and contents lists show; the rest is detail.
+
+- **The summary is one sentence that starts with a verb in the third
+  person:** Returns, Applies, Combines, Sorts, Parses, Computes,
+  Concatenates, Keeps, Counts, Divides. "Applies a function to each
+  element." "Returns the number of elements."
+- **Nothing changes in place.** An insert, update or removal returns a
+  value: "Returns the map with the key bound to the value, replacing any
+  earlier value." Never "new", "modifies" or "in place".
+- **A fallible result names the error and when:** "Returns the element at
+  an index, or `Err(OutOfRange)` when the index is past the end."
+- **Precise terms over filler:** concatenation, adjacent, ascending,
+  prefix, stable, element, key. Not "one after another", "simply" or
+  "just".
+- **No parameter names.** A signature shows only types, so a reader cannot
+  see them. Name each by its role: the list, the function, the test, the
+  separator, the key.
+- **Order only where the result shows it:** a fold from the left, the
+  first match, ties that keep their order. Pure code may be evaluated in
+  any order, so never promise the order a function is called in.
+- **Detail is present-tense facts:** edge cases (empty, zero, ties,
+  rounding, out of range), then cost where it matters ("Takes time
+  proportional to the list's length."), then "See also `sort_on`."
+- **Examples are `expect` lines,** not prose. Give typical use and each
+  edge case the detail names.
+
+A library's README says what the library is for and why it is shaped as
+it is. Keep API listings, usage examples and measurements out of it: the
+`expect` lines are those.
+
 ## Open questions
 
 - **Whether `Str.is_ascii` and `Str.is_utf8` should remain** beside
@@ -168,6 +206,9 @@ represented. `fma(a, b, c)` rounds once, unlike `a * b + c`.
 
 ## History
 
+- **2026-12-16:** this note was Naming. The standard library's rules for
+  documentation comments moved here from the development style guide, so
+  one note covers a library's interface.
 - **2026-12-16:** the integer-to-float conversions that can round were
   `F32.of_nat`, `of_int`, `of_u32` and `of_u64`, and `F64.of_nat`,
   `of_int` and `of_u64`, so an `of_` could round. They became

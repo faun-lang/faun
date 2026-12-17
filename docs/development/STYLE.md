@@ -242,39 +242,9 @@ type instead. `docs/compiler/diagnostics.md` has the rules and examples.
 
 ## Faun source
 
-The standard library follows `docs/language/forms/naming.md` for names. Its
-`expect` lines are its examples and its tests. They are run, so they do
-not go out of date. Prefer one more `expect` to a sentence of comment.
-
-### Documentation comments
-
-A public definition's comment is its documentation, and `faun docs` shows
-it beside the signature. Its first paragraph is the summary, which search
-results and contents lists show; the rest is detail.
-
-- **The summary is one sentence that starts with a verb in the third
-  person:** Returns, Applies, Combines, Sorts, Parses, Computes,
-  Concatenates, Keeps, Counts, Divides. "Applies a function to each
-  element." "Returns the number of elements."
-- **Nothing changes in place.** An insert, update or removal returns a
-  value: "Returns the map with the key bound to the value, replacing any
-  earlier value." Never "new", "modifies" or "in place".
-- **A fallible result names the error and when:** "Returns the element at
-  an index, or `Err(OutOfRange)` when the index is past the end."
-- **Precise terms over filler:** concatenation, adjacent, ascending,
-  prefix, stable, element, key. Not "one after another", "simply" or
-  "just".
-- **No parameter names.** A signature shows only types, so a reader cannot
-  see them. Name each by its role: the list, the function, the test, the
-  separator, the key.
-- **Order only where the result shows it:** a fold from the left, the
-  first match, ties that keep their order. Pure code may be evaluated in
-  any order, so never promise the order a function is called in.
-- **Detail is present-tense facts:** edge cases (empty, zero, ties,
-  rounding, out of range), then cost where it matters ("Takes time
-  proportional to the list's length."), then "See also `sort_on`."
-- **Examples are `expect` lines,** not prose. Give typical use and each
-  edge case the detail names.
+Faun code, the standard library and the example libraries included,
+follows [libraries](../language/forms/libraries.md) for names, API shape
+and documentation comments.
 
 ## Commits and pull requests
 
