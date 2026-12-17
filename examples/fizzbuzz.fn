@@ -10,7 +10,7 @@ fizzbuzz(n) -> (n % 3, n % 5) is (
 )
 
 main!(host) -> (
-  host.args().get(1).and_then(Nat.from_utf8) is Ok(last) else return host.exit!(2)
+  host.args.get(1).and_then(Nat.from_utf8) is Ok(last) else return host.exit!(2)
   host.print_lines!(List.range(last).map(|n| fizzbuzz(n + 1)))
   host.exit!(0)
 )

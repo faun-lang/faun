@@ -4,7 +4,7 @@ import std.host {Files, File, IoError, Mode.*}
 
     main! : Host => []
     main!(host) -> (
-      ran = program!(host.files())
+      ran = program!(host.files)
       host.exit!(0)
     )
 

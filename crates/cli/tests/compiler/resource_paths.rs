@@ -620,7 +620,7 @@ fn write_main(files: usize) -> String {
     for at in 0..files {
         writeln!(
             written,
-            "  o{at} = host.files().open!(\"f{at}.tmp\", Overwrite)"
+            "  o{at} = host.files.open!(\"f{at}.tmp\", Overwrite)"
         )
         .expect("writing");
     }

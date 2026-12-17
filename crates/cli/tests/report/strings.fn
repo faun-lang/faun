@@ -9,7 +9,7 @@ texts(n, built) -> (
 )
 
 main!(host) -> (
-  n = host.argument_count()
+  n = host.argument_count
   text = texts(n + 1, []).get(n / 2).ok_or("")
   host.exit!(U8.wrap(text.len()))
 )

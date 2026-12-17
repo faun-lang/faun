@@ -36,4 +36,5 @@ points
   result can be built in the region of parameter 2
 
 Destination calls
-start main! calling points at line 9 of record.fn: result may build in a region owned here, reset on exit edges of generated expression 115
+start main! calling points at line 9 of record.fn: result may build in a region owned here, reset on exit edges of generated expression 160
+arguments_from calling bytes_from at line 13 of arguments.fn: result is carried across a recursive call

@@ -43,3 +43,4 @@ size
 
 Destination calls
 start main! calling tree at line 12 of tree.fn: result may build in a region owned here, reset after line 12 of tree.fn
+arguments_from calling bytes_from at line 13 of arguments.fn: result is carried across a recursive call

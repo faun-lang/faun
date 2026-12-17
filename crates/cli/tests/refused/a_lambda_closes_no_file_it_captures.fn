@@ -2,7 +2,7 @@ import std.host {Host, Mode.*}
 
 main! : Host => []
 main!(host) -> (
-  opened = host.files().open!("a.txt", Overwrite)
+  opened = host.files.open!("a.txt", Overwrite)
   opened is (
     Ok(file) then (
       ["a", "b"].each!(|_| file.close!())

@@ -1,7 +1,7 @@
 # Effects and resources
 
 This note owns how a Faun program touches the world: effects marked by `!`
-in a name, `Host` as the authority every effect needs, the order effects run
+in a name, `Host` and the capabilities every effect needs, the order effects run
 in, the rule that an effect stands on a line of its own, and linear
 resources such as `File`, which must be consumed exactly once. The host's streams and error rows are in each
 target's host module, under `std/targets/`. Host modules to
@@ -26,15 +26,23 @@ add next are in [effects](../effects/README.md).
 
 ## Host
 
-- **`main!` is passed the program's one `Host`,** and is `Host => []`
+- **`main!` is passed the program's `Host`,** and is `Host => []`
   whether or not it says so.
-- **No program can build a `Host`.** Its constructor is private to the
-  target's package, which is imported as `std.host`.
-- **Every effect is a method of `Host` or of something reached from it:**
-  `host.stdout()`, `host.stdin()`, `host.stderr()` and `host.files()`, each
-  a value of its own type that can be passed alone, and `host.args()`. A
-  `copy!(host.files(), host.stdout())` can open files and write to
-  standard output, and nothing else.
+- **What a program is handed is a field, and what it does is a `!`
+  method.** `Host` is a record. Its fields are data fixed when the program
+  starts, `host.args`, and capabilities, `host.stdin`, `host.stdout`,
+  `host.stderr` and `host.files`, each a value of its own type that can be
+  passed alone. Reading and writing are methods of each capability,
+  `host.stdin.read_to_end!()`, and an effect on the whole program, such as
+  `host.exit!(0)`, is a method of `Host`. A `copy!(host.files,
+  host.stdout)` can open files and write to standard output, and nothing
+  else.
+- **No program can create a capability.** The constructor of each
+  capability type, such as `Stdout` or `Files`, is private to the target's
+  package, which is imported as `std.host`. `Host` itself is open: a
+  program may build one from capabilities it already holds, as a test does
+  to pass chosen arguments, `Host({args: args, argument_count: args.len(),
+  *host})`, and gains nothing by it.
 - **A definition with no clauses,** which the target implements, may be
   written only in the target's own package.
 - **`exit! : (Host, U8) => []` ends the program with a status.** `[]`, the
@@ -128,11 +136,35 @@ A program can touch only what it was passed. There is no global stdout or
 file system to name, and importing a module grants nothing, so a library
 passed `Stdout` cannot open a file. Authority is not a feature of its own:
 it is a value of a type whose constructor is private, and narrowing it is
-passing a field.
+passing a field, `host.stdout`.
 
 The cost is that an effectful helper deep in a program needs its
 capability passed down every call on the way. Pass the narrowest one, as
 `copy!` takes `Files` and `Stdout` rather than `Host`.
+
+### Why are capabilities fields, and effects methods?
+
+So the spelling says which is which. Reading a field does nothing: `host.args`
+and `host.stdout` are values the program was handed, and reading them twice
+reads the same value. A `!` method does something, and only a `!` method
+does. When capabilities were methods, `host.stdout()` looked like a call
+that might do something, and a program could not tell a selector from an
+effect without its signature.
+
+`Host` needs no seal for this. Authority is in the capability types, whose
+constructors only the target's package can call, so a `Host` built by a
+program contains only what it already held. Opening `Host` lets a test pass
+chosen arguments and lets a program take a host apart with a pattern or an
+update. The cost is that the fields are the host's interface: a target
+that renames one breaks the programs that read it, as renaming a method
+would.
+
+The arguments are a field, built when the program starts. A field nothing
+reads is never built: the target produces a startup value only if the
+program reads it ([host API design](../effects/README.md#startup-values-and-standard-streams)),
+so a program that never reads `host.args` compiles to the same bytes as
+when `args` was a method. `argument_count` stays beside it, since
+`host.args.len()` builds every argument to count them.
 
 ### Why no effect handlers, IO monad, effect polymorphism or `async`?
 
@@ -208,7 +240,7 @@ is reduced, `U8.wrap(n)`.
 ### Why not reject an effect's result dropped on a line of its own?
 
 An effect alone on a line discards its result, so
-`host.stdin().read_to_end!()` there drops a `Result`, and a failed read is
+`host.stdin.read_to_end!()` there drops a `Result`, and a failed read is
 not seen. Requiring `_ = call!(…)` wherever a result other than `{}` or
 `[]` is dropped was tried on 2026-10-04 and rejected: it would cost every
 program that prints, and catch little.
@@ -244,6 +276,9 @@ The cost is that a failed print is silent where nothing checks it.
 - **2026-12-07:** `=>` came to mark an effect's type, and a lambda passed
   for a `!` parameter came to call effects. Before, an effect could be
   passed to a callback that was a pure function.
+- **2026-12-17:** `Host` became an open record whose capabilities and
+  arguments are fields, `host.stdout` and `host.args`. Before, it was a
+  sealed token, and each was a method, `host.stdout()`.
 
 ## Related
 

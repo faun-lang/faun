@@ -34,7 +34,7 @@ Str: three words (buffer, start, length), 24 bytes
     Why: fields have independent byte positions
     Skipped bit packing: bit packing leaves the stride unchanged
 U8: scalar
-  Barb: U8 field 1 (Nat): 0..2
+  Barb: U8 field 1 (Nat): 0..255
   Why: scalar width follows the value's bounds
 
 Functions
@@ -50,7 +50,8 @@ texts
   result can be built in the region of parameter 2
 
 Destination calls
-start main! calling texts at line 13 of strings.fn: result may build in a region owned here, reset on exit edges of generated expression 106
+start main! calling texts at line 13 of strings.fn: result may build in a region owned here, reset on exit edges of generated expression 151
+arguments_from calling bytes_from at line 13 of arguments.fn: result is carried across a recursive call
 
 Stored list families
 Family 1

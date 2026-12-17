@@ -22,7 +22,7 @@ grown(depth, first) -> Pair(grown(depth - 1, first * 2), grown(depth - 1, first 
 
 main! : Host => []
 main!(host) -> (
-  n = Nat.from_utf8(host.args().get(1).ok_or([])).ok_or(1000)
+  n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   tree = grown(6, 1)
   sum = List.range(n).fold(0, |sum, i| (
     t = tree.total(i)

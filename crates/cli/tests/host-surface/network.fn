@@ -1,14 +1,14 @@
 # What a host with sockets provides: listening, connections, a watcher that says
-# which are ready, and hearing the program asked to stop, each method's type
-# spelled out.
+# which are ready, and hearing the program asked to stop, each field's and
+# method's type spelled out.
 
 import std.host {Host, Listen, Signals, TcpListener, TcpStream, Watcher, Stops, Change.*, Address, Chunk, BindError, AcceptError, ReceiveError, SendError, WatchError, CloseError}
 
 host_listen : Host -> Listen
-host_listen(host) -> host.listen()
+host_listen(host) -> host.listen
 
 host_signals : Host -> Signals
-host_signals(host) -> host.signals()
+host_signals(host) -> host.signals
 
 host_open_watcher! : Host => Result(Watcher, WatchError)
 host_open_watcher!(host) -> host.open_watcher!()

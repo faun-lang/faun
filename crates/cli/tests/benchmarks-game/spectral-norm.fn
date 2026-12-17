@@ -50,7 +50,7 @@ norm(n) -> (
 )
 
 main!(host) -> (
-  host.args().get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+  host.args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
   host.print_lines!([norm(n).to_fixed(9)])
   host.exit!(0)
 )

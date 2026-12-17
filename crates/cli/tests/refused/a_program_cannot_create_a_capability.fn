@@ -1,0 +1,9 @@
+import std.host {Host, Stdout}
+
+# `Host` is open, but `Stdout` is not, so a program writes only with the
+# `Stdout` it was passed.
+main! : Host => []
+main!(host) -> (
+  _ = Host({stdout: Stdout, *host})
+  host.exit!(0)
+)

@@ -113,7 +113,7 @@ fn powers_modulo(m: u128) -> Package {
             "import std.host {{Host}}\n\n\
              main! : Host => []\n\
              main!(host) -> (\n  \
-             host.args().drop(1).each!(|arg| (\n    \
+             host.args.drop(1).each!(|arg| (\n    \
              n = Nat.from_utf8(arg).ok_or(0)\n    \
              e = n % 97\n    \
              host.println!(\"${{n.pow(e % 4) % {m}}} ${{n.pow(3) % {m}}} \

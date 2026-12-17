@@ -9,7 +9,7 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  read = host.stdin().lines!()
+  read = host.stdin.lines!()
   words = SortedSet.of_list(read.ok_or([]).map(.trim()))
   host.print_lines!(squares(words))
   host.exit!(0)

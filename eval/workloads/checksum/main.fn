@@ -11,7 +11,7 @@ expect checksum([0x80, 0, 0, 0, 0, 0, 0, 0, 0, 1]) == 0
 
 main! : Host => []
 main!(host) -> (
-  input = host.stdin().read_to_end!()
+  input = host.stdin.read_to_end!()
   input is Ok(bytes) else return host.exit!(1)
   host.println!("${checksum(bytes)}")
   host.exit!(0)
