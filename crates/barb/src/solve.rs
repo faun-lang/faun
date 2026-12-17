@@ -1324,7 +1324,7 @@ impl Entry {
         let mut stored = Self::new::<D>(function.counts.len(), layout);
         if let Some(inputs) = &function.entry_inputs {
             let passed = Passed::new(stepping, false, inputs);
-            stored.merge_induction::<crate::octagon::Intervals>(inputs, None, stepping, None);
+            stored.merge_induction::<crate::octagon::Intervals>(inputs, None, &[], stepping, None);
             for (at, &bounds) in inputs.iter().enumerate() {
                 stored.values[at] = Some(passed.value(at, bounds));
             }
@@ -1371,8 +1371,13 @@ impl Entry {
             }
         }
         if D::DIRECT_FACTS && !inputs.from_itself {
-            grew |=
-                self.merge_induction(&inputs.values, inputs.relations.as_ref(), stepping, widen);
+            grew |= self.merge_induction(
+                &inputs.values,
+                inputs.relations.as_ref(),
+                &inputs.products,
+                stepping,
+                widen,
+            );
         }
         grew | self.merge_relations(inputs, widen, &passed)
     }
@@ -1381,6 +1386,7 @@ impl Entry {
         &mut self,
         values: &[Bounds],
         relations: Option<&D>,
+        products: &[ProductLimit],
         stepping: Option<&Loop>,
         widen: Option<&Thresholds>,
     ) -> bool {
@@ -1390,7 +1396,7 @@ impl Entry {
         self.induction.resize(stepping.pairs.len(), None);
         let mut grew = false;
         for (pair, slot) in stepping.pairs.iter().zip(&mut self.induction) {
-            if let Some(span) = pair.entry(values, relations) {
+            if let Some(span) = pair.entry(values, relations, products) {
                 grew |= span.merge(slot, widen);
             }
         }
@@ -1435,6 +1441,7 @@ impl Entry {
 
 #[derive(Clone, Debug)]
 struct CallInputs<D> {
+    products: Vec<ProductLimit>,
     values: Vec<Bounds>,
     /// Missing positions have no known constructor. A call passing only
     /// numbers needs no record storage.
@@ -1445,6 +1452,15 @@ struct CallInputs<D> {
     unknown: Vec<bool>,
     /// A call a definition walked from its entry makes to itself.
     from_itself: bool,
+}
+
+/// The argument at `product` is the argument at `divisor` times a value
+/// no greater than `high`. The other factor need not be passed.
+#[derive(Clone, Debug)]
+struct ProductLimit {
+    product: usize,
+    divisor: usize,
+    high: u64,
 }
 
 /// What the walk has evaluated so far.

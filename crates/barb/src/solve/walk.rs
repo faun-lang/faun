@@ -1163,6 +1163,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             entry.merge_induction(
                 &inputs.values,
                 inputs.relations.as_ref(),
+                &inputs.products,
                 self.plan.loops[callee].as_ref(),
                 None,
             );
@@ -1280,6 +1281,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             }
         }
         CallInputs {
+            products: self.product_limits(called, atoms),
             values,
             records,
             relations,
@@ -1368,6 +1370,20 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 .high
                 .zip(self.exact[width])
                 .is_some_and(|(high, limit)| u128::from(high) < limit)
+    }
+
+    fn division_bounds(&self, args: &[Var]) -> Bounds {
+        let high = self.counter_quotient(args[0], args[1]);
+        let mut bounds = Bounds { low: 0, high };
+        if let Some((low, high)) = self.midpoint(args) {
+            bounds = bounds.and(Bounds {
+                low: self.state.values[low].low,
+                high: self.state.values[high]
+                    .high
+                    .and_then(|high| high.checked_sub(1)),
+            });
+        }
+        bounds
     }
 
     fn midpoint(&self, args: &[Var]) -> Option<(Var, Var)> {
@@ -1513,15 +1529,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 if op != Operation::Div {
                     return stored;
                 }
-                let Some((low, high)) = self.midpoint(args) else {
-                    return stored;
-                };
-                Bounds {
-                    low: self.state.values[low].low,
-                    high: self.state.values[high]
-                        .high
-                        .and_then(|high| high.checked_sub(1)),
-                }
+                self.division_bounds(args)
             }
             (Some(Operation::Monus), _) | (None, Some(SequenceOperation::Drop)) => bounds_of(
                 Some((-self.difference(args[1], args[0])).max(0)),

@@ -1112,3 +1112,29 @@ fn a_product_bounds_each_ordered_factor_in_one_direction() {
         );
     }
 }
+
+#[test]
+fn a_countdown_product_bounds_the_quotient_by_its_invariant_factor() {
+    for (length, checks) in [
+        ("w * h", 0),
+        ("h * w", 0),
+        ("(w + 1) * h", 1),
+        ("w * h + 5", 1),
+    ] {
+        let emitted = Emitted::of(
+            Stage::Target,
+            &format!(
+                "
+                main!(host) -> (
+                  w = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(3)
+                  h = host.args.len() % 18
+                  cells = List.range({length}).map(|i| if i / w <= 17 then i else 246)
+                  host.println!(cells.to_str())
+                  host.exit!(0)
+                )
+                "
+            ),
+        );
+        assert_eq!(emitted.count(Pattern::Yield(246)), checks, "{length}");
+    }
+}
