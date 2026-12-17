@@ -359,8 +359,7 @@ happen: there is no write through one name that another sees. Whether a
 parameter is borrowed or owned is a fact the compiler infers, for speed
 alone. It infers one fact per parameter of a definition, whatever the
 callers have. Compiling a definition once for each way its callers pass its
-arguments is weighed in
-[specializing by ownership](../design/ownership-specialization.md).
+arguments is an [open question](#open-questions).
 
 The cost is that a program's speed depends on facts it does not write:
 whether a buffer is shared, whether a parameter is borrowed. A program
@@ -459,10 +458,14 @@ The 6502 has no lists, because they are code and its runtime favours size.
 ## Open questions
 
 - Whether a definition should be compiled once for each way its callers
-  pass its arguments, and whether a result is known to be new. Today no
-  parameter and no result of a call is known to be unshared, so a write
-  after one needs a count test. The design, its costs and how to measure it
-  first are in [specializing by ownership](../design/ownership-specialization.md).
+  pass its arguments, as a generic one is compiled once per type: a version
+  for unshared arguments writes them in place with no count test, and one
+  for arguments the caller keeps borrows them. Two versions would cover a
+  function that calls itself. The cost is code size and compile time, and a
+  list read from a record's field would still be tested. A count test is a
+  load, a comparison and a well-predicted branch, so first measure how many
+  run in hot code, and first infer the facts that need no copies: a result
+  new on every path, and a parameter every caller passes unshared.
 
 ## History
 

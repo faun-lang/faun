@@ -42,7 +42,8 @@ not needed.
 
 [Architecture](compiler/architecture.md), [Barb](compiler/barb.md),
 [memory](compiler/memory.md), [system memory](compiler/system-memory.md),
-[ranges](compiler/ranges.md) and
+[ranges](compiler/ranges.md), [the allocation census](compiler/census.md),
+[documentation websites](compiler/documentation.md) and
 [adding a target](compiler/adding-a-target.md).
 
 ### `development/`: how Faun code is written
@@ -59,18 +60,6 @@ documents what it offers.
 - [Compression](compiler/compression.md): what writing DEFLATE and PNG taught
 - [Ratchet findings](../eval/ratchet/FINDINGS.md): what the measurements
   taught, and the experiments not to repeat
-
-### Design explorations
-
-- [Concurrency](design/concurrency.md)
-- [Documentation websites](design/documentation.md): `faun docs`, what a
-  page shows, and how a library publishes one
-- [Specializing by ownership](design/ownership-specialization.md)
-- [Lookups that cannot miss](design/lookups-that-cannot-miss.md): bindings
-  proved not to fail, explored and not pursued
-- [Faun and AI](design/ai-future.md)
-- [Tutorial plan](design/tutorial-plan.md): the chapters to write, in what
-  format, and why
 
 ## Maintenance
 

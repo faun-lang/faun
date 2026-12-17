@@ -5,6 +5,9 @@
 
 target/
 
+# What a C compiler leaves beside its source.
+*.o
+
 # Each `just eval::compare` writes a report here, in the main checkout.
 eval/ratchet/reports/
 __pycache__/

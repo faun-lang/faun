@@ -131,7 +131,8 @@ value it does.
 - **A tag row with no tags, `[]`, has no values,** so a case of it is never
   missing. `Ok(v) = r` is a binding where `r` is a `Result(a, [])`, since
   its `Err` cannot be built. Whether a lookup can miss is never proved from
-  values ([lookups that cannot miss](../../design/lookups-that-cannot-miss.md)).
+  values
+  ([why not](#why-not-accept-a-lookup-the-compiler-proves-cannot-miss)).
 - **Clauses or arms that destructure a tag row with no catch-all close the
   row,** so a caller cannot pass a tag that nothing matches
   ([tags](../values/tags.md)). An `if … is … then … else` closes nothing,
@@ -384,6 +385,20 @@ value first, and a second line is needed for a condition on what it bound.
 In Faun the order says whether a line can fail: `P = expr` cannot, `expr is
 P` can. A binding whose pattern can fail is rejected, and the error says to
 write the test.
+
+### Why not accept a lookup the compiler proves cannot miss?
+
+`Ok(item) = list.get(2)` could be accepted where the index is known to be in
+range, sparing the placeholder that `ok_or` takes for a miss that cannot
+happen. Rules that need no solver, such as a literal index, an index from
+walking the same list, or a length check before the read, reach none of the
+placeholders in the ported benchmarks. Those are mostly handles into tables
+kept in records, which need indexed or refinement types
+([dependent types](../dependent-types.md)). Accepting what Barb's bounds
+show instead would let an optimizer change stop a program compiling. And
+where Barb shows an index in range, the placeholder is never built. So only
+the rule that needs no proof is kept: a binding compiles where its type's
+other cases cannot be built.
 
 ### Why is a clause that cannot run an error?
 
