@@ -24,8 +24,10 @@ The goals below follow from holding all four at once.
 
 ## Goals
 
-- **No ambient authority.** `Host` is the root. Its components are derived
-  from it by pure selectors and can be passed to a library on their own.
+- **No ambient authority.** `Host` is the root. Its capabilities are its
+  fields, such as `host.stdout`, and each can be passed to a library on its
+  own. What a program is handed is a field, and what it does is a `!`
+  method.
   Importing a module grants nothing.
 - **Portability means checked requirements, not the lowest common
   denominator.** A target implements only the contracts it can honor exactly
@@ -285,8 +287,11 @@ and a reader of lines are built on every target with an operating system
 and on sim65. The environment, buffering, terminals and the exit split are
 not built.
 
-- **A startup value is read from `Host` as a field is.** The target
+- **A startup value is a field of `Host`,** such as `host.args`. The target
   produces one only if the program reads it, so an extra one costs nothing.
+  A hello world compiles to the same bytes on x86-64 Linux and sim65 as it
+  did when `args` was a method. `host.argument_count` counts the arguments
+  without building them.
 - **The standard streams are unrestricted services, not resources.** They
   are granted independently: a library that logs can take `Stderr` alone.
 - **A read returns `End` at the end of input.** An empty list could not be
@@ -315,7 +320,8 @@ the minus sign are ASCII, so `Nat.from_utf8` and `Int.from_utf8` can
 validate and parse them in one pass.
 
 History. `Host.args` used to validate every argument as text on first read
-and exit with status 1 if any argument was malformed.
+and exit with status 1 if any argument was malformed. Until 2026-12-17 it
+was a method, `host.args()`, which read the arguments on each call.
 
 ### Why does `exit!` take a `U8`?
 

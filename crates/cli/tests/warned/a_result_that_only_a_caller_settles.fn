@@ -23,8 +23,8 @@ say!(out, text) -> (
 
 main! : Host => []
 main!(host) -> (
-  _ = save!(host.files(), "a.tmp")
-  _ = save!(host.files(), "b.tmp")
+  _ = save!(host.files, "a.tmp")
+  _ = save!(host.files, "b.tmp")
   greet!(host)
   say!(host, "hello")
   host.exit!(0)

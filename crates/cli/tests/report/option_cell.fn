@@ -22,7 +22,7 @@ size(Some(Leaf)) -> 1
 size(Some(Node(_, _))) -> 2
 
 main!(host) -> (
-  n = host.argument_count()
+  n = host.argument_count
   item = choices(n + 1, []).get(n / 2).ok_or(None)
   host.exit!(size(item))
 )

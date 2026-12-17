@@ -382,7 +382,7 @@ Step : [Listening, Reading(List(U8)), Writing(List(U8), Bool, List(U8)), Stoppin
 # and then. A failure to listen returns the state it was passed and 1.
 serve! : (Host, Address, app, (app, Request) => (app, Response)) => (app, U8)
 serve!(host, address, app, route!) -> (
-  bound = host.listen().bind!(address)
+  bound = host.listen.bind!(address)
   polling = Poller.open!(host)
   started!(host, (bound, polling), app, route!)
 )
@@ -390,22 +390,22 @@ serve!(host, address, app, route!) -> (
 started! : (Host, (Result(TcpListener, BindError), Result(Poller(Step), WatchError)), app, (app, Request) => (app, Response)) => (app, U8)
 started!(host, (Ok(listener), Ok(poller)), app, route!) -> (
   watching = poller.add!(Accept(listener, Listening))
-  guarded = watching.add!(Interrupt(host.signals(), Stopping))
+  guarded = watching.add!(Interrupt(host.signals, Stopping))
   looped = loop!(Running(guarded, app), route!)
   looped
 )
 started!(host, (Ok(listener), Err(error)), app, _) -> (
   _ = listener.close!()
-  _ = host.stderr().write_all!("cannot wait on connections: ${error}\n".to_utf8())
+  _ = host.stderr.write_all!("cannot wait on connections: ${error}\n".to_utf8())
   (app, 1)
 )
 started!(host, (Err(error), Ok(poller)), app, _) -> (
   _ = poller.close!()
-  _ = host.stderr().write_all!("cannot listen: ${error}\n".to_utf8())
+  _ = host.stderr.write_all!("cannot listen: ${error}\n".to_utf8())
   (app, 1)
 )
 started!(host, (Err(error), Err(_)), app, _) -> (
-  _ = host.stderr().write_all!("cannot listen: ${error}\n".to_utf8())
+  _ = host.stderr.write_all!("cannot listen: ${error}\n".to_utf8())
   (app, 1)
 )
 

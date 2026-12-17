@@ -6,11 +6,11 @@ report!(host, bytes) -> (
   host.println!("writing")
   host.print!("")
   dbg(bytes.get(0))
-  host.stdout().write_all!(bytes)
-  _ = host.stdout().write_all!(bytes)
-  host.stdout().write_all!(bytes)?
+  host.stdout.write_all!(bytes)
+  _ = host.stdout.write_all!(bytes)
+  host.stdout.write_all!(bytes)?
   if bytes.is_empty() then (
-    host.stderr().write_all!(bytes)
+    host.stderr.write_all!(bytes)
     {}
   ) else {}
   Ok({})

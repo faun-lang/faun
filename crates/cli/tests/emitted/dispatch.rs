@@ -36,7 +36,7 @@ fn score(ways: &str, arms: &str) -> Emitted {
         )
 
         main!(host) -> (
-          ways = List.range(host.args().len() + 20).map(|i| way(i * 5))
+          ways = List.range(host.args.len() + 20).map(|i| way(i * 5))
           host.exit!(U8.wrap(score(ways, 1) + score(ways, 2)))
         )
         "
@@ -141,7 +141,7 @@ fn disjoint_ranges_share_sorted_bounds() {
         )
 
         main!(host) -> (
-          bytes = List.range(host.args().len() + 120).map(|i| U8.wrap(i % 90))
+          bytes = List.range(host.args.len() + 120).map(|i| U8.wrap(i % 90))
           host.exit!(U8.wrap(score(bytes, 1) + score(bytes, 2)))
         )
         ",
@@ -175,7 +175,7 @@ fn overlapping_ranges_keep_guard_order() {
         pick(_, _) -> 4
 
         main!(host) -> (
-          byte = U8.wrap(host.args().len() + 40)
+          byte = U8.wrap(host.args.len() + 40)
           host.exit!(U8.wrap(pick(byte, 1) + pick(byte, 0) * 10))
         )
         ",
@@ -197,7 +197,7 @@ fn a_table_selects_between_arms_of_a_byte_predicate() {
           if ok then score(xs, n + 1) else n
         )
         main!(host) -> (
-          xs = host.args().get(1).ok_or([])
+          xs = host.args.get(1).ok_or([])
           host.exit!(U8.wrap(score(xs, 1) + score(xs, 2)))
         )
     ";
@@ -223,7 +223,7 @@ fn four_arms_with_a_common_payload_split_in_half() {
         "
         Mark = [Red(U64), Blue(U64), Green(U64), Clear(U64)]
         main!(host) -> (
-          marks = host.args().map(|text| (
+          marks = host.args.map(|text| (
             n = U64.wrap(text.len())
             text.len() % 4 is (
               0 then Red(n)

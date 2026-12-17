@@ -28,7 +28,7 @@ Tree: cell, 8 bytes
   cell run constructor 1 holds 16 bytes, header 8 bytes: count. Tag: in the address (low bits used: 1)
     Why: program tags and variants fit the aligned address
 U8: scalar
-  Barb: U8 field 1 (Nat): 0..2
+  Barb: U8 field 1 (Nat): 0..255
   Why: scalar width follows the value's bounds
 
 Functions
@@ -54,4 +54,5 @@ choices
 
 Destination calls
 choices calling tree at line 14 of option_cell.fn: result is carried across a recursive call
-start main! calling choices at line 26 of option_cell.fn: result may build in a region owned here, reset after generated expression 109
+start main! calling choices at line 26 of option_cell.fn: result may build in a region owned here, reset after generated expression 154
+arguments_from calling bytes_from at line 13 of arguments.fn: result is carried across a recursive call

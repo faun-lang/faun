@@ -1,7 +1,7 @@
 # Greeting: greet the person the first argument names, or a stranger.
 
 main!(host) -> (
-  name = host.args().get(1).and_then(Str.from_utf8).ok_or("stranger")
+  name = host.args.get(1).and_then(Str.from_utf8).ok_or("stranger")
   host.println!("Hello, ${name}!")
   host.exit!(0)
 )

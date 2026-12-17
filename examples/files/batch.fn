@@ -9,7 +9,7 @@ import std.host {Host, File, Files, Mode.*}
 main! : Host => []
 main!(host) -> (
   names = ["a.txt", "../outside.txt", "b.txt"]
-  written = batch!(host.files(), names)
+  written = batch!(host.files, names)
   echoed!(host, names)
   host.exit!(U8.wrap(written))
 )
@@ -48,8 +48,8 @@ writing!([(name, file), *opened]) -> (
 echoed! : (Host, List(Str)) => {}
 echoed!(_, []) -> {}
 echoed!(host, [name, *names]) -> (
-  text = read_back!(host.files(), name)
-  _ = host.stdout().write_all!(text)
+  text = read_back!(host.files, name)
+  _ = host.stdout.write_all!(text)
   echoed!(host, names)
 )
 

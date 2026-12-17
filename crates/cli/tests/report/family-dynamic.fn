@@ -14,6 +14,6 @@ at(Full(first, _, _), 0) -> first
 at(Full(_, rest, _), n) -> at(rest, n - 1)
 
 main!(host) -> (
-  n = host.argument_count()
+  n = host.argument_count
   host.exit!(U8.wrap(at(words(n + 1), n / 2).len()))
 )

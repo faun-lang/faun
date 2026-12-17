@@ -37,7 +37,7 @@ raw = [[255, 192], [0, 216], [128]]
 
 main! : Host => []
 main!(host) -> (
-  at = host.argument_count()
+  at = host.argument_count
   text = texts.get(at).ok_or("")
   bytes = raw.get(at - 1).ok_or([])
   tail = text.to_utf8().drop(22)
@@ -71,7 +71,7 @@ pick(n, table, last) -> (
 
 main! : Host => []
 main!(host) -> (
-  name = pick(host.argument_count() + 4, names, "")
+  name = pick(host.argument_count + 4, names, "")
   host.print!(name)
   host.exit!(0)
 )
@@ -106,14 +106,14 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  first = host.stdin().read!(4)
+  first = host.stdin.read!(4)
   first is Ok(Data(a)) else return host.exit!(1)
   kept = a.drop(1)
-  second = host.stdin().read!(8)
+  second = host.stdin.read!(8)
   second is Ok(Data(b)) else return host.exit!(2)
-  third = host.stdin().read!(4)
+  third = host.stdin.read!(4)
   third is Ok(Data(c)) else return host.exit!(3)
-  last = host.stdin().read!(8)
+  last = host.stdin.read!(8)
   last is Ok(End) else return host.exit!(4)
   host.print!(Str.hex(c).concat(Str.hex(b)).concat(Str.hex(kept)))
   host.exit!(0)
@@ -164,7 +164,7 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  read = host.stdin().read!(2)
+  read = host.stdin.read!(2)
   read is Ok(Data(bytes)) else return host.exit!(1)
   byte = bytes.get(0).ok_or(0)
   a = List.repeat(byte, 7)
