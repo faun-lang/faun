@@ -39,7 +39,7 @@ fn fill_and_sum() {
         "loops-fill",
         r#"fill : (List(U8), Nat, U8) -> List(U8)
         fill(bytes, at, _) if at >= bytes.len() then bytes
-        fill(bytes, at, seed) -> fill(bytes.put(at, U8.wrap(at) * 7 + seed), at + 1, seed)
+        fill(bytes, at, seed) -> fill(bytes.set(at, U8.wrap(at) * 7 + seed), at + 1, seed)
 
         total : (List(U8), Nat, U16) -> U16
         total(bytes, at, sum) if at >= bytes.len() then sum
@@ -153,7 +153,7 @@ fn count_to_known_length() {
             &format!(
                 r#"fill : (List(U8), Nat, U8) -> List(U8)
         fill(bytes, at, _) if at >= bytes.len() then bytes
-        fill(bytes, at, seed) -> fill(bytes.put(at, U8.wrap(at) * 7 + seed), at + 1, seed)
+        fill(bytes, at, seed) -> fill(bytes.set(at, U8.wrap(at) * 7 + seed), at + 1, seed)
 
         total : (List(U8), Nat, U16) -> U16
         total(bytes, at, sum) if at >= bytes.len() then sum
@@ -303,7 +303,7 @@ fn search_stops_at_match() {
         "loops-search",
         r#"fill : (List(U8), Nat) -> List(U8)
         fill(bytes, at) if at >= bytes.len() then bytes
-        fill(bytes, at) -> fill(bytes.put(at, U8.wrap(at) * 7), at + 1)
+        fill(bytes, at) -> fill(bytes.set(at, U8.wrap(at) * 7), at + 1)
 
         find : (List(U8), Nat, U8) -> Nat
         find(bytes, at, _) if at >= bytes.len() then at

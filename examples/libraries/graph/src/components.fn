@@ -38,7 +38,7 @@ joined : (List(Nat), (Nat, Nat, e)) -> List(Nat)
 joined(parents, (one, other, _)) -> (
   first = root(parents, one)
   second = root(parents, other)
-  parents.put(first.max(second), first.min(second))
+  parents.set(first.max(second), first.min(second))
 )
 
 # `node` added to the group its root names.
@@ -77,5 +77,5 @@ stepping(graph, [Leave(node), *steps], seen, left) -> stepping(graph, steps, see
 stepping(graph, [Enter(node), *steps], seen, left) if seen.get(node).ok_or(True) then stepping(graph, steps, seen, left)
 stepping(graph, [Enter(node), *steps], seen, left) -> (
   entering = targets(graph.edges_from(node)).map(|target| Enter(target))
-  stepping(graph, entering.concat([Leave(node), *steps]), seen.put(node, True), left)
+  stepping(graph, entering.concat([Leave(node), *steps]), seen.set(node, True), left)
 )

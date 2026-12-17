@@ -175,7 +175,7 @@ fn changed_field_of_list_element_is_the_only_one_stored() {
         drift(bodies, 0) -> bodies
         drift(bodies, left) -> (
           at = left % 8
-          if bodies.get(at) is Ok(body) then drift(bodies.put(at, {x: body.x + body.vx, *body}), left - 1) else bodies
+          if bodies.get(at) is Ok(body) then drift(bodies.set(at, {x: body.x + body.vx, *body}), left - 1) else bodies
         )
 
         app : {stdin: List(U8), *} -> Str
@@ -215,7 +215,7 @@ fn unshared_list_is_replaced_in_place() {
         "tally(counts, 0) -> counts.sum()
         tally(counts, left) -> (
           key = left * left % 1000
-          tally(counts.put(key, counts.get(key).ok_or(0) + 1), left - 1)
+          tally(counts.set(key, counts.get(key).ok_or(0) + 1), left - 1)
         )",
         "tally(zeros, input.stdin.len())",
     ));
@@ -231,7 +231,7 @@ fn previous_list_never_read_is_dropped() {
         "tally(counts, _, 0) -> counts.sum()
         tally(counts, before, left) -> (
           key = left * left % 1000
-          tally(counts.put(key, counts.get(key).ok_or(0) + 1), counts, left - 1)
+          tally(counts.set(key, counts.get(key).ok_or(0) + 1), counts, left - 1)
         )",
         "tally(zeros, zeros, input.stdin.len())",
     ));
@@ -248,7 +248,7 @@ fn gap_previous_list_read_next_step_is_not_copied() {
         "tally(counts, _, 0, drift) -> counts.sum() + drift
         tally(counts, before, left, drift) -> (
           key = left * left % 1000
-          tally(counts.put(key, counts.get(key).ok_or(0) + 1), counts, left - 1, drift + before.get(key).ok_or(0))
+          tally(counts.set(key, counts.get(key).ok_or(0) + 1), counts, left - 1, drift + before.get(key).ok_or(0))
         )",
         "tally(zeros, zeros, input.stdin.len(), 0)",
     ));
@@ -364,7 +364,7 @@ fn loop_replacing_elements_reads_the_count_once() {
         "walk : (List(U32), Nat, U32) -> List(U32)
         walk(marks, at, value) ->
           if at >= marks.len() then marks
-          else walk(marks.put(at, value + marks.get(at).ok_or(0)), at + 3, value * 5)",
+          else walk(marks.set(at, value + marks.get(at).ok_or(0)), at + 3, value * 5)",
     );
     let walk = emitted.function("walk");
     assert!(walk.count(COUNT) > 0, "{walk:?}");
@@ -412,7 +412,7 @@ fn gap_function_replacing_elements_reads_no_count() {
         Stage::Target,
         "
         stamp : (List(U32), Nat, Nat) -> List(U32)
-        stamp(marks, at, 0) -> marks.put(at, U32.wrap(at))
+        stamp(marks, at, 0) -> marks.set(at, U32.wrap(at))
         stamp(marks, at, depth) -> stamp(stamp(marks, at, depth - 1), at + depth, depth - 1)
 
         main!(host) -> (

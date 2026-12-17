@@ -146,7 +146,7 @@ impl Generator {
             5 if self.may_overwrite(&ty) => {
                 let at = self.index(scope, inner);
                 (
-                    "{0}.put({1}, {2})",
+                    "{0}.set({1}, {2})",
                     vec![at, self.element(element, carried, scope, inner)],
                 )
             }

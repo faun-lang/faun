@@ -256,7 +256,7 @@ macro_rules! listed {
     };
 }
 const LIST_GET: &str = listed!("xs.get(3).ok_or(9) + xs.get(n).ok_or(9) * 10");
-const LIST_SET: &str = listed!("xs.set(1, 7).ok_or([]).get(1).ok_or(0)");
+const LIST_SET: &str = listed!("xs.set(1, 7).get(1).ok_or(0)");
 const LIST_FIND: &str =
     listed!("xs.find(|x| x % 2 == 1).ok_or(9) + xs.find(|x| x == 7).ok_or(9) * 10");
 const LIST_FILTER: &str = listed!("xs.filter(|x| x % 2 == 1).len()");
@@ -315,7 +315,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          main!(host) -> (
            n = host.argument_count % 4
            symbols = [Literal(U8.wrap(n + 6))].concat([Match(n + 257, n + 32767), Literal(200)]).append(Match(3, 1))
-           changed = symbols.put(2, Match(258, 32768)).reverse()
+           changed = symbols.set(2, Match(258, 32768)).reverse()
            same = symbols.reverse().reverse() == symbols & symbols != changed
            host.exit!(U8.wrap(symbols.fold(0, weigh) % 32 + changed.fold(0, weigh) % 32 + same.select(64, 0)))
          )",
@@ -641,25 +641,25 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          held(False) -> 0
 
          threaded : Nat -> Bool
-         threaded(n) -> List.range(n + 5).fold(List.repeat(0, n + 5), |xs, i| xs.set(i, i * i).ok_or([])) == [0, 1, 4, 9, 16, 25]
+         threaded(n) -> List.range(n + 5).fold(List.repeat(0, n + 5), |xs, i| xs.set(i, i * i)) == [0, 1, 4, 9, 16, 25]
 
          shared : Nat -> Bool
          shared(n) -> (
            xs = [n, 2, 3]
-           ys = xs.set(0, 7).ok_or([])
+           ys = xs.set(0, 7)
            xs == [1, 2, 3] & ys == [7, 2, 3]
          )
 
          strings : Nat -> Bool
          strings(n) -> (
            names = [\"a${n}\", \"b\", \"c\"]
-           renamed = names.set(1, \"d${n}\").ok_or([])
-           again = renamed.set(2, \"e\").ok_or([])
+           renamed = names.set(1, \"d${n}\")
+           again = renamed.set(2, \"e\")
            names == [\"a1\", \"b\", \"c\"] & again == [\"a1\", \"d1\", \"e\"]
          )
 
          past : Nat -> Bool
-         past(n) -> [n].set(n, 5).is_err()",
+         past(n) -> [n].set(n, 5) == [n]",
         &[1],
         &[15],
     ),

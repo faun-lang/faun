@@ -239,7 +239,7 @@ impl Generator {
         let at = Expr::number(Ty::Nat, *self.rng.pick(&[0, 1, 2, 4, 16]));
         if self.rng.chance(50) {
             let other = self.near_inline_text();
-            return Expr::apply(texts, "{0}.put({1}, {2})", vec![list, at, other]);
+            return Expr::apply(texts, "{0}.set({1}, {2})", vec![list, at, other]);
         }
         let changed = self.resized(Expr::var(each, Ty::Str));
         let change = lambda(each, changed);

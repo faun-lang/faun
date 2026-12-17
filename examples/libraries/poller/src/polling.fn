@@ -86,7 +86,7 @@ known_slot(_) -> True
 # `slots` with `fd`'s slot `entry`, as long as it must be to hold it.
 placed : (List(Slot(c)), Nat, Slot(c)) -> List(Slot(c))
 placed(slots, fd, entry)
-  if fd < slots.len() then slots.put(fd, entry)
+  if fd < slots.len() then slots.set(fd, entry)
   else slots.concat(List.repeat(Vacant, fd - slots.len())).append(entry)
 
 # `state` with `fd`'s slot `entry`. The state is destructured where it is

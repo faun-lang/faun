@@ -136,7 +136,7 @@ analysis that needs nothing written:
   the worklist's length. No argument's size shows it, but a set's does. An
   analysis that knew a `seen` set only grows, never past the number of
   nodes, could build the pair itself. Faun already recognizes facts of this
-  kind about lists, such as what `put` and `append` do to a length. This is
+  kind about lists, such as what `set` and `append` do to a length. This is
   unexplored.
 - **Invariants of the data.** Union-find's `root` terminates because
   parents point to smaller nodes, which the code keeps true but no analysis

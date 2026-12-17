@@ -234,7 +234,7 @@ fn replaced_piles(filler: &str, kept: &str) -> String {
     moved(piles, 0, _) -> piles
     moved(piles, n, at) -> (
       (top, piles) = piles.replace(at % 3, {filler})
-      moved(piles.put((at + 1) % 3, {kept}), n - 1, at + 1)
+      moved(piles.set((at + 1) % 3, {kept}), n - 1, at + 1)
     )
 
     size : Pile -> Nat

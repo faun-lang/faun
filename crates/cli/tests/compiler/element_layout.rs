@@ -31,7 +31,7 @@ const SYMBOLS: &str = r#"
     main!(host) -> (
       n = 200 + host.args.len()
       symbols = gather(n, 1, [])
-      changed = [Literal(9)].concat(symbols).put(3, Match(258, 32768))
+      changed = [Literal(9)].concat(symbols).set(3, Match(258, 32768))
       pairs = List.range(n).map(|i| (i * 7 % 4, i * 37 % 300)).sort()
       same = symbols == gather(n, 1, []) & symbols.reverse().reverse() == symbols & symbols != changed
       printed = host.println!("${weight(symbols)} ${weight(changed)} ${weight(symbols.concat(changed))} ${same} ${symbols.take(3)} ${changed.drop(2).take(2)} ${pairs.take(4)} ${pairs.drop(n - 2)}")

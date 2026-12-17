@@ -71,11 +71,11 @@ replaced(events, at, i) -> (
   {tags, keys, messages, letters, slots} = pushed(events, i)
   last = tags.len() - 1
   {
-    tags: tags.put(at, tags.get(last).ok_or(0)).take(last),
+    tags: tags.set(at, tags.get(last).ok_or(0)).take(last),
     keys,
     messages,
     letters,
-    slots: slots.put(at, slots.get(last).ok_or(0)).take(last),
+    slots: slots.set(at, slots.get(last).ok_or(0)).take(last),
   }
 )
 

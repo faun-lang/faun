@@ -144,7 +144,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   remove(map, key) -> (
     Map({seed, slots, index, size}) = map
     slot_of(seed, index, slots, key) is Ok(position) else return map
-    Map({seed: seed, slots: slots.put(position, Removed), index: index, size: size - 1})
+    Map({seed: seed, slots: slots.set(position, Removed), index: index, size: size - 1})
   )
   expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
   expect Map.of_list([("a", 1)]).remove("b").to_list() == [("a", 1)]
@@ -323,7 +323,7 @@ fold_slots([Removed, *rest], initial, combine) -> fold_slots(rest, initial, comb
 # copied.
 edited : (List(Slot(k, v)), Nat, k, v -> v) -> List(Slot(k, v))
 edited(slots, position, key, change) -> slots.get(position) is (
-  Ok(Filled(_, value)) then slots.put(position, Removed).put(position, Filled(key, change(value)))
+  Ok(Filled(_, value)) then slots.set(position, Removed).set(position, Filled(key, change(value)))
   _ then slots
 )
 
@@ -337,11 +337,11 @@ filled(Filled(key, value)) -> [(key, value)]
 filled(Removed) -> []
 
 # An insert lands on the key's existing slot or opens a new one. Each list
-# is held once, so each `put` writes it where it lies.
+# is held once, so each `set` writes it where it lies.
 replaced : (Result(Nat, [Missing]), U64, List(Slot(k, v)), List(U64), Nat, k, v) -> Map(k, v) where
   k.hash_into : (k, Mixer) -> Mixer
 replaced(Ok(position), seed, slots, index, size, key, value) ->
-  Map({seed: seed, slots: slots.put(position, Filled(key, value)), index: index, size: size})
+  Map({seed: seed, slots: slots.set(position, Filled(key, value)), index: index, size: size})
 replaced(Err(_), seed, slots, index, size, key, value) -> added(seed, slots, index, size, key, value)
 
 # The map with a slot for `key`, which it does not hold, at the end: named at
@@ -397,5 +397,5 @@ placed : (List(U64), Nat, U64, Nat) -> List(U64)
 placed(index, room, digest, position) -> (
   mask = index_mask(room)
   entry = (digest & !mask) | U64.wrap(position + 1)
-  index.put(free_from(index, mask, digest & mask), entry)
+  index.set(free_from(index, mask, digest & mask), entry)
 )

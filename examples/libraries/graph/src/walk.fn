@@ -55,7 +55,7 @@ walk(_, [], seen, order, _) -> (seen, order)
 walk(graph, [node, *rest], seen, order, next) if seen.get(node).ok_or(True) then walk(graph, rest, seen, order, next)
 walk(graph, [node, *rest], seen, order, next) -> (
   found = targets(graph.edges_from(node))
-  walk(graph, next(found, rest), seen.put(node, True), order.append(node), next)
+  walk(graph, next(found, rest), seen.set(node, True), order.append(node), next)
 )
 
 # Targets put before the rest, to be taken next: depth first.

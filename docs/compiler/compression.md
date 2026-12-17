@@ -118,7 +118,7 @@ optimizer tried on these loops is in
 - **`drop` and `take` are views.** A slice passed to a checksum costs the
   same at 10 elements as at 100,000.
 - **A list that nothing else reads is written in place.** Appending to the
-  output, a `put` into a table, and an Adam7 scatter of pixels into a list
+  output, a `set` into a table, and an Adam7 scatter of pixels into a list
   of zeros each cost about what a sequential write does. A match is copied
   by joining the output with a view of itself, so no function for
   extending a list from itself is needed.
