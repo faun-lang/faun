@@ -137,14 +137,9 @@ const CASES: &[Case] = &[
         expected: 92,
     },
     Case {
-        name: "put",
-        expression: "xs.put(1, 7).get(1).ok_or(0) + xs.put(n, 7).len() * 10 + xs.put(n, 7).get(4).ok_or(0) * 100",
-        expected: (7 + 50 + 400) % 256,
-    },
-    Case {
         name: "set",
-        expression: "xs.set(1, 7).ok_or([]).get(1).ok_or(0) + xs.set(n, 7).ok_or([]).len() * 10",
-        expected: 7,
+        expression: "xs.set(1, 7).get(1).ok_or(0) + xs.set(n, 7).len() * 10 + xs.set(n, 7).get(4).ok_or(0) * 100",
+        expected: (7 + 50 + 400) % 256,
     },
     Case {
         name: "find",

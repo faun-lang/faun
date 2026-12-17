@@ -414,7 +414,7 @@ const RUNNING: &[Program] = &[
          worked : (List(U8), Nat, Nat, Nat) -> Nat
          worked(xs, i, count, n) if i >= n then xs.len() + count
          worked(xs, i, count, n) -> (
-           xs = xs.set(i % 3, U8.wrap(i % 200)).ok_or([])
+           xs = xs.set(i % 3, U8.wrap(i % 200))
            (xs, count) = if i % 2 == 0 then (xs, count + 1) else (xs, count)
            (xs, count) = if i % 3 == 0 then (xs, count + 1) else (xs, count)
            (xs, count) = if i % 4 == 0 then (xs, count + 1) else (xs, count)

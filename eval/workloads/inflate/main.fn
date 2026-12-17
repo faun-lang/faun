@@ -108,7 +108,7 @@ Chains = {head: List(Nat), prev: List(Nat)}
 insert : (List(U8), Chains, Nat) -> Chains
 insert(input, {head, prev}, at) if at + 3 <= input.len() then (
   key = hash(input, at)
-  {head: head.put(key, at + 1), prev: prev.put(at, head.get(key).ok_or(0))}
+  {head: head.set(key, at + 1), prev: prev.set(at, head.get(key).ok_or(0))}
 )
 insert(_, chains, _) -> chains
 

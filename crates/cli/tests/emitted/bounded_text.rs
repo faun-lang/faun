@@ -303,7 +303,7 @@ fn replaces_a_bounded_element_in_a_unique_list() {
         "
 main!(host) -> (
   items = names(host.argument_count + 1)
-  items.set(0, \"blue\") is Ok(updated) else return host.exit!(2)
+  updated = items.set(0, \"blue\")
   host.println!(updated.join(\" \"))
   host.exit!(0)
 )

@@ -44,7 +44,7 @@ settling(graph, queue, settled) -> (
   queue.pop() is Ok({key: cost, value: {node, from}, rest}) else return settled
   if settled.get(node).ok_or(Ok({cost, from})) is Ok(_) return settling(graph, rest, settled)
   onward = graph.edges_from(node).map(|edge| (cost + edge.weight, {node: edge.target, from: node}))
-  settling(graph, rest.push_all(onward), settled.put(node, Ok({cost, from})))
+  settling(graph, rest.push_all(onward), settled.set(node, Ok({cost, from})))
 )
 
 # What Dijkstra's algorithm found from one source: how each node it

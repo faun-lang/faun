@@ -41,6 +41,6 @@ taking(graph, {ready: [node, *ready], degrees}, order) -> (
 released : (Kahn, Edge(e)) -> Kahn
 released({ready, degrees}, {target, *}) -> (
   degree = degrees.get(target).ok_or(0) - 1
-  degrees = degrees.put(target, degree)
+  degrees = degrees.set(target, degree)
   if degree > 0 then {ready, degrees} else {ready: [target, *ready], degrees}
 )

@@ -2,7 +2,7 @@ tally : (List(U32), Nat) -> U32
 tally(counts, 0) -> counts.sum()
 tally(counts, left) -> (
   key = left * left % 1000
-  tally(counts.put(key, counts.get(key).ok_or(0) + 1), left - 1)
+  tally(counts.set(key, counts.get(key).ok_or(0) + 1), left - 1)
 )
 
 main!(host) -> host.exit!(U8.wrap(tally(List.repeat(0, 1000), host.argument_count).to_nat()))

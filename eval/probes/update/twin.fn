@@ -14,7 +14,7 @@ main!(host) -> (
   cells = List.range(n).fold(cells, |cells, i| (
     at = i * 7919 % 64
     (cell, cells) = cells.replace(at, {seen: [], first: 0})
-    cells.put(at, {seen: cell.seen.append(i), *cell})
+    cells.set(at, {seen: cell.seen.append(i), *cell})
   ))
   host.println!("${cells.fold(0, |h, cell| (h * 31 + cell.seen.len() + cell.seen.fold(cell.first, |s, x| (s + x) % 65521)) % 1000003)}")
   host.exit!(0)

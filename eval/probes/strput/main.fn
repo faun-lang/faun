@@ -28,7 +28,7 @@ main!(host) -> (
   n = Nat.from_utf8(host.args.get(1).ok_or([])).ok_or(1000)
   words = List.range(n / 8).fold(built(n), |words, j| (
     at = j * 7919 % n
-    words.put(at, spelled(size(at), j))
+    words.set(at, spelled(size(at), j))
   ))
   host.println!("${words.len()} ${mixed(words, 0)}")
   host.exit!(0)

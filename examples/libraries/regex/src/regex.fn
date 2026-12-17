@@ -501,7 +501,7 @@ step(dfa, id, byte, alphabet) -> (
   (grown, target) = interned(dfa, derived)
   entry = U32.wrap(target * 256 + nullable(derived).to_nat())
   row = id * 256
-  table = alphabet.members.get(class).ok_or([]).fold(grown.table, |table, member| table.put(row + member.to_nat(), entry))
+  table = alphabet.members.get(class).ok_or([]).fold(grown.table, |table, member| table.set(row + member.to_nat(), entry))
   ({nodes: grown.nodes, ids: grown.ids, table}, entry.to_nat())
 )
 

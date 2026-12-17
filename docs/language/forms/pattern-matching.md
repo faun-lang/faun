@@ -477,7 +477,7 @@ list ends and the other begins would be ambiguous.
 
 ### Why does `=` bind again, as a shadow?
 
-A step is a name bound again: `degrees = degrees.put(target, degree)`. The
+A step is a name bound again: `degrees = degrees.set(target, degree)`. The
 designs tried, in order:
 
 - **No rebinding** cost a fresh name for every step, `degrees2`.

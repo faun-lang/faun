@@ -136,7 +136,7 @@ fn reads_before_write() {
 
         insert : (Chains, Nat) -> Chains
         insert({head, prev}, at) ->
-          {head: head.put(at * 7 % 1024, at + 1), prev: prev.put(at, head.get(at * 7 % 1024).ok_or(0))}
+          {head: head.set(at * 7 % 1024, at + 1), prev: prev.set(at, head.get(at * 7 % 1024).ok_or(0))}
 
         walk : (Chains, Nat, Nat) -> Chains
         walk(chains, at, end) if at >= end then chains
@@ -183,14 +183,14 @@ fn element_write_back_in_place() {
         deal(buckets, 0) -> buckets
         deal(buckets, Succ(left)) -> (
           at = left * 7 % 5
-          put = buckets.put(at, buckets.get(at).ok_or([]).append(left))
-          matched = if put.get(left % 3) is Ok(bucket) then put.put(left % 3, bucket.append(left)) else put
+          put = buckets.set(at, buckets.get(at).ok_or([]).append(left))
+          matched = if put.get(left % 3) is Ok(bucket) then put.set(left % 3, bucket.append(left)) else put
           deal(dealt(matched, left % 9, left), left)
         )
 
         dealt : (List(List(Nat)), Nat, Nat) -> List(List(Nat))
         dealt(buckets, at, value) if at >= 6 then dealt(buckets, at - 6, value)
-        dealt(buckets, at, value) -> buckets.put(at, buckets.get(at).ok_or([]).append(value))
+        dealt(buckets, at, value) -> buckets.set(at, buckets.get(at).ok_or([]).append(value))
 
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
@@ -230,17 +230,17 @@ fn write_back_keeps_old_lists() {
           rows = List.range(3).map(|r| List.range(r + 1))
           kept = rows
           row = rows.get(1).ok_or([])
-          grown = rows.put(1, rows.get(1).ok_or([]).append(9))
-          missed = grown.put(7, grown.get(7).ok_or([]).append(9))
+          grown = rows.set(1, rows.get(1).ok_or([]).append(9))
+          missed = grown.set(7, grown.get(7).ok_or([]).append(9))
           grid = List.repeat(List.repeat([], 2), 2)
           cells = List.range(input.stdin.len()).fold(grid, |grid, n| (
             r = n % 3
             c = n / 3 % 2
             row = grid.get(r).ok_or([])
-            grid.put(r, row.put(c, row.get(c).ok_or([]).append(n)))
+            grid.set(r, row.set(c, row.get(c).ok_or([]).append(n)))
           ))
           words = List.range(2).map(|n| n.to_str())
-          said = words.put(0, words.get(0).ok_or("").concat("!"))
+          said = words.set(0, words.get(0).ok_or("").concat("!"))
           "${kept} ${row} ${grown} ${missed} ${cells} ${words} ${said}"
         )
 
