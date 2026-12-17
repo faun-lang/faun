@@ -490,7 +490,9 @@ mod tests {
             level: faun_x86_64::Level::DEFAULT,
             frame_pointers: faun_x86_64::FramePointers::Omitted,
         };
-        let mut code = faun_x86_64::generate(&mut program, options, &mut linux).unwrap();
+        let mut code =
+            faun_x86_64::generate(&mut program, options, &mut linux, crate::system::ROUTINES)
+                .unwrap();
         code.bytes.extend(std::iter::repeat_n(0x90, bytes));
         image(&code, &program, SymbolTable::Omitted)
     }

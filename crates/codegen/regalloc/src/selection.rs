@@ -74,7 +74,6 @@ pub enum Opcode<X> {
     CloseFd,
     Random,
     Syscall,
-    Sleep,
     Clock,
     Exit,
     Grow,

@@ -1,16 +1,22 @@
-//! What Windows does for a program: how it starts, the functions that do what
-//! it asks and how it ends.
+//! What Windows does for a program: how it starts, the routines it performs
+//! and how it ends.
 //!
 //! Windows has system calls too, but their numbers change with each version,
-//! so a program calls the functions of Windows's own libraries. Each operation
-//! is a routine here that makes such a call with the registers [`System`]
-//! promises to keep.
+//! so a program calls the functions of Windows's own libraries. Each routine
+//! of [`ROUTINES`], the only list of them, calls a routine written once after
+//! the program, which makes such a call and keeps the registers its plan does
+//! not name.
+
+mod table;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use table::{ROUTINES, find};
 
 use faun_machine::ir::DataId;
 use faun_machine::targets::code::Label;
 use faun_x86_64::{
-    Alu, Condition, Emitter, MemoryWidth, Operation, ProgramUses, Reg, RegisterWidth,
-    ShiftDirection, System,
+    Alu, Condition, Emitter, MemoryWidth, ProgramUses, Reg, RegisterWidth, ShiftDirection, System,
 };
 
 use crate::import::Import;
@@ -46,7 +52,7 @@ const KEPT_REGISTERS: [Reg; 10] = [
     Reg::Xmm5,
 ];
 const KEPT_RDX: i32 = KEPT;
-/// What `OpenAt` pushes, above a routine's return address and `rbp`.
+/// What `open!` pushes, above a routine's return address and `rbp`.
 const OPEN_LENGTH: i32 = 16;
 const OPEN_FLAGS: i32 = 24;
 const OPEN_MODE: i32 = 32;
@@ -98,11 +104,6 @@ const STACK_GUARANTEE: u64 = 16 * 1024;
 const STACK_OVERFLOW_MESSAGE: &[u8; 16] = b"stack overflow\n\0";
 const STACK_OVERFLOW_STATUS: u64 = 3;
 const CURRENT_PROCESS: i32 = -1;
-
-/// What [`System::number`] gives each routine only Windows has.
-const COMMAND_LINE: u64 = 0;
-const READ_CONSOLE: u64 = 1;
-const FILE_SIZE: u64 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Routine {
@@ -573,20 +574,7 @@ impl Windows {
     }
 }
 
-pub(crate) fn number(routine: &str) -> Option<u64> {
-    match routine {
-        "command_line" => Some(COMMAND_LINE),
-        "read_console!" => Some(READ_CONSOLE),
-        "size!" => Some(FILE_SIZE),
-        _ => None,
-    }
-}
-
 impl System for Windows {
-    fn number(&self, routine: &str) -> Option<u64> {
-        number(routine)
-    }
-
     fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {
         // Windows calls the program, so a return address leaves the stack
         // half aligned. The rest is the room every call needs.
@@ -598,37 +586,6 @@ impl System for Windows {
             self.start_console(out);
         }
         out.forget_all();
-    }
-
-    fn perform(&mut self, operation: Operation, out: &mut Emitter) {
-        match operation {
-            Operation::WriteFd => self.call(Routine::Write, out),
-            Operation::ReadFd => self.call(Routine::Read, out),
-            Operation::CloseFd => self.call(Routine::Close, out),
-            Operation::OpenAt {
-                length,
-                flags,
-                mode,
-            } => {
-                for operand in [mode, flags, length] {
-                    out.asm.push_reg(operand);
-                }
-                self.call(Routine::Open, out);
-                for _ in 0..3 {
-                    out.asm.pop(Reg::Rcx);
-                }
-            }
-            Operation::Random => self.call(Routine::Random, out),
-            Operation::Clock => self.call(Routine::Clock, out),
-            Operation::Sleep => self.call(Routine::Sleep, out),
-            Operation::Grow => self.call(Routine::Grow, out),
-            Operation::Numbered(COMMAND_LINE) => self.call(Routine::CommandLine, out),
-            Operation::Numbered(READ_CONSOLE) => self.call(Routine::ReadConsole, out),
-            Operation::Numbered(FILE_SIZE) => self.call(Routine::FileSize, out),
-            Operation::EpollWait | Operation::Numbered(_) => {
-                unreachable!("Windows provides no {operation:?}")
-            }
-        }
     }
 
     fn exit(&mut self, out: &mut Emitter) {

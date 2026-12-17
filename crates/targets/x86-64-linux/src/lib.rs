@@ -11,7 +11,7 @@ mod vdso;
 use faun_machine::ir::Program;
 use faun_machine::ir::natural::Heap;
 use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning};
-use faun_x86_64::{FramePointers, Level, Options};
+use faun_x86_64::{Effect, FramePointers, Level, Options};
 use system::{Linux, SignalStack};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,7 +58,7 @@ impl Target for X86_64Linux {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        faun_x86_64::performs(routine) || system::number(routine).is_some()
+        system::find(routine).is_some()
     }
 
     /// A large block is a mapping of its own, grown by `mremap`.
@@ -113,8 +113,9 @@ impl Target for X86_64Linux {
             level: self.level,
         };
         let base = elf::text_offset(&program);
-        let code = faun_x86_64::generate_at(&mut program, options, &mut linux, base)
-            .expect("accepted machine IR has a valid x86 selected allocation");
+        let code =
+            faun_x86_64::generate_at(&mut program, options, &mut linux, system::ROUTINES, base)
+                .expect("accepted machine IR has a valid x86 selected allocation");
         elf::image(&code, &program, symbols)
     }
 
@@ -126,20 +127,22 @@ impl Target for X86_64Linux {
 /// The start of a program that reads a clock writes the address of the vDSO's
 /// `clock_gettime` to a word of it, or zero where the kernel mapped none.
 fn linux_for(program: &mut Program) -> Linux {
-    let vdso = calls(program, &["clock!"]).then(|| program.global(&[0; 8]));
+    let vdso = calls(program, Effect::Clock).then(|| program.global(&[0; 8]));
     let signal_stack = SignalStack::in_program(program);
     Linux {
         vdso,
-        reads_arguments: calls(program, &["argument_count!", "argument_array"]),
+        reads_arguments: calls(program, Effect::Arguments),
         signal_stack,
         fma: faun_x86_64::fma_slot(program),
     }
 }
 
-fn calls(program: &Program, routines: &[&str]) -> bool {
+/// Whether `program` calls a routine with `effect`.
+fn calls(program: &Program, effect: Effect) -> bool {
     program
         .functions()
         .iter()
         .filter_map(faun_machine::ir::Function::external)
-        .any(|symbol| routines.contains(&program.name(symbol)))
+        .filter_map(|symbol| system::find(program.name(symbol)))
+        .any(|routine| routine.plan.effect == effect)
 }
