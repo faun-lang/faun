@@ -1779,3 +1779,36 @@ fn forwards_only_unchanged_scalar_fields() {
         assert_eq!(outputs.len(), 1);
     }
 }
+
+#[test]
+fn unchanged_loop_inputs_expose_a_shared_product() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let x = opaque(b, 3);
+        let y = opaque(b, 5);
+        let initial = b.binary(Binary::Mul, x, y);
+        let zero = b.constant(Class::Word, 0);
+        let sum = b.loop_(&[zero, x, initial], &[Class::Word], |b, state| {
+            let done = b.compare(Relation::Equal, state[0], y);
+            b.exit_if(done, |b| b.break_(&[state[2]]));
+            let term = b.binary(Binary::Mul, state[1], y);
+            let sum = b.binary(Binary::Add, state[2], term);
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, state[0], one);
+            b.continue_(&[next, state[1], sum]);
+        });
+        b.ret(&sum);
+    });
+    let optimized = super::optimize_runtime(&p, 64, 64, 64, &mut |_, _| {});
+    assert_eq!(returns(&optimized), BigUint::from(90u8));
+    assert_eq!(
+        count(&optimized, |op| matches!(
+            op,
+            Op::Binary {
+                op: Binary::Mul,
+                ..
+            }
+        )),
+        1
+    );
+}

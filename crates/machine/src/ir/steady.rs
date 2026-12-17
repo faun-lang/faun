@@ -32,21 +32,15 @@ pub fn steady(source: &Program) -> Program {
 }
 
 pub(crate) fn steady_if_needed(source: &Program) -> Option<Program> {
-    plan(source, source.bodies()).map(|mut pass| rewrite::rebuild(source, &mut pass))
-}
-
-pub(super) fn plan(
-    source: &Program,
-    roots: impl Iterator<Item = RegionId>,
-) -> Option<impl Pass + '_> {
-    let found = Found::of(source, roots);
+    let found = Found::of(source, source.bodies());
     if found.dropped.is_empty() {
         return None;
     }
-    Some(Steady {
+    let mut pass = Steady {
         dropped: found.dropped,
         loops: Vec::new(),
-    })
+    };
+    Some(rewrite::rebuild(source, &mut pass))
 }
 
 struct LoopEntry {

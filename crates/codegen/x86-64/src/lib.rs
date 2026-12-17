@@ -80,6 +80,7 @@ pub const WORD_BITS: u16 = 64;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
+    pub level: Level,
     pub frame_pointers: FramePointers,
 }
 

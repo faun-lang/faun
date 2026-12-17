@@ -417,7 +417,7 @@ impl<'a> Lowering<'a> {
                 .fold_alu_immediate(Alu::Compare, left, right_reg, bits)
         {
             self.out.forget(right_reg);
-            self.compared_immediate(op, left_value, left, bits);
+            return self.compared_immediate(op, left_value, left, bits);
         } else if bits == 64
             && self.code.uses.reads(right) == 1
             && self.out.asm.fold_word_load_compare(left, right_reg)
@@ -433,17 +433,23 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn compared_immediate(&mut self, op: Opcode, value: VReg, reg: Reg, bits: u16) {
-        if bits == 64
-            && self.code.uses.reads(value) == 1
-            && self.out.asm.fold_word_immediate_compare(reg)
-        {
-            self.out.forget(reg);
+    fn compared_immediate(&mut self, op: Opcode, value: VReg, reg: Reg, bits: u16) -> Condition {
+        if self.code.uses.reads(value) == 1 {
+            if op == Opcode::Equal
+                && let Some(condition) = self.out.asm.fold_test_of_condition(reg)
+            {
+                self.out.forget(reg);
+                return condition;
+            }
+            if bits == 64 && self.out.asm.fold_word_immediate_compare(reg) {
+                self.out.forget(reg);
+            }
         }
-        // Comparing for equality with zero is a test, and the instruction
-        // that wrote the register may already have set the flags.
         if op == Opcode::Equal {
             self.out.asm.drop_zero_test(reg, bits);
+            Condition::Equal
+        } else {
+            Condition::Below
         }
     }
 
@@ -658,8 +664,8 @@ impl<'a> Lowering<'a> {
             (Opcode::Target(Extra::FloatConstant), Immediate::Integer(value)) => {
                 self.out.asm.float_constant(result()?, value);
             }
-            (Opcode::Target(Extra::FloatBits(op)), Immediate::Bits(_)) => {
-                self.out.asm.float_bits(op, result()?, reg(1)?);
+            (Opcode::Target(Extra::FloatBits(op) | Extra::VexBits(op)), Immediate::Bits(_)) => {
+                self.out.asm.float_bits(op, result()?, reg(0)?, reg(1)?);
             }
             (Opcode::Select, Immediate::None) => {
                 let (condition, then, otherwise) = (reg(0)?, reg(1)?, reg(2)?);
@@ -773,8 +779,11 @@ impl<'a> Lowering<'a> {
                 };
                 self.out.asm.shift_by_count(direction, result()?);
             }
-            (Opcode::RotateLeft, Immediate::Rotate { bits, by }) => {
-                self.out.asm.rotate_left(result()?, bits, by);
+            (
+                Opcode::RotateLeft | Opcode::Target(Extra::RotateImmediate),
+                Immediate::Rotate { bits, by },
+            ) => {
+                self.out.asm.rotate_left(result()?, reg(0)?, bits, by);
             }
             (Opcode::Multiply, Immediate::Bits(bits)) => {
                 let source = self.selected.operands[inst.operands.range()][1];
@@ -790,7 +799,7 @@ impl<'a> Lowering<'a> {
                     self.out.asm.multiply(result()?, source_reg);
                 }
             }
-            (Opcode::Float, Immediate::Float(float)) => {
+            (Opcode::Float | Opcode::Target(Extra::FloatBinary), Immediate::Float(float)) => {
                 let right = if float.operation.arity() >= 2 {
                     Some(reg(1)?)
                 } else {
@@ -806,7 +815,11 @@ impl<'a> Lowering<'a> {
                     _ => None,
                 };
                 match folded {
-                    Some(value) => self.out.asm.float_with_constant(float, result()?, value),
+                    Some(value) => {
+                        self.out
+                            .asm
+                            .float_with_constant(float, result()?, reg(0)?, value);
+                    }
                     None => self.out.asm.float(float, result()?, reg(0)?, right),
                 }
             }

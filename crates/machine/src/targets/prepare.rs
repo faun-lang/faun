@@ -17,12 +17,12 @@ pub const PREPARATION_PASSES: [&str; 20] = [
     "digit-shifts",
     "blocks",
     "final-simplify",
+    "steady",
     "final-common",
     "final-merge-ifs",
     "final-prune",
     "choices",
     "remainders",
-    "steady",
     "counters",
     "rotate",
     "byte-lanes",
@@ -183,8 +183,6 @@ fn finalize(target: &(impl Target + ?Sized), prepared: Program, watch: Watch<'_>
         prepared
     };
     watch("remainders", &prepared);
-    let prepared = crate::ir::steady_if_needed(&prepared).unwrap_or(prepared);
-    watch("steady", &prepared);
     // A 16-bit machine decrements a count and tests it for zero in fewer
     // cycles than it compares two words: the NES `touch` kernel ran 11%
     // more cycles with one counter.

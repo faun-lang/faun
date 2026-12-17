@@ -123,7 +123,7 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
                 bits,
             } => asm.shift(direction, dst, by, bits),
             Inst::ShiftByCount { direction, dst } => asm.shift_by_count(direction, dst),
-            Inst::RotateLeft { dst, bits, by } => asm.rotate_left(dst, bits, by),
+            Inst::RotateLeft { dst, src, bits, by } => asm.rotate_left(dst, src, bits, by),
             Inst::Multiply { dst, src } => asm.multiply(dst, src),
             Inst::BitScan {
                 direction,
@@ -183,18 +183,24 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
                 right,
             } => asm.float(float, dst, left, right),
             Inst::Packed { op, dst, src } => asm.packed(op, dst, src),
-            Inst::FloatBits { op, dst, src } => asm.float_bits(op, dst, src),
+            Inst::FloatBits {
+                op,
+                dst,
+                left,
+                right,
+            } => asm.float_bits(op, dst, left, right),
             Inst::LoadConstant { dst, .. } => {
                 let constant = inst.constant().expect("a load reads a constant");
                 let rip =
                     asm.rip_operand(&[if constant.bytes == 4 { 0xF3 } else { 0xF2 }], 0x10, dst);
                 data_references.push((rip, program.constants().data(constant)));
             }
-            Inst::FloatWithConstant { float, dst, .. } => {
+            Inst::FloatWithConstant {
+                float, dst, left, ..
+            } => {
                 let constant = inst.constant().expect("the operation reads a constant");
-                let prefix = if constant.bytes == 4 { 0xF3 } else { 0xF2 };
-                let rip = asm.rip_operand(&[prefix], float_opcode(float.operation), dst);
-                data_references.push((rip, program.constants().data(constant)));
+                let step = asm.float_constant(float, dst, left);
+                data_references.push((step, program.constants().data(constant)));
             }
             Inst::FloatCompareConstant { left, bits, .. } => {
                 let constant = inst.constant().expect("the comparison reads a constant");
@@ -933,8 +939,33 @@ impl RawEncoder {
         self.emit(&[0xD3, 0xC0 | (extension << 3) | dst.low()]);
     }
 
-    fn rotate_left(&mut self, dst: Reg, bits: u16, by: Option<u8>) {
+    fn rorx(&mut self, dst: Reg, src: Reg, bits: u16, by: u8) {
+        // RORX has a separate destination. ROL is shorter in place.
+        let right = by.wrapping_neg();
+        let r = u8::from(!dst.is_extended()) << 7;
+        let b = u8::from(!src.is_extended()) << 5;
+        let w = u8::from(bits == 64) << 7;
+        self.emit(&[
+            0xc4,
+            r | b | 0x43,
+            w | 0x7b,
+            0xf0,
+            modrm(dst, src),
+            right & if bits == 64 { 63 } else { 31 },
+        ]);
+    }
+
+    fn rotate_left(&mut self, dst: Reg, src: Reg, bits: u16, by: Option<u8>) {
         self.step();
+        if dst != src {
+            self.rorx(
+                dst,
+                src,
+                bits,
+                by.expect("a separate destination needs a constant"),
+            );
+            return;
+        }
         if bits == 16 {
             self.emit(&[0x66]);
         }
@@ -1054,6 +1085,32 @@ impl RawEncoder {
         self.emit(&displacement);
     }
 
+    // Scalar AVX inherits bits above the result from the left input,
+    // including the zero padding in a binary32 word. Only a high right
+    // register needs the three-byte prefix (VEX.B = 0).
+    fn vex_float(&mut self, dst: Reg, left: Reg, right: Option<Reg>, pp: u8) {
+        let r = u8::from(!dst.is_extended()) << 7;
+        let prefix = ((!u8::from(left) & 15) << 3) | pp;
+        if right.is_some_and(Reg::is_extended) {
+            self.emit(&[0xc4, r | 0x41, prefix]);
+        } else {
+            self.emit(&[0xc5, r | prefix]);
+        }
+    }
+
+    fn float_constant(&mut self, float: barb::float::Float, dst: Reg, left: Reg) -> RipOperand {
+        let wide = float.format == barb::float::Format::Binary64;
+        let opcode = float_opcode(float.operation);
+        if dst == left {
+            return self.rip_operand(&[if wide { 0xf2 } else { 0xf3 }], opcode, dst);
+        }
+        self.step();
+        let start = self.pool.len();
+        self.vex_float(dst, left, None, if wide { 3 } else { 2 });
+        self.emit(&[opcode, (dst.low() << 3) | 5]);
+        self.displacement(start)
+    }
+
     /// Every value has a canonical low 64-bit word, including zero above
     /// binary32 bits.
     fn float(&mut self, float: barb::float::Float, dst: Reg, left: Reg, right: Option<Reg>) {
@@ -1079,6 +1136,13 @@ impl RawEncoder {
                 opcode,
                 modrm(dst, right),
             ]);
+            return;
+        }
+        if let Some(right) = right
+            && dst != left
+        {
+            self.vex_float(dst, left, Some(right), if wide { 3 } else { 2 });
+            self.emit(&[float_opcode(float.operation), modrm(dst, right)]);
             return;
         }
         if !wide && float.operation == Operation::Sqrt && dst != left {
@@ -1291,15 +1355,20 @@ impl RawEncoder {
 
     /// The packed single forms are a byte shorter than the double ones, and
     /// give the same bits.
-    fn float_bits(&mut self, op: Bitwise, dst: Reg, src: Reg) {
+    fn float_bits(&mut self, op: Bitwise, dst: Reg, left: Reg, right: Reg) {
         self.step();
-        self.rex(RegisterWidth::Low32, Some(dst), src);
         let opcode = match op {
             Bitwise::And => 0x54,
             Bitwise::Or => 0x56,
             Bitwise::Xor => 0x57,
         };
-        self.emit(&[0x0F, opcode, modrm(dst, src)]);
+        if dst == left {
+            self.rex(RegisterWidth::Low32, Some(dst), right);
+            self.emit(&[0x0F]);
+        } else {
+            self.vex_float(dst, left, Some(right), 0);
+        }
+        self.emit(&[opcode, modrm(dst, right)]);
     }
 
     /// A call has no short form, so its displacement is always full.
@@ -1761,6 +1830,22 @@ mod tests {
         #[rustfmt::skip]
         assert_eq!(encoded(|a| a.mov_imm64(Reg::Rdx, 0x7FFF_FFFF_FFFF_FFFF)),
             [0x48, 0xBA, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F]);
+    }
+
+    #[test]
+    fn encodes_independent_float_masks() {
+        assert_eq!(
+            encoded(|a| a.float_bits(Bitwise::Xor, Reg::Xmm9, Reg::Xmm13, Reg::Xmm9)),
+            [0xC4, 0x41, 0x10, 0x57, 0xC9]
+        );
+        assert_eq!(
+            encoded(|a| a.float_bits(Bitwise::And, Reg::Xmm2, Reg::Xmm8, Reg::Xmm1)),
+            [0xC5, 0xB8, 0x54, 0xD1]
+        );
+        assert_eq!(
+            encoded(|a| a.float_bits(Bitwise::Or, Reg::Xmm11, Reg::Xmm10, Reg::Xmm3)),
+            [0xC5, 0x28, 0x56, 0xDB]
+        );
     }
 
     /// `popcnt`'s mandatory prefix comes before the REX byte.
