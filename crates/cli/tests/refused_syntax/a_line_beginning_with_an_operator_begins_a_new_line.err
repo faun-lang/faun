@@ -1,0 +1,26 @@
+error: this line cannot begin with `&`
+ --> a_line_beginning_with_an_operator_begins_a_new_line.fn:2:3
+  |
+2 |   & b > 10
+  |   ^
+  |
+  = note: a line goes on only past an operator at its end
+  = help: end the line above with `&`
+
+error: this line cannot begin with `+`
+ --> a_line_beginning_with_an_operator_begins_a_new_line.fn:6:5
+  |
+6 |     + b
+  |     ^
+  |
+  = note: a line goes on only past an operator at its end
+  = help: end the line above with `+`
+
+error: this line cannot begin with `-`
+  --> a_line_beginning_with_an_operator_begins_a_new_line.fn:12:5
+   |
+12 |     - b
+   |     ^
+   |
+   = note: a line goes on only past an operator at its end
+   = help: end the line above with `-` to subtract, or write `-x` to negate

@@ -52,7 +52,7 @@ listed! {
         /// A binding or an early return as a tuple's member or an arm's
         /// pattern.
         LineAsMember,
-        /// An `is` tested again or compared.
+        /// An `is` tested again or compared, or a comparison compared.
         TestOfTest,
         /// `(a,)`, as a value or a type.
         OneMemberTuple,

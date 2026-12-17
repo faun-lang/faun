@@ -132,11 +132,11 @@ Board : Sets.(
   attackers(board, square, by) -> (
     occupied = board.occupied()
     board.by_color(by) & (
-      (knight_attacks(square) & board.by_role(Knight))
-        | (king_attacks(square) & board.by_role(King))
-        | (pawn_attacks(!by, square) & board.by_role(Pawn))
-        | (sliding(Direction.straight, square, occupied) & (board.by_role(Rook) | board.by_role(Queen)))
-        | (sliding(Direction.diagonal, square, occupied) & (board.by_role(Bishop) | board.by_role(Queen))))
+      (knight_attacks(square) & board.by_role(Knight)) |
+        (king_attacks(square) & board.by_role(King)) |
+        (pawn_attacks(!by, square) & board.by_role(Pawn)) |
+        (sliding(Direction.straight, square, occupied) & (board.by_role(Rook) | board.by_role(Queen))) |
+        (sliding(Direction.diagonal, square, occupied) & (board.by_role(Bishop) | board.by_role(Queen))))
   )
   expect Board.start.attackers(F3, White).squares() == [G1, E2, G2]
 

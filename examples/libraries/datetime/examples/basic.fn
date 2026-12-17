@@ -44,15 +44,15 @@ expect meeting.map_ok(|z| z.format("%A %-d %B %Y, %H:%M %Z")) == Ok(Ok("Tuesday 
 expect meeting.and_then(|z| z.with_time_zone(paris)).map_ok(|z| z.time()) == Ok(Time.new(14, 30, 0, 0).ok_or(Time.midnight))
 
 # A month and a day later keeps the time of day on New York's clocks.
-expect meeting.and_then(|z| z.plus(Span.zero.months(1).days(1))).map_ok(Zoned.to_str)
-  == Ok("2026-04-11T09:30:00-04:00[EST5EDT,M3.2.0,M11.1.0]")
+expect meeting.and_then(|z| z.plus(Span.zero.months(1).days(1))).map_ok(Zoned.to_str) ==
+  Ok("2026-04-11T09:30:00-04:00[EST5EDT,M3.2.0,M11.1.0]")
 
 # From New Year's midnight to the meeting, in calendar units, and exactly:
 # 68 days and 9.5 hours less the hour the clocks skipped.
-expect meeting.map_ok(|z| DateTime.new(2026, 1, 1, 0, 0, 0, 0).map_ok(|dt| dt.until_in(Month, z.datetime())))
-  == Ok(Ok(Span.zero.months(2).days(9).hours(9).minutes(30)))
-expect meeting.map_ok(|z| parse_timestamp("2026-01-01T00:00:00-05:00").map_ok(|start| z.timestamp().since(start)))
-  == Ok(Ok(Duration.of_secs(5905800)))
+expect meeting.map_ok(|z| DateTime.new(2026, 1, 1, 0, 0, 0, 0).map_ok(|dt| dt.until_in(Month, z.datetime()))) ==
+  Ok(Ok(Span.zero.months(2).days(9).hours(9).minutes(30)))
+expect meeting.map_ok(|z| parse_timestamp("2026-01-01T00:00:00-05:00").map_ok(|start| z.timestamp().since(start))) ==
+  Ok(Ok(Duration.of_secs(5905800)))
 
 # Text read back: RFC 3339, ISO 8601 durations and an HTTP date.
 expect Span.from_str("P1M1D").map_ok(Span.to_str) == Ok("P1M1D")

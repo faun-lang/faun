@@ -83,8 +83,8 @@ expect large(11) & !large(3)
 # An expectation of several lines is a block, as a body is.
 expect (
   doubled = [1, 2, 3].map(|n| n * 2)
-  doubled.len() == 3
-    & doubled.last().ok_or(0) == 6
+  doubled.len() == 3 &
+    doubled.last().ok_or(0) == 6
 )
 
 # Blank lines, and none, between items.

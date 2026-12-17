@@ -1442,7 +1442,7 @@ const RUNNING: &[Program] = &[
         expected: 5,
     },
     Program {
-        name: "a line beginning with an infix operator goes on with the one before",
+        name: "a line ending with an infix operator goes on with the next, and one beginning `-` negates",
         source: "negated : Int -> Int
          negated(m) -> (
            k = m
@@ -1451,12 +1451,12 @@ const RUNNING: &[Program] = &[
 
          main! : Host => []
          main!(host) -> (
-           n = 2
-             + 3
-             * 4
-           big = n > 10
-             & n < 20
-             & negated(-7) == 7
+           n = 2 +
+             3 *
+             4
+           big = n > 10 &
+             n < 20 &
+             negated(-7) == 7
            host.exit!(U8.wrap(big.select(n, 0)))
          )",
         expected: 14,

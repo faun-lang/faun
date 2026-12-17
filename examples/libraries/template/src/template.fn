@@ -336,8 +336,8 @@ template_identifier_start(byte) -> byte.is_ascii_letter() | byte.equals('_')
 template_identifier_rest : List(U8) -> Bool
 template_identifier_rest([]) -> True
 template_identifier_rest([byte, *rest]) ->
-  (template_identifier_start(byte) | byte.is_digit())
-    & template_identifier_rest(rest)
+  (template_identifier_start(byte) | byte.is_digit()) &
+    template_identifier_rest(rest)
 
 template_module : (Str, List(TemplateNode)) -> Str
 template_module(name, nodes) -> (

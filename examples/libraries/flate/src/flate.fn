@@ -446,8 +446,8 @@ expect (
 
 expect (
   input = "abracadabra, abracadabra".to_utf8()
-  zlib_decompress(zlib_compress(input, Level.default)) == Ok(input)
-    & gzip_decompress(gzip_compress(input, Level.best)) == Ok(input)
+  zlib_decompress(zlib_compress(input, Level.default)) == Ok(input) &
+    gzip_decompress(gzip_compress(input, Level.best)) == Ok(input)
 )
 
 # zlib's own stream for "a", fixed Huffman, three bytes.

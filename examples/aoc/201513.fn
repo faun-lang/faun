@@ -69,8 +69,8 @@ unspoken(rules) -> (
 # A pair still owed a rule: two different guests, and no line saying how the
 # first feels about the second.
 unheard : ((Str, Str), Set((Str, Str))) -> Bool
-unheard((subject, neighbour), stated) -> subject != neighbour
-  & !stated.contains((subject, neighbour))
+unheard((subject, neighbour), stated) -> subject != neighbour &
+  !stated.contains((subject, neighbour))
 
 opinions : List(Rule) -> Result(Map((Str, Str), Int), [Unspoken(Str, Str)])
 opinions(rules) -> if unspoken(rules) is [(subject, neighbour), *] then Err(Unspoken(subject, neighbour))

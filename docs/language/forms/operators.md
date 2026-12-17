@@ -50,8 +50,6 @@ the operator. It is an ordinary call, and evaluates both arguments first.
 
 Because the right side may not run:
 
-- `?` on the right of `&` or `|` is rejected, since it would return early
-  from a side that may not be evaluated.
 - A `!` call there is rejected, since a skipped effect would be silent
   ([effects](effects.md)).
 - A name that a test on the left binds is in scope on the right of `&`:
@@ -59,7 +57,13 @@ Because the right side may not run:
 - A `File` that a test there destructures counts as consumed on one branch
   and kept on the other, and is rejected.
 
-For any other type an operator's right side is an argument like any other.
+For any other type an operator's right side is an argument like any other,
+evaluated before the call.
+
+`?` on the right of `&` or `|` is rejected for every type, since on `Bool`
+it would return early from a side that may not run, and the parser, which
+rejects it, does not know the types. So `parse(a) | parse(b)?` is rejected
+too: bind the value with `?` on a line of its own.
 
 ## Shifts
 
@@ -94,7 +98,7 @@ these conventions:
 The [grammar](../../../crates/syntax/src/grammar.ebnf) states the levels.
 Loosest first: `|`, `&`, `is`, the comparisons, the shifts, `+` and `-`,
 then `*`, `/` and `%`, then the prefixes, then calls, `.member` and `?`.
-Each level is left-associative, except the shifts.
+Each level is left-associative, except the comparisons and the shifts.
 
 - **A condition needs no parentheses and a mask does.** `x == 3 & y == 5`
   reads as written. `(b & mask) == mask` needs its parentheses: without
@@ -107,11 +111,16 @@ Each level is left-associative, except the shifts.
   `x << 3 == y` is `(x << 3) == y`. Beside arithmetic, `&`, `|`, `^` or
   another shift it is rejected: `(op >> 5) & mask`, `(hi << 8) | lo`.
 - **A prefix takes the whole call after it:** `-x.abs()` is `-(x.abs())`.
+- **A comparison is not compared again.** `a == b == c` and `a < b < c` are
+  rejected, and the help offers both groupings, `(a == b) == c` and `a ==
+  (b == c)`. One that chains is a `Bool` compared with a value, which C
+  reads one way and mathematics another.
 - **A test is not tested again or compared:** `x is A is B` and `x is 3 ==
   y` are rejected.
 
-A line that begins with an infix operator continues the line before it, so
-a long condition may break before its `&`.
+A line ending with an infix operator goes on with the next, so a long
+condition breaks after its `&` ([syntax](syntax.md)). A line beginning
+with one is rejected.
 
 ## Rationale
 
@@ -317,6 +326,13 @@ domain. A named method says what it does.
   `&` before `|`.
 - **2026-11-21:** `<<` and `>>` became operators, where shifts had been
   named methods only.
+- **2026-12-17:** the comparisons stopped chaining. Before, `1 == 1 ==
+  True` was `(1 == 1) == True`.
+- **2026-12-17:** a line stopped going on past an operator beginning the
+  next line. Only one ending a line carries it on.
+- **2026-12-17:** this note states that `?` on the right of `&` or `|` is
+  rejected for every type. It always was, and the note said so only of
+  `Bool`.
 
 ## Related
 

@@ -75,11 +75,11 @@ fn chunk_limit_only_bounds_new_reads() {
           (after_header, header) = after_version.next_line!()
           (after_body, body) = after_header.next_chunk!(2)
           (_, ended) = after_body.next_chunk!(2)
-          valid = empty == Ok(Data([]))
-            & version == Ok(Data("v1".to_utf8()))
-            & header == Ok(Line("header".to_utf8()))
-            & body == Ok(Data("payload".to_utf8()))
-            & ended == Ok(End)
+          valid = empty == Ok(Data([])) &
+            version == Ok(Data("v1".to_utf8())) &
+            header == Ok(Line("header".to_utf8())) &
+            body == Ok(Data("payload".to_utf8())) &
+            ended == Ok(End)
           host.exit!(if valid then 0 else 1)
         )"#,
     );

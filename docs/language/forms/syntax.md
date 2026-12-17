@@ -38,6 +38,21 @@ Space never chooses between two readings. A prefix `-` or `!` and a rest's
 both sides alike, so `[a -b]`, `x -3` and `a *b` are rejected and not read
 one way.
 
+A line goes on past an infix operator at its end, and never past one
+beginning the next line. So a long condition breaks after its `&`:
+
+```ruby
+within : (Nat, Nat) -> Bool
+within(total, limit) -> total > 0 &
+  total < limit
+
+expect within(3, 5)
+```
+
+A line beginning `-x` negates, and one beginning `- x` or `& x` is
+rejected, so neither the space after a `-` nor the line above decides what
+a line beginning with an operator means.
+
 A token with several readings is decided by its position or the next
 token. `(` is a call where it touches an operand. `|` is a lambda's bar
 only where an argument begins. Every construct puts a word between its
@@ -215,6 +230,9 @@ else return 0`.
   what `-`, `*` and `|` were.
 - **2026-10-09:** a prefix `-` or `!` and a rest's `*` must touch what they
   take, and an infix operator is spaced alike on both sides.
+- **2026-12-17:** only an infix operator at a line's end carries the line
+  on. Before, a line beginning with one also continued the line above, and
+  a line beginning `- x` continued it where one beginning `-x` did not.
 
 ## Related
 

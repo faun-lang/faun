@@ -79,12 +79,12 @@ f(x, y) -> (x >> 5) & 7 == y
           (number))))))
 
 ========================================
-A spaced minus carries a line on; a held one begins a line
+A minus ending a line carries it on; one beginning a line negates
 ========================================
 
 f(x, y) -> (
-  a = x
-    - y
+  a = x -
+    y
   b = x
   -y
 )

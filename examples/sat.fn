@@ -126,8 +126,8 @@ expect solve(australia).map_ok(|model| satisfies(model, australia)) == Ok(True)
 
 # (1 or 2) and (not 1 or 2) and (not 2 or 3): 2 and 3 must hold.
 expect solve([[Yes(1), Yes(2)], [Not(1), Yes(2)], [Not(2), Yes(3)]])
-  .map_ok(|model| model.contains(Yes(2)) & model.contains(Yes(3)))
-  == Ok(True)
+  .map_ok(|model| model.contains(Yes(2)) & model.contains(Yes(3))) ==
+  Ok(True)
 
 expect solve([[Yes(1)], [Not(1)]]) == Err(Unsat)
 
@@ -145,8 +145,8 @@ expect models(australia, []).len() == 18
 expect solve(List.range(40).map(|n| [Yes(n), Not(n)])).is_ok()
 
 # Whether there is a model at all stops at the first too.
-expect satisfiable(australia) & satisfiable(List.range(40).map(|n| [Yes(n), Not(n)]))
-  & !satisfiable(colouring([1, 2, 3], pairs([1, 2, 3]), [Red, Green]))
+expect satisfiable(australia) & satisfiable(List.range(40).map(|n| [Yes(n), Not(n)])) &
+  !satisfiable(colouring([1, 2, 3], pairs([1, 2, 3]), [Red, Green]))
 
 app : {args: List(List(U8))} -> Str
 app(_) -> solve(australia).map_ok(legend).ok_or("no colouring")
