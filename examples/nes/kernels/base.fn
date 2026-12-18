@@ -3,6 +3,5 @@ seed(False) -> 0
 
 main!(host) -> (
   host.ppu.wait_frame!()
-  held = host.pad.read!()
-  host.exit!(seed(held.a()))
+  host.exit!(seed(host.pad.read!().a()))
 )

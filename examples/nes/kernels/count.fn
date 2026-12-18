@@ -11,7 +11,6 @@ seed(False) -> 0
 
 main!(host) -> (
   host.ppu.wait_frame!()
-  held = host.pad.read!()
-  limit = 201 + seed(held.a())
+  limit = 201 + seed(host.pad.read!().a())
   host.exit!(U8.wrap(rounds(200, limit, 0)))
 )

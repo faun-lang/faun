@@ -53,15 +53,13 @@ Host : {
   # Unpaired UTF-16 surrogates in the Windows command line become U+FFFD.
   args! : Host => List(List(U8))
   args!(_) -> (
-    command = units_from!(0, [])
-    arguments(command)
+    arguments(units_from!(0, []))
   )
 
   # `text` on standard output, all of it.
   print! : (Host, Str) => Result({}, WriteError)
   print!(host, text) -> (
-    wrote = host.stdout.write_all!(text.to_utf8())
-    wrote.map_ok(|_| {})
+    host.stdout.write_all!(text.to_utf8()).map_ok(|_| {})
   )
 
   # `text` and a line's end on standard output.
@@ -81,8 +79,7 @@ Host : {
   run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
   run!(host, app) -> (
     args = host.args!()
-    status = finish!(host.stdout, app({args: args}))
-    host.exit!(status)
+    host.exit!(finish!(host.stdout, app({args: args})))
   )
 
   # The same, having read standard input to its end first, passed to `app`
@@ -93,8 +90,7 @@ Host : {
   run_stdin!(host, app) -> (
     args = host.args!()
     input = host.stdin.read_to_end!()
-    status = serve_stdin!(host.stdout, host.stderr, input, args, app)
-    host.exit!(status)
+    host.exit!(serve_stdin!(host.stdout, host.stderr, input, args, app))
   )
 )
 

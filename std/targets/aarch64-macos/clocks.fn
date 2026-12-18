@@ -18,8 +18,7 @@ monotonic = 1
 WallClock : [WallClock].(
   now! : WallClock => Timestamp
   now!(_) -> (
-    nanoseconds = clock!(wall)
-    Timestamp.of_unix_nanos(Int.of_nat(nanoseconds.to_nat()))
+    Timestamp.of_unix_nanos(Int.of_nat(clock!(wall).to_nat()))
   )
 )
 
@@ -28,8 +27,7 @@ Monotonic : [Monotonic].(
   # The moment it is now, never earlier than one read before it.
   now! : Monotonic => Instant
   now!(_) -> (
-    nanoseconds = clock!(monotonic)
-    Instant(nanoseconds)
+    Instant(clock!(monotonic))
   )
 
   # Sleep until it is `deadline`: never waking before it, and at once
@@ -44,8 +42,7 @@ Monotonic : [Monotonic].(
   sleep! : (Monotonic, Duration) => {}
   sleep!(_, duration) if duration <= Duration.zero then {}
   sleep!(clock, duration) -> (
-    now = clock.now!()
-    clock.sleep_until!(now.plus(duration))
+    clock.sleep_until!(clock.now!().plus(duration))
   )
 )
 
@@ -54,8 +51,7 @@ Monotonic : [Monotonic].(
 # absolute, that adds no time.
 sleeping! : U64 => {}
 sleeping!(deadline) -> (
-  answer = sleep!(monotonic, deadline)
-  woke!(deadline, outcome(answer))
+  woke!(deadline, outcome(sleep!(monotonic, deadline)))
 )
 
 woke! : (U64, Result(Nat, Nat)) => {}
