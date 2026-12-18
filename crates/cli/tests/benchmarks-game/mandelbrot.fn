@@ -69,7 +69,7 @@ drawn!(host, y, n) -> (
 main! : Host => []
 main!(host) -> (
   args = host.args!()
-  args.get(1).and_then(Str.from_ascii).and_then(Nat.from_str) is Ok(n) else return host.exit!(2)
+  args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
   host.print!("P4\n${n} ${n}\n")
   _ = drawn!(host, 0, n)
   host.exit!(0)

@@ -32,7 +32,7 @@ fn builds_past_loop_that_never_leaves() {
                 "import std.host {{Host}}\n\n\
                  main! : Host => []\n\
                  main!(host) -> (\n  \
-                 args = host.args!()\n  n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(7)\n  \
+                 args = host.args!()\n  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)\n  \
                  v = {guarded}\n  \
                  host.println!(\"${{v}}\")\n  \
                  host.exit!(0)\n\

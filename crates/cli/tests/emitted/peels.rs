@@ -21,7 +21,7 @@ const STRIKE: &str = "
 
   main!(host) -> (
     args = host.args!()
-    length = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(19)
+    length = Nat.from_utf8(args.get(1).ok_or([])).ok_or(19)
     bytes = List.repeat(0, length)
     host.stdout.write_all!(strike(bytes, 0, 3)) is Ok(_) else return host.exit!(2)
     host.exit!(0)
@@ -74,7 +74,7 @@ fn guarded_replacement_does_not_recheck_the_store_index() {
 fn a_heap_natural_can_still_truncate_to_the_list_length() {
     let source = TAKE.replace(
         "args.get(2).ok_or([]).first().ok_or(0).to_nat()",
-        "Str.from_ascii(args.get(2).ok_or([])).and_then(Nat.from_str).ok_or(0)",
+        "Nat.from_utf8(args.get(2).ok_or([])).ok_or(0)",
     );
     let package = Package::new("take-big-count", &source);
     let ran = faun(

@@ -76,8 +76,8 @@ configure(_) -> Err(usage)
 
 settings : (List(U8), List(U8)) -> Result(Settings, Str)
 settings(seed, rounds) -> (
-  seed_nat = Str.from_ascii(seed).and_then(Nat.from_str).err_as(usage)?
-  rounds_nat = Str.from_ascii(rounds).and_then(Nat.from_str).err_as(usage)?
+  seed_nat = Nat.from_utf8(seed).err_as(usage)?
+  rounds_nat = Nat.from_utf8(rounds).err_as(usage)?
   Ok({seed: seed_nat, rounds: rounds_nat})
 )
 

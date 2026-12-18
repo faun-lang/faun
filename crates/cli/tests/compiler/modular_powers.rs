@@ -115,7 +115,7 @@ fn powers_modulo(m: u128) -> Package {
              main!(host) -> (\n  \
              args = host.args!()\n  \
              args.drop(1).each!(|arg| (\n    \
-             n = Str.from_ascii(arg).and_then(Nat.from_str).ok_or(0)\n    \
+             n = Nat.from_utf8(arg).ok_or(0)\n    \
              e = n % 97\n    \
              host.println!(\"${{n.pow(e % 4) % {m}}} ${{n.pow(3) % {m}}} \
              ${{3.pow(e) % {m}}} ${{(n.pow(e) % {m}).pow(2) % {m}}}\")\n  \

@@ -155,7 +155,7 @@ fn deep_chain_is_given_up_in_no_stack() {
         main! : Host => []
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(7)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
           t = List.range(n).fold(A0, |a, x| B0(x, a))
           top = (t is (
             B0(k, _) then k

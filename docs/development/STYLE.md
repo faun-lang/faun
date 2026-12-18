@@ -124,6 +124,14 @@ choosing a particular way to lose information:
 - **`T.from_x(x) -> Result(T, …)`** builds a `T` from an `x` where one
   fits exactly: `U8.from_nat`, `F64.from_nat`. Use it when a value must
   fit. It returns an `Err` that says why, and does not wrap or round.
+- **`T.from_utf8(bytes)` is the `T` that the UTF-8 text in `bytes`
+  spells:** for `Str` the text itself, for a number the value its digits
+  spell, as `Nat.from_utf8` and `U16.from_utf8` read them. It is one
+  conversion from one source, the same as `from_str` from a `Str`, and
+  `from_str(s)` is `from_utf8(s.to_utf8())`. Program input,
+  `host.args!()` and stdin, is bytes, so `from_utf8` is the direct path
+  from it to a value. `Str.from_ascii` stays beside `Str.from_utf8` for
+  text that must be ASCII.
 - **`t.to_x() -> X`** is an `X` from a `t`: `to_nat`, `to_int`. On an
   `X` it returns the value unchanged, as `to_nat` on a `Nat` does. A new
   numeric `to_*` preserves the numeric value.
@@ -409,9 +417,14 @@ undone. Do not reopen one without new evidence.
   `round_of_` rounds, `from_` checks, `wrap` reduces and `to_` keeps the
   value ([conversions](#conversions)). Each rule replaced a name that hid
   a loss: `U8.of_nat` wrapped until 2026-12-15, the floats' `of_nat`
-  rounded until 12-16, and on 12-18 `Duration.to_secs` rounded,
-  `Timestamp.unix_secs` floored and `Nat.from_utf8` read digits where
-  `Str.from_utf8` decodes text. All were renamed or removed.
+  rounded until 12-16, and on 12-18 `Duration.to_secs` rounded and
+  `Timestamp.unix_secs` floored. Both were removed.
+  `Nat.from_utf8` stays beside `Str.from_utf8`: each returns what the
+  UTF-8 text in its bytes spells, a number's value or the text itself, so
+  the name means one thing. The numbers' `from_utf8` was removed on
+  2026-12-18 as reading digits where `Str.from_utf8` decodes text, and
+  restored the same day, since program input is bytes and a number read
+  from it otherwise took two conversions.
   `Map.of_list` stays an `of_`: it inserts each pair in order, so a later
   value for a key replaces an earlier one, as `insert` does, and nothing
   about that is a loss the name hides (decided 2026-12-18).
@@ -449,3 +462,8 @@ undone. Do not reopen one without new evidence.
   text no standard names.
 - **2026-12-18:** `Nat` and `Int` had `of_u8` through `of_u64`, each a
   duplicate of the word's own `to_nat` or `to_int`. They were removed.
+- **2026-12-18:** `Nat`, `Int` and the words' `from_utf8` were removed,
+  so a number in the program's input was read as
+  `Str.from_ascii(bytes).and_then(Nat.from_str)`. They were restored the
+  same day, with the rule that `T.from_utf8(bytes)` is the `T` the UTF-8
+  text in `bytes` spells, for a number as for `Str`.

@@ -47,7 +47,7 @@ fn fill_and_sum() {
 
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           filled = fill(List.repeat(0, n), 0, U8.wrap(n))
           printed = host.println!("${total(filled, 0, 0)} ${filled.get(n - 1).ok_or(0)}")
           host.exit!(0)
@@ -77,7 +77,7 @@ fn count_to_limit() {
 
         main!(host) -> (
           args = host.args!()
-          limit = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          limit = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           printed = host.println!("${rounds(3, U8.wrap(limit), 0)}")
           host.exit!(0)
         )"#,
@@ -100,7 +100,7 @@ fn multiply_by_constant() {
 
         main!(host) -> (
           args = host.args!()
-          x = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          x = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           printed = host.println!("${mix(U8.wrap(x))}")
           host.exit!(0)
         )"#,
@@ -135,7 +135,7 @@ fn move_records_in_place() {
 
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           things = frames(made(0, n, []), 5)
           printed = host.println!("${things.fold(0, |sum, thing| sum + thing.x + thing.y + thing.dx)}")
           host.exit!(0)
@@ -165,7 +165,7 @@ fn count_to_known_length() {
 
         main!(host) -> (
           args = host.args!()
-          seed = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          seed = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           filled = fill(List.repeat(0, {length}), 0, U8.wrap(seed))
           low = U8.wrap(total(filled, 0, 0))
           printed = host.println!("${{total(filled, 0, 1)}} ${{low}} ${{filled.get({length} - 1).ok_or(0)}}")
@@ -212,7 +212,7 @@ const SEVERAL_VALUES: &str = r#"import std {Succ}
 
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           (a, b) = pair(n)
           f = four(n)
           g = five(n)
@@ -260,7 +260,7 @@ fn bounce_records_off_walls() {
 
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           things = frames(made(0, []), n)
           printed = host.println!("${things.fold(0, |sum, thing| sum * 3 + thing.x + thing.y * 5 + thing.dx * 7 + thing.dy * 11)}")
           host.exit!(0)
@@ -292,7 +292,7 @@ fn shift_pair() {
 
         main!(host) -> (
           args = host.args!()
-          x = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          x = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           printed = host.println!("${mix(U16.wrap(x))}")
           host.exit!(0)
         )"#,
@@ -320,7 +320,7 @@ fn search_stops_at_match() {
 
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           bytes = fill(List.repeat(0, n), 0)
           printed = host.println!("${find(bytes, 0, 0)} ${find(bytes, 0, 7)} ${find(bytes, 0, 249)} ${find(bytes, 0, 3)} ${find(bytes, 1, 0)}")
           host.exit!(0)
@@ -348,7 +348,7 @@ fn step_records_of_pairs() {
 
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           things = frames(made(0, n, []), 7)
           printed = host.println!("${things.fold(0, |sum, thing| sum.xor(thing.at).xor(thing.by * 3))}")
           host.exit!(0)
@@ -375,7 +375,7 @@ fn count_byte_down() {
 
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           start = U8.wrap(n)
           printed = host.println!("${down(start, 0)} ${back(1, 7, start)} ${back(3, 200, start)} ${start - 1}")
           host.exit!(0)

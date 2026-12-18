@@ -16,7 +16,7 @@ const FOUND: &str = r#"
 
     main!(host) -> (
       args = host.args!()
-      n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(7)
+      n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
       v125 = List.repeat(False, 0).is_empty()
       v140 = (
         b143 = U8.wrap(2)

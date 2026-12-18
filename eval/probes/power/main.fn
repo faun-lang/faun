@@ -13,7 +13,7 @@ walk(Succ(left), x, k, sum) -> walk(left, (x * 5 + 1) % 16777216, k, sum + x % 2
 main! : Host => []
 main!(host) -> (
   args = host.args!()
-  n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(1000)
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
   args = host.args!()
   k = args.len() + 9
   host.println!("${walk(n, 1, k, 0)}")
