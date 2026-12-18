@@ -145,11 +145,10 @@ U8 : Nat.(
   expect '1'.to_ascii_upper() == '1'
 
   # Computes the bitwise and of two words, setting each bit that both have.
-  #
-  # Two words' bits make a word, so the remainder in its clause changes nothing
-  # and costs nothing. It says the result is a word even where a word's range is
-  # still being evaluated around a loop.
   and : (U8, U8) -> U8
+  # Two words' bits make a word, so the remainder in the clause changes
+  # nothing and costs nothing. It says the result is a word even where a word's
+  # range is still being evaluated around a loop.
   and(U8(a), U8(b)) -> U8((a & b) % 256)
   expect (U8.wrap(12) & 10) == 8
 
@@ -214,10 +213,9 @@ U8 : Nat.(
   expect U8.wrap(5).rotate_right(8) == 5
 
   # Counts the set bits.
-  #
-  # They are counted in place a pair, then a nibble at a time: Hacker's
-  # Delight's count, with no loop.
   count_ones : U8 -> Nat
+  # Counted in place a pair, then a nibble at a time: Hacker's Delight's
+  # count, with no loop.
   count_ones(word) -> (
     pairs = word - (word.shift_right(1) & 0x55)
     nibbles = (pairs & 0x33) + (pairs.shift_right(2) & 0x33)
@@ -243,8 +241,7 @@ U8 : Nat.(
 
   # Counts the clear bits above the highest set bit.
   #
-  # Zero has no bit set, so it gives 8, the width. The highest set bit is copied
-  # into every place below it, and the set bits then counted.
+  # Zero has no bit set, so it gives 8, the width.
   leading_zeros : U8 -> Nat
   leading_zeros(word) -> (
     pairs = word | word.shift_right(1)

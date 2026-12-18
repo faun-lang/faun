@@ -3,9 +3,9 @@ error: this call cannot pass a function
    |
 1  | all(functions) -> functions.map(|f| f(1))
    |                   ^^^^^^^^^^^^^^^^^^^^^^^
-  ::: std/list.fn:83:31
+  ::: std/list.fn:73:31
    |
-83 |   map([head, *tail], f) -> [f(head), *map(tail, f)]
+73 |   map([head, *tail], f) -> [f(head), *map(tail, f)]
    |                               ---- the function is used as a value here
    |
    = note: a function can only be called or passed as an argument

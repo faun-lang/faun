@@ -1,5 +1,5 @@
-# Permutations, combinations and Cartesian products of lists, as Python's
-# `itertools` has them. Import what you need:
+# Permutations, combinations and Cartesian products of lists. Import what
+# you need:
 #
 #   import std.combinatorics {combinations2, permutations}
 #
