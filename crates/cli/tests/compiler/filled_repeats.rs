@@ -1,5 +1,6 @@
 //! A value repeated onto an empty list, as `List.repeat` does, is one fresh
-//! buffer and one fill, for an element of one byte.
+//! buffer and one fill, for an element of one byte or for a wider one that
+//! is zero.
 
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, Ran, faun};
@@ -11,7 +12,8 @@ main!(host) -> (
   count = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
   flags = List.repeat(True, count).set(1, False)
   bytes = List.repeat(U8.wrap(7), count + 1)
-  host.println!("${flags.count(|flag| flag)} ${bytes.fold(0, |sum, byte| sum + byte.to_nat())}")
+  words = List.repeat(U64.zero, count + 2).set(0, U64.wrap(count))
+  host.println!("${flags.count(|flag| flag)} ${bytes.fold(0, |sum, byte| sum + byte.to_nat())} ${words.fold(0, |sum, word| sum + word.to_nat())} ${words.len()}")
   host.exit!(0)
 )
 "#;
@@ -21,9 +23,10 @@ fn repeats_alike_on_every_target() {
     let package = Package::new("repeated", REPEATED);
     for count in [0u64, 1, 2, 300] {
         let expected = format!(
-            "{} {}",
+            "{} {} {count} {}",
             count.saturating_sub(u64::from(count > 1)),
-            7 * (count + 1)
+            7 * (count + 1),
+            count + 2
         );
         for target in MACHINES {
             let Ran {
@@ -49,6 +52,40 @@ fn repeats_alike_on_every_target() {
 fn fills_a_repeated_byte() {
     let emitted = Emitted::of(Stage::Claims, REPEATED);
     assert!(emitted.count(Pattern::BufferRepeat) > 0);
+}
+
+/// A zero word is every byte zero, which a fill writes.
+#[test]
+fn fills_repeated_zero_words() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        r#"
+        main!(host) -> (
+          args = host.args!()
+          count = args.len() * 1000
+          host.println!("${List.repeat(U64.zero, count).set(3, U64.wrap(count)).fold(0, |sum, n| sum + n.to_nat())}")
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert!(emitted.count(Pattern::BufferRepeat) > 0);
+}
+
+/// A word that is not zero has bytes a single fill cannot write.
+#[test]
+fn pushes_a_repeated_word_that_is_not_zero() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        r#"
+        main!(host) -> (
+          args = host.args!()
+          count = args.len() * 1000
+          host.println!("${List.repeat(U64.wrap(257), count).fold(0, |sum, n| sum + n.to_nat())}")
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert_eq!(emitted.count(Pattern::BufferRepeat), 0);
 }
 
 /// A natural takes a word, which a byte fill does not write.
