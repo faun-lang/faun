@@ -218,6 +218,11 @@ code assigns: `total = xs.fold(total, |t, x| t + x)`.
 
 - **2026-10-02:** values replaced definitions of no parameters, `pi() ->
   3.14159`.
+- **2026-12-14:** a lambda came to be bound to a name in a body,
+  `scaled = |v| v * 2 + k`, and called or passed by it. It cannot call
+  itself.
+- **2026-12-14:** a lambda's parameter came to name the whole value it
+  destructures, `|f is Finder(s)|`, as a clause's parameter could.
 - **2026-12-16:** a section without parentheses, `.len`, stopped calling a
   method of one parameter, and reads only a field.
 

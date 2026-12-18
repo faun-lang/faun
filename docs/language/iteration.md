@@ -14,8 +14,8 @@ the rest. The walks of the
 [graph library](../../examples/libraries/graph/src/) are
 written this way.
 
-- **A call whose result is its caller's runs in constant stack** on every
-  target, so a walk of any length does, through one function or several
+- **A call whose result is its caller's replaces its caller** on every
+  target, so a walk of any length runs, through one function or several
   handing it to each other ([computation](computation.md) says which calls
   these are).
 - **A list with one owner grows at either end in place.** A worklist reads

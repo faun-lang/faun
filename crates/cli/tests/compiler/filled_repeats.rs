@@ -9,7 +9,7 @@ use crate::support::{MACHINES, Package, Ran, faun};
 const REPEATED: &str = r#"
 main!(host) -> (
   args = host.args!()
-  count = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
+  count = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
   flags = List.repeat(True, count).set(1, False)
   bytes = List.repeat(U8.wrap(7), count + 1)
   words = List.repeat(U64.zero, count + 2).set(0, U64.wrap(count))

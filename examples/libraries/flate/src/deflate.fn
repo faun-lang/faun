@@ -387,8 +387,8 @@ stored(written, input, start, end, last) -> (
   size = (end - start).min(65535)
   final = last & start + size >= end
   {out, *} = aligned(put(written, if final then 1 else 0, 3))
-  (a, b) = U16.wrap(size).le_bytes()
-  (c, d) = (!U16.wrap(size)).le_bytes()
+  (a, b) = U16.wrap(size).to_le_bytes()
+  (c, d) = (!U16.wrap(size)).to_le_bytes()
   block_written = {out: out.concat([a, b, c, d]).concat(input.drop(start).take(size)), bits: 0, count: 0}
   if start + size >= end then block_written else stored(block_written, input, start + size, end, last)
 )

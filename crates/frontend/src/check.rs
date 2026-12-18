@@ -54,11 +54,10 @@ pub(crate) const NUMERAL_NOTE: &str = "a numeral is a `Nat`, `Int`, `U8`, `U16`,
 
 pub(crate) const DECIMAL_NOTE: &str = "a numeral with a decimal point is an `F32` or an `F64`";
 
-/// The name `inspect` replaced, so a call or a declaration of it is told what to write.
-pub(crate) const RETIRED_TO_STR: &str = "to_str";
+/// A name a reader may expect for `inspect`, so a call or a declaration of it is pointed there.
+pub(crate) const TO_STR: &str = "to_str";
 
-pub(crate) const TO_STR_NOTE: &str =
-    "`to_str` is now `inspect`, which writes a value as source does, a `Str` in quotes";
+pub(crate) const TO_STR_NOTE: &str = "`inspect` writes a value as source does, a `Str` in quotes";
 
 pub(crate) const TO_STR_HELP: &str =
     "call `inspect()`, or splice the value into a string to insert its text: `\"${…}\"`";

@@ -3,7 +3,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use crate::check::{RETIRED_TO_STR, TO_STR_NOTE};
+use crate::check::{TO_STR, TO_STR_NOTE};
 use crate::declarations as n;
 use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
@@ -40,7 +40,7 @@ fn externals(
         .map_or_else(crate::ast::Span::default, |signature| signature.span);
     let name = symbols.spelling(function.name);
     let error = PassError::at(function.module, span, format!("`{name}` needs a clause"));
-    if let Some((_, RETIRED_TO_STR)) = name.rsplit_once('.') {
+    if let Some((_, TO_STR)) = name.rsplit_once('.') {
         return Err(error
             .note(TO_STR_NOTE)
             .help("rename it `inspect`, which the compiler derives"));

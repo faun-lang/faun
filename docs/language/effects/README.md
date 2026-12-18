@@ -316,8 +316,9 @@ unpaired UTF-16 surrogates with U+FFFD.
 
 `run!` and `run_stdin!` pass those byte lists to the application. Programs
 that need text call `Str.from_utf8` and handle its error. Decimal digits and
-the minus sign are ASCII, so `Nat.from_utf8` and `Int.from_utf8` can
-validate and parse them in one pass.
+the minus sign are ASCII, so a number is read with `Str.from_ascii` and then
+`Nat.from_str` or `Int.from_str`:
+`Str.from_ascii(bytes).and_then(Nat.from_str)`.
 
 History. The arguments used to be validated as text on first read, and the
 program exited with status 1 if any was malformed. Until 2026-12-17 they
@@ -583,7 +584,8 @@ The [`poller`](../../../examples/libraries/poller/README.md)
 is built, as an ordinary library. The host, on x86-64 Linux and Apple
 Silicon macOS, has only a watcher, which is given sockets to watch and reports
 which are ready, over `epoll` or `kqueue`. A program's loop is one function
-that calls itself last, which runs in constant stack. Faun has no async, no
+that calls itself last, which replaces itself, so it runs for as long as
+the program does. Faun has no async, no
 threads and no effectful callbacks.
 
 ### Why are sources operations, and events completions?

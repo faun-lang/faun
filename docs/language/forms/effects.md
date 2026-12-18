@@ -98,9 +98,11 @@ every path, by closing it or by returning it.
 
 ## Open questions
 
-- **FFI.** How a program reaches a C library.
-  [Bindings](../effects/README.md#bindings-to-c-libraries) sketches wrapping one behind a
-  Faun-native host module, with no pointers in the language.
+- **FFI.** How a program reaches a C library. Nothing is built.
+  [Bindings](../effects/README.md#bindings-to-c-libraries) sketches the
+  direction: a binding is trusted code in a target, generated from a small
+  annotation beside a C header, and Faun source sees no C declaration,
+  pointer or calling convention.
 - **Concurrency.** Nothing is built. The direction is that only a value,
   or a resource passed whole, crosses between pieces running at once, so
   there is no shared variable and no lock. Pure work on other cores would

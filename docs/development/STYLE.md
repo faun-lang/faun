@@ -141,8 +141,9 @@ choosing a particular way to lose information:
   value as Faun source writes it, a `Str` in quotes, and is how a value
   prints itself: a splice inserts a `Str` as it is and any other value as
   its `inspect()`. Text in another format is named for the format:
-  `to_rfc3339`, `to_hex`, `encode`, `message` for an error described in
-  words, or `to_text` where no standard names it.
+  `Timestamp.to_rfc3339`, `Str.hex` for bytes as hexadecimal digits,
+  `message` for an error described in words, or `to_text` where no
+  standard names it.
 
 ### A conversion is an interface
 
@@ -325,9 +326,91 @@ results and contents lists show; the rest is detail.
 - **Examples are `expect` lines,** not prose. Give typical use and each
   edge case the detail names.
 
+A diagnostic describes the language as it is, never its history. It says
+what to write now, not what a name was before.
+
 A library's README says what the library is for and why it is shaped as
 it is. Keep API listings, usage examples and measurements out of it: the
 `expect` lines are those.
+
+## What the language promises
+
+The language promises nothing about running time, memory use or
+complexity. It promises meaning: `&` and `|` skip their right side, which
+decides whether an effect runs and whether a recursion ends, and a call in
+tail position replaces its caller, which decides whether a recursion of any
+depth runs ([computation](../language/computation.md)). So a library
+offers no second spelling of a function only to promise speed, and its
+docs make no claim about cost.
+
+## Settled decisions
+
+Each entry is a decision that was tried the other way, and why that was
+undone. Do not reopen one without new evidence.
+
+- **No loops; walks are recursion and folds.** One way to iterate.
+  `for`, `while`, `continue` and `break` were added from 2026-10-04 to
+  10-14 and removed on 11-10: recursion wrote the same programs as short,
+  read better wherever a walk destructures, and loops cost six keywords
+  and some 1,700 lines of name resolution
+  ([iteration](../language/iteration.md)).
+- **No `fold_until`.** A fold stops early where the compiler can make it,
+  and nothing promises that it does. `List.fold_until`, added 2026-11-10
+  with the removal of loops, was a second way to fold whose only advantage
+  was that promise. It was removed on 12-18.
+- **No `Str.slice`.** A position in text does not say whether it counts
+  bytes, scalars or graphemes. `Str.slice`, added 2026-11-11, counted
+  bytes without saying so, and its fallback to empty text hid a bug in an
+  example. It was removed on 11-26. Split at a separator, drop a known
+  prefix, or work on `to_utf8`'s bytes
+  ([strings](../language/values/strings.md#why-is-there-no-positional-slice)).
+- **`return` is never a condition's result.** An early return has one
+  spelling, at the start of a line, so no value hides control flow. A
+  value's `if` gained `return` on 2026-12-07, and it was removed with the
+  arm's form on 12-08: nothing but the examples showing it used it
+  ([pattern matching](../language/forms/pattern-matching.md#why-is-return-not-a-conditions-result)).
+- **A value's text as source is `inspect`, not `to_str`.** `t.to_t()`
+  returns its receiver unchanged, and `Str.to_str` quoted it from
+  2026-11-05. It was renamed on 12-18, and a `to_str` that wrote a format
+  was named for the format.
+- **`Nat` and `Int` have no `of_u*`.** A word's `to_nat` and `to_int`
+  already return its value. `Nat.of_u8` through `of_u64` were added on
+  2026-12-15 and `Int`'s on 12-16, and both were removed on 12-18 as
+  duplicates.
+- **An update copies only a record.** `{count: n, *p}` on a wrapper `p`
+  took the constructor off silently, a conversion the language makes
+  nowhere else. From 2026-12-14 an update of a lambda's parameter could do
+  it too; on 12-17 it became an error. Take the record out with a pattern
+  and wrap the update again ([getters and setters](#getters-and-setters)).
+- **A field read never falls back to a method.** `p.count` reads a field
+  and `p.count()` calls a method, so spelling decides. Until 2026-12-16 a
+  read with no field called a method of one parameter, and for part of
+  that day a method won over a field of its name.
+- **Std's docs state no costs.** The compiler chooses how a value is laid
+  out and may compile a call into something else, so claims of running
+  time, algorithm, copying or sharing were often untrue. They were removed
+  on 2026-12-17 ([documentation](#documentation)).
+- **The command line is the effect `host.args!()`.** Whatever comes from
+  outside the program comes through an effect, and a field holds only a
+  capability. The arguments were a method, `host.args()`, then on
+  2026-12-17 briefly a field that `start!` built before `main!`, so the
+  routines reading them passed for pure. The same day they became an
+  effect ([host effects](../language/host-effects.md)).
+- **Effects and `?` share one placement rule.** Each may stand anywhere in
+  an expression except where it might be skipped: the right of `&` or `|`,
+  and a guard. Until 2026-12-18 an effect stood only at the top of a line,
+  a second rule for one question
+  ([effects](../language/forms/effects.md)).
+- **A conversion's name says what it does to the value.** `of_` is exact,
+  `round_of_` rounds, `from_` checks, `wrap` reduces and `to_` keeps the
+  value ([conversions](#conversions)). Each rule replaced a name that hid
+  a loss: `U8.of_nat` wrapped until 2026-12-15, the floats' `of_nat`
+  rounded until 12-16, and on 12-18 `Duration.to_secs` rounded,
+  `Timestamp.unix_secs` floored and `Nat.from_utf8` read digits where
+  `Str.from_utf8` decodes text. All were renamed or removed.
+  `Map.of_list` stays an `of_`: it inserts each pair in order, so a later
+  value for a key replaces an earlier one, as `insert` does, and nothing
+  about that is a loss the name hides (decided 2026-12-18).
 
 ## Open questions
 
