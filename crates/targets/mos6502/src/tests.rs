@@ -214,6 +214,62 @@ fn joins_two_bytes_as_a_pair() {
     assert_eq!(shared::status(&wider), 0);
 }
 
+/// How many of `cases` adding two words, each joined from two bytes
+/// computed before either word, gets wrong.
+fn joined_sum(cases: &[(u64, u64)]) -> Program {
+    let byte = Class::fixed(8);
+    let word = Class::fixed(16);
+    let (mut program, main) = Program::new("main");
+    let check = program.declare(
+        "joined",
+        &[byte, byte, byte, byte, byte, Class::Word],
+        &[Class::Word],
+    );
+    program.define(check, |b, args| {
+        let parts: Vec<ValueId> = (0..4)
+            .map(|at| b.binary_at(byte, Binary::Xor, args[at], args[4]))
+            .collect();
+        let mut words = Vec::new();
+        for pair in parts.chunks(2) {
+            let shifted = b.shift(word, Direction::Up, pair[1], 8);
+            words.push(b.binary_at(word, Binary::Or, pair[0], shifted));
+        }
+        let sum = b.binary_at(Class::Word, Binary::Add, words[0], words[1]);
+        let equal = b.compare(Relation::Equal, sum, args[5]);
+        b.ret(&[equal]);
+    });
+    program.define(main, |b, _| {
+        let mut passed = b.constant(Class::Word, 0);
+        for &(x, y) in cases {
+            let mut args: Vec<ValueId> = [x & 0xFF, x >> 8, y & 0xFF, y >> 8]
+                .into_iter()
+                .map(|part| b.constant(byte, part ^ 0x5A))
+                .collect();
+            args.push(b.constant(byte, 0x5A));
+            args.push(b.constant(Class::Word, x + y));
+            let equal = b.call_one(check, &args);
+            passed = b.binary(Binary::Add, passed, equal);
+        }
+        let count = b.constant(Class::Word, u64::try_from(cases.len()).expect("a few"));
+        let failures = b.binary(Binary::Sub, count, passed);
+        b.ret(&[failures]);
+    });
+    program
+}
+
+#[test]
+fn joins_a_pair_where_its_low_byte_lies() {
+    // lda low; ldx high; sta pair; stx pair + 1
+    let copied = code(&joined_sum(&[(0x1234, 0x0101)]))
+        .windows(8)
+        .any(|bytes| {
+            matches!(bytes, [0xA5, _, 0xA6, _, 0x85, at, 0x86, next] if *next == at.wrapping_add(1))
+        });
+    assert!(!copied, "only the high byte is written");
+    let program = joined_sum(&[(0x1234, 0x0101), (0xFF, 0x01), (0x7FFF, 0x7FFF), (0, 0)]);
+    assert_eq!(shared::status(&program), 0);
+}
+
 /// How many of `cases` adding `x` to whether it is in `64..192`, as the
 /// choice `if x < 64 then 0 else if x < 192 then inside else 0`, gets
 /// wrong.
