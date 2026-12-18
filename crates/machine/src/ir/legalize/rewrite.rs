@@ -1190,12 +1190,15 @@ impl Pass<'_> {
         vec![buffer, front]
     }
 
-    /// A fresh buffer of `count` copies of a one-byte element, as one fill.
+    /// A fresh buffer of `count` copies of an element, as one fill: of a
+    /// one-byte element, or of a wider one that is zero, every byte of which
+    /// is zero.
     fn repeat(
         &self,
         b: &mut Builder,
         count: ValueId,
         fields: &[ValueId],
+        zero: bool,
         (shape, form): (ShapeId, super::ListForm),
     ) -> ValueId {
         let allocate = self
@@ -1204,21 +1207,28 @@ impl Pass<'_> {
             .expect("cell helpers were requested")
             .allocate;
         let packed = self.shapes.packed(shape);
-        assert_eq!(
-            packed.size, 1,
-            "lowering repeats only an element of one byte"
+        assert!(
+            packed.size == 1 || zero,
+            "lowering repeats only an element of one byte, or zero"
         );
-        let stride = b.constant(Class::Word, 1);
+        let stride = b.constant(Class::Word, packed.size);
         let fresh = sequence::allocate(b, allocate, stride, count, self.word_bytes);
-        let zero = b.constant(Class::Word, 0);
-        let first = form.read(b, fresh, packed, zero, self.shapes.header.word_bits());
-        let byte = packed
-            .units
-            .first()
-            .map_or(zero, |unit| unit.value(b, fields));
-        let byte = b.convert(Class::fixed(8), byte);
+        let start = b.constant(Class::Word, 0);
+        let first = form.read(b, fresh, packed, start, self.shapes.header.word_bits());
+        let (bytes, byte) = if packed.size == 1 {
+            let byte = packed
+                .units
+                .first()
+                .map_or(start, |unit| unit.value(b, fields));
+            (count, b.convert(Class::fixed(8), byte))
+        } else {
+            (
+                b.binary(Binary::Mul, count, stride),
+                b.constant(Class::fixed(8), 0),
+            )
+        };
         let fill = crate::ir::block::Block::new(crate::ir::block::BlockKind::Fill);
-        b.block(fill, &[first, count, byte]);
+        b.block(fill, &[first, bytes, byte]);
         fresh
     }
 
@@ -2130,7 +2140,10 @@ impl Pass<'_> {
                 let operands = self.source.values(operands);
                 let count = word(b, v(operands[0]));
                 let fields: Vec<_> = operands[1..].iter().map(|&field| v(field)).collect();
-                self.repeat(b, count, &fields, (shape, self.list_form(results[0])))
+                let zero = operands[1..]
+                    .iter()
+                    .all(|&field| self.source.constant_value(field) == Some(0));
+                self.repeat(b, count, &fields, zero, (shape, self.list_form(results[0])))
             }
             Op::BufferRoom { count, shape } => self.empty_buffer(b, results[0], count, shape),
             Op::BufferAt {
