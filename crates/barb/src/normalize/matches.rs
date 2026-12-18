@@ -848,8 +848,9 @@ impl Rewrite<'_> {
         for at in arms.range() {
             let arm = self.program.terms.arm(at);
             let fields = self.program.fields(arm.ctor).len();
+            let shared = self.shared_fields(scrutinee, arm.ctor, fields);
             let taken: Vec<_> = (0..fields)
-                .map(|at| Atom(Local::at(scope.level + at)))
+                .map(|at| shared[at].unwrap_or_else(|| Atom(Local::at(scope.level + at))))
                 .collect();
             let mut inner = locals.to_vec();
             inner.extend(&taken);
@@ -879,6 +880,67 @@ impl Rewrite<'_> {
         }
         let arms = self.program.terms.store_arms(&found);
         Matched::Rebuilt(Expr::Match(locals[value.0.index()], arms))
+    }
+}
+
+impl Rewrite<'_> {
+    /// For each field of `ctor`, the atom every arm of the match that wrote
+    /// `scrutinee` puts there, where that atom was in scope before the match.
+    /// A record rebuilt in each arm with a field passed through unchanged is
+    /// then read as that field, so work on it before the match and after it
+    /// is seen to be the same work. Arms building another constructor never
+    /// reach `ctor`'s arm and are passed over.
+    fn shared_fields(&self, scrutinee: Atom, ctor: CtorId, fields: usize) -> Vec<Option<Atom>> {
+        let none = vec![None; fields];
+        if fields == 0 || matches!(self.rules, super::Rules::Recognition | super::Rules::Reread) {
+            return none;
+        }
+        let Some(written) = self.wrote(scrutinee) else {
+            return none;
+        };
+        let Expr::Match(..) = self.program.expr(written) else {
+            return none;
+        };
+        let mut shared = None;
+        if !self.leaves_share(written, ctor, scrutinee.0.index(), &mut shared) {
+            return none;
+        }
+        shared.unwrap_or(none)
+    }
+
+    /// Narrow `shared` to the fields each leaf of `expr` building `ctor`
+    /// agrees on, or answer false where a leaf builds what is not known.
+    fn leaves_share(
+        &self,
+        expr: ExprId,
+        ctor: CtorId,
+        level: usize,
+        shared: &mut Option<Vec<Option<Atom>>>,
+    ) -> bool {
+        match self.program.expr(expr) {
+            Expr::Con(built, _) if built != ctor => true,
+            Expr::Con(_, atoms) => {
+                let atoms = self.program.atoms(atoms);
+                let outside = |atom: &Atom| (atom.0.index() < level).then_some(*atom);
+                match shared {
+                    None => *shared = Some(atoms.iter().map(outside).collect()),
+                    Some(agreed) => {
+                        for (field, atom) in agreed.iter_mut().zip(atoms) {
+                            if *field != Some(*atom) {
+                                *field = None;
+                            }
+                        }
+                    }
+                }
+                true
+            }
+            Expr::Match(_, arms) => self
+                .program
+                .arms(arms)
+                .iter()
+                .all(|arm| self.leaves_share(arm.body.tail, ctor, level, shared)),
+            Expr::Atom(_) | Expr::Static(_) | Expr::Call(..) => false,
+        }
     }
 }
 
