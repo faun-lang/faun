@@ -5,7 +5,7 @@ export {Role.*, promotions, role_letter, role_of_letter}
 # A kind of piece, as shakmaty calls it, whichever side it is.
 Role : [Pawn, Knight, Bishop, Rook, Queen, King].(
   equals : (Role, Role) -> Bool
-  to_str : Role -> Str
+  inspect : Role -> Str
 )
 
 # What a pawn may become on the last rank, the strongest first.

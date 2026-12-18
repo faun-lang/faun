@@ -2,7 +2,7 @@ Tree : [Empty, Node(Str, Tree, Tree)]
 
 tree : Nat -> Tree
 tree(0) -> Empty
-tree(n) -> Node(n.to_str(), tree(n - 1), tree(n / 2))
+tree(n) -> Node(n.inspect(), tree(n - 1), tree(n / 2))
 
 bytes : Tree -> Nat
 bytes(Empty) -> 0
@@ -11,6 +11,6 @@ bytes(Node(name, left, right)) -> (if name == "1" then 1 else name.len()) + byte
 main!(host) -> (
   wrote = host.stdout.write!([])
   count = wrote.ok_or(0) + 1
-  host.println!(bytes(tree(count % 8 + 1)).to_str())
+  host.println!(bytes(tree(count % 8 + 1)).inspect())
   host.exit!(0)
 )

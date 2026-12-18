@@ -602,8 +602,8 @@ scientific([], _) -> []
 
 exponent_text : Nat -> List(U8)
 exponent_text(k)
-  if k >= 1001 then Nat.to_str(k - 1001).to_utf8()
-  else Nat.to_str(1001 - k).to_utf8().prepend('-')
+  if k >= 1001 then Nat.inspect(k - 1001).to_utf8()
+  else Nat.inspect(1001 - k).to_utf8().prepend('-')
 
 digit_byte : Nat -> U8
 digit_byte(d) -> U8.wrap(d + '0')
@@ -690,7 +690,7 @@ leading(fmt, mantissa, field) -> (
 
 lead_from : (Nat, Nat, Nat) -> Nat
 lead_from(0, mantissa, unit) -> 1001 - below(mantissa, unit, 1)
-lead_from(whole, _, _) -> 1000 + Nat.to_str(whole).len()
+lead_from(whole, _, _) -> 1000 + Nat.inspect(whole).len()
 
 below : (Nat, Nat, Nat) -> Nat
 below(0, _, j) -> j
@@ -711,7 +711,7 @@ point(bytes) -> ['.', *bytes]
 
 digits_of : (Nat, Nat) -> List(U8)
 digits_of(n, width) -> (
-  digits = Nat.to_str(n).to_utf8()
+  digits = Nat.inspect(n).to_utf8()
   zeros(width - digits.len()).concat(digits)
 )
 

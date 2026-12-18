@@ -121,7 +121,7 @@ fn report_failures(failed: &[Failure<'_>], color: Color) {
                 },
             ) => {
                 diagnostic =
-                    diagnostic.note(format!("`{ty}` has no `to_str`, so neither side is shown"));
+                    diagnostic.note(format!("`{ty}` has no `inspect`, so neither side is shown"));
             }
             None => {}
         }

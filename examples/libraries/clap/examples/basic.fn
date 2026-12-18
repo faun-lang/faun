@@ -23,9 +23,9 @@ Mode : [Fast, Slow].(
   equals(Fast, Fast) -> True
   equals(Slow, Slow) -> True
   equals(_, _) -> False
-  to_str : Mode -> Str
-  to_str(Fast) -> "Fast"
-  to_str(Slow) -> "Slow"
+  inspect : Mode -> Str
+  inspect(Fast) -> "Fast"
+  inspect(Slow) -> "Slow"
 )
 
 parse_args : List(Str) -> Result({verbose: Bool, count: Nat, output: Str,

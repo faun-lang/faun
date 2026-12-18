@@ -53,7 +53,7 @@ fn grown_lists_keep_each_claim_once() {
 
         main!(host) -> (
           args = host.args!()
-          printed = host.println!(rounds(120, 1180591620717411303424 * args.len(), 0).to_str())
+          printed = host.println!(rounds(120, 1180591620717411303424 * args.len(), 0).inspect())
           host.exit!(0)
         )
         ",
@@ -104,7 +104,7 @@ const STRINGS: &str = r#"
 
     main!(host) -> (
       args = host.args!()
-      host.println!(rounds(120 + args.len(), 0).to_str())
+      host.println!(rounds(120 + args.len(), 0).inspect())
       host.exit!(0)
     )
 "#;
@@ -153,7 +153,7 @@ fn list_shared_on_entry_to_an_appending_loop_is_copied() {
           first = grown(base, 1)
           second = grown(base, 2)
           sums = [base.sum(), first.sum(), second.sum(), U32.wrap(first.len() + second.len())]
-          host.println!(sums.map(|sum| sum.to_str()).join(" "))
+          host.println!(sums.map(|sum| sum.inspect()).join(" "))
           host.exit!(0)
         )
         "#,
@@ -189,7 +189,7 @@ const TEXTS: &str = r#"
 
     named : (List(Str), Nat) -> List(Str)
     named(names, 0) -> names
-    named(names, Succ(left)) -> named(names.append(left.to_str()), left)
+    named(names, Succ(left)) -> named(names.append(left.inspect()), left)
 
     weight : List(Str) -> Nat
     weight(words) -> words.fold(0, |sum, each| (sum * 31 + each.len()) % 1000003)
@@ -205,7 +205,7 @@ const TEXTS: &str = r#"
 
     main!(host) -> (
       args = host.args!()
-      host.println!(rounds(20 + args.len(), 0).to_str())
+      host.println!(rounds(20 + args.len(), 0).inspect())
       host.exit!(0)
     )
 "#;

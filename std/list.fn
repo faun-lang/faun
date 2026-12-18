@@ -621,12 +621,12 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1].windows(2) == []
   expect [1, 2].windows(0) == [[], [], []]
 
-  # Returns the list as source writes it, each element by its own `to_str`.
-  to_str : List(a) -> Str where Printable(a)
-  to_str(values) -> "[".concat(values.map(.to_str()).join(", ")).concat("]")
-  expect [1, 2, 3].to_str() == "[1, 2, 3]"
-  expect ["a"].to_str() == "[\"a\"]"
-  expect [].to_str() == "[]"
+  # Returns the list as source writes it, each element by its own `inspect`.
+  inspect : List(a) -> Str where Printable(a)
+  inspect(values) -> "[".concat(values.map(.inspect()).join(", ")).concat("]")
+  expect [1, 2, 3].inspect() == "[1, 2, 3]"
+  expect ["a"].inspect() == "[\"a\"]"
+  expect [].inspect() == "[]"
 
   # Returns the least element, or `Err(Empty)` when the list is empty.
   #
@@ -788,6 +788,6 @@ expect ["a"].join(", ") == "a" & ["", ""].join("-") == "-" & ["x"].drop(1).join(
 expect [0].drop(1).sort().is_empty()
 expect [5, 3, 9, 1, 5, 6, 2, 8, 7, 4, 0].sort() == [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9]
 expect [1].cross([0].drop(1)).is_empty()
-expect [1, 20, 3].to_str() == "[1, 20, 3]" & [0].drop(1).to_str() == "[]" & "${[[1], []]}" == "[[1], []]"
+expect [1, 20, 3].inspect() == "[1, 20, 3]" & [0].drop(1).inspect() == "[]" & "${[[1], []]}" == "[[1], []]"
 expect [1, 3].partition_point(|x| x < 0) == 0 & [0].drop(1).partition_point(|x| x < 1) == 0
 expect [0].drop(1).update(0, |x| x + 1) == [0].drop(1)

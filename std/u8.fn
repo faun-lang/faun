@@ -96,8 +96,8 @@ U8 : Nat.(
   expect U8.wrap(3).max(5) == 5
 
   # Returns the word as decimal text, with no leading zeros.
-  to_str : U8 -> Str
-  to_str(U8(value)) -> value.to_str()
+  inspect : U8 -> Str
+  inspect(U8(value)) -> value.inspect()
 
   # Returns whether the byte is an ASCII digit, `'0'` to `'9'`.
   is_digit : U8 -> Bool

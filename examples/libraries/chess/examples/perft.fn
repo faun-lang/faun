@@ -21,7 +21,7 @@ report(args) -> (
   fen = parts.join(" ")
   position = if fen.is_empty() then Position.start else Position.from_fen(fen)?
   counts = divide(position, depth)
-  lines = counts.map(|(move, count)| "${move}: ${count}")
+  lines = counts.map(|(move, count)| "${move.to_uci()}: ${count}")
   total = counts.map(|(_, count)| count).sum()
   Ok(lines.append("").append("Nodes searched: ${total}").join("\n"))
 )

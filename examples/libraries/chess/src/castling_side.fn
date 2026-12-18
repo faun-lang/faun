@@ -15,7 +15,7 @@ CastlingSide : [KingSide, QueenSide].(
   expect CastlingSide.all.len() == 2
 
   equals : (CastlingSide, CastlingSide) -> Bool
-  to_str : CastlingSide -> Str
+  inspect : CastlingSide -> Str
 )
 
 # The squares a castle moves its king and rook from and to, those between

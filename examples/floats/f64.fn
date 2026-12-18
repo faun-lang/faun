@@ -14,8 +14,8 @@ import trig {trig_cases}
 # that show what the width buys.
 expect 1.0.add(1.0) == 2.0
 expect F64.equals(0.1.add(0.2), 0.3).not()
-expect 0.1.add(0.2).to_str() == "0.30000000000000004"
-expect 1.0.div(3.0).to_str() == "0.3333333333333333"
+expect 0.1.add(0.2).inspect() == "0.30000000000000004"
+expect 1.0.div(3.0).inspect() == "0.3333333333333333"
 expect 2.0.sqrt().to_bits() == 0x3ff6a09e667f3bcd
 expect 9007199254740992.0.add(1.0) == 9007199254740992.0   # a tie past 2^53, to even
 expect 9007199254740992.0.add(3.0) == 9007199254740996.0
@@ -54,15 +54,15 @@ expect F64.infinity.sub(F64.infinity).to_bits() == 0x7ff8000000000000
 expect F64.nan.equals(F64.nan)
 expect F64.infinity < F64.nan
 expect f64(0xfff0000000000001).to_bits() == 0x7ff8000000000000   # a NaN pattern reads canonical
-expect F64.largest.to_str() == "1.7976931348623157e308"
-expect F64.smallest_normal.to_str() == "2.2250738585072014e-308"
-expect F64.smallest_subnormal.to_str() == "5.0e-324"
+expect F64.largest.inspect() == "1.7976931348623157e308"
+expect F64.smallest_normal.inspect() == "2.2250738585072014e-308"
+expect F64.smallest_subnormal.inspect() == "5.0e-324"
 expect F64.epsilon.to_bits() == 0x3cb0000000000000
 expect 1.0e308.mul(10.0) == F64.infinity
 expect 5.0e-324.div(2.0) == 0.0
 expect F64.from_str("0.1") == Ok(0.1)
-expect F64.from_str(0.1.add(0.2).to_str()) == Ok(0.1.add(0.2))
-expect F64.round_of_nat(2.pow(100)).to_str() == "1.2676506002282294e30"
+expect F64.from_str(0.1.add(0.2).inspect()) == Ok(0.1.add(0.2))
+expect F64.round_of_nat(2.pow(100)).inspect() == "1.2676506002282294e30"
 expect F64.round_of_nat(0).to_bits() == 0                        # positive zero
 expect F64.round_of_nat(2.pow(52) - 1).to_bits() == 0x432ffffffffffffe
 expect F64.round_of_nat(2.pow(52)).to_bits() == 0x4330000000000000
@@ -71,10 +71,10 @@ expect F64.of_bits(0x800fffffffffffff).integer_part() == Ok(0)
 expect F64.of_bits(0x3fefffffffffffff).integer_part() == Ok(0)
 expect F64.integer_part(-1.0) == Ok(-1)
 expect F64.integer_part(1.0e18) == Ok(Int.of_nat(10.pow(18)))
-expect (-0.5).ceil().to_str() == "-0.0"
+expect (-0.5).ceil().inspect() == "-0.0"
 expect 2.5.round_even() == 2.0
 expect [1.5, 2.5].sum() == 4.0
-expect F64.to_str(F64.from_str("3.4028235e38").ok_or(0.0)) == "3.4028235e38"   # every binary32 is a binary64
+expect F64.inspect(F64.from_str("3.4028235e38").ok_or(0.0)) == "3.4028235e38"   # every binary32 is a binary64
 
 # A conversion rounds; a reading rejects to.
 expect F64.from_nat(2.pow(53)) == Ok(9007199254740992.0)
@@ -87,7 +87,7 @@ expect F32.from_nat(10.pow(40)) == Err(Inexact)
 expect F64.of_u8(255) == 255.0
 expect F64.of_u16(65535) == 65535.0
 expect F64.of_u32(0xffffffff) == 4294967295.0
-expect F64.round_of_u64(0xffffffffffffffff).to_str() == "1.8446744073709552e19"
+expect F64.round_of_u64(0xffffffffffffffff).inspect() == "1.8446744073709552e19"
 expect F32.round_of_u32(0xffffffff) == 4294967296.0
 expect F32.of_u8(200) == 200.0
 expect F32.of_u16(65535) == 65535.0
@@ -106,9 +106,9 @@ expect F32.from_f64(F64.of_f32(0.1)) == Ok(0.1)
 
 # π is correctly rounded in each width and reads back as its digits.
 expect F64.pi.to_bits() == 0x400921fb54442d18
-expect F64.pi.to_str() == "3.141592653589793"
+expect F64.pi.inspect() == "3.141592653589793"
 expect F32.pi.to_bits() == 0x40490fdb
-expect F32.pi.to_str() == "3.1415927"
+expect F32.pi.inspect() == "3.1415927"
 expect F64.pi == 3.141592653589793
 
 # Text at a chosen precision rounds the exact value once, ties to even, so

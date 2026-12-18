@@ -53,6 +53,6 @@ each!(host, db, now, [name, *rest]) -> (
 described : (Result(TimeZone, _), Timestamp, Str) -> Str
 described(Ok(tz), now, _) -> Zoned.new(now, tz)
   .map_err(|_| MissingField("%Y"))
-  .and_then(|zoned| zoned.format("%Y-%m-%d %H:%M:%S %Z (%:z)  ").map_ok(|text| text.concat(zoned.to_str())))
+  .and_then(|zoned| zoned.format("%Y-%m-%d %H:%M:%S %Z (%:z)  ").map_ok(|text| text.concat(zoned.to_rfc9557())))
   .ok_or("out of range")
 described(Err(error), _, name) -> "${name}: ${error}"

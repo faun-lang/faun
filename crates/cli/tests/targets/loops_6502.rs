@@ -217,7 +217,7 @@ const SEVERAL_VALUES: &str = r#"import std {Succ}
           f = four(n)
           g = five(n)
           (left, right) = halves(List.range(n).map(U8.wrap))
-          printed = host.println!("${a} ${b} ${f.x} ${f.y} ${f.dx} ${f.dy} ${g.a} ${g.b} ${g.c} ${g.d} ${g.e} ${left.to_str()} ${right.to_str()}")
+          printed = host.println!("${a} ${b} ${f.x} ${f.y} ${f.dx} ${f.dy} ${g.a} ${g.b} ${g.c} ${g.d} ${g.e} ${left.inspect()} ${right.inspect()}")
           host.exit!(0)
         )"#;
 

@@ -549,7 +549,7 @@ fn describe_failure(failure: &faun_frontend::Failure<'_>) -> FailedExpectation {
                 ..
             },
         ) => {
-            format!("\n  `{ty}` has no `to_str`, so neither side is shown")
+            format!("\n  `{ty}` has no `inspect`, so neither side is shown")
         }
         None => String::new(),
     };

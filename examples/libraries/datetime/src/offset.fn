@@ -13,6 +13,9 @@ Offset : [Offset(Int)].(
 
   hash_into : (Offset, h) -> h where Hasher(h)
 
+  inspect : Offset -> Str
+
+
   # UTC's own offset, zero.
   utc : Offset
   utc = Offset(Int.zero)
@@ -43,17 +46,17 @@ Offset : [Offset(Int)].(
 
   # As RFC 3339 writes it, a sign and hours and minutes, and seconds only
   # where there are some: `-05:00`, `+00:00`, `+05:30`, `-00:44:30`.
-  to_str : Offset -> Str
-  to_str(Offset(seconds)) -> (
+  to_rfc3339 : Offset -> Str
+  to_rfc3339(Offset(seconds)) -> (
     whole = seconds.abs()
     lead = seconds.is_negative().select("-", "+")
     rest = whole % 60
     tail = (rest == 0).select("", ":".concat(two(rest)))
     "${lead}${two(whole / 3600)}:${two(whole / 60 % 60)}${tail}"
   )
-  expect Offset(-18000).to_str() == "-05:00"
-  expect Offset.utc.to_str() == "+00:00"
-  expect Offset(-2670).to_str() == "-00:44:30"
+  expect Offset(-18000).to_rfc3339() == "-05:00"
+  expect Offset.utc.to_rfc3339() == "+00:00"
+  expect Offset(-2670).to_rfc3339() == "-00:44:30"
 
   # The offset `text` writes: `Z`, or a sign and two digits of hours, then
   # minutes and seconds with or without colons, `+05`, `-0430`, `+05:30`,

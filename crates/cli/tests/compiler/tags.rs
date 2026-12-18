@@ -173,7 +173,7 @@ const RUNNING: &[Program] = &[
     Program {
         name: "a word its module declares is that constructor wherever it is written",
         source: "Light : [Low, High].(
-           to_str : Light -> Str
+           inspect : Light -> Str
            brightness : Light -> Nat
            brightness(Low) -> 1
            brightness(High) -> 10
@@ -188,7 +188,7 @@ const RUNNING: &[Program] = &[
          main! : Host => []
          main!(host) -> (
            kept = Low
-           shown = glow(0).to_str().len()
+           shown = glow(0).inspect().len()
            host.exit!(U8.wrap(kept.brightness() + shown + bright(High) * 10 + is_low(High).to_nat() * 100))
          )",
         expected: 24,
@@ -518,7 +518,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "an unsigned definition calls a method on what a record's, tuple's or row's own method returns",
-        source: "shown(x) -> x.to_str().len()
+        source: "shown(x) -> x.inspect().len()
 
          differs(x, y) -> x.equals(y).not()
 

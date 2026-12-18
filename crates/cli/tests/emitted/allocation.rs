@@ -35,7 +35,7 @@ fn block_given_up_is_taken_back_from_its_list() {
         )
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).to_str()
+        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).inspect()
         "
     ));
     assert!(cost.calls_to("cell.take") >= STEPS, "{cost:?}");
@@ -54,7 +54,7 @@ fn block_of_a_growing_heap_is_taken_without_a_search() {
         kept(bytes, left, all) -> kept(bytes, left - 1, [fourths(bytes, left % 7, 0), *all])
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> kept([1, 2, 3, 4, 5, 6], input.stdin.len(), []).len().to_str()
+        app(input) -> kept([1, 2, 3, 4, 5, 6], input.stdin.len(), []).len().inspect()
         "
     ));
     assert!(cost.calls_to("cell.take") >= STEPS, "{cost:?}");
@@ -113,7 +113,7 @@ fn kept_trees(cases: &str) -> String {
         kept(left, all) -> kept(left - 1, [simplify(build(2, U64.wrap(left))), *all])
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> kept(input.stdin.len(), []).map(evaluate).fold(U64.wrap(0), |sum, value| sum + value).to_str()
+        app(input) -> kept(input.stdin.len(), []).map(evaluate).fold(U64.wrap(0), |sum, value| sum + value).inspect()
         "
     )
 }

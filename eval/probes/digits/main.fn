@@ -6,7 +6,7 @@ import std.host {Host}
 
 # The numerals of 64 numbers that `n` shifts, so none is known in advance.
 numerals : Nat -> List(List(U8))
-numerals(n) -> List.range(64).map(|at| (at * at * at * at * 1000003 + n).to_str().to_utf8())
+numerals(n) -> List.range(64).map(|at| "${at * at * at * at * 1000003 + n}".to_utf8())
 
 main! : Host => []
 main!(host) -> (

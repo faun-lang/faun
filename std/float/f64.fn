@@ -293,9 +293,9 @@ F64 : U64.(
   # `-0.0`, `NaN`, `Infinity`, and the exponent form, `1.5e21` or `1.0e-7`,
   # below `0.0001` and from `1.0e16`. See also `to_fixed`, `to_exponent` and
   # `to_precision`.
-  to_str : F64 -> Str
-  to_str(x) -> Str.from_ascii(text(binary64, unpack64(x))).ok_or("")
-  expect 1.5.to_str() == "1.5"
+  inspect : F64 -> Str
+  inspect(x) -> Str.from_ascii(text(binary64, unpack64(x))).ok_or("")
+  expect 1.5.inspect() == "1.5"
 
   # Writes the number as text with the given number of digits after the
   # point.
@@ -311,7 +311,7 @@ F64 : U64.(
   # Writes the number as text in scientific notation, with the given number
   # of digits after the point.
   #
-  # The exponent is written as `to_str` writes it.
+  # The exponent is written as `inspect` writes it.
   to_exponent : (F64, Nat) -> Str
   to_exponent(x, places) -> Str.from_ascii(exponent(binary64, unpack64(x), places)).ok_or("")
   expect 1234.5.to_exponent(2) == "1.23e3"
@@ -328,9 +328,9 @@ F64 : U64.(
   # Parses a decimal number, rounding to the nearest binary64, or returns
   # `Err(Malformed)` when the text is not a number.
   #
-  # It reads the notation `to_str` writes, and also `E`, a `+` in the exponent,
+  # It reads the notation `inspect` writes, and also `E`, a `+` in the exponent,
   # and digits on one side of the point only. It rounds to nearest, ties to
-  # even, so every text `to_str` writes reads back as the value it came from.
+  # even, so every text `inspect` writes reads back as the value it came from.
   from_str : Str -> Result(F64, [Malformed])
   from_str("NaN") -> Ok(nan)
   from_str("Infinity") -> Ok(infinity)

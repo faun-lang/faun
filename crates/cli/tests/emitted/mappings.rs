@@ -7,7 +7,7 @@ use crate::support::{Package, run_counting_calls};
 
 const LENGTH: &str = "
     app : {stdin: List(U8), *} -> Str
-    app(input) -> input.stdin.len().to_str()
+    app(input) -> input.stdin.len().inspect()
 
     main!(host) -> host.run_stdin!(app)
 ";

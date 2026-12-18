@@ -79,29 +79,29 @@ expect F32.div(-1.0, 0.0) == F32.infinity.neg()
 expect F32.mul(3.4028235e38, 2.0) == F32.infinity   # overflow
 
 # Signed zero, as the standard assigns it.
-expect F32.add(-0.0, -0.0).to_str() == "-0.0"
-expect F32.add(-0.0, 0.0).to_str() == "0.0"
-expect F32.add(1.0, -1.0).to_str() == "0.0"    # exact cancellation
-expect F32.mul(-0.0, 1.0).to_str() == "-0.0"
+expect F32.add(-0.0, -0.0).inspect() == "-0.0"
+expect F32.add(-0.0, 0.0).inspect() == "0.0"
+expect F32.add(1.0, -1.0).inspect() == "0.0"    # exact cancellation
+expect F32.mul(-0.0, 1.0).inspect() == "-0.0"
 expect F32.copy_sign(1.0, -0.0) == -1.0
 
 # Text round-trips: the shortest decimal that reads back, always a literal,
 # and parsing correctly rounded, ties to even.
-expect F32.to_str(1.0) == "1.0"
-expect F32.to_str(0.1) == "0.1"                     # not 0.100000001
-expect F32.div(1.0, 3.0).to_str() == "0.33333334"     # nine digits when it takes them
-expect F32.to_str(3.4028235e38) == "3.4028235e38"
-expect F32.to_str(1.0e-45) == "1.0e-45"
-expect F32.to_str(-0.0) == "-0.0"
-expect F32.nan.to_str() == "NaN"
-expect F32.infinity.neg().to_str() == "-Infinity"
+expect F32.inspect(1.0) == "1.0"
+expect F32.inspect(0.1) == "0.1"                     # not 0.100000001
+expect F32.div(1.0, 3.0).inspect() == "0.33333334"     # nine digits when it takes them
+expect F32.inspect(3.4028235e38) == "3.4028235e38"
+expect F32.inspect(1.0e-45) == "1.0e-45"
+expect F32.inspect(-0.0) == "-0.0"
+expect F32.nan.inspect() == "NaN"
+expect F32.infinity.neg().inspect() == "-Infinity"
 expect F32.from_str("0.1") == Ok(0.1)
 expect F32.from_str("16777217") == Ok(16777216.0)   # a tie, to even
 expect F32.from_str("3.4028236e38") == Ok(F32.infinity)
 expect F32.from_str("1e-46") == Ok(0.0)
 expect F32.from_str("1e") == Err(Malformed)
 expect F32.from_str("") == Err(Malformed)
-expect F32.from_str(0.3.to_str()) == Ok(0.3)
+expect F32.from_str(0.3.inspect()) == Ok(0.3)
 
 # Decimal numerals: a point always, the type from context, correctly rounded,
 # and negated through `neg` like any numeral.
@@ -111,8 +111,8 @@ expect F32.to_bits(-2.5) == 0xc0200000
 expect F32.to_bits(1.0e-45) == 0x00000001
 expect F32.to_bits(3.4028235e38) == 0x7f7fffff
 expect F32.to_bits(2.5E2) == 0x437a0000
-expect F32.to_str(0.30000001192092896) == "0.3"
-expect F32.to_str([1.5, 2.5].sum()) == "4.0"
+expect F32.inspect(0.30000001192092896) == "0.3"
+expect F32.inspect([1.5, 2.5].sum()) == "4.0"
 
 # Conversions with the integers: correctly rounded in, exact out, and the
 # five roundings to an integer value, each keeping the sign of a zero.
@@ -140,11 +140,11 @@ expect F32.round(2.5) == 3.0
 expect F32.round(-2.5) == -3.0
 expect F32.round_even(2.5) == 2.0
 expect F32.round_even(3.5) == 4.0
-expect F32.ceil(-0.5).to_str() == "-0.0"
-expect F32.floor(0.5).to_str() == "0.0"
-expect F32.largest.to_str() == "3.4028235e38"
-expect F32.smallest_normal.to_str() == "1.1754944e-38"
-expect F32.smallest_subnormal.to_str() == "1.0e-45"
+expect F32.ceil(-0.5).inspect() == "-0.0"
+expect F32.floor(0.5).inspect() == "0.0"
+expect F32.largest.inspect() == "3.4028235e38"
+expect F32.smallest_normal.inspect() == "1.1754944e-38"
+expect F32.smallest_subnormal.inspect() == "1.0e-45"
 expect F32.add(1.0, F32.epsilon) > 1.0
 
 # The named values, and the bound `zero` satisfies: a list of floats sums.
@@ -153,4 +153,4 @@ expect F32.nan.to_bits() == 0x7fc00000
 expect F32.infinity.to_bits() == 0x7f800000
 expect F32.infinity.neg().to_bits() == 0xff800000
 expect F32.zero == 0.0
-expect F32.to_str([1.0, 2.0].sum()) == "3.0"
+expect F32.inspect([1.0, 2.0].sum()) == "3.0"

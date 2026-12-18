@@ -187,11 +187,11 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   # Returns the integer as decimal text, with a `-` before a negative one.
   #
   # A positive one has no sign, and zero is `"0"`.
-  to_str : Int -> Str
-  to_str(Pos(n)) -> n.to_str()
-  to_str(NegSucc(n)) -> "-".concat((n + 1).to_str())
-  expect (-12).to_str() == "-12"
-  expect Int.of_nat(12).to_str() == "12"
+  inspect : Int -> Str
+  inspect(Pos(n)) -> n.inspect()
+  inspect(NegSucc(n)) -> "-".concat((n + 1).inspect())
+  expect (-12).inspect() == "-12"
+  expect Int.of_nat(12).inspect() == "12"
 
   # Parses decimal text with an optional `-`, or returns `Err(Malformed)` when
   # the text writes no integer.

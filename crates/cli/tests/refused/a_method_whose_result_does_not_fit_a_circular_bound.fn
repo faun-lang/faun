@@ -6,4 +6,4 @@ total : List(a) -> Nat where a.area : a -> Nat
 total(shapes) -> shapes.map(|shape| shape.area()).sum()
 
 scaled(0) -> "none"
-scaled(side) -> total([Square(side - 1)]).to_str()
+scaled(side) -> total([Square(side - 1)]).inspect()

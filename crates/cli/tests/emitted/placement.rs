@@ -127,7 +127,7 @@ fn tagged_result_matched_by_its_caller_uses_no_memory() {
         )
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> walk(input.stdin.len(), 0).to_str()
+        app(input) -> walk(input.stdin.len(), 0).inspect()
         "
     ));
     assert_eq!(cost.printed(), "735094295");
@@ -163,7 +163,7 @@ fn tagged_result_containing_a_list_is_not_allocated() {
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> walk(input.stdin.len(), 0).to_str()
+        app(input) -> walk(input.stdin.len(), 0).inspect()
         ",
     );
     assert_eq!(cost.printed(), "2158002172");
@@ -210,7 +210,7 @@ fn tagged_result_containing_two_lists_is_not_allocated() {
         )
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> walk(input.stdin.len(), 0).to_str()
+        app(input) -> walk(input.stdin.len(), 0).inspect()
         "
     ));
     assert_eq!(cost.printed(), "1019243120");
@@ -366,7 +366,7 @@ fn recursion_returning_a_record_uses_no_memory() {
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> walk(input.stdin.len(), 0).to_str()
+        app(input) -> walk(input.stdin.len(), 0).inspect()
         ",
     );
     assert_eq!(cost.printed(), "2902608024");
@@ -406,7 +406,7 @@ fn recursion_returning_a_tagged_value_uses_no_memory() {
         walk(left, sum) -> walk(left - 1, sum * 3 + weigh(find(U32.wrap(left), 3)))
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> walk(input.stdin.len(), 0).to_str()
+        app(input) -> walk(input.stdin.len(), 0).inspect()
         "
     ));
     assert_eq!(cost.printed(), "3516158227");
@@ -485,7 +485,7 @@ fn tagged_result_containing_a_tree_is_not_allocated() {
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> walk([4, 2, 6, 1, 3, 5, 7].fold(Leaf, grown), input.stdin.len(), 0).to_str()
+        app(input) -> walk([4, 2, 6, 1, 3, 5, 7].fold(Leaf, grown), input.stdin.len(), 0).inspect()
         ",
     );
     assert_eq!(cost.printed(), "467");
@@ -517,7 +517,7 @@ fn tagged_result_containing_three_lists_is_not_allocated() {
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).to_str()
+        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).inspect()
         ",
     );
     assert_eq!(cost.printed(), "3388");
@@ -542,7 +542,7 @@ fn tagged_state_of_ten_numbers_carried_by_a_loop_uses_no_memory() {
         scan(n, Number(a, b, c, d, e, f, g, h, i, j), sum) -> scan(n - 1, Number(a + 1, c, d, e, f, g, h, i, j, b ^ a), sum + e)
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> scan(input.stdin.len(), Start, 0).to_str()
+        app(input) -> scan(input.stdin.len(), Start, 0).inspect()
         ",
     );
     assert_eq!(cost.allocations(), 0, "{cost:?}");
@@ -574,7 +574,7 @@ fn tagged_result_wider_than_twelve_leaves_is_a_cell() {
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).to_str()
+        app(input) -> walk([1, 2, 3, 4, 5, 6], input.stdin.len(), 0).inspect()
         ",
     );
     assert!(cost.calls_to("fourths") >= STEPS, "{cost:?}");

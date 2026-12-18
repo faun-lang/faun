@@ -463,7 +463,7 @@ struct PendingMethod {
     /// The numeral's default explains why the receiver lacks a member.
     defaulted: Option<Defaulted>,
     places: Option<Places>,
-    /// A missing `to_str` leaves an expectation operand unshown.
+    /// A missing `inspect` leaves an expectation operand unshown.
     shown: Option<usize>,
 }
 

@@ -178,7 +178,7 @@ Header : {
   )
 
   equals : (Header, Header) -> Bool
-  to_str : Header -> Str
+  inspect : Header -> Str
 )
 
 # The system a member was written on, as RFC 1952 numbers them. A number

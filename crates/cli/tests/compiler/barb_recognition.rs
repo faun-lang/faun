@@ -360,7 +360,7 @@ fn rewrites_float_doubling_early() {
         twice(value, n) -> twice(value, n - 1)
         main!(host) -> (
           args = host.args!()
-          host.print!(twice(F64.round_of_nat(args.len()), args.len()).to_str())
+          host.print!(twice(F64.round_of_nat(args.len()), args.len()).inspect())
           host.exit!(0)
         )
     ",
@@ -450,9 +450,9 @@ fn every_float_operation() -> Package {
           n = args.len()
           wide = F64.round_of_nat(n)
           narrow = F32.round_of_nat(n)
-          host.print!((wide + wide - wide * wide / wide).sqrt().fma(wide, wide).to_str())
-          host.print!(wide.product_error(wide).to_str())
-          host.print!((narrow + narrow - narrow * narrow / narrow).sqrt().fma(narrow, narrow).to_str())
+          host.print!((wide + wide - wide * wide / wide).sqrt().fma(wide, wide).inspect())
+          host.print!(wide.product_error(wide).inspect())
+          host.print!((narrow + narrow - narrow * narrow / narrow).sqrt().fma(narrow, narrow).inspect())
           host.exit!(0)
         )
     ",
@@ -564,7 +564,7 @@ fn program_calling(float: &str, method: &str) -> Package {
         main!(host) -> (
           args = host.args!()
           x = {float}.round_of_nat(args.len())
-          host.print!(({expression}).to_str())
+          host.print!(({expression}).inspect())
           host.exit!(0)
         )
     "
@@ -845,7 +845,7 @@ fn every_call_passes_what_its_callee_holds() {
 
             main!(host) -> (
               host.println!("a line of text a good deal longer than eight bytes")
-              host.println!(spin(3).to_str())
+              host.println!(spin(3).inspect())
               host.exit!(0)
             )
         "#,
@@ -866,11 +866,11 @@ fn every_call_passes_what_its_callee_holds() {
 fn calls_never_reached_pass_nothing() {
     let never_built = r#"
         T0 : [A0(Nat), C0(T0, Str)].(
-          to_str : T0 -> Str
+          inspect : T0 -> Str
         )
 
         T1 : [A1(List(Bool)), B1(Str), D1(T1, T1)].(
-          to_str : T1 -> Str
+          inspect : T1 -> Str
         )
 
         main!(host) -> (
@@ -1084,7 +1084,7 @@ fn recursive_sums_keep_each_seed_once() {
                   args = host.args!()
                   xs = args.map(|_| Fork([Leaf(args.len()), Fork([Leaf(4)])]))
                   sum = List.range(3).map(|i| {caller} xs.map(.score(i)).fold(3, |a, n| a + n)).sum()
-                  host.println!(sum.to_str())
+                  host.println!(sum.inspect())
                   host.exit!(0)
                 )
                 "
@@ -1149,7 +1149,7 @@ fn composed_tree(extra: &str, scale: &str, answer: u32) -> Package {
               tree = Tree({{children: [leaf, leaf], n: 3}})
               a = grow(tree, 2)
               b = scale(a, 4)
-              host.println!((total(b) + {extra}).to_str())
+              host.println!((total(b) + {extra}).inspect())
               host.exit!(0)
             )
             "
@@ -1202,8 +1202,8 @@ fn signed_tree_sum_passes_one_total_through_children() {
           args = host.args!()
           tree = bump(build(Tree({children: [], n: 4}), args.len()))
           s = score(tree)
-          host.println!(s.to_str())
-          host.println!(tree.children.len().to_str())
+          host.println!(s.inspect())
+          host.println!(tree.children.len().inspect())
           host.exit!(0)
         )
     ",
@@ -1249,7 +1249,7 @@ fn scoring_tree(index: usize, step: &str) -> Package {
           args = host.args!()
           next = bump(build(tree, args.len()))
           s = score(next)
-          host.println!((s + total(next)).to_str())
+          host.println!((s + total(next)).inspect())
           host.exit!(0)
         )
     "
@@ -1270,7 +1270,7 @@ const RECURSIVE_CHILDREN: &str = r"
         main!(host) -> (
           args = host.args!()
           (n, tree) = build(args.len(), 1)
-          host.println!((n + score(tree)).to_str())
+          host.println!((n + score(tree)).inspect())
           host.exit!(0)
         )
     ";
@@ -1345,7 +1345,7 @@ fn a_skipped_append_is_not_a_counted_builder() {
         main!(host) -> (
           args = host.args!()
           (n, xs) = collect(args.len(), 0, [])
-          host.println!((n + xs.sum()).to_str())
+          host.println!((n + xs.sum()).inspect())
           host.exit!(0)
         )
     ",
@@ -1370,7 +1370,7 @@ fn indexed_overwrite_needs_the_original_suffix() {
               xs = input.stdin
               n = xs.get(0).ok_or(0).to_nat()
               ys = List.range(n).map(|i| if i % 2 == 0 then xs.get({at}).ok_or(99) else 42)
-              [ys, xs].to_str()
+              [ys, xs].inspect()
             )
             main!(host) -> host.run_stdin!(app)
             "
@@ -1428,7 +1428,7 @@ const PRIVATE_TREE: &str = r#"
         main!(host) -> (
           read = host.stdin.read_to_end!()
           result = parse(read.ok_or([])) is (
-            Ok((tree, [])) then tree.folded().to_str()
+            Ok((tree, [])) then tree.folded().inspect()
             _ then "bad"
           )
           host.print!(result)
@@ -1470,8 +1470,8 @@ fn private_tree_fold_preserves_parser_and_child_error_order() {
 #[test]
 fn a_second_tree_match_keeps_the_original_tree() {
     let source = PRIVATE_TREE.replace(
-        "tree.folded().to_str()",
-        "(if tree is Leaf(_) then \"leaf\" else tree.folded().to_str())",
+        "tree.folded().inspect()",
+        "(if tree is Leaf(_) then \"leaf\" else tree.folded().inspect())",
     );
     let package = Package::new("second-reader", &source);
     let optimized = optimize_package(&package);
@@ -1506,7 +1506,7 @@ fn a_tree_fold_passes_state_in_reader_order_and_keeps_shared_children() {
             visit(Tip(n), state) -> state * 10 + n
             visit(Branch(a, b), state) -> visit(a, visit(b, state))
 
-            main!(host) -> host.run_stdin!(|input| visit(build(input.stdin.len(), 1), 0).to_str())
+            main!(host) -> host.run_stdin!(|input| visit(build(input.stdin.len(), 1), 0).inspect())
         "
             ),
         );

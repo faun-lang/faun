@@ -111,7 +111,7 @@ fn preserves_unwrapped_expression_sites() {
         program,
         context: mut cx,
     } = fixture.load(
-        "Label : [Label].(to_str : Label -> Str\nto_str(_) -> \"label\")\n\
+        "Label : [Label].(inspect : Label -> Str\ninspect(_) -> \"label\")\n\
          text : Label -> Str\ntext(value) -> \"${value}\"\n\
          rest : List(Nat) -> List(Nat)\nrest(values) -> [*values]\n",
     );

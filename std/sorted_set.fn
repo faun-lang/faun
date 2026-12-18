@@ -121,9 +121,9 @@ SortedSet(k) : SortedMap(k, Bool).(
 
   # Returns the `SortedSet.of_list` call that builds the set, with its members
   # in ascending order.
-  to_str : SortedSet(k) -> Str where Printable(k)
-  to_str(set) -> "SortedSet.of_list(${to_list(set)})"
-  expect SortedSet.of_list(["b", "a", "b"]).to_str() == "SortedSet.of_list([\"a\", \"b\"])"
+  inspect : SortedSet(k) -> Str where Printable(k)
+  inspect(set) -> "SortedSet.of_list(${to_list(set)})"
+  expect SortedSet.of_list(["b", "a", "b"]).inspect() == "SortedSet.of_list([\"a\", \"b\"])"
 
   # Returns the set whose members are the list's elements.
   #

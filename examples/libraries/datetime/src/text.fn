@@ -20,7 +20,7 @@ export {
 # `n` led by zeros to `width` digits, after a `-` where it is negative.
 padded : (Int, Nat) -> Str
 padded(n, width) -> (
-  text = n.abs().to_str()
+  text = n.abs().inspect()
   zeros = "0".repeat(width - text.len())
   n.is_negative().select("-", "").concat(zeros).concat(text)
 )

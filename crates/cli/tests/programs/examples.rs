@@ -327,7 +327,7 @@ fn diverging_call_hangs() {
 
          main!(host) -> (
            host.println!(\"before\")
-           host.println!(spin(3).to_str())
+           host.println!(spin(3).inspect())
            host.exit!(0)
          )",
     );
@@ -366,7 +366,7 @@ fn diverging_five_argument_call() {
            read is Ok(chunk) else return host.exit!(1)
            if chunk is Data(bytes) then count!(host, b, c, d, e, a + U16.wrap(bytes.len()))
            else (
-             host.println!((a.to_nat() + b.to_nat() + c.to_nat() + d.to_nat() + e.to_nat()).to_str())
+             host.println!((a.to_nat() + b.to_nat() + c.to_nat() + d.to_nat() + e.to_nat()).inspect())
              host.exit!(0)
            )
          )
@@ -400,7 +400,7 @@ fn arm_byte_prints_unchanged() {
            n = args.len() * 4030 + 1
            bits = U64.wrap(n % 512).shift_left(n % 32)
            kept = if n % 32 < 23 then bits else bits.shift_right(32)
-           host.println!(kept.to_nat().to_str())
+           host.println!(kept.to_nat().inspect())
            host.exit!(0)
          )",
     );
@@ -476,7 +476,7 @@ fn write_shift_program(name: &str, width: u32) -> String {
              nat(top >> {last}),
              nat(w << {width}),
              nat(top >> {width}),
-           ].map(|n| n.to_str()).join(\" \"))
+           ].map(|n| n.inspect()).join(\" \"))
            host.exit!(0)
          )",
         x = of("x"),
@@ -542,7 +542,7 @@ fn reports_stack_overflow() {
 
          main!(host) -> (
            args = host.args!()
-           host.println!(again(10000000 + args.len()).to_str())
+           host.println!(again(10000000 + args.len()).inspect())
            host.exit!(0)
          )",
     );
@@ -1064,7 +1064,7 @@ fn monotonic_clock_never_decreases() {
            third = host.monotonic.now!()
            ordered = first <= second & second <= third
            measured = second.since(first) >= Duration.zero & first.since(third) <= Duration.zero
-           printed = host.println!(\"${third.since(first)}\")
+           printed = host.println!(third.since(first).to_text())
            host.exit!((ordered & measured).select(0, 1))
          )",
     );
@@ -1101,7 +1101,7 @@ fn wall_clock_returns_time() {
          main! : Host => []
          main!(host) -> (
            now = host.wall_clock.now!()
-           printed = host.println!(\"${now.unix_secs()} ${now}\")
+           printed = host.println!(\"${now.unix_secs()} ${now.to_rfc3339()}\")
            host.exit!(0)
          )",
     );

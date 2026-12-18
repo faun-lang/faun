@@ -96,10 +96,10 @@ fn a_fold_stops_at_the_first_decisive_element() {
           read = host.stdin.read_to_end!()
           bytes = read.ok_or([])
           found = bytes.fold(False, |seen, x| seen | x == '!')
-          host.println!(found.to_str())
+          host.println!(found.inspect())
           host.println!(scan(bytes) is (
-            Err(e) then e.to_str()
-            Ok(n) then n.to_str()
+            Err(e) then e.inspect()
+            Ok(n) then n.inspect()
           ))
           host.exit!(0)
         )",
@@ -127,10 +127,10 @@ fn a_fused_range_stops_at_the_first_decisive_element() {
             Err(e) then Err(e)
             Ok(n) then (if x == at then Err(x) else Ok(n + 1))
           ))
-          host.println!(found.to_str())
+          host.println!(found.inspect())
           host.println!(answer is (
-            Err(e) then e.to_str()
-            Ok(n) then n.to_str()
+            Err(e) then e.inspect()
+            Ok(n) then n.inspect()
           ))
           host.exit!(0)
         )",
@@ -159,9 +159,9 @@ fn a_decisive_update_needs_no_next_element() {
             Past then Past
             Looking then (if x == at then Hit(x + 10) if x == 7 then Past else Looking)
           ))
-          host.println!(found.to_str())
+          host.println!(found.inspect())
           host.println!(answer is (
-            Hit(i) then i.to_str()
+            Hit(i) then i.inspect()
             Past then "past"
             Looking then "miss"
           ))
@@ -195,7 +195,7 @@ fn distinct_continuing_states_survive_until_the_exit() {
           host.println!(answer is (
             Start then "start"
             Pending then "pending"
-            Found(i) then i.to_str()
+            Found(i) then i.inspect()
           ))
           host.exit!(0)
         )"#,
@@ -226,8 +226,8 @@ fn a_search_and_a_sum_still_share_their_producer() {
           args.get(1).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
           xs = List.range(8192).map(|n| (n * 7) % 8192)
           found = xs.fold(False, |seen, x| seen | x == at)
-          host.println!(found.to_str())
-          host.println!(xs.sum().to_str())
+          host.println!(found.inspect())
+          host.println!(xs.sum().inspect())
           host.exit!(0)
         )",
     );

@@ -20,7 +20,7 @@ fn counted_loops_write_their_own_lists() {
         before(Succ(left), next, built) -> before(left, next + 1, [next, *built])
 
         show : List(U8) -> Str
-        show(list) -> list.map(|each| each.to_str()).join(",")
+        show(list) -> list.map(|each| each.inspect()).join(",")
 
         main!(host) -> (
           args = host.args!()
@@ -84,7 +84,7 @@ fn list_passed_to_counted_loop_keeps_doubling() {
             join(out, left) -> join(squares(U8.wrap(left), 6, out), left - 1)
 
             app : {{stdin: List(U8), *}} -> Str
-            app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).to_str()
+            app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).inspect()
 
             main!(host) -> host.run_stdin!(app)
             "

@@ -383,7 +383,7 @@ impl Generator {
                 let text = self.expr(&Ty::Str, scope, 1);
                 let shown = Expr::apply(
                     Ty::Str,
-                    "{0}.to_str().concat({1})",
+                    "{0}.inspect().concat({1})",
                     vec![Expr::var(&each, Ty::Nat), text],
                 );
                 let change = Expr::new(

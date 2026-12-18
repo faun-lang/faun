@@ -1,4 +1,4 @@
-# The bounds a type's own `equals`, `cmp`, `to_str` and `hash_into` meet,
+# The bounds a type's own `equals`, `cmp`, `inspect` and `hash_into` meet,
 # each named once, so a signature asks for one by name: `where Ordered(k)`
 # rather than `where k.cmp : (k, k) -> Order`. Each is an alias, so a type
 # meets one by having the member, and nothing declares that it does.
@@ -14,8 +14,8 @@ Equatable(a) = where a.equals : (a, a) -> Bool
 # A type with a `cmp` method, as `<` and sorting need.
 Ordered(a) = where a.cmp : (a, a) -> Order
 
-# A type with a `to_str` method, as string interpolation needs.
-Printable(a) = where a.to_str : a -> Str
+# A type with an `inspect` method, as string interpolation needs.
+Printable(a) = where a.inspect : a -> Str
 
 # A type that can be a `Map`'s key or a `Set`'s member: it has `equals`, and
 # a `hash_into` that feeds the map's own hasher.
