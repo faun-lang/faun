@@ -1,6 +1,4 @@
 # Arguments passed as separate strings of bytes, each ended by a zero byte.
-# They come from outside the program, so reading them is an effect, which
-# only `start!` does, once.
 
 export {arguments!}
 
