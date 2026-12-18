@@ -326,6 +326,9 @@ results and contents lists show; the rest is detail.
 - **Examples are `expect` lines,** not prose. Give typical use and each
   edge case the detail names.
 
+A diagnostic describes the language as it is, never its history. It says
+what to write now, not what a name was before.
+
 A library's README says what the library is for and why it is shaped as
 it is. Keep API listings, usage examples and measurements out of it: the
 `expect` lines are those.

@@ -4,5 +4,5 @@ error: `Point.to_str` needs a clause
 4 |   to_str : Point -> Str
   |   ^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: `to_str` is now `inspect`, which writes a value as source does, a `Str` in quotes
+  = note: `inspect` writes a value as source does, a `Str` in quotes
   = help: rename it `inspect`, which the compiler derives
