@@ -2016,7 +2016,7 @@ fn three_mapped_outputs_reduce_without_building_the_lists() {
         app(input) -> (
           (a, b, c) = channels(input.stdin.len())
           a.sum() + b.sum() + c.sum()
-        ).to_str()
+        ).inspect()
 
         main!(host) -> host.run_stdin!(app)
     ";
