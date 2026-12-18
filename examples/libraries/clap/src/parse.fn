@@ -19,13 +19,13 @@ ArgSpec : {argv: List(Str), long: Str, short: ShortMode, about: Str}.(
   new(argv, long) -> ArgSpec({argv, long, short: NoShort, about: ""})
 
   short : (ArgSpec, Str) -> ArgSpec
-  short(ArgSpec(spec), name) -> ArgSpec({short: Named(name), *spec})
+  short(spec, name) -> ArgSpec({short: Named(name), *spec})
 
   auto : ArgSpec -> ArgSpec
-  auto(ArgSpec(spec)) -> ArgSpec({short: Auto, *spec})
+  auto(spec) -> ArgSpec({short: Auto, *spec})
 
   help : (ArgSpec, Str) -> ArgSpec
-  help(ArgSpec(spec), about) -> ArgSpec({about, *spec})
+  help(spec, about) -> ArgSpec({about, *spec})
 )
 
 # A scan's outcomes are one flat union — a broken declaration (`BadSpec`) is
