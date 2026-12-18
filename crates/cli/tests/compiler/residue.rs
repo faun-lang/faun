@@ -14,7 +14,7 @@ const TOTAL: &str = r#"
 
     main!(host) -> (
       args = host.args!()
-      n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(1000)
+      n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
       printed = host.println!("${total(n)}")
       host.exit!(0)
     )
@@ -134,7 +134,7 @@ const SQUARES: &str = r#"
 
     main!(host) -> (
       args = host.args!()
-      n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(1000)
+      n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
       printed = host.println!("${squares(n)}")
       host.exit!(0)
     )

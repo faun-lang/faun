@@ -50,7 +50,7 @@ span(table, i) -> (table.offsets.get(i).ok_or(0).to_nat(), table.offsets.get(i +
 main! : Host => []
 main!(host) -> (
   args = host.args!()
-  n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(1000)
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
   table = List.range(n / 8).fold(built(n), |table, j| (
     (start, end) = span(table, j * 7919 % n)
     cells = List.range(end - start).fold(table.cells, |cells, k| cells.set(start + k, U32.wrap(cell(j, k))))

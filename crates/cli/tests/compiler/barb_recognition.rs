@@ -291,7 +291,7 @@ const TREE: &str = r#"
 
     main!(host) -> (
       args = host.args!()
-      args.get(1).and_then(Str.from_ascii).and_then(Nat.from_str) is Ok(depth) else return host.exit!(2)
+      args.get(1).and_then(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
       tree = Tree.new(depth, 12345)
       host.println!("${tree.len()}")
       host.println!("${List.range(8).map(|pass| tree.sum(pass)).sum()}")
@@ -314,7 +314,7 @@ const CHECKED: &str = r#"
 
     main!(host) -> (
       args = host.args!()
-      args.get(1).and_then(Str.from_ascii).and_then(Nat.from_str) is Ok(depth) else return host.exit!(2)
+      args.get(1).and_then(Nat.from_utf8) is Ok(depth) else return host.exit!(2)
       total = List.range(depth).map(|d| check(make(d))).sum()
       host.println!("${total}")
       host.exit!(0)
@@ -875,7 +875,7 @@ fn calls_never_reached_pass_nothing() {
 
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(7)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
           built = C0(A0(n), "abc")
           host.println!("${built}")
           walked = D1(A1([]), A1(List.range(n).map(|x| False)))
@@ -886,7 +886,7 @@ fn calls_never_reached_pass_nothing() {
     let too_long = r#"
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(7)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
           l = (n is (
             140737488355328 then [List.range(n).map(|x| "abc")].flatten()
             _ then []
