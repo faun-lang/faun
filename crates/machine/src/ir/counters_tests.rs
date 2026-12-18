@@ -790,22 +790,11 @@ fn runs_stop_on_both_row_and_input_boundaries() {
                     validate(&value).unwrap();
                     assert!(!value.ops.iter().any(|op| matches!(op, Op::Select { .. })));
                     assert_eq!(carried(&value).len(), loops);
-                    let run = |p: &Program| {
-                        use super::evaluate::{Config, RejectHost, evaluate};
-                        evaluate(
-                            p,
-                            p.entry(),
-                            &[],
-                            Config {
-                                word_bits,
-                                ..Config::default()
-                            },
-                            &mut RejectHost,
-                        )
-                        .unwrap()
-                        .outcome
-                    };
-                    assert_eq!(run(&value), run(&p), "{width} {end} {kind:?} {word_bits}");
+                    assert_eq!(
+                        outcome(&value, word_bits),
+                        outcome(&p, word_bits),
+                        "{width} {end} {kind:?} {word_bits}"
+                    );
                 }
             }
         }
@@ -888,4 +877,92 @@ fn a_counted_walk_multiplies_its_captures_once() {
         .count();
     assert_eq!(products, 1);
     assert_eq!(returned(&result, main), [27u8.into()]);
+}
+
+fn outcome(p: &Program, word_bits: u16) -> super::evaluate::Outcome {
+    use super::evaluate::{Config, RejectHost, evaluate};
+    evaluate(
+        p,
+        p.entry(),
+        &[],
+        Config {
+            word_bits,
+            ..Config::default()
+        },
+        &mut RejectHost,
+    )
+    .unwrap()
+    .outcome
+}
+
+#[derive(Clone, Copy)]
+enum Pitch {
+    Fixed,
+    Local,
+    Guarded,
+}
+
+fn row_neighbors(mode: Pitch, bits: u16) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: bits }).unwrap();
+    let data = p.global(&[2, 3, 4, 5, 6, 7, 8, 9]);
+    p.define(main, |b, _| {
+        let buffer = b.address_of(data);
+        let base = b.convert(Class::Word, buffer);
+        let first = b.constant(Class::Word, 2);
+        let one = b.constant(Class::Word, 1);
+        let end = b.constant(Class::Word, 6);
+        let pitch = b.load(Width::Byte, buffer, Offset::Bytes(0));
+        let result = b.loop_(&[first], &[Class::Word], |b, args| {
+            let index = args[0];
+            let pitch = if matches!(mode, Pitch::Local) {
+                b.load(Width::Byte, buffer, Offset::Bytes(0))
+            } else {
+                pitch
+            };
+            if matches!(mode, Pitch::Guarded) {
+                let stop = b.compare(Relation::Equal, index, pitch);
+                b.exit_if(stop, |b| b.break_(&[index]));
+            }
+            let mut neighbor = |op| {
+                let at = b.binary(op, index, pitch);
+                let address = b.binary(Binary::Add, base, at);
+                let address = b.convert(Class::Address, address);
+                b.load(Width::Byte, address, Offset::Bytes(0))
+            };
+            let left = neighbor(Binary::Sub);
+            let right = neighbor(Binary::Add);
+            let sum = b.binary(Binary::Add, left, right);
+            b.store(Width::Byte, buffer, Offset::Bytes(7), sum);
+            let next = b.binary(Binary::Add, index, one);
+            let done = b.compare(Relation::Equal, next, end);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            b.continue_(&[next]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn only_invariant_row_offsets_leave_a_bottom_tested_loop() {
+    for word_bits in [32, 64] {
+        for mode in [Pitch::Fixed, Pitch::Local, Pitch::Guarded] {
+            let p = row_neighbors(mode, word_bits);
+            let value = counters(&p);
+            validate(&value).unwrap();
+            let body = first_loop(&value);
+            let subtracts = value.every(body).any(|op| {
+                matches!(
+                    op,
+                    Op::Binary {
+                        op: Binary::Sub,
+                        ..
+                    }
+                )
+            });
+            assert_eq!(subtracts, !matches!(mode, Pitch::Fixed));
+            assert_eq!(outcome(&value, word_bits), outcome(&p, word_bits));
+        }
+    }
 }
