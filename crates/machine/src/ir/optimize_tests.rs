@@ -2465,6 +2465,51 @@ fn narrows_a_count_up_beside_one_down_to_their_sum() {
     );
 }
 
+/// A value a loop passes on unchanged, beside a count down from 200 to
+/// zero, is at most what it starts as, here 3 or 7, so the loop holds it
+/// in that class.
+#[test]
+fn narrows_a_value_a_loop_passes_on_unchanged() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let left = b.constant(Class::Word, 200);
+        let [one, two] = [1, 2].map(|number| b.constant(Class::Word, number));
+        let smaller = b.compare(Relation::Less, one, two);
+        let limit = b.if_(
+            smaller,
+            &[Class::Word],
+            |b| {
+                let three = b.constant(Class::Word, 3);
+                b.yield_(&[three]);
+            },
+            |b| {
+                let seven = b.constant(Class::Word, 7);
+                b.yield_(&[seven]);
+            },
+        )[0];
+        let ended = b.loop_(&[left, limit], &[Class::Word], |b, state| {
+            let [left, limit] = [state[0], state[1]];
+            let zero = b.constant(Class::Word, 0);
+            let done = b.compare(Relation::Equal, left, zero);
+            let answer = b.if_(
+                done,
+                &[Class::Word],
+                |b| b.yield_(&[limit]),
+                |b| {
+                    let one = b.constant(Class::Word, 1);
+                    let less = b.binary(Binary::Sub, left, one);
+                    b.continue_(&[less, limit]);
+                },
+            );
+            b.break_(&answer);
+        })[0];
+        b.ret(&[ended]);
+    });
+    let narrowed = super::branch_bounds::narrow_branches(&p, None).expect("a narrower loop");
+    assert_eq!(returns(&narrowed), returns(&p));
+    assert_eq!(loop_classes(&narrowed), [up_to(200), up_to(7)]);
+}
+
 /// A count down by two is not one the rules know, so it stays a word.
 #[test]
 fn keeps_a_count_by_two_a_word() {
