@@ -19,6 +19,24 @@ pub enum Native {
     /// Copies and fills are selected, and comparisons and searches written
     /// out.
     Moves(Placement),
+    /// Copies, fills and searches are selected, and comparisons written out.
+    MovesAndSearches(Placement),
+}
+
+impl Native {
+    /// Where copies and fills go, if the target selects them.
+    #[must_use]
+    pub const fn moves(self) -> Option<Placement> {
+        match self {
+            Self::Nothing => None,
+            Self::Moves(placement) | Self::MovesAndSearches(placement) => Some(placement),
+        }
+    }
+
+    #[must_use]
+    pub const fn searches(self) -> bool {
+        matches!(self, Self::MovesAndSearches(_))
+    }
 }
 
 /// Where a copy or a fill whose count is not known to be short is placed.
@@ -53,27 +71,7 @@ pub(crate) fn expand_owned(
     counts: barb::Counts,
 ) {
     let mut shared = SharedComparison::needed(program, words);
-    let select = |p: &Program, op| {
-        let Op::Block { block, operands } = op else {
-            return None;
-        };
-        let &[first, second, third] = p.values(operands) else {
-            panic!("three block operands")
-        };
-        let args = [first, second, third];
-        let short = if matches!(native, Native::Moves(_)) && block.writes() {
-            let Some(Convertible::Constant(bytes)) = p.convertible[block_count(block, args)] else {
-                return None;
-            };
-            if bytes > 2 * words.bytes() {
-                return None;
-            }
-            Some(bytes)
-        } else {
-            None
-        };
-        Some((block, args, short))
-    };
+    let select = |p: &Program, op| written_out(p, op, native, words);
     Builder::expand(program, select, |b, (block, args, bytes)| {
         if let Some(bytes) = bytes {
             short(b, block, args, words, bytes);
@@ -90,6 +88,39 @@ pub(crate) fn expand_owned(
             write_out(b, block, args, words, counts)
         }
     });
+}
+
+/// The block operation `op` with its arguments when `native` leaves it to be
+/// written out, and with its byte count when it is a copy or a fill the
+/// target selects only for long runs.
+fn written_out(
+    p: &Program,
+    op: Op,
+    native: Native,
+    words: Words,
+) -> Option<(Block, [ValueId; 3], Option<u64>)> {
+    let Op::Block { block, operands } = op else {
+        return None;
+    };
+    let &[first, second, third] = p.values(operands) else {
+        panic!("three block operands")
+    };
+    let args = [first, second, third];
+    if native.searches() && matches!(block.kind, BlockKind::Find(_)) {
+        return None;
+    }
+    let short = if native.moves().is_some() && block.writes() {
+        let Some(Convertible::Constant(bytes)) = p.convertible[block_count(block, args)] else {
+            return None;
+        };
+        if bytes > 2 * words.bytes() {
+            return None;
+        }
+        Some(bytes)
+    } else {
+        None
+    };
+    Some((block, args, short))
 }
 
 struct SharedComparison {
