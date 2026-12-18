@@ -10,11 +10,13 @@ use crate::ir::{
     Terminator, ValueId,
 };
 
-pub(super) fn carry(source: &Program) -> Option<Program> {
-    plan(source).map(|mut pass| rewrite::rebuild(source, &mut pass))
+/// `indexed` says whether a load reaches a base plus a scaled index in one
+/// instruction, so that a single base needs no address carried.
+pub(super) fn carry(source: &Program, indexed: bool) -> Option<Program> {
+    plan(source, indexed).map(|mut pass| rewrite::rebuild(source, &mut pass))
 }
 
-pub(in crate::ir) fn plan(source: &Program) -> Option<impl Pass> {
+pub(in crate::ir) fn plan(source: &Program, indexed: bool) -> Option<impl Pass> {
     let mut candidates = source
         .ops
         .iter()
@@ -33,7 +35,7 @@ pub(in crate::ir) fn plan(source: &Program) -> Option<impl Pass> {
             initial: source.values(initial),
             rounds: continues(source, body),
         };
-        let found = LoopRead::of(&reading).cursors();
+        let found = LoopRead::of(&reading, indexed).cursors();
         if !found.is_empty() {
             cursors.insert(body, found);
         }
@@ -168,6 +170,8 @@ struct Cursor {
 enum Step {
     Counted(End),
     By(ValueId),
+    /// A step of a constant, which may be written inside the loop.
+    Fixed(u64),
 }
 
 struct End {
@@ -183,10 +187,11 @@ struct LoopRead<'a> {
     tests: Vec<(ValueId, ValueId, ValueId)>,
     invariant: Set<ValueId>,
     has_call: bool,
+    indexed: bool,
 }
 
 impl<'a> LoopRead<'a> {
-    fn of(reading: &'a Reading<'a>) -> Self {
+    fn of(reading: &'a Reading<'a>, indexed: bool) -> Self {
         let source = reading.source;
         let mut found = Self {
             reading,
@@ -200,6 +205,7 @@ impl<'a> LoopRead<'a> {
             tests: Vec::new(),
             invariant: Self::invariant(reading),
             has_call: false,
+            indexed,
         };
         let mut regions = vec![reading.body];
         while let Some(region) = regions.pop() {
@@ -278,7 +284,7 @@ impl<'a> LoopRead<'a> {
 
     // A second index need not control the loop. Its step can be zero or
     // variable because no exit test compares the resulting addresses.
-    fn stride(&self, at: usize, index: ValueId) -> Option<ValueId> {
+    fn stride(&self, at: usize, index: ValueId) -> Option<Step> {
         let [round] = self.reading.rounds.as_slice() else {
             return None;
         };
@@ -299,7 +305,13 @@ impl<'a> LoopRead<'a> {
         };
         let p = self.reading.source;
         let fits = |v| p.class(v).fits(Class::Word, p.word());
-        (!self.local.contains(&by) && fits(index) && fits(round[at]) && fits(by)).then_some(by)
+        if !(fits(index) && fits(round[at]) && fits(by)) {
+            return None;
+        }
+        if let Some(number) = self.reading.constant(by) {
+            return Some(Step::Fixed(number));
+        }
+        (!self.local.contains(&by)).then_some(Step::By(by))
     }
 
     fn shared_slots(&self, index: ValueId) -> Option<(Base, Slots)> {
@@ -312,7 +324,9 @@ impl<'a> LoopRead<'a> {
                 !base.terms.is_empty()
                     && (slots.shares_slot()
                         || self.stores.is_empty()
-                            && (base.terms.len() > 1 || !base.stride.is_power_of_two()))
+                            && (!self.indexed
+                                || base.terms.len() > 1
+                                || !base.stride.is_power_of_two()))
             })
             .max_by(|(base, slots), (other, more)| {
                 (slots.len(), base.stride, &base.terms).cmp(&(
@@ -479,7 +493,7 @@ impl<'a> LoopRead<'a> {
         }
         let used = reads.get(&index).copied().unwrap_or(0) + self.reading.rounds.len();
         let step = match self.reading.uses[index.index()].checked_sub(used)? {
-            0 => Step::By(self.stride(at, index)?),
+            0 => self.stride(at, index)?,
             1 if self.reading.stepped(at, Binary::Add) == Some(1) => {
                 Step::Counted(self.end(index, base)?)
             }
@@ -652,6 +666,10 @@ impl Cursor {
                 (Some(end), b.constant(Class::Word, self.base.stride))
             }
             Step::By(by) => (None, scale(b, entry(by), self.base.stride)),
+            Step::Fixed(by) => (
+                None,
+                b.constant(Class::Word, by.wrapping_mul(self.base.stride)),
+            ),
         };
         Open {
             at: self.at,

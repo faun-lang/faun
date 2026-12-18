@@ -80,9 +80,14 @@ impl Buffers {
             if counters::division::plan(current).is_some() {
                 return None;
             }
-            if apply(current, spare, id, counters::address::plan(current)) {
-                std::mem::swap(current, spare);
-            }
+        }
+        if apply(
+            current,
+            spare,
+            id,
+            counters::address::plan(current, passes.word >= 32),
+        ) {
+            std::mem::swap(current, spare);
         }
         Rebuild::new(current).function(output, id, body, &mut rotate::plan(current, once(body)));
         current.functions[id].definition = super::Definition::Declared(body);
