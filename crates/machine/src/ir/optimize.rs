@@ -62,13 +62,7 @@ pub(crate) fn optimize_lowering(
     watch("fronts", &fronted);
     let simplified = simplify::simplify(&fronted, optimization);
     watch("simplify", &simplified);
-    let simplified = if let Some(word_bits) = word {
-        let steadied = super::steady_words::steady_words(simplified, word_bits);
-        watch("steady-words", &steadied);
-        steadied
-    } else {
-        simplified
-    };
+    let simplified = steady_words(simplified, word, &mut *watch);
     let shared = common::common(simplified);
     watch("common", &shared);
     let shared = super::counters::prefix::remove(&shared).unwrap_or(shared);
@@ -99,6 +93,17 @@ pub(crate) fn optimize_lowering(
     watch("chains", &pruned);
     report_unused(&pruned);
     pruned
+}
+
+/// Converts a natural a loop carries unchanged to a word once before the
+/// loop, when the target word is known.
+fn steady_words(program: Program, word: Option<u16>, watch: Watch<'_>) -> Program {
+    let Some(word_bits) = word else {
+        return program;
+    };
+    let steadied = super::steady_words::steady_words(program, word_bits);
+    watch("steady-words", &steadied);
+    steadied
 }
 
 pub(crate) fn optimize_runtime(
