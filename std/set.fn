@@ -11,7 +11,7 @@ export {Set}
 # A set of keys: a map whose values say nothing. Its members come back in
 # insertion order.
 Set(k) : Map(k, Bool).(
-  # Returns the empty set.
+  # The empty set.
   empty : Set(k)
   empty = Set(Map.empty)
   expect Set.empty.is_empty()
@@ -21,9 +21,7 @@ Set(k) : Map(k, Bool).(
   is_empty(Set(members)) -> Map.is_empty(members)
   expect !Set.of_list([1]).is_empty()
 
-  # Returns the number of members.
-  #
-  # Takes constant time.
+  # Returns the number of members in the set.
   len : Set(k) -> Nat
   len(Set(members)) -> Map.len(members)
   expect Set.of_list([3, 1, 3]).len() == 2
@@ -31,8 +29,7 @@ Set(k) : Map(k, Bool).(
   # Returns the set with the value as a member.
   #
   # A value already a member leaves the set as it was, its order included. A
-  # value not yet a member goes at the end of insertion order. Takes constant
-  # expected time.
+  # value not yet a member goes at the end of insertion order.
   insert : (Set(k), k) -> Set(k) where Hashable(k)
   insert(Set(members), key) -> Set(Map.insert(members, key, True))
   expect Set.of_list([1]).insert(2).insert(1).to_list() == [1, 2]
@@ -40,16 +37,13 @@ Set(k) : Map(k, Bool).(
 
   # Returns the set without the value.
   #
-  # When the value is not a member, the set comes back unchanged. Takes
-  # constant expected time.
+  # When the value is not a member, the set comes back unchanged.
   remove : (Set(k), k) -> Set(k) where Hashable(k)
   remove(Set(members), key) -> Set(Map.remove(members, key))
   expect Set.of_list([1, 2]).remove(1).to_list() == [2]
   expect Set.of_list([1]).remove(2).to_list() == [1]
 
   # Returns whether the value is a member.
-  #
-  # Takes constant expected time.
   contains : (Set(k), k) -> Bool where Hashable(k)
   contains(Set(members), key) -> Map.contains(members, key)
   expect Set.of_list([1, 2]).contains(2)
@@ -109,8 +103,7 @@ Set(k) : Map(k, Bool).(
 
   # Returns whether the two sets have the same members.
   #
-  # Insertion order does not matter. Takes time proportional to the number of
-  # members.
+  # Insertion order does not matter.
   equals : (Set(k), Set(k)) -> Bool where Hashable(k)
   equals(set, other) -> len(set) == len(other) & to_list(set).all(|key| contains(other, key))
   expect Set.of_list([1, 2]) == Set.of_list([2, 1])

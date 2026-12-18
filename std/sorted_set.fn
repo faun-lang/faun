@@ -1,5 +1,6 @@
-# A persistent set sorted by member: a SortedMap whose keys are the members.
-# The wrapper is private, so what the map carries beside each key is
+# A persistent set sorted by member.
+
+# A SortedMap whose keys are the members. The wrapper is private, so what the map carries beside each key is
 # nobody's business — and the balancing, the key-order observation, and any
 # future change of representation are inherited from SortedMap rather than
 # maintained twice.
@@ -10,7 +11,7 @@ import bounds {Equatable, Ordered, Printable}
 export {SortedSet}
 
 SortedSet(k) : SortedMap(k, Bool).(
-  # Returns the empty set.
+  # The empty set.
   empty : SortedSet(k)
   empty = SortedSet(SortedMap.empty)
   expect SortedSet.empty.is_empty()
@@ -29,7 +30,6 @@ SortedSet(k) : SortedMap(k, Bool).(
   # Returns the set with the value as a member.
   #
   # A value already a member leaves the set as it was.
-  # Takes time proportional to the logarithm of the number of members.
   insert : (SortedSet(k), k) -> SortedSet(k) where Ordered(k)
   insert(SortedSet(members), key) -> SortedSet(SortedMap.insert(members, key, True))
   expect SortedSet.of_list([2]).insert(1).insert(2).to_list() == [1, 2]
@@ -38,7 +38,6 @@ SortedSet(k) : SortedMap(k, Bool).(
   # Returns the set without the value.
   #
   # When the value is not a member, the set comes back unchanged.
-  # Takes time proportional to the logarithm of the number of members.
   remove : (SortedSet(k), k) -> SortedSet(k) where Ordered(k)
   remove(SortedSet(members), key) -> SortedSet(SortedMap.remove(members, key))
   expect SortedSet.of_list([1, 2]).remove(1).to_list() == [2]
@@ -73,16 +72,14 @@ SortedSet(k) : SortedMap(k, Bool).(
   )
 
   # Returns whether the value is a member.
-  #
-  # Takes time proportional to the logarithm of the number of members.
   contains : (SortedSet(k), k) -> Bool where Ordered(k)
   contains(SortedSet(members), key) -> SortedMap.contains(members, key)
   expect SortedSet.of_list([1, 2]).contains(2)
   expect !SortedSet.of_list([1, 2]).contains(3)
 
-  # Returns the number of members.
+  # Returns the number of members in the set.
   #
-  # Takes time proportional to the number of members. See also `is_empty`.
+  # See also `is_empty`.
   len : SortedSet(k) -> Nat
   len(SortedSet(members)) -> SortedMap.len(members)
   expect SortedSet.of_list([3, 1, 3]).len() == 2

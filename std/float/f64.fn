@@ -127,8 +127,7 @@ F64 : U64.(
   # and `3.0` is how a float is written (numbers.md). See also `from_nat`, which
   # rejects what it would round.
   #
-  # Below `2^52` the conversion is exact and costs one subtraction rather
-  # than a rounding in software.
+  # Below `2^52` the conversion is exact.
   round_of_nat : Nat -> F64
   round_of_nat(n)
     if n < 0x10000000000000 then sub(wrap64(n + 0x4330000000000000), two_to_52)

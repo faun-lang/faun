@@ -81,11 +81,10 @@ U64 : Nat.(
   inspect(U64(value)) -> value.inspect()
 
   # Computes the bitwise and of two words, setting each bit that both have.
-  #
-  # Two words' bits make a word, so the remainder in its clause changes nothing
-  # and costs nothing. It says the result is a word even where a word's range is
-  # still being evaluated around a loop.
   and : (U64, U64) -> U64
+  # Two words' bits make a word, so the remainder in the clause changes
+  # nothing and costs nothing. It says the result is a word even where a word's
+  # range is still being evaluated around a loop.
   and(U64(a), U64(b)) -> U64((a & b) % 18446744073709551616)
   expect (U64.wrap(12) & 10) == 8
 
@@ -149,11 +148,9 @@ U64 : Nat.(
   expect U64.wrap(5).rotate_right(64) == 5
 
   # Counts the set bits.
-  #
-  # They are counted in place a pair, then a nibble, then a byte at a time, and
-  # the bytes summed by one multiplication: Hacker's Delight's count, with no
-  # loop.
   count_ones : U64 -> Nat
+  # Counted in place a pair, then a nibble, then a byte at a time, and the
+  # bytes summed by one multiplication: Hacker's Delight's count, with no loop.
   count_ones(word) -> (
     pairs = word - (word.shift_right(1) & 0x5555555555555555)
     nibbles = (pairs & 0x3333333333333333) + (pairs.shift_right(2) & 0x3333333333333333)
@@ -180,8 +177,7 @@ U64 : Nat.(
 
   # Counts the clear bits above the highest set bit.
   #
-  # Zero has no bit set, so it gives 64, the width. The highest set bit is
-  # copied into every place below it, and the set bits then counted.
+  # Zero has no bit set, so it gives 64, the width.
   leading_zeros : U64 -> Nat
   leading_zeros(word) -> (
     pairs = word | word.shift_right(1)
