@@ -371,6 +371,13 @@ impl Checker<'_> {
                         span: expression.span,
                     }));
                 };
+                if self.sites.is_word(expression.site) {
+                    let at = ModuleSite {
+                        module,
+                        span: expression.span,
+                    };
+                    self.record_word(at, *constructor);
+                }
                 Ok(self.env.infer.instantiate(&scheme))
             }
             h::ExprKind::Try(value) => self.try_(module, expression.span, value, locals),
