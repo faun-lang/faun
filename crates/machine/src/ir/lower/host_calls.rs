@@ -87,52 +87,6 @@ impl Lowering<'_> {
         passed
     }
 
-    /// The byte of an argument that its place in the arguments, and then a place in
-    /// it, name, in the array of addresses that `array` returns.
-    pub(super) fn argument(
-        &self,
-        b: &mut Builder,
-        call: CallSite,
-        locals: &Locals,
-        array: FunctionId,
-    ) -> ValueId {
-        let [argument, place] = &self.call_parameter_atoms(call)[..] else {
-            unreachable!("an argument's byte is named by two places");
-        };
-        let array = b.call_one(array, &[]);
-        let argument = Self::scalar(locals, argument.atom);
-        let argument = Self::element(b, array, argument, self.word_bytes);
-        let start = b.load(Width::Word, argument, Offset::Bytes(0));
-        let place = Self::element(b, start, Self::scalar(locals, place.atom), 1);
-        b.load_as(Width::Byte, place, Offset::Bytes(0), Class::fixed(8))
-    }
-
-    /// The 16-bit unit at a place in the string that `string` returns.
-    pub(super) fn command_unit(
-        &self,
-        b: &mut Builder,
-        call: CallSite,
-        locals: &Locals,
-        string: FunctionId,
-    ) -> ValueId {
-        let [place] = &self.call_parameter_atoms(call)[..] else {
-            unreachable!("a unit is named by its place");
-        };
-        let start = b.call_one(string, &[]);
-        let place = Self::element(b, start, Self::scalar(locals, place.atom), 2);
-        b.load_as(Width::Bits16, place, Offset::Bytes(0), Class::fixed(16))
-    }
-
-    /// The address of `place` from `start`, where each takes `bytes`.
-    fn element(b: &mut Builder, start: ValueId, place: ValueId, bytes: u64) -> ValueId {
-        let start = b.convert(Class::Word, start);
-        let place = b.convert(Class::Word, place);
-        let bytes = b.constant(Class::Word, bytes);
-        let offset = b.binary(Binary::Mul, place, bytes);
-        let at = b.binary(Binary::Add, start, offset);
-        b.convert(Class::Address, at)
-    }
-
     /// Erased arguments take no machine slots.
     fn call_parameter_atoms(
         &self,

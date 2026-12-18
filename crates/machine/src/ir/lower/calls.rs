@@ -330,20 +330,6 @@ impl Lowering<'_> {
                 }
                 (results, routine.result_class())
             }
-            &Callee::Argument(array) => {
-                let call = CallSite {
-                    function,
-                    arguments,
-                };
-                (vec![self.argument(b, call, locals, array)], None)
-            }
-            &Callee::CommandUnit(string) => {
-                let call = CallSite {
-                    function,
-                    arguments,
-                };
-                (vec![self.command_unit(b, call, locals, string)], None)
-            }
             Callee::Inline { params, returns } => {
                 let mut args = self.call_arguments(function, arguments, locals);
                 // A held loop continuing to the next round of a held loop

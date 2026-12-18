@@ -196,7 +196,7 @@ const EXAMPLES: [&str; 10] = [
 /// read it from an empty write, and each is recorded past "an empty write",
 /// which leaves with that count.
 const SIZES: &[(&str, [usize; 3])] = &[
-    ("reading the count", [4608, 3972, 4157]),
+    ("reading the count", [4608, 3951, 4149]),
     ("an empty write", [185, 64, 220]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
@@ -206,11 +206,11 @@ const SIZES: &[(&str, [usize; 3])] = &[
     // straight from the host.
     ("a constant", [127, 17, 36]),
     ("the count", [8, 8, 16]),
-    ("the count and a constant", [16, 11, 19]),
-    ("the low bits of a sum", [16, 9, 19]),
-    ("the count under a guard", [24, 24, 26]),
+    ("the count and a constant", [16, 13, 19]),
+    ("the low bits of a sum", [16, 11, 19]),
+    ("the count under a guard", [24, 29, 26]),
     ("the count and more", [32, 31, 29]),
-    ("a shared intermediate", [40, 39, 41]),
+    ("a shared intermediate", [40, 37, 41]),
     ("a count down", [72, 67, 97]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.

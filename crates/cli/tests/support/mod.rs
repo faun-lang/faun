@@ -585,17 +585,14 @@ fn describe_fuel_exhaustion(
     said
 }
 
-/// Puts a program's name in its globals, as its one argument. Returns where
-/// the addresses of the arguments are.
-fn place_arguments(program: &mut faun_machine::ir::Program) -> u64 {
-    let address = |program: &faun_machine::ir::Program, data| {
-        let base = evaluate::globals_base(program).expect("a small program");
-        base + u64::from(program.datum(data).start)
-    };
-    let name = program.global(b"program\0");
-    let name = address(program, name);
-    let vector = program.global(&name.to_le_bytes());
-    address(program, vector)
+/// The byte at `place` in the argument at `argument`, of the one argument a
+/// program is run with: its name.
+fn argument_byte(argument: usize, place: usize) -> u64 {
+    assert_eq!(
+        argument, 0,
+        "a program run with one argument reads no other"
+    );
+    u64::from(b"program\0"[place])
 }
 
 struct Spent {
@@ -610,7 +607,6 @@ struct Spent {
 /// streams and counters, even when two inputs use the same code.
 pub(crate) struct Executable {
     program: faun_machine::ir::Program,
-    arguments: u64,
 }
 
 impl Executable {
@@ -625,14 +621,10 @@ impl Executable {
         let optimized = faun_driver::optimize(barb, &X86_64_LINUX);
         let machine = faun_machine::lower_to_machine_ir(&optimized, &X86_64_LINUX.routines())
             .unwrap_or_else(|error| panic!("{error}"));
-        let mut prepared = X86_64_LINUX
+        let program = X86_64_LINUX
             .prepare(&machine)
             .unwrap_or_else(|error| panic!("{error}"));
-        let arguments = place_arguments(&mut prepared);
-        Self {
-            program: prepared,
-            arguments,
-        }
+        Self { program }
     }
 
     fn run_on(&self, streams: &mut Streams) -> u32 {
@@ -684,7 +676,6 @@ impl Executable {
     }
 
     fn evaluate(&self, streams: &mut Streams, fuel: u64) -> Result<Spent, Error> {
-        streams.arguments = self.arguments;
         let prepared = &self.program;
         let evaluation = evaluate::evaluate(
             prepared,
@@ -722,8 +713,6 @@ impl Drop for Package {
 /// A host that returns as Linux does: a count or a descriptor, or `-errno`.
 #[derive(Default)]
 struct Streams {
-    /// Where the address of the one argument is.
-    arguments: u64,
     input: std::collections::VecDeque<u8>,
     output: Vec<u8>,
     errno: Option<u64>,
@@ -911,8 +900,9 @@ impl Host for Streams {
                 self.open(&name, word(&args[2]))
             }
             "close!" => self.close(word(&args[0])),
+            // The one argument is the program's name.
             "argument_count!" => Ok(1),
-            "argument_array" => Ok(self.arguments),
+            "argument_byte!" => Ok(argument_byte(count(&args[0]), count(&args[1]))),
             _ => return Err(Error::Host(name.to_owned())),
         };
         Ok(HostResult::Return(vec![BigUint::from(
