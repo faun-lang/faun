@@ -119,7 +119,7 @@ fn add_two_words() {
 main! : Host => []
 main!(host) -> (
   status = if host.stdin.read!(4) is Ok(Data([a0, a1, b0, b1])) then (
-    (low, high) = (U16.of_le_bytes(a0, a1) + U16.of_le_bytes(b0, b1)).le_bytes()
+    (low, high) = (U16.of_le_bytes(a0, a1) + U16.of_le_bytes(b0, b1)).to_le_bytes()
     low ^ high
   ) else 0
   host.exit!(status)
@@ -279,7 +279,7 @@ fn multiply_bytes() {
 main! : Host => []
 main!(host) -> (
   status = if host.stdin.read!(2) is Ok(Data([a, b])) then (
-    (low, high) = (U16.wrap(a) * U16.wrap(b)).le_bytes()
+    (low, high) = (U16.wrap(a) * U16.wrap(b)).to_le_bytes()
     low ^ high
   ) else 0
   host.exit!(status)
@@ -306,7 +306,7 @@ fn divide_words() {
 main! : Host => []
 main!(host) -> (
   status = if host.stdin.read!(4) is Ok(Data([a0, a1, b0, b1])) then (
-    (low, high) = (U16.of_le_bytes(a0, a1) / U16.of_le_bytes(b0, b1)).le_bytes()
+    (low, high) = (U16.of_le_bytes(a0, a1) / U16.of_le_bytes(b0, b1)).to_le_bytes()
     low ^ high
   ) else 0
   host.exit!(status)

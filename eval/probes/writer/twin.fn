@@ -13,14 +13,14 @@ put({out, bits, count}, value, width) -> (
   joined = bits | value.shift_left(count)
   total = count + width
   if total < 32 return {out, bits: joined, count: total}
-  (a, b, c, d, _, _, _, _) = joined.le_bytes()
+  (a, b, c, d, _, _, _, _) = joined.to_le_bytes()
   {out: out.append(a).append(b).append(c).append(d), bits: joined.shift_right(32), count: total - 32}
 )
 
 flush : (List(U8), U64, Nat) -> List(U8)
 flush(out, bits, count)
   if count >= 8 then (
-    (a, _, _, _, _, _, _, _) = bits.le_bytes()
+    (a, _, _, _, _, _, _, _) = bits.to_le_bytes()
     flush(out.append(a), bits.shift_right(8), count - 8)
   )
   else out
