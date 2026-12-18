@@ -1,12 +1,15 @@
 # Runs the checks and tests on every pull request, in the flake's dev shell,
 # so a change from any machine or session is checked the same way, and
-# auto-fix has a failure to fix. Runs on main too, only to save the build
-# cache: a pull request can restore main's cache but not another pull
-# request's, so without it every pull request built from cold.
+# auto-fix has a failure to fix. Runs again in the merge queue, on the pull
+# request merged with what is ahead of it, since main requires these checks
+# there. Runs on main too, only to save the build cache: a pull request can
+# restore main's cache but not another pull request's, so without it every
+# pull request built from cold.
 name: Check
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
 
