@@ -45,15 +45,7 @@ fn declared(package: &str) -> BTreeSet<String> {
             names.extend(bodyless(&source, methods));
         }
     }
-    // Reading an argument's byte is a load from the array the compiler asks
-    // for in its place.
-    names
-        .into_iter()
-        .map(|name| match name.as_str() {
-            "argument_byte!" => "argument_array".to_owned(),
-            _ => name,
-        })
-        .collect()
+    names.into_iter().collect()
 }
 
 /// The table performs exactly what the package declares and what the

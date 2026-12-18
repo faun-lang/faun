@@ -293,6 +293,16 @@ impl<'s, 'a> Builder<'s, 'a> {
         self.emit_as(Self::bits(width), Opcode::Load, &[address], memory)
     }
 
+    /// The `width` at `base` plus `index` shifted up by `scale`.
+    pub fn load_indexed(&mut self, width: Width, base: VReg, index: VReg, scale: u8) -> VReg {
+        let memory = Immediate::Memory {
+            width,
+            offset: Offset::Bytes(0),
+            scale,
+        };
+        self.emit_as(Self::bits(width), Opcode::Load, &[base, index], memory)
+    }
+
     pub fn store(&mut self, width: Width, address: VReg, offset: i32, value: VReg) {
         self.selector.emit_vregs(
             self.block,

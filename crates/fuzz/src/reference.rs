@@ -219,14 +219,14 @@ fn evaluated(barb: barb::Program, schedule: Schedule, size: u64, limits: Limits)
         Schedule::Skipped | Schedule::Run => &X86_64_LINUX,
     };
     let prepared = prepared(barb, schedule, target);
-    let mut prepared = match prepared {
+    let prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             return observation(Observation::Crashed(format!("{NOT_LOWERED}: {error}")));
         }
     };
     let mut streams = Streams {
-        arguments: place_arguments(&mut prepared, size, target.word()),
+        arguments: [b"program\0".to_vec(), format!("{size}\0").into_bytes()],
         output: Vec::new(),
         limit: limits.output,
     };
@@ -279,26 +279,12 @@ fn exited(evaluation: &evaluate::Evaluation, output: Vec<u8>) -> Observation {
     )
 }
 
-/// Puts the program's name and its size in its globals, as its arguments.
-/// Returns where their addresses are, each a word of `word_bits`.
-fn place_arguments(program: &mut faun_machine::ir::Program, size: u64, word_bits: u16) -> u64 {
-    let address = |program: &mut faun_machine::ir::Program, bytes: &[u8]| {
-        let data = program.global(bytes);
-        let base = evaluate::globals_base(program).expect("a small program");
-        base + u64::from(program.datum(data).start)
-    };
-    let name = address(program, b"program\0");
-    let size = address(program, format!("{size}\0").as_bytes());
-    let bytes = usize::from(word_bits / 8);
-    let vector = [&name.to_le_bytes()[..bytes], &size.to_le_bytes()[..bytes]].concat();
-    address(program, &vector)
-}
-
 const TOO_MUCH: &str = "too much output";
 
 /// A host with the program's two arguments and its standard output.
 struct Streams {
-    arguments: u64,
+    /// Each argument, ended by a zero byte.
+    arguments: [Vec<u8>; 2],
     output: Vec<u8>,
     limit: usize,
 }
@@ -325,7 +311,12 @@ impl Host for Streams {
                 word(&args[2])?
             }
             "argument_count!" => 2,
-            "argument_array" => self.arguments,
+            "argument_byte!" => {
+                let at = |value: &BigUint| usize::try_from(value).map_err(|_| Error::InvalidMemory);
+                let argument = self.arguments.get(at(&args[0])?);
+                let byte = argument.and_then(|argument| argument.get(at(&args[1]).ok()?));
+                u64::from(*byte.ok_or(Error::InvalidMemory)?)
+            }
             _ => return Err(Error::Host(name.to_owned())),
         };
         Ok(HostResult::Return(vec![BigUint::from(result)]))

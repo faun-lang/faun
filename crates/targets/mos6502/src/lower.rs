@@ -3898,6 +3898,48 @@ impl Lowering<'_> {
         self.commit(result, dest);
     }
 
+    /// The byte at `place` in the argument at `argument`, through the
+    /// vector of their addresses the start kept at `ARGV`. `PTR` reaches the
+    /// argument's address in the vector, and `T0` its byte less the low byte
+    /// of `place`, which `Y` adds.
+    fn argument_byte(&mut self, argument: ValueId, place: ValueId, result: ValueId) {
+        let argument = self.operand(argument, T0);
+        let place = self.operand(place, T1);
+        self.load(argument.byte(1));
+        self.asm.sta_zp(PTR + 1);
+        self.load(argument.byte(0));
+        self.asm.asl();
+        self.asm.rol_zp(PTR + 1);
+        self.asm.clc();
+        self.asm.adc_zp(ARGV);
+        self.asm.sta_zp(PTR);
+        self.asm.lda_zp(PTR + 1);
+        self.asm.adc_zp(ARGV + 1);
+        self.asm.sta_zp(PTR + 1);
+        self.asm.ldy_imm(1);
+        self.asm.lda_ind_y(PTR);
+        self.asm.clc();
+        self.accumulate(Binary::Add, place.byte(1));
+        self.asm.sta_zp(T0 + 1);
+        self.asm.dey();
+        self.asm.lda_ind_y(PTR);
+        self.asm.sta_zp(T0);
+        match place.byte(0) {
+            ByteOperand::Imm(value) => self.asm.ldy_imm(value),
+            ByteOperand::Zero(at) => self.asm.ldy_zp(at),
+        }
+        self.asm.lda_ind_y(T0);
+        let dest = self.dest(result);
+        self.asm.sta_zp(dest);
+        if !self.is_wide(result) && dest != T0 {
+            self.commit(result, dest);
+            return;
+        }
+        self.asm.lda_imm(0);
+        self.asm.sta_zp(dest + 1);
+        self.commit(result, dest);
+    }
+
     fn store_at(&mut self, width: Width, address: ValueId, offset: Offset, value: ValueId) {
         let from = self.operand(value, T0);
         let base = self.reaching(address, offset);
@@ -5133,6 +5175,14 @@ impl Site<'_, '_> {
     pub(crate) fn pair(&mut self, pair: u8) {
         let result = self.result();
         self.lowering.commit(result, pair);
+    }
+
+    /// The result is the byte at the second operand's place in the argument
+    /// at the first's.
+    pub(crate) fn argument_byte(&mut self) {
+        let [argument, place] = [self.operands[0], self.operands[1]];
+        let result = self.result();
+        self.lowering.argument_byte(argument, place, result);
     }
 
     /// Moves bytes through sim65's `read` or `write` hook at `hook`.
