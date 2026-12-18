@@ -13,7 +13,9 @@
 //!
 //! Each count is held exactly. A count past its figure is a regression. A
 //! count below it is an improvement, and the test says to lower the figure,
-//! so that the ladder keeps what a change won.
+//! so that the ladder keeps what a change won. The baseline is held too,
+//! whole, so a change that makes it cheaper is seen lowering its figures,
+//! where the rungs past it rise by as much without changing.
 
 use std::fs;
 use std::path::Path;
@@ -45,6 +47,16 @@ const EMPTY: &str = "import std.host {Host}
 main! : Host => []
 main!(host) -> host.exit!(0)
 ";
+
+/// The baseline itself, held whole: start-up, the read and the heap it
+/// allocates from, and the exit. What makes it cheaper lowers these, and
+/// raises every rung's figures past it by as much, though no rung changed.
+#[test]
+fn baseline() {
+    let input = [3, 30, 12];
+    let (cycles, bytes) = measure(BASELINE, &input, Some((3, &[])));
+    compare("baseline", (cycles, bytes), (1_333, 1_400));
+}
 
 /// Rung 1: leave with a constant.
 ///
@@ -698,11 +710,17 @@ fn held(
 ) {
     let (base_cycles, base_bytes) = measure(baseline, input, None);
     let (taken, size) = measure(source, input, Some(expected));
+    compare(
+        name,
+        (taken - base_cycles, size - base_bytes),
+        (cycles, bytes),
+    );
+}
+
+/// Says which of `now`, cycles and bytes, differs from what is held.
+fn compare(name: &str, now: (u64, u64), held: (u64, u64)) {
     let mut wrong = Vec::new();
-    for (what, now, figure) in [
-        ("cycles", taken - base_cycles, cycles),
-        ("bytes", size - base_bytes, bytes),
-    ] {
+    for (what, now, figure) in [("cycles", now.0, held.0), ("bytes", now.1, held.1)] {
         if now > figure {
             wrong.push(format!(
                 "{name}: {now} {what}, worse than the {figure} held"
