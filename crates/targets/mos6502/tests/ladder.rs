@@ -106,8 +106,8 @@ main!(host) -> (
 
 /// Rung 3: a 16-bit add.
 ///
-/// By hand: 19 cycles and 16 bytes. Faun: 89 and 75, 5 times the cycles and
-/// 5 times the bytes. The main cost: as rung 2, for four elements; each
+/// By hand: 19 cycles and 16 bytes. Faun: 83 and 71, 4 times the cycles and
+/// 4 times the bytes. The main cost: as rung 2, for four elements; each
 /// word is its high byte copied beside its low byte, which the read leaves
 /// in a pair of its own, and the sum is two bytes added with carry.
 #[test]
@@ -127,8 +127,8 @@ main!(host) -> (
 ",
         &[0x34, 0x12, 0xF0, 0xED],
         36,
-        89,
-        75,
+        83,
+        71,
     );
 }
 
@@ -266,7 +266,7 @@ main!(host) -> (
 
 /// Rung 9: multiply two bytes to a 16-bit product.
 ///
-/// By hand: 109 cycles and 73 bytes. Faun: 212 and 77, 2 times the cycles
+/// By hand: 109 cycles and 73 bytes. Faun: 206 and 73, 2 times the cycles
 /// and 1 times the bytes. The main cost: the read of rung 2, and the
 /// multiply's loop, where the hand version unrolls the same eight steps
 /// with the high byte in `A`.
@@ -287,14 +287,14 @@ main!(host) -> (
 ",
         &[0xB7, 0x5D],
         57,
-        212,
-        77,
+        206,
+        73,
     );
 }
 
 /// Rung 10: divide a 16-bit word by another.
 ///
-/// By hand: 657 cycles and 51 bytes. Faun: 784 and 163, 1 times the cycles
+/// By hand: 657 cycles and 51 bytes. Faun: 776 and 157, 1 times the cycles
 /// and 3 times the bytes. The main cost: the division loop is close to the
 /// hand version's; the rest is the read of rung 2.
 #[test]
@@ -314,8 +314,8 @@ main!(host) -> (
 ",
         &[0xFF, 0xFF, 0x34, 0x12],
         14,
-        784,
-        163,
+        776,
+        157,
     );
 }
 
