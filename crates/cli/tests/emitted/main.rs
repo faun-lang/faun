@@ -8,6 +8,7 @@ mod cells;
 mod construction;
 mod counts;
 mod dispatch;
+mod echoes;
 mod equality;
 mod float_order;
 mod frame_calls;
