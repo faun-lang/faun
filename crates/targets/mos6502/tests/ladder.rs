@@ -296,10 +296,10 @@ main!(host) -> (
 
 /// Rung 9: multiply two bytes to a 16-bit product.
 ///
-/// By hand: 109 cycles and 73 bytes. Faun: 652 and 174, 6 times the cycles
-/// and 2 times the bytes. The main cost: a 16-bit shift-and-add multiply in
-/// zero-page pairs, where the hand version unrolls an 8-bit one in `A`, and
-/// the read of rung 2.
+/// By hand: 109 cycles and 73 bytes. Faun: 243 and 153, 2 times the cycles
+/// and 2 times the bytes. The main cost: the read of rung 2, and the
+/// multiply's loop, where the hand version unrolls the same eight steps
+/// with the high byte in `A`.
 #[test]
 fn multiply_bytes() {
     rung(
@@ -323,8 +323,8 @@ main!(host) -> (
 ",
         &[0xB7, 0x5D],
         57,
-        652,
-        174,
+        243,
+        153,
     );
 }
 

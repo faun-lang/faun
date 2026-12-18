@@ -4563,6 +4563,36 @@ impl Lowering<'_> {
         self.commit(result, dest);
     }
 
+    /// Two bytes into a word, a bit of the multiplier at a time: the sum so
+    /// far is the product's high byte, in A, and each bit it shifts out
+    /// enters the multiplier's byte as the multiplier's own bits leave it,
+    /// so eight steps leave the low byte where the multiplier was. This
+    /// destroys only the scratch pairs and X.
+    fn multiply_bytes(&mut self, left: ValueId, right: ValueId, result: ValueId) {
+        let multiplicand = self.operand(left, T0);
+        let multiplier = self.operand(right, T1);
+        self.load(multiplicand.byte(0));
+        self.asm.sta_zp(T0);
+        self.load(multiplier.byte(0));
+        self.asm.sta_zp(T1);
+        self.asm.lda_imm(0);
+        self.asm.ldx_imm(8);
+        self.asm.lsr_zp(T1);
+        let head = self.asm.label();
+        let skip = self.asm.label();
+        self.asm.bind_reentered(head);
+        self.asm.branch(Cc::NoCarry, skip);
+        self.asm.clc();
+        self.asm.adc_zp(T0);
+        self.asm.bind(skip);
+        self.asm.ror();
+        self.asm.ror_zp(T1);
+        self.asm.dex();
+        self.asm.branch(Cc::NotEqual, head);
+        self.asm.sta_zp(T1 + 1);
+        self.commit(result, T1);
+    }
+
     /// This destroys only the scratch pairs and X, and the fit proof
     /// guarantees that the final product fits.
     fn multiply(&mut self) {
@@ -4908,6 +4938,13 @@ impl Lowering<'_> {
                     }
                     if self.needed(results[0]) <= 8 {
                         self.multiply_byte(*left, *right, results[0]);
+                        return;
+                    }
+                    if [*left, *right]
+                        .into_iter()
+                        .all(|value| self.upper_bound(value).is_some_and(|high| high <= 0xFF))
+                    {
+                        self.multiply_bytes(*left, *right, results[0]);
                         return;
                     }
                 }
