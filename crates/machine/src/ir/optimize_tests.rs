@@ -2570,3 +2570,47 @@ fn reads_two_joined_bytes_as_a_word() {
 fn keeps_bytes_a_store_comes_between() {
     assert!(super::join_loads(&joined_bytes(Some(0x56))).is_none());
 }
+
+/// Two bytes read from a table, the table released, and the bytes then
+/// combined by `op`.
+fn read_then_released(op: Binary) -> Program {
+    let (mut p, main) = test_support::program("main");
+    let release = p.declare("nat.release", &[Class::Address], &[]);
+    p.define(release, |b, _| b.ret(&[]));
+    p.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let table = b.data(&[40, 21]);
+        let at = b.address_of(table);
+        let left = b.load_as(super::Width::Byte, at, super::Offset::Bytes(0), byte);
+        let right = b.load_as(super::Width::Byte, at, super::Offset::Bytes(1), byte);
+        b.call(release, &[at]);
+        let combined = b.binary_at(Class::Word, op, left, right);
+        b.ret(&[combined]);
+    });
+    p
+}
+
+/// Where the call to release the table is, counted in instructions.
+fn released_at(p: &Program) -> usize {
+    p.walk(p.function(p.entry()).body().expect("a body"))
+        .position(|(op, _)| matches!(op, Op::Call { .. }))
+        .expect("a release")
+}
+
+/// A release waits past a sum of what was read through what it gives up,
+/// so the sum may read the memory where it lies and only it is kept
+/// across the call.
+#[test]
+fn releases_after_a_sum_of_what_was_read() {
+    let p = read_then_released(Binary::Add);
+    let late = super::late_releases(&p).expect("a release that waits");
+    assert_eq!(returns(&late), BigUint::from(61_u32));
+    assert_eq!(released_at(&late), released_at(&p) + 1);
+}
+
+/// A product reads its operands no differently after the call, so the
+/// release stays where it is.
+#[test]
+fn releases_before_a_product() {
+    assert!(super::late_releases(&read_then_released(Binary::Mul)).is_none());
+}

@@ -5,7 +5,7 @@ use crate::ir::natural::{ReferenceCounts, WordAccess};
 use crate::ir::{Layout, Program, RegisterShifts, Watch};
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 22] = [
+pub const PREPARATION_PASSES: [&str; 23] = [
     "shifts",
     "split",
     "fit",
@@ -22,6 +22,7 @@ pub const PREPARATION_PASSES: [&str; 22] = [
     "final-common",
     "final-merge-ifs",
     "joined-loads",
+    "late-releases",
     "final-prune",
     "choices",
     "remainders",
@@ -178,6 +179,8 @@ fn optimize(
         merged
     };
     watch("joined-loads", &merged);
+    let merged = crate::ir::late_releases(&merged).unwrap_or(merged);
+    watch("late-releases", &merged);
     let passes = crate::ir::FinalPasses {
         choices: target.tuning().prefer_select && target.instructions().select,
         remainders: target.tuning().reuse_quotient,

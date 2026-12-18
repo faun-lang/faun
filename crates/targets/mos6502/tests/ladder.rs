@@ -79,7 +79,7 @@ main!(host) -> host.exit!(42)
 
 /// Rung 2: add two bytes.
 ///
-/// By hand: 7 cycles and 8 bytes. Faun: 38 and 43, 5 times the cycles and 5
+/// By hand: 7 cycles and 8 bytes. Faun: 32 and 39, 5 times the cycles and 5
 /// times the bytes. The main cost: the read's count is decided on where the
 /// read returns, without building the `Result` or `Chunk`, but it is
 /// clamped and tested for an error, and the pattern tests it once, for two;
@@ -99,17 +99,18 @@ main!(host) -> (
 ",
         &[200, 100],
         44,
-        38,
-        43,
+        32,
+        39,
     );
 }
 
 /// Rung 3: a 16-bit add.
 ///
-/// By hand: 19 cycles and 16 bytes. Faun: 72 and 61, 4 times the cycles and
-/// 4 times the bytes. The main cost: as rung 2, for four elements; each
-/// word is read whole from its two bytes into a pair of its own, and the
-/// sum is two bytes added with carry.
+/// By hand: 19 cycles and 16 bytes. Faun: 65 and 57, 3 times the cycles and
+/// 4 times the bytes. The main cost: as rung 2, for four elements; one word
+/// is read into a pair and the other added to it where it lies, `adc
+/// (pointer),y`, before the buffer is released, so only the sum is kept
+/// across the call.
 #[test]
 fn add_two_words() {
     rung(
@@ -127,8 +128,8 @@ main!(host) -> (
 ",
         &[0x34, 0x12, 0xF0, 0xED],
         36,
-        72,
-        61,
+        65,
+        57,
     );
 }
 
