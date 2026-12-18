@@ -412,8 +412,15 @@ impl ClauseResolver<'_> {
                 h::ExprKind::Binary(operator, Box::new(left), Box::new(right?))
             }
         };
+        let site = self.sites.fresh();
+        if matches!(
+            (&expression.kind, &kind),
+            (s::ExprKind::Name(_), h::ExprKind::Constructor(_))
+        ) {
+            self.sites.word(site);
+        }
         Ok(h::Expr {
-            site: self.sites.fresh(),
+            site,
             span: expression.span,
             kind,
         })
