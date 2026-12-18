@@ -37,7 +37,9 @@ pub fn conversions_taking_nothing(program: &Program) -> Vec<bool> {
 /// `N`, stays at most the larger of `hi` and `N`. One that every edge
 /// passes on as itself plus one, beside one counting down to zero by those
 /// rules from at most `h`, keeps their sum, so stays at most `hi + h`,
-/// where a byte holds that and the word is at most 16 bits. A loop's first
+/// where a byte holds that and the word is at most 16 bits. One that every
+/// edge passes on as itself stays at most `hi`, though one starting at a
+/// constant is left to be that constant. A loop's first
 /// value may also be a sum of two bounded values, or one less than a value
 /// not zero, bounded one step from its operands. Anything else is not
 /// bounded.
@@ -256,6 +258,15 @@ impl Walk<'_> {
         let starts = program.values(initial);
         let mut down = Vec::new();
         for (at, (&param, &start)) in params.iter().zip(starts).enumerate() {
+            // One every edge passes on as itself from a constant is that
+            // constant throughout, which no class needs to say.
+            if self.guards.constants[start.index()].is_some()
+                && edges
+                    .iter()
+                    .all(|edge| program.values(edge.values)[at] == param)
+            {
+                continue;
+            }
             let nonzero = self.is_nonzero(start);
             let Some(start) = self.start_high(start) else {
                 continue;
@@ -358,7 +369,8 @@ impl Walk<'_> {
 
     /// How `passed`, on a continue edge under `path`, steps `param`.
     ///
-    /// One passed on as itself less one stays at or above zero where it is
+    /// One passed on as itself stays where it starts. One passed on as
+    /// itself less one stays at or above zero where it is
     /// not zero there, or where it starts other than zero and is passed on
     /// only where what it passes is not zero.
     fn step(
@@ -368,6 +380,9 @@ impl Walk<'_> {
         path: &[(ValueId, bool)],
         started_nonzero: bool,
     ) -> Option<Step> {
+        if passed == param {
+            return Some(Step::Down);
+        }
         let Some(Op::Binary { op, left, right }) = self.definitions.op(passed) else {
             return None;
         };
