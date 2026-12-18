@@ -58,46 +58,6 @@ impl Checker<'_> {
         self.unimported_in_row(error, module, owner, row)
     }
 
-    /// Two types that each own a word, where one was expected and the other
-    /// found: a word written once, its owner chosen by one use and needed
-    /// as the other by another.
-    pub(super) fn owners_in_mismatch(
-        &self,
-        error: PassError,
-        module: ModuleId,
-        [a, b]: [Ty; 2],
-    ) -> PassError {
-        let (View::Named(first, _), View::Named(second, _)) = (a.view(), b.view()) else {
-            return error;
-        };
-        let shared = self.work.pending_tags.iter().find(|pending| {
-            let owners: Vec<_> = pending
-                .dual
-                .candidates
-                .iter()
-                .filter_map(|candidate| self.constructor_owner(*candidate))
-                .collect();
-            let built = self.env.infer.resolve(pending.result);
-            pending.module == module
-                && pending.dual.home.is_none()
-                && (built == a || built == b)
-                && owners.contains(&first)
-                && owners.contains(&second)
-        });
-        let Some(pending) = shared else {
-            return error;
-        };
-        let word = self.symbols.text(pending.dual.spelling);
-        let [first, second] = [first, second].map(|owner| self.symbols.spelling(owner));
-        error
-            .note(format!(
-                "`{word}` could be `{first}.{word}` or `{second}.{word}`, and its uses need both"
-            ))
-            .help(format!(
-                "write `{first}.{word}` or `{second}.{word}` where each is meant"
-            ))
-    }
-
     /// A value of a type whose constructors the module owns, where a row
     /// holding one of their words is expected: the word was never a tag.
     pub(super) fn owned_in_mismatch(
@@ -134,7 +94,7 @@ impl Checker<'_> {
                 "`{word}` is `{owner_name}.{word}` throughout this module, never a tag"
             ))
             .note(super::pending::OWNED_WORDS_NOTE)
-            .help(self.owned_word_help(module, tag, &[owner]))
+            .help(self.owned_word_help(module, tag, owner))
     }
 
     /// `f(Succ(n)) -> f(n)` makes a tag contain its own type, which only a

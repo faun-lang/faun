@@ -25,7 +25,6 @@ pub(super) enum Cause {
     Containing(TypedSpan),
     ParameterType(Span),
     Join(usize),
-    Field(Field),
     /// Whatever expects the list, tuple or record at this span.
     Within(Span),
 }
@@ -39,14 +38,6 @@ pub(super) enum Collection {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TypedSpan {
     pub(super) span: Span,
-    pub(super) ty: Ty,
-}
-
-/// A field that has the same type in every value of the constructor.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Field {
-    pub(super) constructor: Symbol,
-    pub(super) at: usize,
     pub(super) ty: Ty,
 }
 
@@ -219,16 +210,6 @@ impl Checker<'_> {
             Cause::ParameterType(span) => {
                 error.also(module, span, "expected because of this parameter type")
             }
-            Cause::Field(Field {
-                constructor,
-                at,
-                ty,
-            }) => error.note(format!(
-                "field {} of `{}` is a `{}`",
-                at + 1,
-                self.symbols.spelling(constructor),
-                show(ty, &self.names)
-            )),
             Cause::Join(join) => self.explain_join(error, join),
             Cause::Within(span) => self.explain_recorded(error, ModuleSite { module, span }, None),
         }

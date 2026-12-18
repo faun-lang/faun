@@ -1,8 +1,0 @@
-error: mismatched types
-  --> a_word_two_types_own_cannot_be_both_in_one_definition.fn:14:23
-   |
-14 |   matched(x) + parsed(x)
-   |                       ^ expected `Parse`, found `Match`
-   |
-   = note: `Failed` could be `Match.Failed` or `Parse.Failed`, and its uses need both
-   = help: write `Match.Failed` or `Parse.Failed` where each is meant

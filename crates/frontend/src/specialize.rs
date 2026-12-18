@@ -656,7 +656,6 @@ mod worklist;
 fn convert_pattern(pattern: &t::Pattern) -> Pattern {
     let convert = convert_pattern;
     match pattern {
-        t::Pattern::Dual(..) => unreachable!("typed patterns cannot be ambiguous"),
         t::Pattern::Wild => Pattern::Wild,
         t::Pattern::Or(_) => unreachable!("a clause is specialized a row at a time"),
         t::Pattern::String(_) => Pattern::String,

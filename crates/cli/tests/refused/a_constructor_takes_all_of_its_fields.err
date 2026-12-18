@@ -18,7 +18,10 @@ error: constructor `Square` takes 2 fields, but 1 was given
  --> a_constructor_takes_all_of_its_fields.fn:8:5
   |
 8 | k = Square(1)
-  |     ^^^^^^^^^
+  |     ^^^^^^--- an argument of type `Nat` is missing
+  |
+  = help: provide the argument: `Square(…, /* Nat */)`
+  = help: write a lambda to pass the rest later: `|x| Square(…, x)`
 
 error: constructor `Square` takes 2 fields, but 1 was given
  --> a_constructor_takes_all_of_its_fields.fn:9:8

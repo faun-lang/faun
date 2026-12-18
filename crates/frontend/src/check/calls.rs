@@ -599,7 +599,6 @@ impl Checker<'_> {
             return error;
         }
         let error = self.owned_in_mismatch(error, module, types);
-        let error = self.owners_in_mismatch(error, module, types);
         let error = if nothing {
             error.note(UNIT_BLOCK_NOTE)
         } else {

@@ -249,9 +249,6 @@ fn expr_names(expression: &h::Expr, names: &mut Vec<Named>) {
         h::ExprKind::Global(name) | h::ExprKind::Constructor(name) => {
             names.push(written(*name, span));
         }
-        h::ExprKind::Dual(dual) => {
-            names.extend(dual.candidates.iter().map(|&name| may_be(name, span)));
-        }
         h::ExprKind::Method(_, member, at, _) => names.push(may_be(*member, *at)),
         h::ExprKind::Member(_, member) => names.push(may_be(*member, span)),
         h::ExprKind::Lambda(patterns, _) => {
@@ -279,10 +276,6 @@ fn pattern_names(pattern: &h::Pattern, span: Span, names: &mut Vec<Named>) {
     let inner: &[h::Pattern] = match pattern {
         h::Pattern::Constructor(name, inner) => {
             names.push(written(*name, span));
-            inner
-        }
-        h::Pattern::Dual(dual, inner) => {
-            names.extend(dual.candidates.iter().map(|&name| may_be(name, span)));
             inner
         }
         h::Pattern::Tag(_, inner) | h::Pattern::Tuple(inner) | h::Pattern::Or(inner) => inner,

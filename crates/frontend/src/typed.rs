@@ -1,7 +1,6 @@
 //! Represent checked HIR with elaboration decisions on each occurrence.
 //!
-//! Generic bounds and numerals remain explicit until specialization. Checking
-//! resolves every ambiguous constructor.
+//! Generic bounds and numerals remain explicit until specialization.
 
 use crate::literal::{Notation, Sign};
 use rustc_hash::FxHashMap as HashMap;
@@ -102,11 +101,7 @@ pub struct Signature {
     pub result: Ty,
 }
 
-pub type Pattern = h::Pattern<Decided>;
-
-/// Checking eliminates ambiguous constructors from typed patterns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Decided {}
+pub type Pattern = h::Pattern;
 
 /// See [`crate::hir::Arm`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
