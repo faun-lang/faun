@@ -195,7 +195,7 @@ fn folds_fused_range_of_known_count() {
 /// closed though named inside the definition the walk calls for each byte.
 const CLOSED: &str = r"
     keys : Nat -> Map(Nat, Nat)
-    keys(count) -> Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))
+    keys(count) -> Map.from_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code))).ok_or(Map.empty)
 
     lookup : U8 -> Nat
     lookup(byte) -> keys(256).get(byte.to_nat() * 16).ok_or(0)
@@ -256,7 +256,7 @@ fn merges_identical_closed_calls() {
         "closed-alike",
         r"
         keys : Nat -> Map(Nat, Nat)
-        keys(count) -> Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))
+        keys(count) -> Map.from_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code))).ok_or(Map.empty)
 
         found : U8 -> Bool
         found(byte) -> keys(256).contains(byte.to_nat() * 16)
@@ -298,7 +298,7 @@ fn computes_closed_argument_once() {
         "closed-helper",
         r"
         keys : Nat -> Map(Nat, Nat)
-        keys(count) -> Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))
+        keys(count) -> Map.from_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code))).ok_or(Map.empty)
 
         code : (Nat, U8) -> Nat
         code(count, byte) -> keys(count).get(byte.to_nat() * 16).ok_or(0)

@@ -37,11 +37,14 @@ Each file's signatures and `expect` lines state its methods.
   key's `cmp`. Lookup, insertion and removal are logarithmic in the worst
   case. Every observation is in ascending key order. `len` walks the tree.
 - **A container is built from a list by a function of the container**:
-  `Map.of_list(entries)`, `SortedMap.counted(values)`,
-  `Map.grouped(values, key)`.
-- **A container's `inspect`** writes it as the call that builds it,
-  `Map.of_list([("b", 2), ("a", 1)])`, with its entries in the order
-  `to_list` returns them.
+  `Set.of_list(keys)`, `SortedMap.counted(values)`,
+  `Map.grouped(values, key)`. `Map.from_list(entries)` returns
+  `Err(DuplicateKey)` when a key repeats, since no value of the two is the
+  obvious one to keep. A set merges repeated keys, since that is what a set
+  means.
+- **A container's `inspect`** writes the source that builds it, with its
+  entries in the order `to_list` returns them: `Set.of_list([2, 1])`, and
+  `Map.empty.insert("b", 2).insert("a", 1)` for a map.
 
 ## Hashing
 
@@ -148,7 +151,7 @@ two structures side by side.
 A hashed map requires `equals` and `hash_into` of a key, and every closed
 record and tuple has both. An ordered map requires `cmp`, which a record
 does not have ([records](records.md)). So `Map` takes record keys with
-nothing declared, `Map.of_list([({x: 1, y: 2}, "p")])`, where a `SortedMap`
+nothing declared, `Map.empty.insert({x: 1, y: 2}, "p")`, where a `SortedMap`
 would need a wrapper type with a written `cmp`.
 
 ### Why are SortedMap and SortedSet AVL trees?
@@ -245,6 +248,11 @@ is a policy.
   exchanges two elements, replacing `exchange`, which reported an index past
   the end. A call written for the old `swap` no longer checks, since it now
   returns a list, not a pair.
+- **2026-12-18:** `Map.of_list` and `SortedMap.of_list` kept the later
+  value of a repeated key, so a mistake in the list was silently dropped.
+  They became `from_list`, which returns `Err(DuplicateKey)`, and a map's
+  `inspect` became a chain of `insert` calls, since `from_list` returns a
+  `Result`. `Set.of_list` and `SortedSet.of_list` stay.
 
 ## Related
 

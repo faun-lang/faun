@@ -54,15 +54,15 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # Returns whether the map has no entries.
   is_empty : Map(k, v) -> Bool
   is_empty(map) -> len(map) == 0
-  expect !Map.of_list([("a", 1)]).is_empty()
-  expect Map.of_list([("a", 1)]).remove("a").is_empty()
+  expect !Map.empty.insert("a", 1).is_empty()
+  expect Map.empty.insert("a", 1).remove("a").is_empty()
 
   # Returns the number of entries in the map.
   #
   # Each key counts once, however many times it was inserted.
   len : Map(k, v) -> Nat
   len(Map({size, *})) -> size
-  expect Map.of_list([("a", 1), ("b", 2), ("a", 3)]).len() == 2
+  expect Map.empty.insert("a", 1).insert("b", 2).insert("a", 3).len() == 2
 
   # Returns the value bound to the key, or `Err(Missing)` when the key is not
   # bound.
@@ -73,16 +73,16 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     position = slot_of(seed, index, slots, key)?
     value_at(slots, position)
   )
-  expect Map.of_list([("a", 1)]).get("a") == Ok(1)
-  expect Map.of_list([("a", 1)]).get("b") == Err(Missing)
+  expect Map.empty.insert("a", 1).get("a") == Ok(1)
+  expect Map.empty.insert("a", 1).get("b") == Err(Missing)
 
   # Returns whether the key is bound.
   #
   # See also `get`.
   contains : (Map(k, v), k) -> Bool where Hashable(k)
   contains(Map({seed, slots, index, *}), key) -> slot_of(seed, index, slots, key).is_ok()
-  expect Map.of_list([("a", 1)]).contains("a")
-  expect !Map.of_list([("a", 1)]).contains("b")
+  expect Map.empty.insert("a", 1).contains("a")
+  expect !Map.empty.insert("a", 1).contains("b")
 
   # Returns the map with the key bound to the value, replacing any earlier
   # value.
@@ -105,10 +105,10 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     slot_of(seed, index, slots, key) is Ok(position) else return map
     Map({seed: seed, slots: edited(slots, position, key, change), index: index, size: size})
   )
-  expect Map.of_list([("a", 1)]).update("a", |n| n + 1).update("b", |n| n + 1).to_list() == [("a", 2)]
+  expect Map.empty.insert("a", 1).update("a", |n| n + 1).update("b", |n| n + 1).to_list() == [("a", 2)]
   # A map kept from before a change still has what it had.
   expect (
-    before = Map.of_list([("a", [1])])
+    before = Map.empty.insert("a", [1])
     after = before.update("a", .append(2))
     before.get("a") == Ok([1]) & after.get("a") == Ok([1, 2])
   )
@@ -122,9 +122,9 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     Ok(position) then Map({seed: seed, slots: edited(slots, position, key, change), index: index, size: size})
     Err(_) then added(seed, slots, index, size, key, change(missing))
   )
-  expect Map.of_list([("a", 1)]).update_or("a", 0, |n| n + 1).update_or("b", 0, |n| n + 1).to_list() == [("a", 2), ("b", 1)]
+  expect Map.empty.insert("a", 1).update_or("a", 0, |n| n + 1).update_or("b", 0, |n| n + 1).to_list() == [("a", 2), ("b", 1)]
   expect (
-    before = Map.of_list([("a", [1])])
+    before = Map.empty.insert("a", [1])
     after = before.update_or("a", [], .append(2)).update_or("b", [], .append(3))
     before.to_list() == [("a", [1])] & after.to_list() == [("a", [1, 2]), ("b", [3])]
   )
@@ -139,8 +139,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     slot_of(seed, index, slots, key) is Ok(position) else return map
     Map({seed: seed, slots: slots.set(position, Removed), index: index, size: size - 1})
   )
-  expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
-  expect Map.of_list([("a", 1)]).remove("b").to_list() == [("a", 1)]
+  expect Map.empty.insert("a", 1).insert("b", 2).remove("a").to_list() == [("b", 2)]
+  expect Map.empty.insert("a", 1).remove("b").to_list() == [("a", 1)]
   expect List.range(20).fold(Map.empty, |map, n| map.insert(n, n).remove(n)).insert(5, 1).to_list() == [(5, 1)]
   # Keys coming and going leave the index the size of what is held.
   # Two batches keep each fold within the constant evaluator’s work budget.
@@ -155,33 +155,34 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # Returns the map's entries as key and value pairs, in insertion order.
   to_list : Map(k, v) -> List((k, v))
   to_list(Map({slots, *})) -> slots.flat_map(filled)
-  expect Map.of_list([("b", 2), ("a", 1)]).to_list() == [("b", 2), ("a", 1)]
+  expect Map.empty.insert("b", 2).insert("a", 1).to_list() == [("b", 2), ("a", 1)]
 
-  # Returns the `Map.of_list` call that builds the map, with its entries in
-  # insertion order.
+  # Returns the source that builds the map, `Map.empty` followed by an
+  # `insert` for each entry in insertion order.
   inspect : Map(k, v) -> Str where
     Printable(k),
     Printable(v)
-  inspect(map) -> "Map.of_list(${to_list(map)})"
-  expect Map.of_list([("b", [1]), ("a", [])]).inspect() == "Map.of_list([(\"b\", [1]), (\"a\", [])])"
-  expect Map.counted([0].drop(1)).inspect() == "Map.of_list([])"
+  inspect(map) -> to_list(map).fold("Map.empty", |text, (key, value)|
+    "${text}.insert(${key.inspect()}, ${value.inspect()})")
+  expect Map.empty.insert("b", [1]).insert("a", []).inspect() == "Map.empty.insert(\"b\", [1]).insert(\"a\", [])"
+  expect Map.counted([0].drop(1)).inspect() == "Map.empty"
 
   # Returns the map's keys, in insertion order.
   keys : Map(k, v) -> List(k)
   keys(map) -> to_list(map).map(|(key, _)| key)
-  expect Map.of_list([("b", 2), ("a", 1)]).keys() == ["b", "a"]
+  expect Map.empty.insert("b", 2).insert("a", 1).keys() == ["b", "a"]
 
   # Returns the map's values, in the insertion order of their keys.
   values : Map(k, v) -> List(v)
   values(map) -> to_list(map).map(|(_, value)| value)
-  expect Map.of_list([("b", 2), ("a", 1)]).values() == [2, 1]
+  expect Map.empty.insert("b", 2).insert("a", 1).values() == [2, 1]
 
   # Applies a function to every value, keeping the keys and their order.
   map_values : (Map(k, v), v -> w) -> Map(k, w)
   map_values(Map({seed, slots, index, size}), change) ->
     Map({seed: seed, slots: slots.map(|slot| value_changed(slot, change)), index: index, size: size})
-  expect Map.of_list([("a", 1), ("b", 2)]).map_values(|n| n * 10).to_list() == [("a", 10), ("b", 20)]
-  expect Map.of_list([("a", 1)]).map_values(|n| n.inspect()).get("a") == Ok("1")
+  expect Map.empty.insert("a", 1).insert("b", 2).map_values(|n| n * 10).to_list() == [("a", 10), ("b", 20)]
+  expect Map.empty.insert("a", 1).map_values(|n| n.inspect()).get("a") == Ok("1")
 
   # Combines the entries in insertion order, starting from an initial value.
   #
@@ -189,18 +190,20 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # next accumulator. An empty map gives the initial value.
   fold : (Map(k, v), a, (a, k, v) -> a) -> a
   fold(Map({slots, *}), initial, combine) -> fold_slots(slots, initial, combine)
-  expect Map.of_list([("b", 2), ("a", 1)]).fold("", |text, key, _| text.concat(key)) == "ba"
-  expect Map.of_list([("a", 1), ("b", 2)]).fold(0, |total, _, n| total + n) == 3
+  expect Map.empty.insert("b", 2).insert("a", 1).fold("", |text, key, _| text.concat(key)) == "ba"
+  expect Map.empty.insert("a", 1).insert("b", 2).fold(0, |total, _, n| total + n) == 3
   expect Map.empty.fold(7, |total, _, n| total + n) == 7
 
-  # Returns a map of the list's key and value pairs.
+  # Returns a map of the list's key and value pairs, or `Err(DuplicateKey)`
+  # when a key appears twice.
   #
-  # When a key repeats, the later value wins, as with repeated `insert`, and
-  # the key keeps the place of its first appearance.
-  of_list : List((k, v)) -> Map(k, v) where Hashable(k)
-  of_list(entries) -> entries.fold(empty, |built, (key, value)| insert(built, key, value))
-  expect Map.of_list([("a", 1), ("b", 2), ("a", 3)]).to_list() == [("a", 3), ("b", 2)]
-  expect Map.of_list([("b", 1), ("a", 2), ("b", 3)]).keys() == ["b", "a"]
+  # The keys keep the order of the list. See also `insert`, which replaces the
+  # value of a key already present.
+  from_list : List((k, v)) -> Result(Map(k, v), [DuplicateKey]) where Hashable(k)
+  from_list(entries) -> entries.try_fold(empty, |built, (key, value)|
+    if contains(built, key) then Err(DuplicateKey) else Ok(insert(built, key, value)))
+  expect Map.from_list([("b", 1), ("a", 2)]).map_ok(to_list) == Ok([("b", 1), ("a", 2)])
+  expect Map.from_list([("a", 1), ("b", 2), ("a", 3)]) == Err(DuplicateKey)
 
   # Groups the list's elements by a key function.
   #
@@ -235,8 +238,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
     Equatable(v)
   equals(map, other) ->
     len(map) == len(other) & to_list(map).all(|(key, value)| get(other, key) == Ok(value))
-  expect Map.of_list([("a", 1), ("b", 2)]) == Map.of_list([("b", 2), ("a", 1)])
-  expect Map.of_list([("a", 1)]) != Map.of_list([("a", 2)])
+  expect Map.empty.insert("a", 1).insert("b", 2) == Map.empty.insert("b", 2).insert("a", 1)
+  expect Map.empty.insert("a", 1) != Map.empty.insert("a", 2)
 )
 
 # The digest of `key`, fed into the map's starting state.
