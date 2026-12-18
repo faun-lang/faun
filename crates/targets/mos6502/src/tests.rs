@@ -485,6 +485,49 @@ fn starts_a_bitwise_operation_from_the_accumulator() {
     assert_eq!(shared::status(&program), 0);
 }
 
+/// How many of `cases` the chain `(a ^ b) ^ (c + d)`, its sum worked out
+/// first, gets wrong.
+fn chained_xor(cases: &[[u64; 4]]) -> Program {
+    let byte = Class::fixed(8);
+    let (mut program, main) = Program::new("main");
+    let check = program.declare("chained", &[byte, byte, byte, byte, byte], &[Class::Word]);
+    program.define(check, |b, args| {
+        let low = b.binary_at(byte, Binary::Add, args[2], args[3]);
+        let mixed = b.binary_at(byte, Binary::Xor, args[0], args[1]);
+        let chained = b.binary_at(byte, Binary::Xor, mixed, low);
+        let equal = b.compare(Relation::Equal, chained, args[4]);
+        b.ret(&[equal]);
+    });
+    program.define(main, |b, _| {
+        let mut passed = b.constant(Class::Word, 0);
+        for case in cases {
+            let [w, x, y, z] = *case;
+            let expected = w ^ x ^ ((y + z) & 0xFF);
+            let args: Vec<ValueId> = [w, x, y, z, expected]
+                .into_iter()
+                .map(|number| b.constant(byte, number))
+                .collect();
+            let equal = b.call_one(check, &args);
+            passed = b.binary(Binary::Add, passed, equal);
+        }
+        let count = b.constant(Class::Word, u64::try_from(cases.len()).expect("a few"));
+        let failures = b.binary(Binary::Sub, count, passed);
+        b.ret(&[failures]);
+    });
+    program
+}
+
+#[test]
+fn chains_two_exclusive_ors_from_the_accumulator() {
+    // adc d; eor a; eor b: the sum is neither stored nor loaded
+    let chained = code(&chained_xor(&[[1, 2, 3, 4]]))
+        .windows(6)
+        .any(|bytes| matches!(bytes, [0x65, _, 0x45, _, 0x45, _]));
+    assert!(chained, "both exclusive ors follow the sum in A");
+    let program = chained_xor(&[[1, 2, 3, 4], [0xF0, 0x0F, 0, 1], [0xAA, 0x55, 200, 100]]);
+    assert_eq!(shared::status(&program), 0);
+}
+
 #[test]
 fn frame_spanning_pages_keeps_every_value() {
     let (mut program, main) = Program::new("main");
