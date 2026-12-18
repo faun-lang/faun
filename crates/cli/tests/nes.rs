@@ -202,12 +202,12 @@ fn brick_breaker_full_speed() {
 /// A change to the code generator shows here as the kernels it sped and
 /// slowed, and is recorded by writing the new counts down.
 const KERNELS: [Kernel; 8] = [
-    kernel("array", 128, 855_609),
+    kernel("array", 128, 855_608),
     kernel("band", 160, 793_280),
     kernel("count", 32, 1_013_492),
-    kernel("find", 172, 740_143),
-    kernel("glide", 4, 249_936),
-    kernel("move", 83, 347_348),
+    kernel("find", 172, 740_141),
+    kernel("glide", 4, 249_934),
+    kernel("move", 83, 347_347),
     kernel("rand", 90, 420_975),
     kernel("touch", 16, 190_726),
 ];

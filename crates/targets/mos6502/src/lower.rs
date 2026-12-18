@@ -9,7 +9,7 @@
 //! Two-operand forms load their operands into the scratch pairs and compute
 //! there, which is slow but obviously correct.
 
-use super::asm::{Assembler, ByteOperand, Cc, Half, Mnemonic};
+use super::asm::{Assembler, ByteOperand, Cc, Half, Mnemonic, Settled};
 use super::machine::Machine;
 use super::split::MemorySplit;
 use super::system;
@@ -91,6 +91,9 @@ struct Base {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FunctionEntry {
     Call,
+    /// Called, and written just after the stack overflow routine, which
+    /// moves with it.
+    AfterOverflow,
     FallThrough,
 }
 
@@ -889,7 +892,7 @@ const ROUNDS: usize = 32;
 /// # Panics
 ///
 /// If the layout does not settle, which is a fault in this target.
-pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String> {
+pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Lowered, String> {
     // The plan depends on the program alone, so every round shares it.
     let mut planned = plan_frames(program, machine)?;
     let start = machine.heap_start(program, usize::from(machine.data_start()));
@@ -911,7 +914,7 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
             stack = StackPointer::Unset;
             continue;
         }
-        let end = machine.heap_start(program, usize::from(code.reset) + code.bytes.len());
+        let end = machine.heap_start(program, usize::from(code.reset) + code.settled.len());
         let end = u16::try_from(end).map_err(|_| too_large(machine, end))?;
         if end <= heap {
             check_stack_depth(&planned, heap)?;
@@ -993,7 +996,7 @@ fn too_large(machine: Machine, end: usize) -> String {
     )
 }
 
-fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Code, String> {
+fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Lowered, String> {
     let mut state = planned.clone();
     let (program, machine) = (state.program, state.machine);
     state.watch_the_stack(heap);
@@ -1009,19 +1012,34 @@ fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Code, 
 
     let pushes = state.asm.pushes();
     let reset = state.asm.origin();
-    let bytes = state
-        .asm
-        .finish_within()
-        .map_err(|end| too_large(machine, end))?;
-    let end = usize::from(reset) + bytes.len();
+    let settled = state.asm.settle().map_err(|end| too_large(machine, end))?;
+    let end = usize::from(reset) + settled.len();
     if end > machine.code_end() {
         return Err(too_large(machine, end));
     }
-    Ok(Code {
-        bytes,
+    Ok(Lowered {
+        settled,
         reset,
         pushes,
     })
+}
+
+/// A program lowered with every width known, which fixes how large its image
+/// is. Only the image a caller keeps has its runs placed, which leaves its
+/// size as it is.
+pub(crate) struct Lowered {
+    settled: Settled,
+    reset: u16,
+    pushes: bool,
+}
+
+impl Lowered {
+    pub(crate) fn code(self) -> Code {
+        Code {
+            bytes: self.settled.bytes(),
+            reset: self.reset,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1225,12 +1243,18 @@ impl Lowering<'_> {
             .filter(|id| id.index() != entry.index());
         let mut said = self.overflow.is_none();
         for id in std::iter::once(entry).chain(rest) {
-            if !said && id != entry && self.reserves[id.index()].is_some() {
+            // The overflow routine goes before the first function that checks
+            // the stack, and moves with it, so that function's check reaches
+            // it with a short branch.
+            let overflow_first = !said && id != entry && self.reserves[id.index()].is_some();
+            if overflow_first {
                 self.say_stack_overflow();
                 said = true;
             }
             let mode = if id.index() == entry.index() {
                 entry_mode
+            } else if overflow_first {
+                FunctionEntry::AfterOverflow
             } else {
                 FunctionEntry::Call
             };
@@ -1266,6 +1290,9 @@ impl Lowering<'_> {
             self.asm.bind(start);
         } else {
             self.asm.bind_reentered(start);
+            if entry == FunctionEntry::Call {
+                self.asm.movable(start);
+            }
         }
 
         let plan = self.plans[id.index()]
@@ -1350,6 +1377,7 @@ impl Lowering<'_> {
     fn say_stack_overflow(&mut self) {
         let overflow = self.overflow.expect("a routine to write");
         self.asm.bind_reentered(overflow.routine);
+        self.asm.movable(overflow.routine);
         if !self.machine.has_streams() {
             self.asm.lda_imm(STACK_OVERFLOW_STATUS);
             self.asm.jmp_abs(self.machine.exit_address());
@@ -1376,6 +1404,7 @@ impl Lowering<'_> {
             self.asm.bind(overflow.message);
             return;
         }
+        self.asm.movable(overflow.arguments);
         self.asm.address_word(overflow.message);
         self.asm.word(STDERR);
         self.asm.bind(overflow.message);
@@ -3078,6 +3107,7 @@ impl Lowering<'_> {
     fn emit_pool(&mut self) {
         for ArgumentBlock { label, words } in std::mem::take(&mut self.pool) {
             self.asm.bind(label);
+            self.asm.movable(label);
             for word in words {
                 self.asm.word(word);
             }

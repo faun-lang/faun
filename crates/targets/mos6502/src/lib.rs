@@ -18,6 +18,7 @@ mod image;
 mod lower;
 mod machine;
 mod nes;
+mod place;
 mod split;
 mod system;
 #[cfg(test)]
@@ -132,8 +133,9 @@ impl Target for Mos6502Sim65 {
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {
-        let code =
-            lower::lower(program, Machine::Sim65).expect("an accepted program fits the machine");
+        let code = lower::lower(program, Machine::Sim65)
+            .expect("an accepted program fits the machine")
+            .code();
         image::image(&code, program)
     }
 
@@ -197,5 +199,4 @@ const TRANSFER_COUNT: usize = 32;
 struct Code {
     bytes: Vec<u8>,
     reset: u16,
-    pushes: bool,
 }

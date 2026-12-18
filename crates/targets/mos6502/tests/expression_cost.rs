@@ -26,19 +26,21 @@ mod faun;
 use expressions::{CASES, COUNTS, Case, baseline};
 
 // Case, image bytes past the baseline's, and the most cycles past the
-// baseline's over `COUNTS`, rejected inputs included.
+// baseline's over `COUNTS`, rejected inputs included. No branch in these
+// images crosses a page, so neither the baseline nor a case pays for where
+// its code lands; the baseline once paid 3 cycles for that, which hid as
+// much of each case's cost.
 const BASELINES: &[(Case, usize, u64)] = &[
-    (Case::Chain, 2, 1),
+    (Case::Chain, 2, 2),
     // An exit status is a `U8`, so the sum is taken modulo 256 where the arm
     // is not seen to bound it. Narrowing a refined local would save this.
-    // The sum is eleven cycles.
-    (Case::Shared, 10, 11),
-    (Case::ConstantLeft, 2, 1),
+    (Case::Shared, 10, 14),
+    (Case::ConstantLeft, 2, 2),
     // The guard branches on the count rather than a narrowed copy, and the
     // arm that proves the count small adds at its word width. Narrowing a
     // refined local in its arm would save this.
-    (Case::Carry, 48, 56),
-    (Case::Monus, 18, 14),
+    (Case::Carry, 48, 59),
+    (Case::Monus, 18, 17),
 ];
 
 #[test]
