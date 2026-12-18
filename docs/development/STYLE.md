@@ -376,11 +376,16 @@ undone. Do not reopen one without new evidence.
   already return its value. `Nat.of_u8` through `of_u64` were added on
   2026-12-15 and `Int`'s on 12-16, and both were removed on 12-18 as
   duplicates.
-- **An update copies only a record.** `{count: n, *p}` on a wrapper `p`
-  took the constructor off silently, a conversion the language makes
-  nowhere else. From 2026-12-14 an update of a lambda's parameter could do
-  it too; on 12-17 it became an error. Take the record out with a pattern
-  and wrap the update again ([getters and setters](#getters-and-setters)).
+- **Reading names nothing; building a value names its type.** `p.count`
+  reads through a wrapper, and an update of one is written inside its
+  constructor, `Permute({count: n, *p})`. Braces always mean a record, and
+  a constructor reads as a function call, so no form builds a declared
+  type with braces alone. Until 2026-12-17, `{count: n, *p}` on a wrapper
+  `p` took the constructor off silently, a conversion the language makes
+  nowhere else, and from 12-14 an update of a lambda's parameter did it
+  too. On 12-17 it became an error, and on 12-18 the constructor's update
+  came to copy the wrapper
+  ([records](../language/values/records.md#why-does-an-update-of-a-wrapper-name-its-constructor)).
 - **A field read never falls back to a method.** `p.count` reads a field
   and `p.count()` calls a method, so spelling decides. Until 2026-12-16 a
   read with no field called a method of one parameter, and for part of
