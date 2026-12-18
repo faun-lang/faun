@@ -47,6 +47,59 @@ fn byte_arithmetic_uses_6502_carry() {
     );
 }
 
+/// How many of `cases` a product of `left` and `right`, each of its
+/// class, gets wrong.
+fn products(left: Class, right: Class, cases: &[(u64, u64)]) -> Program {
+    let (mut program, main) = Program::new("main");
+    let check = program.declare("product", &[left, right, Class::Word], &[Class::Word]);
+    program.define(check, |b, args| {
+        let product = b.binary_at(Class::fixed(16), Binary::Mul, args[0], args[1]);
+        let equal = b.compare(Relation::Equal, product, args[2]);
+        b.ret(&[equal]);
+    });
+    program.define(main, |b, _| {
+        let mut passed = b.constant(Class::Word, 0);
+        for &(x, y) in cases {
+            let args = [
+                b.constant(left, x),
+                b.constant(right, y),
+                b.constant(Class::Word, x * y),
+            ];
+            let equal = b.call_one(check, &args);
+            passed = b.binary(Binary::Add, passed, equal);
+        }
+        let count = b.constant(Class::Word, u64::try_from(cases.len()).expect("a few"));
+        let failures = b.binary(Binary::Sub, count, passed);
+        b.ret(&[failures]);
+    });
+    program
+}
+
+#[test]
+fn multiplies_two_bytes_in_eight_steps() {
+    // ldx #8; lsr T1; bcc +3; clc; adc T0; ror a; ror T1; dex; bne -11
+    const EIGHT_STEPS: &[u8] = &[
+        0xA2, 0x08, 0x46, T1, 0x90, 0x03, 0x18, 0x65, T0, 0x6A, 0x66, T1, 0xCA, 0xD0, 0xF5,
+    ];
+    let has_steps = |program: &Program| {
+        code(program)
+            .windows(EIGHT_STEPS.len())
+            .any(|bytes| bytes == EIGHT_STEPS)
+    };
+    let byte = Class::fixed(8);
+    let bytes = products(
+        byte,
+        byte,
+        &[(0, 255), (1, 255), (255, 255), (183, 93), (128, 2)],
+    );
+    assert!(has_steps(&bytes), "two bytes take eight steps");
+    assert_eq!(shared::status(&bytes), 0);
+    // A word's product takes a step for each of its bits.
+    let word = products(Class::fixed(9), byte, &[(256, 255), (300, 200), (511, 1)]);
+    assert!(!has_steps(&word), "a word takes sixteen steps");
+    assert_eq!(shared::status(&word), 0);
+}
+
 #[test]
 fn rotates_values_across_loop_edge() {
     let (mut program, main) = Program::new("main");
