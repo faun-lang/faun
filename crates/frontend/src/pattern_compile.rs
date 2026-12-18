@@ -308,7 +308,7 @@ impl Compiler<'_> {
 
     fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<Body, StepError> {
         let body = self.normalize_tests(body);
-        let body = self.joins.hoist(body);
+        let body = self.joins.hoist(body, self.symbols);
         let body = exported(body);
         let body = self.joined(body, key)?;
         self.compiled(body)
@@ -316,7 +316,7 @@ impl Compiler<'_> {
 
     fn body(&self, body: d::Body) -> Result<Body, StepError> {
         let body = self.normalize_tests(body);
-        self.compiled(hoisted(body, &mut 0))
+        self.compiled(hoisted(body, &mut 0, self.symbols))
     }
 
     fn test(

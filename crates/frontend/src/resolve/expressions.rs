@@ -4,9 +4,12 @@ use super::{
     repeated, s, similar,
 };
 
+/// A replacement in a path update, whose value is bound to `value` before
+/// the update reads its base.
 struct PathUpdate<'a> {
     path: &'a [s::Name],
-    value: s::ExprId,
+    value: h::LocalId,
+    span: s::Span,
 }
 
 impl ClauseResolver<'_> {
@@ -187,32 +190,45 @@ impl ClauseResolver<'_> {
                 h::ExprKind::Record(self.record_fields(&fields)?)
             }
             s::ExprKind::Update(fields, base) => {
-                let base = self.expr(base)?;
                 if tree[fields].iter().all(|field| field.path.len() == 1) {
                     let fields: Vec<_> = tree[fields]
                         .iter()
                         .map(|field| (tree.get(field.path, 0), field.value))
                         .collect();
-                    h::ExprKind::Update(Box::new(base), self.record_fields(&fields)?)
+                    let fields = self.record_fields(&fields)?;
+                    h::ExprKind::Update(Box::new(self.expr(base)?), fields)
                 } else {
                     // Lower `{a.b: v, *base}` to `{a: {b: v, *base.a}, *base}`
-                    // with one evaluation of the base.
+                    // with one evaluation of each value, then of the base, in
+                    // the order written.
+                    let mut bindings = Vec::new();
+                    let mut paths = Vec::new();
+                    for field in &tree[fields] {
+                        let value = self.expr(field.value)?;
+                        let local = self.fresh_local();
+                        let span = value.span;
+                        bindings.push(h::Binding {
+                            pattern: h::Pattern::Bind(local),
+                            pattern_span: span,
+                            value,
+                        });
+                        paths.push(PathUpdate {
+                            path: &tree[field.path],
+                            value: local,
+                            span,
+                        });
+                    }
+                    let base = self.expr(base)?;
                     let local = self.fresh_local();
                     let read = self.sites.expr(base.span, h::ExprKind::Local(local));
-                    let paths: Vec<_> = tree[fields]
-                        .iter()
-                        .map(|field| PathUpdate {
-                            path: &tree[field.path],
-                            value: field.value,
-                        })
-                        .collect();
+                    bindings.push(h::Binding {
+                        pattern: h::Pattern::Bind(local),
+                        pattern_span: base.span,
+                        value: base,
+                    });
                     let result = self.path_update(read, &paths, expression.span)?;
                     h::ExprKind::Block(Box::new(h::Body {
-                        bindings: vec![h::Binding {
-                            pattern: h::Pattern::Bind(local),
-                            pattern_span: base.span,
-                            value: base,
-                        }],
+                        bindings,
                         result: self.sites.expr(expression.span, result),
                     }))
                 }
@@ -671,7 +687,7 @@ impl ClauseResolver<'_> {
         }
         let mut heads: Vec<Symbol> = Vec::new();
         let mut groups: HashMap<Symbol, Vec<PathUpdate<'_>>> = HashMap::default();
-        for &PathUpdate { path, value } in paths {
+        for &PathUpdate { path, value, span } in paths {
             let head = self.symbols.intern(path[0].text(self.source));
             if !groups.contains_key(&head) {
                 heads.push(head);
@@ -679,13 +695,20 @@ impl ClauseResolver<'_> {
             groups.entry(head).or_default().push(PathUpdate {
                 path: &path[1..],
                 value,
+                span,
             });
         }
         let mut fields = Vec::with_capacity(heads.len());
         for head in heads {
             let group = &groups[&head];
             let value = match group.as_slice() {
-                [PathUpdate { path: [], value }] => self.expr(*value)?,
+                &[
+                    PathUpdate {
+                        path: [],
+                        value,
+                        span,
+                    },
+                ] => self.sites.expr(span, h::ExprKind::Local(value)),
                 _ if group.iter().any(|update| update.path.is_empty()) => {
                     return Err(error(
                         self.module,

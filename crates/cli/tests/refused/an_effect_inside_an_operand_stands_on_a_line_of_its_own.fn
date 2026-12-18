@@ -1,8 +1,0 @@
-import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
-  args = host.args!()
-  read = host.stdin.read_to_end!().is_ok() & args.is_empty()
-  host.exit!(U8.wrap(read))
-)
