@@ -25,14 +25,36 @@ written this way.
   function passed to a walk is known where it is called, so it costs no
   indirect call.
 - **A walk leaves early by returning** instead of calling itself again, by
-  `return` from a leaving line or an arm, or by `?`. A fold that may stop is
-  `fold_until`, and one whose step may fail is `try_fold`.
+  `return` from a leaving line or an arm, or by `?`. A fold whose answer is
+  settled partway is still a plain `fold`, which the compiler stops reading
+  in the shapes it recognizes ([below](#a-fold-that-stops)). One whose
+  step may fail is `try_fold`, and a search is `any`, `all` or `find`.
 - **A walk inside a walk** returns what it found with the state it was
   passed, and the enclosing walk destructures the pair.
 - **A list's methods are walks already.** A recursion that is one of them
   is better written as that method.
 - **A walk that pops a stack from its end** is covered as one that reads
   from its front is ([pattern matching](forms/pattern-matching.md#coverage)).
+
+## A fold that stops
+
+A fold says what it answers, not how far it reads. Where the compiler sees
+that no later element can change the answer, it reads no further. It sees
+this in these shapes, for a fold of a list, or of a range, a `map` or a
+`filter` it fuses with:
+
+- **The step matches its state first, and an arm answers it unchanged,**
+  as `|state, x| state is (Err(e) then Err(e) ... )`: the state itself, the
+  same constructor with the same fields, or the same constant.
+- **A chain of `&` or `|` starting with the state,** as `|ok, x| ok & x !=
+  at & valid(x)`. Later operands are still read only when the earlier ones
+  have not decided the answer.
+- **A test that does not read the state answers either the state or one
+  constant,** as `|s, x| if x == at then Found else s`: once the state is
+  `Found`, it stays `Found`.
+
+These describe the optimizer, not the language: a fold of any other shape
+gives the same answer, and may read every element.
 
 ## Measured
 
@@ -104,9 +126,20 @@ compiler. It also removed the one reason a branch's assignment had to be
 carried past the branch, so a name bound again is a shadow, one rule
 ([pattern matching](forms/pattern-matching.md#why-does--bind-again-as-a-shadow)).
 
-The cost is in the next answer. The recourse is a fold that stops,
-`fold_until`, a fold that fails, `try_fold`, and a walk that returns its
+The cost is in the next answer. The recourse is a plain fold, which the
+compiler stops reading once its answer is settled in the shapes it
+recognizes, a fold that fails, `try_fold`, and a walk that returns its
 state beside what it found.
+
+### Why is there no fold that stops on request?
+
+`List.fold_until`, whose step returned `Continue(state)` or `Stop(state)`,
+was a second way to write a fold, and its one advantage was a promise to
+stop early. Faun promises no running time, and the compiler already stops
+a plain fold whose answer is settled in the common shapes
+([above](#a-fold-that-stops)). A walk whose stopping matters more than its
+shape returns from a function calling itself, or uses `try_fold`, `any`,
+`all` or `find`.
 
 ### What does a walk cost that a loop did not?
 
@@ -162,6 +195,11 @@ all loops as recursion wears off and it's just tiring."
   and `List.fold_until` and `List.try_fold` were added.
 - **2026-12-08:** walks handing work to each other in tail position run in
   constant stack, as a walk calling itself did.
+- **2026-12-18:** `List.fold_until` was removed. It was a second way to
+  fold whose only advantage was a guaranteed early stop, and Faun makes no
+  performance guarantees. The compiler was taught to stop a fold of a
+  chain of `&` or `|`, or of a test answering the state or one constant,
+  so the folds written in its place still stop early.
 
 ## Related
 
