@@ -44,6 +44,7 @@ pub(super) fn find(
     let guard = Guard {
         r,
         width,
+        locals: read.locals,
         coords: plan.outputs,
     };
     // The repeated suffix must be straight-line.
@@ -103,6 +104,7 @@ fn limit(r: &Reading<'_>, body: RegionId, index: ValueId) -> Option<ValueId> {
 struct Guard<'a, 'b> {
     r: &'a Reading<'b>,
     width: ValueId,
+    locals: &'a HashSet<ValueId>,
     coords: [ValueId; 2],
 }
 
@@ -136,7 +138,7 @@ impl Guard<'_, '_> {
                 left,
                 right,
             } if self.r.is_zero(right) => {
-                if left == self.coords[0] {
+                if self.column(left) {
                     return (!want).then_some(0);
                 }
                 if left == self.coords[1] {
@@ -148,7 +150,9 @@ impl Guard<'_, '_> {
                 relation: Relation::Less,
                 left,
                 right,
-            } if right == self.width => self.below(left, want),
+            } if !self.locals.contains(&right) || self.r.constant(right).is_some() => {
+                self.less(left, right, want)
+            }
             Op::If {
                 condition,
                 then_region,
@@ -164,7 +168,33 @@ impl Guard<'_, '_> {
         }
     }
 
-    fn below(&self, sum: ValueId, want: bool) -> Option<u64> {
+    // A narrowed column must not wrap back across the lower bound.
+    fn column(&self, v: ValueId) -> bool {
+        let col = self.coords[0];
+        if v != col
+            && !matches!(self.r.definitions.op(v), Some(Op::Convert { value }) if value == col)
+        {
+            return false;
+        }
+        let p = self.r.source;
+        p.class(self.width)
+            .facts()
+            .and_then(|b| b.high)
+            .is_some_and(|n| {
+                [col, v].into_iter().all(|id| {
+                    p.class(id)
+                        .width()
+                        .is_some_and(|bits| bits >= 64 || n <= 1u64 << bits)
+                })
+            })
+    }
+
+    // Row tests stay fixed even for a separate height. Once a column
+    // reaches a lower bound, it stays above it until the row ends.
+    fn less(&self, sum: ValueId, bound: ValueId, want: bool) -> Option<u64> {
+        if sum == self.coords[1] || (!want && self.column(sum)) {
+            return Some(0);
+        }
         let Op::Binary {
             op: Binary::Add,
             left,
@@ -183,11 +213,8 @@ impl Guard<'_, '_> {
         let last = high.checked_sub(1)?;
         let bits = p.class(sum).width()?;
         let fits = |n: u64, width: u16| width >= 64 || n < (1u64 << width);
-        (want
-            && left == self.coords[0]
-            && fits(last, p.class(left).width()?)
-            && fits(last.checked_add(offset)?, bits))
-        .then_some(offset)
+        (want && self.column(left) && bound == self.width && fits(last.checked_add(offset)?, bits))
+            .then_some(offset)
     }
 
     fn path(&self, arms: [RegionId; 2], want: bool) -> Option<(bool, ValueId)> {
