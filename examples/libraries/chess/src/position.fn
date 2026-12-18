@@ -14,6 +14,7 @@
 # the move is legal, and `play_unchecked` trusts a move `legal_moves`
 # gave.
 
+import std.combinatorics {product2}
 import square {Square.*}
 import direction {step}
 import color {Color.*, color_letter, color_of_letter}
@@ -229,7 +230,7 @@ checked(position is Position({board, turn, castling, en_passant, *})) -> (
   kings = [White, Black].map(|color| pieces.count(|(_, piece)| piece == Piece(color, King)))
   if kings != [1, 1] return Err(InvalidKings)
   if pieces.any(|(square, piece)| piece.role() == Pawn & (square.rank() == 0 | square.rank() == 7)) return Err(PawnOnBackRank)
-  homes = [White, Black].cross(CastlingSide.all)
+  homes = product2([White, Black], CastlingSide.all)
   if !homes.all(|(color, side)| !castling.has(color, side) | castle_ready(board, color, side)) return Err(InvalidCastling)
   if en_passant is Ok(passed) & !passed_over(board, turn, passed) return Err(InvalidEnPassant)
   if board.is_attacked(board.king(!turn), turn) return Err(OpponentInCheck)
