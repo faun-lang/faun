@@ -31,15 +31,16 @@ use expressions::{CASES, COUNTS, Case, baseline};
 // its code lands; the baseline once paid 3 cycles for that, which hid as
 // much of each case's cost.
 const BASELINES: &[(Case, usize, u64)] = &[
-    (Case::Chain, 2, 2),
+    // Bounding the read's length saves the baseline 7 cycles and these 6.
+    (Case::Chain, 2, 3),
     // An exit status is a `U8`, so the sum is taken modulo 256 where the arm
     // is not seen to bound it. Narrowing a refined local would save this.
-    (Case::Shared, 10, 14),
-    (Case::ConstantLeft, 2, 2),
+    (Case::Shared, 10, 13),
+    (Case::ConstantLeft, 2, 3),
     // The guard branches on the count rather than a narrowed copy, and the
     // arm that proves the count small adds at its word width. Narrowing a
     // refined local in its arm would save this.
-    (Case::Carry, 48, 59),
+    (Case::Carry, 48, 58),
     (Case::Monus, 18, 17),
 ];
 

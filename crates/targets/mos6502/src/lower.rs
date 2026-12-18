@@ -4042,6 +4042,13 @@ impl Lowering<'_> {
             self.narrow(kept, value, result);
             return;
         }
+        // A byte widened is its byte and a zero above it, written where the
+        // result lives without passing through a pair.
+        if bits(self.program.class(value)) <= 8 {
+            let from = self.operand(value, T0);
+            self.put(result, from);
+            return;
+        }
         self.read(T0, value);
         let wide = self.is_wide(result);
         if kept == 0 {

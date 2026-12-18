@@ -18,19 +18,33 @@ use super::{Class, Op, Program, RegionId, Relation, ValueId, Width, model::Compa
 /// the enclosing branch, the value's class and the width of its load.
 #[must_use]
 pub fn conversions_taking_nothing(program: &Program) -> Vec<bool> {
+    walked(program).whole
+}
+
+/// The greatest each branch's results can be, where its arms show less than
+/// their classes say: an arm under `v < c` that answers `v` answers below
+/// `c`. Indexed by the value each branch writes; `None` where nothing
+/// tighter is known.
+#[must_use]
+pub(super) fn branch_highs(program: &Program) -> Vec<Option<u64>> {
+    walked(program).highs
+}
+
+fn walked(program: &Program) -> Walk<'_> {
     let guards = Guards::of(program);
     let mut walk = Walk {
         program,
         guards,
         bounds: Vec::new(),
         whole: vec![false; program.values_count()],
+        highs: vec![None; program.values_count()],
     };
     for function in program.functions() {
         if let Some(body) = function.body() {
             walk.region(body);
         }
     }
-    walk.whole
+    walk
 }
 
 struct Guards {
@@ -108,6 +122,8 @@ struct Walk<'a> {
     /// The greatest each value can be, along the path being walked.
     bounds: Vec<UpperBound>,
     whole: Vec<bool>,
+    /// The greatest each branch's result can be, from what its arms answer.
+    highs: Vec<Option<u64>>,
 }
 
 impl Walk<'_> {
@@ -124,8 +140,18 @@ impl Walk<'_> {
                     else_region,
                 } => {
                     let [then_bound, else_bound] = self.arm_bounds(condition);
-                    self.region_under(then_region, then_bound);
-                    self.region_under(else_region, else_bound);
+                    let answers = [
+                        self.region_under(then_region, then_bound),
+                        self.region_under(else_region, else_bound),
+                    ];
+                    for (at, &result) in results.iter().enumerate() {
+                        // An arm that leaves some other way answers nothing.
+                        self.highs[result.index()] = answers
+                            .iter()
+                            .flatten()
+                            .map(|highs| highs[at])
+                            .try_fold(0, |most, high| Some(most.max(high?)));
+                    }
                 }
                 Op::Loop { body, .. } => self.region(body),
                 _ => {}
@@ -133,11 +159,48 @@ impl Walk<'_> {
         }
     }
 
-    fn region_under(&mut self, region: RegionId, bound: Option<UpperBound>) {
+    /// Walk an arm under `bound`, and say the greatest each value it yields
+    /// can be, if it yields.
+    fn region_under(
+        &mut self,
+        region: RegionId,
+        bound: Option<UpperBound>,
+    ) -> Option<Vec<Option<u64>>> {
         let depth = self.bounds.len();
         self.bounds.extend(bound);
         self.region(region);
+        let answers = self
+            .program
+            .region(region)
+            .terminator
+            .filter(|terminator| terminator.exit == super::model::Exit::Yield)
+            .map(|terminator| {
+                self.program
+                    .values(terminator.values)
+                    .iter()
+                    .map(|&value| self.high(value))
+                    .collect()
+            });
         self.bounds.truncate(depth);
+        answers
+    }
+
+    /// The greatest `value` can be on the path walked, if anything says.
+    fn high(&self, value: ValueId) -> Option<u64> {
+        let declared = self
+            .program
+            .class(value)
+            .facts()
+            .and_then(|facts| facts.high);
+        self.bounds
+            .iter()
+            .filter(|bound| bound.value == value)
+            .map(|bound| bound.high)
+            .chain(declared)
+            .chain(self.guards.loaded[value.index()])
+            .chain(self.guards.constants[value.index()])
+            .chain(self.highs[value.index()])
+            .min()
     }
 
     /// What each arm of an `if` on `condition` knows about a value: under
