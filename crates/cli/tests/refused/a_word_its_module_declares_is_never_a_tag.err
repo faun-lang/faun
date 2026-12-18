@@ -1,0 +1,18 @@
+error: `Low` is `Light.Low` throughout this module, never a tag
+ --> a_word_its_module_declares_is_never_a_tag.fn:6:7
+  |
+6 | level(Low) -> 1
+  |       ^^^ a `[Low, Other]` is expected here
+  |
+  = note: a module's own constructors, and those it imports with `.*`, own their words throughout it
+  = help: rename the constructor, or, if `Light` has no methods, make it an alias of a row: `Light = [...]`
+
+error: mismatched types
+  --> a_word_its_module_declares_is_never_a_tag.fn:11:9
+   |
+11 |   level(y) + n
+   |         ^ expected `[Low, Other]`, found `Light`
+   |
+   = note: `Low` is `Light.Low` throughout this module, never a tag
+   = note: a module's own constructors, and those it imports with `.*`, own their words throughout it
+   = help: rename the constructor, or, if `Light` has no methods, make it an alias of a row: `Light = [...]`

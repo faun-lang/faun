@@ -58,6 +58,85 @@ impl Checker<'_> {
         self.unimported_in_row(error, module, owner, row)
     }
 
+    /// Two types that each own a word, where one was expected and the other
+    /// found: a word written once, its owner chosen by one use and needed
+    /// as the other by another.
+    pub(super) fn owners_in_mismatch(
+        &self,
+        error: PassError,
+        module: ModuleId,
+        [a, b]: [Ty; 2],
+    ) -> PassError {
+        let (View::Named(first, _), View::Named(second, _)) = (a.view(), b.view()) else {
+            return error;
+        };
+        let shared = self.work.pending_tags.iter().find(|pending| {
+            let owners: Vec<_> = pending
+                .dual
+                .candidates
+                .iter()
+                .filter_map(|candidate| self.constructor_owner(*candidate))
+                .collect();
+            let built = self.env.infer.resolve(pending.result);
+            pending.module == module
+                && pending.dual.home.is_none()
+                && (built == a || built == b)
+                && owners.contains(&first)
+                && owners.contains(&second)
+        });
+        let Some(pending) = shared else {
+            return error;
+        };
+        let word = self.symbols.text(pending.dual.spelling);
+        let [first, second] = [first, second].map(|owner| self.symbols.spelling(owner));
+        error
+            .note(format!(
+                "`{word}` could be `{first}.{word}` or `{second}.{word}`, and its uses need both"
+            ))
+            .help(format!(
+                "write `{first}.{word}` or `{second}.{word}` where each is meant"
+            ))
+    }
+
+    /// A value of a type whose constructors the module owns, where a row
+    /// holding one of their words is expected: the word was never a tag.
+    pub(super) fn owned_in_mismatch(
+        &self,
+        error: PassError,
+        module: ModuleId,
+        types: [Ty; 2],
+    ) -> PassError {
+        let Some(TagsForType { owner, row }) = TagsForType::find(types) else {
+            return error;
+        };
+        let (Some(data), View::Variants(tags, _)) =
+            (self.declaration(owner), self.env.infer.resolve(row).view())
+        else {
+            return error;
+        };
+        let visible = &self.program.visible_constructors[&module];
+        let owned = tags.iter().find_map(|(tag, _)| {
+            data.constructors
+                .iter()
+                .find(|found| {
+                    self.symbols.spelling(found.name) == self.symbols.text(*tag)
+                        && visible.contains(&found.name)
+                })
+                .map(|_| *tag)
+        });
+        let Some(tag) = owned else {
+            return error;
+        };
+        let word = self.symbols.text(tag);
+        let owner_name = self.symbols.spelling(owner);
+        error
+            .note(format!(
+                "`{word}` is `{owner_name}.{word}` throughout this module, never a tag"
+            ))
+            .note(super::pending::OWNED_WORDS_NOTE)
+            .help(self.owned_word_help(module, tag, &[owner]))
+    }
+
     /// `f(Succ(n)) -> f(n)` makes a tag contain its own type, which only a
     /// constructor can.
     fn unimported_recursive(&self, types: [Ty; 2]) -> Option<PassError> {
@@ -174,6 +253,9 @@ impl TagsForType {
         match (a.view(), b.view()) {
             (View::Named(owner, _), View::Variants(..)) => Some(Self { owner, row: b }),
             (View::Variants(..), View::Named(owner, _)) => Some(Self { owner, row: a }),
+            // A constructor passed bare builds its type.
+            (View::Function(_, built), View::Variants(..)) => Self::find([built, b]),
+            (View::Variants(..), View::Function(_, built)) => Self::find([a, built]),
             (View::Named(x, xs), View::Named(y, ys)) if x == y => within(xs, ys),
             (View::Tuple(xs), View::Tuple(ys)) => within(xs, ys),
             _ => None,

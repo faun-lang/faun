@@ -21,7 +21,8 @@ and values, as the top level has.
   whose help writes the sibling as `T.helper(…)`, so adding an import never
   changes what a method calls.
 - **Inside the block, the type's own names are its own.** A bare word the
-  type declares is its constructor ([tags](../values/tags.md)), and a
+  type declares is its constructor, in its examples too
+  ([tags](../values/tags.md)), and a
   field read of a value whose type is not yet known is the type's field
   where the type has one ([records](../values/records.md)). So the getter
   `count(c) -> c.count` takes a `Counter` without a signature. Outside a

@@ -2,12 +2,13 @@
 
 A tag is a capitalised word naming one case of a value: `Ok`, `Empty`,
 `NotFound`, `Circle(r)`. This note owns the two kinds of tag, structural and
-nominal, the rows that structural tags form, how a word that could be either
-is resolved, and how a module keeps its constructors to itself.
+nominal, the rows that structural tags form, which words a module's
+constructors own, and how a module keeps its constructors to itself.
 
 ## Structural tags
 
-A capitalised word that no visible declaration claims is a structural tag.
+A capitalised word that no constructor of the module owns is a structural
+tag ([ownership](#which-constructors-own-a-word)).
 It exists by being written: it belongs to no module, needs no import, and is
 identified by its spelling and its payload types. A declared type's name is
 claimed too, so `x = Shape` is an error whose help gives a constructor,
@@ -48,17 +49,32 @@ the same word. A nominal type never unifies with a structural row of the
 same shape. Its methods and derived members are in the type's block
 ([methods](../forms/methods.md)).
 
-## Resolution by position
+## Which constructors own a word
 
-The type of its position decides how a word that a visible declaration
-also claims is read. A position that expects a row takes the structural
-tag. A position that expects a nominal type takes that type's constructor.
-Where nothing decides, a word one declaration claims takes that
-declaration, and a word several declarations claim is an error.
-`Type.Ctor` names a constructor directly, in expressions and patterns.
-Inside a type's block, a bare word the type declares always means its own
-constructor, as a field read there of a value of unknown type means its own
-field ([records](records.md)).
+1. **A constructor that a module declares, or imports with `T.*`, owns its
+   word throughout the module.** There the word is never a structural tag.
+   Every module imports the prelude's `Bool.*`, `Order.*` and `Result.*`, so
+   `True`, `Lt` and `Ok` are constructors everywhere. A wrapper's name,
+   `DateTime(…)`, is its constructor wherever the wrapper is declared or
+   imported with `.*`. Importing `{Light}` alone brings no words.
+2. **Two owners of one word are chosen between by its uses.** Where a
+   module sees `Match.Failed` and `ParsedArg.Failed`, the types that
+   `Failed`'s uses in its definition expect choose, once the whole
+   definition is inferred, so `x = Failed(m)` followed by `want_match(x)`
+   is a `Match`. A word that nothing in its definition chooses, or whose
+   uses need both, is an error that names both, with help to write one or
+   to give the definition a signature.
+3. **Any other capitalised word is a structural tag.** An alias owns no
+   words, so `Line = [Line(List(U8)), End]` keeps its tags structural.
+4. **`Type.Ctor` names a constructor outright**, in expressions and
+   patterns. Inside a type's block, its examples included, a word the type
+   declares is its own constructor.
+
+A module that owns `NotFound` cannot write the structural tag `NotFound`.
+Where a row is expected, such a word is an error whose help is to rename
+the constructor, or, for a type with no methods, to make it an alias of a
+row. A structural tag spelled like a constructor that the module could
+import but has not is reported with the import that brings it.
 
 ## Constructor visibility
 
@@ -98,32 +114,30 @@ also what a newcomer trips on first. Use the structural form by default.
 Declare a type when it needs methods or laws, and seal it when it needs a
 guarantee.
 
-### Why resolve a tag by its position?
+### Why does a module's constructor own its word?
 
-The information is already there, and numerals and methods already resolve
-this way. A clause's parameter types and its result type say which type
-each tag position expects before the word is read.
+So a word has one meaning in a module, read from the top of the file: its
+declarations and its imports' `.*`. A reader does not need to know a
+position's type to read a tag, and a definition means the same whether or
+not it has a signature.
 
-Ori first resolved by declaration: a declared constructor took its word
-everywhere in the module. A module using `Absent` in structural rows could
-not declare a type with an `Absent` case, and two types in a module could
-not both have a `Failed`, so constructors carried their type's name,
-`MatchFailed`, `ParsedAbsent`. Faun's clap library declares `Failed` in
-both `Match` and `ParsedArg`, and shares `Absent` with its rows. The cost
-is that a reader must know a position's type to read its tag. The one real
-ambiguity is an error, not a guess.
+Faun first read a word by its position: a row took the tag, a declared
+type the constructor, and a word nothing decided took the one declaration
+that claimed it. That default let declarations act at a distance. Once
+`Light` declared `Low`, an unsigned `glow(_) -> Low` returned a `Light`,
+and a caller that wanted the row `[Low, Other]` was rejected. Declaring a
+type changed what code below it meant, silently, and a value that was only
+printed or compared changed with no error at all. Under ownership, a
+declaration can only make code an error, never change its meaning.
 
-### Why does a word nothing decides take the declared reading?
-
-Faun checks each definition once, so an unsigned definition cannot be one
-type's constructor for one caller and a row's tag for another. Ori deferred
-such a tag to each caller as a bound. Taking the declared reading keeps an
-unsigned definition's meaning the one a reader of the module would guess.
-
-The cost: once `Light` declares `Low`, an unsigned `glow(_) -> Low` returns
-a `Light`, and a caller expecting the row `[Low, Other]` is rejected.
-Declaring a type can therefore change what an unsigned definition below it
-means. A signature on `glow` is the recourse.
+The cost is that a module cannot use one word both ways. That collision is
+loud, and it usually means an error type was declared where a row belongs:
+errors are structural rows, named by an alias where they need a name
+([why both](#why-both-nominal-and-structural-tags)). Ori owned words the
+same way and also forbade two types in a module one word, so its
+constructors carried their type's name, `MatchFailed`, `ParsedAbsent`.
+Faun lets the uses choose between two owners, and reports a choice nothing
+makes rather than guessing.
 
 ### Why may a row write `*`?
 
@@ -219,6 +233,10 @@ bot's own.
   where it is used as a value. Before, `x = Str` was the tag `Str`.
 - **2026-12-17:** `T : X` and `T : [T(X)]` became one declaration, written
   alike and reading a record's fields through alike.
+- **2026-12-17:** a constructor that a module declares or imports with
+  `.*` owns its word throughout the module. Before, a row position read a
+  claimed word as a structural tag, and a word nothing decided took the one
+  declaration that claimed it.
 
 ## Related
 

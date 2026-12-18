@@ -1,0 +1,26 @@
+error: `Failed` could be `Match.Failed` or `Parse.Failed`
+  --> a_word_two_types_own_with_nothing_to_decide_is_an_error.fn:10:14
+   |
+10 | orphan(m) -> Failed(m)
+   |              ^^^^^^^^^ nothing in this definition decides which
+   |
+   = note: more than one type here has a constructor `Failed`
+   = help: write `Match.Failed` or `Parse.Failed`, or give the definition a signature that names the type
+
+error: `Failed` could be `Match.Failed` or `Parse.Failed`
+  --> a_word_two_types_own_with_nothing_to_decide_is_an_error.fn:12:8
+   |
+12 | expect Failed(1).to_str() == "Failed(1)"
+   |        ^^^^^^^^^ nothing in this definition decides which
+   |
+   = note: more than one type here has a constructor `Failed`
+   = help: write `Match.Failed` or `Parse.Failed`, or give the definition a signature that names the type
+
+error: `Failed` could be `Match.Failed` or `Parse.Failed`
+  --> a_word_two_types_own_with_nothing_to_decide_is_an_error.fn:14:8
+   |
+14 | judged(Failed(_)) -> 1
+   |        ^^^^^^^^^ nothing in this definition decides which
+   |
+   = note: more than one type here has a constructor `Failed`
+   = help: write `Match.Failed` or `Parse.Failed`, or give the definition a signature that names the type

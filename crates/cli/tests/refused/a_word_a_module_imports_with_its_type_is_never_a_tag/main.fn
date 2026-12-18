@@ -1,0 +1,8 @@
+import std.host {Host}
+
+import lights {Light.*}
+
+level : [Low, Other] -> Nat
+level(_) -> 1
+
+main!(host) -> host.exit!(U8.wrap(level(Low)))
