@@ -4,4 +4,4 @@ error: `shout!` is an effect, not a value
 6 |   f = shout!
   |       ^^^^^^
   |
-  = help: call it on its own line: `shout!(…)`
+  = help: call it: `shout!(…)`

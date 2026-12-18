@@ -1,6 +1,6 @@
 //! Effects, the definitions spelled with a `!`: only another effect may
-//! call one, and a call of one stands on a line of its own, so the order
-//! effects happen in is the order their lines are written in.
+//! call one. A call of one may stand anywhere in an expression but where it
+//! might be skipped, which the parser rejects as it does a `?` there.
 //!
 //! An effect may be passed an effectful callback, a parameter named with a
 //! `!`, and calls it as it calls any effect. Only an effect hands one on: a
@@ -18,7 +18,7 @@ use crate::{ModuleId, Symbol, Symbols};
 mod errors;
 
 pub(crate) use errors::{CALLBACK_HELP, CALLBACK_NOTE, wrong_arrow};
-use errors::{EffectError, EffectUse, Nesting, PureCode};
+use errors::{EffectError, EffectUse, PureCode};
 
 /// Reject the first effect called where it may not be.
 ///
@@ -130,19 +130,6 @@ fn parameter_span(clause: &h::Clause, at: usize) -> Span {
     clause.pattern_spans.get(at).copied().unwrap_or(clause.span)
 }
 
-/// Where an expression stands, which says whether an effect may be called
-/// there.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Standing {
-    /// At the top of a line of a body, or where such a line's value does.
-    Alone,
-    /// Inside an expression: an argument, an operand, a guard.
-    Inside,
-    /// On a line of a block that is itself inside an expression, which
-    /// runs where, and whether, that expression evaluates the block.
-    InBlockInside,
-}
-
 fn in_clause(module: ModuleId, clause: &h::Clause, symbols: &Symbols) -> Result<(), PassError> {
     let owner = Some(clause);
     let scope = Scope {
@@ -151,12 +138,12 @@ fn in_clause(module: ModuleId, clause: &h::Clause, symbols: &Symbols) -> Result<
         symbols,
     };
     if let Some(guard) = &clause.guard {
-        expr(scope, guard, owner, Standing::Inside)?;
+        expr(scope, guard, owner)?;
     }
     for binding in &clause.body.bindings {
-        expr(scope, &binding.value, owner, Standing::Alone)?;
+        expr(scope, &binding.value, owner)?;
     }
-    expr(scope, &clause.body.result, owner, Standing::Alone)
+    expr(scope, &clause.body.result, owner)
 }
 
 /// What every expression of a clause is checked against: its module, the
@@ -192,7 +179,7 @@ fn argument(
         _ => None,
     };
     let Some(effect) = effect else {
-        return expr(scope, argument, owner, Standing::Inside);
+        return expr(scope, argument, owner);
     };
     check_pure_code(
         scope,
@@ -211,14 +198,13 @@ fn expr(
     scope: Scope<'_>,
     expression: &h::Expr,
     owner: Option<&h::Clause>,
-    standing: Standing,
 ) -> Result<(), PassError> {
     let Scope {
         module, symbols, ..
     } = scope;
     let effect = |name: Symbol| symbols.text(name).ends_with('!');
-    let within = |inner: &h::Expr, standing| expr(scope, inner, owner, standing);
-    let called = |effect| call(scope, expression.span, effect, owner, standing);
+    let within = |inner: &h::Expr| expr(scope, inner, owner);
+    let called = |effect| call(scope, expression.span, effect, owner);
     let check_arguments = |arguments: &[h::Expr]| {
         arguments
             .iter()
@@ -231,25 +217,6 @@ fn expr(
             };
             Err(Unplaced::from(error).at(module, expression.span))
         }
-        // What `?` propagates, or `return` answers, stands where it does;
-        // what `is` tests is evaluated first, once, so it stands there too.
-        h::ExprKind::Try(value) | h::ExprKind::Return(value) => within(value, standing),
-        h::ExprKind::Is(test) => within(&test.value, standing),
-        // A block's lines stand on their own where the block does, and its
-        // answer where the block does. A block inside an expression is
-        // evaluated where, and only if, the expression works it out: on
-        // the right of `&` or `|` on `Bool` perhaps not at all, so an
-        // effect on one of its lines could be skipped.
-        h::ExprKind::Block(body) => {
-            let line = match standing {
-                Standing::Alone => Standing::Alone,
-                Standing::Inside | Standing::InBlockInside => Standing::InBlockInside,
-            };
-            for binding in &body.bindings {
-                within(&binding.value, line)?;
-            }
-            within(&body.result, standing)
-        }
         h::ExprKind::Call(head, arguments) => {
             match head.kind {
                 h::ExprKind::Global(name) if effect(name) => called(name)?,
@@ -257,7 +224,7 @@ fn expr(
                 h::ExprKind::Local(local) if let Some(name) = scope.callback(local) => {
                     called(name)?;
                 }
-                _ => within(head, Standing::Inside)?,
+                _ => within(head)?,
             }
             check_arguments(arguments)
         }
@@ -265,34 +232,21 @@ fn expr(
             if effect(*name) {
                 called(*name)?;
             }
-            within(receiver, Standing::Inside)?;
+            within(receiver)?;
             check_arguments(arguments)
         }
         h::ExprKind::Member(_, name) => {
             if effect(*name) {
                 called(*name)?;
             }
-            expression.try_for_each_child(|inner| within(inner, Standing::Inside))
+            expression.try_for_each_child(within)
         }
         // A lambda's body runs where it is called, as a definition's does.
         h::ExprKind::Lambda(_, body) => {
             let owner = owner.filter(|clause| effect(clause.name));
-            expr(scope, body, owner, Standing::Alone)
+            expr(scope, body, owner)
         }
-        // An arm stands where the `is` does, as a branch does.
-        h::ExprKind::Match(value, arms) => {
-            within(value, standing)?;
-            arms.iter().try_for_each(|arm| {
-                if let Some(guard) = &arm.guard {
-                    within(guard, Standing::Inside)?;
-                }
-                within(&arm.body, standing)
-            })
-        }
-        // A condition is evaluated first, once, and a branch is taken
-        // after it: each stands where the `if` does.
-        h::ExprKind::If(..) => expression.try_for_each_child(|inner| within(inner, standing)),
-        _ => expression.try_for_each_child(|inner| within(inner, Standing::Inside)),
+        _ => expression.try_for_each_child(within),
     }
 }
 
@@ -336,20 +290,9 @@ fn call(
     span: Span,
     effect: Symbol,
     owner: Option<&h::Clause>,
-    standing: Standing,
 ) -> Result<(), PassError> {
     let by = EffectUse::Call;
-    check_pure_code(scope, span, Use { effect, by }, owner)?;
-    let nesting = match standing {
-        Standing::Alone => return Ok(()),
-        Standing::Inside => Nesting::Expression,
-        Standing::InBlockInside => Nesting::Block,
-    };
-    let error = EffectError::NestedCall {
-        effect: source_name(scope.symbols, effect).to_owned(),
-        nesting,
-    };
-    Err(Unplaced::from(error).at(scope.module, span))
+    check_pure_code(scope, span, Use { effect, by }, owner)
 }
 
 fn source_name(symbols: &Symbols, symbol: Symbol) -> &str {

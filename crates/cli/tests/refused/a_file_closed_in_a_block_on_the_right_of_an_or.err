@@ -1,8 +1,8 @@
-error: effect `close!` needs its own line
+error: effect `close!` cannot run on the right side of `&` or `|`
   --> a_file_closed_in_a_block_on_the_right_of_an_or.fn:14:14
    |
 14 |     closed = file.close!()
-   |              ^^^^^^^^^^^^^ this call is in a block inside an expression
+   |              ^^^^^^^^^^^^^
    |
-   = note: an expression can skip a block, as on the right of `&` or `|`
-   = help: move this line above the one that contains the block
+   = note: this side runs only where the left does not decide
+   = help: call it on the line above, and use its result here

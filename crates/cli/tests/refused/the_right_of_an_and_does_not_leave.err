@@ -4,4 +4,5 @@ error: `?` cannot return early from the right side of `&` or `|`
 4 | checked(r, text) -> Ok(r is Ok(v) & v == Nat.from_str(text)?)
   |                                          ^^^^^^^^^^^^^^^^^^^
   |
+  = note: this side runs only where the left does not decide
   = help: bind the value with `?` on the line above, and use its name here

@@ -420,53 +420,22 @@ fn rejects_effects_in_pure_contexts() {
             .message
             .contains("`bad` cannot call the effect `stop!`")
     );
-
-    let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
-        "stop! : Nat => Nat\nstop!(n) -> n\nid : Nat -> Nat\nid(n) -> n\nbad! : Nat => Nat\nbad!(n) -> id(stop!(n))\n",
-    );
-    let failure = crate::checked(program, &mut cx).unwrap_err();
-    assert!(failure.message.contains("needs its own line"));
 }
 
-/// The right of `&` or `|` on `Bool` may not be evaluated, so an
-/// effect on a line of a block there would be skipped: it is rejected,
-/// as it is in a block in any other operand or argument.
+/// An effect may stand anywhere in an expression an effect's body holds
+/// but where it might be skipped, which the parser rejects: an argument,
+/// an operand, a block inside one, and a branch.
 #[test]
-fn rejects_effect_in_expression_block() {
+fn allows_effect_inside_expression() {
     let fixture = Fixture::new("check");
     let stop = "stop! : Bool => Bool\nstop!(b) -> b\nid : Bool -> Bool\nid(b) -> b\n";
     for body in [
-        "ok = b & (\n    s = stop!(b)\n    s\n  )",
-        "ok = b | (\n    s = stop!(b)\n    s\n  )",
-        "ok = id((\n    s = stop!(b)\n    s\n  ))",
-        "ok = b & (if b then (\n    s = stop!(b)\n    s\n  ) else False)",
-    ] {
-        let source = format!("{stop}bad! : Bool => Bool\nbad!(b) -> (\n  {body}\n  ok\n)\n");
-        let crate::ResolvedProgram {
-            program,
-            context: mut cx,
-        } = fixture.load(&source);
-        let failure = crate::checked(program, &mut cx).unwrap_err();
-        assert_eq!(
-            failure.message, "effect `stop!` needs its own line",
-            "{body}"
-        );
-        assert_eq!(
-            failure.labels[0].text, "this call is in a block inside an expression",
-            "{body}"
-        );
-    }
-}
-
-/// A block standing where a line's value does keeps its lines on their
-/// own, an `if`'s branches included.
-#[test]
-fn allows_effect_in_statement_block() {
-    let fixture = Fixture::new("check");
-    let stop = "stop! : Bool => Bool\nstop!(b) -> b\n";
-    for body in [
+        "ok = id(stop!(b))",
+        "ok = stop!(b) & b",
         "ok = (\n    s = stop!(b)\n    s\n  )",
+        "ok = id((\n    s = stop!(b)\n    s\n  ))",
         "ok = if b then (\n    s = stop!(b)\n    s\n  ) else False",
+        "ok = id(if stop!(b) then stop!(b) else False)",
     ] {
         let source = format!("{stop}fine! : Bool => Bool\nfine!(b) -> (\n  {body}\n  ok\n)\n");
         let crate::ResolvedProgram {

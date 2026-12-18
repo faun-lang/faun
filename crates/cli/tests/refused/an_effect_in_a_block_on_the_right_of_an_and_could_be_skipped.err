@@ -1,8 +1,8 @@
-error: effect `println!` needs its own line
- --> an_effect_in_a_block_on_the_right_of_an_and_stands_on_a_line_of_its_own.fn:7:15
+error: effect `println!` cannot run on the right side of `&` or `|`
+ --> an_effect_in_a_block_on_the_right_of_an_and_could_be_skipped.fn:7:15
   |
 7 |     printed = host.println!("the right side ran")
-  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this call is in a block inside an expression
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: an expression can skip a block, as on the right of `&` or `|`
-  = help: move this line above the one that contains the block
+  = note: this side runs only where the left does not decide
+  = help: call it on the line above, and use its result here
