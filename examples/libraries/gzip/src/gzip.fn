@@ -149,8 +149,8 @@ Header : {
   # hard as `level` says.
   compress : (Header, List(U8), Level) -> List(U8)
   compress(header, data, level) -> (
-    (a, b, c, d) = crc32(data).le_bytes()
-    (e, f, g, h) = U32.wrap(data.len()).le_bytes()
+    (a, b, c, d) = crc32(data).to_le_bytes()
+    (e, f, g, h) = U32.wrap(data.len()).to_le_bytes()
     header.to_bytes(level).concat(deflate(data, level)).concat([a, b, c, d, e, f, g, h])
   )
   expect (
@@ -162,7 +162,7 @@ Header : {
   to_bytes : (Header, Level) -> List(U8)
   to_bytes(Header({name, comment, extra, mtime, os}), level) -> (
     flags = flag(extra, 4) + flag(name, 8) + flag(comment, 16)
-    (a, b, c, d) = mtime.le_bytes()
+    (a, b, c, d) = mtime.to_le_bytes()
     # The extra flags say the slowest or the fastest level, as zlib's do.
     slowest = level.to_nat() is (
       9 then 2
@@ -318,7 +318,7 @@ header_checked : (List(U8), U8, Nat, Nat) -> Result(Nat, GzipError)
 header_checked(_, flags, _, end) if (flags & 2) == 0 then Ok(end)
 header_checked(input, _, at, end) -> (
   if end + 2 > input.len() return Err(Truncated)
-  (a, b, _, _) = crc32(input.drop(at).take(end - at)).le_bytes()
+  (a, b, _, _) = crc32(input.drop(at).take(end - at)).to_le_bytes()
   if byte(input, end) != a | byte(input, end + 1) != b return Err(HeaderChecksumMismatch)
   Ok(end + 2)
 )
@@ -402,7 +402,7 @@ expect (
 # A header's CRC-16, where the flags say it has one, is checked.
 expect (
   header = [0x1f, 0x8b, 8, 2, 0, 0, 0, 0, 0, 3]
-  (a, b, _, _) = crc32(header).le_bytes()
+  (a, b, _, _) = crc32(header).to_le_bytes()
   rest = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
   decompress(header.concat([a, b]).concat(rest)) == Ok([]) &
     decompress(header.concat([a ^ 1, b]).concat(rest)) == Err(HeaderChecksumMismatch)

@@ -148,7 +148,7 @@ zlib_compress(input, level) -> (
   )
   flags = hint * 64
   check = 31 - (0x78 * 256 + flags) % 31
-  (a, b, c, d) = adler32(input).le_bytes()
+  (a, b, c, d) = adler32(input).to_le_bytes()
   [0x78, U8.wrap(flags + check)].concat(deflate(input, level)).concat([d, c, b, a])
 )
 
@@ -162,8 +162,8 @@ gzip_compress(input, level) -> (
     1 then 4
     _ then 0
   )
-  (a, b, c, d) = crc32(input).le_bytes()
-  (e, f, g, h) = U32.wrap(input.len()).le_bytes()
+  (a, b, c, d) = crc32(input).to_le_bytes()
+  (e, f, g, h) = U32.wrap(input.len()).to_le_bytes()
   [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, extra, 255].concat(deflate(input, level)).concat([a, b, c, d, e, f, g, h])
 )
 

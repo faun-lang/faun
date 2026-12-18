@@ -59,7 +59,7 @@ report(image) -> decode(encode(image)) is (
 # The word's 8 hex digits, most significant first.
 hex : U32 -> Str
 hex(word) -> (
-  (a, b, c, d) = word.le_bytes()
+  (a, b, c, d) = word.to_le_bytes()
   Str.hex([d, c, b, a])
 )
 

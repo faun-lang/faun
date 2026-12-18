@@ -14,7 +14,7 @@ app(input) -> "crc32 ${hex(crc32(input.stdin))}\nadler32 ${hex(adler32(input.std
 # The word's 8 hex digits, most significant first.
 hex : U32 -> Str
 hex(word) -> (
-  (a, b, c, d) = word.le_bytes()
+  (a, b, c, d) = word.to_le_bytes()
   Str.hex([d, c, b, a])
 )
 

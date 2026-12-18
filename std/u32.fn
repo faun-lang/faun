@@ -297,19 +297,19 @@ U32 : Nat.(
   #
   # The tuple's size is fixed, so taking it apart always matches. See also
   # `of_le_bytes`, its inverse.
-  le_bytes : U32 -> (U8, U8, U8, U8)
-  le_bytes(word) -> (
+  to_le_bytes : U32 -> (U8, U8, U8, U8)
+  to_le_bytes(word) -> (
     U8.wrap(word),
     U8.wrap(shift_right(word, 8)),
     U8.wrap(shift_right(word, 16)),
     U8.wrap(shift_right(word, 24)),
   )
-  expect U32.wrap(0x12345678).le_bytes() == (0x78, 0x56, 0x34, 0x12)
+  expect U32.wrap(0x12345678).to_le_bytes() == (0x78, 0x56, 0x34, 0x12)
 
   # Combines bytes, least significant first, into a word.
   #
   # The number of bytes fixes the width, so every input converts. See also
-  # `le_bytes`, its inverse.
+  # `to_le_bytes`, its inverse.
   of_le_bytes : (U8, U8, U8, U8) -> U32
   of_le_bytes(a, b, c, d) ->
     of_u8(a) |

@@ -322,7 +322,7 @@ ansi_rgb_code(red, green, blue, offset) -> offset.add(8).inspect()
 # irrefutably because its shape is its type.
 ansi_hex_channels : U32 -> (U8, U8, U8)
 ansi_hex_channels(hex) -> (
-  (blue, green, red, _) = hex.min(0xffffff).le_bytes()
+  (blue, green, red, _) = hex.min(0xffffff).to_le_bytes()
   (red, green, blue)
 )
 
