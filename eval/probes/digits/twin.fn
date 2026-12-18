@@ -11,7 +11,7 @@ numerals(n) -> List.range(64).map(|at| "${at * at * at * at * 1000003 + n}".to_u
 main! : Host => []
 main!(host) -> (
   args = host.args!()
-  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(1000)
   written = numerals(n)
   total = List.range(n).fold(0, |total, at| (total + digits(written.get(at % 64).ok_or([]))) % 65521)
   host.println!("${total}")
