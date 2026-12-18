@@ -181,7 +181,7 @@ TimeZone : [
   # The offset, whether it is daylight saving time, and the abbreviation,
   # at `timestamp`.
   to_offset_info : (TimeZone, Timestamp) -> OffsetInfo
-  to_offset_info(tz, timestamp) -> info(tz, timestamp.unix_secs())
+  to_offset_info(tz, timestamp) -> info(tz, timestamp.to_unix_nanos() / 1000000000)
 
   # The offsets a civil time, given as seconds after 1970-01-01T00:00:00
   # on the zone's clocks, could be at. A clock change is taken to be at
@@ -202,7 +202,7 @@ TimeZone : [
   # The moment after `timestamp` the zone's clocks next change, where they
   # do, as Jiff's `following` finds its first.
   next_transition : (TimeZone, Timestamp) -> Result(Timestamp, [None])
-  next_transition(tz, timestamp) -> transition_after(tz, timestamp.unix_secs()).map_ok(Timestamp.of_unix_secs)
+  next_transition(tz, timestamp) -> transition_after(tz, timestamp.to_unix_nanos() / 1000000000).map_ok(Timestamp.of_unix_secs)
 )
 
 # What `tz` says of `at`, seconds after the epoch.

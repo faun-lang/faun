@@ -10,6 +10,9 @@
 # measure how long something took, a monotonic clock's `Instant`s are what
 # to read.
 #
+# It is made from a count of any unit after the epoch and read as
+# nanoseconds after it.
+#
 # It holds an `Int`, so no moment is too early or too late to hold, and no
 # sum with a `Duration` overflows.
 
@@ -59,17 +62,8 @@ Timestamp : [Timestamp(Int)].(
   to_unix_nanos(Timestamp(count)) -> count
   expect Timestamp.of_unix_millis(-2).to_unix_nanos() == -2000000
 
-  # Returns the whole seconds after the epoch, rounded down.
-  #
-  # A moment half a second before the epoch is in second -1. See also
-  # `subsec_nanos`.
-  unix_secs : Timestamp -> Int
-  unix_secs(Timestamp(count)) -> count / 1000000000
-  expect Timestamp.of_unix_millis(1500).unix_secs() == 1
-  expect Timestamp.of_unix_millis(-500).unix_secs() == -1
-  expect Timestamp.of_unix_millis(-1500).unix_secs() == -2
-
-  # Returns the nanoseconds past `unix_secs`, from 0 to 999999999.
+  # Returns the nanoseconds past the moment's whole second, from 0 to
+  # 999999999.
   #
   # It is never negative, even before the epoch.
   subsec_nanos : Timestamp -> Nat
@@ -108,7 +102,7 @@ Timestamp : [Timestamp(Int)].(
   # It has as many decimals of a second as it needs and no more.
   to_rfc3339 : Timestamp -> Str
   to_rfc3339(at) -> (
-    seconds = at.unix_secs()
+    seconds = at.to_unix_nanos() / 1000000000
     days = seconds / 86400
     of_day = (seconds % 86400).abs()
     (year, month, day) = civil(days)

@@ -1,7 +1,8 @@
 # An exact length of time, to the nanosecond, which may be negative: what
 # one moment less another is, and what a program waits for or adds to a
-# moment. Its units are always named where one is made or read, so a count
-# of milliseconds is never taken for one of seconds.
+# moment. It is made from a count of any unit, named where it is made, and
+# read as nanoseconds, so a count of milliseconds is never taken for one of
+# seconds.
 #
 # It is exact: a day here is 86400 seconds, never the calendar's day, which
 # a change of the clocks makes 23 or 25 hours long. A calendar's lengths are
@@ -54,20 +55,6 @@ Duration : [Duration(Int)].(
   to_nanos : Duration -> Int
   to_nanos(Duration(count)) -> count
   expect Duration.of_millis(3).to_nanos() == 3000000
-
-  # Returns the length in seconds, as the nearest `F64`.
-  #
-  # It is what a rate divides by. The nanoseconds are scaled exactly and rounded
-  # once, so neither a count past 2^53, about 104 days, nor one too large for an
-  # `F64` is rounded before it is divided. See also `to_nanos`.
-  to_secs : Duration -> F64
-  to_secs(Duration(count))
-    if count.is_negative() then F64.of_decimal(count.abs(), 9).neg()
-    else F64.of_decimal(count.abs(), 9)
-  expect Duration.of_millis(1500).to_secs() == 1.5
-  expect Duration.of_millis(-1500).to_secs() == -1.5
-  expect Duration.of_nanos(9007199254740995).to_secs() == 9007199.254740994
-  expect Duration.of_secs(Int.of_nat(10.pow(300))).to_secs() == 1.0e300
 
   # Adds two lengths.
   #
