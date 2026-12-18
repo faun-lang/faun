@@ -32,8 +32,7 @@ Stdin : [Stdin].(
   # Every byte to the end.
   read_to_end! : Stdin => Result(List(U8), ReadError)
   read_to_end!(stdin) -> (
-    size = input.size!()
-    read_all!(stdin, hint(size), longest_read)
+    read_all!(stdin, hint(input.size!()), longest_read)
   )
 
   # Every byte to the end, as text.
@@ -49,8 +48,7 @@ Stdout : [Stdout].(
   # Some of `bytes`, from the first: how many went.
   write! : (Stdout, List(U8)) => Result(Nat, WriteError)
   write!(_, bytes) -> (
-    went = output.write!(bytes)
-    outcome(went).map_err(write_error)
+    outcome(output.write!(bytes)).map_err(write_error)
   )
 
   # All of `bytes`: how many that is.
@@ -61,8 +59,7 @@ Stdout : [Stdout].(
   # several at once: how many went, from the first piece's first.
   write_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
   write_pieces!(_, pieces) -> (
-    went = output.write_pieces!(pieces)
-    outcome(went).map_err(write_error)
+    outcome(output.write_pieces!(pieces)).map_err(write_error)
   )
 
   # All of the bytes of `pieces`, in order: how many that is.
@@ -74,8 +71,7 @@ Stderr : [Stderr].(
   # Some of `bytes`, from the first: how many went.
   write! : (Stderr, List(U8)) => Result(Nat, WriteError)
   write!(_, bytes) -> (
-    went = errors.write!(bytes)
-    outcome(went).map_err(write_error)
+    outcome(errors.write!(bytes)).map_err(write_error)
   )
 
   # All of `bytes`: how many that is.
@@ -86,8 +82,7 @@ Stderr : [Stderr].(
   # several at once: how many went, from the first piece's first.
   write_pieces! : (Stderr, List(List(U8))) => Result(Nat, WriteError)
   write_pieces!(_, pieces) -> (
-    went = errors.write_pieces!(pieces)
-    outcome(went).map_err(write_error)
+    outcome(errors.write_pieces!(pieces)).map_err(write_error)
   )
 
   # All of the bytes of `pieces`, in order: how many that is.
@@ -112,8 +107,7 @@ Files : [Files].(
 # Open `path`, asking again, up to `tries` times, where the error is passing.
 opening! : (List(U8), Mode, Nat) => Result(File, OpenError)
 opening!(path, mode, tries) -> (
-  answer = open!(path, flags(mode), rights(mode))
-  opening_again!(path, mode, tries, opened(answer))
+  opening_again!(path, mode, tries, opened(open!(path, flags(mode), rights(mode))))
 )
 
 opening_again! : (List(U8), Mode, Nat, Result(Handle, Nat)) => Result(File, OpenError)
@@ -149,38 +143,33 @@ File : [File(Handle)].(
   # where the end is.
   size! : File => Result(Nat, [Other(Nat)])
   size!(file) -> (
-    size = size_of!(file)
-    outcome(size).map_err(Other)
+    outcome(size_of!(file)).map_err(Other)
   )
 
   # Some of `bytes`, from the first: how many went.
   write! : (File, List(U8)) => Result(Nat, WriteError)
   write!(File(handle), bytes) -> (
-    went = handle.write!(bytes)
-    outcome(went).map_err(write_error)
+    outcome(handle.write!(bytes)).map_err(write_error)
   )
 
   # Some of the bytes of `pieces`, in one call where the system writes
   # several at once: how many went, from the first piece's first.
   write_pieces! : (File, List(List(U8))) => Result(Nat, WriteError)
   write_pieces!(File(handle), pieces) -> (
-    went = handle.write_pieces!(pieces)
-    outcome(went).map_err(write_error)
+    outcome(handle.write_pieces!(pieces)).map_err(write_error)
   )
 
   # Done with it, whether or not what was written got where it was going:
   # the error closing it met, if any. Nothing may be asked of it after.
   close! : File => Result({}, CloseError)
   close!(File(handle)) -> (
-    closed = handle.close!()
-    outcome(closed).map_ok(|_| {}).map_err(close_error)
+    outcome(handle.close!()).map_ok(|_| {}).map_err(close_error)
   )
 
   # Every byte to the end.
   read_to_end! : File => Result(List(U8), ReadError)
   read_to_end!(file) -> (
-    size = size_of!(file)
-    read_all!(file, hint(size), longest_read)
+    read_all!(file, hint(size_of!(file)), longest_read)
   )
 
   # Every byte to the end, as text.

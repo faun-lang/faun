@@ -101,8 +101,7 @@ Pad : [Pad].(
   # What was held when the last frame was shown.
   read! : Pad => Buttons
   read!(_) -> (
-    held = peek!(pad_one)
-    Buttons(held)
+    Buttons(peek!(pad_one))
   )
 )
 

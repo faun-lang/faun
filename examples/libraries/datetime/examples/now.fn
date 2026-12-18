@@ -25,8 +25,7 @@ main!(host) -> (
   names = args.filter(|arg| !arg.starts_with("--dir="))
   dirs = args.filter(|arg| arg.starts_with("--dir=")).map(|arg| arg.drop_prefix("--dir="))
   found = opened!(host, dirs)
-  now = host.wall_clock.now!()
-  status = shown!(host, found, now, names)
+  status = shown!(host, found, host.wall_clock.now!(), names)
   host.exit!(status)
 )
 
@@ -44,8 +43,7 @@ shown!(host, Ok(db), now, names) -> each!(host, db, now, names.is_empty().select
 each! : (Host, TimeZoneDatabase, Timestamp, List(Str)) => U8
 each!(_, _, _, []) -> 0
 each!(host, db, now, [name, *rest]) -> (
-  zone = db.get!(name)
-  line = described(zone, now, name)
+  line = described(db.get!(name), now, name)
   host.println!(line)
   each!(host, db, now, rest)
 )

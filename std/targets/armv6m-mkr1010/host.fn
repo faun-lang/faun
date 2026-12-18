@@ -139,8 +139,7 @@ Pull : [Floating, Up, Down]
 Input : [Input({port: U32, number: U32, line: U32})].(
   is_high! : Input => Bool
   is_high!(Input(pin)) -> (
-    levels = peek32!(pin.port + port_levels)
-    levels.and(bit(pin.number)) != 0
+    peek32!(pin.port + port_levels).and(bit(pin.number)) != 0
   )
 )
 
@@ -216,8 +215,7 @@ pause!(ms) -> (
 ticks! : U32 => {}
 ticks!(0) -> {}
 ticks!(left) -> (
-  passed = ticked!({})
-  ticks!(left - passed)
+  ticks!(left - ticked!({}))
 )
 
 # The interrupt is marked as dealt with before the lines are read, so a
@@ -225,8 +223,7 @@ ticks!(left) -> (
 ready! : (List(Source(c)), U32) => c
 ready!(sources, elapsed) -> (
   poke32!(interrupt_pending_clear, line_interrupt)
-  changed = peek32!(line_changed)
-  finish!(sources, elapsed, first_ready(sources, changed, elapsed))
+  finish!(sources, elapsed, first_ready(sources, peek32!(line_changed), elapsed))
 )
 
 finish! : (List(Source(c)), U32, Readiness(c)) => c
@@ -235,8 +232,7 @@ finish!(_, _, Ready(line, value)) -> (
   value
 )
 finish!(sources, elapsed, Waiting) -> (
-  passed = ticked!({})
-  ready!(sources, elapsed + passed)
+  ready!(sources, elapsed + ticked!({}))
 )
 
 # The first source that is ready, and the line it is done with.
@@ -270,23 +266,20 @@ start_lines!(_) -> (
 # The top bit of a status is set while what was written takes effect.
 settled! : U32 => {}
 settled!(status) -> (
-  busy = peek8!(status)
-  if busy >= 128 then settled!(status) else {}
+  if peek8!(status) >= 128 then settled!(status) else {}
 )
 
 # Four bits say what a line is ready for, and three is a change either way.
 sense! : (U32, U32) => {}
 sense!(register, place) -> (
-  senses = peek32!(register)
-  poke32!(register, senses.or(U32.wrap(3).shift_left(place.to_nat())))
+  poke32!(register, peek32!(register).or(U32.wrap(3).shift_left(place.to_nat())))
 )
 
 # Half a byte says which device a pin is for, and none is the interrupt
 # controller.
 route! : (U32, U32) => {}
 route!(register, half) -> (
-  functions = peek8!(register)
-  poke8!(register, functions.and(if half == 0 then 0xF0 else 0x0F))
+  poke8!(register, peek8!(register).and(if half == 0 then 0xF0 else 0x0F))
 )
 
 pulled_to : Pull -> U32

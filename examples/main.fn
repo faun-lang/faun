@@ -2,7 +2,6 @@ import std.host {Host}
 
 main! : Host => []
 main!(host) -> (
-  args = host.args!()
-  count = args.len()
+  count = host.args!().len()
   host.exit!(U8.wrap(count))
 )

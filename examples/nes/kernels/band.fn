@@ -21,6 +21,5 @@ seed(False) -> 0
 
 main!(host) -> (
   host.ppu.wait_frame!()
-  held = host.pad.read!()
-  host.exit!(rounds(41 + seed(held.a()), 0))
+  host.exit!(rounds(41 + seed(host.pad.read!().a()), 0))
 )

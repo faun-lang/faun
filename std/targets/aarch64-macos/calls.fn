@@ -107,8 +107,7 @@ close_error(code) -> Other(code)
 # A stream socket for an address of this kind.
 open_socket! : Address => Result(Handle, Nat)
 open_socket!(address) -> (
-  answer = socket!(family(address), 1, 0)
-  kept!(opened(answer))
+  kept!(opened(socket!(family(address), 1, 0)))
 )
 
 family : Address -> Nat
@@ -140,8 +139,7 @@ expect sockaddr({ip: V4(0x7f000001), port: 8080}) == [16, 2, 31, 144, 127, 0, 0,
 # The next connection.
 accept! : Handle => Result(Handle, Nat)
 accept!(socket) -> (
-  answer = accept_from!(socket, 0, 0, 0)
-  kept!(opened(answer))
+  kept!(opened(accept_from!(socket, 0, 0, 0)))
 )
 
 # Whether accepting says only to ask again: a signal came first, or a
@@ -176,8 +174,7 @@ send_error(code) -> Other(code)
 # Darwin's `kqueue`, which takes no flags.
 open_watcher! : {} => Result(Handle, Nat)
 open_watcher!(_) -> (
-  answer = poller!(0)
-  opened(answer)
+  opened(poller!(0))
 )
 
 # Tell `watcher` of each change to a socket, by its number, and make its operations
@@ -270,8 +267,7 @@ defaulted = List.repeat(0, 24)
 # signal may end it. It answers zero.
 sleep! : (Nat, U64) => Nat
 sleep!(clock, deadline) -> (
-  now = clock!(clock)
-  slept!(clock, deadline, now)
+  slept!(clock, deadline, clock!(clock))
 )
 
 slept! : (Nat, U64, U64) => Nat

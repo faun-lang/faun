@@ -81,8 +81,7 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
   get! : (TimeZoneDatabase, Str) => Result(TimeZone, TzifError)
   get!(Database(files, dirs), name) -> (
     valid_name(name) else return Err(InvalidName)
-    read = first_reading!(files, dirs, name)
-    bytes = read?
+    bytes = first_reading!(files, dirs, name)?
     TimeZone.of_tzif(name, bytes).map_err(|_| Malformed)
   )
 )
@@ -102,8 +101,7 @@ expect !valid_name("/etc/passwd") & !valid_name("../x") & !valid_name("a//b") & 
 existing! : (Files, List(Str), List(Str)) => List(Str)
 existing!(_, [], found) -> found.reverse()
 existing!(files, [dir, *rest], found) -> (
-  opened = files.open!("${dir}/UTC", Read)
-  read = contents!(opened)
+  read = contents!(files.open!("${dir}/UTC", Read))
   existing!(files, rest, read.is_ok().select([dir, *found], found))
 )
 
@@ -111,8 +109,7 @@ existing!(files, [dir, *rest], found) -> (
 first_reading! : (Files, List(Str), Str) => Result(List(U8), TzifError)
 first_reading!(_, [], _) -> Err(NotFound)
 first_reading!(files, [dir, *rest], name) -> (
-  opened = files.open!("${dir}/${name}", Read)
-  read = contents!(opened)
+  read = contents!(files.open!("${dir}/${name}", Read))
   if read is Err(Unreadable(NotFound) | Unreadable(Escapes) | Unreadable(NotADirectory)) return first_reading!(files, rest, name)
   read
 )

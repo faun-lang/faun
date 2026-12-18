@@ -26,10 +26,8 @@ Counts = {requests: Nat, paths: Map(Str, Nat)}
 
 main! : Host => []
 main!(host) -> (
-  args = host.args!()
-  port = U16.from_utf8(args.get(1).ok_or("8080".to_utf8()))
-  status = started!(host, port)
-  host.exit!(status)
+  port = U16.from_utf8(host.args!().get(1).ok_or("8080".to_utf8()))
+  host.exit!(started!(host, port))
 )
 
 # Serve on `port`, or say why there is no such port.
@@ -49,8 +47,7 @@ started!(host, Err(_)) -> (
 route! : (Site, Request) => (Site, Response)
 route!(site, request) -> (
   now = {files: site.files, counts: counted(site.counts, request)}
-  response = answered!(now, request)
-  (now, response)
+  (now, answered!(now, request))
 )
 
 answered! : (Site, Request) => Response
@@ -64,8 +61,7 @@ answered!(_, _) -> with_header(text(405, "only GET\n"), "Allow", "GET")
 # The file `name`, read whole, or not found.
 served! : (Files, Str) => Response
 served!(files, name) -> (
-  opened = files.open!(name, Read)
-  read = contents!(opened)
+  read = contents!(files.open!(name, Read))
   found(name, read)
 )
 

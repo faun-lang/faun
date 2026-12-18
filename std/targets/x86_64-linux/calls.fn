@@ -102,8 +102,7 @@ close_error(code) -> Other(code)
 # starts.
 open_socket! : Address => Result(Handle, Nat)
 open_socket!(address) -> (
-  answer = socket!(family(address), 524289, 0)
-  opened(answer)
+  opened(socket!(family(address), 524289, 0))
 )
 
 family : Address -> Nat
@@ -117,8 +116,7 @@ reuse!(socket) -> option!(socket, 1, 2, [1, 0, 0, 0])
 # The next connection, closed in any program this one starts.
 accept! : Handle => Result(Handle, Nat)
 accept!(socket) -> (
-  answer = accept_from!(socket, 0, 0, 524288)
-  opened(answer)
+  opened(accept_from!(socket, 0, 0, 524288))
 )
 
 # Whether accepting says only to ask again: a signal came first, or a
@@ -153,8 +151,7 @@ send_error(code) -> Other(code)
 # Linux's `epoll`, closed in any program this one starts.
 open_watcher! : {} => Result(Handle, Nat)
 open_watcher!(_) -> (
-  answer = poller!(524288)
-  opened(answer)
+  opened(poller!(524288))
 )
 
 # Tell `watcher` of each change to a socket, by its number, and make its operations
@@ -211,8 +208,7 @@ stopping = 1
 catch_stops! : Handle => Result(Stops, Nat)
 catch_stops!(watcher) -> (
   signal_mask!(0, stop_signals)
-  answer = signal_fd!(18446744073709551615, stop_signals, 526336)
-  caught!(watcher, opened(answer))
+  caught!(watcher, opened(signal_fd!(18446744073709551615, stop_signals, 526336)))
 )
 
 caught! : (Handle, Result(Handle, Nat)) => Result(Stops, Nat)

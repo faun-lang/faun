@@ -37,8 +37,7 @@ Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
   open! : Host => Result(Poller(c), WatchError)
   open!(host) -> (
     opened = host.monotonic.now!()
-    watcher = host.open_watcher!()
-    started(watcher, Clock({monotonic: host.monotonic, opened}))
+    started(host.open_watcher!(), Clock({monotonic: host.monotonic, opened}))
   )
 
   # Wait on `source` as well.
@@ -53,8 +52,7 @@ Poller(c) : [Poller(Tools, Held(Socket), Polling(c))].(
     hold!(poller, Stream(stream), Sending(bytes, deadline, payload), deadline)
   )
   add!(Poller(tools, sockets, state), After(within, payload)) -> (
-    deadline = tools.clock.after!(within)
-    Poller(tools, sockets, timed(state, deadline, payload))
+    Poller(tools, sockets, timed(state, tools.clock.after!(within), payload))
   )
   add!(Poller({watcher, stops, clock}, sockets, state), Interrupt(signals, payload)) -> (
     hearing = stops.hear!(watcher, signals)
@@ -89,15 +87,13 @@ after!(Poller(tools, _, _), within) -> tools.clock.after!(within)
 Clock : {monotonic: Monotonic, opened: Instant}.(
   now! : Clock => U64
   now!(clock) -> (
-    now = clock.monotonic.now!()
-    nanos(now.since(clock.opened))
+    nanos(clock.monotonic.now!().since(clock.opened))
   )
 
   # When `within` from now runs out.
   after! : (Clock, Duration) => U64
   after!(clock, within) -> (
-    now = clock.monotonic.now!()
-    nanos(now.plus(within).since(clock.opened))
+    nanos(clock.monotonic.now!().plus(within).since(clock.opened))
   )
 )
 
@@ -112,8 +108,7 @@ Hearing : [Deaf, Hearing(Stops, Signals)].(
   hear! : (Hearing, Watcher, Signals) => Hearing
   hear!(Hearing(stops, signals), _, _) -> Hearing(stops, signals)
   hear!(Deaf, watcher, signals) -> (
-    heard = watcher.watch_stops!(signals)
-    heard is (
+    watcher.watch_stops!(signals) is (
       Ok(stops) then Hearing(stops, signals)
       Err(_) then Deaf
     )
@@ -135,12 +130,10 @@ Socket : [Listener(TcpListener), Stream(TcpStream)].(
 
   watched! : (Socket, Watcher) => Socket
   watched!(Listener(listener), watcher) -> (
-    watched = watcher.watch_listener!(listener)
-    Listener(watched)
+    Listener(watcher.watch_listener!(listener))
   )
   watched!(Stream(stream), watcher) -> (
-    watched = watcher.watch_stream!(stream)
-    Stream(watched)
+    Stream(watcher.watch_stream!(stream))
   )
 
   close! : Socket => {}
@@ -160,8 +153,7 @@ Socket : [Listener(TcpListener), Stream(TcpStream)].(
 hold! : (Poller(c), Socket, Pending(c), U64) => Poller(c)
 hold!(Poller(tools, sockets, state), socket, pending, deadline) if socket.is_watched() & registered(state, socket.id()) then (
   id = socket.id()
-  kept = put!(sockets, id, socket)
-  Poller(tools, kept, pend(state, id, pending, deadline))
+  Poller(tools, put!(sockets, id, socket), pend(state, id, pending, deadline))
 )
 hold!(Poller(tools, sockets, state), socket, pending, deadline) -> (
   watched = socket.watched!(tools.watcher)
@@ -188,8 +180,7 @@ stepped!(tools, sockets, Wait(state, timeout)) -> (
   stepped!(tools, sockets, poller_step(reported(state, changes)))
 )
 stepped!(tools, sockets, Timed(state)) -> (
-  now = tools.clock.now!()
-  stepped!(tools, sockets, poller_due(state, now))
+  stepped!(tools, sockets, poller_due(state, tools.clock.now!()))
 )
 stepped!(tools, sockets, Idle(state)) -> Empty(Poller(tools, sockets, state))
 stepped!({watcher, stops: Hearing(stops, signals), clock}, sockets, Signal(state, payload)) -> (
@@ -207,16 +198,13 @@ expired!(poller, id, found, _) -> passed_over!(poller, id, found)
 # Do what a socket was waited on for, now the system last said it will not wait.
 performed! : (Poller(c), Nat, Result(Socket, [Missing]), Pending(c)) => Next(c)
 performed!(poller, id, Ok(Listener(listener)), Accepting(payload)) -> (
-  accepted = listener.accept!()
-  accepted_now!(poller, id, listener, (accepted, payload))
+  accepted_now!(poller, id, listener, (listener.accept!(), payload))
 )
 performed!(poller, id, Ok(Stream(stream)), Receiving(count, _, payload)) -> (
-  got = stream.receive!(count)
-  received_now!(poller, id, stream, (count, got, payload))
+  received_now!(poller, id, stream, (count, stream.receive!(count), payload))
 )
 performed!(poller, id, Ok(Stream(stream)), Sending(bytes, _, payload)) -> (
-  went = stream.send!(bytes)
-  sent_now!(poller, id, stream, (bytes.len(), went, payload))
+  sent_now!(poller, id, stream, (bytes.len(), stream.send!(bytes), payload))
 )
 performed!(poller, id, found, _) -> passed_over!(poller, id, found)
 
@@ -247,8 +235,7 @@ finished(Poller(tools, sockets, state), id, spent) -> Poller(tools, sockets, unp
 # Own a socket again whose operation would have waited.
 waited! : (Poller(c), Nat, Socket, Nat) => Next(c)
 waited!(Poller(tools, sockets, state), id, socket, way) -> (
-  kept = put!(sockets, id, socket)
-  stepped!(tools, kept, poller_step(spent(state, id, way)))
+  stepped!(tools, put!(sockets, id, socket), poller_step(spent(state, id, way)))
 )
 
 # The bookkeeping names only sockets the poller owns, each for what it can do, so
@@ -256,6 +243,5 @@ waited!(Poller(tools, sockets, state), id, socket, way) -> (
 passed_over! : (Poller(c), Nat, Result(Socket, [Missing])) => Next(c)
 passed_over!(Poller(tools, sockets, state), _, Err(_)) -> stepped!(tools, sockets, poller_step(state))
 passed_over!(Poller(tools, sockets, state), id, Ok(socket)) -> (
-  kept = put!(sockets, id, socket)
-  stepped!(tools, kept, poller_step(state))
+  stepped!(tools, put!(sockets, id, socket), poller_step(state))
 )

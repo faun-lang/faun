@@ -14,15 +14,13 @@ import png {decode, Image}
 
 main! : Host => []
 main!(host) -> (
-  read = host.stdin.read_to_end!()
-  read is Ok(input) else return host.exit!(1)
+  host.stdin.read_to_end!() is Ok(input) else return host.exit!(1)
   decoded = decode(input)
   decoded is Ok(image) else return (
     _ = host.stderr.write_all!("png: ${decoded}\n".to_utf8())
     host.exit!(1)
   )
-  wrote = host.stdout.write_all!(pam(image.to_rgba()))
-  host.exit!(if wrote.is_ok() then 0 else 1)
+  host.exit!(if host.stdout.write_all!(pam(image.to_rgba())).is_ok() then 0 else 1)
 )
 
 # An image of red, green, blue and alpha as a PAM file: its header, then

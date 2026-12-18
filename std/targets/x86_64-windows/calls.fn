@@ -71,8 +71,7 @@ pieces_written! : (w, List(List(U8)), Nat) => Nat where
   w.write! : (w, List(U8)) => Nat
 pieces_written!(_, [], went) -> went
 pieces_written!(output, [piece, *rest], went) -> (
-  answer = output.write!(piece)
-  piece_written!(output, rest, went, piece.len(), answer)
+  piece_written!(output, rest, went, piece.len(), output.write!(piece))
 )
 
 piece_written! : (w, List(List(U8)), Nat, Nat, Nat) => Nat where
