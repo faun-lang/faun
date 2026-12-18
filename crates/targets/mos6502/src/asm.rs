@@ -237,6 +237,10 @@ pub(crate) struct MachineState {
     y: Option<YIndex>,
 }
 
+/// What `Y` is named for after a load of a number, which it is then past.
+/// A value's name is its index shifted, so it never reaches this.
+const NUMBER: u32 = u32::MAX;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct YIndex {
     named: u32,
@@ -800,7 +804,13 @@ impl Assembler {
             }
             M::Ldy => MachineState {
                 flags: before.flags.with_nz(self.number(operand)),
-                y: None,
+                y: match operand {
+                    Operand::Imm(value) => Some(YIndex {
+                        named: NUMBER,
+                        past: value,
+                    }),
+                    _ => None,
+                },
                 ..before
             },
             M::Iny | M::Dey => MachineState {
@@ -1537,8 +1547,12 @@ impl Assembler {
         self.op(Mnemonic::Ldx, Operand::Zero(at));
     }
 
+    /// `Y` already holding `value` is left as it is: nothing that sets `Y`
+    /// reads the flags its load would set.
     pub(crate) fn ldy_imm(&mut self, value: u8) {
-        self.op(Mnemonic::Ldy, Operand::Imm(value));
+        if self.y_past(NUMBER) != Some(value) {
+            self.op(Mnemonic::Ldy, Operand::Imm(value));
+        }
     }
 
     /// Returns how far `Y` is past what `named` names, if `Y` was last
@@ -1902,6 +1916,29 @@ mod tests {
         assert_eq!(
             asm.finish(),
             [0xA5, 0x20, 0x85, 0x21, 0xE6, 0x21, 0x85, 0x21, 0xA6, 0x21]
+        );
+    }
+
+    #[test]
+    fn loads_y_with_a_number_only_where_it_holds_another() {
+        let mut asm = Assembler::new(0x200);
+        asm.ldy_imm(0);
+        asm.lda_ind_y(0x20);
+        // Still zero.
+        asm.ldy_imm(0);
+        asm.sta_ind_y(0x22);
+        asm.iny();
+        // One now, which the step made it.
+        asm.ldy_imm(1);
+        asm.ldy_imm(0);
+        asm.ldy_zp(0x24);
+        // Not known after a load of a byte.
+        asm.ldy_imm(0);
+        assert_eq!(
+            asm.finish(),
+            [
+                0xA0, 0x00, 0xB1, 0x20, 0x91, 0x22, 0xC8, 0xA0, 0x00, 0xA4, 0x24, 0xA0, 0x00
+            ]
         );
     }
 

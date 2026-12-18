@@ -215,11 +215,11 @@ main!(host) -> (
 
 /// Rung 7: reverse 100 bytes and write them out.
 ///
-/// By hand: 1618 cycles and 26 bytes. Faun: 4083 and 1250, 3 times the
+/// By hand: 1618 cycles and 26 bytes. Faun: 3783 and 1242, 2 times the
 /// cycles and 48 times the bytes. The main cost: the list is read into a
-/// buffer, turned round where it lies at 63 cycles a pair against the hand
+/// buffer, turned round where it lies at 57 cycles a pair against the hand
 /// version's 32, and written through the stream routines. The pair's
-/// exchange sets Y to zero before each of its four indirect accesses. The
+/// exchange sets Y to zero once, for its four indirect accesses. The
 /// two pointers share a page, since the heap starts lower, so each
 /// comparison of them goes on to the low bytes.
 #[test]
@@ -240,8 +240,8 @@ main!(host) -> (
 ",
         &sequence(100),
         &reversed(sequence(100)),
-        4_083,
-        1_250,
+        3_783,
+        1_242,
     );
 }
 
@@ -431,9 +431,9 @@ main!(host) -> (
 
 /// Rung 14: naive recursive Fibonacci of 12, modulo 256.
 ///
-/// By hand: 13891 cycles and 47 bytes. Faun: 67956 and 267, 5 times the
+/// By hand: 13891 cycles and 47 bytes. Faun: 66098 and 259, 5 times the
 /// cycles and 6 times the bytes. The main cost: the second call becomes a
-/// loop, as by hand, but each call costs some 290 cycles against 60: a
+/// loop, as by hand, but each call costs some 280 cycles against 60: a
 /// stack check, a 16-bit frame pointer moved in memory on entry and exit,
 /// and every value in the frame.
 #[test]
@@ -453,8 +453,8 @@ main!(host) -> (
 ",
         &[12],
         144,
-        67_956,
-        267,
+        66_098,
+        259,
     );
 }
 
@@ -547,7 +547,7 @@ main!(host) -> (
 
 /// Counts of 100 bytes' low three bits in an eight-element list, mixed into one byte.
 ///
-/// By hand: 2471 cycles and 48 bytes. Faun: 9874 and 810, 4 times the
+/// By hand: 2471 cycles and 48 bytes. Faun: 9874 and 808, 4 times the
 /// cycles and 17 times the bytes. The main cost: as rung 6 for the walk,
 /// and each update of the counts reaches the list through a pointer and a
 /// 16-bit index where the hand version increments `counts,x`.
@@ -570,7 +570,7 @@ main!(host) -> (
         &sequence(100),
         152,
         9_874,
-        810,
+        808,
     );
 }
 
