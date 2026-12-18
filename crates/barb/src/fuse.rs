@@ -641,9 +641,15 @@ impl Fusion<'_> {
         let mut step = self.consumers[&consumer].expect("a consumer").step;
         // The producer can put work before the state test. Expose the exit
         // on this copy only, so other readers can still pair the full fold.
-        if let Some(item) =
-            super::absorbing::branch(self.program, consumer, pair.taken, step.empty, step.item, 2)
-        {
+        if let Some(item) = super::absorbing::branch(
+            self.program,
+            &self.pure,
+            consumer,
+            pair.taken,
+            step.empty,
+            step.item,
+            2,
+        ) {
             step.item = item;
         }
         let walk::TopMatch { arms: p_arms, .. } =
