@@ -2453,7 +2453,7 @@ fn narrows_a_count_up_beside_one_down_to_their_sum() {
         })[0];
         b.ret(&[ended]);
     });
-    let narrowed = super::branch_bounds::narrow_branches(&p).expect("a narrower loop");
+    let narrowed = super::branch_bounds::narrow_branches(&p, None).expect("a narrower loop");
     assert_eq!(returns(&narrowed), returns(&p));
     assert_eq!(loop_classes(&narrowed), [up_to(200), up_to(205)]);
     let starts_converted = narrowed
