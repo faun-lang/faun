@@ -16,8 +16,7 @@ import std.host {Host, EntropyError}
 
 main! : Host => []
 main!(host) -> (
-  seeded = Pcg32.from_entropy!(host.entropy)
-  status = dealt!(host, seeded)
+  status = dealt!(host, Pcg32.from_entropy!(host.entropy))
   host.exit!(status)
 )
 

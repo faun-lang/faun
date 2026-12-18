@@ -12,20 +12,16 @@ import std.host {Host, Ip, TcpListener, BindError, WatchError}
 import poller {Poller, Source.*, Event.*, Next.*}
 
 main!(host) -> (
-  args = host.args!()
-  port = U16.from_utf8(args.get(1).ok_or([])).ok_or(8080)
+  port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(8080)
   bound = host.listen.bind!({ip: Ip.loopback, port})
-  opened = Poller.open!(host)
-  status = started!(host, bound, opened)
+  status = started!(host, bound, Poller.open!(host))
   host.exit!(status)
 )
 
 started! : (Host, Result(TcpListener, BindError), Result(Poller({}), WatchError)) => U8
 started!(host, Ok(listener), Ok(poller)) -> (
-  accepting = poller.add!(Accept(listener, {}))
-  stoppable = accepting.add!(Interrupt(host.signals, {}))
-  next = stoppable.wait!()
-  serve!(next)
+  stoppable = poller.add!(Accept(listener, {})).add!(Interrupt(host.signals, {}))
+  serve!(stoppable.wait!())
 )
 started!(_, Ok(listener), Err(_)) -> (
   _ = listener.close!()
@@ -43,39 +39,31 @@ idle = Duration.of_secs(30)
 
 serve! : Next({}) => U8
 serve!(Fired(poller, Accepted(listener, Ok(stream), _))) -> (
-  accepting = poller.add!(Accept(listener, {}))
-  receiving = accepting.add!(Receive(stream, 4096, idle, {}))
-  next = receiving.wait!()
-  serve!(next)
+  receiving = poller.add!(Accept(listener, {})).add!(Receive(stream, 4096, idle, {}))
+  serve!(receiving.wait!())
 )
 serve!(Fired(poller, Accepted(listener, Err(_), _))) -> (
-  accepting = poller.add!(Accept(listener, {}))
-  next = accepting.wait!()
+  next = poller.add!(Accept(listener, {})).wait!()
   serve!(next)
 )
 serve!(Fired(poller, Received(stream, Ok(Data(bytes)), _))) -> (
-  sending = poller.add!(Send(stream, bytes, idle, {}))
-  next = sending.wait!()
+  next = poller.add!(Send(stream, bytes, idle, {})).wait!()
   serve!(next)
 )
 serve!(Fired(poller, Sent(stream, Ok(_), _))) -> (
-  receiving = poller.add!(Receive(stream, 4096, idle, {}))
-  next = receiving.wait!()
+  next = poller.add!(Receive(stream, 4096, idle, {})).wait!()
   serve!(next)
 )
 serve!(Fired(poller, Received(stream, _, _))) -> (
   _ = stream.close!()
-  next = poller.wait!()
-  serve!(next)
+  serve!(poller.wait!())
 )
 serve!(Fired(poller, Sent(stream, Err(_), _))) -> (
   _ = stream.close!()
-  next = poller.wait!()
-  serve!(next)
+  serve!(poller.wait!())
 )
 serve!(Fired(poller, Timer(_))) -> (
-  next = poller.wait!()
-  serve!(next)
+  serve!(poller.wait!())
 )
 serve!(Fired(poller, Interrupted(_, _))) -> (
   _ = poller.close!()

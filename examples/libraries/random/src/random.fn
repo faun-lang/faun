@@ -22,8 +22,7 @@ Pcg32 : U64.(
   from_entropy! : e => Result(Pcg32, error) where
     e.bytes! : (e, Nat) => Result(List(U8), error)
   from_entropy!(entropy) -> (
-    drawn = entropy.bytes!(8)
-    bytes = drawn?
+    bytes = entropy.bytes!(8)?
     Ok(seed(bytes.fold(U64.zero, |value, byte| (value << 8) | U64.of_u8(byte))))
   )
 

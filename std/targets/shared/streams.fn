@@ -44,8 +44,7 @@ read_into!(input, read, room, chunk) -> (
 read_text! : r => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8]) where
   r.read_to_end! : r => Result(List(U8), ReadError)
 read_text!(input) -> (
-  read = input.read_to_end!()
-  bytes = read?
+  bytes = input.read_to_end!()?
   text = Str.from_utf8(bytes)?
   Ok(text)
 )
@@ -70,8 +69,7 @@ lines_after!(input, unread, texts) -> (
 write_everything! : (w, List(U8)) => Result(Nat, WriteError) where
   w.write! : (w, List(U8)) => Result(Nat, WriteError)
 write_everything!(output, bytes) -> (
-  wrote = write_rest!(output, bytes, bytes.len())
-  wrote.map_ok(|_| bytes.len())
+  write_rest!(output, bytes, bytes.len()).map_ok(|_| bytes.len())
 )
 
 # Write the last `left` of `bytes` until none are left. Nothing is counted,
@@ -84,8 +82,7 @@ write_rest! : (w, List(U8), Nat) => Result({}, WriteError) where
   w.write! : (w, List(U8)) => Result(Nat, WriteError)
 write_rest!(_, _, 0) -> Ok({})
 write_rest!(output, bytes, left) -> (
-  wrote = output.write!(bytes.drop(bytes.len() - left))
-  went = wrote?
+  went = output.write!(bytes.drop(bytes.len() - left))?
   write_on!(output, bytes, left, went)
 )
 
@@ -113,8 +110,7 @@ write_pieces_left! : (w, List(List(U8))) => Result({}, WriteError) where
 write_pieces_left!(_, []) -> Ok({})
 write_pieces_left!(output, [[], *rest]) -> write_pieces_left!(output, rest)
 write_pieces_left!(output, pieces) -> (
-  wrote = output.write_pieces!(pieces)
-  went = wrote?
+  went = output.write_pieces!(pieces)?
   if went == 0 then Err(Other(5)) else write_pieces_left!(output, unwritten(pieces, went))
 )
 
@@ -133,8 +129,7 @@ send_everything! : (w, List(U8), Nat) => Result({}, SendError) where
   w.send! : (w, List(U8)) => Result(Nat, SendError)
 send_everything!(_, bytes, from) if from >= bytes.len() then Ok({})
 send_everything!(stream, bytes, from) -> (
-  went = stream.send!(bytes.drop(from))
-  send_on!(stream, bytes, from, went)
+  send_on!(stream, bytes, from, stream.send!(bytes.drop(from)))
 )
 
 send_on! : (w, List(U8), Nat, Result(Nat, SendError)) => Result({}, SendError) where
@@ -148,8 +143,7 @@ finish! : (o, a) => U8 where
   o.write_all! : (o, List(U8)) => Result(Nat, WriteError),
   Printable(a)
 finish!(output, value) -> (
-  wrote = output.write_all!("${value}\n".to_utf8())
-  if wrote.is_ok() then 0 else 1
+  if output.write_all!("${value}\n".to_utf8()).is_ok() then 0 else 1
 )
 
 # Run `app` on the arguments and what standard input held, as `finish!` does.
@@ -161,6 +155,5 @@ serve_stdin! : (o, w, Result(List(U8), ReadError), List(List(U8)), {args: List(L
   Printable(a)
 serve_stdin!(output, _, Ok(input), args, app) -> finish!(output, app({args: args, stdin: input}))
 serve_stdin!(_, errors, Err(error), _, _) -> (
-  wrote = errors.write_all!("error: ${error}\n".to_utf8())
-  if wrote.is_ok() then 1 else 2
+  if errors.write_all!("error: ${error}\n".to_utf8()).is_ok() then 1 else 2
 )
