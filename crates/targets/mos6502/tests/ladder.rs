@@ -79,7 +79,7 @@ main!(host) -> host.exit!(42)
 
 /// Rung 2: add two bytes.
 ///
-/// By hand: 7 cycles and 8 bytes. Faun: 194 and 225, 28 times the cycles
+/// By hand: 7 cycles and 8 bytes. Faun: 192 and 225, 27 times the cycles
 /// and 28 times the bytes. The main cost: the read's count is decided on
 /// where the read returns, without building the `Result` or `Chunk`, but it
 /// is clamped, tested for an error and for zero, and becomes a list's
@@ -106,7 +106,7 @@ main!(host) -> (
 ",
         &[200, 100],
         44,
-        194,
+        192,
         225,
     );
 }
@@ -146,7 +146,7 @@ main!(host) -> (
 
 /// Rung 4: compare and branch, the larger of two bytes.
 ///
-/// By hand: 10 cycles and 11 bytes. Faun: 196 and 233, 20 times the cycles
+/// By hand: 10 cycles and 11 bytes. Faun: 195 and 233, 20 times the cycles
 /// and 21 times the bytes. The main cost: as rung 2; the comparison itself
 /// is a few cycles.
 #[test]
@@ -169,7 +169,7 @@ main!(host) -> (
 ",
         &[7, 9],
         9,
-        196,
+        195,
         233,
     );
 }
@@ -233,7 +233,7 @@ main!(host) -> (
 
 /// Rung 7: reverse 100 bytes and write them out.
 ///
-/// By hand: 1618 cycles and 26 bytes. Faun: 11293 and 1592, 7 times the
+/// By hand: 1618 cycles and 26 bytes. Faun: 11242 and 1592, 7 times the
 /// cycles and 61 times the bytes. The main cost: 106 cycles a byte against
 /// 16, as rung 6, and the reversed list is built on the heap and written
 /// through the stream routines. The reversal's two pointers now share a
@@ -257,14 +257,14 @@ main!(host) -> (
 ",
         &sequence(100),
         &reversed(sequence(100)),
-        11_293,
+        11_242,
         1_592,
     );
 }
 
 /// Rung 8: the length of a string ended by a zero byte, 100 bytes long.
 ///
-/// By hand: 920 cycles and 18 bytes. Faun: 4647 and 194, 5 times the cycles
+/// By hand: 920 cycles and 18 bytes. Faun: 4645 and 194, 5 times the cycles
 /// and 11 times the bytes. The main cost: 45 cycles a byte against 9, as
 /// rung 6; the hand version stores a zero after the input and scans
 /// `buffer,x`.
@@ -286,7 +286,7 @@ main!(host) -> (
 ",
         &terminated(100),
         100,
-        4_647,
+        4_645,
         194,
     );
 }
@@ -544,7 +544,7 @@ main!(host) -> (
 
 /// Rung 16: Fletcher-16 over 100 bytes.
 ///
-/// By hand: 2440 cycles and 53 bytes. Faun: 11521 and 232, 5 times the
+/// By hand: 2440 cycles and 53 bytes. Faun: 11520 and 232, 5 times the
 /// cycles and 4 times the bytes. The main cost: 115 cycles a byte against
 /// 24: each `% 255` is now one compare and subtract, as by hand, but the
 /// sums are 16-bit, and the walk is rung 6's.
@@ -572,7 +572,7 @@ main!(host) -> (
 ",
         &sequence(100),
         51,
-        11_521,
+        11_520,
         232,
     );
 }
@@ -612,7 +612,7 @@ main!(host) -> (
 
 /// Counts of 100 bytes' low three bits in an eight-element list, mixed into one byte.
 ///
-/// By hand: 2471 cycles and 48 bytes. Faun: 10611 and 860, 4 times the
+/// By hand: 2471 cycles and 48 bytes. Faun: 10609 and 860, 4 times the
 /// cycles and 18 times the bytes. The main cost: as rung 6 for the walk,
 /// and each update of the counts reaches the list through a pointer and a
 /// 16-bit index where the hand version increments `counts,x`.
@@ -634,7 +634,7 @@ main!(host) -> (
 ",
         &sequence(100),
         152,
-        10_611,
+        10_609,
         860,
     );
 }
