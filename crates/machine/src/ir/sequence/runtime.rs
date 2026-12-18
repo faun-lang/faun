@@ -1,4 +1,4 @@
-use crate::ir::block::{Block, BlockKind, Native, Overlap, Placement, is_short};
+use crate::ir::block::{Block, BlockKind, Overlap, Placement, is_short};
 use crate::ir::natural::WordAccess;
 use crate::ir::{Class, DataId, Direction, Slot};
 
@@ -709,16 +709,14 @@ pub(super) enum Mover {
 
 impl Mover {
     pub(super) fn of(program: &mut Program, config: crate::ir::natural::Config) -> Self {
-        match config.blocks {
-            Native::Moves(Placement::Inline) => Self::Block,
-            Native::Moves(Placement::Shared) => Self::Shared {
+        match config.blocks.moves() {
+            Some(Placement::Inline) => Self::Block,
+            Some(Placement::Shared) => Self::Shared {
                 disjoint: define_block_move(program, "seq.move", Overlap::Disjoint),
                 downward: define_block_move(program, "seq.move_down", Overlap::Downward),
                 word_bits: config.word_bits,
             },
-            Native::Nothing => {
-                Self::Routine(define_move(program, config.word_bits, config.word_access))
-            }
+            None => Self::Routine(define_move(program, config.word_bits, config.word_access)),
         }
     }
 
