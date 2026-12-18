@@ -2030,3 +2030,43 @@ fn three_mapped_outputs_reduce_without_building_the_lists() {
         assert_eq!(run.written.trim(), expected);
     }
 }
+
+#[test]
+fn overwrite_skips_only_unchanged_items_of_a_matching_input() {
+    let source = "
+        main!(host) -> (
+          args = host.args!()
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(5)
+          m = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
+          src = List.range(n).map(F64.round_of_nat)
+          dst = List.range(m).map(|i| if i < 2 then 42.0 else src.get(i).ok_or(99.0))
+          host.println!(dst.get(0).ok_or(0.0).to_str())
+          host.println!(dst.to_str())
+          host.exit!(0)
+        )
+    ";
+    let changed = source.replace("ok_or(99.0)", "ok_or(99.0) + 1.0");
+    for (text, reads, expected) in [
+        (source, false, "[42.0, 42.0, 2.0, 3.0, 4.0]"),
+        (&changed, true, "[42.0, 42.0, 3.0, 4.0, 5.0]"),
+    ] {
+        let package = support::Package::new("masked", text);
+        let result = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        let worker = result
+            .stdout
+            .split("\n\n")
+            .find(|f| {
+                f.lines()
+                    .next()
+                    .is_some_and(|line| line.contains(".overwrite("))
+            })
+            .unwrap();
+        assert_eq!(worker.contains("List.drop("), reads, "{worker}");
+        let result = support::faun(&["run"], &package.entry(), &["5", "5"], b"");
+        assert_eq!(result.stdout.trim(), format!("42.0\n{expected}"));
+    }
+    let package = support::Package::new("short", source);
+    let result = support::faun(&["run"], &package.entry(), &["3", "5"], b"");
+    assert_eq!(result.stdout.trim(), "42.0\n[42.0, 42.0, 2.0, 99.0, 99.0]");
+}
