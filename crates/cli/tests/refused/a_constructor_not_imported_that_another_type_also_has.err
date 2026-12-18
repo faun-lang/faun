@@ -1,0 +1,7 @@
+error: constructor `Nat.Zero` is not imported
+ --> a_constructor_not_imported_that_another_type_also_has.fn:4:9
+  |
+4 | start = Zero
+  |         ^^^^
+  |
+  = help: write `0`, or import it: `import std {Zero}`

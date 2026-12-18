@@ -598,6 +598,9 @@ impl Checker<'_> {
         if let Some(error) = self.unimported_in_mismatch(&error, module, types, reason) {
             return error;
         }
+        if let Some(error) = self.unimported_word(module, span, types) {
+            return error;
+        }
         let error = self.owned_in_mismatch(error, module, types);
         let error = if nothing {
             error.note(UNIT_BLOCK_NOTE)
