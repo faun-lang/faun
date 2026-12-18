@@ -8,7 +8,10 @@ use super::{
 use crate::ModuleId;
 use crate::ast::Arrow;
 use crate::check::calls::PassedArguments;
-use crate::check::{Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, TypedSpan};
+use crate::check::{
+    Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, RETIRED_TO_STR, TO_STR_HELP, TO_STR_NOTE,
+    TypedSpan,
+};
 use crate::spelling::closest;
 
 /// How many method calls a numeral's types are followed through.
@@ -290,6 +293,9 @@ impl Checker<'_> {
         }
         if let Some(help) = self.derivable(pending.name, receiver) {
             return error.help(help);
+        }
+        if name == RETIRED_TO_STR {
+            return error.note(TO_STR_NOTE).help(TO_STR_HELP);
         }
         let owners = self.env.methods.get(&pending.name).into_iter().flatten();
         let unimported = owners

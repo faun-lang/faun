@@ -1,0 +1,8 @@
+error: `Point.to_str` needs a clause
+ --> a_declared_to_str_is_renamed_inspect.fn:4:3
+  |
+4 |   to_str : Point -> Str
+  |   ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `to_str` is now `inspect`, which writes a value as source does, a `Str` in quotes
+  = help: rename it `inspect`, which the compiler derives

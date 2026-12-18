@@ -3,6 +3,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+use crate::check::{RETIRED_TO_STR, TO_STR_NOTE};
 use crate::declarations as n;
 use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
@@ -38,14 +39,18 @@ fn externals(
         .as_ref()
         .map_or_else(crate::ast::Span::default, |signature| signature.span);
     let name = symbols.spelling(function.name);
-    Err(
-        PassError::at(function.module, span, format!("`{name}` needs a clause"))
-            .note("only the host can declare a definition without one")
-            .help(format!(
-                "write a clause: `{}`",
-                empty_clause(function, symbols)
-            )),
-    )
+    let error = PassError::at(function.module, span, format!("`{name}` needs a clause"));
+    if let Some((_, RETIRED_TO_STR)) = name.rsplit_once('.') {
+        return Err(error
+            .note(TO_STR_NOTE)
+            .help("rename it `inspect`, which the compiler derives"));
+    }
+    Err(error
+        .note("only the host can declare a definition without one")
+        .help(format!(
+            "write a clause: `{}`",
+            empty_clause(function, symbols)
+        )))
 }
 
 fn empty_clause(function: &n::Function, symbols: &Symbols) -> String {
