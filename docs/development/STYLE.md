@@ -287,10 +287,13 @@ A public definition's comment is its documentation, and `faun docs` shows
 it beside the signature. Its first paragraph is the summary, which search
 results and contents lists show; the rest is detail.
 
-- **The summary is one sentence that starts with a verb in the third
-  person:** Returns, Applies, Combines, Sorts, Parses, Computes,
+- **A function's summary is one sentence that starts with a verb in the
+  third person:** Returns, Applies, Combines, Sorts, Parses, Computes,
   Concatenates, Keeps, Counts, Divides. "Applies a function to each
-  element." "Returns the number of elements."
+  element." "Returns the number of elements in the list."
+- **A value's summary is a noun phrase,** since nothing is called: "The
+  empty list, `[]`." The signature shows the difference too, `empty :
+  List(a)` against `is_empty : List(a) -> Bool`.
 - **Nothing changes in place.** An insert, update or removal returns a
   value: "Returns the map with the key bound to the value, replacing any
   earlier value." Never "new", "modifies" or "in place".
@@ -306,8 +309,18 @@ results and contents lists show; the rest is detail.
   first match, ties that keep their order. Pure code may be evaluated in
   any order, so never promise the order a function is called in.
 - **Detail is present-tense facts:** edge cases (empty, zero, ties,
-  rounding, out of range), then cost where it matters ("Takes time
-  proportional to the list's length."), then "See also `sort_on`."
+  rounding, out of range), then "See also `sort_on`."
+- **Say what a function returns, not how it runs.** No running time,
+  algorithm, copying or sharing: the compiler chooses how a value is laid
+  out and may compile a call into something else, so such a claim is often
+  untrue. A fact a program can observe stays, such as a sort being stable
+  or an element that must not be copied, like an open file, being taken
+  from a list.
+- **A note for maintainers goes below the signature,** before the
+  clauses, where the summary and detail do not show it: how the clauses
+  work, or what the compiler recognizes in them.
+- **Faun's documentation stands on its own.** Never describe a definition
+  by another language's name for it.
 - **Examples are `expect` lines,** not prose. Give typical use and each
   edge case the detail names.
 

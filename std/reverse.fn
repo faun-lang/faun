@@ -1,7 +1,7 @@
 # A sort key ordered from greatest to least: `Reverse(a) < Reverse(b)`
 # where `a > b`. In a tuple key it reverses one position and leaves the
 # others ascending, which reversing the sorted list cannot, since that
-# reverses the order of ties too. Rust's `Reverse`, Haskell's `Down`.
+# reverses the order of ties too.
 
 import order {Order}
 import bounds {Ordered, Printable}
