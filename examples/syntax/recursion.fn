@@ -16,13 +16,21 @@ counted([_, *ready], seen) -> counted(ready, seen + 1)
 
 expect counted([5, 6, 7], 0) == 3
 
-# A walk that stops early is a fold that stops: `fold_until`'s step returns
-# `Continue` to go on and `Stop` to answer at once.
+# A walk that stops early is a fold whose state says it has stopped. A step
+# that answers that state unchanged leaves the answer settled, and the
+# compiler reads no further.
 evens_until : (List(Nat), Nat) -> Nat
-evens_until(xs, stop) -> xs.fold_until(0, |total, x|
-  if x == stop then Stop(total)
-  if x % 2 == 0 then Continue(total + x)
-  else Continue(total))
+evens_until(xs, stop) -> xs.fold(Summing(0), |state, x| state is (
+  Stopped(total) then Stopped(total)
+  Summing(total) then (
+    if x == stop then Stopped(total)
+    if x % 2 == 0 then Summing(total + x)
+    else Summing(total)
+  )
+)) is (
+  Stopped(total) then total
+  Summing(total) then total
+)
 
 first_over : (List(Nat), Nat) -> Nat
 first_over(xs, limit) -> xs.find(|x| x > limit).ok_or(0)
