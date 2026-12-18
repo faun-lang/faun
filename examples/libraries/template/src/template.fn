@@ -28,25 +28,26 @@ TemplateError : [
   UnsafeBlockContext,
   UnclosedHtmlTag
 ].(
-  to_str : TemplateError -> Str
-  to_str(InvalidTemplateName) -> "template name must be an Ori identifier"
-  to_str(EmptyInterpolation) -> "template interpolation cannot be empty"
-  to_str(EmptyBlockExpression) -> "template block expression cannot be empty"
-  to_str(MalformedListHeader) ->
+  # Describes the error in words, as `template interpolation cannot be empty`.
+  message : TemplateError -> Str
+  message(InvalidTemplateName) -> "template name must be an Ori identifier"
+  message(EmptyInterpolation) -> "template interpolation cannot be empty"
+  message(EmptyBlockExpression) -> "template block expression cannot be empty"
+  message(MalformedListHeader) ->
     "for block must be `{% for pattern in expression %}`"
-  to_str(UnclosedInterpolation) ->
+  message(UnclosedInterpolation) ->
     "unclosed template interpolation; expected `}}`"
-  to_str(UnclosedRawInterpolation) ->
+  message(UnclosedRawInterpolation) ->
     "unclosed raw template interpolation; expected `}}}`"
-  to_str(UnclosedConditional) ->
+  message(UnclosedConditional) ->
     "unclosed conditional block; expected `{% endif %}`"
-  to_str(UnclosedList) -> "unclosed for block; expected `{% endfor %}`"
-  to_str(UnexpectedBlockTag) -> "unexpected template block tag"
-  to_str(UnsafeInterpolationContext) ->
+  message(UnclosedList) -> "unclosed for block; expected `{% endfor %}`"
+  message(UnexpectedBlockTag) -> "unexpected template block tag"
+  message(UnsafeInterpolationContext) ->
     "interpolation is only allowed in text or quoted attribute values; raw Html is only allowed in text"
-  to_str(UnsafeBlockContext) ->
+  message(UnsafeBlockContext) ->
     "template control blocks are only allowed between HTML tags"
-  to_str(UnclosedHtmlTag) ->
+  message(UnclosedHtmlTag) ->
     "template ends inside an HTML tag or quoted attribute"
 
   equals : (TemplateError, TemplateError) -> Bool
@@ -63,6 +64,8 @@ TemplateError : [
   equals(UnsafeBlockContext, UnsafeBlockContext) -> True
   equals(UnclosedHtmlTag, UnclosedHtmlTag) -> True
   equals(_, _) -> False
+
+  inspect : TemplateError -> Str
 )
 
 TemplateNode : [
@@ -396,7 +399,7 @@ template_render_node_at(TemplateConditional(condition, true_nodes, false_nodes),
   }
 )
 template_render_node_at(TemplateList(item, expression, body), next) -> (
-  helper = "template_list_".concat(next.to_str())
+  helper = "template_list_".concat(next.inspect())
   rendered = template_render_nodes_at(body, next + 1)
   {
     text: "Html.fragment(List.map(".concat(template_text(expression)).concat(" ").concat(helper).concat("))"),

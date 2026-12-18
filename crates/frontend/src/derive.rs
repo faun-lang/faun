@@ -1,6 +1,6 @@
 //! Generate structural members requested by bodyless signatures.
 //!
-//! Derive `equals`, `cmp`, `to_str`, and `hash_into` from constructors or a
+//! Derive `equals`, `cmp`, `inspect`, and `hash_into` from constructors or a
 //! wrapped representation. A type with `cmp` derives equality from it.
 //! Generated bodies are checked against their written signatures and bounds.
 
@@ -194,7 +194,7 @@ impl Member {
             Some(Self::Equals)
         } else if spelling == prelude.cmp {
             Some(Self::Cmp)
-        } else if spelling == prelude.to_str {
+        } else if spelling == prelude.inspect {
             Some(Self::ToStr)
         } else if spelling == prelude.hash_into {
             Some(Self::HashInto)
@@ -254,7 +254,7 @@ fn derive(
             .iter()
             .map(|shape| {
                 let text = symbols.spelling(shape.constructor);
-                writer.constructor_to_str(shape.constructor, text, shape.arity)
+                writer.constructor_inspect(shape.constructor, text, shape.arity)
             })
             .collect(),
         Member::Equals => writer.equals(&constructors(data)),
@@ -440,7 +440,7 @@ impl Writer<'_> {
 
     /// Render constructor fields as in `Filled(1, 2)` and omit parentheses for
     /// nullary constructors.
-    fn constructor_to_str(&mut self, constructor: Symbol, name: &str, count: usize) -> h::Clause {
+    fn constructor_inspect(&mut self, constructor: Symbol, name: &str, count: usize) -> h::Clause {
         let mut parts = Vec::with_capacity(count * 2 + 1);
         if count == 0 {
             parts.push(h::StringPart::Text(name.as_bytes().to_vec()));
@@ -452,7 +452,7 @@ impl Writer<'_> {
                     ", ".to_owned()
                 };
                 parts.push(h::StringPart::Text(before.into_bytes()));
-                parts.push(h::StringPart::Splice(self.field_to_str(index)));
+                parts.push(h::StringPart::Splice(self.field_inspect(index)));
             }
             parts.push(h::StringPart::Text(b")".to_vec()));
         }
@@ -472,7 +472,7 @@ impl Writer<'_> {
         ))
     }
 
-    fn field_to_str(&mut self, index: usize) -> h::Expr {
+    fn field_inspect(&mut self, index: usize) -> h::Expr {
         let field = self.local(index);
         self.expr(h::ExprKind::Method(
             Box::new(field),

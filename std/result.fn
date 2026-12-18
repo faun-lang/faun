@@ -109,8 +109,8 @@ Result(a, e) : [Ok(a), Err(e)].(
 
   # Returns the result as text, written as the tag: `Ok(…)` or `Err(…)`.
   #
-  # The value or error inside is written by its own type's `to_str`.
-  to_str : Result(a, e) -> Str where
+  # The value or error inside is written by its own type's `inspect`.
+  inspect : Result(a, e) -> Str where
     Printable(a),
     Printable(e)
 
@@ -126,4 +126,4 @@ Result(a, e) : [Ok(a), Err(e)].(
 
 expect Ok(1).err_as(Missing) != Ok(2) & Ok(3).err_as(Missing) != Err(Missing)
 expect Nat.from_str("48") == Ok(48) & Nat.from_str("x") == Err(Malformed)
-expect Nat.from_str("48").to_str() == "Ok(48)" & Nat.from_str("x").to_str() == "Err(Malformed)"
+expect Nat.from_str("48").inspect() == "Ok(48)" & Nat.from_str("x").inspect() == "Err(Malformed)"

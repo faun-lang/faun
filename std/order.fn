@@ -68,10 +68,10 @@ Order : [Lt, Eq, Gt].(
   equals : (Order, Order) -> Bool
 
   # Returns `"Lt"`, `"Eq"` or `"Gt"`, the order as it is written.
-  to_str : Order -> Str
+  inspect : Order -> Str
 
   # Returns the hasher with the order fed to it, as which of the three it is.
   hash_into : (Order, h) -> h where Hasher(h)
 )
 
-expect 1.cmp(2) == Lt & Gt != Eq & Gt.to_str() == "Gt"
+expect 1.cmp(2) == Lt & Gt != Eq & Gt.inspect() == "Gt"

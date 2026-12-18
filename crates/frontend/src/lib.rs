@@ -204,9 +204,9 @@ pub struct Comparison {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Side {
-    /// The operand has a `to_str` representation.
+    /// The operand has an `inspect` representation.
     Shown(String),
-    /// The operand's type or one of its components has no `to_str`.
+    /// The operand's type or one of its components has no `inspect`.
     Unshown(String),
 }
 

@@ -2,7 +2,7 @@
 
 This note owns a type's own functions: the `.( )` block of a type
 declaration, the methods and values in it, how a dot call finds them, the
-members the compiler derives (`equals`, `cmp`, `to_str` and `hash_into`),
+members the compiler derives (`equals`, `cmp`, `inspect` and `hash_into`),
 and which of a type's parts other modules see. Operators are methods by
 another spelling, owned by [operators](operators.md). Export lists are owned
 by [modules](modules.md).
@@ -53,7 +53,7 @@ and values, as the top level has.
 
 ## Derived members
 
-A type's block requests `equals`, `cmp`, `to_str` or `hash_into` by writing
+A type's block requests `equals`, `cmp`, `inspect` or `hash_into` by writing
 its signature with no clauses, and the compiler derives the member from
 what the type contains.
 
@@ -72,8 +72,8 @@ what the type contains.
 - **A type with `cmp`,** written or derived, has `equals` from it: equal
   where `cmp` returns `Eq`. Declaring both is rejected.
 - **Structural types need no declaration.** A closed record has `equals`,
-  `to_str` and `hash_into`. A tuple has those and `cmp`, position by
-  position. A closed tag row has `equals` and `to_str`. An open record, or a
+  `inspect` and `hash_into`. A tuple has those and `cmp`, position by
+  position. A closed tag row has `equals` and `inspect`. An open record, or a
   row that a caller may still add tags to, has none of them, since part of
   the value is the caller's.
 - **A nominal type has none until it requests one,** and the error for a
@@ -88,7 +88,7 @@ reached through its methods: a getter named like the field,
 `count(c) -> c.count`, called as `p.count()`, and a `with_count` that
 returns a copy with one field changed, which takes the place of
 `{count: n, *p}`
-([style](../../development/STYLE.md#getters-and-setters)). A derived `to_str` writes every
+([style](../../development/STYLE.md#getters-and-setters)). A derived `inspect` writes every
 field, so a sealed type that derives it publishes its fields as text.
 
 A method has no visibility of its own: whoever has a value can call every
@@ -210,6 +210,11 @@ NaN equals itself, and IEEE 754's comparison is the named `numeric_equals`
 - **2026-12-17:** inside a type's block, a field read of a value whose type
   is not known came to read the type's own field, as a bare word there is
   its own constructor. Outside a block, such a read means a record.
+- **2026-12-18:** the derived member that writes a value as source was
+  renamed from `to_str` to `inspect`, since a `t.to_t()` returns its
+  receiver unchanged and `Str.to_str` quoted it. Roc and Gleam name it
+  `inspect`. A type that declares `to_str` without clauses is told to
+  rename it.
 
 ## Related
 

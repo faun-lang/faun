@@ -10,7 +10,7 @@ Fault = [Bad, Worse(Nat)]
 
 T0 : [A0(U32)].(
   equals : (T0, T0) -> Bool
-  to_str : T0 -> Str
+  inspect : T0 -> Str
 )
 
 h1 : (List(Nat), {a: T0, b: Int, c: Nat}, List(Bool)) -> Nat

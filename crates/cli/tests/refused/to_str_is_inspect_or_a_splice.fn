@@ -1,0 +1,7 @@
+import std.host {Host}
+
+label : Nat -> Str
+label(n) -> n.to_str()
+
+main! : Host => []
+main!(host) -> host.run!(|input| label(input.args.len()))

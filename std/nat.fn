@@ -221,10 +221,10 @@ Nat : [Zero, Succ(Nat)].(
   # Returns the natural as decimal text.
   #
   # The text has no leading zeros, and zero is `"0"`.
-  to_str : Nat -> Str
-  to_str(n) -> Str.from_ascii(nat_decimal(n)).ok_or("")
-  expect 42.to_str() == "42"
-  expect 0.to_str() == "0"
+  inspect : Nat -> Str
+  inspect(n) -> Str.from_ascii(nat_decimal(n)).ok_or("")
+  expect 42.inspect() == "42"
+  expect 0.inspect() == "0"
 
   # Parses decimal text, or returns `Err(Malformed)` when the text isn't one or
   # more ASCII digits.

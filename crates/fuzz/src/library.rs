@@ -632,7 +632,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{0}.trim()", text_unary),
     entry("{0}.drop_prefix({1})", text),
     entry("{0}.drop_suffix({1})", text),
-    entry("{0}.to_str()", stringified),
+    entry("{0}.inspect()", stringified),
     entry("{0}.len()", |wanted, types| {
         of_text(wanted, types, &Ty::Nat)
     }),

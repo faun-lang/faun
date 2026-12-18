@@ -223,7 +223,7 @@ in Faun. Rust's `div_euclid` and `rem_euclid` give Faun's results.
 - [Floats](floats.md): the numerals with a point, and conversions from
   integers
 - [Strings](strings.md): character literals in byte positions, and
-  `to_str`
+  `inspect`
 - [Operators](../forms/operators.md): `+`, `%`, `&` and `<` as methods
 - [Pattern matching](../forms/pattern-matching.md): numerals and ranges as
   tests

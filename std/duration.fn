@@ -114,17 +114,17 @@ Duration : [Duration(Int)].(
   #
   # It has as many decimals as it needs and no more, a negative length has a `-`
   # before it, and zero is `0s`.
-  to_str : Duration -> Str
-  to_str(Duration(count))
+  to_text : Duration -> Str
+  to_text(Duration(count))
     if count.is_negative() then "-".concat(written(count.abs()))
     else written(count.abs())
-  expect Duration.of_millis(1500).to_str() == "1.5s"
-  expect Duration.of_millis(250).to_str() == "250ms"
-  expect Duration.of_nanos(3250).to_str() == "3.25µs"
-  expect Duration.of_nanos(12).to_str() == "12ns"
-  expect Duration.of_secs(-2).to_str() == "-2s"
-  expect Duration.zero.to_str() == "0s"
-  expect Duration.of_nanos(1000000001).to_str() == "1.000000001s"
+  expect Duration.of_millis(1500).to_text() == "1.5s"
+  expect Duration.of_millis(250).to_text() == "250ms"
+  expect Duration.of_nanos(3250).to_text() == "3.25µs"
+  expect Duration.of_nanos(12).to_text() == "12ns"
+  expect Duration.of_secs(-2).to_text() == "-2s"
+  expect Duration.zero.to_text() == "0s"
+  expect Duration.of_nanos(1000000001).to_text() == "1.000000001s"
 )
 
 # `nanos` in the largest unit it reaches.
@@ -134,15 +134,15 @@ written(nanos)
   if nanos >= 1000000000 then in_unit(nanos, 1000000000, 9, "s")
   if nanos >= 1000000 then in_unit(nanos, 1000000, 6, "ms")
   if nanos >= 1000 then in_unit(nanos, 1000, 3, "µs")
-  else nanos.to_str().concat("ns")
+  else nanos.inspect().concat("ns")
 
 # `nanos` as whole units of `scale`, then the rest as `digits` decimals
 # with the zeros that end them dropped, then `unit`.
 in_unit : (Nat, Nat, Nat, Str) -> Str
 in_unit(nanos, scale, digits, unit) -> (
-  whole = (nanos / scale).to_str()
+  whole = (nanos / scale).inspect()
   rest = nanos % scale
-  fraction = (rest == 0).select("", ".".concat(trimmed(zeros(rest.to_str(), digits))))
+  fraction = (rest == 0).select("", ".".concat(trimmed(zeros(rest.inspect(), digits))))
   whole.concat(fraction).concat(unit)
 )
 

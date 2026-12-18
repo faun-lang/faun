@@ -25,25 +25,31 @@ note covers only how they relate to text.
 - **A string in a pattern** is an equality test. It never covers a type,
   so clauses over strings end in a catch-all.
 
-## Splices and `to_str`
+## Splices and `inspect`
 
-`${value}` in a literal splices a value's text into the string: a `Str`
-unchanged, and any other value by its `to_str`. A value whose type has no
-`to_str` cannot be spliced. A width pads the spliced text with spaces:
-`${value:<12}` is that text's `pad_end(12)`, and `${value:>7}` its
-`pad_start(7)`. `\$` escapes a `${`.
+A splice inserts text. `${value}` in a literal inserts a `Str` as it is,
+and any other value as its `inspect()`, the value written as Faun source
+writes it. A value whose type has no `inspect` cannot be spliced. A width
+pads the inserted text with spaces: `${value:<12}` is that text's
+`pad_end(12)`, and `${value:>7}` its `pad_start(7)`. `\$` escapes a `${`.
 
 A splice ends at its first `}`. It may contain any expression written
 without a `"`, a `{`, a `}` or a comment: a name, arithmetic, a method
 chain, a call, a lambda. A value that needs a string or a record is bound
 on the line above and spliced by name.
 
-A `Str`'s `to_str` writes it as a literal would, in double quotes with its
-escapes. So a string among a list's elements, a tuple's members or a tag's
-fields reads as one string: a list of `"a"` and `"b, c"` splices as
-`["a", "b, c"]`. A
-generic definition that splices a value it was passed also shows a `Str` as
-its text, and `x.to_str()` gives the literal.
+`inspect` writes source text, so a `Str`'s `inspect` is a literal, in
+double quotes with its escapes: `"a".inspect()` is `"\"a\""`,
+`3.inspect()` is `"3"`, `Email("a")` is `Email("a")` and `["a", "b"]` is
+`["a", "b"]`. A string among a list's elements, a tuple's members or a
+tag's fields reads as one string: a list of `"a"` and `"b, c"` splices as
+`["a", "b, c"]`. The rule holds through generic code: `wrap(x) -> "<${x}>"`
+gives `<a>` for `"a"` and `<3>` for `3`.
+
+A type whose text has a format of its own names it for the format, beside
+`inspect`: `Timestamp.to_rfc3339`, `F64.to_fixed`, and in the example
+libraries `Date.to_iso8601` and `Position.to_fen`. A splice of such a value
+calls it: `"${at.to_rfc3339()}"`.
 
 ## Text and bytes
 
@@ -85,41 +91,53 @@ The recourse is to split at a separator or remove a known prefix or
 suffix. Where a format specifies byte offsets, use `to_utf8`, work on the
 byte list, and check a piece with `Str.from_utf8` before using it as text.
 
-### Why are splices `to_str`?
+### Why do splices use `inspect`?
 
-`to_str` is already how every value is written, so a splice adds no second
-protocol. Faun has no traits. A splice is a method call, resolved by the
-value's type as any call is, and generic code that splices requires
-`to_str` through an ordinary `where` bound. Records, tuples and tag rows
+`inspect` is already how every value is written, so a splice adds no
+second protocol. Faun has no traits. A splice is a method call, resolved by
+the value's type as any call is, and generic code that splices requires
+`inspect` through an ordinary `where` bound. Records, tuples and tag rows
 have it structurally, so `"${result}"` works for an `Ok(48)` or an
 `Err(Malformed)` with nothing declared.
 
-The cost is one text per type. There is no second form for debugging, like
-Rust's `{:?}`, and no format language beyond a padding width. Number
-formatting is a method call inside the splice, `${x.to_fixed(2)}`.
+The cost is one source form per type. There is no second form for
+debugging, like Rust's `{:?}`, and no format language beyond a padding
+width. Number formatting is a method call inside the splice,
+`${x.to_fixed(2)}`.
 
-### Why does a `Str`'s `to_str` quote it, when its splice does not?
+### Why is the method `inspect` and not `to_str`?
 
-A value inside another is written by its own `to_str`, and a bare string
+A method `t.to_t()` returns its receiver unchanged, as `to_nat` on a `Nat`
+does, so a generic bound on `to_t` means the same thing for every type. A
+`to_str` that quoted a `Str` broke that, and the method that writes a value
+as source is not a conversion. Roc and Gleam call the same method
+`inspect`.
+
+### Why does a `Str`'s `inspect` quote it, when its splice does not?
+
+A value inside another is written by its own `inspect`, and a bare string
 there cannot be distinguished from the text around it: `["a", "b, c"]` and
 `["a", "b", "c"]` both printed `[a, b, c]`, and `Ok("")` printed `Ok()`.
-With one text per type, a string's text is the one that reads back as that
-string, as Rust's `Debug` and Python's `repr` give. A splice builds text,
-and there a string is itself.
+With one source form per type, a string's is the one that reads back as
+that string, as Rust's `Debug`, Python's `repr`, and the `inspect` of Roc
+and Gleam give. Every language with one method for a value's text quotes
+strings in it. A splice inserts text, and the text of a `Str` is itself.
 
-The cost is that `${x}` and `x.to_str()` differ for a `Str`, and only for a
-`Str`. A definition that writes its own `to_str` chooses: a splice for a
-part shown as text, `"${degrees}°C"`, and `to_str` for one shown as a
-value. A `Str`'s `to_str` also walks its bytes and builds a new string.
+The cost is that `${x}` and `x.inspect()` differ for a `Str`, and only for
+a `Str`. A definition that writes its own text chooses: a splice for a
+part shown as text, `"${degrees}°C"`, and `inspect` for one shown as a
+value. A `Str`'s `inspect` also walks its bytes and builds a new string.
 
 ### Why not a second member for a value shown inside another?
 
-Rust has `Debug` beside `Display`. In Faun every type with `to_str` would
+Rust has `Debug` beside `Display`. In Faun every type with `inspect` would
 need the second member too, and generic containers a bound on it: a second
-protocol for the sake of one type. Quoting only in the `to_str` the
+protocol for the sake of one type. Quoting only in the `inspect` the
 compiler derives for records, tuples and tags is not enough either. `List`
 and `Result` are written in Faun and cannot test whether an element is a
-`Str`, so a list of strings would stay ambiguous.
+`Str`, so a list of strings would stay ambiguous. A type whose text has a
+format of its own, such as a date's ISO 8601, writes it in a method named
+for the format.
 
 ### Why can a splice not contain a string?
 
@@ -186,13 +204,18 @@ this reason, and every program that sorted names had to work around it.
 - **2026-12-08:** a splice contains no string, brace or comment.
 - **2026-11-11:** `Str.slice` was added.
 - **2026-11-26:** `Str.slice` was removed.
+- **2026-12-18:** `to_str` was renamed `inspect`, and a splice was stated as
+  one rule: it inserts a `Str` as it is and any other value as its
+  `inspect()`. A method `t.to_t()` returns its receiver unchanged, which a
+  quoting `to_str` did not; Roc and Gleam name the method `inspect`, and
+  every language with one method for a value's text quotes strings in it.
 
 ## Related
 
 - [Numbers](numbers.md): character literals as numerals, and the `U8`
   bytes of a string
 - [Collections](collections.md): `List`, which `Str` wraps, and hashing
-- [Methods](../forms/methods.md): structural `to_str` and deriving it by
+- [Methods](../forms/methods.md): structural `inspect` and deriving it by
   signature
 - [Pattern matching](../forms/pattern-matching.md): string patterns as
   equality tests, and coverage

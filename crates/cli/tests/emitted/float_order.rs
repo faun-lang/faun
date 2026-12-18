@@ -180,7 +180,7 @@ fn program(format: &Format) -> String {
       values = input.stdin.map(|i| F{bits}.of_bits(U{bits}.wrap(patterns.get(i.to_nat()).ok_or(0))))
       fixed = values.flat_map(constant)
       varying = values.flat_map(|x| values.flat_map(|y| dynamic(x, y)))
-      fixed.concat(varying).map(.to_str()).join(\"\")
+      fixed.concat(varying).map(.inspect()).join(\"\")
     )
     main!(host) -> host.run_stdin!(app)"
     )

@@ -140,7 +140,7 @@ each resource. The reasons for that representation:
 - **Compound backing is a record.** A resource backed by several ids and a
   descriptor is a record of them. Containing a `Handle` makes the whole
   record linear.
-- **Resources derive no `equals`, `to_str` or `hash_into`.** Descriptor
+- **Resources derive no `equals`, `inspect` or `hash_into`.** Descriptor
   numbers never reach output, and resources cannot be compared.
 
 ## Clocks and entropy

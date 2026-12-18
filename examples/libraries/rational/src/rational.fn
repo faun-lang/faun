@@ -100,9 +100,9 @@ Rational : {num: Int, den: Nat}.(
   )
 
   # `3/4`, `-2`, or `0`: the denominator left out where it is one.
-  to_str : Rational -> Str
-  to_str(Rational({num, den: 1})) -> num.to_str()
-  to_str(Rational({num, den})) -> "${num}/${den}"
+  to_fraction : Rational -> Str
+  to_fraction(Rational({num, den: 1})) -> num.inspect()
+  to_fraction(Rational({num, den})) -> "${num}/${den}"
 
   # The fraction `text` writes: an integer, `a/b`, or a decimal `a.b`, each
   # with a leading `-` where negative.
@@ -128,7 +128,7 @@ Rational : {num: Int, den: Nat}.(
     digits = scaled.abs()
     whole = digits / scale
     if places == 0 return "${sign}${whole}"
-    fraction = (digits % scale).to_str().pad_start(places).to_utf8().map(|byte| if byte == ' ' then '0' else byte)
+    fraction = (digits % scale).inspect().pad_start(places).to_utf8().map(|byte| if byte == ' ' then '0' else byte)
     places_text = Str.from_ascii(fraction).ok_or("")
     "${sign}${whole}.${places_text}"
   )
@@ -205,7 +205,7 @@ third = Rational.of_parts(-2, -6)
 
 expect half + third == Rational.of_parts(5, 6) & half - third == Rational.of_parts(1, 6)
 expect half * third == Rational.of_parts(1, 6) & half / third == Rational.of_parts(3, 2)
-expect Rational.of_parts(6, -4).to_str() == "-3/2" & Rational.of_parts(4, 2).to_str() == "2" & Rational.zero.to_str() == "0"
+expect Rational.of_parts(6, -4).to_fraction() == "-3/2" & Rational.of_parts(4, 2).to_fraction() == "2" & Rational.zero.to_fraction() == "0"
 expect Rational.of_parts(3, 0) == Rational.zero & Rational.zero.recip() == Rational.zero & half / Rational.zero == Rational.zero
 expect third < half & -half < third & [half, third, Rational.one, -half].sort() == [-half, third, half, Rational.one]
 expect Rational.of_parts(2, 3).pow(-2) == Rational.of_parts(9, 4) & half.pow(0) == Rational.one

@@ -480,7 +480,7 @@ characters, `[==byte, *prefix]`, in the thirteen patterns that used it.
 
 One spelling to learn, and a pattern is a picture of the value it matches:
 `[x, *rest]` builds a list and destructures one, `Ok(v)` builds and tests a
-result. A value written by `to_str`, `Invalid(3)` or `[1, 2, 3]`, is also
+result. A value written by `inspect`, `Invalid(3)` or `[1, 2, 3]`, is also
 the pattern that matches it.
 
 The exceptions are the tests, which build nothing: ranges, `==name` and

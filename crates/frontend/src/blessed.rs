@@ -56,7 +56,7 @@ pub struct PreludeIds {
     /// Structural members are discovered by their spelling when used.
     pub equals: Option<Symbol>,
     pub cmp: Option<Symbol>,
-    pub to_str: Option<Symbol>,
+    pub inspect: Option<Symbol>,
     pub hash_into: Option<Symbol>,
     /// Hashing feeds the constructor index before its fields.
     pub write_u64: Option<Symbol>,
@@ -166,7 +166,7 @@ impl PreludeIds {
             order_is_eq: method(program, &order, "Order", "eq")?,
             equals: program.symbols.find("equals"),
             cmp: program.symbols.find("cmp"),
-            to_str: program.symbols.find("to_str"),
+            inspect: program.symbols.find("inspect"),
             hash_into: program.symbols.find("hash_into"),
             write_u64: program.symbols.find("write_u64"),
             result: result.canonical,

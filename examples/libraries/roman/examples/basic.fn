@@ -10,7 +10,7 @@ package {
 import roman {RomanNumeral}
 
 written : Nat -> Str
-written(n) -> RomanNumeral.from_nat(n).map_ok(.to_str()).ok_or("?")
+written(n) -> RomanNumeral.from_nat(n).map_ok(.to_upper()).ok_or("?")
 
 app : {stdin: List(U8), *} -> Result(Str, _)
 app(input) -> (

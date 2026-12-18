@@ -5,7 +5,7 @@ package {}
 import std.host {Host}
 
 listed : Nat -> Str
-listed(n) -> List.range(n).fold("", |text, i| if i == 0 then (i % 1000).to_str() else text.concat(",").concat((i % 1000).to_str()))
+listed(n) -> List.range(n).fold("", |text, i| if i == 0 then "${i % 1000}" else text.concat(",").concat("${i % 1000}"))
 
 digest : Str -> Nat
 digest(text) -> text.to_utf8().fold(0, |h, byte| (h * 31 + byte.to_nat()) % 1000003)

@@ -28,6 +28,6 @@ dealt!(host, Err(EntropyUnavailable)) -> (
 )
 dealt!(host, Ok(generator)) -> (
   (deck, _) = generator.shuffle(List.range(52))
-  host.println!(deck.map(Nat.to_str).join(" "))
+  host.println!(deck.map(Nat.inspect).join(" "))
   0
 )

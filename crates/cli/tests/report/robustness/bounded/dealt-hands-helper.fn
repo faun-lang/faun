@@ -11,6 +11,6 @@ main!(host) -> (
   count = args.len()
   hands = List.range(count + 1).map(|player| hand(deck, player))
   cards = pick(hands, count / 2)
-  host.println!(cards.get(count % 5).ok_or(0).to_str())
+  host.println!(cards.get(count % 5).ok_or(0).inspect())
   host.exit!(0)
 )

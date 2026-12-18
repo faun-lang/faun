@@ -54,6 +54,15 @@ pub(crate) const NUMERAL_NOTE: &str = "a numeral is a `Nat`, `Int`, `U8`, `U16`,
 
 pub(crate) const DECIMAL_NOTE: &str = "a numeral with a decimal point is an `F32` or an `F64`";
 
+/// The name `inspect` replaced, so a call or a declaration of it is told what to write.
+pub(crate) const RETIRED_TO_STR: &str = "to_str";
+
+pub(crate) const TO_STR_NOTE: &str =
+    "`to_str` is now `inspect`, which writes a value as source does, a `Str` in quotes";
+
+pub(crate) const TO_STR_HELP: &str =
+    "call `inspect()`, or splice the value into a string to insert its text: `\"${…}\"`";
+
 const NEVER_RETURNS_HELP: &str =
     "end the body with a call that never returns, such as `host.exit!(0)`";
 
@@ -463,7 +472,7 @@ struct PendingMethod {
     /// The numeral's default explains why the receiver lacks a member.
     defaulted: Option<Defaulted>,
     places: Option<Places>,
-    /// A missing `to_str` leaves an expectation operand unshown.
+    /// A missing `inspect` leaves an expectation operand unshown.
     shown: Option<usize>,
 }
 

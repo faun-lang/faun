@@ -20,7 +20,7 @@ app(input) -> (
   count = Nat.from_utf8(input.args.get(0)?)?
   seed = U64.from_utf8(input.args.get(1)?)?
   (mixed, _) = Pcg32.seed(seed).shuffle(List.range(count))
-  Ok(mixed.map(Nat.to_str).join(" "))
+  Ok(mixed.map(Nat.inspect).join(" "))
 )
 
 expect (
