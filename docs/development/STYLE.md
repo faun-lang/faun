@@ -161,8 +161,9 @@ one. So a conversion's name is an interface that a type opts into.
   `of_x`.
 - **A word source needs no checked `from_u*`.** Every word has an exact
   `to_nat`, so a checked conversion from a word is `from_nat(w.to_nat())`,
-  which generic code already requires. `Nat.of_u8` and `Int.of_u8` stand
-  alone. A float has no exact natural, so the floats convert to each other
+  which generic code already requires. Nor do `Nat` and `Int` offer an
+  exact `of_u*`: every word's `to_nat` and `to_int` already return its
+  value. A float has no exact natural, so the floats convert to each other
   in both forms: `F64.of_f32` beside `from_f32`, and `F32.round_of_f64`
   beside `from_f64`.
 - **A bound names the conversion that takes every source it should.** A
@@ -359,3 +360,5 @@ it is. Keep API listings, usage examples and measurements out of it: the
   A `to_str` that wrote a format of its own was renamed for it:
   `Timestamp.to_rfc3339`, and `to_text` for `Duration` and `Ip`, whose
   text no standard names.
+- **2026-12-18:** `Nat` and `Int` had `of_u8` through `of_u64`, each a
+  duplicate of the word's own `to_nat` or `to_int`. They were removed.

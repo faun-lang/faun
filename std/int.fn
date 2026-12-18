@@ -38,34 +38,6 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   to_int(i) -> i
   expect Int.to_int(-3) == -3
 
-  # Converts the `U8` to an integer, which always fits.
-  #
-  # See also `U8.wrap`, which takes an integer back modulo 2^8.
-  of_u8 : U8 -> Int
-  of_u8(word) -> Pos(U8.to_nat(word))
-  expect Int.of_u8(0xff) == 255
-
-  # Converts the `U16` to an integer, which always fits.
-  #
-  # See also `U16.wrap`, which takes an integer back modulo 2^16.
-  of_u16 : U16 -> Int
-  of_u16(word) -> Pos(U16.to_nat(word))
-  expect Int.of_u16(0xffff) == 65535
-
-  # Converts the `U32` to an integer, which always fits.
-  #
-  # See also `U32.wrap`, which takes an integer back modulo 2^32.
-  of_u32 : U32 -> Int
-  of_u32(word) -> Pos(U32.to_nat(word))
-  expect Int.of_u32(0xffffffff) == 4294967295
-
-  # Converts the `U64` to an integer, which always fits.
-  #
-  # See also `U64.wrap`, which takes an integer back modulo 2^64.
-  of_u64 : U64 -> Int
-  of_u64(word) -> Pos(U64.to_nat(word))
-  expect Int.of_u64(0xffffffffffffffff) == 18446744073709551615
-
   # Returns the distance from zero, as a natural.
   #
   # See also `Nat.from_int`, which fails below zero instead of dropping the

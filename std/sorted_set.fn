@@ -16,12 +16,6 @@ SortedSet(k) : SortedMap(k, Bool).(
   empty = SortedSet(SortedMap.empty)
   expect SortedSet.empty.is_empty()
 
-  # Returns the set whose only member is the given value.
-  singleton : k -> SortedSet(k) where Ordered(k)
-  singleton(key) -> SortedSet(SortedMap.empty.insert(key, True))
-  expect SortedSet.singleton(1).to_list() == [1]
-  expect SortedSet.singleton(1).contains(1)
-
   # Returns whether the set has no members.
   is_empty : SortedSet(k) -> Bool
   is_empty(SortedSet(members)) -> SortedMap.is_empty(members)
