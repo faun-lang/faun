@@ -19,6 +19,18 @@ belong to machine IR. Instructions and registers belong to the target.
 Pure work can be dropped or moved freely. A call that reaches a declaration
 is an effect, and keeps its order, its count and its path.
 
+### Calls whose result is added to
+
+A function calling itself and adding to its result, such as
+`x + summed(xs)`, runs with no total to carry. Where the operations on the
+result are all sums, all products, or all one bitwise operation, their
+order does not matter, so the compiler keeps a running total and goes round
+again, as a call in tail position does. This holds only for a function
+calling itself. `1 + 3 * steps(n)` mixes two, so each call waits for the
+next. So does a walk down a tree, `1 + size(left) + size(right)`. The
+language does not promise this
+([computation](../language/computation.md#iteration-is-tail-calls)).
+
 ## The schedule
 
 The optimizer runs a fixed list of stages once, with no switches. The
