@@ -6,8 +6,7 @@
 mod lower;
 
 use super::{
-    Described, FramePointers, Immediate, Inst, Opcode, OperandSpec, Placed, RESULT_REGISTERS, Reg,
-    Selected,
+    FramePointers, Immediate, Inst, Opcode, OperandSpec, Placed, RESULT_REGISTERS, Reg, Selected,
 };
 use crate::Options;
 use crate::machine::Allocated;
@@ -129,8 +128,8 @@ fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst 
         operands: inst.operands,
         result: inst.result,
         specs: Range::of(start, count),
-        scratch: inst.opcode.scratch().union(call_result_scratch(inst)),
-        clobbers: inst.opcode.clobbers(),
+        scratch: inst.scratch().union(call_result_scratch(inst)),
+        clobbers: inst.clobbers(),
     }
 }
 

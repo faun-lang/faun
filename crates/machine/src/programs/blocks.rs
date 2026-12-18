@@ -207,6 +207,111 @@ pub fn searched() -> Program {
     checking(&searches())
 }
 
+/// A program searching runs that start just before a page's end.
+///
+/// It returns zero where each finds what it should, or the number of the
+/// first that does not. A search may treat such a start apart, since a
+/// vector from it would reach into the next page.
+#[must_use]
+pub fn searched_at_page_ends() -> Program {
+    let (mut program, main) = Program::new("main");
+    let run = program.global(&[FILLER; 3 * 4096]);
+    program.define(main, |b, _| {
+        let base = b.address_of(run);
+        let base = b.convert(Class::Word, base);
+        let ahead = b.constant(Class::Word, PAGE);
+        let ahead = b.binary(Binary::Add, base, ahead);
+        let page = b.constant(Class::Word, !(PAGE - 1));
+        let page = b.binary(Binary::And, ahead, page);
+        for (number, search) in (1..).zip(PageEnd::all()) {
+            let wrong = search.misses(b, page);
+            b.exit_if(wrong, |b| {
+                let number = b.constant(Class::Word, number);
+                b.ret(&[number]);
+            });
+        }
+        let zero = b.constant(Class::Word, 0);
+        b.ret(&[zero]);
+    });
+    program
+}
+
+const PAGE: u64 = 4096;
+const FILLER: u8 = b'x';
+const PLACED: u8 = 0xc0;
+
+/// A search of [`searched_at_page_ends`]: `bytes` bytes from `before`
+/// bytes ahead of a page, with [`PLACED`] at `hit` among [`FILLER`].
+#[derive(Clone, Copy)]
+struct PageEnd {
+    before: u16,
+    bytes: u16,
+    hit: Option<u16>,
+    matching: Match,
+    key: u8,
+}
+
+impl PageEnd {
+    /// Searches from 1, 16, 17, 31, 32 and 33 bytes before a page, of one
+    /// byte, up to the page, a byte into it and 64 bytes, each with a hit
+    /// at its first byte, the last before the page, the first in it, its
+    /// last, or nowhere, for an equal byte and for one above the filler.
+    fn all() -> Vec<Self> {
+        let mut searches = Vec::new();
+        for before in [1_u16, 16, 17, 31, 32, 33] {
+            for bytes in [1, before, before + 1, 64] {
+                let hits = [
+                    Some(0),
+                    Some(before - 1),
+                    Some(before),
+                    Some(bytes - 1),
+                    None,
+                ];
+                for hit in hits {
+                    for (matching, key) in [(Match::Equal, PLACED), (Match::Above, FILLER)] {
+                        searches.push(Self {
+                            before,
+                            bytes,
+                            hit,
+                            matching,
+                            key,
+                        });
+                    }
+                }
+            }
+        }
+        searches
+    }
+
+    /// Whether the search, run before `page`, gives an index other than
+    /// the one it should. It puts back the filler it replaced.
+    fn misses(self, b: &mut Builder<'_>, page: ValueId) -> ValueId {
+        let back = b.constant(Class::Word, u64::from(self.before));
+        let start = b.binary(Binary::Sub, page, back);
+        let start = b.convert(Class::Address, start);
+        let placed = self.hit.map(|at| {
+            let at = address(b, start, at);
+            let byte = b.constant(Class::fixed(8), u64::from(PLACED));
+            b.store(Width::Byte, at, Offset::Bytes(0), byte);
+            at
+        });
+        let count = b.constant(Class::Word, u64::from(self.bytes));
+        let key = b.constant(Class::fixed(8), u64::from(self.key));
+        let index = b
+            .block(
+                Block::new(BlockKind::Find(self.matching)),
+                &[start, count, key],
+            )
+            .expect("a search returns an index");
+        if let Some(at) = placed {
+            let filler = b.constant(Class::fixed(8), u64::from(FILLER));
+            b.store(Width::Byte, at, Offset::Bytes(0), filler);
+        }
+        let wanted = self.hit.filter(|&at| at < self.bytes).unwrap_or(self.bytes);
+        differs(b, index, u64::from(wanted))
+    }
+}
+
 fn checking(cases: &[Case]) -> Program {
     let (mut program, main) = Program::new("main");
     let zero = program.global(&[0; 8]);
