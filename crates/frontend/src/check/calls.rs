@@ -135,6 +135,9 @@ impl Checker<'_> {
     ) -> Result<Ty, PassError> {
         let head_type = self.expr(module, head, locals)?;
         let callee = Callee::of(head);
+        if let h::ExprKind::Constructor(constructor) = head.kind {
+            self.construct_update(arguments, constructor);
+        }
         let mut argument_types = Vec::with_capacity(arguments.len());
         for (at, argument) in arguments.iter().enumerate() {
             let ty = self.expr(module, argument, locals)?;

@@ -49,21 +49,27 @@ builders.
   passed where the block made the value its type is rejected:
   `Counter.count({count: 3})` is a type error.
 - **An update `{x: e, *r}`** is `r` with `x` replaced. It adds no field
-  and changes no field's type. `r` is a record, and the update builds a
-  record, never a declared type, since that would build the type without
-  its constructor.
-- **An update does not copy a wrapper.** Where `r` is a `Scheduler :
-  {queued: Nat, held: Nat}`, `{queued: q + 1, *r}` is rejected, with help
-  to take the record out first: `Scheduler(fields) = r`, then
-  `Scheduler({queued: q + 1, *fields})`. A wrapper nothing else reads is
-  rebuilt in place. A name whose type is not known where the update is
-  written, such as a lambda's parameter in
-  `xs.fold(r, |r, x| {queued: r.queued + x, *r})`, is a record, since an
-  update copies nothing else; the call it is passed to is checked first,
-  so a wrapper there is rejected as one.
+  and changes no field's type. Braces build a record, never a declared
+  type, so a bare update copies a record.
+- **A wrapper's constructor may copy the wrapper.** Where an update is the
+  sole argument of a wrapper's constructor, its rest may be a value of
+  that wrapper: with `p` a `Point`, `Point({x: 1, *p})` is a `Point` with
+  `x` replaced. The rule is one step and structural. It applies only to an
+  update written as the constructor's argument, so a bare `{x: 1, *p}` is
+  rejected, with help to write `Point({x: 1, *p})`. A pattern still names
+  the constructor, `Point({x, *}) = p`, and outside a sealed type's module
+  this update copies no field, as no other form does.
+- **A name whose type is not known where the update is written**, such as
+  a lambda's parameter in
+  `xs.fold(s, |s, x| Scheduler({queued: s.queued + x, *s}))`, is checked
+  once the call it is passed to says what it is, so a wrapper there is
+  copied by its constructor's update as a named one is. A bare update of
+  such a name copies a record.
 - **An update's field may be a path.** `{a.b: e, *r}` is
   `{a: {b: e, *r.a}, *r}`, with `r` evaluated once. One update replaces a
-  field whole or in part, never both. Paths are for updates only.
+  field whole or in part, never both. Paths are for updates only, and a
+  path does not go through a wrapper: where `r.pos` is a `Point`,
+  `{pos.x: 5, *r}` is rejected, since its inner update is a bare one.
 
 ## Equality, text and hashing
 
@@ -239,18 +245,34 @@ record is told so at its use, as a type error, never by a silent
 conversion. The cost is that a block's helper over plain records of the
 type's shape must say so in a signature.
 
-### Why does an update not copy a wrapper's record?
+### Why does an update of a wrapper name its constructor?
 
-An update once read through a wrapper, so `{queued: q + 1, *r}` of a
-`Scheduler` quietly took the constructor off and built a plain record. That
-is the conversion the answer above rejects for an expected type, done by
-the update's base instead, and a reader of the update could not see it.
-Written out, `Scheduler(fields) = r` shows where the wrapper comes off and
-`Scheduler({queued: q + 1, *fields})` where it goes back on, and an update
-of a name not yet known needs no rule of its own: it copies a record,
-because an update copies nothing else. A field read still reads through a
-wrapper, since it builds nothing. The cost is a line for each update of a
-wrapper.
+Reading names nothing; building a value names its type. `p.x` builds
+nothing, so it reads through a wrapper. An update builds a value, so the
+value it builds is named where it is written: `Point({x: 1, *p})`.
+
+Faun has structural records, so braces always mean a record. An update
+that kept its base's type, `{x: 1, *p}` building a `Point`, would make the
+same braces build a record in one place and a declared type in another,
+according to a type the reader may not see. An update that read through
+the wrapper and built a plain record, as one did until 2026-12-17, took
+the constructor off silently, the conversion the answer above rejects for
+an expected type.
+
+Every other way to build a `Point` writes `Point(…)`, and the update does
+too. A constructor reads as a function call, so the update is the
+constructor called with one record, and there is no form that calls a
+constructor with braces alone. Rust's struct update, `Point { x: 1, ..p }`,
+names the type in the same way. The rule needs no syntax of its own:
+where a constructor's argument is an update, its rest may be the type the
+constructor builds.
+
+Before this rule, the update was written in two steps,
+`Point(fields) = p` and then `Point({x: 1, *fields})`, a line for each
+update of a wrapper. The cost now is an asymmetry: a read goes through a
+wrapper, and an update or a pattern names it. A path does not go through
+a wrapper, since its inner update has no constructor around it, and a
+constructor's argument is checked specially where it is an update.
 
 ### Why do fields follow the constructor?
 
@@ -295,6 +317,9 @@ could be added later if getters pile up.
   mean a record, except inside a type's block, where it means the type's
   own field. Before, it was a bound that a record or a declared type with
   the field met, judged by the module that wrote the read.
+- **2026-12-18:** an update written as the sole argument of a wrapper's
+  constructor came to copy a value of that wrapper, so `Point({x: 1, *p})`
+  replaced `Point(fields) = p` followed by `Point({x: 1, *fields})`.
 
 ## Related
 

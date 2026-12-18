@@ -120,29 +120,29 @@ Header : {
 
   # `header` naming the original file `name`, up to any zero byte in it.
   with_name : (Header, List(U8)) -> Header
-  with_name(Header(fields), name) -> Header({name: Ok(up_to_zero(name)), *fields})
+  with_name(header, name) -> Header({name: Ok(up_to_zero(name)), *header})
   expect Header.empty.with_name(['a', 0, 'b']).name() == Ok(['a'])
 
   # `header` with `comment`, up to any zero byte in it.
   with_comment : (Header, List(U8)) -> Header
-  with_comment(Header(fields), comment) -> Header({comment: Ok(up_to_zero(comment)), *fields})
+  with_comment(header, comment) -> Header({comment: Ok(up_to_zero(comment)), *header})
   expect Header.empty.with_comment([0]).comment() == Ok([])
 
   # `header` with `extra` as its extra field, up to the 65535 bytes the
   # field's length can say.
   with_extra : (Header, List(U8)) -> Header
-  with_extra(Header(fields), extra) -> Header({extra: Ok(extra.take(65535)), *fields})
+  with_extra(header, extra) -> Header({extra: Ok(extra.take(65535)), *header})
   expect Header.empty.with_extra(List.repeat(0, 70000)).extra().map_ok(.len()) == Ok(65535)
 
   # `header` saying the original file was last changed at `mtime`, in
   # seconds since the start of 1970 UTC; zero gives no time.
   with_mtime : (Header, U32) -> Header
-  with_mtime(Header(fields), mtime) -> Header({mtime, *fields})
+  with_mtime(header, mtime) -> Header({mtime, *header})
   expect Header.empty.with_mtime(86400).mtime() == 86400
 
   # `header` saying it was written on `os`.
   with_os : (Header, Os) -> Header
-  with_os(Header(fields), os) -> Header({os, *fields})
+  with_os(header, os) -> Header({os, *header})
   expect Header.empty.with_os(Ntfs).os() == Ntfs
 
   # `data` as a gzip file of one member, behind `header`, compressed as

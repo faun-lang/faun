@@ -35,6 +35,32 @@ const RUNNING: &[Program] = &[
         expected: 145,
     },
     Program {
+        name: "a wrapper's constructor around an update copies a value of the wrapper",
+        source: "Scheduler : {queued: Nat, held: Nat}
+         Boxed(a) : {value: a, count: Nat}
+         Cursor : {at: Nat, line: {number: Nat, column: Nat}}
+
+         bumped : Scheduler -> Scheduler
+         bumped(scheduler) -> Scheduler({queued: scheduler.queued + 1, *scheduler})
+
+         counted : (Boxed(Str), List(Nat)) -> Boxed(Str)
+         counted(boxed, xs) -> xs.fold(boxed, |boxed, x| Boxed({count: boxed.count + x, *boxed}))
+
+         stepped : Cursor -> Cursor
+         stepped(cursor) -> Cursor({at: cursor.at + 1, line.column: cursor.line.column + 2, *cursor})
+
+         main! : Host => []
+         main!(host) -> (
+           args = host.args!()
+           s = bumped(bumped(Scheduler({queued: args.len(), held: 40})))
+           held = [1, 2, 3].fold(s, |state, x| Scheduler({held: state.held + x, *state}))
+           boxed = counted(Boxed({value: \"abc\", count: 1}), [4, 5])
+           cursor = stepped(stepped(Cursor({at: 0, line: {number: 7, column: 1}})))
+           host.exit!(U8.wrap(s.queued + held.held + boxed.count * 10 + boxed.value.len() + cursor.at + cursor.line.column + cursor.line.number))
+         )",
+        expected: 166,
+    },
+    Program {
         name: "a lambda bound to a name may name a parameter's whole and unpack it",
         source: "Box : [Box(Nat)]
          Pair : [Pair(Box, Nat)]

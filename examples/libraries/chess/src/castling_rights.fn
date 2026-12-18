@@ -30,18 +30,18 @@ CastlingRights : {white_king: Bool, white_queen: Bool, black_king: Bool, black_q
 
   # The rights with `color`'s right on `side` gone.
   without : (CastlingRights, Color, CastlingSide) -> CastlingRights
-  without(CastlingRights(rights), White, KingSide) -> CastlingRights({white_king: False, *rights})
-  without(CastlingRights(rights), White, QueenSide) -> CastlingRights({white_queen: False, *rights})
-  without(CastlingRights(rights), Black, KingSide) -> CastlingRights({black_king: False, *rights})
-  without(CastlingRights(rights), Black, QueenSide) -> CastlingRights({black_queen: False, *rights})
+  without(rights, White, KingSide) -> CastlingRights({white_king: False, *rights})
+  without(rights, White, QueenSide) -> CastlingRights({white_queen: False, *rights})
+  without(rights, Black, KingSide) -> CastlingRights({black_king: False, *rights})
+  without(rights, Black, QueenSide) -> CastlingRights({black_queen: False, *rights})
   expect CastlingRights.all.without(White, QueenSide).to_fen() == "Kkq"
 
   # The rights with `color`'s right on `side` granted.
   with : (CastlingRights, Color, CastlingSide) -> CastlingRights
-  with(CastlingRights(rights), White, KingSide) -> CastlingRights({white_king: True, *rights})
-  with(CastlingRights(rights), White, QueenSide) -> CastlingRights({white_queen: True, *rights})
-  with(CastlingRights(rights), Black, KingSide) -> CastlingRights({black_king: True, *rights})
-  with(CastlingRights(rights), Black, QueenSide) -> CastlingRights({black_queen: True, *rights})
+  with(rights, White, KingSide) -> CastlingRights({white_king: True, *rights})
+  with(rights, White, QueenSide) -> CastlingRights({white_queen: True, *rights})
+  with(rights, Black, KingSide) -> CastlingRights({black_king: True, *rights})
+  with(rights, Black, QueenSide) -> CastlingRights({black_queen: True, *rights})
   expect CastlingRights.none.with(Black, KingSide).to_fen() == "k"
 
   # The rights FEN's castling field writes: `-`, or some of `KQkq`, each
