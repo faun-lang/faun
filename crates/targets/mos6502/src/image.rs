@@ -11,7 +11,7 @@ pub(crate) fn image(code: &Code, program: &Program) -> Vec<u8> {
     out.push(0); // CPU: 6502
     out.push(CSP); // where the hooks find their argument stack
     out.extend_from_slice(&LOAD.to_le_bytes());
-    out.extend_from_slice(&code.reset.to_le_bytes());
+    out.extend_from_slice(&code.entry.to_le_bytes());
 
     out.extend_from_slice(program.data());
     out.resize(12 + super::globals_offset(program), 0);
