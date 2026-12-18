@@ -105,6 +105,7 @@ struct Arguments<'a> {
     args: &'a [ValueId],
 }
 
+#[derive(Clone, Copy)]
 enum Comparison {
     Varying(Rank, Predicate, Rank),
     Constant(Rank, Predicate, u64),
@@ -118,8 +119,56 @@ impl Wrote<'_> {
         relation: Relation,
         operands: [ValueId; 2],
     ) -> Option<ValueId> {
+        let comparison = self.rank_comparison(rebuild.source(), relation, operands)?;
+        Some(self.compared(rebuild, b, comparison))
+    }
+
+    /// A choice among constants by the order of two floats, as a branch on
+    /// the order's tag taken where the tag is worked out leaves it: the
+    /// choice of one constant or the other by one comparison.
+    pub(super) fn float_choice(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        order: ValueId,
+    ) -> Option<ValueId> {
         let source = rebuild.source();
-        Some(match self.rank_comparison(source, relation, operands)? {
+        let class = source.class(order);
+        let (leaves, operands) = self.order_leaves(source, order)?;
+        let [first, ..] = leaves;
+        let other = leaves.into_iter().find(|&leaf| leaf != first)?;
+        if leaves.iter().any(|&leaf| leaf != first && leaf != other) {
+            return None;
+        }
+        let test = Predicate::from_results(leaves.map(|leaf| leaf == first))?;
+        let comparison = self.ranked(source, test, operands, None)?;
+        let holds = self.compared(rebuild, b, comparison);
+        Some(
+            b.if_(
+                holds,
+                &[class],
+                |b| {
+                    let chosen = b.constant(class, first);
+                    b.yield_(&[chosen]);
+                },
+                |b| {
+                    let chosen = b.constant(class, other);
+                    b.yield_(&[chosen]);
+                },
+            )[0],
+        )
+    }
+
+    /// Whether a comparison of two floats' ranks holds, written in place of
+    /// the ranks.
+    fn compared(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        comparison: Comparison,
+    ) -> ValueId {
+        let source = rebuild.source();
+        match comparison {
             Comparison::Varying(a, test, c) => a.varying(rebuild, b, test, c),
             Comparison::Constant(a, test, limit) => {
                 let encoding = if matches!(self.op(a.raw), Some(Op::Float { float, .. }) if float.format == a.patterns.format)
@@ -133,7 +182,7 @@ impl Wrote<'_> {
                 };
                 a.constant(rebuild, b, test, limit, encoding)
             }
-        })
+        }
     }
 
     // Inlining can leave either the three-way order or just its
@@ -239,6 +288,16 @@ impl Wrote<'_> {
         [order, tag]: [ValueId; 2],
     ) -> Option<(Predicate, [ValueId; 2])> {
         let expected = self.number(tag)?;
+        let (leaves, operands) = self.order_leaves(source, order)?;
+        Some((
+            Predicate::from_results(leaves.map(|leaf| leaf == expected))?,
+            operands,
+        ))
+    }
+
+    /// The constants `order` is where one value is less than, equal to or
+    /// greater than another, and the two.
+    fn order_leaves(&self, source: &Program, order: ValueId) -> Option<([u64; 3], [ValueId; 2])> {
         let Choice { test, yes, no } = self.scalar_choice(source, order)?;
         let Op::Compare {
             relation: Relation::Less,
@@ -269,14 +328,12 @@ impl Wrote<'_> {
         {
             return None;
         }
-        let truth = [yes, equal, greater].map(|tag| self.number(tag).map(|tag| tag == expected));
-        let [Some(less), Some(equal), Some(greater)] = truth else {
+        let [Some(less), Some(equal), Some(greater)] =
+            [yes, equal, greater].map(|tag| self.number(tag))
+        else {
             return None;
         };
-        Some((
-            Predicate::from_results([less, equal, greater])?,
-            [left, right],
-        ))
+        Some(([less, equal, greater], [left, right]))
     }
 
     fn rank(

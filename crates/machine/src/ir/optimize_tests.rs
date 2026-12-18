@@ -135,11 +135,12 @@ fn fuses_a_test_of_the_second_branch_result() {
     assert_eq!(returns(&held), BigUint::from(20u8));
 }
 
-/// A tag both arms answer alike is that answer, so its test needs no branch.
+/// A tag both arms answer alike is that answer, so its test needs no branch,
+/// and nor does the branch that chose it.
 #[test]
 fn answers_a_tag_both_arms_agree_on() {
     let held = settled(&tagged([1, 1]));
-    assert_eq!(count(&held, is_if), 1);
+    assert_eq!(count(&held, is_if), 0);
     assert_eq!(returns(&held), BigUint::from(20u8));
 }
 
@@ -790,7 +791,8 @@ fn counted_to(high: u64, count: u64) -> Program {
             low: 0,
             high: Some(high),
         });
-        let count = unknown(b, class, count);
+        let count = opaque(b, count);
+        let count = b.convert(class, count);
         let answer = asked_from(b, count, 0);
         b.ret(&[answer]);
     });

@@ -114,6 +114,7 @@ mod statics;
 mod steady;
 mod steady_words;
 mod tail;
+mod thread;
 mod types;
 mod uniqueness;
 mod validate;
