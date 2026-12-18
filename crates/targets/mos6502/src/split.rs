@@ -44,7 +44,7 @@ pub(crate) struct MemorySplit {
 impl MemorySplit {
     /// `frames` is the bytes of each function's frame.
     pub(crate) fn new(program: &Program, machine: Machine, frames: &[u32], start: u16) -> Self {
-        let needs = calls::depth(program, frames).map_or_else(
+        let needs = calls::depth(program, frames, &[]).map_or_else(
             || FrameNeeds::Recursive {
                 most: DEEPEST * frames.iter().copied().max().unwrap_or(0),
             },
