@@ -2302,7 +2302,7 @@ fn branch_classes(p: &Program) -> Vec<Class> {
 #[test]
 fn narrows_a_branch_result_to_what_its_arms_answer() {
     let p = held_under(|b, _| b.constant(Class::Word, 3));
-    let narrowed = super::branch_bounds::narrow_branches(&p).expect("a narrower result");
+    let narrowed = super::branch_bounds::narrow_branches(&p, None).expect("a narrower result");
     assert_eq!(returns(&narrowed), returns(&p));
     let bounds = Bounds {
         low: 0,
@@ -2316,7 +2316,19 @@ fn narrows_a_branch_result_to_what_its_arms_answer() {
 #[test]
 fn keeps_a_branch_result_an_arm_does_not_bound() {
     let p = held_under(|_, x| x);
-    assert!(super::branch_bounds::narrow_branches(&p).is_none());
+    assert!(super::branch_bounds::narrow_branches(&p, None).is_none());
+}
+
+/// An arm answering a constant past what a 32-bit word holds bounds the
+/// result only where a word holds it: there the bound is wider than the
+/// word, not narrower.
+#[test]
+fn keeps_a_branch_result_a_word_past_the_word() {
+    let past = 5_000_000_000;
+    let p = held_under(|b, _| b.constant(Class::Word, past));
+    assert!(super::branch_bounds::narrow_branches(&p, Some(32)).is_none());
+    let narrowed = super::branch_bounds::narrow_branches(&p, Some(64)).expect("a narrower result");
+    assert_eq!(branch_classes(&narrowed), [up_to(past)]);
 }
 
 /// A loop over one word from `start`, continuing with what `step` gives
@@ -2385,7 +2397,7 @@ fn below(limit: u64) -> impl Fn(&mut super::Builder, ValueId) -> (ValueId, bool)
 }
 
 fn narrowed_loop(p: &Program) -> Vec<Class> {
-    let narrowed = super::branch_bounds::narrow_branches(p).expect("a narrower loop");
+    let narrowed = super::branch_bounds::narrow_branches(p, None).expect("a narrower loop");
     assert_eq!(returns(&narrowed), returns(p));
     loop_classes(&narrowed)
 }
@@ -2417,5 +2429,5 @@ fn narrows_a_count_up_to_its_bound() {
 #[test]
 fn keeps_a_count_by_two_a_word() {
     let p = counted(200, not_zero, by(Binary::Sub, 2));
-    assert!(super::branch_bounds::narrow_branches(&p).is_none());
+    assert!(super::branch_bounds::narrow_branches(&p, None).is_none());
 }
