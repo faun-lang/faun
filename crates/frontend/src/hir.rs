@@ -282,18 +282,6 @@ impl Sites {
     }
 }
 
-/// A word that constructors in scope own: one of them, chosen by type
-/// where several own it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Dual {
-    pub site: SiteId,
-    pub spelling: Symbol,
-    pub candidates: Vec<Symbol>,
-    /// Inside a type block, only that type's constructor can claim this
-    /// spelling.
-    pub home: Option<Symbol>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bound {
     pub magnitude: BigUint,
@@ -302,12 +290,11 @@ pub struct Bound {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Pattern<D = Dual> {
+pub enum Pattern {
     Wild,
     Bind(LocalId),
     Constructor(Symbol, Vec<Self>),
     Tag(Symbol, Vec<Self>),
-    Dual(D, Vec<Self>),
     Number {
         magnitude: BigUint,
         sign: Sign,
@@ -326,7 +313,7 @@ pub enum Pattern<D = Dual> {
     As(LocalId, Box<Self>),
 }
 
-impl<D: Clone> Pattern<D> {
+impl Pattern {
     /// Enumerates alternatives in source order.
     #[must_use]
     pub fn rows(patterns: &[Self]) -> Vec<Vec<Self>> {
@@ -338,7 +325,6 @@ impl<D: Clone> Pattern<D> {
         let (before, list, fields, after): (_, &[Self], &[(Symbol, Self)], _) = match self {
             Self::Constructor(_, parts)
             | Self::Tag(_, parts)
-            | Self::Dual(_, parts)
             | Self::Tuple(parts)
             | Self::Or(parts) => (None, parts, &[], None),
             Self::List(elements, rest) => (None, elements, &[], rest.as_deref()),
@@ -372,10 +358,6 @@ impl<D: Clone> Pattern<D> {
                 .into_iter()
                 .map(|fields| Self::Tag(*label, fields))
                 .collect(),
-            Self::Dual(dual, fields) => Self::rows(fields)
-                .into_iter()
-                .map(|fields| Self::Dual(dual.clone(), fields))
-                .collect(),
             Self::Tuple(members) => Self::rows(members).into_iter().map(Self::Tuple).collect(),
             Self::As(local, pattern) => pattern
                 .choices()
@@ -403,8 +385,8 @@ impl<D: Clone> Pattern<D> {
     }
 }
 
-fn list_choices<D: Clone>(elements: &[Pattern<D>], rest: Option<&Pattern<D>>) -> Vec<Pattern<D>> {
-    let rests: Vec<Option<Pattern<D>>> = rest.map_or_else(
+fn list_choices(elements: &[Pattern], rest: Option<&Pattern>) -> Vec<Pattern> {
+    let rests: Vec<Option<Pattern>> = rest.map_or_else(
         || vec![None],
         |rest| rest.choices().into_iter().map(Some).collect(),
     );
@@ -418,7 +400,7 @@ fn list_choices<D: Clone>(elements: &[Pattern<D>], rest: Option<&Pattern<D>>) ->
         .collect()
 }
 
-fn ending_choices<D: Clone>(front: &Pattern<D>, last: &[Pattern<D>]) -> Vec<Pattern<D>> {
+fn ending_choices(front: &Pattern, last: &[Pattern]) -> Vec<Pattern> {
     let rows = Pattern::rows(last);
     front
         .choices()
@@ -431,7 +413,7 @@ fn ending_choices<D: Clone>(front: &Pattern<D>, last: &[Pattern<D>]) -> Vec<Patt
 }
 
 /// The first column varies slowest.
-fn product<D: Clone>(columns: Vec<Vec<Pattern<D>>>) -> Vec<Vec<Pattern<D>>> {
+fn product(columns: Vec<Vec<Pattern>>) -> Vec<Vec<Pattern>> {
     columns.into_iter().fold(vec![Vec::new()], |rows, column| {
         rows.iter()
             .flat_map(|row| {
@@ -511,7 +493,6 @@ impl Expr {
             | ExprKind::Constructor(_)
             | ExprKind::Tag(_)
             | ExprKind::Associated(..)
-            | ExprKind::Dual(_)
             | ExprKind::Number(_)
             | ExprKind::Character(_)
             | ExprKind::Decimal(..) => Ok(()),
@@ -569,7 +550,6 @@ impl Expr {
             | ExprKind::Constructor(_)
             | ExprKind::Tag(_)
             | ExprKind::Associated(..)
-            | ExprKind::Dual(_)
             | ExprKind::Number(_)
             | ExprKind::Character(_)
             | ExprKind::Decimal(..) => {}
@@ -658,7 +638,6 @@ pub enum ExprKind {
     Constructor(Symbol),
     Tag(Symbol),
     Associated(Box<AssociatedMember>),
-    Dual(Dual),
     Number(BigUint),
     Character(char),
     Decimal(BigUint, u32),

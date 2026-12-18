@@ -717,7 +717,6 @@ fn named_wholes(pattern: h::Pattern, wholes: &mut Vec<(h::LocalId, h::Pattern)>)
         }
         h::Pattern::Constructor(name, parts) => h::Pattern::Constructor(name, each(parts)),
         h::Pattern::Tag(name, parts) => h::Pattern::Tag(name, each(parts)),
-        h::Pattern::Dual(dual, parts) => h::Pattern::Dual(dual, each(parts)),
         h::Pattern::Tuple(parts) => h::Pattern::Tuple(each(parts)),
         h::Pattern::Record(fields, open) => h::Pattern::Record(
             fields

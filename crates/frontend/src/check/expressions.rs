@@ -470,10 +470,6 @@ impl Checker<'_> {
                 });
                 Ok(ty)
             }
-            // A word several types own waits for its position's type.
-            h::ExprKind::Dual(dual) => {
-                Ok(self.defer_tag(module, expression.span, dual, None, Vec::new()))
-            }
             h::ExprKind::Number(_) | h::ExprKind::Character(_) => {
                 let (magnitude, notation) = match &expression.kind {
                     h::ExprKind::Number(magnitude) => (magnitude.clone(), Notation::Numeric),
@@ -664,25 +660,6 @@ impl Checker<'_> {
                     locals[local.index()] = None;
                 }
                 Ok(Ty::function(parameters, Arrow::Pure, join_ty))
-            }
-            h::ExprKind::Call(head, arguments) if matches!(head.kind, h::ExprKind::Dual(_)) => {
-                let h::ExprKind::Dual(dual) = &head.kind else {
-                    unreachable!("guarded")
-                };
-                let mut fields = Vec::with_capacity(arguments.len());
-                for argument in arguments {
-                    let ty = self.expr(module, argument, locals)?;
-                    self.set_cause(module, argument, Cause::Within(expression.span));
-                    fields.push(ty);
-                }
-                let sites = arguments
-                    .iter()
-                    .map(|argument| ExpressionSite {
-                        site: argument.site,
-                        span: argument.span,
-                    })
-                    .collect();
-                Ok(self.defer_tag(module, expression.span, dual, Some(fields), sites))
             }
             h::ExprKind::Call(head, arguments) if matches!(head.kind, h::ExprKind::Tag(_)) => {
                 let h::ExprKind::Tag(label) = head.kind else {
