@@ -244,6 +244,10 @@ impl faun_regalloc::Register for Reg {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Packed {
+    LoadFloats(IndexedAddress, i32),
+    StoreFloats(IndexedAddress, i32),
+    Broadcast(barb::float::Format),
+    Float(barb::float::Float),
     LoadWide(IndexedAddress, i32),
     StoreWide(IndexedAddress, i32),
     AddWide,
@@ -559,7 +563,11 @@ impl Inst {
         match self {
             Self::Exchange { left, right } => !left.is_xmm() && !right.is_xmm() && left != right,
             Self::Packed {
-                op: Packed::LoadWide(a, _) | Packed::StoreWide(a, _),
+                op:
+                    Packed::LoadWide(a, _)
+                    | Packed::StoreWide(a, _)
+                    | Packed::LoadFloats(a, _)
+                    | Packed::StoreFloats(a, _),
                 dst,
                 src,
             } => {
@@ -569,6 +577,11 @@ impl Inst {
                     && !a.index.is_xmm()
                     && a.index != Reg::Rsp
             }
+            Self::Packed {
+                op: Packed::Broadcast(_),
+                dst,
+                src,
+            } => dst.is_xmm() && !src.is_xmm(),
             Self::Packed { dst, src, .. } => dst.is_xmm() && src.is_xmm(),
             Self::FloatBits {
                 dst, left, right, ..

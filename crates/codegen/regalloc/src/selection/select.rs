@@ -1018,7 +1018,7 @@ impl<M: Machine> Selector<'_, M> {
             && let Some(id) = source.byte_chunks().iter().position(|c| c.index == *index)
             && M::byte_map(self, block, id)
         {
-            for _ in 0..source.byte_chunks()[id].batch.bytes() / 8 {
+            for _ in 0..source.byte_chunks()[id].stores() {
                 operations
                     .find(|(op, _)| matches!(op, SourceOp::Store { .. }))
                     .expect("map store");

@@ -1,4 +1,5 @@
 //! Carry addresses in place of counters used only to reach memory.
+//! For several rows sharing an index, carry the index and hoist their bases.
 
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
@@ -57,7 +58,22 @@ fn candidate(source: &Program, op: Op) -> Option<(Range, RegionId)> {
                 if params.contains(left) || params.contains(right))
         })
     };
-    (!params.is_empty() && params.len() <= 4 && counted()).then_some((initial, body))
+    (!params.is_empty()
+        && params.len() <= 4
+        && (counted() || (params.len() == 1 && repeated(source, body))))
+    .then_some((initial, body))
+}
+
+// A bottom-tested loop compares the next index. Only pay to set up
+// several bases when the loop actually reads them before branching.
+fn repeated(source: &Program, body: RegionId) -> bool {
+    source
+        .ops(body)
+        .iter()
+        .take_while(|op| !matches!(op, Op::If { .. }))
+        .filter(|op| matches!(op, Op::Load { .. }))
+        .nth(1)
+        .is_some()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -170,6 +186,7 @@ struct Cursor {
 enum Step {
     Counted(End),
     By(ValueId),
+    Indexed,
     /// A step of a constant, which may be written inside the loop.
     Fixed(u64),
 }
@@ -265,21 +282,34 @@ impl<'a> LoopRead<'a> {
         }
         let p = self.reading.source;
         let params = p.values(p.region(self.reading.body).params);
-        params
-            .iter()
-            .enumerate()
-            .filter_map(|(at, &index)| {
-                let (base, slots) = self.shared_slots(index)?;
-                let (dead, step) = self.replaced(at, index, &base, &slots)?;
-                Some(Cursor {
+        let mut cursors = Vec::new();
+        for (at, &index) in params.iter().enumerate() {
+            let mut groups = Map::default();
+            self.group(index, &mut groups);
+            if params.len() == 1
+                && repeated(p, self.reading.body)
+                && groups
+                    .keys()
+                    .filter(|base| base.terms.len() > 1)
+                    .nth(1)
+                    .is_some()
+                && self.reading.stepped(at, Binary::Add) == Some(1)
+            {
+                return self.indexed(groups);
+            }
+            if let Some((base, slots)) = self.shared_slots(groups)
+                && let Some((dead, step)) = self.replaced(at, index, &base, &slots)
+            {
+                cursors.push(Cursor {
                     at,
                     base,
                     slots,
                     dead,
                     step,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        cursors
     }
 
     // A second index need not control the loop. Its step can be zero or
@@ -314,9 +344,7 @@ impl<'a> LoopRead<'a> {
         (!self.local.contains(&by)).then_some(Step::By(by))
     }
 
-    fn shared_slots(&self, index: ValueId) -> Option<(Base, Slots)> {
-        let mut groups = Map::default();
-        self.group(index, &mut groups);
+    fn shared_slots(&self, groups: Map<Base, Slots>) -> Option<(Base, Slots)> {
         // A single base plus a power-of-two scale may already fit a load.
         groups
             .into_iter()
@@ -467,13 +495,25 @@ impl<'a> LoopRead<'a> {
             .is_some_and(|(from, to)| from <= to)
     }
 
-    fn replaced(
-        &self,
-        at: usize,
-        index: ValueId,
-        base: &Base,
-        slots: &Slots,
-    ) -> Option<(Set<ValueId>, Step)> {
+    // Several bases share one index. Move their invariant terms outside
+    // the loop and keep the index for all of them, including its exit test.
+    fn indexed(&self, mut groups: Map<Base, Slots>) -> Vec<Cursor> {
+        groups.retain(|base, _| base.terms.len() > 1);
+        let mut cursors: Vec<_> = groups
+            .into_iter()
+            .map(|(base, slots)| Cursor {
+                at: 0,
+                dead: self.obsolete(&slots).1,
+                base,
+                slots,
+                step: Step::Indexed,
+            })
+            .collect();
+        cursors.sort_by(|a, b| (&a.base.terms, a.base.stride).cmp(&(&b.base.terms, b.base.stride)));
+        cursors
+    }
+
+    fn obsolete(&self, slots: &Slots) -> (Map<ValueId, usize>, Set<ValueId>) {
         let mut reads = Map::<ValueId, usize>::default();
         let mut dead = Set::default();
         for (accesses, group) in [(&self.loads, &slots.loads), (&self.stores, &slots.stores)] {
@@ -483,6 +523,17 @@ impl<'a> LoopRead<'a> {
                 }
             }
         }
+        (reads, dead)
+    }
+
+    fn replaced(
+        &self,
+        at: usize,
+        index: ValueId,
+        base: &Base,
+        slots: &Slots,
+    ) -> Option<(Set<ValueId>, Step)> {
+        let (reads, mut dead) = self.obsolete(slots);
         if self
             .reading
             .rounds
@@ -553,13 +604,18 @@ struct Carry {
     open: Vec<Open>,
 }
 
+enum Advance {
+    Indexed(u64),
+    Carried(ValueId),
+}
+
 struct Open {
     at: usize,
     slots: Slots,
     dead: Set<ValueId>,
     address: ValueId,
     end: Option<End>,
-    step: ValueId,
+    step: Advance,
     addresses: Map<u64, ValueId>,
 }
 
@@ -600,10 +656,15 @@ impl Pass for Carry {
             .iter()
             .enumerate()
             .map(|(i, &value)| {
-                self.open.iter().find(|open| open.at == i).map_or_else(
-                    || rebuild.value(value),
-                    |open| b.binary(Binary::Add, open.address, open.step),
-                )
+                self.open
+                    .iter()
+                    .find_map(|open| match open.step {
+                        Advance::Carried(step) if open.at == i => {
+                            Some(b.binary(Binary::Add, open.address, step))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| rebuild.value(value))
             })
             .collect();
         b.continue_(&values);
@@ -639,13 +700,14 @@ impl Carry {
         for cursor in cursors {
             let at = cursor.at;
             let open = cursor.start(b, entry, before[at]);
-            initial[open.at] = open.address;
+            if matches!(open.step, Advance::Carried(_)) {
+                initial[open.at] = open.address;
+            }
             self.open.push(open);
         }
         let fresh = b.loop_(&initial, &rebuild.classes(results), |b, params| {
             for open in &mut self.open {
-                open.address = params[open.at];
-                open.addresses = open.slots.addresses(b, open.address);
+                open.enter(b, params[open.at]);
             }
             rebuild.region(b, body, params, self);
             self.open.clear();
@@ -659,16 +721,27 @@ impl Carry {
 impl Cursor {
     fn start(self, b: &mut Builder, entry: impl Fn(ValueId) -> ValueId, index: ValueId) -> Open {
         let base = self.base.invariant(b, &entry);
-        let address = self.base.address(b, base, index);
+        let address = if matches!(self.step, Step::Indexed) {
+            base
+        } else {
+            self.base.address(b, base, index)
+        };
         let (end, step) = match self.step {
             Step::Counted(mut end) => {
                 end.limit = self.base.address(b, base, entry(end.limit));
-                (Some(end), b.constant(Class::Word, self.base.stride))
+                (
+                    Some(end),
+                    Advance::Carried(b.constant(Class::Word, self.base.stride)),
+                )
             }
-            Step::By(by) => (None, scale(b, entry(by), self.base.stride)),
+            Step::Indexed => (None, Advance::Indexed(self.base.stride)),
+            Step::By(by) => (
+                None,
+                Advance::Carried(scale(b, entry(by), self.base.stride)),
+            ),
             Step::Fixed(by) => (
                 None,
-                b.constant(Class::Word, by.wrapping_mul(self.base.stride)),
+                Advance::Carried(b.constant(Class::Word, by.wrapping_mul(self.base.stride))),
             ),
         };
         Open {
@@ -684,6 +757,17 @@ impl Cursor {
 }
 
 impl Open {
+    fn enter(&mut self, b: &mut Builder, index: ValueId) {
+        self.address = match self.step {
+            Advance::Indexed(stride) => {
+                let offset = scale(b, index, stride);
+                b.binary(Binary::Add, self.address, offset)
+            }
+            Advance::Carried(_) => index,
+        };
+        self.addresses = self.slots.addresses(b, self.address);
+    }
+
     fn access(&self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         match op {
             Op::Load {

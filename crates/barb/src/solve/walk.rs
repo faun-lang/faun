@@ -1996,7 +1996,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let first = self.state.values.len();
         let built = record.as_ref().and_then(|record| record.fields(arm.ctor));
         for (at, &FieldBinding { site, field }) in arm.fields.iter().enumerate() {
-            let elements = self.destructured_elements(on, arm, at, field, record.as_deref());
+            let nested = self.destructured_record(on, arm, at, field, record.as_deref());
             let stored = match field {
                 Field::Whole => whole,
                 Field::Rest => rest,
@@ -2016,8 +2016,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             };
             let place = self.layout().place(site);
             self.push(stored, place);
-            self.records
-                .push(elements.map(|bounds| Rc::new(Record::list(bounds))));
+            self.records.push(nested);
         }
         // The destructured fields refine the record only within this arm.
         let slots = arm

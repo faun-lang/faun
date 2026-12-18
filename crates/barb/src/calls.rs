@@ -113,9 +113,12 @@ fn is_pure_routine(program: &Program, id: FnId) -> bool {
 /// Which definitions can call themselves again before they answer: each in
 /// a round with others, and each calling itself.
 pub(super) fn recursive(program: &Program) -> Vec<bool> {
-    let calls = graph(program);
+    recursive_in(&graph(program))
+}
+
+pub(super) fn recursive_in(calls: &[Vec<FnId>]) -> Vec<bool> {
     let mut recursive = vec![false; calls.len()];
-    for round in rounds(&calls) {
+    for round in rounds(calls) {
         for &id in &round {
             recursive[id.index()] = round.len() > 1 || calls[id.index()].contains(&id);
         }

@@ -18,6 +18,7 @@ struct Map {
     acc: usize,
     list: usize,
     append: ExprId,
+    move_item: bool,
     equal: Comparison,
 }
 
@@ -130,6 +131,8 @@ impl Indexed<'_> {
             acc,
             list,
             append: shape.append,
+            // Only the append may use the preceding item binding.
+            move_item: !nested && !args.iter().any(|a| a.0.index() + 1 == output),
             equal,
         })
     }
@@ -217,18 +220,19 @@ impl Map {
         let result = copy::push(p, &mut s, Expr::Match(fits, arms));
         let body = copy::close(p, s, result);
         p.replace_body(entry, body);
-        let body = self.placed(p, id, inner, ops.replace);
+        let body = self.placed(p, id, inner, &ops);
         p.replace_body(inner, body);
         entry
     }
 
-    fn placed(&self, p: &mut Program, id: FnId, inner: FnId, replace: FnId) -> Body {
+    fn placed(&self, p: &mut Program, id: FnId, inner: FnId, ops: &Operations) -> Body {
+        let (replace, drop) = (ops.replace, ops.drop);
         let param = |i| Atom(Local::at(i - usize::from(i > self.acc)));
         let n = p.params(id).len();
         let mut locals: Vec<_> = (0..n).map(param).collect();
         locals[self.acc] = param(self.list);
         let mut position = param(self.index);
-        let worker = self.rows.as_ref().map(|r| (r, r.worker(p, replace)));
+        let worker = self.rows.as_ref().map(|r| (r, r.worker(p, ops)));
         let mut edit = |p: &mut Program, s: &mut Scope, e, expr| {
             if self.position == Some(e) {
                 position = Atom(Local::at(s.level));
@@ -242,6 +246,11 @@ impl Map {
                 }
                 let item = p.atoms(args)[1];
                 let xs = [param(self.list), position, item];
+                if self.move_item
+                    && let Some(choice) = conditional(p, s, xs, drop, replace)
+                {
+                    return choice;
+                }
                 return Expr::Call(replace, p.terms.store_atoms(xs.into_iter()));
             }
             if f == id {
@@ -255,4 +264,52 @@ impl Map {
         let body = p.function(id).body().expect("counted map");
         copy::body(p, body, locals, n - 1, Some(&mut edit))
     }
+}
+
+// A map that returns the old element on an edge need not write it back.
+fn conditional(
+    p: &mut Program,
+    scope: &mut Scope,
+    [list, index, item]: [Atom; 3],
+    drop: FnId,
+    replace: FnId,
+) -> Option<Expr> {
+    let level = item.0.index();
+    if level + 1 != scope.level {
+        return None;
+    }
+    let Expr::Match(test, arms) = p.expr(*scope.bindings.last()?) else {
+        return None;
+    };
+    let arms = p.arms(arms);
+    if arms.len() != 2 {
+        return None;
+    }
+    let keep = arms.iter().position(|arm| {
+        let base = level + p.fields(arm.ctor).len();
+        let mut bindings = vec![None; base];
+        bindings.extend(p.bindings(arm.body.bindings).iter().copied().map(Some));
+        let Some((read, _)) = super::columns::lookup(p, &bindings, bindings.len(), arm.body.tail)
+        else {
+            return false;
+        };
+        matches!(p.expr(read),Expr::Call(f,args) if f==drop && p.atoms(args)==[list,index])
+    })?;
+    let mut arms = arms.to_vec();
+    for (i, arm) in arms.iter_mut().enumerate() {
+        let body = arm.body;
+        let mut bindings = p.bindings(body.bindings).to_vec();
+        let tail = if i == keep {
+            p.terms.push(Expr::Atom(list))
+        } else {
+            let value = Atom(Local::at(level + p.fields(arm.ctor).len() + bindings.len()));
+            bindings.push(body.tail);
+            let args = p.terms.store_atoms([list, index, value].into_iter());
+            p.terms.push(Expr::Call(replace, args))
+        };
+        arm.body = p.terms.store_body(&bindings, tail);
+    }
+    scope.bindings.pop();
+    scope.level -= 1;
+    Some(Expr::Match(test, p.terms.store_arms(&arms)))
 }

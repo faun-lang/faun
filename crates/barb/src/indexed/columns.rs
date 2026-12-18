@@ -157,7 +157,7 @@ impl Read {
 
 // Recognise the two projections in get(i).ok_or(k) by their constructors.
 // Any other work in either projection must stay in place.
-fn lookup(
+pub(super) fn lookup(
     p: &Program,
     spine: &[Option<ExprId>],
     level: usize,

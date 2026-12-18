@@ -414,6 +414,7 @@ impl Program {
         if let Some(split) = super::instances::split(&program, assumed) {
             program = split;
         }
+        super::inline::bounded(&mut program, assumed);
         let facts = program.assuming(assumed);
         super::Optimized::new(program, facts)
     }

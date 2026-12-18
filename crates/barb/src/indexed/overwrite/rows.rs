@@ -112,6 +112,7 @@ impl Indexed<'_> {
             list,
             acc,
             append,
+            move_item: false,
             equal: self.equality(params[index])?,
             rows: Some(rows),
             position: None,
@@ -177,11 +178,11 @@ impl Rows {
         copy::push(p, s, Expr::Call(self.multiply, args))
     }
 
-    pub(super) fn worker(&self, p: &mut Program, replace: FnId) -> FnId {
+    pub(super) fn worker(&self, p: &mut Program, ops: &super::Operations) -> FnId {
         let f = p.declare_variant(self.inner, "overwrite", |xs| {
             xs.remove(self.plan.acc);
         });
-        let body = self.plan.placed(p, self.inner, f, replace);
+        let body = self.plan.placed(p, self.inner, f, ops);
         p.replace_body(f, body);
         f
     }

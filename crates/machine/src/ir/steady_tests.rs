@@ -84,12 +84,12 @@ fn forwarded_state(changes: bool) -> Program {
 }
 
 #[test]
-fn branch_forwarding_alone_keeps_the_loop_state() {
+fn both_branches_must_forward_the_same_loop_state() {
     for changes in [false, true] {
         let source = forwarded_state(changes);
         let value = steady(&source);
         validate(&value).unwrap();
-        assert_eq!(carried(&value), [2]);
+        assert_eq!(carried(&value), [if changes { 2 } else { 1 }]);
         assert_eq!(
             returned(&value, value.entry()),
             returned(&source, source.entry())

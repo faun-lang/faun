@@ -112,6 +112,21 @@ pub(super) fn solve_fields<D: Domain>(numeric: &Numeric) -> Vec<Option<Bounds>> 
     climb_fields(numeric, &plan, 0).fields
 }
 
+/// The climb has reached a conservative fixed point. Only revisit
+/// callers of interest, without narrowing or recording term proofs.
+pub(super) fn solve_calls<D: Domain>(numeric: &Numeric, callers: &[usize]) -> Vec<Vec<Bounds>> {
+    let plan = Plan::<D>::build(numeric, Purpose::Fields);
+    let stored = climb_fields(numeric, &plan, 0);
+    let mut arguments = vec![Vec::new(); numeric.terms];
+    let mut fresh = Vec::new();
+    for &at in callers {
+        fresh.clear();
+        walk(numeric, &plan, &stored, at, Some(&mut fresh));
+        record_arguments(&mut arguments, &fresh);
+    }
+    arguments
+}
+
 fn climb_fields<D: Domain>(numeric: &Numeric, plan: &Plan<D>, terms: usize) -> Propagation<D> {
     let mut stored = Propagation::start(numeric, plan, terms);
     stored.grown.patience = walk_limit(numeric);

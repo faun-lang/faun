@@ -283,3 +283,60 @@ fn compares_bounded_float_elements_directly_unless_the_divisor_can_be_zero() {
         assert_eq!(ran.status, Some(expected), "{}", ran.stderr);
     }
 }
+
+const CLAMPS: &str = "
+    main!(host) -> (
+      args = host.args!()
+      n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
+      x = F32.of_bits(U32.wrap(n))
+      a = x.max(0.0).min(255.0)
+      b = (x + 1.0).max(0.0).min(255.0)
+      c = (x - 1.0).max(0.0).min(255.0)
+      d = x.max(-0.0).min(255.0)
+      bits = [a, b, c, d].map(|v| v.to_bits().to_nat())
+      _ = host.stdout.write_all!(bits.to_str().to_utf8())
+      host.exit!(0)
+    )";
+
+#[test]
+fn shared_float_clamps_exclude_only_proven_negative_patterns() {
+    let wide = CLAMPS.replace("F32", "F64").replace("U32", "U64");
+    for (source, upper, negative) in [
+        (
+            CLAMPS,
+            255.0_f32.to_bits().into(),
+            f32::INFINITY.to_bits().into(),
+        ),
+        (wide.as_str(), 255.0_f64.to_bits(), f64::INFINITY.to_bits()),
+    ] {
+        let emitted = Emitted::of(Stage::Target, source);
+        let main = emitted.function("main!");
+        // All four upper bounds, but only the first lower bound and
+        // the upper bound after -0 still need a negative interval.
+        assert_eq!(main.count(Pattern::Uses(upper + 1)), 4, "{main:?}");
+        assert_eq!(main.count(Pattern::Uses(negative + 1)), 2, "{main:?}");
+    }
+}
+
+#[test]
+fn shared_clamps_preserve_zero_sign_and_sort_nan_last() {
+    let package = Package::new("shared-clamp", CLAMPS);
+    let high = 255.0_f32.to_bits();
+    let one = 1.0_f32.to_bits();
+    let minus_zero = 1_u32 << 31;
+    for (bits, expected) in [
+        (0, [0, one, 0, 0]),
+        (1, [1, one, 0, 1]),
+        (minus_zero, [0, one, 0, minus_zero]),
+        (minus_zero + 1, [0, one, 0, minus_zero]),
+        (high, [high, high, 254.0_f32.to_bits(), high]),
+        (0x7f80_0000, [high; 4]),
+        (0xff80_0000, [0, 0, 0, minus_zero]),
+        (0x7f80_0001, [high; 4]),
+        (0xffc0_0001, [high; 4]),
+    ] {
+        let ran = faun(&["run"], &package.entry(), &[&bits.to_string()], b"");
+        assert_eq!(ran.status, Some(0), "{bits:x}: {}", ran.stderr);
+        assert_eq!(ran.stdout, format!("{expected:?}"), "{bits:x}");
+    }
+}

@@ -1,0 +1,233 @@
+//! Map adjacent independent IEEE operations without changing the order inside a lane.
+use super::{
+    Batch, Binary, Builder, Chunk, Class, Cursor, Definitions, Direction, Exit, Format, Kind, Map,
+    Offset, Op, Program, RegionId, Relation, Step, ValueId, W, Walk, Width, word_limit,
+};
+use barb::float::Operation;
+
+pub(super) const BYTES: u64 = 32;
+
+pub(super) fn lanes(f: Format) -> u64 {
+    BYTES >> scale(f)
+}
+
+pub(super) fn classify(
+    p: &Program,
+    op: Op,
+    out: ValueId,
+    f: Format,
+    offset: Offset,
+    get: impl Fn(ValueId) -> Kind,
+) -> Option<Kind> {
+    use Kind::{Index, Scalar, Scaled};
+    let k = match op {
+        Op::Constant { .. } => Scalar,
+        Op::Convert { value } if !matches!(get(value), Kind::Float) => get(value),
+        Op::Binary { op, left, right } => match (op, get(left), get(right)) {
+            (Binary::Add | Binary::Sub, k @ (Index | Scaled), Scalar)
+            | (Binary::Add, Scalar, k @ (Index | Scaled)) => k,
+            _ => return None,
+        },
+        Op::Shift {
+            direction: Direction::Up,
+            value,
+            by,
+        } if matches!(get(value), Index) && by == scale(f) => Scaled,
+        Op::Load {
+            width,
+            address,
+            offset: o,
+        } if width == memory(f)
+            && offset == o
+            && matches!(get(address), Scaled)
+            && word_limit(p.class(out)) >= f.greatest() =>
+        {
+            Kind::Float
+        }
+        Op::Float { float, operands }
+            if float.format == f
+                && matches!(
+                    float.operation,
+                    Operation::Add | Operation::Sub | Operation::Mul | Operation::Div
+                )
+                && p.values(operands)
+                    .iter()
+                    .all(|&v| matches!(get(v), Scalar | Kind::Float)) =>
+        {
+            Kind::Float
+        }
+        _ => return None,
+    };
+    // The shared guard checks narrow unit-stride indices. After scaling,
+    // accept only full-word addresses so the same byte stride holds.
+    (!matches!(k, Scaled) || word_limit(p.class(out)) == u64::MAX).then_some(k)
+}
+
+fn scale(f: Format) -> u16 {
+    if f == Format::Binary64 { 3 } else { 2 }
+}
+
+fn memory(f: Format) -> Width {
+    if f == Format::Binary64 {
+        Width::Word
+    } else {
+        Width::Bits32
+    }
+}
+
+impl Chunk {
+    // The scalar expansion is also the fallback when selection declines a batch.
+    pub(super) fn floats(&self, b: &mut Builder, f: Format) {
+        // Fetch the whole batch before writing, just like the vector.
+        let mut stores = Vec::new();
+        for lane in 0..lanes(f) {
+            let delta = b.constant(W, lane);
+            let index = b.binary(Binary::Add, self.index, delta);
+            let bytes = b.shift(W, Direction::Up, index, scale(f));
+            let address = |b: &mut Builder, base| {
+                let base = b.convert(W, base);
+                let ptr = b.binary(Binary::Add, base, bytes);
+                b.convert(Class::Address, ptr)
+            };
+            let mut data = Vec::new();
+            for &step in &self.steps {
+                let value = match step {
+                    Step::Broadcast(v) => v,
+                    Step::Load(base) => {
+                        let ptr = address(b, base);
+                        b.load_as(memory(f), ptr, self.offset, Class::fixed(f.bits()))
+                    }
+                    Step::Float(op, left, right) => b.float(op, &[data[left], data[right]]),
+                    _ => unreachable!(),
+                };
+                data.push(value);
+            }
+            let dest = address(b, self.dest);
+            stores.push((dest, data[self.stored]));
+        }
+        for (dest, value) in stores {
+            b.store(memory(f), dest, self.offset, value);
+        }
+    }
+}
+
+impl Map {
+    // Address strength reduction can replace an element index by a word
+    // cursor. Only follow the unequal arm and statically known choices.
+    pub(super) fn cursor(p: &Program, defs: &Definitions<'_>, body: RegionId) -> Option<Self> {
+        let [index] = *p.values(p.region(body).params) else {
+            return None;
+        };
+        if p.class(index) != W {
+            return None;
+        }
+        let [
+            Op::Convert { value },
+            test @ Op::Compare {
+                relation: Relation::Equal,
+                left,
+                right: end,
+            },
+            Op::If {
+                condition,
+                else_region,
+                ..
+            },
+        ] = p.ops(body)
+        else {
+            return None;
+        };
+        let at = p.region(body).ops.range().start;
+        let [address] = *p.values(p.results[at]) else {
+            return None;
+        };
+        if *value != index
+            || p.class(address) != Class::Address
+            || *left != index
+            || p.values(p.results[at + 1]) != [*condition]
+            || p.class(*end) != W
+        {
+            return None;
+        }
+        let mut prefix = vec![(p.ops(body)[0], address), (*test, *condition)];
+        let step = chosen(p, defs, *else_region, &mut prefix)?;
+        let (walk, at) = cursor_store(p, defs, step, index, *end, address)?;
+        Self::scan(p, Batch::Sixteen, walk, step, at, prefix)
+    }
+}
+
+// The store must be the last effect and the cursor must advance by
+// exactly one element of the stored format on the only taken back edge.
+fn cursor_store(
+    p: &Program,
+    defs: &Definitions<'_>,
+    step: RegionId,
+    index: ValueId,
+    end: ValueId,
+    address: ValueId,
+) -> Option<(Walk, usize)> {
+    let exit = p.region(step).terminator?;
+    let [next] = *p.values(exit.values) else {
+        return None;
+    };
+    let Op::Binary {
+        op: Binary::Add,
+        left,
+        right,
+    } = defs.op(next)?
+    else {
+        return None;
+    };
+    if exit.exit != Exit::Continue || left != index || p.class(next) != W {
+        return None;
+    }
+    let Op::Constant { value: stride } = defs.op(right)? else {
+        return None;
+    };
+    let at = p
+        .ops(step)
+        .iter()
+        .position(|op| matches!(op, Op::Store { .. }))?;
+    let mut walk = Walk::store(index, end, p.ops(step)[at])?;
+    let shift = scale(walk.format?);
+    if stride != 1 << shift
+        || !p
+            .walk(step)
+            .skip(at + 1)
+            .all(|(op, outs)| matches!(op, Op::Constant { .. }) || outs == [next])
+    {
+        return None;
+    }
+    walk.cursor = Some(Cursor { address, shift });
+    Some((walk, at))
+}
+
+fn chosen(
+    p: &Program,
+    defs: &Definitions<'_>,
+    mut body: RegionId,
+    prefix: &mut Vec<(Op, ValueId)>,
+) -> Option<RegionId> {
+    while let Some(Op::If {
+        condition,
+        then_region,
+        else_region,
+    }) = p.ops(body).last()
+    {
+        for (&op, outs) in p.walk(body).take(p.ops(body).len() - 1) {
+            if !matches!(op, Op::Constant { .. }) {
+                return None;
+            }
+            prefix.push((op, outs[0]));
+        }
+        let Op::Constant { value } = defs.op(*condition)? else {
+            return None;
+        };
+        body = if value == 0 {
+            *else_region
+        } else {
+            *then_region
+        };
+    }
+    Some(body)
+}

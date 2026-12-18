@@ -226,9 +226,9 @@ impl Bounds {
         }
     }
 
-    /// What the first to the power of the second can be: at least one
-    /// where the base is, and no more than the greatest base to the
-    /// greatest exponent.
+    /// Powers are monotone in both operands for positive bases. If the
+    /// base may be zero, the least exponent can give 0^0 even though
+    /// larger exponents give zero.
     #[must_use]
     pub fn power(self, exponent: Self) -> Self {
         if self.is_nothing() || exponent.is_nothing() {
@@ -244,7 +244,12 @@ impl Bounds {
             None => None,
         };
         Self {
-            low: u64::from(self.low > 0),
+            low: if self.low == 0 {
+                0
+            } else {
+                self.low
+                    .saturating_pow(u32::try_from(exponent.low).unwrap_or(u32::MAX))
+            },
             high,
         }
     }

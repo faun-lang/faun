@@ -661,6 +661,7 @@ fn only_a_clipped_walk_can_skip_the_second_exit() {
 #[derive(Clone, Copy, Debug)]
 enum Row {
     Plain(u64),
+    Interior(u16),
     Write,
     Read,
     Wrap,
@@ -695,9 +696,7 @@ fn guarded_row(width: u64, end: u64, kind: Row, word_bits: u16) -> Program {
                     let next = b.binary(Binary::Add, at, one);
                     let row = b.binary(Binary::Div, at, width);
                     let column = b.binary(Binary::Mod, at, width);
-                    let following = b.binary(Binary::Add, column, margin);
-                    let within = b.compare(Relation::Less, following, width);
-                    let edge = b.compare(Relation::Equal, within, zero);
+                    let edge = row_edge(b, kind, column, row, width, margin, class);
                     write_sum(b, address, edge, next, row, kind);
                     b.continue_(&[next]);
                 },
@@ -707,6 +706,37 @@ fn guarded_row(width: u64, end: u64, kind: Row, word_bits: u16) -> Program {
         b.ret(&[answer]);
     });
     p
+}
+
+fn row_edge(
+    b: &mut Builder,
+    kind: Row,
+    column: ValueId,
+    row: ValueId,
+    width: ValueId,
+    margin: ValueId,
+    class: Class,
+) -> ValueId {
+    let zero = b.constant(Class::Word, 0);
+    let column = match kind {
+        Row::Interior(bits) => b.convert(Class::fixed(bits), column),
+        _ => column,
+    };
+    let following = b.binary_at(class, Binary::Add, column, margin);
+    let mut within = b.compare(Relation::Less, following, width);
+    if matches!(kind, Row::Interior(_)) {
+        let one = b.constant(class, 1);
+        for coord in [row, column] {
+            let low = b.compare(Relation::Less, coord, one);
+            within = b.if_(
+                low,
+                &[Class::Word],
+                |b| b.yield_(&[zero]),
+                |b| b.yield_(&[within]),
+            )[0];
+        }
+    }
+    b.compare(Relation::Equal, within, zero)
 }
 
 fn write_sum(
@@ -745,38 +775,26 @@ fn write_sum(
 fn runs_stop_on_both_row_and_input_boundaries() {
     for width in [0, 1, 2, 3, 7] {
         for end in 0..=15 {
-            for kind in [
-                Row::Plain(1),
-                Row::Plain(2),
-                Row::Write,
-                Row::Read,
-                Row::Wrap,
+            for (kind, loops) in [
+                (Row::Plain(1), 2),
+                (Row::Plain(2), 2),
+                (Row::Interior(8), 2),
+                (Row::Interior(2), 1),
+                (Row::Write, 1),
+                (Row::Read, 1),
+                (Row::Wrap, 1),
             ] {
                 for word_bits in [32, 64] {
                     let p = guarded_row(width, end, kind, word_bits);
                     let value = counters(&p);
                     validate(&value).unwrap();
                     assert!(!value.ops.iter().any(|op| matches!(op, Op::Select { .. })));
+                    assert_eq!(carried(&value).len(), loops);
                     assert_eq!(
-                        carried(&value).len(),
-                        if matches!(kind, Row::Plain(_)) { 2 } else { 1 }
+                        outcome(&value, word_bits),
+                        outcome(&p, word_bits),
+                        "{width} {end} {kind:?} {word_bits}"
                     );
-                    let run = |p: &Program| {
-                        use super::evaluate::{Config, RejectHost, evaluate};
-                        evaluate(
-                            p,
-                            p.entry(),
-                            &[],
-                            Config {
-                                word_bits,
-                                ..Config::default()
-                            },
-                            &mut RejectHost,
-                        )
-                        .unwrap()
-                        .outcome
-                    };
-                    assert_eq!(run(&value), run(&p), "{width} {end} {kind:?} {word_bits}");
                 }
             }
         }
@@ -859,6 +877,94 @@ fn a_counted_walk_multiplies_its_captures_once() {
         .count();
     assert_eq!(products, 1);
     assert_eq!(returned(&result, main), [27u8.into()]);
+}
+
+fn outcome(p: &Program, word_bits: u16) -> super::evaluate::Outcome {
+    use super::evaluate::{Config, RejectHost, evaluate};
+    evaluate(
+        p,
+        p.entry(),
+        &[],
+        Config {
+            word_bits,
+            ..Config::default()
+        },
+        &mut RejectHost,
+    )
+    .unwrap()
+    .outcome
+}
+
+#[derive(Clone, Copy)]
+enum Pitch {
+    Fixed,
+    Local,
+    Guarded,
+}
+
+fn row_neighbors(mode: Pitch, bits: u16) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: bits }).unwrap();
+    let data = p.global(&[2, 3, 4, 5, 6, 7, 8, 9]);
+    p.define(main, |b, _| {
+        let buffer = b.address_of(data);
+        let base = b.convert(Class::Word, buffer);
+        let first = b.constant(Class::Word, 2);
+        let one = b.constant(Class::Word, 1);
+        let end = b.constant(Class::Word, 6);
+        let pitch = b.load(Width::Byte, buffer, Offset::Bytes(0));
+        let result = b.loop_(&[first], &[Class::Word], |b, args| {
+            let index = args[0];
+            let pitch = if matches!(mode, Pitch::Local) {
+                b.load(Width::Byte, buffer, Offset::Bytes(0))
+            } else {
+                pitch
+            };
+            if matches!(mode, Pitch::Guarded) {
+                let stop = b.compare(Relation::Equal, index, pitch);
+                b.exit_if(stop, |b| b.break_(&[index]));
+            }
+            let mut neighbor = |op| {
+                let at = b.binary(op, index, pitch);
+                let address = b.binary(Binary::Add, base, at);
+                let address = b.convert(Class::Address, address);
+                b.load(Width::Byte, address, Offset::Bytes(0))
+            };
+            let left = neighbor(Binary::Sub);
+            let right = neighbor(Binary::Add);
+            let sum = b.binary(Binary::Add, left, right);
+            b.store(Width::Byte, buffer, Offset::Bytes(7), sum);
+            let next = b.binary(Binary::Add, index, one);
+            let done = b.compare(Relation::Equal, next, end);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            b.continue_(&[next]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn only_invariant_row_offsets_leave_a_bottom_tested_loop() {
+    for word_bits in [32, 64] {
+        for mode in [Pitch::Fixed, Pitch::Local, Pitch::Guarded] {
+            let p = row_neighbors(mode, word_bits);
+            let value = counters(&p);
+            validate(&value).unwrap();
+            let body = first_loop(&value);
+            let subtracts = value.every(body).any(|op| {
+                matches!(
+                    op,
+                    Op::Binary {
+                        op: Binary::Sub,
+                        ..
+                    }
+                )
+            });
+            assert_eq!(subtracts, !matches!(mode, Pitch::Fixed));
+            assert_eq!(outcome(&value, word_bits), outcome(&p, word_bits));
+        }
+    }
 }
 
 /// The sum of `count` bytes of a global from the first, read at its base
