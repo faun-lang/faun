@@ -664,12 +664,15 @@ pub enum Reach {
 
 /// A record update whose copied value's type is not known yet, as a
 /// lambda's parameter is until the call it is passed to is checked. It
-/// waits, since a record wrapper is updated through the record it holds.
+/// waits, since a wrapper is copied only by its own constructor's update.
 #[derive(Clone, Debug)]
 struct PendingUpdate {
     at: ModuleSite,
     /// The copied value as written, with the type it has.
     base: TypedSpan,
+    /// The constructor the update is the sole argument of, whose wrapper it
+    /// may copy.
+    constructor: Option<Symbol>,
     fields: Vec<(Symbol, h::Expr)>,
     /// An open record of the fields as they are written.
     shape: Ty,
@@ -796,6 +799,9 @@ struct InferenceWork<'a> {
     resolving_requirement: Option<usize>,
     pending_numerals: Vec<PendingNumeral>,
     pending_updates: Vec<PendingUpdate>,
+    /// Updates written as a constructor's sole argument, by their sites,
+    /// with the constructor.
+    constructed_updates: HashMap<h::SiteId, Symbol>,
     pending_bare: Vec<PendingBare>,
     suspect_tags: Vec<SuspectTag>,
     pending_closings: Vec<PendingClosing>,

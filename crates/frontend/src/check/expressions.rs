@@ -139,8 +139,43 @@ impl Checker<'_> {
         Some((owner, *constructor))
     }
 
-    /// An update copies a record, never a wrapper's: the program takes the
-    /// record out and wraps the update again itself.
+    /// Mark `arguments`' update, where it is the sole one, as the argument
+    /// of a call of `constructor`.
+    pub(super) fn construct_update(&mut self, arguments: &[h::Expr], constructor: Symbol) {
+        let [argument] = arguments else {
+            return;
+        };
+        // A path update is its bindings around the update, spanning it.
+        let update = match &argument.kind {
+            h::ExprKind::Block(body) if body.result.span == argument.span => &body.result,
+            _ => argument,
+        };
+        if matches!(update.kind, h::ExprKind::Update(..)) {
+            self.work
+                .constructed_updates
+                .insert(update.site, constructor);
+        }
+    }
+
+    /// The record that `wrapper`, built by `constructor`, holds.
+    fn record_in_wrapper(&mut self, constructor: Symbol, wrapper: Ty) -> Ty {
+        let scheme = self.env.constructors[&constructor].clone();
+        let View::Function(parameters, result) = self.env.infer.instantiate(&scheme).view() else {
+            unreachable!("a wrapper's constructor takes its record")
+        };
+        let [record] = parameters else {
+            unreachable!("a wrapper's constructor takes one record")
+        };
+        let record = *record;
+        self.env
+            .infer
+            .unify(result, wrapper)
+            .expect("a wrapper's constructor builds the wrapper");
+        record
+    }
+
+    /// An update copies a record, and a wrapper only inside its own
+    /// constructor, which names the type it builds.
     fn wrapped_update(
         &self,
         pending: &PendingUpdate,
@@ -155,12 +190,12 @@ impl Checker<'_> {
             .fields
             .first()
             .map_or("x", |(name, _)| self.symbols.text(*name));
-        let message = format!("an update copies a record, and this is a `{owner}`");
+        let message = format!("this update copies a `{owner}` without naming the type it builds");
         PassError::at(pending.at.module, pending.base.span, message)
-            .label(format!("this `{owner}` wraps a record"))
-            .note("an update builds a record from a record, and takes no wrapper apart")
+            .label(format!("this is a `{owner}`"))
+            .note("braces alone build a record, and a wrapper is copied only inside its own constructor")
             .help(format!(
-                "take the record out with a pattern, `{constructor}(fields) = …`, and wrap the update again: `{constructor}({{{field}: …, *fields}})`"
+                "wrap the update in `{constructor}(…)`: `{constructor}({{{field}: …, *…}})`"
             ))
     }
 
@@ -198,16 +233,21 @@ impl Checker<'_> {
         )
     }
 
-    /// Check an update against the record it copies.
+    /// Check an update against the record it copies, which is the record a
+    /// wrapper holds where the update is the sole argument of the wrapper's
+    /// constructor.
     fn settle_update(&mut self, pending: &PendingUpdate) -> Result<(), PassError> {
         if let Some(data) = self.sealed_record(pending.base.ty, pending.at.module) {
             let error = self.sealed_fields(data, pending.at, FieldUse::Copy);
             return Err(self.unseal(error, data));
         }
+        let mut copied = pending.base;
         if let Some((owner, constructor)) = self.record_wrapper(pending.base.ty) {
-            return Err(self.wrapped_update(pending, owner, constructor));
+            if pending.constructor != Some(constructor) {
+                return Err(self.wrapped_update(pending, owner, constructor));
+            }
+            copied.ty = self.record_in_wrapper(constructor, pending.base.ty);
         }
-        let copied = pending.base;
         let update = Update {
             copied,
             fields: &pending.fields,
@@ -574,6 +614,7 @@ impl Checker<'_> {
             }
             // An update must preserve the record's field names and field types.
             h::ExprKind::Update(base, fields) => {
+                let constructor = self.work.constructed_updates.remove(&expression.site);
                 let base_ty = self.expr(module, base, locals)?;
                 // A name not known yet, such as a lambda's parameter, is
                 // checked once the call it is passed to says what it is, so
@@ -581,7 +622,7 @@ impl Checker<'_> {
                 // copies a field and is checked at once.
                 let waits = matches!(base.kind, h::ExprKind::Local(_))
                     && matches!(self.env.infer.resolve(base_ty).view(), View::Var(_));
-                let result = if waits {
+                let result = if waits || constructor.is_some() {
                     self.env.infer.fresh()
                 } else {
                     base_ty
@@ -606,6 +647,7 @@ impl Checker<'_> {
                         span: base.span,
                         ty: base_ty,
                     },
+                    constructor,
                     fields: fields.clone(),
                     shape: Ty::record(named, Some(self.env.infer.fresh())),
                     result,
