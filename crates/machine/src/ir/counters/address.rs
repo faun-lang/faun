@@ -318,11 +318,12 @@ impl<'a> LoopRead<'a> {
         let [round] = self.reading.rounds.as_slice() else {
             return None;
         };
+        let next = self.through_fit(round[at]);
         let Op::Binary {
             op: Binary::Add,
             left,
             right,
-        } = self.reading.definitions.op(round[at])?
+        } = self.reading.definitions.op(next)?
         else {
             return None;
         };
@@ -335,7 +336,7 @@ impl<'a> LoopRead<'a> {
         };
         let p = self.reading.source;
         let fits = |v| p.class(v).fits(Class::Word, p.word());
-        if !(fits(index) && fits(round[at]) && fits(by)) {
+        if !(fits(index) && fits(next) && fits(by)) {
             return None;
         }
         if let Some(number) = self.reading.constant(by) {
@@ -550,8 +551,25 @@ impl<'a> LoopRead<'a> {
             }
             _ => return None,
         };
-        dead.extend(self.reading.rounds.iter().map(|round| round[at]));
+        for round in &self.reading.rounds {
+            dead.extend([round[at], self.through_fit(round[at])]);
+        }
         Some((dead, step))
+    }
+
+    /// What `value` passes on: the step it converts, where it is a
+    /// conversion that takes nothing off, as a counter narrowed by its
+    /// bounds is passed on, and the only reader of that step.
+    fn through_fit(&self, value: ValueId) -> ValueId {
+        match self.reading.definitions.op(value) {
+            Some(Op::Convert { value: step })
+                if self.reading.source.fitted.contains(&value)
+                    && self.reading.uses[step.index()] == 1 =>
+            {
+                step
+            }
+            _ => value,
+        }
     }
 
     fn forget(&self, value: ValueId, reads: &mut Map<ValueId, usize>, dead: &mut Set<ValueId>) {

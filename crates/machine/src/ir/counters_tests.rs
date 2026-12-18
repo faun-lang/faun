@@ -1042,3 +1042,69 @@ fn leaves_a_single_base_where_loads_take_an_index() {
     let source = counted_bytes(64, 6);
     assert!(counters::address::plan(&source, true).is_none());
 }
+
+/// A walk over five bytes of a buffer on a 16-bit machine, its index a
+/// byte that counts up beside a count left, passed on through a conversion
+/// that takes nothing off, as narrowing a counter writes it.
+fn narrowed_walk() -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 16 }).unwrap();
+    let data = p.global(&[3, 1, 4, 1, 5, 9]);
+    p.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let buffer = b.address_of(data);
+        let base = b.convert(Class::Word, buffer);
+        let left = b.constant(byte, 5);
+        let first = b.constant(byte, 0);
+        let zero = b.constant(Class::Word, 0);
+        let result = b.loop_(&[left, first, zero], &[Class::Word], |b, now| {
+            let (left, index, sum) = (now[0], now[1], now[2]);
+            let none = b.constant(byte, 0);
+            let done = b.compare(Relation::Equal, left, none);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let at = b.binary(Binary::Add, base, index);
+            let address = b.convert(Class::Address, at);
+            let read = b.load(Width::Byte, address, Offset::Bytes(0));
+            let sum = b.binary_at(Class::Word, Binary::Add, sum, read);
+            let one = b.constant(byte, 1);
+            let fewer = b.binary_at(byte, Binary::Sub, left, one);
+            let word_one = b.constant(Class::Word, 1);
+            let next = b.binary_at(Class::Word, Binary::Add, index, word_one);
+            let next = b.fit_word(byte, next);
+            b.continue_(&[fewer, next, sum]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+/// A narrowed index still becomes the address it reaches, carried from
+/// one round to the next, where its step is passed on through a
+/// conversion that takes nothing off.
+#[test]
+fn carries_the_address_of_a_narrowed_index() {
+    let source = narrowed_walk();
+    let value = super::carry_addresses(source.clone());
+    validate(&value).unwrap();
+    let body = first_loop(&value);
+    let params = value.values(value.region(body).params);
+    let bytes = params
+        .iter()
+        .filter(|&&param| value.class(param) == Class::fixed(8))
+        .count();
+    assert_eq!(bytes, 1, "an address carried in place of the byte index");
+    for p in [&source, &value] {
+        let result = super::evaluate::evaluate(
+            p,
+            p.entry(),
+            &[],
+            super::evaluate::Config {
+                word_bits: 16,
+                ..Default::default()
+            },
+            &mut super::evaluate::RejectHost,
+        )
+        .unwrap();
+        assert_eq!(result.returned().unwrap(), &[14u8.into()]);
+    }
+}

@@ -31,9 +31,15 @@ pub fn conversions_taking_nothing(program: &Program) -> Vec<bool> {
 /// The loop rules are checked once against the loop's continue edges,
 /// never repeated until they settle. A parameter that starts at most `hi`
 /// and that every continue edge passes on as itself less one, on a path
-/// where it is not zero, stays at most `hi`. One that every edge passes on
-/// as itself plus one, on a path where it is below `n`, which is at most
-/// `N`, stays at most the larger of `hi` and `N`. Anything else is not
+/// where it is not zero, or where what it passes on is not zero and it
+/// starts other than zero, stays at most `hi`. One that every edge passes
+/// on as itself plus one, on a path where it is below `n`, which is at most
+/// `N`, stays at most the larger of `hi` and `N`. One that every edge
+/// passes on as itself plus one, beside one counting down to zero by those
+/// rules from at most `h`, keeps their sum, so stays at most `hi + h`,
+/// where a byte holds that and the word is at most 16 bits. A loop's first
+/// value may also be a sum of two bounded values, or one less than a value
+/// not zero, bounded one step from its operands. Anything else is not
 /// bounded.
 #[must_use]
 pub(super) fn highs(program: &Program) -> (Vec<Option<u64>>, Vec<Option<u64>>) {
@@ -51,6 +57,7 @@ fn walked(program: &Program) -> Walk<'_> {
         whole: vec![false; program.values_count()],
         highs: vec![None; program.values_count()],
         params: vec![None; program.values_count()],
+        nonzero: Vec::new(),
     };
     for function in program.functions() {
         if let Some(body) = function.body() {
@@ -140,7 +147,17 @@ struct Walk<'a> {
     highs: Vec<Option<u64>>,
     /// The greatest each loop parameter can be, from how it counts.
     params: Vec<Option<u64>>,
+    /// The values not zero along the path being walked, by the arms it is
+    /// in.
+    nonzero: Vec<ValueId>,
 }
+
+/// The most a counter beside a count down is narrowed to: a byte, on a
+/// machine whose word is at most twice that. Such a machine counts in a
+/// byte register for less than in a word; a wider bound, or a wider
+/// machine, gains nothing but a conversion on every round.
+const PAIRED_MOST: u64 = 0xFF;
+const PAIRED_WORD_BITS: u16 = 16;
 
 /// How a continue edge passes on a loop parameter.
 enum Step {
@@ -203,9 +220,10 @@ impl Walk<'_> {
                     else_region,
                 } => {
                     let [then_bound, else_bound] = self.arm_bounds(condition);
+                    let [then_nonzero, else_nonzero] = self.arm_nonzero(condition);
                     let answers = [
-                        self.region_under(then_region, then_bound),
-                        self.region_under(else_region, else_bound),
+                        self.region_under(then_region, then_bound, then_nonzero),
+                        self.region_under(else_region, else_bound, else_nonzero),
                     ];
                     for (at, &result) in results.iter().enumerate() {
                         // An arm that leaves some other way answers nothing.
@@ -235,23 +253,121 @@ impl Walk<'_> {
             return;
         }
         let params = program.values(program.region(body).params);
-        for (at, (&param, &start)) in params.iter().zip(program.values(initial)).enumerate() {
-            let Some(start) = self.high(start) else {
+        let starts = program.values(initial);
+        let mut down = Vec::new();
+        for (at, (&param, &start)) in params.iter().zip(starts).enumerate() {
+            let nonzero = self.is_nonzero(start);
+            let Some(start) = self.start_high(start) else {
                 continue;
             };
             let most = edges.iter().try_fold(start, |most, edge| {
                 let passed = program.values(edge.values)[at];
-                match self.step(param, passed, &edge.path)? {
+                match self.step(param, passed, &edge.path, nonzero)? {
                     Step::Down => Some(most),
                     Step::Up(bound) => Some(most.max(bound)),
                 }
             });
+            if most.is_some() && self.every_edge(&edges, param, at, Binary::Sub) {
+                down.push(start);
+            }
             self.params[param.index()] = most;
+        }
+        if let Some(&left) = down.iter().min() {
+            self.bound_paired(initial, body, &edges, left);
+        }
+    }
+
+    /// Bound each parameter of the loop with body `body` that every edge
+    /// in `edges` passes on as itself plus one, beside a count down to
+    /// zero from at most `left`. The two keep their sum, so the first is at
+    /// most where it starts plus `left`.
+    fn bound_paired(&mut self, initial: Range, body: RegionId, edges: &[Edge], left: u64) {
+        let program = self.program;
+        if program.word().bits() > PAIRED_WORD_BITS {
+            return;
+        }
+        let params = program.values(program.region(body).params);
+        let starts = program.values(initial);
+        for (at, (&param, &start)) in params.iter().zip(starts).enumerate() {
+            if self.params[param.index()].is_none()
+                && self.every_edge(edges, param, at, Binary::Add)
+                && let Some(start) = self.start_high(start)
+            {
+                self.params[param.index()] = start
+                    .checked_add(left)
+                    .filter(|&total| total <= PAIRED_MOST);
+            }
+        }
+    }
+
+    /// Whether every edge in `edges` passes on `param`, the parameter at
+    /// `at`, as itself `op` one.
+    fn every_edge(&self, edges: &[Edge], param: ValueId, at: usize, op: Binary) -> bool {
+        let one = |value: ValueId| self.guards.constants[value.index()] == Some(1);
+        edges.iter().all(|edge| {
+            let passed = self.program.values(edge.values)[at];
+            match self.definitions.op(passed) {
+                Some(Op::Binary {
+                    op: stepped,
+                    left,
+                    right,
+                }) if stepped == op => {
+                    (left == param && one(right))
+                        || (op == Binary::Add && right == param && one(left))
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// Whether `value` is not zero on the path walked.
+    fn is_nonzero(&self, value: ValueId) -> bool {
+        self.nonzero.contains(&value)
+            || self.guards.constants[value.index()].is_some_and(|number| number != 0)
+            || self
+                .program
+                .class(value)
+                .facts()
+                .is_some_and(|facts| facts.low > 0)
+    }
+
+    /// The value not zero in each arm of an `if` on `condition`: under
+    /// `v == 0`, `v` where it does not hold, and under `c < v`, `v` where
+    /// it does.
+    fn arm_nonzero(&self, condition: ValueId) -> [Option<ValueId>; 2] {
+        let zero = |value: ValueId| self.guards.constants[value.index()] == Some(0);
+        match self.guards.comparisons[condition.index()] {
+            Some(Comparison {
+                relation: Relation::Equal,
+                left,
+                right,
+            }) if zero(right) => [None, Some(left)],
+            Some(Comparison {
+                relation: Relation::Equal,
+                left,
+                right,
+            }) if zero(left) => [None, Some(right)],
+            Some(Comparison {
+                relation: Relation::Less,
+                right,
+                ..
+            }) => [Some(right), None],
+            _ => [None, None],
         }
     }
 
     /// How `passed`, on a continue edge under `path`, steps `param`.
-    fn step(&self, param: ValueId, passed: ValueId, path: &[(ValueId, bool)]) -> Option<Step> {
+    ///
+    /// One passed on as itself less one stays at or above zero where it is
+    /// not zero there, or where it starts other than zero and is passed on
+    /// only where what it passes is not zero.
+    fn step(
+        &self,
+        param: ValueId,
+        passed: ValueId,
+        path: &[(ValueId, bool)],
+        started_nonzero: bool,
+    ) -> Option<Step> {
         let Some(Op::Binary { op, left, right }) = self.definitions.op(passed) else {
             return None;
         };
@@ -259,7 +375,10 @@ impl Walk<'_> {
         match op {
             Binary::Sub if left == param && one(right) => path
                 .iter()
-                .any(|&(condition, held)| self.nonzero(param, condition, held))
+                .any(|&(condition, held)| {
+                    self.nonzero(param, condition, held)
+                        || (started_nonzero && self.nonzero(passed, condition, held))
+                })
                 .then_some(Step::Down),
             Binary::Add if (left == param && one(right)) || (right == param && one(left)) => {
                 path.iter().find_map(|&(condition, held)| {
@@ -297,9 +416,12 @@ impl Walk<'_> {
         &mut self,
         region: RegionId,
         bound: Option<UpperBound>,
+        nonzero: Option<ValueId>,
     ) -> Option<Vec<Option<u64>>> {
         let depth = self.bounds.len();
+        let nonzero_depth = self.nonzero.len();
         self.bounds.extend(bound);
+        self.nonzero.extend(nonzero);
         self.region(region);
         let answers = self
             .program
@@ -314,11 +436,25 @@ impl Walk<'_> {
                     .collect()
             });
         self.bounds.truncate(depth);
+        self.nonzero.truncate(nonzero_depth);
         answers
     }
 
     /// The greatest `value` can be on the path walked, if anything says.
     fn high(&self, value: ValueId) -> Option<u64> {
+        self.high_stepping(value, false)
+    }
+
+    /// The greatest a loop's first value can be, which may also be a sum or
+    /// a difference bounded one step from its operands.
+    fn start_high(&self, value: ValueId) -> Option<u64> {
+        self.high_stepping(value, true)
+    }
+
+    /// The greatest `value` can be, and where `steps`, also as a sum or a
+    /// difference bounded one step from its operands, never by walking back
+    /// through the sums they come from.
+    fn high_stepping(&self, value: ValueId, steps: bool) -> Option<u64> {
         let declared = self
             .program
             .class(value)
@@ -333,15 +469,37 @@ impl Walk<'_> {
             .chain(self.guards.constants[value.index()])
             .chain(self.highs[value.index()])
             .chain(self.params[value.index()])
-            .chain(self.converted(value))
+            .chain(self.converted(value, steps))
+            .chain(steps.then(|| self.stepped(value)).flatten())
             .min()
+    }
+
+    /// The greatest a sum or a difference can be: a sum of two values with
+    /// bounds whose total no word overflows is at most that total, and one
+    /// less than a value not zero on the path is one less than it.
+    fn stepped(&self, value: ValueId) -> Option<u64> {
+        let Some(Op::Binary { op, left, right }) = self.definitions.op(value) else {
+            return None;
+        };
+        match op {
+            Binary::Add => self
+                .high_stepping(left, false)?
+                .checked_add(self.high_stepping(right, false)?)
+                .filter(|&total| u16::try_from(total).is_ok()),
+            Binary::Sub
+                if self.guards.constants[right.index()] == Some(1) && self.is_nonzero(left) =>
+            {
+                self.high_stepping(left, false)?.checked_sub(1)
+            }
+            _ => None,
+        }
     }
 
     /// The greatest the value `value` converts can be: a conversion takes
     /// nothing on.
-    fn converted(&self, value: ValueId) -> Option<u64> {
+    fn converted(&self, value: ValueId, steps: bool) -> Option<u64> {
         match self.definitions.op(value) {
-            Some(Op::Convert { value: source }) => self.high(source),
+            Some(Op::Convert { value: source }) => self.high_stepping(source, steps),
             _ => None,
         }
     }
