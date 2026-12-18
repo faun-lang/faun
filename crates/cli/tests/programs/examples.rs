@@ -1101,7 +1101,7 @@ fn wall_clock_returns_time() {
          main! : Host => []
          main!(host) -> (
            now = host.wall_clock.now!()
-           printed = host.println!(\"${now.unix_secs()} ${now.to_rfc3339()}\")
+           printed = host.println!(\"${now.to_unix_nanos() / 1000000000} ${now.to_rfc3339()}\")
            host.exit!(0)
          )",
     );

@@ -182,7 +182,7 @@ fn reads_wall_clock_epoch_seconds() {
          main! : Host => []
          main!(host) -> (
            now = host.wall_clock.now!()
-           told = host.println!(\"${now.unix_secs()}\")
+           told = host.println!(\"${now.to_unix_nanos() / 1000000000}\")
            host.exit!(0)
          )",
     )
