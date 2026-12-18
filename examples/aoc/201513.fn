@@ -15,7 +15,7 @@
 # that way. So part two is part one's ring minus its weakest pair, and both
 # returns come out of the same 5040 seatings.
 
-import std.combinatorics {permutations}
+import std.combinatorics {permutations, product2}
 
 Rule : [Rule(Str, Str, Int)]
 
@@ -63,7 +63,7 @@ unspoken : List(Rule) -> List((Str, Str))
 unspoken(rules) -> (
   stated = Set.of_list(rules.map(|Rule(subject, neighbour, _)| (subject, neighbour)))
   everyone = guests(rules)
-  everyone.cross(everyone).filter(|pair| unheard(pair, stated))
+  product2(everyone, everyone).filter(|pair| unheard(pair, stated))
 )
 
 # A pair still owed a rule: two different guests, and no line saying how the
