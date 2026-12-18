@@ -217,6 +217,93 @@ fn only_unit_steps_can_skip_to_the_first_matching_byte() {
     }
 }
 
+/// A miss that passes every other argument on unchanged, or adds one to a
+/// single counter, skips to the first match. One that changes anything else,
+/// or does anything before calling again, is a plain loop.
+#[test]
+fn misses_that_only_pass_the_rest_on_skip_to_the_first_matching_byte() {
+    let source = r#"
+        after : (List(U8), Nat, Nat) -> Nat
+        after([], at, base) -> base * 1000 + at
+        after(['!', *rest], at, base) -> base * 1000 + at * 10 + rest.len()
+        after([_, *rest], at, base) -> after(MISS)
+        main!(host) -> (
+          text = host.stdin.read_to_end!().ok_or([])
+          host.println!("${after(text, 2, 3)} ${text.drop_while(|byte| byte != '!').len()}")
+          host.exit!(0)
+        )
+    "#;
+    let misses = [
+        ("rest, at, base", 2),
+        ("rest, at + 1, base", 2),
+        ("rest, at, base + 1", 2),
+        ("rest, at + 2, base", 1),
+        ("rest, at + 1, base + 1", 1),
+    ];
+    for (miss, searches) in misses {
+        let source = source.replace("MISS", miss);
+        assert_eq!(
+            Emitted::of(Stage::Claims, &source).count(Pattern::Find(Match::Equal)),
+            searches,
+            "{miss}"
+        );
+        let step = |name: &str, n: usize| {
+            [1, 2]
+                .into_iter()
+                .find(|by| miss.contains(&format!("{name} + {by}")))
+                .map_or(0, |by| by * n)
+        };
+        let program = Package::new("search", &source).compile();
+        for n in [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 65] {
+            let (at, base) = (2 + step("at", n), 3 + step("base", n));
+            let mut data = vec![b'x'; n];
+            let result = program.run(&data);
+            assert_eq!(result.status, 0);
+            assert_eq!(
+                result.written,
+                format!("{} 0\n", base * 1000 + at),
+                "{miss} {n}"
+            );
+            data.extend_from_slice(b"!more");
+            let result = program.run(&data);
+            assert_eq!(result.status, 0, "{miss} {n}");
+            assert_eq!(
+                result.written,
+                format!("{} 5\n", base * 1000 + at * 10 + 4),
+                "{miss} {n}"
+            );
+        }
+    }
+}
+
+/// A search that prints each miss stays a loop of single bytes.
+#[test]
+fn misses_with_effects_do_not_skip() {
+    let source = r#"
+        echo!(host, bytes) -> bytes is (
+          [] then {}
+          ['!', *_] then {}
+          [_, *rest] then (
+            host.print!(".")
+            echo!(host, rest)
+          )
+        )
+        main!(host) -> (
+          text = host.stdin.read_to_end!().ok_or([])
+          echo!(host, text)
+          host.exit!(0)
+        )
+    "#;
+    assert_eq!(
+        Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Equal)),
+        0
+    );
+    let program = Package::new("echo", source).compile();
+    let result = program.run(b"abc!de");
+    assert_eq!(result.status, 0);
+    assert_eq!(result.written, "...");
+}
+
 #[test]
 fn singleton_bytes_survive_validation_and_a_decimal_suffix() {
     let source = r#"

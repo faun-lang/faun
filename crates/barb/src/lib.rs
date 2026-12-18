@@ -107,6 +107,7 @@ pub use constant::{
 };
 pub(crate) use ranges::Assumed;
 
+pub use ascii::Search;
 pub(crate) use constant::Shape;
 pub use counting::{BitCount, Count, Counts};
 pub use destinations::{Containment, DestinationCall, DestinationResult, Reset};
