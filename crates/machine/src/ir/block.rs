@@ -19,6 +19,24 @@ pub enum Native {
     /// Copies and fills are selected, and comparisons and searches written
     /// out.
     Moves(Placement),
+    /// Copies, fills and searches are selected, and comparisons written out.
+    MovesAndSearches(Placement),
+}
+
+impl Native {
+    /// Where copies and fills go, if the target selects them.
+    #[must_use]
+    pub const fn moves(self) -> Option<Placement> {
+        match self {
+            Self::Nothing => None,
+            Self::Moves(placement) | Self::MovesAndSearches(placement) => Some(placement),
+        }
+    }
+
+    #[must_use]
+    pub const fn searches(self) -> bool {
+        matches!(self, Self::MovesAndSearches(_))
+    }
 }
 
 /// Where a copy or a fill whose count is not known to be short is placed.
@@ -61,7 +79,10 @@ pub(crate) fn expand_owned(
             panic!("three block operands")
         };
         let args = [first, second, third];
-        let short = if matches!(native, Native::Moves(_)) && block.writes() {
+        if native.searches() && matches!(block.kind, BlockKind::Find(_)) {
+            return None;
+        }
+        let short = if native.moves().is_some() && block.writes() {
             let Some(Convertible::Constant(bytes)) = p.convertible[block_count(block, args)] else {
                 return None;
             };

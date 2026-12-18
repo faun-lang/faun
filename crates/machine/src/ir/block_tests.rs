@@ -59,6 +59,29 @@ fn keeps_copies_and_fills_for_a_target_that_selects_them() {
 }
 
 #[test]
+fn keeps_searches_and_writes_out_comparisons_for_a_target_that_selects_searches() {
+    use super::block::BlockKind;
+    let words = Words::Anywhere { word_bits: 64 };
+    let native = Native::MovesAndSearches(Placement::Inline);
+    let expanded = expand_blocks(&blocks::checked(), native, words);
+    let kinds: Vec<_> = expanded
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Block { block, .. } => Some(block.kind),
+            _ => None,
+        })
+        .collect();
+    assert!(kinds.iter().any(|kind| matches!(kind, BlockKind::Find(_))));
+    assert!(
+        !kinds
+            .iter()
+            .any(|kind| matches!(kind, BlockKind::Difference | BlockKind::Equal))
+    );
+    assert_eq!(returned(&expanded, 64), BigUint::ZERO);
+}
+
+#[test]
 fn rejects_a_disjoint_copy_whose_runs_overlap() {
     use super::Class;
     use super::block::{Block, BlockKind, Overlap};
