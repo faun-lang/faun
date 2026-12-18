@@ -711,6 +711,76 @@ fn compares_operands_for_zero_difference() {
     }
 }
 
+/// `held - 1 - 1 == asked`, for `held` of `class`.
+fn twice_less(class: Class, number: u64, asked: u64) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let start = unknown(b, class, number);
+        let one = b.constant(class, 1);
+        let first = b.binary_at(class, Binary::Sub, start, one);
+        let twice = b.binary_at(class, Binary::Sub, first, one);
+        let asked = b.constant(class, asked);
+        let same = b.compare(Relation::Equal, twice, asked);
+        b.ret(&[same]);
+    });
+    p
+}
+
+const fn is_sub(op: &Op) -> bool {
+    matches!(
+        *op,
+        Op::Binary {
+            op: Binary::Sub,
+            ..
+        }
+    )
+}
+
+#[test]
+fn asks_of_a_number_before_what_is_taken_off() {
+    for value in [2u64, 3, 9] {
+        let held = settled(&twice_less(Class::Word, value, 1));
+        assert_eq!(count(&held, is_sub), 0, "{value}");
+        assert_eq!(
+            returns(&held),
+            BigUint::from(u8::from(value == 3)),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn keeps_a_difference_where_its_number_does_not_fit() {
+    // `held - 2 == 254` asks whether `held` is 256, which 0..255 never is.
+    let class = Class::fixed(8);
+    let held = settled(&twice_less(class, 255, 254));
+    assert_eq!(count(&held, is_sub), 2);
+    assert_eq!(returns(&held), BigUint::from(0u8));
+}
+
+#[test]
+fn asks_of_a_difference_something_else_reads() {
+    for value in [1u64, 4] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let start = unknown(b, Class::Word, value);
+            let one = b.constant(Class::Word, 1);
+            let less = b.binary_at(Class::Word, Binary::Sub, start, one);
+            let zero = b.constant(Class::Word, 0);
+            let none = b.compare(Relation::Equal, less, zero);
+            let both = b.binary(Binary::Add, less, none);
+            b.ret(&[both]);
+        });
+        let held = settled(&p);
+        let definitions = held.definitions();
+        let of_difference = |op: &Op| {
+            matches!(*op, Op::Compare { left, .. }
+                if definitions.op(left).as_ref().is_some_and(is_sub))
+        };
+        assert_eq!(count(&held, of_difference), 1, "{value}");
+    }
+}
+
 /// `3109 ∸ e`, for `e` known only to be in `2151..4196`, with the monus
 /// under `e < 3109` or not.
 fn exponent_difference(e: u64, guarded: bool) -> Program {
