@@ -442,6 +442,49 @@ fn steps_counts_two_continues_carry_in_place() {
     assert_eq!(shared::status(&program), 100);
 }
 
+/// How many of `cases` the exclusive or of two byte sums, `(a + b) ^ (c +
+/// d)`, gets wrong.
+fn mixed_sums(cases: &[[u64; 4]]) -> Program {
+    let byte = Class::fixed(8);
+    let (mut program, main) = Program::new("main");
+    let check = program.declare("mixed", &[byte, byte, byte, byte, byte], &[Class::Word]);
+    program.define(check, |b, args| {
+        let first = b.binary_at(byte, Binary::Add, args[0], args[1]);
+        let second = b.binary_at(byte, Binary::Add, args[2], args[3]);
+        let mixed = b.binary_at(byte, Binary::Xor, first, second);
+        let equal = b.compare(Relation::Equal, mixed, args[4]);
+        b.ret(&[equal]);
+    });
+    program.define(main, |b, _| {
+        let mut passed = b.constant(Class::Word, 0);
+        for case in cases {
+            let [w, x, y, z] = *case;
+            let expected = ((w + x) & 0xFF) ^ ((y + z) & 0xFF);
+            let args: Vec<ValueId> = [w, x, y, z, expected]
+                .into_iter()
+                .map(|number| b.constant(byte, number))
+                .collect();
+            let equal = b.call_one(check, &args);
+            passed = b.binary(Binary::Add, passed, equal);
+        }
+        let count = b.constant(Class::Word, u64::try_from(cases.len()).expect("a few"));
+        let failures = b.binary(Binary::Sub, count, passed);
+        b.ret(&[failures]);
+    });
+    program
+}
+
+#[test]
+fn starts_a_bitwise_operation_from_the_accumulator() {
+    // lda first; eor second, where the second sum is still in A
+    let reloaded = code(&mixed_sums(&[[1, 2, 3, 4]]))
+        .windows(4)
+        .any(|bytes| matches!(bytes, [0xA5, _, 0x45, _]));
+    assert!(!reloaded, "the second sum is not loaded again");
+    let program = mixed_sums(&[[1, 2, 3, 4], [200, 100, 255, 1], [0, 0, 0, 0]]);
+    assert_eq!(shared::status(&program), 0);
+}
+
 #[test]
 fn frame_spanning_pages_keeps_every_value() {
     let (mut program, main) = Program::new("main");
