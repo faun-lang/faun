@@ -661,6 +661,7 @@ fn only_a_clipped_walk_can_skip_the_second_exit() {
 #[derive(Clone, Copy, Debug)]
 enum Row {
     Plain(u64),
+    Interior(u16),
     Write,
     Read,
     Wrap,
@@ -695,9 +696,7 @@ fn guarded_row(width: u64, end: u64, kind: Row, word_bits: u16) -> Program {
                     let next = b.binary(Binary::Add, at, one);
                     let row = b.binary(Binary::Div, at, width);
                     let column = b.binary(Binary::Mod, at, width);
-                    let following = b.binary(Binary::Add, column, margin);
-                    let within = b.compare(Relation::Less, following, width);
-                    let edge = b.compare(Relation::Equal, within, zero);
+                    let edge = row_edge(b, kind, column, row, width, margin, class);
                     write_sum(b, address, edge, next, row, kind);
                     b.continue_(&[next]);
                 },
@@ -707,6 +706,37 @@ fn guarded_row(width: u64, end: u64, kind: Row, word_bits: u16) -> Program {
         b.ret(&[answer]);
     });
     p
+}
+
+fn row_edge(
+    b: &mut Builder,
+    kind: Row,
+    column: ValueId,
+    row: ValueId,
+    width: ValueId,
+    margin: ValueId,
+    class: Class,
+) -> ValueId {
+    let zero = b.constant(Class::Word, 0);
+    let column = match kind {
+        Row::Interior(bits) => b.convert(Class::fixed(bits), column),
+        _ => column,
+    };
+    let following = b.binary_at(class, Binary::Add, column, margin);
+    let mut within = b.compare(Relation::Less, following, width);
+    if matches!(kind, Row::Interior(_)) {
+        let one = b.constant(class, 1);
+        for coord in [row, column] {
+            let low = b.compare(Relation::Less, coord, one);
+            within = b.if_(
+                low,
+                &[Class::Word],
+                |b| b.yield_(&[zero]),
+                |b| b.yield_(&[within]),
+            )[0];
+        }
+    }
+    b.compare(Relation::Equal, within, zero)
 }
 
 fn write_sum(
@@ -745,22 +775,21 @@ fn write_sum(
 fn runs_stop_on_both_row_and_input_boundaries() {
     for width in [0, 1, 2, 3, 7] {
         for end in 0..=15 {
-            for kind in [
-                Row::Plain(1),
-                Row::Plain(2),
-                Row::Write,
-                Row::Read,
-                Row::Wrap,
+            for (kind, loops) in [
+                (Row::Plain(1), 2),
+                (Row::Plain(2), 2),
+                (Row::Interior(8), 2),
+                (Row::Interior(2), 1),
+                (Row::Write, 1),
+                (Row::Read, 1),
+                (Row::Wrap, 1),
             ] {
                 for word_bits in [32, 64] {
                     let p = guarded_row(width, end, kind, word_bits);
                     let value = counters(&p);
                     validate(&value).unwrap();
                     assert!(!value.ops.iter().any(|op| matches!(op, Op::Select { .. })));
-                    assert_eq!(
-                        carried(&value).len(),
-                        if matches!(kind, Row::Plain(_)) { 2 } else { 1 }
-                    );
+                    assert_eq!(carried(&value).len(), loops);
                     let run = |p: &Program| {
                         use super::evaluate::{Config, RejectHost, evaluate};
                         evaluate(
