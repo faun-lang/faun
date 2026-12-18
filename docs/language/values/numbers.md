@@ -202,6 +202,10 @@ in Faun. Rust's `div_euclid` and `rem_euclid` give Faun's results.
 
 ## History
 
+- **2026-12-15:** `U8.of_nat` through `U64.of_nat` were removed. They
+  wrapped, where an `of_` name promises an exact conversion. `wrap` took
+  their place, and `from_nat` stays the checked narrowing. `Nat` gained
+  `of_u8` through `of_u64`.
 - **2026-12-16:** a word's `wrap` took any value with a `to_nat`, which
   left out `Int`. It takes any value with a `to_int`, which `Nat`, `Int`,
   `Bool` and every word have, and `Int` gained `of_u8` through `of_u64`.

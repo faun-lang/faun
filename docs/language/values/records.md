@@ -273,6 +273,10 @@ could be added later if getters pile up.
 
 - **2026-11-18:** fields and tags are kept in name order, not the order
   first seen.
+- **2026-12-14:** an update whose copied value is a lambda's parameter came
+  to wait for the call the lambda is passed to, as a method call does. So
+  `xs.fold(box, |box, x| Box({n: box.n + x, *box}))` copied the record
+  inside the wrapper `Box`, as an update of a name of known type did.
 - **2026-12-16:** a declared type's fields follow its constructor. Before,
   any module could read a sealed type's fields and copy them with an
   update.
@@ -284,7 +288,9 @@ could be added later if getters pile up.
   a literal written in its call, and to pair its fields in name order, not
   the order written.
 - **2026-12-17:** an update stopped copying a wrapper's record, which it had
-  read through the wrapper.
+  read through the wrapper, so the update of 12-14 became an error. An
+  update copies only a record, and a wrapper's record is taken out with a
+  pattern and wrapped again.
 - **2026-12-17:** an unsigned field read on a value of unknown type came to
   mean a record, except inside a type's block, where it means the type's
   own field. Before, it was a bound that a record or a declared type with
