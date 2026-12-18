@@ -44,7 +44,8 @@ target/release/faun build --target aarch64-macos examples/hello.fn -o target/hel
 ## Testing on a Mac from elsewhere
 
 The shared conformance cases run what this target builds. On an Apple
-Silicon Mac they run it in place. Elsewhere, `FAUN_AARCH64_RUNNER` names a
+Silicon Mac they run it in place, as CI's `macos` job does, which also runs
+programs through the CLI with `cargo test -p faun --test macos`. Elsewhere, `FAUN_AARCH64_RUNNER` names a
 command that runs an image there, and `mac/run` copies it over ssh to the
 Mac that `FAUN_MAC` names:
 

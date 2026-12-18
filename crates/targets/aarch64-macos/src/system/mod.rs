@@ -67,7 +67,7 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("exit!", control::exit),
     ("grow", control::grow),
     ("argument_count!", control::argument_count),
-    ("argument_array", control::argument_array),
+    ("argument_byte!", control::argument_byte),
     ("socket!", checked::<97>),
     ("accept_from!", checked::<30>),
     ("control!", checked::<92>),
@@ -184,6 +184,28 @@ impl<'s, 'a> Builder<'s, 'a> {
             Opcode::Load,
             Some(result),
             &[address],
+            immediate,
+        );
+        result
+    }
+
+    /// The `width` at `base` plus `index` shifted up by `scale`.
+    fn load_indexed(&mut self, width: Width, base: VReg, index: VReg, scale: u8) -> VReg {
+        let bits = match width {
+            Width::Bits32 => 32,
+            _ => crate::WORD_BITS,
+        };
+        let result = self.selector.temporary(bits);
+        let immediate = Immediate::Memory {
+            width,
+            offset: Offset::Bytes(0),
+            scale,
+        };
+        self.selector.emit_vregs(
+            self.block,
+            Opcode::Load,
+            Some(result),
+            &[base, index],
             immediate,
         );
         result

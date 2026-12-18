@@ -17,7 +17,7 @@ use super::unify::{Scheme, free_variables, replaced, ty_embeds};
 use super::{
     Bound, CallMismatch, Checker, ComponentUse, FUNCTION_USE_NOTE, Finish, Marks, MethodImpl,
     MethodSource, NumeralOperation, PendingMethod, PendingNumeral, PendingTag, Places, Reach,
-    Reading, TagPosition, apply_signature, extra_arguments, missing_arguments,
+    TagPosition, apply_signature, extra_arguments, missing_arguments,
 };
 use super::{
     BoundMember, BoundSite, Defaulted, ExpressionSite, MethodCall, MethodName, ModuleSite,
@@ -66,7 +66,8 @@ enum TagResolution {
 }
 
 impl Checker<'_> {
-    /// A claimed word at a position whose type will decide its reading.
+    /// A word a declaration owns, whose position's type will choose among
+    /// its owners.
     pub(super) fn defer_tag(
         &mut self,
         module: ModuleId,
@@ -226,6 +227,7 @@ impl Checker<'_> {
             parent_requirement: None,
             numeral: None,
             origin: None,
+            block: self.work.block,
             defaulted: None,
             places,
             shown: self
@@ -292,6 +294,7 @@ impl Checker<'_> {
                 parent_requirement: self.work.resolving_requirement,
                 numeral: bound.numeral,
                 origin: bound.origin,
+                block: None,
                 defaulted: None,
                 places: None,
                 shown: self
@@ -419,10 +422,12 @@ impl Checker<'_> {
                 (Pass::Choosing, self.generic_variables(types, names))
             }
         };
-        self.resolve_constructors(marks, pass, &open)?;
         if matches!(finish, Finish::Binding) {
+            self.settle_known(marks, pass, &open)?;
+            self.settle_owned(marks, pass, &open)?;
             return self.finish_binding(marks);
         }
+        self.resolve_constructors(marks, pass, &open)?;
         if self.settle_bare(TagResolution::Default)? {
             self.settle_by(marks, pass, &open)?;
         }
@@ -444,38 +449,60 @@ impl Checker<'_> {
         self.settle_rest_flows()
     }
 
-    fn resolve_constructors(
+    /// Settle what unification and the joins already decide.
+    fn settle_known(
         &mut self,
         marks: Marks,
         pass: Pass,
         open: &HashSet<u32>,
     ) -> Result<(), PassError> {
-        // Resolve receivers and joins before choosing the only remaining
-        // constructor. Each choice can settle another tag's type.
         self.settle_by(marks, pass, open)?;
         // A way into a join whose type nothing decided answers the join's
-        // type, before anything takes a default.
+        // type.
         if self.resolve_join_inputs(marks, super::joins::JoinResolution::Flush)? {
             self.settle_by(marks, pass, open)?;
         }
-        // A word nothing decided takes its one declared reading, before a
-        // numeral does its default: `W(3)` builds a `W`, whatever `3` is.
-        // One at a time, since reading one may prove another's position a
-        // tag row.
+        Ok(())
+    }
+
+    /// A word one type owns, or a block's own word, whose position nothing
+    /// typed: that type's constructor, before a numeral takes its default,
+    /// so `W(3)` builds a `W` whatever `3` is. One at a time, since each can
+    /// type another's position.
+    fn settle_owned(
+        &mut self,
+        marks: Marks,
+        pass: Pass,
+        open: &HashSet<u32>,
+    ) -> Result<(), PassError> {
         while let Some(index) = (marks.tags..self.work.pending_tags.len()).find(|&index| {
             let pending = &self.work.pending_tags[index];
-            !pending.resolved && pending.dual.candidates.len() == 1
+            !pending.resolved && (pending.dual.home.is_some() || pending.dual.candidates.len() == 1)
         }) {
             let pending = self.work.pending_tags[index].clone();
             self.settle_nominal(&pending)?;
             self.work.pending_tags[index].resolved = true;
             self.settle_by(marks, pass, open)?;
         }
+        Ok(())
+    }
+
+    /// At the end of a definition, a word that several types own must have
+    /// had one of them chosen by its uses. A binding leaves the choice to
+    /// the rest of the definition.
+    fn resolve_constructors(
+        &mut self,
+        marks: Marks,
+        pass: Pass,
+        open: &HashSet<u32>,
+    ) -> Result<(), PassError> {
+        self.settle_known(marks, pass, open)?;
+        self.settle_owned(marks, pass, open)?;
         if let Some(pending) = self.work.pending_tags[marks.tags..]
             .iter()
             .find(|pending| !pending.resolved)
         {
-            return Err(self.ambiguous(pending));
+            return Err(self.undecided_word(pending));
         }
         Ok(())
     }
@@ -679,6 +706,8 @@ fn without_names(ty: Ty) -> Ty {
 mod methods;
 mod numerals;
 mod tags;
+
+pub(super) use tags::OWNED_WORDS_NOTE;
 
 /// Whether an inferred type holds a function anywhere, itself included.
 fn contains_function(ty: &Ty) -> bool {

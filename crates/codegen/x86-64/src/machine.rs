@@ -1176,7 +1176,9 @@ impl Assembler {
     }
 
     /// A copy immediately before a multiply can feed its source register
-    /// directly. A label can also reach the multiply with the copy skipped.
+    /// directly. A label can also reach the multiply with the copy skipped,
+    /// and `imul` cannot read an XMM register, where the allocator may keep
+    /// an integer.
     fn multiply_source(&mut self, dst: Reg, bits: u16) -> Reg {
         let insts = self.code.insts();
         let Some(&Inst::Move {
@@ -1191,6 +1193,7 @@ impl Assembler {
         if copied != dst
             || width != RegisterWidth::Word
             || bits <= 32
+            || src.is_xmm()
             || self.code.labelled_from(at + 1)
         {
             return dst;
@@ -2291,6 +2294,32 @@ mod tests {
                 Inst::MultiplyImmediate {
                     dst: Reg::Rax,
                     src: Reg::Rax,
+                    ..
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn multiply_keeps_a_copy_out_of_an_xmm_register() {
+        let mut builder = Assembler::default();
+        builder.mov_reg(Reg::Rsi, Reg::Xmm0, RegisterWidth::Word);
+        builder.push_imm8(72);
+        builder.pop(Reg::Rcx);
+        assert!(builder.fold_multiply_immediate(Reg::Rsi, Reg::Rcx, 64));
+        let program = builder.finish().unwrap();
+        assert!(matches!(
+            program.instructions(),
+            [
+                Inst::Move {
+                    dst: Reg::Rsi,
+                    src: Reg::Xmm0,
+                    ..
+                },
+                Inst::MultiplyImmediate {
+                    dst: Reg::Rsi,
+                    src: Reg::Rsi,
+                    immediate: 72,
                     ..
                 }
             ]

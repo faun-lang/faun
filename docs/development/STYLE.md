@@ -36,6 +36,11 @@ starts with `is_`, `has_` or `can_`. A conversion is named as
 `slots_per_frame`, not `n`, and not
 `the_number_of_slots_each_frame_is_given`.
 
+**Write whole words, not abbreviations.** `count`, not `cnt`;
+`position`, not `pos`. The few that std already has, such as `Str`, `len`,
+`cmp` and `dbg`, stay because they are typed constantly. Do not add new
+ones.
+
 **Use standard words**, in names as much as in prose:
 
 | Write                    | Not             |
@@ -249,8 +254,9 @@ read through a getter named like it, `count(c) -> c.count`, and called as
 without parentheses never calls a method
 ([methods](../language/forms/methods.md#type-blocks)). A copy with one
 field changed is `with_` and the
-field's name, `with_count(p, n) -> Permute({count: n, *p})`, which takes
-the place of the update `{count: n, *p}` outside the module. A getter or a
+field's name, `with_count(Permute(fields), n) -> Permute({count: n,
+*fields})`, which takes the record out of its wrapper with a pattern and
+wraps the update again, in the place of that update outside the module. A getter or a
 setter is written only where a caller needs it.
 
 ## Prefer composition to combined methods

@@ -34,29 +34,33 @@ builders.
   is `Point : [Point({x: Nat, y: Nat})]`, so `p.x` reads the field of
   either. A type of one constructor named otherwise, or of more than one
   field, is not a wrapper, and its value is taken apart by a pattern.
-- **A field read `r.name`** in an unsigned definition is a bound, met by
-  any value with the field: a record with any other fields, or a declared
-  type whose record has it, where the module that wrote the read sees that
-  type's fields. A method of that name never meets it
-  ([methods](../forms/methods.md#type-blocks)). So a module's own
-  `x_of(v) -> v.x` reads its sealed
-  type's `x` for any caller, and an importer's does not. A signature that
-  writes a record,
-  `{x: Nat, *}`, requires a record, so it does not accept a declared type.
-  A signature cannot yet write a bound on a field alone
-  ([types](../types.md)).
+- **A field read `v.name` reads a declared type's field where `v`'s type
+  is known to be that type.** Where it is not, `v` is a record: `x_of(v) ->
+  v.x` has the type `{x: a, *} -> a`, which a signature can write, and a
+  `Point` passed to it is rejected, with help to give `x_of` a signature
+  naming `Point`. No definition takes both a record and a declared type
+  with a field. A method of that name never answers a read
+  ([methods](../forms/methods.md#type-blocks)).
+- **Inside a type's block, the type's own names are its own.** A bare word
+  the type declares is its constructor ([tags](tags.md)), and a field read
+  of a value whose type is not known reads the type's field where the type
+  has one, so the getter `count(c) -> c.count` needs no signature. A read
+  of a field the type lacks is a record's, as outside the block. A record
+  passed where the block made the value its type is rejected:
+  `Counter.count({count: 3})` is a type error.
 - **An update `{x: e, *r}`** is `r` with `x` replaced. It adds no field
-  and changes no field's type. It builds a record, never a declared type,
-  since that would build the type without its constructor.
-- **An update may copy a wrapped record** whose fields it sees. Where `r`
-  is a `Scheduler : {queued: Nat, held: Nat}`, `{queued: q + 1, *r}` reads the
-  fields through the wrapper, as `r.queued` does, and is a plain record.
-  The program wraps it again, `Scheduler({queued: q + 1, *r})`, which costs
-  what `Scheduler(fields) = r` and an update of `fields` cost: a wrapper
-  nothing else reads is rebuilt in place. A name whose type is not known
-  where the update is written, such as a lambda's parameter in
-  `xs.fold(r, |r, x| Scheduler({queued: r.queued + x, *r}))`, waits for
-  the call to say what it is, and is a record if nothing does.
+  and changes no field's type. `r` is a record, and the update builds a
+  record, never a declared type, since that would build the type without
+  its constructor.
+- **An update does not copy a wrapper.** Where `r` is a `Scheduler :
+  {queued: Nat, held: Nat}`, `{queued: q + 1, *r}` is rejected, with help
+  to take the record out first: `Scheduler(fields) = r`, then
+  `Scheduler({queued: q + 1, *fields})`. A wrapper nothing else reads is
+  rebuilt in place. A name whose type is not known where the update is
+  written, such as a lambda's parameter in
+  `xs.fold(r, |r, x| {queued: r.queued + x, *r})`, is a record, since an
+  update copies nothing else; the call it is passed to is checked first,
+  so a wrapper there is rejected as one.
 - **An update's field may be a path.** `{a.b: e, *r}` is
   `{a: {b: e, *r.a}, *r}`, with `r` evaluated once. One update replaces a
   field whole or in part, never both. Paths are for updates only.
@@ -80,13 +84,26 @@ a record may derive `equals`, `to_str` and `hash_into`. It cannot derive
 
 ## Record builders
 
-A record literal passed alone to a function whose signature pairs two values
-of one shape, `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)`, is that function
+A record passed alone to a function whose signature pairs two values of one
+shape, `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)`, is that function
 applied a field at a time. `Result.map2({width: Nat.from_str(w), height:
 Nat.from_str(h)})` is `Ok` of a record of two numbers, or the first `Err`.
-Each field is evaluated once, in the order written. The `e` is fixed, as
-`Result`'s error type is. A builder needs two fields or more, and a function
-with a written signature.
+
+- **Any record of that shape builds**, written in place or not: with
+  `dims = {width: Nat.from_str(w), height: Nat.from_str(h)}`,
+  `Result.map2(dims)` is the same value. Each field is an `F` of the same
+  `e`, as each `Result` here has `Result`'s error type.
+- **Each field is evaluated once**, in the order written, as in any record.
+  The fields are then paired in name order, the order a record's text uses,
+  so of two `Err`s the one returned is the field's that comes first by
+  name, and a record held by a name builds what the record written in place
+  does.
+- **A builder needs two fields or more**, a record whose fields are known
+  where it is called, and a function with a written signature. A call of
+  one argument that has the shape and misses one of these is rejected as
+  a builder: it names the field of another shape, as in `` field `height` is
+  a `Nat`, not a `Result(_, e)` ``, or says the function needs a written
+  signature or the record another field.
 
 ## Rationale
 
@@ -164,16 +181,76 @@ a three-parameter function called with one record is otherwise always a
 type error. The cost is that the function must have a written signature,
 since the shape is read from it.
 
+### Why may a builder take any record, and why name order?
+
+A builder first accepted only a record literal written in its call, and
+paired the fields in the order written. Binding that literal to a name
+first, `dims = {…}`, then made `Result.map2(dims)` a bare error about the
+number of arguments, though the name and the literal hold the same record.
+A builder now reads the fields from the record's type, so any expression
+of a record works, and a mistake is reported as a builder's: the field of
+another shape, a missing signature, too few fields.
+
+A record's type has no written order, so a record held by a name can only
+be paired in name order, and the literal is paired the same way, so the
+two agree. The cost is that the order written no longer chooses which of
+two failing fields is reported, or the order in which a command line's
+help lists its options: both follow the names.
+
 ### Why not let a declared type pass where a record is written?
 
 `Point : {x: Nat, y: Nat}` declares a wrapper. A value of it is a `Point`,
 not a record, and an expected type checks an identity and converts
 nothing. Accepting a `Point` where `{x: Nat, *}` is written would use the
 expected type to remove a constructor, a conversion the language has
-nowhere else. An unsigned field read, `x_of(v) -> v.x`, already accepts
-both, where its module sees the type's fields. The cost is that a
-signature cannot yet say "anything with an `x`". The recourse is to leave
-that definition unsigned.
+nowhere else.
+
+### Why does an unsigned field read mean a record?
+
+An unsigned field read was once a bound that a record or a declared type
+with the field met, so `x_of(v) -> v.x` took both. No signature could
+write that type, so the most general type of such a definition was one a
+reader could not state, and the bound was judged by the module that wrote
+the read, to keep a sealed type's fields private. A function generic over
+"a record, or a type with a field `x`" is also a smell: a declared type is
+declared to be told apart from the records of its shape, and a helper that
+takes both erases the difference. Programs used it only for helpers whose
+callers passed one type.
+
+So the read means a record unless the type is known, and every inferred
+type is one a signature can write. Elm, PureScript and Gleam do the same:
+Elm's and PureScript's `.x` is a read of an extensible record, and
+Gleam's is a read of a known custom type, and none has a bound met by
+both. Roc's open record annotations, which let any record with more
+fields pass, were considered, and Faun's `*` already writes them. The
+cost is a
+signature on a helper that reads a declared type's fields, `x_of : Point
+-> _`, or the read moved to where the type is known.
+
+### Why does a type's block read its own fields?
+
+A getter, `count(c) -> c.count`, is the commonest method there is, and its
+receiver is the type whose block it is in. Read as a record, it would be a
+function of `{count: a, *}` that no `Counter` could call. The block already
+makes its own constructors win over other declarations of the same word,
+so its own fields winning over a record's is the same rule. A block's
+function that reads a field the type has on a value meant to be some other
+record is told so at its use, as a type error, never by a silent
+conversion. The cost is that a block's helper over plain records of the
+type's shape must say so in a signature.
+
+### Why does an update not copy a wrapper's record?
+
+An update once read through a wrapper, so `{queued: q + 1, *r}` of a
+`Scheduler` quietly took the constructor off and built a plain record. That
+is the conversion the answer above rejects for an expected type, done by
+the update's base instead, and a reader of the update could not see it.
+Written out, `Scheduler(fields) = r` shows where the wrapper comes off and
+`Scheduler({queued: q + 1, *fields})` where it goes back on, and an update
+of a name not yet known needs no rule of its own: it copies a record,
+because an update copies nothing else. A field read still reads through a
+wrapper, since it builds nothing. The cost is a line for each update of a
+wrapper.
 
 ### Why do fields follow the constructor?
 
@@ -203,6 +280,15 @@ could be added later if getters pile up.
   parameter, so `r.name` reads only a field.
 - **2026-12-17:** `T : [T({x: Nat})]` came to read its fields through,
   as `T : {x: Nat}` does, since the two are one declaration.
+- **2026-12-17:** a builder came to take any record of the shape, not only
+  a literal written in its call, and to pair its fields in name order, not
+  the order written.
+- **2026-12-17:** an update stopped copying a wrapper's record, which it had
+  read through the wrapper.
+- **2026-12-17:** an unsigned field read on a value of unknown type came to
+  mean a record, except inside a type's block, where it means the type's
+  own field. Before, it was a bound that a record or a declared type with
+  the field met, judged by the module that wrote the read.
 
 ## Related
 

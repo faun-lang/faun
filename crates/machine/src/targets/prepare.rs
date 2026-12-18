@@ -152,6 +152,7 @@ fn optimize(
     let merged = crate::ir::optimize_runtime(
         program,
         target.tuning().constant_division_bits,
+        target.tuning().software_division,
         target.word(),
         target.budget().transfers(),
         watch,
@@ -185,11 +186,12 @@ fn finalize(target: &(impl Target + ?Sized), prepared: Program, watch: Watch<'_>
     watch("remainders", &prepared);
     // A 16-bit machine decrements a count and tests it for zero in fewer
     // cycles than it compares two words: the NES `touch` kernel ran 11%
-    // more cycles with one counter.
+    // more cycles with one counter. Its loads take no index, so it carries
+    // the address an index reaches, even past a single base.
     let prepared = if target.word() >= 32 {
         crate::ir::counters_owned(prepared)
     } else {
-        prepared
+        crate::ir::carry_addresses(prepared)
     };
     watch("counters", &prepared);
     let prepared = crate::ir::rotate(&prepared);

@@ -129,7 +129,7 @@ pub(crate) use claims::insert as insert_claims;
 pub use claims::{elide as elide_claims, place as place_claims};
 pub use contract::{Contract, Effects, Frequency, Passing};
 pub use counters::counters;
-pub(crate) use counters::counters_owned;
+pub(crate) use counters::{carry_addresses, counters_owned};
 pub use data_layout::{FunctionReport, ListForm, MemoryEffect, Report, StorageSite};
 pub(crate) use fit::fit_if_needed;
 pub use fit::{Budget, fit};

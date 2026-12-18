@@ -196,22 +196,22 @@ const EXAMPLES: [&str; 10] = [
 /// read it from an empty write, and each is recorded past "an empty write",
 /// which leaves with that count.
 const SIZES: &[(&str, [usize; 3])] = &[
-    ("reading the count", [4608, 6129, 4157]),
-    ("an empty write", [206, 115, 250]),
+    ("reading the count", [4608, 3951, 4149]),
+    ("an empty write", [185, 64, 220]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
     // a rung's arm that leaves early now lies past the loop that builds the
     // list, too far for a short branch, and the count is a full word: the
     // guarded rungs and the count down are larger than when the count came
-    // straight from the host, most of all on the 6502.
+    // straight from the host.
     ("a constant", [127, 17, 36]),
-    ("the count", [8, 33, 16]),
-    ("the count and a constant", [16, 36, 19]),
-    ("the low bits of a sum", [16, 34, 19]),
-    ("the count under a guard", [24, 66, 26]),
-    ("the count and more", [32, 70, 29]),
-    ("a shared intermediate", [40, 78, 41]),
-    ("a count down", [72, 104, 97]),
+    ("the count", [8, 8, 16]),
+    ("the count and a constant", [16, 11, 19]),
+    ("the low bits of a sum", [16, 9, 19]),
+    ("the count under a guard", [24, 27, 26]),
+    ("the count and more", [32, 29, 29]),
+    ("a shared intermediate", [40, 37, 41]),
+    ("a count down", [72, 67, 97]),
     ("a greeting", [178, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
@@ -220,7 +220,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("recursion", [302, 260, 141]),
     // On x86-64, treating all caller-saved registers as clobbered
     // costs 20 bytes here even though this callee uses few of them.
-    ("values across a call", [233, 390, 168]),
+    ("values across a call", [233, 237, 168]),
     ("a global", [224, 118, 132]),
     ("a computed length", [236, 110, 152]),
     ("eight bits", [133, 49, 104]),
@@ -233,11 +233,11 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("two-and-two", [128, 17, 96]),
     ("double", [128, 17, 96]),
     ("leave", [128, 17, 96]),
-    ("bool", [6, 54, 16]),
-    ("nat", [20, 71, 23]),
-    ("width", [10, 42, 19]),
-    ("argc", [11, 48, 33]),
-    ("expressions", [14, 46, 26]),
+    ("bool", [5, 49, 16]),
+    ("nat", [20, 66, 21]),
+    ("width", [9, 37, 18]),
+    ("argc", [10, 43, 31]),
+    ("expressions", [13, 41, 24]),
     ("hello", [229, 190, 246]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.

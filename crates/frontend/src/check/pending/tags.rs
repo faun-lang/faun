@@ -1,9 +1,10 @@
 use super::{
-    Advised, Bound, BoundMember, BoundSite, Checker, HashSet, Marks, ModuleSite, Pass, PassError,
-    PendingTag, Reach, Reading, Symbol, TagPosition, TagResolution, Ty, TypePair, View, defect,
+    Advised, Bound, BoundMember, BoundSite, Checker, HashSet, Marks, ModuleId, ModuleSite, Pass,
+    PassError, PendingTag, Reach, Symbol, TagResolution, Ty, TypePair, View, defect, show,
     show_pair,
 };
 use crate::ast::Arrow;
+use crate::hir as h;
 
 use crate::check::cause::{Cause, Field};
 use crate::check::component_bounds::RequiredBound;
@@ -45,23 +46,9 @@ impl Checker<'_> {
                     && bound.reach == pending.reach
                     && self.env.infer.resolve(bound.owner) == owner
             };
-            // A field read keeps the module that wrote it, which decides
-            // whether a sealed type's field meets the bound.
-            let reader = pending.origin.unwrap_or(site).module;
-            let same_reader = |bound: &Bound| {
-                pending.reach != Reach::Bare
-                    || bound.origin.is_some_and(|origin| origin.module == reader)
-            };
             let found = bounds
                 .iter()
-                .position(|RequiredBound { bound, .. }| shares(bound) && same_reader(bound));
-            let read_elsewhere = bounds
-                .iter()
-                .find(|RequiredBound { bound, .. }| shares(bound))
-                .map(|RequiredBound { bound, .. }| bound.ty);
-            if let (None, Some(existing)) = (found, read_elsewhere) {
-                self.unify_at(pending.module, pending.span, &ty, &existing)?;
-            }
+                .position(|RequiredBound { bound, .. }| shares(bound));
             match found {
                 Some(at) => {
                     let RequiredBound { bound, sites } = &mut bounds[at];
@@ -132,8 +119,8 @@ impl Checker<'_> {
         }
     }
 
-    /// An expected row selects the structural tag; other expected types select
-    /// a declared constructor.
+    /// A word a declaration owns is a constructor, of the type its
+    /// position expects once that is known.
     pub(in crate::check) fn settle_tags(&mut self, start: usize) -> Result<bool, PassError> {
         let mut progress = self.settle_bare(TagResolution::Wait)?;
         for index in start..self.work.pending_tags.len() {
@@ -141,41 +128,10 @@ impl Checker<'_> {
                 continue;
             }
             let pending = self.work.pending_tags[index].clone();
-            match self.env.infer.resolve(pending.result).view() {
-                View::Var(_) => continue,
-                View::Variants(tags, _) => {
-                    if pending.position == TagPosition::Pattern
-                        && let Some(reason) =
-                            self.impossible_tag(pending.dual.spelling, pending.result)
-                    {
-                        let ty = pending.result;
-                        return Err(self.mismatch(pending.module, pending.span, &ty, &ty, &reason));
-                    }
-                    let fields = pending.fields.clone().unwrap_or_default();
-                    let fields = match tags
-                        .iter()
-                        .find(|(label, _)| *label == pending.dual.spelling)
-                    {
-                        Some((_, expected_type)) if expected_type.len() == fields.len() => {
-                            for (at, (field, expected_type)) in
-                                fields.iter().zip(expected_type.iter()).enumerate()
-                            {
-                                self.field_flows(&pending, at, field, expected_type)?;
-                            }
-                            expected_type.to_vec()
-                        }
-                        _ => fields,
-                    };
-                    let row = self.tag(pending.dual.spelling, fields);
-                    self.unify_at(pending.module, pending.span, &row, &pending.result)
-                        .map_err(|error| self.explain_recorded(error, pending.at(), None))?;
-                    self.work
-                        .checked
-                        .readings
-                        .insert(pending.dual.site, Reading::Tag(pending.dual.spelling));
-                }
-                _ => self.settle_nominal(&pending)?,
+            if matches!(self.env.infer.resolve(pending.result).view(), View::Var(_)) {
+                continue;
             }
+            self.settle_nominal(&pending)?;
             self.work.pending_tags[index].resolved = true;
             progress = true;
         }
@@ -238,11 +194,25 @@ impl Checker<'_> {
             );
             return Err(unimported.advise(PassError::at(pending.module, pending.span, message)));
         }
-        let chosen = match pending.dual.candidates.as_slice() {
-            [only] => *only,
-            candidates => {
+        if let View::Variants(..) = self.env.infer.resolve(pending.result).view() {
+            return Err(self.owned_in_row(pending));
+        }
+        let chosen = match (pending.dual.home, pending.dual.candidates.as_slice()) {
+            (None, [only]) => *only,
+            (home, candidates) => {
                 let Some(head) = head else {
-                    return Err(self.ambiguous(pending));
+                    return home
+                        .ok_or_else(|| self.undecided_word(pending))
+                        .and_then(|home| {
+                            self.settle_nominal(&PendingTag {
+                                dual: h::Dual {
+                                    candidates: vec![home],
+                                    home: None,
+                                    ..pending.dual.clone()
+                                },
+                                ..pending.clone()
+                            })
+                        });
                 };
                 *candidates
                     .iter()
@@ -340,10 +310,7 @@ impl Checker<'_> {
                 }
             }
         }
-        self.work
-            .checked
-            .readings
-            .insert(pending.dual.site, Reading::Constructor(chosen));
+        self.work.checked.chosen.insert(pending.dual.site, chosen);
         Ok(())
     }
 
@@ -359,20 +326,98 @@ impl Checker<'_> {
         }
     }
 
-    /// Report ambiguity only when several types claim the name and the expected
-    /// type cannot distinguish them.
-    pub(in crate::check) fn ambiguous(&self, pending: &PendingTag) -> PassError {
+    /// The constructors a word names here, as `Type.Word`.
+    fn readings(&self, pending: &PendingTag) -> Vec<String> {
         let word = self.symbols.text(pending.dual.spelling);
-        let readings: Vec<_> = pending
+        pending
+            .dual
+            .home
+            .as_ref()
+            .map_or(pending.dual.candidates.as_slice(), std::slice::from_ref)
+            .iter()
+            .filter_map(|candidate| self.constructor_owner(*candidate))
+            .map(|owner| format!("`{}.{word}`", self.symbols.spelling(owner)))
+            .collect()
+    }
+
+    /// A word several types own, which nothing in its definition chose
+    /// between.
+    pub(in crate::check) fn undecided_word(&self, pending: &PendingTag) -> PassError {
+        let word = self.symbols.text(pending.dual.spelling);
+        let readings = self.readings(pending).join(" or ");
+        PassError::at(
+            pending.module,
+            pending.span,
+            format!("`{word}` could be {readings}"),
+        )
+        .label("nothing in this definition decides which")
+        .note(format!(
+            "more than one type here has a constructor `{word}`"
+        ))
+        .help(format!(
+            "write {readings}, or give the definition a signature that names the type"
+        ))
+    }
+
+    /// A word a type owns, written where a row is expected.
+    fn owned_in_row(&self, pending: &PendingTag) -> PassError {
+        let word = self.symbols.text(pending.dual.spelling);
+        let readings = self.readings(pending).join(" or ");
+        let expected = show(self.env.infer.resolve(pending.result), &self.names);
+        let owners: Vec<_> = pending
             .dual
             .candidates
             .iter()
             .filter_map(|candidate| self.constructor_owner(*candidate))
-            .map(|owner| format!("`{}.{word}`", self.symbols.spelling(owner)))
             .collect();
-        let message = format!("constructor `{word}` is ambiguous here");
-        PassError::at(pending.module, pending.span, message)
-            .note("more than one type has it")
-            .help(format!("name the type: {}", readings.join(" or ")))
+        PassError::at(
+            pending.module,
+            pending.span,
+            format!("`{word}` is {readings} throughout this module, never a tag"),
+        )
+        .label(format!("a `{expected}` is expected here"))
+        .note(OWNED_WORDS_NOTE)
+        .help(self.owned_word_help(pending.module, pending.dual.spelling, &owners))
+    }
+
+    /// How a module that owns `word` through `owners` can write it as a tag.
+    pub(in crate::check) fn owned_word_help(
+        &self,
+        module: ModuleId,
+        word: Symbol,
+        owners: &[Symbol],
+    ) -> String {
+        let word = self.symbols.text(word);
+        let prelude = [self.prelude.bool_, self.prelude.order, self.prelude.result];
+        let declared = |owner: &Symbol| {
+            self.declaration(*owner)
+                .is_some_and(|data| data.module == module)
+        };
+        match owners {
+            [owner] if prelude.contains(owner) => format!(
+                "rename the tag: every module imports `{}.*`",
+                self.symbols.spelling(*owner)
+            ),
+            [owner] if declared(owner) => {
+                let owner = self.symbols.spelling(*owner);
+                format!(
+                    "rename the constructor, or, if `{owner}` has no methods, make it an alias of a row: `{owner} = [...]`"
+                )
+            }
+            _ => {
+                let owner = owners
+                    .iter()
+                    .find(|owner| !declared(owner))
+                    .or_else(|| owners.first())
+                    .map_or("", |owner| self.symbols.spelling(*owner));
+                format!(
+                    "rename the tag, or import `{owner}` without `.*` and write `{owner}.{word}` for the constructor"
+                )
+            }
+        }
     }
 }
+
+/// Why a word cannot be a tag in a module that owns it.
+pub(in crate::check) const OWNED_WORDS_NOTE: &str =
+    "a module's own constructors, and those it imports with `.*`, own their words throughout it";

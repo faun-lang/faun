@@ -889,7 +889,8 @@ impl Library {
         let mut loops = 0;
         let mut copies = 0;
         for part in parts {
-            let len = b.constant_value(part.len);
+            // A length can reach here narrowed to the one value it has.
+            let len = b.constant_through(part.len);
             if b.class(part.buffer).is_number() {
                 loops += usize::from(len != Some(1));
             } else if !len.is_some_and(|n| super::block::is_short(n, self.word_bits)) {

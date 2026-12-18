@@ -59,13 +59,6 @@ const NEVER_RETURNS_HELP: &str =
 
 const UNIT_BLOCK_NOTE: &str = "a block ending in a binding or an early-return line returns `{}`";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reading {
-    /// An undecided use defaults to its sole declared constructor.
-    Constructor(Symbol),
-    Tag(Symbol),
-}
-
 /// Dense site IDs allow a vector in place of a hash table.
 #[derive(Debug)]
 struct SiteMap<T> {
@@ -129,7 +122,8 @@ struct Facts {
     methods: HashMap<h::SiteId, Symbol>,
     projections: HashMap<h::SiteId, Symbol>,
     widenings: HashMap<h::SiteId, Ty>,
-    readings: HashMap<h::SiteId, Reading>,
+    /// The constructor each word several types own was chosen to be.
+    chosen: HashMap<h::SiteId, Symbol>,
     bound_sites: HashMap<h::SiteId, BoundMember>,
     deferred_numerals: SiteMap<crate::typed::Numeral>,
     /// These conversions wait until the numeral's type is known.
@@ -137,8 +131,10 @@ struct Facts {
     unshown: HashMap<h::SiteId, String>,
     unsigned_members: HashMap<(Symbol, Symbol), Symbol>,
     visible_owners: HashSet<VisibleOwner>,
+    builds: HashMap<h::SiteId, builders::Build>,
 }
 
+mod builders;
 mod cause;
 mod circular;
 mod comparison;
@@ -258,6 +254,10 @@ pub(crate) struct Environment {
     /// copy the fields of a wrapped record.
     #[serde(serialize_with = "crate::sorted::map")]
     record_wrappers: HashMap<Symbol, Symbol>,
+    /// Each function whose written signature pairs two values of one
+    /// shape, so a call with one record builds it a field at a time.
+    #[serde(serialize_with = "crate::sorted::set")]
+    pairings: HashSet<Symbol>,
     #[serde(serialize_with = "crate::sorted::map")]
     bounds: HashMap<Symbol, Vec<Bound>>,
     #[serde(serialize_with = "crate::sorted::maps")]
@@ -291,6 +291,7 @@ impl Environment {
             implementations.retain(|method| kept(&method.target));
         }
         self.bounds.retain(|name, _| kept(name));
+        self.pairings.retain(kept);
         self.variable_names.retain(|name, _| kept(name));
         self.partial.retain(|name, _| kept(name));
         self.defined.retain(|name, _| kept(name));
@@ -456,6 +457,9 @@ struct PendingMethod {
     parent_requirement: Option<usize>,
     numeral: Option<NumeralOperation>,
     origin: Option<ModuleSite>,
+    /// The type whose block the read is written in, whose own fields a read
+    /// of a value of no known type means.
+    block: Option<Symbol>,
     /// The numeral's default explains why the receiver lacks a member.
     defaulted: Option<Defaulted>,
     places: Option<Places>,
@@ -538,7 +542,9 @@ struct MethodCall {
     places: Option<Places>,
 }
 
+#[derive(Clone, Copy)]
 struct WrittenCall<'a> {
+    site: h::SiteId,
     span: super::ast::Span,
     head: &'a h::Expr,
     arguments: &'a [h::Expr],
@@ -825,6 +831,8 @@ struct InferenceWork<'a> {
     return_joins: Vec<Option<usize>>,
     /// The signature of the definition being checked.
     signature: Option<&'a h::SignatureDecl>,
+    /// The type whose block holds the definition being checked.
+    block: Option<Symbol>,
     causes: HashMap<ModuleSite, Cause>,
     clause_marks: Option<Marks>,
     prefixes: HashMap<h::SiteId, precedence::Prefix>,
@@ -842,6 +850,8 @@ struct InferenceWork<'a> {
     /// Members left waiting on a held value's types, settled once every
     /// definition is checked.
     held_methods: Vec<usize>,
+    /// Record builders, by the site of their call.
+    builds: Vec<(h::SiteId, builders::Build)>,
     checked: Facts,
 }
 

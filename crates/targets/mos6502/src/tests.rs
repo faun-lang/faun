@@ -175,6 +175,50 @@ fn halved_sum_reads_operands_where_shifted() {
     assert_eq!(shared::status(&program), 15);
 }
 
+/// `count + left < count ⊕ right`, the right worked out last and so left
+/// in A: the comparison reads A against the left sum's byte, with no load
+/// of it over the right, and answers below, equal and above right. The one
+/// argument is the program's name.
+#[test]
+fn compares_back_against_the_byte_in_a() {
+    let (add, xor) = (Binary::Add, Binary::Xor);
+    for (left, (by, right), status) in [(4, (add, 8), 1), (7, (xor, 9), 2), (8, (add, 4), 2)] {
+        let (mut program, main) = Program::new("main");
+        let argument_count = faun_machine::programs::declare_argument_count(&mut program);
+        let exit = TARGET.routines().declare(&mut program, "exit!");
+        program.define(main, |b, _| {
+            let count = b.call_one(argument_count, &[]);
+            let count = b.convert(Class::fixed(8), count);
+            let byte = Class::fixed(8);
+            let left = b.constant(byte, left);
+            let left = b.binary_at(byte, Binary::Add, count, left);
+            let right = b.constant(byte, right);
+            let right = b.binary_at(byte, by, count, right);
+            let below = b.compare(Relation::Less, left, right);
+            let status = b.if_(
+                below,
+                &[Class::Word],
+                |b| {
+                    let one = b.constant(Class::Word, 1);
+                    b.yield_(&[one]);
+                },
+                |b| {
+                    let two = b.constant(Class::Word, 2);
+                    b.yield_(&[two]);
+                },
+            )[0];
+            b.call(exit, &[status]);
+        });
+        let code = code(&program);
+        assert!(
+            code.windows(5)
+                .any(|bytes| matches!(bytes, [0xC5, _, 0xF0, _, 0xB0] | [0xC5, _, 0x90, _, 0xF0])),
+            "{left} < {right} should compare A with the left byte"
+        );
+        assert_eq!(shared::status(&program), status, "{left} < {right}");
+    }
+}
+
 #[test]
 fn byte_arm_result_in_pair_read_in_full() {
     use faun_machine::ir::Direction;
@@ -623,4 +667,47 @@ fn rejects_acyclic_frames_too_deep_for_memory() {
     assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
     let result = chain_result(LINKS, KEPT);
     assert_eq!(status, Some(i32::from(result.to_le_bytes()[0])));
+}
+
+/// Whether any code reaches a slot through the frame pointer.
+fn reaches_through_frame_pointer(image: &[u8]) -> bool {
+    // lda (FP),y and sta (FP),y.
+    image
+        .windows(2)
+        .any(|pair| pair == [0xB1, crate::FP] || pair == [0x91, crate::FP])
+}
+
+/// A function that never calls itself keeps what a call outlives at a fixed
+/// address in the zero page, past its callers' frames, while one that does,
+/// or whose frame does not fit there, keeps it on the stack.
+#[test]
+fn fixes_frames_that_never_recur() {
+    for (links, kept, fixed) in [(4, 4, true), (2, 80, false)] {
+        let program = chain(links, kept, 0);
+        let image = TARGET.compile_machine_ir(&program).expect("a chain");
+        assert_eq!(
+            reaches_through_frame_pointer(&image),
+            !fixed,
+            "{links} links keeping {kept}"
+        );
+        let Run {
+            status,
+            stdout,
+            stderr,
+        } = run_reporting(&program);
+        assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
+        let result = chain_result(links, kept);
+        assert_eq!(status, Some(i32::from(result.to_le_bytes()[0])));
+    }
+    let (mut program, main) = Program::new("main");
+    let down = define_countdown(&mut program, 4);
+    program.define(main, |b, _| {
+        let three = b.constant(Class::Word, 3);
+        let result = b.call(down, &[three]);
+        b.ret(&result);
+    });
+    let image = TARGET.compile_machine_ir(&program).expect("a countdown");
+    assert!(reaches_through_frame_pointer(&image), "a recursive call");
+    // 3 + 2 + 1, times 1 + 2 + 3 + 4.
+    assert_eq!(run_reporting(&program).status, Some(60));
 }

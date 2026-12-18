@@ -11,10 +11,9 @@
 
 use super::members::{Undischarged, equate_implementation};
 use super::{
-    Defect, Equations, InferredBound, InferredScheme, NumeralOperation, SchemeInstance,
-    Specializer, Symbol, Ty, Type, View, h,
+    Equations, InferredBound, InferredScheme, NumeralOperation, SchemeInstance, Specializer,
+    Symbol, Ty, View,
 };
-use crate::check::Reach;
 use rustc_hash::FxHashSet as HashSet;
 
 /// The bounds of implementations can require each other without end.
@@ -53,15 +52,14 @@ impl Specializer<'_> {
         solver.solve()
     }
 
-    fn apply(&self, bound: &InferredBound, equations: &mut Equations) -> Result<Applied, Defect> {
+    fn apply(&self, bound: &InferredBound, equations: &mut Equations) -> Applied {
         let owner = equations.resolve(bound.owner);
         let View::Function(_, result) = bound.ty.view() else {
-            return Ok(Applied::Agrees(Vec::new()));
+            return Applied::Agrees(Vec::new());
         };
-        let agrees = match self.known_member(owner, bound)? {
-            KnownMember::Undetermined => return Ok(Applied::Undetermined),
+        let agrees = match self.known_member(owner, bound) {
+            KnownMember::Undetermined => return Applied::Undetermined,
             KnownMember::Missing => false,
-            KnownMember::Field(field) => equations.equate(result, field),
             KnownMember::Structural => {
                 let structural = self.structural_type(bound.member, owner, result);
                 equations.equate(bound.ty, structural)
@@ -75,20 +73,20 @@ impl Specializer<'_> {
                         ty: equations.instantiate(&mut instance, bound.ty),
                         ..bound.clone()
                     });
-                    return Ok(Applied::Agrees(required.collect()));
+                    return Applied::Agrees(required.collect());
                 }
                 false
             }
         };
-        Ok(if agrees {
+        if agrees {
             Applied::Agrees(Vec::new())
         } else {
             Applied::Contradicts
-        })
+        }
     }
 
     /// The member `bound` requires of `owner`, whose arguments may be unknown.
-    fn known_member(&self, owner: Ty, bound: &InferredBound) -> Result<KnownMember<'_>, Defect> {
+    fn known_member(&self, owner: Ty, bound: &InferredBound) -> KnownMember<'_> {
         let structural = |is_structural| {
             if is_structural {
                 KnownMember::Structural
@@ -96,37 +94,14 @@ impl Specializer<'_> {
                 KnownMember::Missing
             }
         };
-        // A bare read is met by a field and never by a method.
-        let structural = |is_structural| structural(is_structural && bound.reach != Reach::Bare);
-        Ok(match owner.view() {
-            View::Var(_) | View::Rigid(_) => KnownMember::Undetermined,
+        match owner.view() {
+            // An open record's other fields are the caller's.
+            View::Var(_) | View::Rigid(_) | View::Record(_, Some(_)) => KnownMember::Undetermined,
             View::Function(..) => KnownMember::Missing,
-            View::Tuple(_) => structural(self.is_product_member(bound.member)),
+            View::Tuple(_) | View::Record(_, None) => {
+                structural(self.is_product_member(bound.member))
+            }
             View::Variants(..) => structural(self.is_row_member(bound.member)),
-            View::Record(fields, tail) => {
-                let field = fields.iter().find(|(name, _)| *name == bound.member);
-                match field.filter(|_| bound.reach == Reach::Bare) {
-                    Some((_, field)) => KnownMember::Field(*field),
-                    None if tail.is_some() => KnownMember::Undetermined,
-                    None => structural(self.is_product_member(bound.member)),
-                }
-            }
-            View::Named(name, arguments)
-                if bound.reach == Reach::Bare
-                    && let Some(field) = self.wrapped_field(name, bound.member) =>
-            {
-                let field = match field {
-                    WrappedField::Parameter(index) => arguments.get(index).copied(),
-                    WrappedField::Built => self
-                        .concrete(owner)
-                        .map(|owner| self.field_type(owner, bound.member))
-                        .transpose()?
-                        .flatten()
-                        .map(Type::to_checked),
-                };
-                field.map_or(KnownMember::Undetermined, KnownMember::Field)
-            }
-            View::Named(..) if bound.reach == Reach::Bare => KnownMember::Missing,
             View::Named(name, _) => self
                 .members
                 .get(&(name, bound.member))
@@ -134,20 +109,7 @@ impl Specializer<'_> {
                 .map_or(KnownMember::Missing, |method| {
                     KnownMember::Method(&method.scheme)
                 }),
-        })
-    }
-
-    fn wrapped_field(&self, owner: Symbol, field: Symbol) -> Option<WrappedField> {
-        let data = self.data.get(&owner)?;
-        let h::Type::Record(fields, _) = &data.wrapper.as_ref()?.field else {
-            return None;
-        };
-        let (_, ty) = fields.iter().find(|(name, _)| *name == field)?;
-        let parameter = data
-            .parameters
-            .iter()
-            .position(|parameter| *ty == h::Type::Variable(*parameter));
-        Some(parameter.map_or(WrappedField::Built, WrappedField::Parameter))
+        }
     }
 
     /// The types `bound`'s owner can have if a numeral requires it, the
@@ -177,14 +139,7 @@ enum Applied {
     Undetermined,
 }
 
-enum WrappedField {
-    /// The type argument at this index.
-    Parameter(usize),
-    Built,
-}
-
 enum KnownMember<'a> {
-    Field(Ty),
     Structural,
     Method(&'a InferredScheme),
     Missing,
@@ -227,7 +182,7 @@ impl<'b> Solver<'_, '_, 'b> {
     fn solve(mut self) -> Result<Equations, Undischarged<'b>> {
         loop {
             self.meet_known()?;
-            let choices = self.choices()?;
+            let choices = self.choices();
             if choices.is_empty() {
                 break;
             }
@@ -269,7 +224,7 @@ impl<'b> Solver<'_, '_, 'b> {
         if self.met.contains(&met) {
             return Ok(true);
         }
-        let required = match self.specializer.apply(bound, &mut self.equations)? {
+        let required = match self.specializer.apply(bound, &mut self.equations) {
             Applied::Undetermined => return Ok(false),
             Applied::Agrees(required) if self.met.len() < MAX_MET_BOUNDS => required,
             Applied::Agrees(_) | Applied::Contradicts => {
@@ -287,13 +242,13 @@ impl<'b> Solver<'_, '_, 'b> {
 
     /// The types that the bounds determine, or every default if they
     /// determine none.
-    fn choices(&mut self) -> Result<Vec<Choice>, Defect> {
+    fn choices(&mut self) -> Vec<Choice> {
         let mut determined = Vec::new();
         let mut defaults = Vec::new();
         for (numeral, types) in self.numerals() {
             let mut fitting = Vec::new();
             for &ty in &types {
-                if self.fits(numeral, ty)? {
+                if self.fits(numeral, ty) {
                     fitting.push(ty);
                 }
             }
@@ -302,11 +257,11 @@ impl<'b> Solver<'_, '_, 'b> {
             }
             defaults.extend(types.first().map(|&ty| Choice { numeral, ty }));
         }
-        Ok(if determined.is_empty() {
+        if determined.is_empty() {
             defaults
         } else {
             determined
-        })
+        }
     }
 
     /// Each undetermined numeral with the types it can have.
@@ -326,7 +281,7 @@ impl<'b> Solver<'_, '_, 'b> {
     }
 
     /// Whether every bound on `numeral` allows `ty`.
-    fn fits(&mut self, numeral: Ty, ty: Ty) -> Result<bool, Defect> {
+    fn fits(&mut self, numeral: Ty, ty: Ty) -> bool {
         let Self {
             specializer,
             equations,
@@ -340,12 +295,9 @@ impl<'b> Solver<'_, '_, 'b> {
             .collect();
         equations.probe(|trial| {
             trial.equate(numeral, ty);
-            for bound in bounds {
-                if matches!(specializer.apply(bound, trial)?, Applied::Contradicts) {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
+            bounds
+                .into_iter()
+                .all(|bound| !matches!(specializer.apply(bound, trial), Applied::Contradicts))
         })
     }
 }

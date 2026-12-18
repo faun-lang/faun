@@ -7,7 +7,8 @@ pub(super) fn count(site: &mut Site) {
     site.argument_count();
 }
 
-/// Where the arguments' addresses are, which the program kept as it started.
-pub(super) fn array(site: &mut Site) {
-    site.argument_array();
+/// The byte at the second operand's place in the argument at the first's,
+/// through the addresses the program kept as it started.
+pub(super) fn byte(site: &mut Site) {
+    site.argument_byte();
 }

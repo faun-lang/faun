@@ -657,7 +657,7 @@ const SEALED_COUNTER: &str = "Counter : {count: Nat, step: Nat}.(\n\
     \n\
     count_of(counter) -> counter.count\n\
     reset : Counter -> Counter\n\
-    reset(counter) -> Counter({count: 0, *counter})\n\
+    reset(Counter(fields)) -> Counter({count: 0, *fields})\n\
     )\n";
 
 /// Whether a program whose `counter` module ends in `counter` and whose
@@ -681,10 +681,9 @@ fn reads_and_copies_fields_of_a_type_exported_with_its_constructors() {
          count : Counter -> Nat\n\
          count(counter) -> counter.count\n\
          copied : Counter -> {count: Nat, step: Nat}\n\
-         copied(counter) -> {count: 1, *counter}\n\
-         read(value) -> value.step\n\
+         copied(Counter(fields)) -> {count: 1, *fields}\n\
          step : Counter -> Nat\n\
-         step(counter) -> read(counter)\n",
+         step(counter) -> counter.step\n",
     ));
 }
 
@@ -695,7 +694,7 @@ fn reads_and_copies_fields_of_a_sealed_type_inside_its_module() {
          step : Counter -> Nat\n\
          step(counter) -> counter.step\n\
          copied : Counter -> {{count: Nat, step: Nat}}\n\
-         copied(counter) -> {{count: 1, *counter}}\n"
+         copied(Counter(fields)) -> {{count: 1, *fields}}\n"
     );
     assert!(checks_with_counter(&counter, "import counter {Counter}\n"));
 }
