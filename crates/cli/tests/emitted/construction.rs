@@ -2016,7 +2016,7 @@ fn three_mapped_outputs_reduce_without_building_the_lists() {
         app(input) -> (
           (a, b, c) = channels(input.stdin.len())
           a.sum() + b.sum() + c.sum()
-        ).to_str()
+        ).inspect()
 
         main!(host) -> host.run_stdin!(app)
     ";
@@ -2040,8 +2040,8 @@ fn overwrite_skips_only_unchanged_items_of_a_matching_input() {
           m = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
           src = List.range(n).map(F64.round_of_nat)
           dst = List.range(m).map(|i| if i < 2 then 42.0 else src.get(i).ok_or(99.0))
-          host.println!(dst.get(0).ok_or(0.0).to_str())
-          host.println!(dst.to_str())
+          host.println!(dst.get(0).ok_or(0.0).inspect())
+          host.println!(dst.inspect())
           host.exit!(0)
         )
     ";
