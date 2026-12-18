@@ -2516,3 +2516,57 @@ fn keeps_a_count_by_two_a_word() {
     let p = counted(200, not_zero, by(Binary::Sub, 2));
     assert!(super::branch_bounds::narrow_branches(&p, None).is_none());
 }
+
+/// Bytes `0x34, 0x12` read one at a time and joined little-endian, with a
+/// store of `stored` between the two reads when it is `Some`.
+fn joined_bytes(stored: Option<u64>) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let table = b.data(&[0x34, 0x12]);
+        let at = b.address_of(table);
+        let low = b.load_as(super::Width::Byte, at, super::Offset::Bytes(0), byte);
+        if let Some(stored) = stored {
+            let value = b.constant(byte, stored);
+            b.store(super::Width::Byte, at, super::Offset::Bytes(1), value);
+        }
+        let high = b.load_as(super::Width::Byte, at, super::Offset::Bytes(1), byte);
+        let wide = Class::Bounded(Bounds {
+            low: 0,
+            high: Some(0xFF00),
+        });
+        let shifted = b.shift(wide, super::Direction::Up, high, 8);
+        let word = Class::Bounded(Bounds {
+            low: 0,
+            high: Some(0xFFFF),
+        });
+        let joined = b.binary_at(word, Binary::Or, low, shifted);
+        b.ret(&[joined]);
+    });
+    p
+}
+
+/// Two adjacent bytes joined little-endian are one 16-bit read, and the
+/// bytes' reads go.
+#[test]
+fn reads_two_joined_bytes_as_a_word() {
+    let p = joined_bytes(None);
+    let joined = super::join_loads(&p).expect("a joined read");
+    assert_eq!(returns(&joined), BigUint::from(0x1234_u32));
+    let joined = super::prune::prune(&joined);
+    let reads: Vec<super::Width> = joined
+        .walk(joined.function(joined.entry()).body().expect("a body"))
+        .filter_map(|(op, _)| match *op {
+            Op::Load { width, .. } => Some(width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads, [super::Width::Bits16]);
+}
+
+/// A store between the two reads may change the second byte, so they stay
+/// two reads.
+#[test]
+fn keeps_bytes_a_store_comes_between() {
+    assert!(super::join_loads(&joined_bytes(Some(0x56))).is_none());
+}
