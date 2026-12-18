@@ -144,6 +144,42 @@ fn answers_a_tag_both_arms_agree_on() {
     assert_eq!(returns(&held), BigUint::from(20u8));
 }
 
+/// A count of three, or zero where it equals `ruled`, then asked whether it
+/// is zero: the arm that yields the count lies where the count was found
+/// not to be `ruled`.
+fn ruled_out(ruled: u64) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let count = opaque(b, 3);
+        let ruled = b.constant(Class::Word, ruled);
+        let is_ruled = b.compare(Relation::Equal, count, ruled);
+        let zero = b.constant(Class::Word, 0);
+        let kept = b.if_(
+            is_ruled,
+            &[Class::Word],
+            |b| b.yield_(&[zero]),
+            |b| b.yield_(&[count]),
+        )[0];
+        let asks = b.compare(Relation::Equal, kept, zero);
+        let answer = arms(b, asks);
+        b.ret(&[answer]);
+    });
+    p
+}
+
+/// The arm yielding the count lies where it was found not to be zero, so
+/// the later test is decided there: one branch, not two.
+#[test]
+fn answers_a_test_an_enclosing_branch_decided() {
+    let held = settled(&ruled_out(0));
+    assert_eq!(count(&held, is_if), 1, "one branch, not two");
+    assert_eq!(returns(&held), BigUint::from(20u8));
+    // Found not to be five, the count may still be zero.
+    let held = settled(&ruled_out(5));
+    assert_eq!(count(&held, is_if), 2, "the count is asked again");
+    assert_eq!(returns(&held), BigUint::from(20u8));
+}
+
 /// Another user of the tag still needs it after the branch rewrite.
 #[test]
 fn keeps_comparison_tag_with_other_uses() {
