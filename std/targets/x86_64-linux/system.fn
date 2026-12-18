@@ -17,6 +17,18 @@ Handle : [Handle(U32)].(
   close! : Handle => Nat
   bind! : (Handle, List(U8)) => Nat
   listen! : (Handle, Nat) => Nat
+  # A directory's entries, as `getdents64` lays them out, from where it
+  # read last.
+  read_directory! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  # Where the next read starts, from a place `lseek` names.
+  seek! : (Handle, Nat, Nat) => Nat
+  # A `struct stat` of a name in the directory, read with `fstatat` and
+  # its flags. The kernel writes all 144 bytes of one, so the room must be
+  # that.
+  status! : (Handle, List(U8), Nat, Nat) => (List(U8), Nat)
+  # A name opened beneath the directory with the flags, as `open!` opens
+  # one beneath where the program runs.
+  open_in! : (Handle, List(U8), Nat) => Nat
 )
 
 # One of the streams a program starts with, which it never closes.
