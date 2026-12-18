@@ -15,8 +15,7 @@ Listen : [Listen].(
   # once wants.
   bind! : (Listen, Address) => Result(TcpListener, BindError)
   bind!(_, address) -> (
-    opened = open_socket!(address)
-    bound!(address, opened)
+    bound!(address, open_socket!(address))
   )
 )
 
@@ -61,16 +60,14 @@ TcpListener : [TcpListener(Handle, Watched)].(
 
 closing! : Handle => Result({}, CloseError)
 closing!(handle) -> (
-  closed = handle.close!()
-  outcome(closed).map_ok(|_| {}).map_err(close_error)
+  outcome(handle.close!()).map_ok(|_| {}).map_err(close_error)
 )
 
 # The next connection, or an error, asking again where a connection was given
 # up before it was taken or a signal came first.
 accepting! : Handle => Result(TcpStream, AcceptError)
 accepting!(socket) -> (
-  accepted = accept!(socket)
-  taken!(socket, accepted)
+  taken!(socket, accept!(socket))
 )
 
 taken! : (Handle, Result(Handle, Nat)) => Result(TcpStream, AcceptError)
@@ -93,8 +90,7 @@ TcpStream : [TcpStream(Handle, Watched)].(
   # `WouldWait` where the connection is watched: how many went.
   send! : (TcpStream, List(U8)) => Result(Nat, SendError)
   send!(TcpStream(socket, _), bytes) -> (
-    went = socket.write!(bytes)
-    outcome(went).map_err(send_error)
+    outcome(socket.write!(bytes)).map_err(send_error)
   )
 
   # All of `bytes`.
@@ -145,8 +141,7 @@ Watcher : [Watcher(Handle)].(
   # what this returns is closed.
   watch_stops! : (Watcher, Signals) => Result(Stops, WatchError)
   watch_stops!(Watcher(watcher), _) -> (
-    caught = catch_stops!(watcher)
-    caught.map_err(|code| Other(code))
+    catch_stops!(watcher).map_err(|code| Other(code))
   )
 
   # What changed, waiting `timeout` at most for something.
@@ -160,8 +155,7 @@ Watcher : [Watcher(Handle)].(
 
 start_watcher! : {} => Result(Watcher, WatchError)
 start_watcher!(_) -> (
-  opened = open_watcher!({})
-  opened_watcher(opened)
+  opened_watcher(open_watcher!({}))
 )
 
 opened_watcher : Result(Handle, Nat) -> Result(Watcher, WatchError)

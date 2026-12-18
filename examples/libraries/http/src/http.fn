@@ -383,16 +383,14 @@ Step : [Listening, Reading(List(U8)), Writing(List(U8), Bool, List(U8)), Stoppin
 serve! : (Host, Address, s, (s, Request) => (s, Response)) => (s, U8)
 serve!(host, address, app, route!) -> (
   bound = host.listen.bind!(address)
-  polling = Poller.open!(host)
-  started!(host, (bound, polling), app, route!)
+  started!(host, (bound, Poller.open!(host)), app, route!)
 )
 
 started! : (Host, (Result(TcpListener, BindError), Result(Poller(Step), WatchError)), s, (s, Request) => (s, Response)) => (s, U8)
 started!(host, (Ok(listener), Ok(poller)), app, route!) -> (
   watching = poller.add!(Accept(listener, Listening))
   guarded = watching.add!(Interrupt(host.signals, Stopping))
-  looped = loop!(Running(guarded, app), route!)
-  looped
+  loop!(Running(guarded, app), route!)
 )
 started!(host, (Ok(listener), Err(error)), app, _) -> (
   _ = listener.close!()
@@ -418,8 +416,7 @@ Turn(app) : [Running(Poller(Step), app), Stopped(app, U8)]
 loop! : (Turn(s), (s, Request) => (s, Response)) => (s, U8)
 loop!(Stopped(app, status), _) -> (app, status)
 loop!(Running(poller, app), route!) -> (
-  event = poller.wait!()
-  next = handled!(event, app, route!)
+  next = handled!(poller.wait!(), app, route!)
   loop!(next, route!)
 )
 
@@ -434,12 +431,10 @@ handled!(Fired(poller, Interrupted(_, _)), app, _) -> (
 )
 handled!(Fired(poller, Accepted(listener, Ok(stream), _)), app, route!) -> (
   again = poller.add!(Accept(listener, Listening))
-  reading = again.add!(Receive(stream, read_size, idle, Reading([])))
-  Running(reading, app)
+  Running(again.add!(Receive(stream, read_size, idle, Reading([]))), app)
 )
 handled!(Fired(poller, Accepted(listener, Err(_), _)), app, route!) -> (
-  again = poller.add!(Accept(listener, Listening))
-  Running(again, app)
+  Running(poller.add!(Accept(listener, Listening)), app)
 )
 handled!(Fired(poller, Received(stream, Ok(Data(bytes)), Reading(before))), app, route!) ->
   answer!(poller, stream, before.concat(bytes), app, route!)
@@ -462,13 +457,11 @@ answer!(poller, stream, bytes, app, route!) -> responded!(poller, stream, parse(
 
 responded! : (Poller(Step), TcpStream, Parsed, (List(U8), s), (s, Request) => (s, Response)) => Turn(s)
 responded!(poller, stream, Incomplete, (bytes, app), route!) -> (
-  reading = poller.add!(Receive(stream, read_size, idle, Reading(bytes)))
-  Running(reading, app)
+  Running(poller.add!(Receive(stream, read_size, idle, Reading(bytes))), app)
 )
 responded!(poller, stream, Malformed, (_, app), route!) -> (
   refused = encode({status: 400, headers: [], body: "bad request\n".to_utf8()}, False)
-  writing = poller.add!(Send(stream, refused, idle, Writing(refused, False, [])))
-  Running(writing, app)
+  Running(poller.add!(Send(stream, refused, idle, Writing(refused, False, []))), app)
 )
 responded!(poller, stream, Complete(request, after), (_, app), route!) -> (
   (next, response) = route!(app, request)
@@ -484,8 +477,7 @@ wrote! : (Poller(Step), TcpStream, (List(U8), Bool, List(U8)), s, (s, Request) =
 wrote!(poller, stream, ([], True, after), app, route!) -> answer!(poller, stream, after, app, route!)
 wrote!(poller, stream, ([], False, _), app, route!) -> dropped!(poller, stream, app, route!)
 wrote!(poller, stream, (rest, alive, after), app, route!) -> (
-  writing = poller.add!(Send(stream, rest, idle, Writing(rest, alive, after)))
-  Running(writing, app)
+  Running(poller.add!(Send(stream, rest, idle, Writing(rest, alive, after))), app)
 )
 
 # What came after a request, held while its response is written: none is

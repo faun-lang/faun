@@ -22,7 +22,6 @@ seed(False) -> 0
 
 main!(host) -> (
   host.ppu.wait_frame!()
-  held = host.pad.read!()
-  things = frames(made(0, []), 101 + seed(held.a()))
+  things = frames(made(0, []), 101 + seed(host.pad.read!().a()))
   host.exit!(things.fold(0, |sum, thing| sum + thing.x + thing.y))
 )

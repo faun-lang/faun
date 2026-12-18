@@ -32,11 +32,9 @@ expect report(["perft", "x"].map(Str.to_utf8)) == Err(Malformed)
 expect report(["perft", "1", "8/8/8/8/8/8/8/8 w - - 0 1"].map(Str.to_utf8)) == Err(InvalidKings)
 
 main!(host) -> (
-  args = host.args!()
-  report(args) is (
+  report(host.args!()) is (
     Ok(text) then (
-      printed = host.println!(text)
-      host.exit!(if printed.is_ok() then 0 else 1)
+      host.exit!(if host.println!(text).is_ok() then 0 else 1)
     )
     Err(error) then (
       _ = host.println!("perft: ${error}")

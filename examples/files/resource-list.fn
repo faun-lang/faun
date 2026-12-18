@@ -32,22 +32,19 @@ close_all! : List(File) => Nat
 close_all!([]) -> 0
 close_all!([file, *rest]) -> (
   _ = file.close!()
-  count = close_all!(rest)
-  count + 1
+  close_all!(rest) + 1
 )
 
 main! : Host => []
 main!(host) -> (
-  opened = host.files.open!("a.tmp", Overwrite)
-  status = first!(opened, host.files)
+  status = first!(host.files.open!("a.tmp", Overwrite), host.files)
   host.exit!(status)
 )
 
 first! : (Result(File, IoError), Files) => U8
 first!(Err(_), _) -> 1
 first!(Ok(a), files) -> (
-  opened = files.open!("b.tmp", Overwrite)
-  second!(opened, a)
+  second!(files.open!("b.tmp", Overwrite), a)
 )
 
 second! : (Result(File, IoError), File) => U8
@@ -60,6 +57,5 @@ second!(Ok(b), a) -> (
   remaining = close_head!(files.concat([]))
   length = remaining.len()
   inspect_all!(remaining)
-  closed = close_all!(remaining)
-  U8.wrap(closed - length)
+  U8.wrap(close_all!(remaining) - length)
 )

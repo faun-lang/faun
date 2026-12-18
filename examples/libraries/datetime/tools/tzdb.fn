@@ -29,8 +29,7 @@ main!(host) -> (
   version = text!(host.files, "tools/input/tzdata/version")
   links = region_links!(host.files, regions, [])
   root = text!(host.files, "src/datetime.fn")
-  status = written!(host, ((index, data), (version, links)), root)
-  host.exit!(status)
+  host.exit!(written!(host, ((index, data), (version, links)), root))
 )
 
 # The IANA files whose links say which names are another's aliases.
@@ -141,8 +140,7 @@ distinct(all) -> all.fold([], |seen, n| seen.contains(n).select(seen, seen.appen
 region_links! : (Files, List(Str), List(Str)) => Result(List(Str), [Unread(Str)])
 region_links!(_, [], found) -> Ok(found)
 region_links!(files, [name, *rest], found) -> (
-  read = text!(files, "tools/input/tzdata/${name}")
-  linked!(files, (read, rest), found)
+  linked!(files, (text!(files, "tools/input/tzdata/${name}"), rest), found)
 )
 
 linked! : (Files, (Result(Str, [Unread(Str)]), List(Str)), List(Str)) => Result(List(Str), [Unread(Str)])
@@ -151,14 +149,12 @@ linked!(_, (Err(why), _), _) -> Err(why)
 
 text! : (Files, Str) => Result(Str, [Unread(Str)])
 text!(files, name) -> (
-  read = read!(files, name)
-  read.and_then(|bytes| Str.from_utf8(bytes).map_err(|_| Unread(name)))
+  read!(files, name).and_then(|bytes| Str.from_utf8(bytes).map_err(|_| Unread(name)))
 )
 
 read! : (Files, Str) => Result(List(U8), [Unread(Str)])
 read!(files, name) -> (
-  opened = files.open!(name, Read)
-  whole!(opened, name)
+  whole!(files.open!(name, Read), name)
 )
 
 whole! : (Result(File, _), Str) => Result(List(U8), [Unread(Str)])
@@ -171,8 +167,7 @@ whole!(Err(_), name) -> Err(Unread(name))
 
 overwritten! : (Files, Str, Str) => Result({}, [Unwritten])
 overwritten!(files, name, text) -> (
-  opened = files.open!(name, Overwrite)
-  filled!(opened, text)
+  filled!(files.open!(name, Overwrite), text)
 )
 
 filled! : (Result(File, _), Str) => Result({}, [Unwritten])
