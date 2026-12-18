@@ -20,6 +20,7 @@ mod language;
 mod modular_powers;
 mod narrowed_branches;
 mod natural_words;
+mod passed_fields;
 mod patterns;
 mod residue;
 mod resource_paths;
