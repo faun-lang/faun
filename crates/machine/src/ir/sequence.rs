@@ -541,7 +541,7 @@ impl Library {
             turned,
             &[A, W],
             |b| {
-                if self.copied_width(element.packed).is_some() {
+                if self.copied_width(element.packed).is_some() || self.bytes_turned_here(element) {
                     self.turn(b, element, from_run);
                 } else {
                     let first = element.address(b, from, from_start, self.word_bits);
@@ -631,6 +631,14 @@ impl Library {
         }
     }
 
+    /// Whether a sequence of `element` is turned round a byte at a time
+    /// where it is turned: on a 16-bit machine, whose exchange of a byte is
+    /// short, while the routine's general stride walks a word loop and a
+    /// byte loop for each pair.
+    const fn bytes_turned_here(&self, element: Element<'_>) -> bool {
+        self.word_bits == 16 && element.form.step(element.packed) == 1
+    }
+
     pub(super) fn copied_width(&self, element: &Packed) -> Option<Width> {
         if self.giving == SmallPaths::Call
             || self.word_bits < 64
@@ -718,8 +726,9 @@ impl Library {
     /// where they lie: an element of one word, a number or a handle, is
     /// exchanged a word at a time here, as a few are, a flip of a short
     /// front costing less than the call, and so is any other
-    /// [`Library::copied_width`] gives a width; any other through the
-    /// routine.
+    /// [`Library::copied_width`] gives a width, or
+    /// [`Library::bytes_turned_here`] says is turned here; any other
+    /// through the routine.
     pub(super) fn turn(
         &self,
         b: &mut Builder<'_>,
@@ -731,8 +740,11 @@ impl Library {
         }: BufferSlice,
     ) {
         let first = element.address(b, buffer, from_start, self.word_bits);
-        let width = if element.form.step(element.packed) == u64::from(self.word_bits / 8) {
+        let step = element.form.step(element.packed);
+        let width = if step == u64::from(self.word_bits / 8) {
             Width::Word
+        } else if self.bytes_turned_here(element) {
+            Width::Byte
         } else if let Some(width) = self.copied_width(element.packed) {
             width
         } else {
