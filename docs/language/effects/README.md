@@ -584,7 +584,8 @@ The [`poller`](../../../examples/libraries/poller/README.md)
 is built, as an ordinary library. The host, on x86-64 Linux and Apple
 Silicon macOS, has only a watcher, which is given sockets to watch and reports
 which are ready, over `epoll` or `kqueue`. A program's loop is one function
-that calls itself last, which runs in constant stack. Faun has no async, no
+that calls itself last, which replaces itself, so it runs for as long as
+the program does. Faun has no async, no
 threads and no effectful callbacks.
 
 ### Why are sources operations, and events completions?

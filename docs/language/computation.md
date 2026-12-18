@@ -2,7 +2,8 @@
 
 Faun evaluates expressions eagerly and runs effects in source order.
 The compiler may omit unused pure computations. It evaluates a constant
-at most once per run and implements iteration with tail calls.
+at most once per run. A call in tail position replaces its caller, so
+iteration is tail calls.
 
 ## Strict evaluation
 
@@ -81,10 +82,11 @@ and the cost are in [totality](totality.md).
 
 Faun has no loops: a walk is a function calling itself, a fold, or a
 library function ([iteration](iteration.md)).
-A call in tail position runs in constant stack on every target: any number
-of such calls in a row, between any functions, take no more stack than the
-first. So millions of steps run in constant stack, whether a function calls
-itself or two functions hand the work to each other.
+A call in tail position replaces its caller. That is part of what the
+call means, on every target, as skipping the right side is part of what
+`&` and `|` mean: it decides whether a recursion of any depth runs. Any
+number of such calls in a row run, between any functions, whether a
+function calls itself or two functions hand the work to each other.
 
 A call is in tail position when its result is its caller's result
 unchanged: the body's last expression, either branch of an `if`, an arm of
@@ -92,13 +94,10 @@ a match, the right side of `&` or `|`, or a value given to `return`. A call
 whose result is then converted, added to, compared or matched, including by
 `?`, is not.
 
-A function calling itself and adding to its result, such as
-`x + summed(xs)`, runs in constant stack too, with no total to carry. Where
-the operations on the result are all sums, all products, or all one bitwise
-operation, their order does not matter, so the compiler keeps a running
-total and goes round again. This holds only for a function calling itself.
-`1 + 3 * steps(n)` mixes two, so each call waits for the next. So does a
-walk down a tree, `1 + size(left) + size(right)`.
+A call whose result is then used, such as `x + summed(xs)`, is not in
+tail position, and the language promises nothing about how deep such a
+recursion may go. What the compiler does with some of them is in
+[Barb](../compiler/barb.md#calls-whose-result-is-added-to).
 
 ## `&` and `|`
 
@@ -276,10 +275,15 @@ language where the question could not be observed.
   ([totality](totality.md)).
 - **2026-11-03:** `&` and `|` on `Bool` promise to skip their right side.
   The methods `and` and `or` became ordinary calls.
-- **2026-12-08:** a call in tail position runs in constant stack between
+- **2026-12-08:** a call in tail position replaces its caller between
   functions, not only within one, and tail position is defined. Before,
   only a function calling itself did, and two functions handing work to
   each other overflowed the stack.
+- **2026-12-18:** a call in tail position replacing its caller is stated
+  as part of what the call means, beside `&` and `|` skipping their right
+  side, and not as a promise about stack. The compiler's running total for
+  a function adding to its own result moved to [Barb](../compiler/barb.md),
+  since the language promises nothing about memory.
 
 ## Related
 

@@ -337,7 +337,9 @@ it is. Keep API listings, usage examples and measurements out of it: the
 
 The language promises nothing about running time, memory use or
 complexity. It promises meaning: `&` and `|` skip their right side, which
-decides whether an effect runs and whether a recursion ends. So a library
+decides whether an effect runs and whether a recursion ends, and a call in
+tail position replaces its caller, which decides whether a recursion of any
+depth runs ([computation](../language/computation.md)). So a library
 offers no second spelling of a function only to promise speed, and its
 docs make no claim about cost.
 
