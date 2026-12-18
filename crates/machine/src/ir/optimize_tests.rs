@@ -180,6 +180,79 @@ fn answers_a_test_an_enclosing_branch_decided() {
     assert_eq!(returns(&held), BigUint::from(20u8));
 }
 
+fn answers(b: &mut super::Builder, number: u64) {
+    let number = b.constant(Class::Word, number);
+    b.yield_(&[number]);
+}
+
+/// `count` asked whether it is zero, then one, then two, each answering
+/// `failed[at]` where it is, with work between each: where it is two, the
+/// count and what was worked out between, and nothing else answers that.
+fn counted_chain(count: u64, failed: [u64; 2]) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let count = opaque(b, count);
+        let ask = |b: &mut super::Builder, number: u64| {
+            let number = b.constant(Class::Word, number);
+            b.compare(Relation::Equal, count, number)
+        };
+        let is_zero = ask(b, 0);
+        let answer = b.if_(
+            is_zero,
+            &[Class::Word],
+            |b| answers(b, failed[0]),
+            |b| {
+                let ten = b.constant(Class::Word, 10);
+                let worked = b.binary(Binary::Add, count, ten);
+                let is_one = ask(b, 1);
+                let answer = b.if_(
+                    is_one,
+                    &[Class::Word],
+                    |b| answers(b, failed[1]),
+                    |b| {
+                        let is_two = ask(b, 2);
+                        let answer = b.if_(
+                            is_two,
+                            &[Class::Word],
+                            |b| b.yield_(&[worked]),
+                            |b| answers(b, failed[0]),
+                        );
+                        b.yield_(&answer);
+                    },
+                )[0];
+                b.yield_(&[answer]);
+            },
+        )[0];
+        b.ret(&[answer]);
+    });
+    p
+}
+
+/// Every test but the last fails the count alike, so the count passes just
+/// where it is two: one test of two, with the work between written there.
+#[test]
+fn asks_a_chain_of_counts_as_its_last() {
+    let equal = |op: &Op| {
+        matches!(
+            *op,
+            Op::Compare {
+                relation: Relation::Equal,
+                ..
+            }
+        )
+    };
+    for (asked, answer) in [(2, 12u8), (1, 7), (0, 7), (3, 7)] {
+        let held = settled(&counted_chain(asked, [7, 7]));
+        assert_eq!(count(&held, is_if), 1, "one branch for {asked}");
+        assert_eq!(count(&held, equal), 1, "one test for {asked}");
+        assert_eq!(returns(&held), BigUint::from(answer));
+    }
+    // Where the tests fail it with different answers, each is still asked.
+    let held = settled(&counted_chain(1, [7, 8]));
+    assert_eq!(count(&held, is_if), 3);
+    assert_eq!(returns(&held), BigUint::from(8u8));
+}
+
 /// Another user of the tag still needs it after the branch rewrite.
 #[test]
 fn keeps_comparison_tag_with_other_uses() {

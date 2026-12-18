@@ -79,13 +79,12 @@ main!(host) -> host.exit!(42)
 
 /// Rung 2: add two bytes.
 ///
-/// By hand: 7 cycles and 8 bytes. Faun: 47 and 63, 7 times the cycles and 8
+/// By hand: 7 cycles and 8 bytes. Faun: 39 and 43, 6 times the cycles and 5
 /// times the bytes. The main cost: the read's count is decided on where the
 /// read returns, without building the `Result` or `Chunk`, but it is
-/// clamped and tested for an error and for zero, and where it is not zero
-/// the pattern goes on to test it for one, a count the pattern passes
-/// before its own; each element is loaded into a byte of its own, where the
-/// hand version checks the count once and adds two zero-page bytes.
+/// clamped and tested for an error, and the pattern tests it once, for
+/// two; each element is loaded into a byte of its own, where the hand
+/// version adds two zero-page bytes.
 #[test]
 fn add_two_bytes() {
     rung(
@@ -106,17 +105,17 @@ main!(host) -> (
 ",
         &[200, 100],
         44,
-        47,
-        63,
+        39,
+        43,
     );
 }
 
 /// Rung 3: a 16-bit add.
 ///
-/// By hand: 19 cycles and 16 bytes. Faun: 124 and 153, 7 times the cycles
-/// and 10 times the bytes. The main cost: as rung 2, for four elements;
-/// each word is its two bytes copied into a pair, and the sum is two bytes
-/// added with carry.
+/// By hand: 19 cycles and 16 bytes. Faun: 101 and 83, 5 times the cycles
+/// and 5 times the bytes. The main cost: as rung 2, for four elements; each
+/// word is its two bytes copied into a pair, and the sum is two bytes added
+/// with carry.
 #[test]
 fn add_two_words() {
     rung(
@@ -140,15 +139,15 @@ main!(host) -> (
 ",
         &[0x34, 0x12, 0xF0, 0xED],
         36,
-        124,
-        153,
+        101,
+        83,
     );
 }
 
 /// Rung 4: compare and branch, the larger of two bytes.
 ///
-/// By hand: 10 cycles and 11 bytes. Faun: 49 and 69, 5 times the cycles and
-/// 6 times the bytes. The main cost: as rung 2; the comparison itself is a
+/// By hand: 10 cycles and 11 bytes. Faun: 44 and 49, 4 times the cycles and
+/// 4 times the bytes. The main cost: as rung 2; the comparison itself is a
 /// few cycles.
 #[test]
 fn larger_of_two() {
@@ -170,8 +169,8 @@ main!(host) -> (
 ",
         &[7, 9],
         9,
+        44,
         49,
-        69,
     );
 }
 
@@ -296,7 +295,7 @@ main!(host) -> (
 
 /// Rung 9: multiply two bytes to a 16-bit product.
 ///
-/// By hand: 109 cycles and 73 bytes. Faun: 219 and 97, 2 times the cycles
+/// By hand: 109 cycles and 73 bytes. Faun: 212 and 77, 2 times the cycles
 /// and 1 times the bytes. The main cost: the read of rung 2, and the
 /// multiply's loop, where the hand version unrolls the same eight steps
 /// with the high byte in `A`.
@@ -323,15 +322,15 @@ main!(host) -> (
 ",
         &[0xB7, 0x5D],
         57,
-        219,
-        97,
+        212,
+        77,
     );
 }
 
 /// Rung 10: divide a 16-bit word by another.
 ///
-/// By hand: 657 cycles and 51 bytes. Faun: 819 and 232, 1 times the cycles
-/// and 5 times the bytes. The main cost: the division loop is close to the
+/// By hand: 657 cycles and 51 bytes. Faun: 796 and 171, 1 times the cycles
+/// and 3 times the bytes. The main cost: the division loop is close to the
 /// hand version's; the rest is the read of rung 2.
 #[test]
 fn divide_words() {
@@ -356,16 +355,16 @@ main!(host) -> (
 ",
         &[0xFF, 0xFF, 0x34, 0x12],
         14,
-        819,
-        232,
+        796,
+        171,
     );
 }
 
 /// Rung 11: decode a byte to a tag and match on it.
 ///
-/// By hand: 18 cycles and 34 bytes. Faun: 79 and 133, 4 times the cycles
-/// and 4 times the bytes. The main cost: as rung 2; the match itself is a
-/// few compares.
+/// By hand: 18 cycles and 34 bytes. Faun: 63 and 85, 4 times the cycles and
+/// 2 times the bytes. The main cost: as rung 2; the match itself is a few
+/// compares.
 #[test]
 fn match_a_tag() {
     rung(
@@ -400,15 +399,15 @@ main!(host) -> (
 ",
         &[3, 30, 12],
         30,
-        79,
-        133,
+        63,
+        85,
     );
 }
 
 /// Rung 12: update a field of a small record.
 ///
-/// By hand: 13 cycles and 12 bytes. Faun: 94 and 133, 7 times the cycles
-/// and 11 times the bytes. The main cost: as rung 2, for four elements; the
+/// By hand: 13 cycles and 12 bytes. Faun: 72 and 63, 6 times the cycles and
+/// 5 times the bytes. The main cost: as rung 2, for four elements; the
 /// update itself is a few cycles.
 #[test]
 fn update_a_record() {
@@ -438,15 +437,15 @@ main!(host) -> (
 ",
         &[10, 20, 100, 30],
         88,
-        94,
-        133,
+        72,
+        63,
     );
 }
 
 /// Rung 13: functions of two and four arguments, each called twice.
 ///
-/// By hand: 73 cycles and 62 bytes. Faun: 199 and 271, 3 times the cycles
-/// and 4 times the bytes. The main cost: every call is inlined, as by hand;
+/// By hand: 73 cycles and 62 bytes. Faun: 161 and 166, 2 times the cycles
+/// and 3 times the bytes. The main cost: every call is inlined, as by hand;
 /// the cost is the read of rung 2, for six elements.
 #[test]
 fn call_with_arguments() {
@@ -474,8 +473,8 @@ main!(host) -> (
 ",
         &[1, 50, 40, 20, 3, 90],
         176,
-        199,
-        271,
+        161,
+        166,
     );
 }
 
@@ -644,7 +643,7 @@ main!(host) -> (
 
 /// The tile at a position in a constant 8 by 8 map.
 ///
-/// By hand: 27 cycles and 86 bytes. Faun: 113 and 180, 4 times the cycles
+/// By hand: 27 cycles and 86 bytes. Faun: 104 and 158, 4 times the cycles
 /// and 2 times the bytes. The main cost: as rung 2; the hand version shifts
 /// the row into the index and reads `map,x`.
 #[test]
@@ -679,8 +678,8 @@ main!(host) -> (
 ",
         &[5, 4],
         5,
-        113,
-        180,
+        104,
+        158,
     );
 }
 

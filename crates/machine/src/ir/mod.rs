@@ -80,6 +80,7 @@ mod digits;
 pub mod evaluate;
 mod finish;
 pub(crate) use finish::FinalPasses;
+mod chain;
 mod fit;
 mod frame;
 mod fronts;
