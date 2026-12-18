@@ -206,6 +206,71 @@ pub fn searched() -> Program {
     checking(&searches())
 }
 
+/// A program searching runs that start just before a page's end, and
+/// returning zero where each finds what it should, or the number of the
+/// first that does not. A search may treat such a start apart, since a
+/// vector from it would reach into the next page.
+#[must_use]
+pub fn searched_at_page_ends() -> Program {
+    const PAGE: u64 = 4096;
+    const FILLER: u8 = b'x';
+    const PLACED: u8 = 0xc0;
+    let (mut program, main) = Program::new("main");
+    let run = program.global(&[FILLER; 3 * 4096]);
+    program.define(main, |b, _| {
+        let base = b.address_of(run);
+        let base = b.convert(Class::Word, base);
+        let ahead = b.constant(Class::Word, PAGE);
+        let ahead = b.binary(Binary::Add, base, ahead);
+        let page = b.constant(Class::Word, !(PAGE - 1));
+        let page = b.binary(Binary::And, ahead, page);
+        let mut number = 0;
+        for before in [1_u16, 16, 17, 31, 32, 33] {
+            for bytes in [1, before, before + 1, 64] {
+                let hits = [
+                    Some(0),
+                    Some(before - 1),
+                    Some(before),
+                    Some(bytes - 1),
+                    None,
+                ];
+                for hit in hits {
+                    for (matching, key) in [(Match::Equal, PLACED), (Match::Above, FILLER)] {
+                        number += 1;
+                        let back = b.constant(Class::Word, u64::from(before));
+                        let start = b.binary(Binary::Sub, page, back);
+                        let start = b.convert(Class::Address, start);
+                        let placed = hit.map(|at| {
+                            let at = address(b, start, at);
+                            let byte = b.constant(Class::fixed(8), u64::from(PLACED));
+                            b.store(Width::Byte, at, Offset::Bytes(0), byte);
+                            at
+                        });
+                        let count = b.constant(Class::Word, u64::from(bytes));
+                        let key = b.constant(Class::fixed(8), u64::from(key));
+                        let index = b
+                            .block(Block::new(BlockKind::Find(matching)), &[start, count, key])
+                            .expect("a search returns an index");
+                        if let Some(at) = placed {
+                            let filler = b.constant(Class::fixed(8), u64::from(FILLER));
+                            b.store(Width::Byte, at, Offset::Bytes(0), filler);
+                        }
+                        let wanted = hit.filter(|&at| at < bytes).unwrap_or(bytes);
+                        let wrong = differs(b, index, u64::from(wanted));
+                        b.exit_if(wrong, |b| {
+                            let number = b.constant(Class::Word, number);
+                            b.ret(&[number]);
+                        });
+                    }
+                }
+            }
+        }
+        let zero = b.constant(Class::Word, 0);
+        b.ret(&[zero]);
+    });
+    program
+}
+
 fn checking(cases: &[Case]) -> Program {
     let (mut program, main) = Program::new("main");
     let zero = program.global(&[0; 8]);
