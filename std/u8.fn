@@ -294,26 +294,36 @@ U8 : Nat.(
   expect U8.from_nat(255) == Ok(255)
   expect U8.from_nat(256) == Err(TooBig)
 
-  # Parses decimal text, or returns `Err(Malformed)` when a byte isn't a digit
+  # Parses decimal digits, or returns `Err(Malformed)` when a byte isn't a digit
   # and `Err(TooBig)` when the number is above 255.
   #
-  # Empty text gives `Err(Malformed)`, and so does a byte other than a digit even
+  # No bytes give `Err(Malformed)`, and so does a byte other than a digit even
   # past the bound. Leading zeros are read, and a sign is not. It is the checked
   # parse, as `from_nat` is the checked narrowing, so a number too large is
-  # rejected rather than wrapped.
+  # rejected rather than wrapped. See also `from_str`.
+  from_utf8 : List(U8) -> Result(U8, [Malformed, TooBig])
+  from_utf8([]) -> Err(Malformed)
+  from_utf8(bytes) if bytes.len() < 3 then u8_digits(bytes, zero)
+  from_utf8(bytes) -> u8_checked(bytes, zero)
+  expect U8.from_utf8("255".to_utf8()) == Ok(255)
+  expect U8.from_utf8("256".to_utf8()) == Err(TooBig)
+  expect U8.from_utf8([]) == Err(Malformed)
+  expect U8.from_utf8("1x".to_utf8()) == Err(Malformed)
+  expect U8.from_utf8("0".to_utf8()) == Ok(0)
+  expect U8.from_utf8("99".to_utf8()) == Ok(99)
+  expect U8.from_utf8("000255".to_utf8()) == Ok(255)
+  expect U8.from_utf8("2550".to_utf8()) == Err(TooBig)
+  expect U8.from_utf8("256x".to_utf8()) == Err(Malformed)
+  expect U8.from_utf8("x".to_utf8()) == Err(Malformed)
+  expect U8.from_utf8("9x".to_utf8()) == Err(Malformed)
+
+  # Parses decimal text, with the errors of `from_utf8`.
+  #
+  # It reads the text's bytes with `from_utf8`.
   from_str : Str -> Result(U8, [Malformed, TooBig])
-  from_str(text) -> u8_decimal(text.to_utf8())
+  from_str(text) -> from_utf8(text.to_utf8())
   expect U8.from_str("255") == Ok(255)
   expect U8.from_str("256") == Err(TooBig)
-  expect U8.from_str("") == Err(Malformed)
-  expect U8.from_str("1x") == Err(Malformed)
-  expect U8.from_str("0") == Ok(0)
-  expect U8.from_str("99") == Ok(99)
-  expect U8.from_str("000255") == Ok(255)
-  expect U8.from_str("2550") == Err(TooBig)
-  expect U8.from_str("256x") == Err(Malformed)
-  expect U8.from_str("x") == Err(Malformed)
-  expect U8.from_str("9x") == Err(Malformed)
   expect U8.from_str("-1") == Err(Malformed)
 
   # Raises the word to a power, wrapping modulo 2^8.
@@ -332,11 +342,6 @@ U8 : Nat.(
 
 expect !'/'.is_digit() & !':'.is_digit()
 expect !'@'.is_ascii_letter() & !'['.is_ascii_letter()
-
-u8_decimal : List(U8) -> Result(U8, [Malformed, TooBig])
-u8_decimal([]) -> Err(Malformed)
-u8_decimal(bytes) if bytes.len() < 3 then u8_digits(bytes, U8.zero)
-u8_decimal(bytes) -> u8_checked(bytes, U8.zero)
 
 # Digits too few to pass the word's top, so no step can carry out of it.
 u8_digits : (List(U8), U8) -> Result(U8, [Malformed, TooBig])
