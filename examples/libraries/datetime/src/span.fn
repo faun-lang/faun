@@ -64,37 +64,37 @@ Span : {
   # setter below does, so `Span.zero.days(-1).hours(2)` is minus a day and
   # two hours.
   years : (Span, Int) -> Span
-  years(span, count) -> resigned(span, count, |Span(u), v| Span({years: v, *u}))
+  years(span, count) -> resigned(span, count, |u, v| Span({years: v, *u}))
   expect Span.zero.years(2).get_years() == 2
 
   months : (Span, Int) -> Span
-  months(span, count) -> resigned(span, count, |Span(u), v| Span({months: v, *u}))
+  months(span, count) -> resigned(span, count, |u, v| Span({months: v, *u}))
 
   weeks : (Span, Int) -> Span
-  weeks(span, count) -> resigned(span, count, |Span(u), v| Span({weeks: v, *u}))
+  weeks(span, count) -> resigned(span, count, |u, v| Span({weeks: v, *u}))
 
   days : (Span, Int) -> Span
-  days(span, count) -> resigned(span, count, |Span(u), v| Span({days: v, *u}))
+  days(span, count) -> resigned(span, count, |u, v| Span({days: v, *u}))
   expect Span.zero.days(-1).hours(2).get_hours() == -2
   expect Span.zero.days(1).hours(-2).get_days() == -1
 
   hours : (Span, Int) -> Span
-  hours(span, count) -> resigned(span, count, |Span(u), v| Span({hours: v, *u}))
+  hours(span, count) -> resigned(span, count, |u, v| Span({hours: v, *u}))
 
   minutes : (Span, Int) -> Span
-  minutes(span, count) -> resigned(span, count, |Span(u), v| Span({minutes: v, *u}))
+  minutes(span, count) -> resigned(span, count, |u, v| Span({minutes: v, *u}))
 
   seconds : (Span, Int) -> Span
-  seconds(span, count) -> resigned(span, count, |Span(u), v| Span({seconds: v, *u}))
+  seconds(span, count) -> resigned(span, count, |u, v| Span({seconds: v, *u}))
 
   milliseconds : (Span, Int) -> Span
-  milliseconds(span, count) -> resigned(span, count, |Span(u), v| Span({milliseconds: v, *u}))
+  milliseconds(span, count) -> resigned(span, count, |u, v| Span({milliseconds: v, *u}))
 
   microseconds : (Span, Int) -> Span
-  microseconds(span, count) -> resigned(span, count, |Span(u), v| Span({microseconds: v, *u}))
+  microseconds(span, count) -> resigned(span, count, |u, v| Span({microseconds: v, *u}))
 
   nanoseconds : (Span, Int) -> Span
-  nanoseconds(span, count) -> resigned(span, count, |Span(u), v| Span({nanoseconds: v, *u}))
+  nanoseconds(span, count) -> resigned(span, count, |u, v| Span({nanoseconds: v, *u}))
 
   # Each unit's count, signed as the span is. Jiff's names: a span's
   # setter has the unit's name.

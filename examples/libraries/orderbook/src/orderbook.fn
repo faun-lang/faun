@@ -277,7 +277,7 @@ Simple : {id: Nat, quantity: Nat, price: Nat, side: [Buy, Sell]}.(
   is_buy : Simple -> Bool
   is_buy(order) -> order.side == Buy
   with_quantity : (Simple, Nat) -> Simple
-  with_quantity(Simple(fields), quantity) -> Simple({quantity, *fields})
+  with_quantity(order, quantity) -> Simple({quantity, *order})
   equals : (Simple, Simple) -> Bool
   inspect : Simple -> Str
 )
