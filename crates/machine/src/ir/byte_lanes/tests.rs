@@ -314,3 +314,55 @@ fn floating_maps_require_wide_vectors_and_separate_rounding_steps() {
         assert!(widen(p, batch).byte_chunks().is_empty());
     }
 }
+
+fn floating_cursor(count: u64, stride: u64) -> Program {
+    use barb::float::Operation;
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let format = Format::Binary64;
+    let data = p.global(&patterns(format));
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let base = b.convert(W, address);
+        let length = b.constant(W, count * stride);
+        let end = b.binary(Binary::Add, base, length);
+        let step = b.constant(W, stride);
+        let result = b.loop_(&[base], &[W], |b, args| {
+            let ptr = b.convert(Class::Address, args[0]);
+            let done = b.compare(Relation::Equal, args[0], end);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[args[0]]),
+                |b| {
+                    let bits = b.load_as(Width::Word, ptr, Offset::Bytes(0), Class::fixed(64));
+                    let op = Float {
+                        format,
+                        operation: Operation::Mul,
+                    };
+                    let square = b.float(op, &[bits, bits]);
+                    b.store(Width::Word, ptr, Offset::Bytes(0), square);
+                    let next = b.binary(Binary::Add, args[0], step);
+                    b.continue_(&[next]);
+                },
+            );
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn floating_cursors_keep_empty_inputs_and_return_the_final_address() {
+    for count in 0..=15 {
+        for stride in [8, 16] {
+            let p = floating_cursor(count, stride);
+            let original = run(&p);
+            let wide = widen(p, Batch::Sixteen);
+            assert_eq!(wide.byte_chunks().len(), usize::from(stride == 8));
+            let held = run(&wide);
+            assert_eq!(original.globals, held.globals);
+            assert_eq!(original.returned(), held.returned());
+        }
+    }
+}
