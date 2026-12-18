@@ -93,15 +93,17 @@ impl Pass for Wide {
             r.stands_for(*out, value[0]);
             return true;
         }
-        if !results.is_empty() {
-            return false;
-        }
         let Some(map) = self.maps.remove(&body) else {
             return false;
         };
         let start = r.args(initial)[0];
         let tail = map.emit(r, b, start, &mut self.chunks);
-        b.loop_(&[tail], &[], |b, args| r.region(b, body, args, self));
+        let values = b.loop_(&[tail], &r.classes(results), |b, args| {
+            r.region(b, body, args, self);
+        });
+        for (&old, new) in results.iter().zip(values) {
+            r.stands_for(old, new);
+        }
         true
     }
 }
@@ -129,6 +131,12 @@ fn word_limit(c: Class) -> u64 {
     super::model::wrap(c, u64::MAX)
 }
 
+// A pre-tested map can advance a byte address instead of an element index.
+struct Cursor {
+    address: ValueId,
+    shift: u16,
+}
+
 struct Walk {
     index: ValueId,
     end: ValueId,
@@ -136,6 +144,7 @@ struct Walk {
     stored: ValueId,
     offset: Offset,
     format: Option<Format>,
+    cursor: Option<Cursor>,
 }
 
 impl Walk {
@@ -154,26 +163,29 @@ impl Walk {
         let (end, []) = counted(p, defs, body, index)? else {
             return None;
         };
-        let [
-            ..,
-            Op::Store {
-                width,
-                address,
-                value,
-                offset,
-            },
-            _,
-            _,
-        ] = p.ops(body)
+        let [.., store, _, _] = p.ops(body) else {
+            return None;
+        };
+        Self::store(index, end, *store)
+    }
+
+    const fn store(index: ValueId, end: ValueId, op: Op) -> Option<Self> {
+        let Op::Store {
+            width,
+            address: dest,
+            value: stored,
+            offset,
+        } = op
         else {
             return None;
         };
         Some(Self {
             index,
             end,
-            dest: *address,
-            stored: *value,
-            offset: *offset,
+            dest,
+            stored,
+            offset,
+            cursor: None,
             format: match width {
                 Width::Byte => None,
                 Width::Word => Some(Format::Binary64),
@@ -283,15 +295,36 @@ impl Kind {
 
 impl Map {
     fn read(p: &Program, defs: &Definitions<'_>, body: RegionId, batch: Batch) -> Option<Self> {
-        let walk = Walk::read(p, defs, body)?;
-        if walk.format.is_some() && batch != Batch::Sixteen {
+        if let Some(walk) = Walk::read(p, defs, body) {
+            if walk.format.is_some() && batch != Batch::Sixteen {
+                return None;
+            }
+            return Self::scan(p, batch, walk, body, p.ops(body).len() - 3, vec![]);
+        }
+        if batch != Batch::Sixteen {
             return None;
         }
-        let mut kind = HashMap::from_iter([(walk.index, Kind::Index)]);
+        Self::cursor(p, defs, body)
+    }
+
+    fn scan(
+        p: &Program,
+        batch: Batch,
+        walk: Walk,
+        body: RegionId,
+        len: usize,
+        mut addresses: Vec<(Op, ValueId)>,
+    ) -> Option<Self> {
+        let mut kind = HashMap::default();
+        if let Some(cursor) = &walk.cursor {
+            kind.insert(cursor.address, Kind::Scaled);
+            kind.insert(walk.index, Kind::Scaled);
+        } else {
+            kind.insert(walk.index, Kind::Index);
+        }
         let mut reads = vec![];
-        let mut addresses = vec![];
         let mut lanes = vec![];
-        for (&op, outs) in p.walk(body).take(p.ops(body).len() - 3) {
+        for (&op, outs) in p.walk(body).take(len) {
             let [out] = *outs else { return None };
             let get = |v| kind.get(&v).copied().unwrap_or(Kind::Scalar);
             let k = match walk.format {
@@ -338,12 +371,13 @@ impl Map {
         let one = b.constant(W, 1);
         let zero = b.constant(W, 0);
         let count = b.binary_at(W, Binary::Sub, end, start);
-        let lanes = self
-            .walk
-            .format
-            .map_or_else(|| self.batch.bytes(), floats::lanes);
-        // The original loop tests after the body. Leave a nonempty tail.
-        let last = b.binary(Binary::Sub, count, one);
+        // Pre-tested cursors may finish at the end. Post-tested loops
+        // must execute the original scalar body at least once.
+        let last = match &self.walk.cursor {
+            Some(cursor) => b.shift(W, Direction::Down, count, cursor.shift),
+            None => b.binary(Binary::Sub, count, one),
+        };
+        let lanes = self.lanes();
         let mask = b.constant(W, !(lanes - 1));
         let len = b.binary(Binary::And, last, mask);
         let mut bad = b.compare(Relation::Less, end, start);
@@ -352,9 +386,32 @@ impl Map {
         let (bad, dest) = self.guard(r, b, bad, last, one);
         let fail = b.convert(Class::fixed(1), bad);
         let n = b.select(fail, zero, len);
+        self.batches(r, b, chunks, dest, zero, n);
+        let n = match &self.walk.cursor {
+            Some(cursor) => b.shift(W, Direction::Up, n, cursor.shift),
+            None => b.convert(class, n),
+        };
+        b.binary_at(class, Binary::Add, start, n)
+    }
+
+    fn lanes(&self) -> u64 {
+        self.walk
+            .format
+            .map_or_else(|| self.batch.bytes(), floats::lanes)
+    }
+
+    fn batches(
+        &self,
+        r: &Rebuild<'_>,
+        b: &mut Builder,
+        chunks: &mut Vec<Chunk>,
+        dest: ValueId,
+        zero: ValueId,
+        n: ValueId,
+    ) {
         let skip = b.compare(Relation::Equal, n, zero);
         b.unless(skip, |b| {
-            let stride = b.constant(W, lanes);
+            let stride = b.constant(W, self.lanes());
             b.loop_(&[zero], &[], |b, args| {
                 let i = args[0];
                 let chunk = self.describe(r, i, dest);
@@ -365,8 +422,6 @@ impl Map {
                 b.if_(done, &[], |b| b.break_(&[]), |b| b.continue_(&[next]));
             });
         });
-        let n = b.convert(class, n);
-        b.binary_at(class, Binary::Add, start, n)
     }
 
     // The address of each access must advance without a narrow wrap.
