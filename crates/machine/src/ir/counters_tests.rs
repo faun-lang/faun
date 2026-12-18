@@ -860,3 +860,79 @@ fn a_counted_walk_multiplies_its_captures_once() {
     assert_eq!(products, 1);
     assert_eq!(returned(&result, main), [27u8.into()]);
 }
+
+/// The sum of `count` bytes of a global from the first, read at its base
+/// plus an index that goes up by one while a count left goes down to zero.
+fn counted_bytes(word_bits: u16, count: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits }).unwrap();
+    let bytes: Vec<u8> = (1..=10).collect();
+    let data = p.global(&bytes);
+    p.define(main, |b, _| {
+        let buffer = b.address_of(data);
+        let base = b.convert(Class::Word, buffer);
+        let zero = b.constant(Class::Word, 0);
+        let left = b.constant(Class::Word, count);
+        let result = b.loop_(&[zero, left, zero], &[Class::Word], |b, args| {
+            let done = b.compare(Relation::Equal, args[1], zero);
+            b.exit_if(done, |b| b.break_(&[args[2]]));
+            let at = b.binary(Binary::Add, base, args[0]);
+            let address = b.convert(Class::Address, at);
+            let byte = b.load(Width::Byte, address, Offset::Bytes(0));
+            let sum = b.binary(Binary::Add, args[2], byte);
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, args[0], one);
+            let fewer = b.binary(Binary::Sub, args[1], one);
+            b.continue_(&[next, fewer, sum]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+/// How many additions the first loop of the entry makes.
+fn additions(p: &Program) -> usize {
+    p.every(first_loop(p))
+        .filter(|op| {
+            matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Add,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+/// A machine whose loads take no index carries the address an index stepped
+/// by a constant reaches, in place of adding the index to the base.
+#[test]
+fn carries_a_single_base_where_loads_take_no_index() {
+    let source = counted_bytes(16, 6);
+    let carried = super::carry_addresses(source.clone());
+    validate(&carried).unwrap();
+    assert_eq!(additions(&source), 3);
+    assert_eq!(additions(&carried), 2);
+    let answer = |p: &Program| {
+        let config = super::evaluate::Config {
+            word_bits: 16,
+            ..super::evaluate::Config::default()
+        };
+        super::evaluate::evaluate(p, p.entry(), &[], config, &mut super::evaluate::RejectHost)
+            .unwrap()
+            .returned()
+            .unwrap()
+            .to_vec()
+    };
+    assert_eq!(answer(&carried), answer(&source));
+    assert_eq!(answer(&source), [21u32.into()]);
+}
+
+/// Where a load reaches a base plus an index itself, there is nothing to
+/// carry for a single base.
+#[test]
+fn leaves_a_single_base_where_loads_take_an_index() {
+    let source = counted_bytes(64, 6);
+    assert!(counters::address::plan(&source, true).is_none());
+}
