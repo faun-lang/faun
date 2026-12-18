@@ -98,7 +98,7 @@ default where the program needs one, and is an error where it has none.
 - **A numeral** defaults to `Nat`, or to `Int` when it is negated
   ([numbers](values/numbers.md)).
 - **Any other type whose values are only shown or compared for equality**
-  defaults to `[]`, the row with no tags. So `[].to_str()` is `"[]"`, `[]
+  defaults to `[]`, the row with no tags. So `[].inspect()` is `"[]"`, `[]
   == []` is `True`, and a stub's `Ok("")`, whose error type nothing
   decides, is printed as a `Result(Str, [])`. No value has the type `[]`, so the default never changes what a
   program does.
@@ -158,11 +158,11 @@ failure.
 ### Why does a type only shown or compared default to `[]`?
 
 A stub's `Ok("")` leaves its error type open, and printing the `Result`
-needs that type's `to_str`; printing an empty list needs its element's.
+needs that type's `inspect`; printing an empty list needs its element's.
 Rejecting these would ask for a signature that says nothing a reader needs.
 GHCi's extended defaulting chooses `()` for the same reason. `[]` is
 Faun's choice because it has no values: nothing can build one, so whatever
-`to_str` or `equals` it has is never called on a value, and the choice
+`inspect` or `equals` it has is never called on a value, and the choice
 cannot change what the program does. A member that would be called on
 values of the type, such as `cmp` to sort, could, so it gets no default.
 

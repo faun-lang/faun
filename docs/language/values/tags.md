@@ -37,7 +37,7 @@ name, as `Line = [Line(List(U8)), End]` does.
   parameter of a callback, and in a declared type.
 - **A result written `_`** is inferred, so a definition can return the row
   it was passed or leave the row to its `?`s.
-- **A closed row has `equals` and `to_str`** without declaring them.
+- **A closed row has `equals` and `inspect`** without declaring them.
 
 ## Nominal types
 
@@ -152,7 +152,7 @@ about a type.
 `*` means what it means in a record: a rest the caller chooses, never
 named, each `*` separate. The body therefore knows nothing about the rest.
 It needs a catch-all, it may name only the written tags, and it has no
-`equals` or `to_str` for the row, as a record with `*` has none.
+`equals` or `inspect` for the row, as a record with `*` has none.
 
 The cost of `*` is one more thing a reader of a parameter must notice.
 Wrapping a producer's row in a tag with a variable payload,
