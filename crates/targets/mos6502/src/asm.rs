@@ -8,9 +8,15 @@
 //! a relative branch reaches, and five when it is not: the inverse branch
 //! over a `jmp`. Widths depend on addresses and addresses depend on widths,
 //! so the widths are settled first by measuring, without writing any bytes.
+//! Functions and tables marked movable may then be laid out in another order,
+//! so that fewer branches cross a page: see [`crate::place`].
+
+use std::ops::Range;
 
 pub(crate) use faun_machine::targets::code::Label;
 use faun_machine::targets::code::{self, BranchWidth, Code, Layout};
+
+use crate::place;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Cc {
@@ -421,6 +427,51 @@ const fn opcode(mnemonic: Mnemonic, operand: Operand) -> u8 {
     }
 }
 
+/// After a jump or a return the next instruction runs only if something
+/// branches to it.
+const fn ends_flow(inst: Inst) -> bool {
+    inst.is_jump()
+        || matches!(
+            inst,
+            Inst::Op {
+                mnemonic: Mnemonic::Rts,
+                ..
+            }
+        )
+}
+
+/// Whether running this instruction can go on to the next; a table never
+/// runs, so nothing falls out of it.
+const fn falls(inst: Inst) -> bool {
+    !ends_flow(inst) && !matches!(inst, Inst::Word(_) | Inst::Address(_) | Inst::Byte(_))
+}
+
+/// A piece without branches joins the piece before it, as only a branch is
+/// a reason to place it apart.
+fn merge_straight(
+    ranges: &[Range<usize>],
+    runs: Vec<place::Run>,
+    joined: &[bool],
+) -> (Vec<Range<usize>>, Vec<place::Run>, Vec<bool>) {
+    let mut merged: (Vec<Range<usize>>, Vec<place::Run>, Vec<bool>) = Default::default();
+    for ((range, run), &joins) in ranges.iter().zip(runs).zip(joined) {
+        match (merged.0.last_mut(), merged.1.last_mut()) {
+            (Some(last), Some(before))
+                if joins && run.loops.is_empty() && run.forward.is_empty() =>
+            {
+                last.end = range.end;
+                before.size += run.size;
+            }
+            _ => {
+                merged.0.push(range.clone());
+                merged.1.push(run);
+                merged.2.push(joins);
+            }
+        }
+    }
+    merged
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Assembler {
     code: Code<Inst>,
@@ -448,6 +499,9 @@ pub(crate) struct Assembler {
     /// Addresses a jump to which ends the program, after which nothing the
     /// program stored is read.
     ends: Vec<u16>,
+    /// Labels starting code or data that nothing falls into, which may go
+    /// anywhere in the image.
+    movable: Vec<Label>,
 }
 
 impl Assembler {
@@ -548,6 +602,12 @@ impl Assembler {
         self.stepped = None;
         self.dead_at_branch.clear();
         self.code.bind(label);
+    }
+
+    /// Marks a bound label as starting a function or table that is only
+    /// called or read, never fallen into, so it may be placed anywhere.
+    pub(crate) fn movable(&mut self, label: Label) {
+        self.movable.push(label);
     }
 
     pub(crate) fn jumps_to(&self) -> Option<Label> {
@@ -962,27 +1022,25 @@ impl Assembler {
     /// Panics if a label was never bound, or if the image outgrew the machine.
     #[cfg(test)]
     pub(crate) fn finish(self) -> Vec<u8> {
-        self.finish_within()
+        self.settle()
             .unwrap_or_else(|end| panic!("an image within 64 KiB, not ending at {end:#x}"))
+            .bytes()
     }
 
-    /// The error is the end of an image past the 64 KiB a 6502 addresses.
-    pub(crate) fn finish_within(mut self) -> Result<Vec<u8>, usize> {
+    /// Settles every width, which fixes how large the image is wherever its
+    /// runs are later placed. The error is the end of an image past the
+    /// 64 KiB a 6502 addresses.
+    pub(crate) fn settle(mut self) -> Result<Settled, usize> {
         self.drop_unread_stores();
         self.thread_jumps();
         self.drop_repeated_jumps();
         self.drop_stores_before_ends();
         let layout = self.settle_widths();
-        let at = layout.offsets();
-        let end = usize::from(self.origin) + at.last().copied().unwrap_or(0);
+        let end = usize::from(self.origin) + layout.offsets().last().copied().unwrap_or(0);
         if end > 0x1_0000 {
             return Err(end);
         }
-        let mut bytes = Vec::with_capacity(at.last().copied().unwrap_or(0));
-        for (id, inst) in self.code.insts().iter().enumerate() {
-            self.write(*inst, id, &layout, &mut bytes);
-        }
-        Ok(bytes)
+        Ok(Settled { asm: self, layout })
     }
 
     fn write(&self, inst: Inst, id: usize, layout: &Layout, bytes: &mut Vec<u8>) {
@@ -1194,15 +1252,183 @@ impl Assembler {
         read
     }
 
+    /// Reorders the image's runs so fewer branches cross a page; see
+    /// [`crate::place`].
+    fn place_runs(&mut self, layout: Layout) -> Layout {
+        let at = layout.offsets();
+        let origin = usize::from(self.origin);
+        let crosses = self
+            .short_branches(&layout)
+            .into_iter()
+            .any(|(low, high, _)| {
+                at[high] - at[low] < 0x100 && (origin + at[low]) >> 8 != (origin + at[high]) >> 8
+            });
+        if !crosses {
+            return layout;
+        }
+        let insts = self.code.insts();
+        let branches: Vec<(usize, usize)> = (0..insts.len())
+            .filter_map(|id| match insts[id] {
+                Inst::Branch { to, .. } => Some((id, self.code.position(to)?)),
+                _ => None,
+            })
+            .collect();
+        let Some((ranges, joined, first)) = self.runs(&branches) else {
+            return layout;
+        };
+        let (ranges, runs, joined) =
+            merge_straight(&ranges, self.measure(&layout, &ranges), &joined);
+        let movable: Vec<bool> = ranges.iter().map(|range| range.start >= first).collect();
+        let placed_at = place::place(usize::from(self.origin), &runs, &movable, &joined);
+        // Most images have no branch to move, and keep the layout measured.
+        if ranges
+            .iter()
+            .zip(&placed_at)
+            .all(|(range, &placed)| at[range.start] == placed)
+        {
+            return layout;
+        }
+        let mut order: Vec<(usize, Range<usize>)> = placed_at.into_iter().zip(ranges).collect();
+        order.sort_by_key(|(placed, range)| (*placed, range.start));
+        self.lay_out(&layout, &order).unwrap_or(layout)
+    }
+
+    /// Each run's size and the branches within it, from where it starts.
+    fn measure(&self, layout: &Layout, ranges: &[Range<usize>]) -> Vec<place::Run> {
+        let at = layout.offsets();
+        let mut runs: Vec<place::Run> = ranges
+            .iter()
+            .map(|range| place::Run {
+                size: at[range.end] - at[range.start],
+                loops: Vec::new(),
+                forward: Vec::new(),
+            })
+            .collect();
+        for (low, high, back) in self.short_branches(layout) {
+            let within = ranges.partition_point(|range| range.start <= low) - 1;
+            let range = &ranges[within];
+            if high <= range.end {
+                let start = at[range.start];
+                let span = (at[low] - start, at[high] - start);
+                let run = &mut runs[within];
+                if back {
+                    &mut run.loops
+                } else {
+                    &mut run.forward
+                }
+                .push(span);
+            }
+        }
+        runs
+    }
+
+    /// Reorders the code's runs to where they were placed. Each run keeps
+    /// its own layout, so the code's offsets follow from where the runs go.
+    /// `None`, leaving the code as it was, when a short branch to another
+    /// run no longer reaches: widening it would change the image's size.
+    fn lay_out(&mut self, layout: &Layout, order: &[(usize, Range<usize>)]) -> Option<Layout> {
+        let at = layout.offsets();
+        let mut moved = vec![0; at.len()];
+        for (address, range) in order {
+            let start = at[range.start];
+            for id in range.clone() {
+                moved[id] = address + at[id] - start;
+            }
+        }
+        moved[at.len() - 1] = at[at.len() - 1];
+        let reaches =
+            (0..at.len() - 1).all(|id| layout.width(id).is_long() || !self.misses(&moved, id));
+        if !reaches {
+            return None;
+        }
+        let mut widths = Vec::with_capacity(at.len());
+        let mut offsets = Vec::with_capacity(at.len());
+        for (_, range) in order {
+            widths.extend(range.clone().map(|id| layout.width(id)));
+            offsets.extend(range.clone().map(|id| moved[id]));
+        }
+        offsets.push(moved[at.len() - 1]);
+        let runs: Vec<Range<usize>> = order.iter().map(|(_, range)| range.clone()).collect();
+        self.code.reorder(&runs);
+        Some(Layout::new(widths, offsets))
+    }
+
+    /// Each branch as the positions of just past it and of its target, the
+    /// lower first, and whether it goes back: taken, it crosses a page when
+    /// these two are on different ones. A branch too far to reach is a
+    /// `jmp`, which costs the same on any page, so it is left out.
+    fn short_branches(&self, layout: &Layout) -> Vec<(usize, usize, bool)> {
+        let insts = self.code.insts();
+        (0..insts.len())
+            .filter_map(|id| match insts[id] {
+                Inst::Branch { to, .. } if !layout.width(id).is_long() => {
+                    let to = self.code.position(to)?;
+                    Some((to.min(id + 1), to.max(id + 1), to <= id))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The runs nothing falls into, in written order, whether each is joined
+    /// to the one before as the next piece of a function, and where the
+    /// functions that may move begin. `None` when the code's end falls out,
+    /// so nothing may follow it. `branches` holds each branch's position and
+    /// its target's.
+    fn runs(&self, branches: &[(usize, usize)]) -> Option<(Vec<Range<usize>>, Vec<bool>, usize)> {
+        let insts = self.code.insts();
+        let count = insts.len();
+        if count == 0 || falls(insts[count - 1]) {
+            return None;
+        }
+        let mut starts: Vec<usize> = self
+            .movable
+            .iter()
+            .filter_map(|&label| self.code.position(label))
+            .filter(|&start| 0 < start && start < count && !falls(insts[start - 1]))
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
+        // A function is cut into pieces only after a jump or a return, so
+        // what precedes a cut never falls into it, and never between a
+        // branch and where it goes, so a branch leaves its function only to
+        // reach another.
+        let mut inside = vec![0_i32; count + 1];
+        for &(id, to) in branches {
+            inside[id.min(to) + 1] += 1;
+            inside[id.max(to) + 1] -= 1;
+        }
+        let mut depth = 0;
+        let mut next = starts.iter().peekable();
+        let (mut bounds, mut joined) = (vec![0], vec![false]);
+        for cut in 1..count {
+            depth += inside[cut];
+            let start = next.next_if_eq(&&cut).is_some();
+            if start || (depth == 0 && ends_flow(insts[cut - 1])) {
+                bounds.push(cut);
+                joined.push(!start);
+            }
+        }
+        bounds.push(count);
+        let ranges = bounds.windows(2).map(|pair| pair[0]..pair[1]).collect();
+        Some((ranges, joined, starts.first().copied().unwrap_or(count)))
+    }
+
     fn settle_widths(&self) -> Layout {
         let insts = self.code.insts();
-        let len = |id: usize, width| insts[id].len(width);
-        code::settle(insts.len(), len, |at, id| {
-            let Inst::Branch { to, .. } = insts[id] else {
-                return false;
-            };
-            i8::try_from(self.step_to(at, id, to, 2)).is_err()
-        })
+        code::settle(
+            insts.len(),
+            |id, width| insts[id].len(width),
+            |at, id| self.misses(at, id),
+        )
+    }
+
+    /// Whether a short branch at `id` falls short of its target.
+    fn misses(&self, at: &[usize], id: usize) -> bool {
+        let Inst::Branch { to, .. } = self.code.insts()[id] else {
+            return false;
+        };
+        i8::try_from(self.step_to(at, id, to, 2)).is_err()
     }
 
     fn address(&self, at: &[usize], label: Label) -> u16 {
@@ -1541,6 +1767,33 @@ impl Assembler {
     }
 }
 
+/// An image whose every width is known and whose runs are not yet placed.
+/// Placing them never changes how large it is, so a caller that needs only
+/// its size need not place them.
+pub(crate) struct Settled {
+    asm: Assembler,
+    layout: Layout,
+}
+
+impl Settled {
+    /// How many bytes the image takes.
+    pub(crate) fn len(&self) -> usize {
+        self.layout.offsets().last().copied().unwrap_or(0)
+    }
+
+    /// The image, with its runs placed so that no loop crosses a page.
+    pub(crate) fn bytes(self) -> Vec<u8> {
+        let Self { mut asm, layout } = self;
+        let layout = asm.place_runs(layout);
+        let at = layout.offsets();
+        let mut bytes = Vec::with_capacity(at.last().copied().unwrap_or(0));
+        for (id, inst) in asm.code.insts().iter().enumerate() {
+            asm.write(*inst, id, &layout, &mut bytes);
+        }
+        bytes
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1695,6 +1948,58 @@ mod tests {
             asm.finish(),
             [0xA5, 0x30, 0x85, 0x20, 0xF0, 0x01, 0x60, 0xA6, 0x20, 0x60]
         );
+    }
+
+    /// A program calling a function whose loop sits five bytes in, then a
+    /// two-byte function, loaded at `origin`.
+    fn calls_a_loop(origin: u16) -> Vec<u8> {
+        let mut asm = Assembler::new(origin);
+        let (looping, short, head) = (asm.label(), asm.label(), asm.label());
+        asm.jsr(looping);
+        asm.jsr(short);
+        asm.jmp_abs(0xFFF9);
+        asm.bind_reentered(looping);
+        asm.movable(looping);
+        for _ in 0..5 {
+            asm.iny();
+        }
+        asm.bind_reentered(head);
+        asm.dex();
+        asm.branch(Cc::NotEqual, head);
+        asm.rts();
+        asm.bind_reentered(short);
+        asm.movable(short);
+        asm.iny();
+        asm.rts();
+        asm.finish()
+    }
+
+    #[test]
+    fn moves_code_so_a_loop_crosses_no_page() {
+        // Written in order, the loop's head is at 0x2FE and its branch ends
+        // at 0x301; the short function goes first and moves it to 0x300.
+        let iny = [0xC8; 5];
+        let looping = [&iny[..], &[0xCA, 0xD0, 0xFD, 0x60]].concat();
+        let expected = [
+            &[
+                0x20, 0xFB, 0x02, 0x20, 0xF9, 0x02, 0x4C, 0xF9, 0xFF, 0xC8, 0x60,
+            ][..],
+            &looping,
+        ]
+        .concat();
+        assert_eq!(calls_a_loop(0x2F0), expected);
+    }
+
+    #[test]
+    fn keeps_the_written_order_when_no_loop_crosses() {
+        let iny = [0xC8; 5];
+        let expected = [
+            &[0x20, 0x09, 0x02, 0x20, 0x12, 0x02, 0x4C, 0xF9, 0xFF][..],
+            &iny,
+            &[0xCA, 0xD0, 0xFD, 0x60, 0xC8, 0x60],
+        ]
+        .concat();
+        assert_eq!(calls_a_loop(0x200), expected);
     }
 
     #[test]

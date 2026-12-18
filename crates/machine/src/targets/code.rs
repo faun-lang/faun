@@ -201,6 +201,29 @@ impl<I> Code<I> {
         self.insts = result;
     }
 
+    /// Lay out runs of the code in a new order. A label at a run's start
+    /// moves with that run, and one past the last instruction stays there.
+    ///
+    /// # Panics
+    /// If the runs do not cover every instruction exactly once.
+    pub fn reorder(&mut self, runs: &[std::ops::Range<usize>])
+    where
+        I: Copy,
+    {
+        let count = self.insts.len();
+        let mut result = Vec::with_capacity(count);
+        let mut moved = vec![usize::MAX; count + 1];
+        for at in runs.iter().cloned().flatten() {
+            assert_eq!(moved[at], usize::MAX, "each instruction in one run");
+            moved[at] = result.len();
+            result.push(self.insts[at]);
+        }
+        moved[count] = count;
+        assert_eq!(result.len(), count, "runs that cover the code");
+        self.move_labels(&moved);
+        self.insts = result;
+    }
+
     fn move_labels(&mut self, moved: &[usize]) {
         for position in self
             .labels
@@ -269,6 +292,16 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// A layout already known, such as runs of another moved whole.
+    ///
+    /// # Panics
+    /// If there is not one offset more than there are widths.
+    #[must_use]
+    pub fn new(widths: Vec<BranchWidth>, offsets: Vec<usize>) -> Self {
+        assert_eq!(offsets.len(), widths.len() + 1, "an offset past the end");
+        Self { widths, offsets }
+    }
+
     /// Return the branch width for an instruction position.
     ///
     /// # Panics
@@ -398,6 +431,21 @@ mod tests {
         }
         code.copy_runs(&runs);
         assert_eq!(code, expected);
+    }
+
+    #[test]
+    fn reordered_runs_carry_their_labels() {
+        let mut code = Code::default();
+        let labels: Vec<_> = (0..4).map(|_| code.label()).collect();
+        for (at, inst) in ['a', 'b', 'c'].into_iter().enumerate() {
+            code.bind(labels[at]);
+            code.push(inst);
+        }
+        code.bind(labels[3]);
+        code.reorder(&[2..3, 0..2]);
+        assert_eq!(code.insts(), ['c', 'a', 'b']);
+        let positions: Vec<_> = labels.iter().map(|&label| code.position(label)).collect();
+        assert_eq!(positions, [Some(1), Some(2), Some(0), Some(3)]);
     }
 
     /// The order of replacements does not change label placement.

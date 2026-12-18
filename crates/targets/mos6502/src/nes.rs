@@ -124,8 +124,9 @@ impl Target for Mos6502Nes {
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {
-        let code =
-            lower::lower(program, Machine::Nes).expect("an accepted program fits the machine");
+        let code = lower::lower(program, Machine::Nes)
+            .expect("an accepted program fits the machine")
+            .code();
         image(&code, program)
     }
 
