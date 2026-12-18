@@ -204,9 +204,10 @@ impl Plans {
             decided: HashSet::default(),
         };
         // Tests in the later branch's arms are decided too where every arm
-        // before answers those tags as constants; failing that, they are
-        // written as they were.
-        for deep in [true, false] {
+        // before answers those tags as constants; failing that, tests of
+        // the tags every arm answers as constants are; failing that, they
+        // are written as they were.
+        for deep in &reader.depths(ops[at].0, answered) {
             if let Some((taken, arms)) = self.attempt(reader, uses, ops[at].0, &later, &tests, deep)
             {
                 self.gone.extend(hoisted.iter().map(|&(_, value)| value));
@@ -226,11 +227,10 @@ impl Plans {
         first: &Op,
         later: &Plan,
         tests: &[ValueId],
-        deep: bool,
+        deep: &HashSet<ValueId>,
     ) -> Option<(Plan, Vec<Found>)> {
         let answered: HashSet<ValueId> = later.answered.iter().copied().collect();
-        let empty = HashSet::default();
-        let tally = reader.tally(later, tests, if deep { &answered } else { &empty })?;
+        let tally = reader.tally(later, tests, deep)?;
         // Nothing else reads what the earlier branch answered or the tests.
         if tally
             .decided
@@ -500,6 +500,60 @@ impl Reader<'_> {
             arms.push(found(Arm::Inner, Some(inner), Vec::new(), Vec::new()));
         }
         true
+    }
+
+    /// The tags of `answered` whose tests a branch on what `branch`
+    /// answered decides, most first: every tag, those every arm answers as
+    /// constants, and none.
+    fn depths(&self, branch: &Op, answered: &[ValueId]) -> Vec<HashSet<ValueId>> {
+        let constant = self.constant_tags(branch, answered);
+        let mut depths = vec![answered.iter().copied().collect()];
+        if !constant.is_empty() && constant.len() < answered.len() {
+            depths.push(constant);
+        }
+        depths.push(HashSet::default());
+        depths
+    }
+
+    /// Those of `answered`, what `branch` answers, that each of its arms
+    /// that answers answers as a constant, or as what a branch at its end
+    /// answers and that branch's arms answer as constants.
+    fn constant_tags(&self, branch: &Op, answered: &[ValueId]) -> HashSet<ValueId> {
+        let mut kept: HashSet<ValueId> = answered.iter().copied().collect();
+        let &Op::If {
+            then_region,
+            else_region,
+            ..
+        } = branch
+        else {
+            return HashSet::default();
+        };
+        for region in [then_region, else_region] {
+            let Some(terminator) = self.source.region(region).terminator else {
+                return HashSet::default();
+            };
+            if terminator.exit != Exit::Yield {
+                continue;
+            }
+            let yielded = self.source.values(terminator.values);
+            let inner = match self.source.walk(region).next_back() {
+                Some((inner @ Op::If { .. }, results)) if results == yielded => {
+                    let constant = self.constant_tags(inner, results);
+                    Some((results, constant))
+                }
+                _ => None,
+            };
+            kept.retain(|tag| {
+                let at = answered.iter().position(|value| value == tag);
+                at.is_some_and(|at| {
+                    matches!(self.definitions.op(yielded[at]), Some(Op::Constant { .. }))
+                        || inner
+                            .as_ref()
+                            .is_some_and(|(results, constant)| constant.contains(&results[at]))
+                })
+            });
+        }
+        kept
     }
 
     /// What `condition` says, where it `holds` or not, of a value it
