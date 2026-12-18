@@ -66,6 +66,9 @@ pub(crate) fn optimize_lowering(
     let shared = common::common(simplified);
     watch("common", &shared);
     let shared = super::counters::prefix::remove(&shared).unwrap_or(shared);
+    // What a call hands back unchanged is read from what was passed.
+    let shared = super::echoes::forward_echoes(&shared).unwrap_or(shared);
+    watch("echoes", &shared);
     let pruned = prune(&shared);
     watch("prune", &pruned);
     // A branch on what one before it answered is taken in its arms, which

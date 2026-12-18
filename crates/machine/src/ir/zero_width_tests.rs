@@ -137,6 +137,24 @@ fn lowers_zero_constant_with_word_entry_result() {
     }
 }
 
+/// `keep_zero!(h, n) -> if read_byte!(h) is Zero then n else Zero`: answers
+/// its parameter on one path only, so a caller still reads its result.
+fn keep_zero(p: &mut barb::Program, host: TypeId, nat: TypeId, input: FnId, zero: CtorId) -> FnId {
+    let keep_params = [parameter("h", host), parameter("n", nat)];
+    let keep_zero = p.declare_named("keep_zero!", &keep_params, nat);
+    p.define(keep_zero, |b, args| {
+        let byte = b.call(input, &[args[0]]);
+        b.match_(byte, nat, |b, ctor, _| {
+            if ctor == zero {
+                args[1]
+            } else {
+                b.con(zero, &[])
+            }
+        })
+    });
+    keep_zero
+}
+
 /// A known-zero scalar is still an argument, a result and a branch result.
 /// Computing it calls `read_byte!` again: knowing the result must not erase that
 /// call. Optimized or not, since inlining would otherwise remove the calls
@@ -150,13 +168,7 @@ fn program(bits: u16, mode: Optimization) -> Program {
     let (zero, succ, yes) = (library.zero, library.succ, library.true_);
     let p = &mut hosted.library.program;
 
-    // keep_zero!(h, n) -> observed = read_byte!(h) n
-    let keep_params = [parameter("h", host), parameter("n", nat)];
-    let keep_zero = p.declare_named("keep_zero!", &keep_params, nat);
-    p.define(keep_zero, |b, args| {
-        b.call(input, &[args[0]]);
-        args[1]
-    });
+    let keep_zero = keep_zero(p, host, nat, input, zero);
     // select_zero!(h, False) -> keep_zero!(h, Zero)
     // select_zero!(h, True) -> keep_zero!(h, Zero)
     let select_params = [parameter("h", host), parameter("flag", bool_)];
