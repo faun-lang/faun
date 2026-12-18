@@ -5,7 +5,7 @@ use crate::ir::natural::{ReferenceCounts, WordAccess};
 use crate::ir::{Layout, Program, RegisterShifts, Watch};
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 20] = [
+pub const PREPARATION_PASSES: [&str; 21] = [
     "shifts",
     "split",
     "fit",
@@ -16,6 +16,7 @@ pub const PREPARATION_PASSES: [&str; 20] = [
     "high-products",
     "digit-shifts",
     "blocks",
+    "frame-calls",
     "final-simplify",
     "steady",
     "final-common",
@@ -49,6 +50,8 @@ pub(crate) fn prepare_watching<T: Target + ?Sized>(
     };
     watch("legalize", &legalized);
     let expanded = expand(target, legalized, watch);
+    let expanded = frame_calls(target, expanded);
+    watch("frame-calls", &expanded);
     let prepared = optimize(target, &expanded, watch, local);
     let prepared = if let Some(batch) = target.tuning().packed_bytes
         && target.instructions().select
@@ -141,6 +144,15 @@ fn expand<T: Target + ?Sized>(target: &T, prepared: Program, watch: Watch<'_>) -
     } else {
         crate::ir::expand_selects(&prepared)
     }
+}
+
+/// `program` with what a call cannot answer in registers passed through a
+/// block in the caller's frame, on a target that passes values in registers.
+fn frame_calls(target: &(impl Target + ?Sized), program: Program) -> Program {
+    let super::CallAbi::Registers { arguments, results } = target.call_abi() else {
+        return program;
+    };
+    crate::ir::pass_in_frames(&program, arguments, results).unwrap_or(program)
 }
 
 fn optimize(

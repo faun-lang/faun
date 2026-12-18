@@ -83,6 +83,7 @@ pub(crate) use finish::FinalPasses;
 mod chain;
 mod fit;
 mod frame;
+mod frame_calls;
 mod fronts;
 mod high_products;
 mod inactive;
@@ -137,6 +138,7 @@ pub use data_layout::{FunctionReport, ListForm, MemoryEffect, Report, StorageSit
 pub(crate) use fit::fit_if_needed;
 pub use fit::{Budget, fit};
 pub use frame::{Alignment, FRAME_LIMIT, FrameLayout, Slot};
+pub(crate) use frame_calls::pass_in_frames;
 pub use high_products::expand_high_products;
 pub use layout::Layout;
 pub use legalize::legalize;
