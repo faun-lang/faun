@@ -825,3 +825,44 @@ fn loops_go_round_on_their_test() {
         }
     }
 }
+
+/// Every search, at every length and alignment its vectors meet and from
+/// just before a page's end, finds what it should with SSE2's sixteen
+/// bytes at the baseline and with AVX2's thirty-two from x86-64-v3.
+#[test]
+fn selected_searches_run_at_every_level() {
+    use faun_machine::programs::blocks;
+    use faun_x86_64::{Inst, Lanes, Level};
+    let levels = [(Level::V1, Lanes::Sixteen), (Level::V3, Lanes::ThirtyTwo)];
+    for ((level, lanes), program) in levels.into_iter().flat_map(|level| {
+        [
+            (level, blocks::searched()),
+            (level, blocks::searched_at_page_ends()),
+        ]
+    }) {
+        let target = X86_64Linux { level };
+        let program = target.prepare(&program).unwrap();
+        let options = Options {
+            frame_pointers: FramePointers::Omitted,
+            level,
+        };
+        let code = crate::allocate(&program, options).unwrap();
+        assert!(
+            code.instructions()
+                .iter()
+                .any(|inst| matches!(inst, Inst::Bytes { lanes: used, .. } if *used == lanes)),
+            "{level:?}"
+        );
+        let dir = shared::scratch("faun-searches");
+        let path = target
+            .write(&target.emit(&program), &dir.join("program"))
+            .unwrap();
+        let status = std::process::Command::new(&path).status().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "{level:?}: the first case that failed"
+        );
+    }
+}

@@ -100,6 +100,7 @@ pub(super) fn lower(
 ) -> Result<Allocated, String> {
     let mut lowering = Lowering::new(assignment, system);
     lowering.frame_pointers = options.frame_pointers;
+    lowering.level = options.level;
     lowering.run(entry)
 }
 
@@ -118,6 +119,7 @@ struct Lowering<'a> {
     /// the system starts a program with `rbp` zero, which ends the chain, and
     /// the entry never holds anything else there.
     frame_pointers: FramePointers,
+    level: crate::Level,
     pending_condition: Option<(VReg, Condition)>,
     exit_epilogue: Option<Label>,
     final_block: Option<BlockId>,
@@ -170,6 +172,7 @@ impl<'a> Lowering<'a> {
             block_labels,
             function_labels,
             frame_pointers: FramePointers::Omitted,
+            level: crate::Level::DEFAULT,
             pending_condition: None,
             exit_epilogue: None,
             final_block: None,
@@ -982,7 +985,7 @@ impl<'a> Lowering<'a> {
                 self.out.forget_all();
             }
             (Opcode::Block, Immediate::Block(block)) => {
-                crate::blocks::emit(&mut self.out.asm, block);
+                crate::blocks::emit(&mut self.out.asm, block, self.level);
                 self.out.forget_all();
             }
             (Opcode::Target(Extra::Raw(raw)), Immediate::None) => {

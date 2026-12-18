@@ -4,12 +4,16 @@
 //! frame slots, and data references become bytes only here.
 
 use super::machine::{
-    Address, Allocated, Alu, Bitwise, Condition, IndexedAddress, Inst, MemoryWidth, Narrowing, Reg,
-    RegisterWidth, ScanDirection, ShiftDirection, SlotOffset, StringMove,
+    Address, Allocated, Alu, Bitwise, ByteVector, Condition, IndexedAddress, Inst, Lanes,
+    MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection, ShiftDirection, SlotOffset,
+    StringMove,
 };
 use super::{Code, Reloc};
 use barb::index::Range;
 use faun_machine::targets::code::{self, BranchWidth, Layout};
+
+/// VEX's code for the legacy prefix 0x66.
+const OPERAND_SIZE: u8 = 1;
 
 /// Encode instructions starting on a cache line.
 #[must_use]
@@ -183,6 +187,7 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
                 right,
             } => asm.float(float, dst, left, right),
             Inst::Packed { op, dst, src } => asm.packed(op, dst, src),
+            Inst::Bytes { op, lanes } => asm.byte_vector(op, lanes),
             Inst::FloatBits {
                 op,
                 dst,
@@ -1344,6 +1349,95 @@ impl RawEncoder {
             Packed::Add => self.packed_binary(0xfd, dst, src),
             Packed::Pack => self.packed_binary(0x67, dst, src),
         }
+    }
+
+    fn byte_vector(&mut self, op: ByteVector, lanes: Lanes) {
+        self.step();
+        match lanes {
+            Lanes::Sixteen => self.byte_vector_sse(op),
+            Lanes::ThirtyTwo => self.byte_vector_avx(op),
+        }
+    }
+
+    fn byte_vector_sse(&mut self, op: ByteVector) {
+        match op {
+            ByteVector::Broadcast { dst, src } => {
+                // movd, punpcklbw, pshuflw and pshufd: the byte to a word,
+                // to the low four words, to every doubleword.
+                self.packed_binary(0x6e, dst, src);
+                self.packed_binary(0x60, dst, dst);
+                self.emit(&[0xf2]);
+                self.rex(RegisterWidth::Low32, Some(dst), dst);
+                self.emit(&[0x0f, 0x70, modrm(dst, dst), 0]);
+                self.packed_binary(0x70, dst, dst);
+                self.emit(&[0]);
+            }
+            ByteVector::Load { dst, base, aligned } => {
+                // movdqa or movdqu.
+                self.emit(&[if aligned { 0x66 } else { 0xf3 }]);
+                self.rex(RegisterWidth::Low32, Some(dst), base);
+                self.emit_address(&[0x0f, 0x6f], dst, base, 0);
+            }
+            ByteVector::Copy { dst, src } => self.packed_binary(0x6f, dst, src),
+            ByteVector::Equal { dst, right, .. } => self.packed_binary(0x74, dst, right),
+            ByteVector::Max { dst, right, .. } => self.packed_binary(0xde, dst, right),
+            ByteVector::MoveMask { dst, src } => self.packed_binary(0xd7, dst, src),
+            ByteVector::ZeroUpper => unreachable!("SSE2 leaves the upper halves alone"),
+        }
+    }
+
+    fn byte_vector_avx(&mut self, op: ByteVector) {
+        const MAP_0F: u8 = 1;
+        const MAP_0F38: u8 = 2;
+        const REPEAT: u8 = 2;
+        match op {
+            ByteVector::Broadcast { dst, src } => {
+                // vmovd, then vpbroadcastb.
+                self.vex(MAP_0F, false, dst, None, src);
+                self.emit(&[0x6e, modrm(dst, src)]);
+                self.vex(MAP_0F38, true, dst, None, dst);
+                self.emit(&[0x78, modrm(dst, dst)]);
+            }
+            ByteVector::Load { dst, base, aligned } => {
+                let prefix = if aligned { OPERAND_SIZE } else { REPEAT };
+                self.vex_with(MAP_0F, prefix, true, dst, None, base);
+                self.emit_address(&[0x6f], dst, base, 0);
+            }
+            ByteVector::Copy { dst, src } => {
+                self.vex(MAP_0F, true, dst, None, src);
+                self.emit(&[0x6f, modrm(dst, src)]);
+            }
+            ByteVector::Equal { dst, left, right } => {
+                self.vex(MAP_0F, true, dst, Some(left), right);
+                self.emit(&[0x74, modrm(dst, right)]);
+            }
+            ByteVector::Max { dst, left, right } => {
+                self.vex(MAP_0F, true, dst, Some(left), right);
+                self.emit(&[0xde, modrm(dst, right)]);
+            }
+            ByteVector::MoveMask { dst, src } => {
+                self.vex(MAP_0F, true, dst, None, src);
+                self.emit(&[0xd7, modrm(dst, src)]);
+            }
+            ByteVector::ZeroUpper => self.emit(&[0xc5, 0xf8, 0x77]),
+        }
+    }
+
+    fn vex(&mut self, map: u8, wide: bool, reg: Reg, left: Option<Reg>, rm: Reg) {
+        self.vex_with(map, OPERAND_SIZE, wide, reg, left, rm);
+    }
+
+    /// The three-byte VEX prefix of an instruction with `W` clear, which
+    /// holds the register numbers inverted and `prefix` as the legacy
+    /// prefix it stands for.
+    fn vex_with(&mut self, map: u8, prefix: u8, wide: bool, reg: Reg, left: Option<Reg>, rm: Reg) {
+        let high = |r: Reg| u8::from(r.is_extended());
+        let left = left.map_or(0, |left| u8::from(left) & 15);
+        self.emit(&[
+            0xc4,
+            ((high(reg) ^ 1) << 7) | (1 << 6) | ((high(rm) ^ 1) << 5) | map,
+            ((!left & 15) << 3) | (u8::from(wide) << 2) | prefix,
+        ]);
     }
 
     fn packed_memory(
