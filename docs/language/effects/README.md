@@ -408,7 +408,11 @@ Built: opening a name with a mode, confined to the directory the program
 starts in, and a linear file with partial reads and writes, reads onto a
 list, writes of several pieces at once, its size, and a close. Linux, macOS,
 WASI and Windows enforce the confinement in the system. sim65 checks names
-textually, and has no size. Nothing else in this section is built.
+textually, and has no size. On x86-64 Linux alone, a `Directories`
+capability opens a directory beneath where the program runs, and a linear
+`Directory` lists its entries, inspects one name in it, and opens one
+directory in it, as [below](#why-does-a-directory-take-names-of-one-part).
+Nothing else in this section is built.
 
 - **A mode is a sum, not a record of flags.** Each mode maps to one fixed
   set of flags per target.
@@ -472,6 +476,42 @@ are valid is a host property, and so are case sensitivity and Unicode
 normalization. They are documented, not emulated. A portable lint could
 warn about such names everywhere ([lints](../../compiler/lints.md)).
 
+### Why does a directory take names of one part?
+
+A walk over a tree opens each directory once and asks about each name in
+it. Opened, a directory is a descriptor, and a name in it is one
+`fstatat`, `getdents64` or `openat2` from that descriptor, which the
+kernel does not resolve again from the start. A name of one part, which is
+not `.` or `..` and holds no `/` or zero byte, with links not followed,
+cannot leave the directory, so nothing more confines it. A name of more
+parts is rejected in Faun as `Malformed`, and `..` as `Escapes`, before the
+system is called. A walk then costs one call to open a directory, one to
+rewind it, a read for every 32 KiB of entries, and one call for each name it
+inspects.
+
+`inspect!` never follows a link: a link is `Link`, and its size is the
+length of the name it leads to, as `lstat` says. A link to a directory is
+not opened as one, `NotADirectory`. So a walk never leaves the tree and
+never visits a directory twice through a link.
+
+A listing returns each entry's kind beside its name, since Linux returns it
+in the same read. Some filesystems, such as ext2 made without file types,
+return no kind. There the target asks `fstatat` for that entry alone, so a
+program always sees a kind.
+
+A name is bytes on Linux and text in Faun. A listing that meets a name that
+is not UTF-8 returns `InvalidUtf8`: it never skips the entry or changes its
+name, either of which would make a walk report a tree that is not there.
+A listing reads from the start each time, so listing twice returns the
+directory twice.
+
+`Directories` is a capability of its own, not a method of `Files`, since
+only Linux has built it, and an extra is a type of its own
+([host effects](../host-effects.md#why-is-an-extra-a-type-of-its-own)). It
+is the read-only directory of [directory
+capabilities](#why-directory-capabilities): it opens, lists and inspects,
+and holds no file of its own yet.
+
 ### What is decided for the rest?
 
 - **A file opened to read, to write, or for both would be three types.**
@@ -487,7 +527,7 @@ warn about such names everywhere ([lints](../../compiler/lints.md)).
 - **Syncing is its own operation.** Durability is never implied by closing.
 - **Listing returns the whole directory as a list, in an unspecified
   order.** The platform's cursor is a detail Faun should not see, and very
-  large directories are rare.
+  large directories are rare. Built on Linux.
 - **Only a rename within one directory capability promises atomicity.** A
   rename across capabilities might cross filesystems.
 - **A timestamp has host precision, and unknown is a valid result,** as on
