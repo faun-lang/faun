@@ -15,7 +15,7 @@ pub(super) struct Compared<'e> {
 
 struct WrittenWord<'e> {
     spelling: Symbol,
-    constructors: &'e [Symbol],
+    constructor: Option<Symbol>,
     fields: &'e [h::Expr],
 }
 
@@ -25,15 +25,14 @@ impl<'e> WrittenWord<'e> {
             h::ExprKind::Call(head, fields) => (&head.kind, fields.as_slice()),
             kind => (kind, &[][..]),
         };
-        let (spelling, constructors) = match head {
-            h::ExprKind::Tag(label) => (*label, &[][..]),
-            h::ExprKind::Dual(dual) => (dual.spelling, dual.candidates.as_slice()),
-            h::ExprKind::Constructor(name) => (*name, std::slice::from_ref(name)),
+        let (spelling, constructor) = match head {
+            h::ExprKind::Tag(label) => (*label, None),
+            h::ExprKind::Constructor(name) => (*name, Some(*name)),
             _ => return None,
         };
         Some(Self {
             spelling,
-            constructors,
+            constructor,
             fields,
         })
     }
@@ -99,24 +98,23 @@ impl Checker<'_> {
                 Ok(tag.map_or_else(Vec::new, |(_, types)| pair(word.fields, types)))
             }
             View::Named(owner, _) => Ok(self
-                .constructor_fields(owner, word.constructors, other)
+                .constructor_fields(owner, word.constructor, other)
                 .map_or_else(Vec::new, |types| pair(word.fields, types))),
             _ => Ok(Vec::new()),
         }
     }
 
-    /// The types of the fields in a value of `ty` that one of `constructors`
-    /// builds.
+    /// The types of the fields in a value of `ty` that `constructor` builds,
+    /// where it is one of `owner`'s.
     fn constructor_fields(
         &mut self,
         owner: Symbol,
-        constructors: &[Symbol],
+        constructor: Option<Symbol>,
         ty: Ty,
     ) -> Option<&'static [Ty]> {
-        let constructor = constructors
-            .iter()
-            .find(|constructor| self.constructor_owner(**constructor) == Some(owner))?;
-        let scheme = self.env.constructors.get(constructor)?.clone();
+        let constructor =
+            constructor.filter(|found| self.constructor_owner(*found) == Some(owner))?;
+        let scheme = self.env.constructors.get(&constructor)?.clone();
         let View::Function(fields, built) = self.env.infer.instantiate(&scheme).view() else {
             return None;
         };

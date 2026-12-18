@@ -1,8 +1,7 @@
-error: `Failed` is `Match.Failed` here, not `Parse.Failed`
+error: mismatched types
  --> inside_a_block_the_block_s_word_is_its_own_constructor.fn:6:15
   |
+5 |   wrong : Nat -> Parse
+  |                  ----- expected because of this return type
 6 |   wrong(n) -> Failed(n)
-  |               ^^^^^^^^^
-  |
-  = note: inside the block of `Match`, its own constructors need no type name
-  = help: name the other type: `Parse.Failed`
+  |               ^^^^^^^^^ expected `Parse`, found `Match`

@@ -94,18 +94,13 @@ impl Elaborator<'_> {
     fn clause(&mut self, clause: h::Clause) -> t::Clause {
         let super::ClauseSignature { signature, bounds } = self.facts.clauses[&clause.site].clone();
         self.next_local = clause.locals;
-        let patterns = clause
-            .patterns
-            .into_iter()
-            .map(|p| self.pattern(p))
-            .collect();
         let guard = clause.guard.map(|expr| self.expr(expr));
         let body = self.body(clause.body);
         t::Clause {
             span: clause.span,
             signature,
             bounds,
-            patterns,
+            patterns: clause.patterns,
             pattern_spans: clause.pattern_spans,
             guard,
             body,
@@ -184,64 +179,12 @@ impl Elaborator<'_> {
                 .bindings
                 .into_iter()
                 .map(|binding| t::Binding {
-                    pattern: self.pattern(binding.pattern),
+                    pattern: binding.pattern,
                     pattern_span: binding.pattern_span,
                     value: self.expr(binding.value),
                 })
                 .collect(),
             result: self.expr(body.result),
-        }
-    }
-
-    fn pattern(&self, pattern: h::Pattern) -> t::Pattern {
-        match pattern {
-            h::Pattern::Wild => t::Pattern::Wild,
-            h::Pattern::Bind(local) => t::Pattern::Bind(local),
-            h::Pattern::Constructor(name, fields) => {
-                t::Pattern::Constructor(name, fields.into_iter().map(|p| self.pattern(p)).collect())
-            }
-            h::Pattern::Tag(name, fields) => {
-                t::Pattern::Tag(name, fields.into_iter().map(|p| self.pattern(p)).collect())
-            }
-            h::Pattern::Dual(dual, fields) => {
-                let fields = fields.into_iter().map(|p| self.pattern(p)).collect();
-                t::Pattern::Constructor(self.facts.chosen[&dual.site], fields)
-            }
-            h::Pattern::Number {
-                magnitude,
-                sign,
-                notation,
-            } => t::Pattern::Number {
-                magnitude,
-                sign,
-                notation,
-            },
-            h::Pattern::Range(low, high) => t::Pattern::Range(low, high),
-            h::Pattern::String(bytes) => t::Pattern::String(bytes),
-            h::Pattern::List(elements, rest) => t::Pattern::List(
-                elements.into_iter().map(|p| self.pattern(p)).collect(),
-                rest.map(|p| Box::new(self.pattern(*p))),
-            ),
-            h::Pattern::Ending(front, last) => t::Pattern::Ending(
-                Box::new(self.pattern(*front)),
-                last.into_iter().map(|p| self.pattern(p)).collect(),
-            ),
-            h::Pattern::Record(fields, open) => t::Pattern::Record(
-                fields
-                    .into_iter()
-                    .map(|(name, p)| (name, self.pattern(p)))
-                    .collect(),
-                open,
-            ),
-            h::Pattern::Tuple(members) => {
-                t::Pattern::Tuple(members.into_iter().map(|p| self.pattern(p)).collect())
-            }
-            h::Pattern::Or(alternatives) => {
-                t::Pattern::Or(alternatives.into_iter().map(|p| self.pattern(p)).collect())
-            }
-            h::Pattern::As(local, pattern) => {
-                t::Pattern::As(local, Box::new(self.pattern(*pattern)))
-            }
         }
     }
 
@@ -303,7 +246,6 @@ impl Elaborator<'_> {
                 h::ExprKind::Constructor(name) | h::ExprKind::Tag(name) => {
                     t::ExprKind::Constructor(name)
                 }
-                h::ExprKind::Dual(dual) => t::ExprKind::Constructor(self.facts.chosen[&dual.site]),
                 h::ExprKind::Associated(..) => {
                     t::ExprKind::Method(self.target(site, MemberAccess::Call), Vec::new())
                 }
@@ -363,10 +305,9 @@ impl Elaborator<'_> {
                 h::ExprKind::Tuple(members) => {
                     t::ExprKind::Tuple(members.into_iter().map(|e| self.expr(e)).collect())
                 }
-                h::ExprKind::Lambda(patterns, body) => t::ExprKind::Lambda(
-                    patterns.into_iter().map(|p| self.pattern(p)).collect(),
-                    Box::new(self.expr(*body)),
-                ),
+                h::ExprKind::Lambda(patterns, body) => {
+                    t::ExprKind::Lambda(patterns, Box::new(self.expr(*body)))
+                }
                 h::ExprKind::Call(head, mut arguments)
                     if let h::ExprKind::Global(function) = head.kind
                         && let Some(build) = self.facts.builds.remove(&site) =>
@@ -382,9 +323,6 @@ impl Elaborator<'_> {
                         }
                         h::ExprKind::Constructor(name) | h::ExprKind::Tag(name) => {
                             t::ExprKind::Construct(*name, arguments)
-                        }
-                        h::ExprKind::Dual(dual) => {
-                            t::ExprKind::Construct(self.facts.chosen[&dual.site], arguments)
                         }
                         _ => t::ExprKind::Call(Box::new(self.expr(*head)), arguments),
                     }
@@ -419,13 +357,13 @@ impl Elaborator<'_> {
                 h::ExprKind::Return(value) => t::ExprKind::Return(Box::new(self.expr(*value))),
                 h::ExprKind::Is(test) => {
                     let h::Test { value, pattern, .. } = *test;
-                    t::ExprKind::Is(Box::new(self.expr(value)), self.pattern(pattern))
+                    t::ExprKind::Is(Box::new(self.expr(value)), pattern)
                 }
                 h::ExprKind::Match(value, arms) => t::ExprKind::Match(
                     Box::new(self.expr(*value)),
                     arms.into_iter()
                         .map(|arm| t::Arm {
-                            pattern: self.pattern(arm.pattern),
+                            pattern: arm.pattern,
                             pattern_span: arm.pattern_span,
                             guard: arm.guard.map(|guard| self.expr(guard)),
                             body: self.expr(arm.body),

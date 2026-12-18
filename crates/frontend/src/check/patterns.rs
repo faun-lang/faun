@@ -1,9 +1,8 @@
 use super::{
     Advised, Cause, Checker, ClauseExpectation, ClauseJoin, ClauseType, Coverage, CoverageRow,
     FUNCTION_USE_NOTE, Finish, JoinConstraint, Marks, ModuleId, ModuleSite, PassError,
-    PendingClosing, PendingNumeral, PendingTag, Scheme, TagPosition, Ty, TypedSpan,
-    UNDECLARED_CONSTRUCTOR, UNIT_BLOCK_NOTE, View, collect_pattern_locals, h, miscounted_fields,
-    show,
+    PendingClosing, PendingNumeral, Scheme, Ty, TypedSpan, UNDECLARED_CONSTRUCTOR, UNIT_BLOCK_NOTE,
+    View, collect_pattern_locals, h, miscounted_fields, show,
 };
 use crate::diagnostic::defect;
 
@@ -260,39 +259,13 @@ impl Checker<'_> {
                 };
                 if fields.len() != parameters.len() {
                     let name = self.symbols.spelling(*constructor);
-                    return Err(miscounted_fields(
-                        name,
-                        parameters.len(),
-                        fields.len(),
-                        TagPosition::Pattern,
-                    )
-                    .at(module, span));
+                    return Err(
+                        miscounted_fields(name, parameters.len(), fields.len()).at(module, span)
+                    );
                 }
                 self.unify_pattern_at(module, span, expected, &result)?;
                 for (field, parameter) in fields.iter().zip(parameters.iter()) {
                     self.pattern(module, field, parameter, locals, span)?;
-                }
-                Ok(())
-            }
-            // The scrutinee's type distinguishes a declared constructor from a
-            // structural tag.
-            h::Pattern::Dual(dual, fields) => {
-                let field_types: Vec<_> = fields.iter().map(|_| self.env.infer.fresh()).collect();
-                let start = self.work.pending_tags.len();
-                self.work.pending_tags.push(PendingTag {
-                    module,
-                    span,
-                    dual: dual.clone(),
-                    fields: Some(field_types.clone()),
-                    field_sites: Vec::new(),
-                    position: TagPosition::Pattern,
-                    result: *expected,
-                    resolved: false,
-                });
-                // A known type gives the fields theirs before they are checked.
-                self.settle_tags(start)?;
-                for (field, ty) in fields.iter().zip(&field_types) {
-                    self.pattern(module, field, ty, locals, span)?;
                 }
                 Ok(())
             }

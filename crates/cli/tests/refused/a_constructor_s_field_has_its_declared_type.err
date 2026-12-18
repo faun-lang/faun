@@ -2,6 +2,6 @@ error: mismatched types
  --> a_constructor_s_field_has_its_declared_type.fn:4:15
   |
 4 | f(n) -> Named(n, n)
-  |               ^ expected `Str`, found `Nat`
-  |
-  = note: field 1 of `Named` is a `Str`
+  |         ----- ^ expected `Str`, found `Nat`
+  |         |
+  |         this constructor needs another type for argument 1

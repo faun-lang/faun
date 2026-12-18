@@ -228,17 +228,10 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Expand list constructors and use the checker decision for ambiguous
-    /// names.
+    /// Expand list constructors.
     pub(super) fn desugared(&self, pattern: h::Pattern) -> h::Pattern {
         if let h::Pattern::As(_, pattern) = pattern {
             return self.desugared(*pattern);
-        }
-        if let h::Pattern::Dual(dual, fields) = pattern {
-            return match self.work.checked.chosen.get(&dual.site) {
-                Some(constructor) => h::Pattern::Constructor(*constructor, fields),
-                None => h::Pattern::Dual(dual, fields),
-            };
         }
         let h::Pattern::List(elements, rest) = pattern else {
             return pattern;
