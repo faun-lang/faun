@@ -8,7 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Class, Op, Program, RegionId, Relation, ValueId, Width, model::Comparison};
+use super::model::{Exit, Range};
+use super::{Binary, Class, Op, Program, RegionId, Relation, ValueId, Width, model::Comparison};
 
 /// Which conversions take nothing off, indexed by what each writes.
 ///
@@ -23,21 +24,33 @@ pub fn conversions_taking_nothing(program: &Program) -> Vec<bool> {
 
 /// The greatest each branch's results can be, where its arms show less than
 /// their classes say: an arm under `v < c` that answers `v` answers below
-/// `c`. Indexed by the value each branch writes; `None` where nothing
-/// tighter is known.
+/// `c`. Then the greatest each loop parameter can be, where a rule
+/// recognizes how it counts. Both are indexed by value; `None` where
+/// nothing tighter is known.
+///
+/// The loop rules are checked once against the loop's continue edges,
+/// never repeated until they settle. A parameter that starts at most `hi`
+/// and that every continue edge passes on as itself less one, on a path
+/// where it is not zero, stays at most `hi`. One that every edge passes on
+/// as itself plus one, on a path where it is below `n`, which is at most
+/// `N`, stays at most the larger of `hi` and `N`. Anything else is not
+/// bounded.
 #[must_use]
-pub(super) fn branch_highs(program: &Program) -> Vec<Option<u64>> {
-    walked(program).highs
+pub(super) fn highs(program: &Program) -> (Vec<Option<u64>>, Vec<Option<u64>>) {
+    let walk = walked(program);
+    (walk.highs, walk.params)
 }
 
 fn walked(program: &Program) -> Walk<'_> {
     let guards = Guards::of(program);
     let mut walk = Walk {
         program,
+        definitions: program.definitions(),
         guards,
         bounds: Vec::new(),
         whole: vec![false; program.values_count()],
         highs: vec![None; program.values_count()],
+        params: vec![None; program.values_count()],
     };
     for function in program.functions() {
         if let Some(body) = function.body() {
@@ -118,12 +131,62 @@ struct UpperBound {
 
 struct Walk<'a> {
     program: &'a Program,
+    definitions: super::definitions::Definitions<'a>,
     guards: Guards,
     /// The greatest each value can be, along the path being walked.
     bounds: Vec<UpperBound>,
     whole: Vec<bool>,
     /// The greatest each branch's result can be, from what its arms answer.
     highs: Vec<Option<u64>>,
+    /// The greatest each loop parameter can be, from how it counts.
+    params: Vec<Option<u64>>,
+}
+
+/// How a continue edge passes on a loop parameter.
+enum Step {
+    /// Itself less one, where it is not zero.
+    Down,
+    /// Itself plus one, where it is below a value at most this.
+    Up(u64),
+}
+
+/// A continue edge of a loop: the arms it lies in, each as the condition
+/// and whether it held, and the values it passes on.
+struct Edge {
+    path: Vec<(ValueId, bool)>,
+    values: Range,
+}
+
+/// Each continue edge in `region` that goes back to the loop whose body it
+/// is, not those of a loop within it.
+fn continues(
+    program: &Program,
+    region: RegionId,
+    path: &mut Vec<(ValueId, bool)>,
+    edges: &mut Vec<Edge>,
+) {
+    for (op, _) in program.walk(region) {
+        if let Op::If {
+            condition,
+            then_region,
+            else_region,
+        } = *op
+        {
+            for (arm, held) in [(then_region, true), (else_region, false)] {
+                path.push((condition, held));
+                continues(program, arm, path, edges);
+                path.pop();
+            }
+        }
+    }
+    if let Some(terminator) = program.region(region).terminator
+        && terminator.exit == Exit::Continue
+    {
+        edges.push(Edge {
+            path: path.clone(),
+            values: terminator.values,
+        });
+    }
 }
 
 impl Walk<'_> {
@@ -153,9 +216,78 @@ impl Walk<'_> {
                             .try_fold(0, |most, high| Some(most.max(high?)));
                     }
                 }
-                Op::Loop { body, .. } => self.region(body),
+                Op::Loop { initial, body } => {
+                    self.bound_params(initial, body);
+                    self.region(body);
+                }
                 _ => {}
             }
+        }
+    }
+
+    /// Bound each parameter of the loop with body `body` that a rule of
+    /// [`param_highs`] recognizes.
+    fn bound_params(&mut self, initial: Range, body: RegionId) {
+        let program = self.program;
+        let mut edges = Vec::new();
+        continues(program, body, &mut Vec::new(), &mut edges);
+        if edges.is_empty() {
+            return;
+        }
+        let params = program.values(program.region(body).params);
+        for (at, (&param, &start)) in params.iter().zip(program.values(initial)).enumerate() {
+            let Some(start) = self.high(start) else {
+                continue;
+            };
+            let most = edges.iter().try_fold(start, |most, edge| {
+                let passed = program.values(edge.values)[at];
+                match self.step(param, passed, &edge.path)? {
+                    Step::Down => Some(most),
+                    Step::Up(bound) => Some(most.max(bound)),
+                }
+            });
+            self.params[param.index()] = most;
+        }
+    }
+
+    /// How `passed`, on a continue edge under `path`, steps `param`.
+    fn step(&self, param: ValueId, passed: ValueId, path: &[(ValueId, bool)]) -> Option<Step> {
+        let Some(Op::Binary { op, left, right }) = self.definitions.op(passed) else {
+            return None;
+        };
+        let one = |value: ValueId| self.guards.constants[value.index()] == Some(1);
+        match op {
+            Binary::Sub if left == param && one(right) => path
+                .iter()
+                .any(|&(condition, held)| self.nonzero(param, condition, held))
+                .then_some(Step::Down),
+            Binary::Add if (left == param && one(right)) || (right == param && one(left)) => {
+                path.iter().find_map(|&(condition, held)| {
+                    let comparison = self.guards.comparisons[condition.index()]?;
+                    (held && comparison.relation == Relation::Less && comparison.left == param)
+                        .then(|| self.high(comparison.right))
+                        .flatten()
+                        .map(Step::Up)
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `param` is not zero where `condition` is `held`.
+    fn nonzero(&self, param: ValueId, condition: ValueId, held: bool) -> bool {
+        let Some(comparison) = self.guards.comparisons[condition.index()] else {
+            return false;
+        };
+        let zero = |value: ValueId| self.guards.constants[value.index()] == Some(0);
+        match comparison.relation {
+            Relation::Equal => {
+                !held
+                    && ((comparison.left == param && zero(comparison.right))
+                        || (comparison.right == param && zero(comparison.left)))
+            }
+            Relation::Less => held && comparison.right == param,
+            Relation::FloatNotAbove(_) => false,
         }
     }
 
@@ -173,7 +305,7 @@ impl Walk<'_> {
             .program
             .region(region)
             .terminator
-            .filter(|terminator| terminator.exit == super::model::Exit::Yield)
+            .filter(|terminator| terminator.exit == Exit::Yield)
             .map(|terminator| {
                 self.program
                     .values(terminator.values)
@@ -200,7 +332,18 @@ impl Walk<'_> {
             .chain(self.guards.loaded[value.index()])
             .chain(self.guards.constants[value.index()])
             .chain(self.highs[value.index()])
+            .chain(self.params[value.index()])
+            .chain(self.converted(value))
             .min()
+    }
+
+    /// The greatest the value `value` converts can be: a conversion takes
+    /// nothing on.
+    fn converted(&self, value: ValueId) -> Option<u64> {
+        match self.definitions.op(value) {
+            Some(Op::Convert { value: source }) => self.high(source),
+            _ => None,
+        }
     }
 
     /// What each arm of an `if` on `condition` knows about a value: under
