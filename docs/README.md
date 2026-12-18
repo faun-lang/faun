@@ -42,7 +42,8 @@ not needed.
 
 [Architecture](compiler/architecture.md), [Barb](compiler/barb.md),
 [memory](compiler/memory.md), [system memory](compiler/system-memory.md),
-[ranges](compiler/ranges.md), [the allocation census](compiler/census.md),
+[ranges](compiler/ranges.md), [floats](compiler/floats.md),
+[the allocation census](compiler/census.md),
 [documentation websites](compiler/documentation.md) and
 [adding a target](compiler/adding-a-target.md).
 

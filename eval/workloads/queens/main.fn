@@ -25,7 +25,7 @@ expect ways(6, 6, []) == 4
 main! : Host => []
 main!(host) -> (
   args = host.args!()
-  size = Nat.from_utf8(args.get(1).ok_or([])).ok_or(6)
+  size = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(6)
   host.println!("${ways(size, size, [])}")
   host.exit!(0)
 )

@@ -72,7 +72,7 @@ fn lays_out_natural_list() {
 
         main!(host) -> (
           args = host.args!()
-          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
+          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(7)
           bumped = counts.update(n, |count| count + 1)
           printed = host.println!("${bumped.fold(0, |sum, count| sum + count)} ${digits.get(n % 16).ok_or(0)} ${digits.fold(0, |sum, d| sum + d)}")
           host.exit!(0)

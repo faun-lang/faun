@@ -13,14 +13,14 @@ put({out, bits, count}, value, width) -> (
   joined = bits | value.shift_left(count)
   total = count + width
   if total < 32 return {out, bits: joined, count: total}
-  (a, b, c, d, _, _, _, _) = joined.le_bytes()
+  (a, b, c, d, _, _, _, _) = joined.to_le_bytes()
   {out: out.append(a).append(b).append(c).append(d), bits: joined.shift_right(32), count: total - 32}
 )
 
 flush : (List(U8), U64, Nat) -> List(U8)
 flush(out, bits, count)
   if count >= 8 then (
-    (a, _, _, _, _, _, _, _) = bits.le_bytes()
+    (a, _, _, _, _, _, _, _) = bits.to_le_bytes()
     flush(out.append(a), bits.shift_right(8), count - 8)
   )
   else out
@@ -32,7 +32,7 @@ walk(Succ(left), x, written) -> walk(left, (x * 5 + 1) % 512, put(written, U64.w
 main! : Host => []
 main!(host) -> (
   args = host.args!()
-  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(1000)
   {out, bits, count} = walk(n, 1, {out: [], bits: U64.wrap(0), count: 0})
   whole = flush(out, bits, count)
   host.println!("${whole.len()} ${whole.fold(0, |sum, byte| sum + byte.to_nat())}")

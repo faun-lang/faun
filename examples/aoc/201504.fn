@@ -5,7 +5,7 @@
 
 package {
   uses: {
-    md5: "https://github.com/faun-lang/md5/releases/download/v0.1.4/GZ3MbstZDpyzPCpmmRF1Uk9C3zPWKbV1DWw53CnKGZhz.tar.zst"
+    md5: "https://github.com/faun-lang/md5/releases/download/v0.1.5/ESxu7QHNNs77pshuwF8Ca3EJBLKV1DNo1PjzMiYCC2wE.tar.zst"
   }
 }
 

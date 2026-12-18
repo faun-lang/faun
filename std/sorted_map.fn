@@ -180,7 +180,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
 
   # Returns a map of the list's key and value pairs.
   #
-  # When a key repeats, the later value wins, as with repeated `insert`.
+  # It inserts each pair in order, so a later value for a key replaces an
+  # earlier one, as `insert` does.
   of_list : List((k, v)) -> SortedMap(k, v) where Ordered(k)
   of_list(entries) -> entries.fold(Tip, |built, (key, value)| insert(built, key, value))
   expect SortedMap.of_list([(2, "b"), (1, "a"), (2, "c")]).to_list() == [(1, "a"), (2, "c")]

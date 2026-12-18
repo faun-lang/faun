@@ -292,7 +292,9 @@ impl Program {
         }
         out.push_str("main! : Host => []\nmain!(host) -> (\n");
         out.push_str("  args = host.args!()\n");
-        out.push_str("  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)\n");
+        out.push_str(
+            "  n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(7)\n",
+        );
         for (index, statement) in self.main.iter().enumerate() {
             out.push_str(&render_statement(index, statement));
         }

@@ -135,7 +135,7 @@ fn stack_overflow_is_reported() {
         down(n) -> 1 + down(n - 1) * 3 % 7
         main!(host) -> (
           args = host.args!()
-          depth = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
+          depth = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
           host.println!("${down(depth)}")
           host.exit!(0)
         )"#,

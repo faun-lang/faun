@@ -195,8 +195,9 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
 
   # Returns a map of the list's key and value pairs.
   #
-  # When a key repeats, the later value wins, as with repeated `insert`, and
-  # the key keeps the place of its first appearance.
+  # It inserts each pair in order, so a later value for a key replaces an
+  # earlier one, as `insert` does, and the key keeps the place of its first
+  # appearance.
   of_list : List((k, v)) -> Map(k, v) where Hashable(k)
   of_list(entries) -> entries.fold(empty, |built, (key, value)| insert(built, key, value))
   expect Map.of_list([("a", 1), ("b", 2), ("a", 3)]).to_list() == [("a", 3), ("b", 2)]

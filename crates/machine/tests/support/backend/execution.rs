@@ -524,7 +524,7 @@ fn preserves_managed_aliases_across_wide_calls() {
 fn sized(above: &str, body: &str) -> String {
     format!(
         "import std.host {{Host}}\n\n{above}\nmain! : Host => []\nmain!(host) -> (\n  \
-         args = host.args!()\n  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)\n{body}\n  host.exit!(0)\n)\n"
+         args = host.args!()\n  n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(7)\n{body}\n  host.exit!(0)\n)\n"
     )
 }
 

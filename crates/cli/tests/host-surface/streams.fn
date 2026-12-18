@@ -55,8 +55,8 @@ reader_next_chunk!(reader, count) -> reader.next_chunk!(count)
 reader_fold_lines! : (Reader(Stdin), Nat) => (Reader(Stdin), Result(Nat, ReadError))
 reader_fold_lines!(reader, count) -> reader.fold_lines!(count, |n, _| n + 1)
 
-reader_into_parts : Reader(File) -> (File, List(U8))
-reader_into_parts(reader) -> reader.into_parts()
+reader_to_parts : Reader(File) -> (File, List(U8))
+reader_to_parts(reader) -> reader.to_parts()
 
 stdin_read_to_end! : Stdin => Result(List(U8), ReadError)
 stdin_read_to_end!(input) -> input.read_to_end!()

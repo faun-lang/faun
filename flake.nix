@@ -39,8 +39,8 @@
           hash = "sha256-i3X/cearYknSr8jNhUKwwtQbqJu0yMxMqzFarBtb84Q=";
         }
         {
-          url = "https://github.com/faun-lang/md5/releases/download/v0.1.4/GZ3MbstZDpyzPCpmmRF1Uk9C3zPWKbV1DWw53CnKGZhz.tar.zst";
-          hash = "sha256-CXAcBTgmXdQ43i55946zHHTDmgTUNUgzHVaOjn3l41Y=";
+          url = "https://github.com/faun-lang/md5/releases/download/v0.1.5/ESxu7QHNNs77pshuwF8Ca3EJBLKV1DNo1PjzMiYCC2wE.tar.zst";
+          hash = "sha256-3QDsGi9pPJTP61OrLIP9VynhoonodnPyQ298fJ2Majc=";
         }
       ];
       unpackBundles =

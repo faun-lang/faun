@@ -198,26 +198,14 @@ Nat : [Zero, Succ(Nat)].(
   # more ASCII digits.
   #
   # The text must hold only digits: no sign, no space, and no other script's
-  # digits. Leading zeros are read. Empty text gives `Err(Malformed)`. See also
-  # `from_utf8`.
+  # digits. Leading zeros are read. Empty text gives `Err(Malformed)`.
   from_str : Str -> Result(Nat, [Malformed])
-  from_str(text) -> from_utf8(text.to_utf8())
+  from_str(text) -> nat_decimal_digits(text.to_utf8())
   expect Nat.from_str("007") == Ok(7)
   expect Nat.from_str("-1") == Err(Malformed)
   expect Nat.from_str(" 1") == Err(Malformed)
-
-  # Parses decimal digits, or returns `Err(Malformed)` when a byte isn't a
-  # digit.
-  #
-  # No bytes give `Err(Malformed)`. It reads as `from_str` does, without first
-  # making a text.
-  from_utf8 : List(U8) -> Result(Nat, [Malformed])
-  from_utf8([]) -> Err(Malformed)
-  from_utf8(bytes) -> nat_digits(bytes, 0)
-  expect Nat.from_utf8([48, 55]) == Ok(7)
-  expect Nat.from_utf8([]) == Err(Malformed)
-  expect Nat.from_utf8([49, 255]) == Err(Malformed)
-  expect Nat.from_utf8("１２".to_utf8()) == Err(Malformed)
+  expect Nat.from_str("") == Err(Malformed)
+  expect Nat.from_str("１２") == Err(Malformed)
 
   # Converts an integer to a natural, or returns `Err(Negative)` when it is
   # below zero.
@@ -258,6 +246,10 @@ nat_decimal_onto : (Nat, List(U8)) -> List(U8)
 nat_decimal_onto(n, written)
   if n < 10 then [U8.wrap(n + '0'), *written]
   else nat_decimal_onto(n / 10, [U8.wrap(n % 10 + '0'), *written])
+
+nat_decimal_digits : List(U8) -> Result(Nat, [Malformed])
+nat_decimal_digits([]) -> Err(Malformed)
+nat_decimal_digits(bytes) -> nat_digits(bytes, 0)
 
 nat_digits : (List(U8), Nat) -> Result(Nat, [Malformed])
 nat_digits([], value) -> Ok(value)

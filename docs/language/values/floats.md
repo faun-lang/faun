@@ -1,76 +1,183 @@
 # Floats
 
 This note owns `F32` and `F64`, IEEE 754 binary32 and binary64: how a float
-is written, what each operation returns, how floats compare and hash, and
-why they are defined in Faun source. The standard library's
-`float/format.fn` points here for the contract.
+is written, how it converts to and from integers, bits and text, what each
+operation returns, and how floats compare and hash. The standard library's
+`float/format.fn` points here for the contract. How the compiler runs
+floats, and why they are defined in Faun source, is in
+[floats in the compiler](../../compiler/floats.md).
 
 ## Writing a float
 
 A numeral with a point is a float, and only a float: `1.5`, `0.1`,
 `1.0e-12`, `2.5E2`. Its position makes it an `F32` or an `F64`, and where
-nothing decides it is an `F64`. Its value is the decimal correctly rounded.
-A numeral without a point is never a float.
+nothing decides it is an `F64`. A numeral without a point is never a float:
+`3` where an `F64` is expected is rejected, and `3.0` is the float three.
 
-A decimal is rejected at a `Nat` or a word, and it cannot be a pattern: a
-clause tests a float in a guard. An integer becomes a float through a
-conversion whose name says whether it may round
+A numeral with a point is a call of its type's `of_decimal`, evaluated at
+compile time. `of_decimal(n, k)` is the nearest float to `n / 10^k`, ties
+to even, so `1.5` at an `F64` is `F64.of_decimal(15, 1)`. It is the one
+`of_` conversion that rounds, since most decimals, such as `0.1`, have no
+exact float. A value too large for the format is an infinity, and one too
+small is `0.0`.
+
+A float cannot be a pattern. A clause tests a float in a guard.
+
+## Converting to a float
+
+A conversion's name says whether it may round
 ([style](../../development/STYLE.md#conversions)):
 
-- **`of_*` is exact:** `F32.of_u8` and `of_u16`, and `F64.of_u8`, `of_u16`
-  and `of_u32`, where every value of the source fits.
-- **`round_of_*` rounds** to the nearest float, ties to even, and a value
-  too large becomes infinity. Both floats have `round_of_nat`,
+- **`of_*` is exact.** It exists only where every value of the source
+  fits: `F32.of_u8` and `of_u16`, `F64.of_u8`, `of_u16` and `of_u32`, and
+  `F64.of_f32`.
+- **`round_of_*` rounds** to the nearest float, ties to even. A value too
+  large becomes an infinity of its sign. Both floats have `round_of_nat`,
   `round_of_int`, `round_of_u32` and `round_of_u64`, so generic code can
-  require one of either float, though `F64.round_of_u32` is exact.
-- **`from_nat` and `from_int` return `Err(Inexact)`** where they would
-  round. `F64.from_nat(2.pow(53) + 1)` is `Err(Inexact)`, and
-  `F64.round_of_nat(2.pow(53) + 1)` is `2^53`.
+  require one of either float, though `F64.round_of_u32` never rounds.
+  `F32.round_of_f64` also rounds a value too small to a zero of its sign.
+- **`from_*` is checked.** `from_nat`, `from_int` and `F32.from_f64` return
+  `Err(Inexact)` where they would round. `F64.from_f32` never fails, and
+  its error row is empty.
 
-One float becomes the other by the same names. `F64.of_f32` is exact,
-since every `F32` is an `F64`, and `F64.from_f32` is it in an `Ok`.
-`F32.round_of_f64` rounds to the nearest `F32`, ties to even: a value too
-large becomes an infinity of its sign, one too small a zero of its sign,
-and the NaN stays the NaN. `F32.from_f64` returns `Err(Inexact)` where it
-would round, so `F32.from_f64(0.1)` is `Err(Inexact)` and
-`F32.from_f64(0.5)` is `Ok(0.5)`.
+| Source       | `F32`                      | `F64`                     |
+| ------------ | -------------------------- | ------------------------- |
+| `U8`, `U16`  | `of_u8`, `of_u16`          | `of_u8`, `of_u16`         |
+| `U32`        | `round_of_u32`             | `of_u32`, `round_of_u32`  |
+| `U64`        | `round_of_u64`             | `round_of_u64`            |
+| `Nat`, `Int` | `round_of_*` and `from_*`  | `round_of_*` and `from_*` |
+| a float      | `round_of_f64`, `from_f64` | `of_f32`, `from_f32`      |
+| a numeral    | `of_decimal`               | `of_decimal`              |
 
-## The contract
+Every integer of magnitude up to `2^24` is exact at `F32`, and every one up
+to `2^53` at `F64`. Past that, only some are. A word converts through its
+`to_nat` where it must fit exactly: `F32.from_nat(w.to_nat())`.
 
-Every exported operation keeps these rules. `examples/floats/` checks each
-of them at both widths, with expected values from the host FPU.
+```ruby
+expect F64.from_nat(2.pow(53) + 1) == Err(Inexact)
+expect F64.round_of_nat(2.pow(53) + 1) == 9007199254740992.0
+expect F64.from_nat(2.pow(53) + 2) == Ok(9007199254740994.0)
+expect F64.round_of_nat(2.pow(1024)) == F64.infinity
+expect F32.from_f64(0.1) == Err(Inexact)
+expect F32.from_f64(0.5) == Ok(0.5)
+expect F64.of_f32(0.1) == 0.10000000149011612
+```
+
+## Converting from a float
+
+A float becomes an integer only through `integer_part`, which returns the
+integer exactly, rounded toward zero, or `Err(NotFinite)` for the NaN or an
+infinity. The other roundings return a float with an integer value, so
+they never fail:
+
+| Method       | Rounds                          | `-2.5` | `2.5` |
+| ------------ | ------------------------------- | ------ | ----- |
+| `trunc`      | toward zero                     | `-2.0` | `2.0` |
+| `floor`      | toward negative infinity        | `-3.0` | `2.0` |
+| `ceil`       | toward positive infinity        | `-2.0` | `3.0` |
+| `round`      | to nearest, ties away from zero | `-3.0` | `3.0` |
+| `round_even` | to nearest, ties to even        | `-2.0` | `2.0` |
+
+```ruby
+expect (-2.5).integer_part() == Ok(-2)
+expect F64.nan.integer_part() == Err(NotFinite)
+expect (-2.5).floor() == -3.0
+expect 2.5.round_even() == 2.0
+```
+
+## Bits
+
+`to_bits` returns a float's IEEE 754 pattern as a `U32` or a `U64`, and
+`of_bits` reads one back. Every value other than the NaN round-trips
+exactly, zeros, infinities and subnormals included.
+
+The NaN has one pattern. `of_bits` reads every NaN pattern, of any sign or
+payload, as the NaN, and `to_bits` gives the NaN one pattern, `0x7fc00000`
+for an `F32` and `0x7ff8000000000000` for an `F64` ([one NaN](#one-nan)).
+So a format that stores floats as bits gets every number back exactly, and
+every NaN back as that one pattern.
+
+```ruby
+expect 1.5.to_bits() == 0x3ff8000000000000
+expect F64.of_bits(0x3ff8000000000000) == 1.5
+expect F64.of_bits(0xfff8000000000001) == F64.nan
+expect F64.of_bits(0xfff8000000000001).to_bits() == 0x7ff8000000000000
+```
+
+## Text
+
+- **`inspect`** writes the shortest decimal that reads back as the value,
+  and of those the one closest to it. It always writes a float numeral,
+  with a point, or `NaN`, `Infinity` or `-Infinity`. A magnitude from
+  `0.0001` up to `1.0e16` is written plainly, and any other in the exponent
+  form. A splice writes a float with `inspect`.
+- **`from_str`** reads a decimal and rounds it once to the nearest float,
+  ties to even, or returns `Err(Malformed)`. It reads every text `inspect`
+  writes, and also `E`, a `+` in the exponent, no point, and digits on one
+  side of the point only. It reads no space. A value too large for the
+  format reads as an infinity. So `from_str(x.inspect())` is `Ok(x)` for
+  every `x`.
+- **`to_fixed`, `to_exponent` and `to_precision`** round the exact value
+  once at the last digit they write, ties to even. `to_fixed` writes a
+  number of digits after the point, `to_exponent` a number of digits after
+  the point in the exponent form, and `to_precision` a number of
+  significant digits. Each writes the NaN and the infinities as `inspect`
+  does.
+
+```ruby
+expect 0.1.inspect() == "0.1"
+expect (-0.0).inspect() == "-0.0"
+expect 1.0e16.inspect() == "1.0e16"
+expect 0.00001.inspect() == "1.0e-5"
+expect F64.from_str("2.5E+2") == Ok(250.0)
+expect F64.from_str(".5") == Ok(0.5)
+expect F64.from_str("1.0e400") == Ok(F64.infinity)
+expect F64.from_str(" 1.0") == Err(Malformed)
+expect 0.1.to_fixed(20) == "0.10000000000000000555"
+expect 0.125.to_fixed(2) == "0.12"
+expect (-0.001).to_fixed(2) == "-0.00"
+expect 1234.5.to_exponent(2) == "1.23e3"
+expect 123.456.to_precision(4) == "123.5"
+expect 123456.0.to_precision(3) == "1.23e5"
+```
+
+## Arithmetic
+
+Every operation keeps these rules. `examples/floats/` checks each of them
+at both widths.
 
 - **Correctly rounded.** `add`, `sub`, `mul`, `div`, `sqrt`, `fma` and
   `F64.product_error` compute the exact result and round it once, to
-  nearest, ties to even, as the standard specifies. So do the conversions.
-  The operations that round to an integer value each have their own rule:
-  `trunc` rounds toward zero, `floor` toward negative infinity, and `ceil`
-  toward positive infinity. `round` and `round_even` round to the nearest
-  integer value, but `round(2.5)` is `3.0` (ties away from zero) and
-  `round_even(2.5)` is `2.0` (ties to even).
-  `integer_part` returns the integer exactly, or `Err(NotFinite)` for a NaN
-  or an infinity.
-- **One rounding, always.** There is no rounding mode, no status flag and no
-  trap. An invalid operation returns the NaN, overflow returns an infinity,
-  and a nonzero value over zero returns a signed infinity. Subnormals are
-  ordinary values.
-- **No contraction.** `a * b + c` rounds twice on every target. `fma(a, b,
-  c)` rounds once, and nothing else does.
-- **One NaN.** A NaN's sign and payload are not part of its value. The only
-  methods that read a pattern, `to_bits`, `cmp` and `sign_bit`, read every
-  NaN as one, `0x7ff8000000000000` for an `F64`.
-- **Text round-trips.** `inspect` writes the shortest decimal that reads back
-  as the value, always as a float literal: `1.0`, `0.1`, `-0.0`, `NaN`,
-  `Infinity`, `1.5e21`. `from_str` reads any decimal correctly rounded, so
-  the two compose to the identity. `to_fixed`, `to_exponent` and
-  `to_precision` round the exact value once at the chosen digit.
+  nearest, ties to even, as the standard specifies.
+- **No modes and no flags.** There is no rounding mode, no status flag and
+  no trap. An invalid operation, such as `0.0 / 0.0`, returns the NaN.
+  Overflow returns an infinity, and a nonzero value divided by zero returns
+  an infinity with the quotient's sign. Subnormals are ordinary values.
+- **No contraction.** `a * b + c` rounds twice. `fma(a, b, c)` rounds once,
+  and nothing else does.
+- **The same bits everywhere.** Each operation returns the same result on
+  every target and when the compiler evaluates it at compile time.
 
 `F64` has `sin` and `cos`, correctly rounded for every input like the
 operations above: `sin(x)` is the exact sine of `x` rounded once, to
-nearest, ties to even. A huge argument is reduced exactly, so `1.0e22.sin()`
-is `-0.8522008497671888`. A NaN or an infinity gives the NaN, and
-`(-0.0).sin()` is `-0.0`. `F32` has neither, and the standard library has no
-other transcendental function: no `exp`, `log` or `tan`.
+nearest, ties to even. A NaN or an infinity gives the NaN. `F32` has
+neither, and the standard library has no other transcendental function: no
+`exp`, `log` or `tan`.
+
+```ruby
+expect 0.1 * 10.0 - 1.0 == 0.0
+expect 0.1.fma(10.0, -1.0) == 5.551115123125783e-17
+expect 1.0 / 0.0 == F64.infinity
+expect 1.0e22.sin() == -0.8522008497671888
+expect (-0.0).sin() == -0.0
+```
+
+## One NaN
+
+A NaN's sign and payload are not part of its value: there is one NaN,
+`F64.nan` or `F32.nan`. The only methods that read a pattern, `to_bits`,
+`cmp` and `sign_bit`, read every NaN as that one. So the NaN negated is the
+NaN, its `sign_bit()` is `False`, and no program can tell two NaNs apart.
 
 ## Equality and order
 
@@ -78,75 +185,19 @@ other transcendental function: no `exp`, `log` or `tan`.
 one NaN: `-Infinity`, the negatives, `-0.0`, `0.0`, the positives,
 `Infinity`, then NaN. As for every ordered type, `equals` and `<` read
 `cmp` ([operators](../forms/operators.md)). So a NaN equals itself and can
-be a `Map` key, `-0.0 != 0.0`, and `-0.0 < 0.0`. The hardware's comparisons
-have their own names, `numeric_equals` and `partial_cmp`.
+be a `Map` key, `-0.0 != 0.0`, and `-0.0 < 0.0`. IEEE 754's arithmetic
+comparisons have their own names, `numeric_equals` and `partial_cmp`.
 
 `partial_cmp` agrees with `cmp` except on a NaN, which is `Err(Unordered)`,
 and on the two zeros, which are `Ok(Eq)`. `min` and `max` follow the total
 order, so `F64.nan.max(1.0)` is the NaN. `hash_into` writes `to_bits`, so
 equal values hash alike.
 
-## How floats run
-
-`F32` and `F64` are Faun source under `std/float/`. Each operation unpacks
-its operands, computes the exact result on unbounded naturals, and rounds
-once. `fma` is the exception: it computes on 64-bit words as musl's `fma`
-does, with the exact product in two words and a sticky bit for what an
-alignment drops, and rounds once.
-
-Barb recognizes `add`, `sub`, `mul`, `div`, `sqrt` and `fma` at each
-float's type, and `F64.product_error`, by a fingerprint of their code, checked against a table that
-`just bless` writes. `round_of_nat` below `2^52` (`2^23` for `F32`) is recognized
-too. x86-64, AArch64 and wasm32 emit the machine's instruction for a
-recognized call, and constant folding uses the compiler's host arithmetic.
-ARMv6-M and the 6502 run the definitions, as does every unrecognized
-operation: `of_decimal`, the other conversions and the text. Each of those
-costs thousands of instructions. No conversion between `F32` and `F64` is
-recognized, though x86-64, AArch64 and wasm32 have an instruction for each:
-every target runs the definition, which rounds once on naturals, so the
-result is the same bits everywhere.
-
-`fma` has an instruction on fewer machines. AArch64 emits `fmadd`. An
-x86-64 program is built for x86-64-v3 unless `--level` names another, so it
-assumes FMA3 and each call is one `vfmadd231sd`. FMA3 is not in x86-64's
-baseline, so a program built with `--level x86-64-v1` or `x86-64-v2`, which
-runs on processors older than Haswell, asks the processor once as it starts,
-as Go's `math.FMA` does, and each call branches between `vfmadd231sd` and
-the definition. Both return the same bits, so the branch cannot be observed.
-A call costs about 6 instructions with FMA3 and 360 without. A level changes
-only speed, never results: every level computes the same bits, and an image
-runs only on processors that have its level. Core wasm has no fused
-multiply-add, and relaxed SIMD's may round twice, so wasm32 runs the
-definition, at about 700 units of fuel.
-
-`F64.product_error(x, y)` is the rounding error of `x * y`, so that the two
-sum to the exact product: by definition `x.fma(y, -(x * y))`, for every
-input. Its definition is Dekker's product, which needs no `fma`, wherever
-that is exact: both factors normal and below `2^996` and their exponents
-summing to between `-970` and `1021`. Elsewhere it calls `fma`. Barb
-recognizes it like `fma`. Where `fma` is an instruction, it is the product
-and a fused multiply-subtract (`fnmsub` on AArch64, `vfmsub231sd` from
-x86-64-v3). Elsewhere machine lowering writes the definition's test of the
-exponents and Dekker's product inline, and calls the definition only past
-Dekker's range; x86-64 below v3 branches between the two as for `fma`. A
-call costs 3 instructions over the product at v3, 10 at v1 with FMA3 and
-58 without, and about 120 units of fuel on wasm32.
-
-`sin` and `cos` in `std/float/trig.fn` are ordinary source, built on the
-recognized operations and `U64` arithmetic, so no target has an instruction
-for them and none is needed. Their exact products are `product_error`. On
-x86-64 they cost about 170 instructions a call for `|x| <= 3`, 220 at
-x86-64-v1 with FMA3, against glibc's 90, and about 400 for `|x|` up to
-`1e300`, where glibc takes 470. Without FMA3 a call costs about 370, and on
-wasm32 about 770 units of fuel. Rarely, near a hard case, a slower exact
-path takes about 2,200. Using either adds about 20 KB to an image, and both
-about 25 KB.
-
-A stale table recognizes nothing, and a program is only slower for it. The
-expectations in `examples/floats/` run twice, once compiled for the machine
-and once on the definitions alone, and must agree. The test suite also runs
-them with every float operation run from its definition, since a target
-with float instructions otherwise never runs that code.
+```ruby
+expect F64.nan == F64.nan & !F64.nan.numeric_equals(F64.nan)
+expect -0.0 < 0.0 & (-0.0).numeric_equals(0.0)
+expect 1.0.partial_cmp(F64.nan) == Err(Unordered)
+```
 
 ## Rationale
 
@@ -161,35 +212,30 @@ for the same reason.
 
 The cost is paid by generic code. `double(x) -> x.mul(2)` works for every
 integer type but is rejected at `F64`, since its `2` cannot be a float.
-Write `x + x`, or take the constant as a parameter. Haskell's `fromInteger`
-accepts `3 :: Double`, and with it every integer literal in rounded
-arithmetic.
+Write `x + x`, or take the constant as a parameter.
 
 ### Why does a NaN equal itself?
 
 `Map`, `Set`, `contains` and derived record equality use `equals`, and they
-need an equivalence. Under the hardware's `==` a NaN key can be inserted
-and never found, and a `Set` can contain it many times, as Python's
-`float('nan')` keys show. In Faun every ordered type has `equals` from its
-`cmp`, so the two cannot disagree. The standard already defines a total
-order, so none was invented. The same reasoning makes `-0.0` and `0.0` two
-values, as their patterns are.
+need an equivalence. Under IEEE 754's `==` a NaN key can be inserted and
+never found, and a `Set` can contain it many times. In Faun every ordered
+type has `equals` from its `cmp`, so the two cannot disagree. The standard
+already defines a total order, so none was invented. The same reasoning
+makes `-0.0` and `0.0` two values, as their patterns are.
 
 The cost is that `-0.0 == 0.0` is false, and that `<` is the total order,
-so `1.0 < F64.nan` is true where the hardware says false. Code that needs
-the hardware's results names them: `numeric_equals`, `partial_cmp`,
-`is_nan`. The total order costs little time, since a comparison is a
-comparison of two words.
+so `1.0 < F64.nan` is true where IEEE 754's comparison says false. Code
+that needs those results names them: `numeric_equals`, `partial_cmp`,
+`is_nan`.
 
 ### Why one NaN?
 
-Hardware disagrees about NaN bits. x86 and ARM return NaNs of different
-signs for `0.0 / 0.0`, and wasm leaves the bits open. Faun returns the same
-result on every target, so those bits must not reach a program.
-Canonicalizing the NaN after every operation would cost a compare and a
-blend each time. Instead the three methods that read a pattern read every
-NaN as one, which costs nothing per operation. The cost: a codec that
-writes floats as bits does not round-trip NaN payloads.
+Hardware disagrees about NaN bits: two machines may return NaNs of
+different signs for `0.0 / 0.0`, and wasm leaves the bits open. Faun
+returns the same result on every target, so those bits must not reach a
+program. The methods that read a pattern read every NaN as one, so no
+operation needs to choose its NaN's bits. The cost: a format that stores
+floats as bits does not keep NaN payloads.
 
 ### Why no rounding modes or exception flags?
 
@@ -198,48 +244,18 @@ records what earlier ones did. A pure function can have neither. The cost
 is that inexactness and underflow cannot be detected afterwards, and
 interval arithmetic would need directed operations, which do not exist.
 
-### Why are floats software-defined, with their operations recognized by their code?
-
-The definition is then the specification, and it runs. Written over
-unbounded naturals or words, each operation is its exact result and one rounding,
-with the standard's special cases as clauses. It returns the same bits on
-every target, including those with no float unit, and in the compiler's own
-folding. Ori's oracle harness compared these definitions with the host FPU
-over roughly 166,000 adversarial cases per width, so selecting an
-instruction is a checked optimization, not the semantics.
-
-Barb recognizes `Nat`'s addition by checking its equations by induction,
-but no such check shows that a file of unpacking and rounding is IEEE 754
-addition. So Barb recognizes the standard's routines by their exact code,
-for six operations at two types and `product_error` at `F64`. The
-frontend once named the first five by hand. Matching the code means a frontend bug cannot make Barb treat
-anything else as a float operation.
-
-The cost is speed wherever recognition does not reach: an unrecognized
-operation costs thousands of instructions, and ARMv6-M and the
-6502 emit an instruction for none. With every operation in its loop recognized, n-body's
-x86-64 code uses `addsd`, `mulsd`, `divsd` and `sqrtsd`.
-
 ### Why are `sin` and `cos` correctly rounded?
 
-So they return the same bits on every target and in constant folding, as
-the other operations do. A libm's `sin` is usually within one unit in the
-last place, and libms differ in which inputs they miss, so a result would
-depend on the machine. No target has a usable instruction: SSE2, AArch64
-and wasm have none, and x87's `fsin` reduces with a 66-bit pi. The code is
-a port of CORE-MATH's `sin` and `cos` (MIT), which proved correct rounding
-for every input: a fast path with an error bound, and an exact path when
-the bound cannot decide the rounding. The port is checked bit for bit
-against CORE-MATH over its worst cases. CORE-MATH's exact products,
-`fma(a, b, -a * b)`, are `product_error`.
+So they return the same bits on every target and at compile time, as the
+other operations do. A sine that is only usually within one unit in the
+last place depends on which inputs each machine's version misses.
 
 ### Why not contract `a * b + c` into an `fma`?
 
-It changes the result. `0.1 * 10.0 - 1.0` is `0.0`, and
-`0.1.fma(10.0, -1.0)` is about `5.55e-17`. A compiler that fused when the
-machine allowed it would return different results on different machines.
-`fma` requests one rounding, with an instruction where the machine has one
-and the definition elsewhere.
+It changes the result: `0.1 * 10.0 - 1.0` is `0.0`, and
+`0.1.fma(10.0, -1.0)` is not. A compiler that fused where the machine
+allowed it would return different results on different machines. `fma`
+requests one rounding, on every target.
 
 ## History
 
@@ -250,6 +266,10 @@ and the definition elsewhere.
 - **2026-12-16:** a float became the other float only through text. `F64`
   gained `of_f32` and `from_f32`, and `F32` gained `round_of_f64` and
   `from_f64`.
+- **2026-12-18:** this note described how each target runs floats and what
+  each operation costs there. That moved to
+  [floats in the compiler](../../compiler/floats.md), and this note keeps
+  what a program can observe.
 
 ## Related
 
@@ -259,5 +279,5 @@ and the definition elsewhere.
   it
 - [Collections](collections.md): hashing, and why keys need a lawful
   `equals`
-- [Architecture](../../compiler/architecture.md): how a recognized call reaches a
-  target's instruction
+- [Floats in the compiler](../../compiler/floats.md): how each operation
+  runs, and why floats are defined in Faun source

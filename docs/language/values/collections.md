@@ -235,6 +235,10 @@ is a policy.
 
 ## History
 
+- **2026-12-14:** a built list came to take elements after the rest,
+  `[a, *xs, b]`, and several spreads, `[a, *xs, b, *ys]`.
+- **2026-12-14:** `Descending`, a sort key ordered greatest first, was
+  added, and renamed `Reverse` the same day.
 - **2026-12-16:** `List.put`, which writes at an index and gives the list
   unchanged past the end, became `List.set`. The old `set`, which returned
   `Err(OutOfBounds)` past the end, is gone: check the index with `get` or

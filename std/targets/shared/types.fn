@@ -99,12 +99,13 @@ Ip : [V4(U32), V6(U64, U64)].(
   loopback : Ip
   loopback = V4(0x7f000001)
 
-  # The address `text` writes as four numbers below 256 between dots.
-  parse : Str -> Result(Ip, [Malformed])
-  parse(text) -> v4(text.split("."), U32.zero, 0)
-  expect Ip.parse("127.0.0.1") == Ok(V4(0x7f000001))
-  expect Ip.parse("256.0.0.1") == Err(Malformed)
-  expect Ip.parse("1.2.3") == Err(Malformed)
+  # Parses an IPv4 address written as four numbers below 256 between dots,
+  # or returns `Err(Malformed)` when the text is not one.
+  from_str : Str -> Result(Ip, [Malformed])
+  from_str(text) -> v4(text.split("."), U32.zero, 0)
+  expect Ip.from_str("127.0.0.1") == Ok(V4(0x7f000001))
+  expect Ip.from_str("256.0.0.1") == Err(Malformed)
+  expect Ip.from_str("1.2.3") == Err(Malformed)
 )
 
 # The four parts `parts` write, after `word` holds `count` of them.
