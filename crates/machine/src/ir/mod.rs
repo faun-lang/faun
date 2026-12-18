@@ -81,6 +81,7 @@ pub mod evaluate;
 mod finish;
 pub(crate) use finish::FinalPasses;
 mod chain;
+mod echoes;
 mod fit;
 mod frame;
 mod frame_calls;
