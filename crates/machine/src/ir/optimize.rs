@@ -15,6 +15,9 @@
 
 use super::{Program, Watch, common, prune, simplify};
 
+/// The most times branches are threaded through what decides them.
+const THREADS: usize = 4;
+
 /// Rewrite a validated program: simplify lowering's shapes, share repeated
 /// scalar calculations within each region, then drop what nothing reads.
 ///
@@ -71,6 +74,22 @@ pub(crate) fn optimize_lowering(
     let shared = super::counters::prefix::remove(&shared).unwrap_or(shared);
     let pruned = prune(&shared);
     watch("prune", &pruned);
+    // A branch on what one before it answered is taken in its arms, which
+    // leaves the answers unread. Taking one can put another right after
+    // what decides it, so this is done again, a few times at most.
+    let pruned = match word {
+        Some(word_bits) => prune(&super::merge_ifs(&pruned, usize::MAX, word_bits)),
+        None => pruned,
+    };
+    watch("join-ifs", &pruned);
+    let mut pruned = pruned;
+    for _ in 0..THREADS {
+        let Some(threaded) = super::thread::thread(&pruned) else {
+            break;
+        };
+        pruned = prune(&threaded);
+    }
+    watch("thread", &pruned);
     // A branch's results are held as narrow as what its arms answer.
     let pruned =
         super::branch_bounds::narrow_branches(&pruned).map_or(pruned, |narrowed| prune(&narrowed));

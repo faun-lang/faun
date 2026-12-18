@@ -180,6 +180,14 @@ impl rewrite::Pass for Simplify<'_> {
             rebuild.stands_for(results[0], replacement);
             return true;
         }
+        if self.immediate_bits.is_some_and(|bits| bits >= 32)
+            && let &[order] = results
+            && matches!(op, Op::If { .. })
+            && let Some(replacement) = self.wrote.float_choice(rebuild, b, order)
+        {
+            rebuild.stands_for(order, replacement);
+            return true;
+        }
         if let Op::Compare { .. } = op
             && let Some(result) = self.implied.branch_returns[results[0].index()]
         {

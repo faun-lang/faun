@@ -252,8 +252,10 @@ fn compared_literal() {
         // gives up the key in the branch that matched it, which the literal's
         // comparison, a call, cannot: some ten fuel a step. Its match also
         // knows where the list `key` returns is the empty one, and leaves
-        // that unreleased: some seven more.
-        16,
+        // that unreleased: some seven more. And it is taken in `key`'s
+        // arms, which decide it, where the comparison's call is not: some
+        // seven more.
+        22,
         r"
         key : Nat -> List(Nat)
         key(at) -> if at % 3 == 0 then [] else [at % 5]
@@ -276,10 +278,12 @@ fn compared_literal() {
 
 #[test]
 fn longer_literal_by_element() {
-    // PNG's tRNS for an RGB sample, three elements against three.
+    // PNG's tRNS for an RGB sample, three elements against three. The match
+    // by hand is taken in `key`'s arms, which decide it, where the
+    // comparison's call is not: some ten fuel a step.
     assert_as_cheap(
         "unbuilt-literal-rgb",
-        3,
+        8,
         r"
         key : Nat -> List(Nat)
         key(at) -> if at % 4 == 0 then [] else [at % 2, at % 3, at % 5]
