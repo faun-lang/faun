@@ -1575,7 +1575,9 @@ impl Lowering<'_> {
         self.narrow_counts(body, &mut Vec::new(), &uses);
         self.alias_region(body);
         self.settled = true;
-        let shared = self.share(body);
+        let mut shared = self.share(body);
+        let mut spans = self.spans(body);
+        self.join_in_place(body, &spans, &mut shared);
 
         // A fused comparison's result is in the flags and a shared value
         // lives in its parameter's place, so neither needs a place of its
@@ -1589,7 +1591,6 @@ impl Lowering<'_> {
 
         // A shared value lives where its partner does, so the place must
         // outlast both; if a call outlives either, it outlives the pair.
-        let mut spans = self.spans(body);
         for &Sharing { value, with: param } in &shared {
             let (first, last) = (spans.first[value.index()], spans.last[value.index()]);
             if first <= last {
@@ -2709,6 +2710,107 @@ impl Lowering<'_> {
             }
         }
         out
+    }
+
+    /// A pair joined from a byte and a byte shifted up by eight lives where
+    /// the low byte did, where the join is the only reader of that byte, so
+    /// the join writes only the high byte. The low byte shares with nothing
+    /// else, since only the pair's high byte is written past it. A pair a
+    /// call outlives goes in the frame, and would take the byte there, so
+    /// only a pair no call outlives joins its byte.
+    fn join_in_place(&self, body: RegionId, spans: &Spans, shared: &mut Vec<Sharing>) {
+        let mut joins = Vec::new();
+        self.share_joins(body, shared, &mut joins);
+        shared.extend(
+            joins
+                .into_iter()
+                .filter(|sharing| !spans.crosses_call(sharing.value)),
+        );
+    }
+
+    /// Note in `out` each join in `region` that may live where its low byte
+    /// does. A low byte computed just before the join is still in `A`
+    /// there, and the pair may never be written at all where the next
+    /// instruction reads it, so it is left as it is.
+    fn share_joins(&self, region: RegionId, shared: &[Sharing], out: &mut Vec<Sharing>) {
+        let mut just_written: Option<ValueId> = None;
+        for (op, results) in self.program.walk(region) {
+            let before = just_written;
+            if results.first().is_none_or(|&first| !self.is_joined(first)) {
+                just_written = results.first().copied();
+            }
+            match *op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    self.share_joins(then_region, shared, out);
+                    self.share_joins(else_region, shared, out);
+                }
+                Op::Loop { body, .. } => self.share_joins(body, shared, out),
+                _ => {
+                    if let Some(low) = self.joined_low(op)
+                        && before != Some(low)
+                        && self.may_join_where(low, results[0], region, &[shared, out].concat())
+                    {
+                        out.push(Sharing {
+                            value: results[0],
+                            with: low,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// The low byte `op` joins with a byte shifted up by eight, if it is
+    /// such a join.
+    fn joined_low(&self, op: &Op) -> Option<ValueId> {
+        let Op::Binary {
+            op: Binary::Or | Binary::Add,
+            left,
+            right,
+        } = *op
+        else {
+            return None;
+        };
+        if self.is_joined(left) {
+            Some(right)
+        } else if self.is_joined(right) {
+            Some(left)
+        } else {
+            None
+        }
+    }
+
+    /// Whether `value` is a byte shifted up by eight that the instruction
+    /// after it joins with a byte below it.
+    fn is_joined(&self, value: ValueId) -> bool {
+        matches!(self.deferred[value.index()], Some(Deferred::Joined(_)))
+    }
+
+    /// Whether the pair `result` may live where `low`, a byte of
+    /// `region` it joins, does: the join is the byte's only reader, and the
+    /// byte has a place of its own that shares with nothing.
+    fn may_join_where(
+        &self,
+        low: ValueId,
+        result: ValueId,
+        region: RegionId,
+        out: &[Sharing],
+    ) -> bool {
+        let program = self.program;
+        let shares = |value: ValueId| {
+            out.iter()
+                .any(|sharing| sharing.value == value || sharing.with == value)
+        };
+        self.read_once[low.index()]
+            && self.alias[low.index()].is_none()
+            && !program.values(program.region(region).params).contains(&low)
+            && !matches!(self.source[low.index()], Source::Const(_) | Source::Addr(_))
+            && !shares(low)
+            && !shares(result)
     }
 
     /// A branch's result is read only after the branch and an arm's value is
@@ -4467,6 +4569,16 @@ impl Lowering<'_> {
             (_, Some(Deferred::Joined(high))) => (left, high),
             _ => return false,
         };
+        let dest = self.dest(result);
+        if matches!(self.source[low.index()], Source::Home(home) if home == dest) {
+            // The pair lives where the low byte does, so only the high byte
+            // is written.
+            let high = self.operand(high, T1);
+            self.load(high.byte(0));
+            self.asm.sta_zp(dest + 1);
+            self.commit(result, dest);
+            return true;
+        }
         let low = self.operand(low, T0);
         let high = self.operand(high, T1);
         self.load(low.byte(0));
@@ -4474,7 +4586,6 @@ impl Lowering<'_> {
             ByteOperand::Imm(value) => self.asm.ldx_imm(value),
             ByteOperand::Zero(at) => self.asm.ldx_zp(at),
         }
-        let dest = self.dest(result);
         self.asm.sta_zp(dest);
         self.asm.stx_zp(dest + 1);
         self.commit(result, dest);
