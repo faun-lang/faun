@@ -135,7 +135,7 @@ pub(crate) const ROUTINES: Routines = &[
     ("sleep!", clocks::sleep),
     ("exit!", control::exit),
     ("argument_count!", control::argument_count),
-    ("argument_array", control::argument_array),
+    ("argument_byte!", control::argument_byte),
     (
         faun_machine::platform::FMA_AVAILABLE,
         faun_x86_64::fma_available,

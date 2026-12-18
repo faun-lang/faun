@@ -16,7 +16,7 @@ mod streams;
 #[cfg(test)]
 mod tests;
 
-use faun_machine::ir::{DataId, Program};
+use faun_machine::ir::{DataId, Program, Width};
 use faun_x86_64::{
     Alu, Builder, Condition, Emitter, FMA, MemoryWidth, ProgramUses, Raw, Reg, RegisterWidth,
     Routines, Selection, ShiftDirection, System, VReg,
@@ -278,7 +278,7 @@ pub(crate) const ROUTINES: Routines = &[
     ("open!", files::open),
     ("size!", streams::size),
     ("read_console!", streams::read_console),
-    ("command_line", command_line),
+    ("command_unit!", command_unit),
     ("random!", random),
     ("clock!", clocks::clock),
     ("sleep!", clocks::sleep),
@@ -304,8 +304,11 @@ fn call(builder: &mut Builder, import: Import, args: &[VReg]) -> VReg {
     builder.import(import.slot(), args)
 }
 
-fn command_line(builder: &mut Builder, _: &[VReg]) -> VReg {
-    call(builder, Import::GetCommandLineW, &[])
+/// The 16-bit unit at the operand's place in the command line, which
+/// Windows keeps and gives the address of.
+fn command_unit(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let line = call(builder, Import::GetCommandLineW, &[]);
+    builder.load_indexed(Width::Bits16, line, args[0], 1)
 }
 
 /// `ProcessPrng` always fills all it is asked to.

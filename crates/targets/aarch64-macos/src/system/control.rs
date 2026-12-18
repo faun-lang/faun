@@ -32,7 +32,11 @@ pub(super) fn argument_count(builder: &mut Builder, _: &[VReg]) -> VReg {
     builder.load(Width::Word, kept, 0)
 }
 
-pub(super) fn argument_array(builder: &mut Builder, _: &[VReg]) -> VReg {
+/// The byte at the second operand's place in the argument at the first's,
+/// whose addresses are in the vector the start kept after the count.
+pub(super) fn argument_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
     let kept = builder.arguments();
-    builder.load(Width::Word, kept, 8)
+    let array = builder.load(Width::Word, kept, 8);
+    let argument = builder.load_indexed(Width::Word, array, args[0], 3);
+    builder.load_indexed(Width::Byte, argument, args[1], 0)
 }
