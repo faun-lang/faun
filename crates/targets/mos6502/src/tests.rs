@@ -100,6 +100,53 @@ fn multiplies_two_bytes_in_eight_steps() {
     assert_eq!(shared::status(&word), 0);
 }
 
+/// How many of `cases` joining `low` with `high` shifted up by eight gets
+/// wrong, each of its class.
+fn joined(low: Class, high: Class, cases: &[(u64, u64)]) -> Program {
+    let (mut program, main) = Program::new("main");
+    let check = program.declare("joined", &[low, high, Class::Word], &[Class::Word]);
+    program.define(check, |b, args| {
+        let shifted = b.shift(Class::fixed(16), Direction::Up, args[1], 8);
+        let pair = b.binary_at(Class::fixed(16), Binary::Or, args[0], shifted);
+        let equal = b.compare(Relation::Equal, pair, args[2]);
+        b.ret(&[equal]);
+    });
+    program.define(main, |b, _| {
+        let mut passed = b.constant(Class::Word, 0);
+        for &(x, y) in cases {
+            let args = [
+                b.constant(low, x),
+                b.constant(high, y),
+                b.constant(Class::Word, x | y << 8),
+            ];
+            let equal = b.call_one(check, &args);
+            passed = b.binary(Binary::Add, passed, equal);
+        }
+        let count = b.constant(Class::Word, u64::try_from(cases.len()).expect("a few"));
+        let failures = b.binary(Binary::Sub, count, passed);
+        b.ret(&[failures]);
+    });
+    program
+}
+
+#[test]
+fn joins_two_bytes_as_a_pair() {
+    // lda low; ldx high; sta pair; stx pair + 1
+    let copied = |program: &Program| {
+        code(program).windows(8).any(|bytes| {
+            matches!(bytes, [0xA5, _, 0xA6, _, 0x85, at, 0x86, next] if *next == at.wrapping_add(1))
+        })
+    };
+    let byte = Class::fixed(8);
+    let bytes = joined(byte, byte, &[(0x34, 0x12), (0xFF, 0), (0, 0xFF)]);
+    assert!(copied(&bytes), "two bytes are a pair's halves");
+    assert_eq!(shared::status(&bytes), 0);
+    // A high part held in nine bits could reach past the pair's high byte.
+    let wider = joined(byte, Class::fixed(9), &[(0x34, 0x12), (0xFF, 0x80)]);
+    assert!(!copied(&wider), "a wider high part is shifted");
+    assert_eq!(shared::status(&wider), 0);
+}
+
 #[test]
 fn rotates_values_across_loop_edge() {
     let (mut program, main) = Program::new("main");

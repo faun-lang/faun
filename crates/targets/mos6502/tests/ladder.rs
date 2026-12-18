@@ -114,9 +114,10 @@ main!(host) -> (
 
 /// Rung 3: a 16-bit add.
 ///
-/// By hand: 19 cycles and 16 bytes. Faun: 182 and 231, 10 times the cycles
-/// and 14 times the bytes. The main cost: as rung 2, for four elements and
-/// the two words built from them.
+/// By hand: 19 cycles and 16 bytes. Faun: 149 and 207, 8 times the cycles
+/// and 13 times the bytes. The main cost: as rung 2, for four elements;
+/// each word is its two bytes copied into a pair, and the sum is two
+/// bytes added with carry.
 #[test]
 fn add_two_words() {
     rung(
@@ -140,8 +141,8 @@ main!(host) -> (
 ",
         &[0x34, 0x12, 0xF0, 0xED],
         36,
-        182,
-        231,
+        149,
+        207,
     );
 }
 
@@ -330,7 +331,7 @@ main!(host) -> (
 
 /// Rung 10: divide a 16-bit word by another.
 ///
-/// By hand: 657 cycles and 51 bytes. Faun: 877 and 310, 1 times the cycles
+/// By hand: 657 cycles and 51 bytes. Faun: 843 and 286, 1 times the cycles
 /// and 6 times the bytes. The main cost: the division loop is close to the
 /// hand version's; the rest is the read of rung 2.
 #[test]
@@ -356,8 +357,8 @@ main!(host) -> (
 ",
         &[0xFF, 0xFF, 0x34, 0x12],
         14,
-        877,
-        310,
+        843,
+        286,
     );
 }
 
