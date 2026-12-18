@@ -57,13 +57,11 @@ same shape. Its methods and derived members are in the type's block
    `True`, `Lt` and `Ok` are constructors everywhere. A wrapper's name,
    `DateTime(…)`, is its constructor wherever the wrapper is declared or
    imported with `.*`. Importing `{Light}` alone brings no words.
-2. **Two owners of one word are chosen between by its uses.** Where a
-   module sees `Match.Failed` and `ParsedArg.Failed`, the types that
-   `Failed`'s uses in its definition expect choose, once the whole
-   definition is inferred, so `x = Failed(m)` followed by `want_match(x)`
-   is a `Match`. A word that nothing in its definition chooses, or whose
-   uses need both, is an error that names both, with help to write one or
-   to give the definition a signature.
+2. **A word that two or more constructors own is written with its
+   type's name.** Where a module sees `Match.Failed` and
+   `ParsedArg.Failed`, a bare `Failed` outside their blocks is an error
+   that names both, with help to write `Match.Failed` or
+   `ParsedArg.Failed`. No type, signature or use picks one.
 3. **Any other capitalised word is a structural tag.** An alias owns no
    words, so `Line = [Line(List(U8)), End]` keeps its tags structural.
 4. **`Type.Ctor` names a constructor outright**, in expressions and
@@ -136,8 +134,23 @@ errors are structural rows, named by an alias where they need a name
 ([why both](#why-both-nominal-and-structural-tags)). Ori owned words the
 same way and also forbade two types in a module one word, so its
 constructors carried their type's name, `MatchFailed`, `ParsedAbsent`.
-Faun lets the uses choose between two owners, and reports a choice nothing
-makes rather than guessing.
+Faun lets two types declare one word and has the module write the type's
+name, `Match.Failed`.
+
+### Why is a word two types own never chosen by its uses?
+
+So a reader can tell what a word builds without inferring the definition
+around it. Were the types a word's uses expect to choose its owner, `x =
+Failed(m)` would be a `Match` or a `ParsedArg` according to a call several
+lines below, and adding or removing a signature elsewhere could change
+which. `Match.Failed` says it where it is written, and it is the form the
+error suggests. A word one type owns needs no name, since nothing is left
+to choose, and inside a type's block its own words are its own, since the
+block says which type is meant.
+
+The cost is the type's name at each use outside the block, including a
+pattern whose matched value's type is already known. A type that owns a
+prelude word, such as a `Json` with `True`, pays it at every `True`.
 
 ### Why may a row write `*`?
 
@@ -237,6 +250,9 @@ bot's own.
   `.*` owns its word throughout the module. Before, a row position read a
   claimed word as a structural tag, and a word nothing decided took the one
   declaration that claimed it.
+- **2026-12-18:** a word that two or more constructors in scope own became
+  an error wherever it is written bare. Before, the types its uses in its
+  definition expected chose between the owners.
 
 ## Related
 

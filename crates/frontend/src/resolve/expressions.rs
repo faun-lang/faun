@@ -448,7 +448,9 @@ impl ClauseResolver<'_> {
             return Ok(self.value_or(name.0, h::ExprKind::Global(method)));
         }
         if let Some(candidates) = self.scope.use_constructors(spelling) {
-            return Ok(h::ExprKind::Dual(self.dual(spelling, candidates)));
+            return Ok(h::ExprKind::Constructor(
+                self.owned(name.0, spelling, candidates)?,
+            ));
         }
         // An alias names a structural type, whose row may hold a tag of the
         // alias's own name.
@@ -761,18 +763,46 @@ impl ClauseResolver<'_> {
         Ok(resolved)
     }
 
-    /// Give an owned word a site for recording the constructor the checker
-    /// chooses.
-    pub(super) fn dual(&mut self, spelling: Symbol, candidates: &[Symbol]) -> h::Dual {
-        let site = self.sites.fresh();
-        h::Dual {
-            site,
-            spelling,
-            candidates: candidates.to_vec(),
-            home: self
-                .methods
-                .and_then(|binding| binding.constructors.get(&spelling).copied()),
+    /// The constructor a bare word names: the block's own where the word
+    /// is written in its type's block, and otherwise the one constructor in
+    /// scope that owns it.
+    pub(super) fn owned(
+        &self,
+        span: s::Span,
+        spelling: Symbol,
+        candidates: &[Symbol],
+    ) -> Result<Symbol, PassError> {
+        let home = self
+            .methods
+            .and_then(|binding| binding.constructors.get(&spelling).copied());
+        if let Some(constructor) = home {
+            return Ok(constructor);
         }
+        if let [constructor] = candidates {
+            return Ok(*constructor);
+        }
+        let mut owners: Vec<_> = self
+            .scope
+            .names
+            .types
+            .iter()
+            .filter(|(_, binding)| {
+                binding
+                    .constructors
+                    .get(&spelling)
+                    .is_some_and(|constructor| candidates.contains(constructor))
+            })
+            .map(|(name, _)| self.symbols.text(*name).to_owned())
+            .collect();
+        owners.sort_unstable();
+        Err(error(
+            self.module,
+            span,
+            ResolveError::SharedWord {
+                word: self.symbols.text(spelling).to_owned(),
+                owners,
+            },
+        ))
     }
 
     pub(super) fn static_member(

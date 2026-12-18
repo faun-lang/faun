@@ -4,7 +4,7 @@
 //! where they meet. A signature's row is closed for its body and open to its
 //! callers. A word that a module's own constructor, or one it imports with
 //! `.*`, owns is that constructor throughout the module; when two types own
-//! it, a use in its definition chooses. Each case is a Faun package, lowered
+//! it, it is written with its type's name. Each case is a Faun package, lowered
 //! for x86-64 and run on the reference interpreter; the rejected cases are in
 //! `refused/`.
 
@@ -226,48 +226,21 @@ const RUNNING: &[Program] = &[
         expected: 31,
     },
     Program {
-        name: "two types may each declare a word",
+        name: "two types may each declare a word, written with its type's name",
         source: "Match : [Failed(Nat), Matched]
          Parse : [Failed(Nat), Parsed]
 
          blame : Match -> Parse
-         blame(Failed(m)) -> Failed(m + 1)
+         blame(Match.Failed(m)) -> Parse.Failed(m + 1)
          blame(Matched) -> Parsed
 
          code : Parse -> Nat
-         code(Failed(n)) -> n
+         code(Parse.Failed(n)) -> n
          code(Parsed) -> 0
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(code(blame(Failed(4)))))",
+         main!(host) -> host.exit!(U8.wrap(code(blame(Match.Failed(4)))))",
         expected: 5,
-    },
-    Program {
-        name: "a word two types own is chosen by a use later in its definition",
-        source: "Match : [Failed(Nat), Matched]
-         Parse : [Failed(Nat), Parsed]
-
-         code : Parse -> Nat
-         code(Failed(n)) -> n
-         code(Parsed) -> 0
-
-         later(n) -> (
-           x = Failed(n)
-           y = x
-           code(y)
-         )
-
-         arms(n) -> (
-           p = if n > 0 then Parse.Failed(n) else Parsed
-           p is (
-             Failed(k) then k
-             _ then 1
-           )
-         )
-
-         main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(later(4) + arms(0) * 10 + code(Parse.Failed(2)) * 100))",
-        expected: 214,
     },
     Program {
         name: "a row of errors joins through `?` beside the prelude's words",

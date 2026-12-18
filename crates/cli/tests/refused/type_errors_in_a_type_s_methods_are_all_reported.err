@@ -1,12 +1,10 @@
 error: mismatched types
- --> type_errors_in_a_type_s_methods_are_all_reported.fn:3:26
+ --> type_errors_in_a_type_s_methods_are_all_reported.fn:3:43
   |
 3 |   open(owner) -> Account({owner, balance: "none"})
-  |                          ^^^^^^^^^^^^^^^^^^^^^^^^ expected one type, found another
-  |
-  = note: expected `{balance: Nat, owner: Str}`
-             found `{balance: Str, owner: Str}`
-  = note: field 1 of `Account` is a `{balance: Nat, owner: Str}`
+  |                  -------                  ^^^^^^ expected `Nat`, found `Str`
+  |                  |
+  |                  this constructor needs another type
 
 error: mismatched types
  --> type_errors_in_a_type_s_methods_are_all_reported.fn:6:31

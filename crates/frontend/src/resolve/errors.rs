@@ -26,6 +26,12 @@ pub(super) enum ResolveError {
         name: String,
         constructor: Option<String>,
     },
+    /// A bare word that constructors of more than one type in scope own.
+    /// `owners` are those types, sorted.
+    SharedWord {
+        word: String,
+        owners: Vec<String>,
+    },
     /// `verb` is what the reader does with the member once it is imported.
     ModuleMember {
         module: String,
@@ -258,6 +264,17 @@ impl From<ResolveError> for Unplaced {
                     )),
                     None => error,
                 }
+            }
+            E::SharedWord { word, owners } => {
+                let readings: Vec<_> = owners
+                    .iter()
+                    .map(|owner| format!("`{owner}.{word}`"))
+                    .collect();
+                let readings = readings.join(" or ");
+                Self::from(format!("`{word}` could be {readings}"))
+                    .label("more than one type here has this constructor")
+                    .note("a word that several types in scope own needs its type's name")
+                    .help(format!("write {readings}"))
             }
             E::ModuleMember {
                 module,

@@ -131,8 +131,6 @@ struct Facts {
     methods: HashMap<h::SiteId, Symbol>,
     projections: HashMap<h::SiteId, Symbol>,
     widenings: HashMap<h::SiteId, Ty>,
-    /// The constructor each word several types own was chosen to be.
-    chosen: HashMap<h::SiteId, Symbol>,
     bound_sites: HashMap<h::SiteId, BoundMember>,
     deferred_numerals: SiteMap<crate::typed::Numeral>,
     /// These conversions wait until the numeral's type is known.
@@ -664,34 +662,6 @@ pub enum Reach {
     Type,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TagPosition {
-    Expression,
-    Pattern,
-}
-
-#[derive(Clone, Debug)]
-struct PendingTag {
-    module: ModuleId,
-    span: super::ast::Span,
-    dual: h::Dual,
-    fields: Option<Vec<Ty>>,
-    /// Only expression fields can widen because pattern fields flow outward.
-    field_sites: Vec<ExpressionSite>,
-    position: TagPosition,
-    result: Ty,
-    resolved: bool,
-}
-
-impl PendingTag {
-    const fn at(&self) -> ModuleSite {
-        ModuleSite {
-            module: self.module,
-            span: self.span,
-        }
-    }
-}
-
 /// A record update whose copied value's type is not known yet, as a
 /// lambda's parameter is until the call it is passed to is checked. It
 /// waits, since a record wrapper is updated through the record it holds.
@@ -751,7 +721,6 @@ impl CoverageRow<h::Pattern> {
 struct Marks {
     methods: usize,
     numerals: usize,
-    tags: usize,
     updates: usize,
     closings: usize,
     function_inputs: usize,
@@ -792,7 +761,6 @@ const fn names_a_function(kind: &h::ExprKind) -> bool {
             | h::ExprKind::Constructor(_)
             | h::ExprKind::Tag(_)
             | h::ExprKind::Associated(..)
-            | h::ExprKind::Dual(_)
             | h::ExprKind::Lambda(..)
     )
 }
@@ -827,7 +795,6 @@ struct InferenceWork<'a> {
     pending_methods: Vec<PendingMethod>,
     resolving_requirement: Option<usize>,
     pending_numerals: Vec<PendingNumeral>,
-    pending_tags: Vec<PendingTag>,
     pending_updates: Vec<PendingUpdate>,
     pending_bare: Vec<PendingBare>,
     suspect_tags: Vec<SuspectTag>,
@@ -1045,21 +1012,15 @@ pub(crate) fn extra_arguments(
     })
 }
 
-fn miscounted_fields(
-    constructor: &str,
-    expected: usize,
-    written: usize,
-    position: TagPosition,
-) -> Unplaced {
+fn miscounted_fields(constructor: &str, expected: usize, written: usize) -> Unplaced {
     let error = Unplaced::from(format!(
         "constructor `{constructor}` takes {}, but {} given",
         counted(expected, "field"),
         given(written)
     ));
-    match (position, expected) {
-        (TagPosition::Expression, _) => error,
-        (TagPosition::Pattern, 0) => error.help(format!("remove the parentheses: `{constructor}`")),
-        (TagPosition::Pattern, _) => error.help(format!(
+    match expected {
+        0 => error.help(format!("remove the parentheses: `{constructor}`")),
+        _ => error.help(format!(
             "write a pattern for each field: `{constructor}({})`",
             vec!["_"; expected].join(", ")
         )),

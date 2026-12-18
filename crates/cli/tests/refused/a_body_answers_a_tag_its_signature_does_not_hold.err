@@ -1,7 +1,7 @@
 error: `[Empty]` has no tag `Nope`
  --> a_body_answers_a_tag_its_signature_does_not_hold.fn:4:18
   |
-3 | first : List(a) -> Result(a, [Empty])
-  |                    ------------------ expected because of this return type
 4 | first([]) -> Err(Nope)
-  |                  ^^^^
+  |              --- ^^^^
+  |              |
+  |              this constructor needs another type

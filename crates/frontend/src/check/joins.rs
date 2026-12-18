@@ -77,10 +77,9 @@ pub(super) fn is_never(ty: &Ty) -> bool {
 /// value.
 pub(super) fn may_diverge(expression: &h::Expr) -> bool {
     match &expression.kind {
-        h::ExprKind::Call(head, _) => !matches!(
-            head.kind,
-            h::ExprKind::Constructor(_) | h::ExprKind::Dual(_) | h::ExprKind::Tag(_)
-        ),
+        h::ExprKind::Call(head, _) => {
+            !matches!(head.kind, h::ExprKind::Constructor(_) | h::ExprKind::Tag(_))
+        }
         h::ExprKind::Method(..)
         | h::ExprKind::Member(..)
         | h::ExprKind::Associated(..)

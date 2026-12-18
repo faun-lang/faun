@@ -1,6 +1,5 @@
 //! What inference holds until a type decides it: a method call until its
-//! receiver is known, a word a declaration claims until its position's
-//! type chooses the tag or the constructor, an update until its copied
+//! receiver is known, an update until its copied
 //! name's type says whether it is a wrapper, and a numeral until its type
 //! is. Each is settled once unification has said what it can, at the end
 //! of a binding, a clause, or a group of definitions inferred together.
@@ -16,12 +15,12 @@ use super::render::{TypePair, show, show_pair};
 use super::unify::{Scheme, free_variables, replaced, ty_embeds};
 use super::{
     Bound, CallMismatch, Checker, ComponentUse, FUNCTION_USE_NOTE, Finish, Marks, MethodImpl,
-    MethodSource, NumeralOperation, PendingMethod, PendingNumeral, PendingTag, Places, Reach,
-    TagPosition, apply_signature, extra_arguments, missing_arguments,
+    MethodSource, NumeralOperation, PendingMethod, PendingNumeral, Places, Reach, apply_signature,
+    extra_arguments, missing_arguments,
 };
 use super::{
     BoundMember, BoundSite, Defaulted, ExpressionSite, MethodCall, MethodName, ModuleSite,
-    Requirement, RestFlow, SuppliedArguments, Ty, View,
+    Requirement, SuppliedArguments, Ty, View,
 };
 use crate::blessed::{self, NumeralType};
 use crate::declarations as n;
@@ -66,65 +65,6 @@ enum TagResolution {
 }
 
 impl Checker<'_> {
-    /// A word a declaration owns, whose position's type will choose among
-    /// its owners.
-    pub(super) fn defer_tag(
-        &mut self,
-        module: ModuleId,
-        span: crate::ast::Span,
-        dual: &h::Dual,
-        fields: Option<Vec<Ty>>,
-        field_sites: Vec<ExpressionSite>,
-    ) -> Ty {
-        let result = self.env.infer.fresh();
-        self.work.pending_tags.push(PendingTag {
-            module,
-            span,
-            dual: dual.clone(),
-            fields,
-            field_sites,
-            position: TagPosition::Expression,
-            result,
-            resolved: false,
-        });
-        result
-    }
-
-    /// A pending word's field flowing into the type its reading gives it:
-    /// widened where it is written in an expression and the reading's type
-    /// is a row a caller may widen, unified otherwise.
-    fn field_flows(
-        &mut self,
-        pending: &PendingTag,
-        at: usize,
-        field: &Ty,
-        expected_type: &Ty,
-    ) -> Result<(), PassError> {
-        let module = pending.module;
-        let Some(&ExpressionSite { site, span }) = pending.field_sites.get(at) else {
-            return self
-                .unify_at(module, pending.span, field, expected_type)
-                .map_err(|error| self.explain_recorded(error, pending.at(), None));
-        };
-        let subsumption = self
-            .env
-            .infer
-            .subsume(field, expected_type)
-            .map_err(|reason| {
-                let error = self.mismatch(module, span, field, expected_type, &reason);
-                self.explain_recorded(error, ModuleSite { module, span }, None)
-            })?;
-        let flow = RestFlow {
-            site,
-            module,
-            span,
-            actual: *field,
-            expected: *expected_type,
-        };
-        self.record_subsumption(subsumption, flow);
-        Ok(())
-    }
-
     /// A value of any row holding `label` with these fields: open, so it
     /// flows to whatever handles more.
     pub(super) fn tag(&mut self, label: Symbol, fields: Vec<Ty>) -> Ty {
@@ -364,7 +304,6 @@ impl Checker<'_> {
         Marks {
             methods: self.work.pending_methods.len(),
             numerals: self.work.pending_numerals.len(),
-            tags: self.work.pending_tags.len(),
             updates: self.work.pending_updates.len(),
             closings: self.work.pending_closings.len(),
             function_inputs: self.work.function_inputs.len(),
@@ -424,10 +363,9 @@ impl Checker<'_> {
         };
         if matches!(finish, Finish::Binding) {
             self.settle_known(marks, pass, &open)?;
-            self.settle_owned(marks, pass, &open)?;
             return self.finish_binding(marks);
         }
-        self.resolve_constructors(marks, pass, &open)?;
+        self.settle_known(marks, pass, &open)?;
         if self.settle_bare(TagResolution::Default)? {
             self.settle_by(marks, pass, &open)?;
         }
@@ -461,48 +399,6 @@ impl Checker<'_> {
         // type.
         if self.resolve_join_inputs(marks, super::joins::JoinResolution::Flush)? {
             self.settle_by(marks, pass, open)?;
-        }
-        Ok(())
-    }
-
-    /// A word one type owns, or a block's own word, whose position nothing
-    /// typed: that type's constructor, before a numeral takes its default,
-    /// so `W(3)` builds a `W` whatever `3` is. One at a time, since each can
-    /// type another's position.
-    fn settle_owned(
-        &mut self,
-        marks: Marks,
-        pass: Pass,
-        open: &HashSet<u32>,
-    ) -> Result<(), PassError> {
-        while let Some(index) = (marks.tags..self.work.pending_tags.len()).find(|&index| {
-            let pending = &self.work.pending_tags[index];
-            !pending.resolved && (pending.dual.home.is_some() || pending.dual.candidates.len() == 1)
-        }) {
-            let pending = self.work.pending_tags[index].clone();
-            self.settle_nominal(&pending)?;
-            self.work.pending_tags[index].resolved = true;
-            self.settle_by(marks, pass, open)?;
-        }
-        Ok(())
-    }
-
-    /// At the end of a definition, a word that several types own must have
-    /// had one of them chosen by its uses. A binding leaves the choice to
-    /// the rest of the definition.
-    fn resolve_constructors(
-        &mut self,
-        marks: Marks,
-        pass: Pass,
-        open: &HashSet<u32>,
-    ) -> Result<(), PassError> {
-        self.settle_known(marks, pass, open)?;
-        self.settle_owned(marks, pass, open)?;
-        if let Some(pending) = self.work.pending_tags[marks.tags..]
-            .iter()
-            .find(|pending| !pending.resolved)
-        {
-            return Err(self.undecided_word(pending));
         }
         Ok(())
     }

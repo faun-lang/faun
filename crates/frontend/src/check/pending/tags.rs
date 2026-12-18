@@ -1,14 +1,10 @@
 use super::{
-    Advised, Bound, BoundMember, BoundSite, Checker, HashSet, Marks, ModuleId, ModuleSite, Pass,
-    PassError, PendingTag, Reach, Symbol, TagResolution, Ty, TypePair, View, defect, show,
-    show_pair,
+    Bound, BoundMember, BoundSite, Checker, HashSet, Marks, ModuleId, ModuleSite, Pass, PassError,
+    Reach, Symbol, TagResolution, Ty, View,
 };
 use crate::ast::Arrow;
-use crate::hir as h;
 
-use crate::check::cause::{Cause, Field};
 use crate::check::component_bounds::RequiredBound;
-use crate::check::{UNDECLARED_CONSTRUCTOR, miscounted_fields};
 
 impl Checker<'_> {
     /// Turn unresolved members on generic variables into bounds. Repeated uses
@@ -84,8 +80,8 @@ impl Checker<'_> {
         Ok(bounds)
     }
 
-    /// Iterate methods, ambiguous constructors, and joins together because each
-    /// can constrain the others.
+    /// Iterate methods, updates, and joins together because each can
+    /// constrain the others.
     pub(in crate::check) fn settle(&mut self, marks: Marks) -> Result<(), PassError> {
         self.settle_by(marks, Pass::Waiting, &HashSet::default())
     }
@@ -110,32 +106,13 @@ impl Checker<'_> {
         loop {
             self.settle_methods(marks.methods, pass, generic)?;
             let updates = self.settle_updates(marks.updates, false)?;
-            let tags = self.settle_tags(marks.tags)?;
+            let bare = self.settle_bare(TagResolution::Wait)?;
             let joins_changed =
                 self.resolve_join_inputs(marks, crate::check::joins::JoinResolution::Known)?;
-            if !updates && !tags && !joins_changed {
+            if !updates && !bare && !joins_changed {
                 return Ok(());
             }
         }
-    }
-
-    /// A word a declaration owns is a constructor, of the type its
-    /// position expects once that is known.
-    pub(in crate::check) fn settle_tags(&mut self, start: usize) -> Result<bool, PassError> {
-        let mut progress = self.settle_bare(TagResolution::Wait)?;
-        for index in start..self.work.pending_tags.len() {
-            if self.work.pending_tags[index].resolved {
-                continue;
-            }
-            let pending = self.work.pending_tags[index].clone();
-            if matches!(self.env.infer.resolve(pending.result).view(), View::Var(_)) {
-                continue;
-            }
-            self.settle_nominal(&pending)?;
-            self.work.pending_tags[index].resolved = true;
-            progress = true;
-        }
-        Ok(progress)
     }
 
     /// At function type, a bare tag takes fields from the parameters. Otherwise
@@ -168,152 +145,6 @@ impl Checker<'_> {
         Ok(waiting != count)
     }
 
-    /// Choose the sole constructor candidate or the one matching the expected
-    /// type.
-    pub(in crate::check) fn settle_nominal(
-        &mut self,
-        pending: &PendingTag,
-    ) -> Result<(), PassError> {
-        let head = match self.env.infer.resolve(pending.result).view() {
-            View::Named(head, _) => Some(head),
-            View::Function(_, result) => match result.view() {
-                View::Named(head, _) => Some(head),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(head) = head
-            && let Some(unimported) =
-                self.unimported_constructor(pending.module, head, pending.dual.spelling)
-        {
-            // The word alone is another type's constructor here.
-            let message = format!(
-                "constructor `{}.{}` is not imported",
-                self.symbols.spelling(head),
-                self.symbols.text(pending.dual.spelling)
-            );
-            return Err(unimported.advise(PassError::at(pending.module, pending.span, message)));
-        }
-        if let View::Variants(..) = self.env.infer.resolve(pending.result).view() {
-            return Err(self.owned_in_row(pending));
-        }
-        let chosen = match (pending.dual.home, pending.dual.candidates.as_slice()) {
-            (None, [only]) => *only,
-            (home, candidates) => {
-                let Some(head) = head else {
-                    return home
-                        .ok_or_else(|| self.undecided_word(pending))
-                        .and_then(|home| {
-                            self.settle_nominal(&PendingTag {
-                                dual: h::Dual {
-                                    candidates: vec![home],
-                                    home: None,
-                                    ..pending.dual.clone()
-                                },
-                                ..pending.clone()
-                            })
-                        });
-                };
-                *candidates
-                    .iter()
-                    .find(|candidate| self.constructor_owner(**candidate) == Some(head))
-                    .ok_or_else(|| {
-                        PassError::at(
-                            pending.module,
-                            pending.span,
-                            format!(
-                                "type `{}` has no constructor `{}`",
-                                self.symbols.spelling(head),
-                                self.symbols.text(pending.dual.spelling)
-                            ),
-                        )
-                    })?
-            }
-        };
-        if let Some(home) = pending.dual.home
-            && home != chosen
-        {
-            let owner = self
-                .constructor_owner(home)
-                .map_or("", |owner| self.symbols.spelling(owner));
-            let other = self
-                .constructor_owner(chosen)
-                .map_or("", |owner| self.symbols.spelling(owner));
-            let word = self.symbols.text(pending.dual.spelling);
-            let message = format!("`{word}` is `{owner}.{word}` here, not `{other}.{word}`");
-            return Err(PassError::at(pending.module, pending.span, message)
-                .note(format!(
-                    "inside the block of `{owner}`, its own constructors need no type name"
-                ))
-                .help(format!("name the other type: `{other}.{word}`")));
-        }
-        let scheme = self
-            .env
-            .constructors
-            .get(&chosen)
-            .cloned()
-            .ok_or_else(|| defect(UNDECLARED_CONSTRUCTOR).at(pending.at()))?;
-        let ty = self.env.infer.instantiate(&scheme);
-        // Report the type the constructor builds when the expected type
-        // differs.
-        let builds = |checker: &mut Self, built: &Ty| {
-            let expected_type = checker.env.infer.resolve(pending.result);
-            checker.env.infer.unify(pending.result, built).map_err(|_| {
-                let TypePair { expected, found } = show_pair(
-                    expected_type,
-                    checker.env.infer.resolve(built),
-                    &checker.names,
-                );
-                let error = PassError::at(pending.module, pending.span, "mismatched types")
-                    .expected_found(expected, found.clone())
-                    .note(format!(
-                        "`{}` builds `{found}`",
-                        checker.symbols.text(pending.dual.spelling)
-                    ));
-                checker.explain_recorded(error, pending.at(), None)
-            })
-        };
-        match &pending.fields {
-            None => builds(self, &ty)?,
-            Some(fields) => {
-                let (parameters, result) = match ty.view() {
-                    View::Function(parameters, result) => (parameters, result),
-                    _ => (&[][..], ty),
-                };
-                if parameters.len() != fields.len() {
-                    let name = self.symbols.text(pending.dual.spelling);
-                    return Err(miscounted_fields(
-                        name,
-                        parameters.len(),
-                        fields.len(),
-                        pending.position,
-                    )
-                    .at(pending.module, pending.span));
-                }
-                builds(self, &result)?;
-                for (at, (field, parameter)) in fields.iter().zip(parameters.iter()).enumerate() {
-                    if let Some(written) = pending.field_sites.get(at)
-                        && !parameter.has_variables()
-                    {
-                        let cause = Cause::Field(Field {
-                            constructor: chosen,
-                            at,
-                            ty: *parameter,
-                        });
-                        let site = ModuleSite {
-                            module: pending.module,
-                            span: written.span,
-                        };
-                        self.work.causes.insert(site, cause);
-                    }
-                    self.field_flows(pending, at, field, parameter)?;
-                }
-            }
-        }
-        self.work.checked.chosen.insert(pending.dual.site, chosen);
-        Ok(())
-    }
-
     pub(in crate::check) fn constructor_owner(&self, constructor: Symbol) -> Option<Symbol> {
         let scheme = self.env.constructors.get(&constructor)?;
         let result = match scheme.ty.view() {
@@ -326,94 +157,29 @@ impl Checker<'_> {
         }
     }
 
-    /// The constructors a word names here, as `Type.Word`.
-    fn readings(&self, pending: &PendingTag) -> Vec<String> {
-        let word = self.symbols.text(pending.dual.spelling);
-        pending
-            .dual
-            .home
-            .as_ref()
-            .map_or(pending.dual.candidates.as_slice(), std::slice::from_ref)
-            .iter()
-            .filter_map(|candidate| self.constructor_owner(*candidate))
-            .map(|owner| format!("`{}.{word}`", self.symbols.spelling(owner)))
-            .collect()
-    }
-
-    /// A word several types own, which nothing in its definition chose
-    /// between.
-    pub(in crate::check) fn undecided_word(&self, pending: &PendingTag) -> PassError {
-        let word = self.symbols.text(pending.dual.spelling);
-        let readings = self.readings(pending).join(" or ");
-        PassError::at(
-            pending.module,
-            pending.span,
-            format!("`{word}` could be {readings}"),
-        )
-        .label("nothing in this definition decides which")
-        .note(format!(
-            "more than one type here has a constructor `{word}`"
-        ))
-        .help(format!(
-            "write {readings}, or give the definition a signature that names the type"
-        ))
-    }
-
-    /// A word a type owns, written where a row is expected.
-    fn owned_in_row(&self, pending: &PendingTag) -> PassError {
-        let word = self.symbols.text(pending.dual.spelling);
-        let readings = self.readings(pending).join(" or ");
-        let expected = show(self.env.infer.resolve(pending.result), &self.names);
-        let owners: Vec<_> = pending
-            .dual
-            .candidates
-            .iter()
-            .filter_map(|candidate| self.constructor_owner(*candidate))
-            .collect();
-        PassError::at(
-            pending.module,
-            pending.span,
-            format!("`{word}` is {readings} throughout this module, never a tag"),
-        )
-        .label(format!("a `{expected}` is expected here"))
-        .note(OWNED_WORDS_NOTE)
-        .help(self.owned_word_help(pending.module, pending.dual.spelling, &owners))
-    }
-
-    /// How a module that owns `word` through `owners` can write it as a tag.
+    /// How a module that owns `word` through `owner` can write it as a tag.
     pub(in crate::check) fn owned_word_help(
         &self,
         module: ModuleId,
         word: Symbol,
-        owners: &[Symbol],
+        owner: Symbol,
     ) -> String {
         let word = self.symbols.text(word);
         let prelude = [self.prelude.bool_, self.prelude.order, self.prelude.result];
-        let declared = |owner: &Symbol| {
-            self.declaration(*owner)
-                .is_some_and(|data| data.module == module)
-        };
-        match owners {
-            [owner] if prelude.contains(owner) => format!(
-                "rename the tag: every module imports `{}.*`",
-                self.symbols.spelling(*owner)
-            ),
-            [owner] if declared(owner) => {
-                let owner = self.symbols.spelling(*owner);
-                format!(
-                    "rename the constructor, or, if `{owner}` has no methods, make it an alias of a row: `{owner} = [...]`"
-                )
-            }
-            _ => {
-                let owner = owners
-                    .iter()
-                    .find(|owner| !declared(owner))
-                    .or_else(|| owners.first())
-                    .map_or("", |owner| self.symbols.spelling(*owner));
-                format!(
-                    "rename the tag, or import `{owner}` without `.*` and write `{owner}.{word}` for the constructor"
-                )
-            }
+        let declared = self
+            .declaration(owner)
+            .is_some_and(|data| data.module == module);
+        let owner_name = self.symbols.spelling(owner);
+        if prelude.contains(&owner) {
+            format!("rename the tag: every module imports `{owner_name}.*`")
+        } else if declared {
+            format!(
+                "rename the constructor, or, if `{owner_name}` has no methods, make it an alias of a row: `{owner_name} = [...]`"
+            )
+        } else {
+            format!(
+                "rename the tag, or import `{owner_name}` without `.*` and write `{owner_name}.{word}` for the constructor"
+            )
         }
     }
 }

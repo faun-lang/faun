@@ -410,7 +410,6 @@ impl<'a> Coverage<'a> {
                 *label,
                 fields.iter().map(|field| self.pattern(field)).collect(),
             ),
-            t::Pattern::Dual(..) => unreachable!("typed patterns cannot be ambiguous"),
             t::Pattern::Number {
                 magnitude, sign, ..
             } => Pattern::Number(magnitude.clone(), *sign),

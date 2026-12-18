@@ -135,11 +135,11 @@ impl ClauseResolver<'_> {
                     let constructor = self.qualified(*qualifier, *name)?;
                     return Ok(h::Pattern::Constructor(constructor, fields));
                 }
-                // A word no constructor owns is structural. One that a
-                // constructor owns is that constructor, the pattern's type
-                // choosing among several owners.
+                // A word no constructor owns is structural.
                 Ok(match self.scope.use_constructors(spelling) {
-                    Some(candidates) => h::Pattern::Dual(self.dual(spelling, candidates), fields),
+                    Some(candidates) => {
+                        h::Pattern::Constructor(self.owned(name.0, spelling, candidates)?, fields)
+                    }
                     None if capitalised(name.text(self.source)) => {
                         h::Pattern::Tag(spelling, fields)
                     }
