@@ -1,0 +1,98 @@
+# Replay a trace of submissions, cancellations and reductions, as lobster's
+# synthetic benchmarks generate them, and print a checksum of what the book
+# returned, the checksum lobster's benchmarks compute. The resting orders come first, then a line `-`, then the actions:
+# `B id quantity price` and `S id quantity price` submit, `C id` cancels and
+# `R id quantity` reduces. The argument repeats the replay from the same
+# starting book, so the time it takes can be told from the time to read.
+
+package {
+  uses: {
+    orderbook: "../src/orderbook"
+  }
+}
+
+import orderbook {Book}
+
+Quote : {id: U32, quantity: U32, price: U32, is_buy: Bool}.(
+  id : Quote -> U32
+  id(quote) -> quote.id
+
+  quantity : Quote -> U32
+  quantity(quote) -> quote.quantity
+
+  price : Quote -> U32
+  price(quote) -> quote.price
+
+  is_buy : Quote -> Bool
+  is_buy(quote) -> quote.is_buy
+
+  with_quantity : (Quote, U32) -> Quote
+  with_quantity(Quote(fields), quantity) -> Quote({quantity, *fields})
+)
+
+Action = [Submit(Quote), Cancel(U32), Reduce(U32, U32)]
+
+Quotes = Book(Quote, U32, U32)
+
+number : Str -> U32
+number(text) -> U32.from_str(text).ok_or(0)
+
+action : Str -> Action
+action(line) -> line.split(" ") is (
+  ["C", id] then Cancel(number(id))
+  ["R", id, quantity] then Reduce(number(id), number(quantity))
+  [side, id, quantity, price] then Submit(Quote({id: number(id), quantity: number(quantity), price: number(price), is_buy: side == "B"}))
+  _ then Cancel(0)
+)
+
+made : [Full(Quote), Partial(Quote)] -> Quote
+made(Full(order)) -> order
+made(Partial(order)) -> order
+
+checksum : (Quotes, List(Action), U64) -> U64
+checksum(_, [], sum) -> sum
+checksum(book, [Submit(quote), *rest], sum) -> (
+  (fills, next) = book.submit(quote)
+  counted = fills.fold(sum + U64.wrap(fills.len()), |total, fill| (
+    maker = made(fill)
+    total * 31 + U64.of_u32(maker.id()) + U64.of_u32(maker.quantity())
+  ))
+  checksum(next, rest, counted)
+)
+checksum(book, [Cancel(id), *rest], sum) -> (
+  (cancelled, next) = book.cancel(id)
+  checksum(next, rest, sum + U64.of_u32(cancelled.map_ok(.id()).ok_or(0)))
+)
+checksum(book, [Reduce(id, quantity), *rest], sum) -> (
+  (reduced, next) = book.reduce(id, quantity)
+  checksum(next, rest, if reduced.is_ok() then sum + 1 else sum)
+)
+
+replayed : (List(Str), Nat) -> U64
+replayed(lines, rounds) -> (
+  resting = lines.take_while(|line| line != "-")
+  actions = lines.drop(resting.len() + 1).map(action)
+  start = resting.map(action).fold(Book.empty, |book, step| step is (
+    Submit(quote) then (
+      (_, next) = book.submit(quote)
+      next
+    )
+    _ then book
+  ))
+  List.range(rounds).fold(U64.zero, |total, round| total + checksum(start, actions, U64.wrap(round)))
+)
+
+# A partial fill counts one fill, then the maker's identifier and the
+# quantity executed; the cancel counts its identifier, and the reduction of
+# an order no longer resting counts nothing. Each round starts its sum from
+# its own number, so no round is the same computation as another.
+expect replayed(["B 1 5 100", "-", "S 2 3 100", "C 1", "R 1 1"], 1) == 36
+expect replayed(["B 1 5 100", "-", "S 2 3 100", "C 1", "R 1 1"], 2) == 103
+
+main!(host) -> (
+  args = host.args!()
+  rounds = Nat.from_str(Str.from_utf8(args.get(1).ok_or([])).ok_or("")).ok_or(1)
+  host.stdin.lines!() is Ok(lines) else return host.exit!(1)
+  host.print_lines!(["${replayed(lines, rounds)}"])
+  host.exit!(0)
+)
