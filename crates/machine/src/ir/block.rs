@@ -384,8 +384,10 @@ fn copy(b: &mut Builder<'_>, [source, dest]: [ValueId; 2], bytes: ValueId, words
     let word = words.bytes();
     let zero = b.constant(Class::Word, 0);
     let whole = b.constant(Class::Word, word);
-    let tail = b.binary(Binary::Mod, bytes, whole);
-    let whole_bytes = b.binary(Binary::Sub, bytes, tail);
+    // Of a word, not of the count: the count may be known exactly, and
+    // neither these nor a loop from them is the count.
+    let tail = b.binary_at(Class::Word, Binary::Mod, bytes, whole);
+    let whole_bytes = b.binary_at(Class::Word, Binary::Sub, bytes, tail);
     let whole_bytes = match words {
         Words::Anywhere { .. } => whole_bytes,
         Words::Aligned { .. } => {
@@ -448,9 +450,9 @@ fn equal(b: &mut Builder<'_>, runs: [ValueId; 2], bytes: ValueId, words: Words) 
         |b| {
             // The final word can overlap its predecessor. Both loads
             // stay in bounds and read only bytes of the given runs.
-            let last = b.binary(Binary::Sub, bytes, word);
+            let last = b.binary_at(Class::Word, Binary::Sub, bytes, word);
             let one = b.constant(Class::Word, 1);
-            let before_end = b.binary(Binary::Sub, bytes, one);
+            let before_end = b.binary_at(Class::Word, Binary::Sub, bytes, one);
             let end = whole_words(b, before_end, step);
             let same = equal_run(b, runs, [zero, end], Width::Word, step);
             let result = b.both(same, |b| equal_at(b, runs, last, Width::Word));
@@ -519,7 +521,7 @@ fn whole_words(b: &mut Builder<'_>, bytes: ValueId, step: u64) -> ValueId {
         Class::Word,
         (u64::MAX >> (64 - b.word().bits())) & !(step - 1),
     );
-    b.binary(Binary::And, bytes, mask)
+    b.binary_at(Class::Word, Binary::And, bytes, mask)
 }
 
 #[derive(Clone, Copy)]
