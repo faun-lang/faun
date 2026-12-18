@@ -38,9 +38,37 @@ pub(super) fn thread(source: &Program) -> Option<Program> {
 /// A test of a tag between two branches: its result, and what it compares.
 type Test = (ValueId, Relation, ValueId, ValueId);
 
-/// An arm of an earlier branch that answers: what names it, how it
-/// answers, the branch at its end that it threads, and what it yields.
-type Found = ((u32, usize), Arm, Option<RegionId>, Vec<ValueId>);
+/// What a branch enclosing an arm says of a value there: that it is, or
+/// is not, a number.
+type Fact = (ValueId, u64, bool);
+
+/// An arm of an earlier branch that answers.
+struct Found {
+    /// What names it.
+    key: (u32, usize),
+    arm: Arm,
+    /// The branch at its end that it threads.
+    branch: Option<RegionId>,
+    yielded: Vec<ValueId>,
+    /// What the branches enclosing it say of what it yields.
+    facts: Vec<Fact>,
+}
+
+/// What an arm decides: the numbers it knows, and the numbers each value
+/// it knows is not.
+#[derive(Default)]
+struct Known {
+    numbers: HashMap<ValueId, u64>,
+    unequal: HashSet<(ValueId, u64)>,
+}
+
+/// What the arms of a branch are asked: the tags it answers, those tested,
+/// and what the branches enclosing it say.
+struct Asked<'a> {
+    answered: &'a [ValueId],
+    tested: HashSet<ValueId>,
+    facts: Vec<Fact>,
+}
 
 /// A branch taken where an earlier one answered.
 #[derive(Clone)]
@@ -80,6 +108,9 @@ struct Plans {
     gone_branches: HashSet<RegionId>,
     /// The first branch of each plan, by its first arm.
     tops: HashSet<RegionId>,
+    /// What the branches enclosing each arm that answers say of what it
+    /// yields.
+    facts: HashMap<(u32, usize), Vec<Fact>>,
     /// The constants between the branches of each plan, by the first
     /// branch's first arm: written before it, as its arms may read them.
     hoisted: HashMap<RegionId, Vec<(Op, ValueId)>>,
@@ -208,12 +239,13 @@ impl Plans {
         {
             return None;
         }
-        let tested = reader.tested(&tally.decided, &answered, later.condition);
-        let plan = self.list.len();
+        let asked = Asked {
+            answered: &later.answered,
+            tested: reader.tested(&tally.decided, &answered, later.condition),
+            facts: Vec::new(),
+        };
         let mut arms = Vec::new();
-        if !reader.arms_answer(first, &later.answered, &tested, plan, &mut arms)
-            || self.claims(&arms)
-        {
+        if !reader.arms_answer(first, &asked, self.list.len(), &mut arms) || self.claims(&arms) {
             return None;
         }
         let taken = Plan {
@@ -221,9 +253,15 @@ impl Plans {
             decided: tally.decided,
             ..later.clone()
         };
-        // An arm of the later branch that writes anything but constants is
-        // reached from one arm of the earlier at most: nothing is copied.
-        if !tally.heavy.is_empty() && self.copies(reader.source, &taken, &arms, &tally.heavy) {
+        // Every arm decides the later branch, and an arm of it that writes
+        // anything but constants is reached from one arm of the earlier at
+        // most: nothing is copied.
+        let reached = self.reached(reader.source, &taken, &arms)?;
+        if tally
+            .heavy
+            .iter()
+            .any(|region| reached.get(region).copied().unwrap_or(0) > 1)
+        {
             return None;
         }
         Some((taken, arms))
@@ -238,41 +276,47 @@ impl Plans {
     /// or answers in one of them: a branch is not threaded again.
     fn claims(&self, arms: &[Found]) -> bool {
         arms.iter()
-            .filter_map(|(_, _, branch, _)| *branch)
+            .filter_map(|found| found.branch)
             .any(|region| self.claimed(region))
-            || arms.iter().any(|(key, ..)| self.arms.contains_key(key))
+            || arms.iter().any(|found| self.arms.contains_key(&found.key))
     }
 
-    /// Whether an arm in `heavy` is reached from more than one arm of the
-    /// earlier branch that decides `taken`.
-    fn copies(
+    /// How many arms of the earlier branch reach each arm of the later
+    /// branch that decides `taken`, if every one decides it.
+    fn reached(
         &self,
         source: &Program,
         taken: &Plan,
         arms: &[Found],
-        heavy: &HashSet<RegionId>,
-    ) -> bool {
+    ) -> Option<HashMap<RegionId, usize>> {
         let mut reached: HashMap<RegionId, usize> = HashMap::default();
-        for (.., values) in arms
+        for found in arms
             .iter()
-            .filter(|(_, arm, ..)| matches!(arm, Arm::Decided(_)))
+            .filter(|found| matches!(found.arm, Arm::Decided(_)))
         {
-            for region in self.path(source, taken, values) {
+            let known = self.known(taken, &found.yielded, &found.facts);
+            if taken
+                .tests
+                .iter()
+                .any(|(test, ..)| !known.numbers.contains_key(test))
+            {
+                return None;
+            }
+            for region in self.path(source, taken, known)? {
                 *reached.entry(region).or_default() += 1;
             }
         }
-        heavy
-            .iter()
-            .any(|region| reached.get(region).copied().unwrap_or(0) > 1)
+        Some(reached)
     }
 
     fn take(&mut self, taken: Plan, arms: Vec<Found>, then_region: RegionId, tests: Vec<ValueId>) {
         let plan = self.list.len();
         self.gone_branches.insert(taken.then_region);
         self.list.push(taken);
-        for (key, arm, branch, _) in arms {
-            self.arms.insert(key, arm);
-            if let Some(branch) = branch {
+        for found in arms {
+            self.arms.insert(found.key, found.arm);
+            self.facts.insert(found.key, found.facts);
+            if let Some(branch) = found.branch {
                 self.threaded.insert(branch, plan);
             }
         }
@@ -406,25 +450,25 @@ impl Reader<'_> {
     }
 
     /// Whether each arm of `branch` that answers answers constants for
-    /// every tag in `tested`, or answers what a branch at its end answers
+    /// every tag `asked` tests, or says through the branches enclosing it
+    /// what each is, or is not, or answers what a branch at its end answers
     /// and that branch's arms do: noting each.
     fn arms_answer(
         &self,
         branch: &Op,
-        answered: &[ValueId],
-        tested: &HashSet<ValueId>,
+        asked: &Asked<'_>,
         plan: usize,
         arms: &mut Vec<Found>,
     ) -> bool {
         let &Op::If {
+            condition,
             then_region,
             else_region,
-            ..
         } = branch
         else {
             return false;
         };
-        for region in [then_region, else_region] {
+        for (region, holds) in [(then_region, true), (else_region, false)] {
             let Some(terminator) = self.source.region(region).terminator else {
                 return false;
             };
@@ -433,21 +477,51 @@ impl Reader<'_> {
                 continue;
             }
             let yielded = self.source.values(terminator.values);
-            let key = key(terminator.values);
-            if answered.iter().zip(yielded).all(|(value, &was)| {
-                !tested.contains(value)
+            let mut facts = asked.facts.clone();
+            facts.extend(self.fact(condition, holds));
+            let found = |arm, branch, yielded: Vec<ValueId>, facts| Found {
+                key: key(terminator.values),
+                arm,
+                branch,
+                yielded,
+                facts,
+            };
+            if asked.answered.iter().zip(yielded).all(|(value, &was)| {
+                !asked.tested.contains(value)
                     || matches!(self.definitions.op(was), Some(Op::Constant { .. }))
+                    || facts.iter().any(|&(about, ..)| about == was)
             }) {
-                arms.push((key, Arm::Decided(plan), None, yielded.to_vec()));
+                arms.push(found(Arm::Decided(plan), None, yielded.to_vec(), facts));
                 continue;
             }
-            let Some(inner) = self.inner_answers(region, yielded, answered, tested, plan, arms)
-            else {
+            let Some(inner) = self.inner_answers(region, yielded, asked, facts, plan, arms) else {
                 return false;
             };
-            arms.push((key, Arm::Inner, Some(inner), Vec::new()));
+            arms.push(found(Arm::Inner, Some(inner), Vec::new(), Vec::new()));
         }
         true
+    }
+
+    /// What `condition` says, where it `holds` or not, of a value it
+    /// compares with a number.
+    fn fact(&self, condition: ValueId, holds: bool) -> Option<Fact> {
+        let Some(Op::Compare {
+            relation: Relation::Equal,
+            left,
+            right,
+        }) = self.definitions.op(condition)
+        else {
+            return None;
+        };
+        let number = |value| match self.definitions.op(value) {
+            Some(Op::Constant { value }) => Some(value),
+            _ => None,
+        };
+        match (number(left), number(right)) {
+            (None, Some(number)) => Some((left, number, holds)),
+            (Some(number), None) => Some((right, number, holds)),
+            _ => None,
+        }
     }
 
     /// The first arm of the branch that ends `region` and answers what it
@@ -456,8 +530,8 @@ impl Reader<'_> {
         &self,
         region: RegionId,
         yielded: &[ValueId],
-        answered: &[ValueId],
-        tested: &HashSet<ValueId>,
+        asked: &Asked<'_>,
+        facts: Vec<Fact>,
         plan: usize,
         arms: &mut Vec<Found>,
     ) -> Option<RegionId> {
@@ -466,31 +540,27 @@ impl Reader<'_> {
         else {
             return None;
         };
-        (results == yielded
-            && self.arms_answer(
-                inner,
-                results,
-                &tested_at(answered, results, tested),
-                plan,
-                arms,
-            ))
-        .then_some(*then_region)
+        let inner_asked = Asked {
+            answered: results,
+            tested: tested_at(asked.answered, results, &asked.tested),
+            facts,
+        };
+        (results == yielded && self.arms_answer(inner, &inner_asked, plan, arms))
+            .then_some(*then_region)
     }
 }
 
 impl Plans {
     /// The arms of `plan`'s later branch, and of the branches in them, that
-    /// an earlier arm answering `yielded` goes through.
-    fn path(&self, source: &Program, plan: &Plan, yielded: &[ValueId]) -> Vec<RegionId> {
-        let mut known = self.known(plan, yielded);
+    /// an earlier arm deciding `known` goes through, if it decides them.
+    fn path(&self, source: &Program, plan: &Plan, mut known: Known) -> Option<Vec<RegionId>> {
         let mut path = Vec::new();
-        let mut region = Some(choose(
-            &known,
+        let mut region = Some(known.choose(
             &self.constants,
             plan.condition,
             plan.then_region,
             plan.else_region,
-        ));
+        )?);
         while let Some(at) = region.take() {
             path.push(at);
             for (op, results) in source.walk(at) {
@@ -500,8 +570,8 @@ impl Plans {
                         left,
                         right,
                     } if plan.decided.contains(&results[0]) => {
-                        let holds = compared(&known, &self.constants, relation, left, right);
-                        known.insert(results[0], holds);
+                        let holds = known.compared(&self.constants, relation, left, right)?;
+                        known.numbers.insert(results[0], holds);
                     }
                     Op::If {
                         condition,
@@ -510,75 +580,89 @@ impl Plans {
                     } if plan.decided.contains(&condition) => {
                         // A decided branch is the last of its arm that
                         // decides anything: its arms are walked next.
-                        region = Some(choose(
-                            &known,
+                        region = Some(known.choose(
                             &self.constants,
                             condition,
                             then_region,
                             else_region,
-                        ));
+                        )?);
                     }
                     _ => {}
                 }
             }
         }
-        path
+        Some(path)
     }
 
-    /// The tags `plan` tests, as an earlier arm answering `yielded` has them.
-    fn known(&self, plan: &Plan, yielded: &[ValueId]) -> HashMap<ValueId, u64> {
-        let mut known: HashMap<ValueId, u64> = plan
-            .answered
-            .iter()
-            .zip(yielded)
-            .filter_map(|(&value, &was)| Some((value, self.constants[was.index()]?)))
-            .collect();
+    /// The tags `plan` tests, and the tests between its branches it
+    /// decides, as an earlier arm answering `yielded` has them, where the
+    /// branches enclosing it say `facts`.
+    fn known(&self, plan: &Plan, yielded: &[ValueId], facts: &[Fact]) -> Known {
+        let mut known = Known::default();
+        for (&value, &was) in plan.answered.iter().zip(yielded) {
+            if let Some(number) = self.constants[was.index()] {
+                known.numbers.insert(value, number);
+            }
+            for &(_, number, holds) in facts.iter().filter(|(about, ..)| *about == was) {
+                if holds {
+                    known.numbers.insert(value, number);
+                } else {
+                    known.unequal.insert((value, number));
+                }
+            }
+        }
         for &(test, relation, left, right) in &plan.tests {
-            let holds = compared(&known, &self.constants, relation, left, right);
-            known.insert(test, holds);
+            if let Some(holds) = known.compared(&self.constants, relation, left, right) {
+                known.numbers.insert(test, holds);
+            }
         }
         known
     }
 }
 
-/// Whether `left` stands in `relation` to `right`, each a constant or a
-/// known tag.
-fn compared(
-    known: &HashMap<ValueId, u64>,
-    constants: &[Option<u64>],
-    relation: Relation,
-    left: ValueId,
-    right: ValueId,
-) -> u64 {
-    let number = |value: ValueId| {
-        known
-            .get(&value)
-            .copied()
-            .or_else(|| constants[value.index()])
-    };
-    let (left, right) = number(left)
-        .zip(number(right))
-        .expect("a test of a constant tag");
-    u64::from(match relation {
-        Relation::Equal => left == right,
-        Relation::Less => left < right,
-        Relation::FloatNotAbove(_) => unreachable!("a test of a tag compares words"),
-    })
-}
+impl Known {
+    /// Whether `left` stands in `relation` to `right`, each a constant or a
+    /// known tag, if that is known.
+    fn compared(
+        &self,
+        constants: &[Option<u64>],
+        relation: Relation,
+        left: ValueId,
+        right: ValueId,
+    ) -> Option<u64> {
+        let number = |value: ValueId| {
+            self.numbers
+                .get(&value)
+                .copied()
+                .or_else(|| constants[value.index()])
+        };
+        match (number(left), number(right), relation) {
+            (Some(left), Some(right), Relation::Equal) => Some(u64::from(left == right)),
+            (Some(left), Some(right), Relation::Less) => Some(u64::from(left < right)),
+            (None, Some(number), Relation::Equal) if self.unequal.contains(&(left, number)) => {
+                Some(0)
+            }
+            (Some(number), None, Relation::Equal) if self.unequal.contains(&(right, number)) => {
+                Some(0)
+            }
+            _ => None,
+        }
+    }
 
-fn choose(
-    known: &HashMap<ValueId, u64>,
-    constants: &[Option<u64>],
-    condition: ValueId,
-    then_region: RegionId,
-    else_region: RegionId,
-) -> RegionId {
-    let holds = known
-        .get(&condition)
-        .copied()
-        .or_else(|| constants[condition.index()])
-        .expect("a decided condition");
-    if holds == 0 { else_region } else { then_region }
+    fn choose(
+        &self,
+        constants: &[Option<u64>],
+        condition: ValueId,
+        then_region: RegionId,
+        else_region: RegionId,
+    ) -> Option<RegionId> {
+        let holds = self
+            .numbers
+            .get(&condition)
+            .copied()
+            .or_else(|| constants[condition.index()])?;
+        Some(if holds == 0 { else_region } else { then_region })
+    }
 }
 
 /// Count what `op` reads, and what each region it holds reads, into `reads`.
@@ -655,6 +739,7 @@ impl Thread {
         b: &mut Builder,
         plan: usize,
         yielded: &[ValueId],
+        facts: &[Fact],
     ) -> Vec<ValueId> {
         let (mut known, region) = {
             let plans = &self.plans;
@@ -662,18 +747,19 @@ impl Thread {
             for (&value, &was) in plan.answered.iter().zip(yielded) {
                 rebuild.stands_for(value, rebuild.value(was));
             }
-            let known = plans.known(plan, yielded);
+            let known = plans.known(plan, yielded, facts);
             // A test an arm reads as a number reads what it was decided as.
             for &(test, ..) in &plan.tests {
-                rebuild.stands_for(test, b.constant(Class::Word, known[&test]));
+                rebuild.stands_for(test, b.constant(Class::Word, known.numbers[&test]));
             }
-            let region = choose(
-                &known,
-                &plans.constants,
-                plan.condition,
-                plan.then_region,
-                plan.else_region,
-            );
+            let region = known
+                .choose(
+                    &plans.constants,
+                    plan.condition,
+                    plan.then_region,
+                    plan.else_region,
+                )
+                .expect("a decided branch");
             (known, region)
         };
         self.decided(rebuild, b, plan, &mut known, region)
@@ -686,7 +772,7 @@ impl Thread {
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
         plan: usize,
-        known: &mut HashMap<ValueId, u64>,
+        known: &mut Known,
         region: RegionId,
     ) -> Vec<ValueId> {
         let source = rebuild.source();
@@ -698,8 +784,10 @@ impl Thread {
                     left,
                     right,
                 } if decided.contains(&results[0]) => {
-                    let holds = compared(known, &self.plans.constants, relation, left, right);
-                    known.insert(results[0], holds);
+                    let holds = known
+                        .compared(&self.plans.constants, relation, left, right)
+                        .expect("a decided test");
+                    known.numbers.insert(results[0], holds);
                     rebuild.stands_for(results[0], b.constant(Class::Word, holds));
                 }
                 Op::If {
@@ -707,13 +795,9 @@ impl Thread {
                     then_region,
                     else_region,
                 } if decided.contains(&condition) => {
-                    let chosen = choose(
-                        known,
-                        &self.plans.constants,
-                        condition,
-                        then_region,
-                        else_region,
-                    );
+                    let chosen = known
+                        .choose(&self.plans.constants, condition, then_region, else_region)
+                        .expect("a decided branch");
                     let values = self.decided(rebuild, b, plan, known, chosen);
                     rebuild.stand(results, &values);
                 }
@@ -803,8 +887,10 @@ impl Pass for Thread {
         }
         match self.plans.arms.get(&key(terminator.values)) {
             Some(&Arm::Decided(plan)) => {
+                let key = key(terminator.values);
                 let yielded = rebuild.source().values(terminator.values).to_vec();
-                let values = self.answer(rebuild, b, plan, &yielded);
+                let facts = self.plans.facts.get(&key).cloned().unwrap_or_default();
+                let values = self.answer(rebuild, b, plan, &yielded, &facts);
                 b.leave(Exit::Yield, &values);
                 true
             }
