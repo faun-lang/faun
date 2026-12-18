@@ -436,6 +436,73 @@ impl Simplify<'_> {
         true
     }
 
+    /// `x - c == k` is `x == c + k`. Lowering writes a difference only where
+    /// it does not wrap, so taking `c` off is undone by adding it back, and
+    /// a run of differences, each taking a constant off the last, is undone
+    /// at once: a list's pattern asks whether each rest is empty, and asks
+    /// so of its length less one, less two, and so on, each a sum of its
+    /// own, where it can ask of the length itself. Where something else
+    /// reads a difference of the run, as a walk reads the rest it goes on
+    /// with, the run is worked out anyway, and asking whether one is zero
+    /// is no dearer than asking of the number before it.
+    pub(super) fn equal_before_difference(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        left: ValueId,
+        right: ValueId,
+        result: ValueId,
+    ) -> bool {
+        let (mut value, asked) = match (self.number(left), self.number(right)) {
+            (None, Some(asked)) => (left, asked),
+            (Some(asked), None) => (right, asked),
+            _ => return false,
+        };
+        if !self.spare[value.index()] {
+            return false;
+        }
+        let mut taken = 0u64;
+        while let Some(Op::Binary {
+            op: Binary::Sub,
+            left: from,
+            right: by,
+        }) = self.wrote.op(value)
+            && let Some(sum) = self.number(by).and_then(|by| taken.checked_add(by))
+        {
+            taken = sum;
+            value = from;
+        }
+        let Some(equal) = asked.checked_add(taken) else {
+            return false;
+        };
+        if taken == 0 || !Self::holds(rebuild.source().class(value), equal, Some(self.word.bits()))
+        {
+            return false;
+        }
+        let equal = b.constant(
+            Class::Bounded(Bounds {
+                low: equal,
+                high: Some(equal),
+            }),
+            equal,
+        );
+        let compared = b.compare(Relation::Equal, rebuild.value(value), equal);
+        rebuild.stands_for(result, compared);
+        true
+    }
+
+    /// Whether a value of `class` can be `number`, in a word `word_bits`
+    /// wide.
+    fn holds(class: Class, number: u64, word_bits: Option<u16>) -> bool {
+        match class {
+            Class::Word => word_bits.is_some_and(|bits| bits >= 64 || number >> bits == 0),
+            class => class
+                .facts()
+                .and_then(|facts| facts.high)
+                .is_some_and(|high| number <= high),
+        }
+    }
+
     /// A constant-bound comparison requires room for the next value in the
     /// operand's width. For dynamic bounds, see [`Self::not_below`].
     pub(super) fn at_most(
@@ -460,16 +527,7 @@ impl Simplify<'_> {
         let Some(next) = self.number(bound).and_then(|bound| bound.checked_add(1)) else {
             return self.not_below(rebuild, b, BoundTest { value, bound }, left, result);
         };
-        let reaches = match rebuild.source().class(value) {
-            Class::Word => self
-                .word_bits
-                .is_some_and(|bits| bits >= 64 || next >> bits == 0),
-            class => class
-                .facts()
-                .and_then(|facts| facts.high)
-                .is_some_and(|high| next <= high),
-        };
-        if !reaches {
+        if !Self::holds(rebuild.source().class(value), next, self.word_bits) {
             return false;
         }
         let next = b.constant(
