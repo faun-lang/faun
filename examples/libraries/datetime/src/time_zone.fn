@@ -30,7 +30,7 @@ AmbiguousOffset : [
 ].(
   equals : (AmbiguousOffset, AmbiguousOffset) -> Bool
 
-  to_str : AmbiguousOffset -> Str
+  inspect : AmbiguousOffset -> Str
 )
 
 # Why a database has no zone of a name: the name is not one, no directory
@@ -167,7 +167,7 @@ TimeZone : [
   # was made from, or its IANA name, as RFC 9557 writes it in brackets.
   name : TimeZone -> Str
   name(Utc) -> "UTC"
-  name(Fixed(offset)) -> offset.to_str()
+  name(Fixed(offset)) -> offset.to_rfc3339()
   name(Posix(text, _)) -> text
   name(Zone(name, _)) -> name
   expect TimeZone.utc.name() == "UTC"
@@ -211,7 +211,7 @@ TimeZone : [
 # What `tz` says of `at`, seconds after the epoch.
 info : (TimeZone, Int) -> OffsetInfo
 info(Utc, _) -> {offset: Offset.utc, dst: False, abbreviation: "UTC"}
-info(Fixed(offset), _) -> {offset, dst: False, abbreviation: offset.to_str()}
+info(Fixed(offset), _) -> {offset, dst: False, abbreviation: offset.to_rfc3339()}
 info(Posix(_, tz), at) -> of_local(local_type_at(tz, at))
 info(Zone(_, tzif), at) -> of_local(zone_type_at(tzif, at))
 

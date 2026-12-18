@@ -29,7 +29,7 @@ Request = {method: Method, target: Str, path: Str, segments: List(Str), query: L
 # `Other("get")`.
 Method : [Get, Head, Post, Put, Delete, Patch, Options, Connect, Trace, Other(Str)].(
   equals : (Method, Method) -> Bool
-  to_str : Method -> Str
+  inspect : Method -> Str
 )
 
 # The method `name` names.
@@ -80,7 +80,7 @@ with_header(response, name, value) -> {status: response.status, headers: respons
 # it is not a request this reads.
 Parsed : [Complete(Request, List(U8)), Incomplete, Malformed].(
   equals : (Parsed, Parsed) -> Bool
-  to_str : Parsed -> Str
+  inspect : Parsed -> Str
 )
 
 # The request at the start of `bytes`, if all of it has come.
@@ -294,7 +294,7 @@ encode : (Response, Bool) -> List(U8)
 encode(response, alive) -> (
   head = status_line(response.status)
   headed = response.headers.fold(head, |bytes, (name, value)| bytes.concat(name.to_utf8()).concat(separator).concat(value.to_utf8()).concat(line_end))
-  sized = headed.concat(length_name).concat(response.body.len().to_str().to_utf8())
+  sized = headed.concat(length_name).concat(response.body.len().inspect().to_utf8())
   sized.concat(alive.select(keep_alive_end, close_end)).concat(response.body)
 )
 

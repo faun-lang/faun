@@ -441,7 +441,7 @@ impl Checker<'_> {
             (format!("({ty}, {ty}) -> Order"), |a| {
                 format!("Ordered({a})")
             })
-        } else if is(self.prelude.to_str) {
+        } else if is(self.prelude.inspect) {
             (format!("{ty} -> Str"), |a| format!("Printable({a})"))
         } else if is(self.prelude.hash_into) {
             (format!("({ty}, h) -> h"), |a| {
@@ -574,7 +574,7 @@ impl Checker<'_> {
         if !matches!(receiver.view(), View::Var(_)) {
             return false;
         }
-        let consumers = [self.prelude.equals, self.prelude.to_str];
+        let consumers = [self.prelude.equals, self.prelude.inspect];
         waiting
             .iter()
             .map(|&index| &self.work.pending_methods[index])
@@ -916,7 +916,7 @@ impl Checker<'_> {
             Ty::named(self.prelude.bool_, Vec::new())
         } else if is(self.prelude.cmp) && matches!(receiver.view(), View::Tuple(_)) {
             Ty::named(self.prelude.order, Vec::new())
-        } else if is(self.prelude.to_str) {
+        } else if is(self.prelude.inspect) {
             Ty::named(self.prelude.str_, Vec::new())
         } else if hashing {
             pending.arguments[0]
@@ -960,7 +960,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let unary = is(self.prelude.to_str);
+        let unary = is(self.prelude.inspect);
         match pending.arguments.as_slice() {
             [] if unary => {}
             [_] if hashing => {}

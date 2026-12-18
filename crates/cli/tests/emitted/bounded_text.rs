@@ -24,8 +24,8 @@ edge(Fork(_, right)) -> edge(right)
 main!(host) -> (
   args = host.args!()
   tree = leaves(args.len(), 4)
-  host.println!(total(tree).to_str())
-  host.println!(edge(tree).to_str())
+  host.println!(total(tree).inspect())
+  host.println!(edge(tree).inspect())
   host.exit!(0)
 )
 ";
@@ -49,7 +49,7 @@ pick([_, *rest], n) -> pick(rest, n - 1)
 main!(host) -> (
   args = host.args!()
   items = names(args.len() + 6)
-  host.println!(items.len().to_str())
+  host.println!(items.len().inspect())
   host.println!(pick(items, 0))
   args = host.args!()
   name = pick(items, args.len())
@@ -81,8 +81,8 @@ first([name, *_]) -> name.len()
 main!(host) -> (
   args = host.args!()
   items = names(args.len() + 6)
-  host.println!(total(items).to_str())
-  host.println!(first(items).to_str())
+  host.println!(total(items).inspect())
+  host.println!(first(items).inspect())
   host.exit!(0)
 )
 ";
@@ -218,7 +218,7 @@ fn passes_a_view_to_the_shared_byte_writer() {
             "code.to_utf8().first().ok_or(0).to_nat()",
             r#""[${code}:${code}:${code}:${code}:${code}]""#,
         )
-        .replace("edge(tree).to_str()", "edge(tree)");
+        .replace("edge(tree).inspect()", "edge(tree)");
     let target = Emitted::of(Stage::Target, &source);
     if ENABLED {
         assert_eq!(target.calls("seq.concat_bytes"), 1);
@@ -277,8 +277,8 @@ main!(host) -> (
   values = events(args.len() + 2)
   args = host.args!()
   at = values.get(args.len()).ok_or(Add({left: 0, right: 0}))
-  host.println!(score(at).to_str())
-  host.println!(values.map(score).sum().to_str())
+  host.println!(score(at).inspect())
+  host.println!(values.map(score).sum().inspect())
   host.exit!(0)
 )
 "#;
@@ -337,12 +337,12 @@ fn uses_the_lengths_proven_for_built_text() {
             "79\n97\n",
         ),
         (
-            "(at % 100).to_str()",
+            "(at % 100).inspect()",
             "bounded, 3 bytes, length at most 2",
             "32\n51\n",
         ),
         (
-            r#""v${(at % 100).to_str()}!""#,
+            r#""v${(at % 100).inspect()}!""#,
             "bounded, 5 bytes, length at most 4",
             "64\n118\n",
         ),

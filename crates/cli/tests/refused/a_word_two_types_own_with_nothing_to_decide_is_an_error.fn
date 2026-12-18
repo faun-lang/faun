@@ -1,15 +1,15 @@
 import std.host {Host}
 
 Match : [Failed(Nat), Matched].(
-  to_str : Match -> Str
+  inspect : Match -> Str
 )
 Parse : [Failed(Nat), Parsed].(
-  to_str : Parse -> Str
+  inspect : Parse -> Str
 )
 
 orphan(m) -> Failed(m)
 
-expect Failed(1).to_str() == "Failed(1)"
+expect Failed(1).inspect() == "Failed(1)"
 
 judged(Failed(_)) -> 1
 judged(_) -> 0

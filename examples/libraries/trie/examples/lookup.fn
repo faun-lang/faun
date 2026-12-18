@@ -12,7 +12,7 @@ import trie {Trie}
 
 # The `index`th key: its digits backwards, so neighbours share no prefix.
 key : Nat -> Str
-key(index) -> Str.from_ascii(index.to_str().to_utf8().reverse()).ok_or("")
+key(index) -> Str.from_ascii(index.inspect().to_utf8().reverse()).ok_or("")
 
 Tally = {keys: Nat, found: Nat, listed: Nat}
 

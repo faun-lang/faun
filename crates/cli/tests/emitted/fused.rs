@@ -8,8 +8,8 @@ const FUSED: &str = "
       x = F64.round_of_nat(args.len())
       args = host.args!()
       y = F32.round_of_nat(args.len())
-      host.println!(x.fma(x, x).to_str())
-      host.println!(y.fma(y, y).to_str())
+      host.println!(x.fma(x, x).inspect())
+      host.println!(y.fma(y, y).inspect())
       host.exit!(0)
     )
 ";
@@ -67,8 +67,8 @@ const PRODUCT_ERROR: &str = "
     main!(host) -> (
       args = host.args!()
       x = F64.round_of_nat(args.len()) * 0.1
-      host.println!((x * x).to_str())
-      host.println!(x.product_error(x).to_str())
+      host.println!((x * x).inspect())
+      host.println!(x.product_error(x).inspect())
       host.exit!(0)
     )
 ";

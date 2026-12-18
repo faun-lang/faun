@@ -92,11 +92,11 @@ fn cell_read_from_a_leaf_holding_two_types_is_read_as_its_own() {
         "two-types-at-a-leaf",
         r#"
         T0 : [A0({a: Str, b: Nat}, List(U32)), B0(Result(Str, [Bad, Worse(Nat)])), D0(T0, Nat, T0)].(
-          to_str : T0 -> Str
+          inspect : T0 -> Str
         )
 
         T1 : [A1(U32, T0), B1(U32, T1), D1(Str)].(
-          to_str : T1 -> Str
+          inspect : T1 -> Str
         )
 
         main!(host) -> (

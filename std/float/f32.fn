@@ -304,9 +304,9 @@ F32 : U32.(
   # `-0.0`, `NaN`, `Infinity`, and the exponent form, `1.5e21` or `1.0e-7`,
   # below `0.0001` and from `1.0e16`. See also `to_fixed`, `to_exponent` and
   # `to_precision`.
-  to_str : F32 -> Str
-  to_str(x) -> Str.from_ascii(text(binary32, unpack32(x))).ok_or("")
-  expect F32.to_str(1.5) == "1.5"
+  inspect : F32 -> Str
+  inspect(x) -> Str.from_ascii(text(binary32, unpack32(x))).ok_or("")
+  expect F32.inspect(1.5) == "1.5"
 
   # Writes the number as text with the given number of digits after the
   # point.
@@ -322,7 +322,7 @@ F32 : U32.(
   # Writes the number as text in scientific notation, with the given number
   # of digits after the point.
   #
-  # The exponent is written as `to_str` writes it.
+  # The exponent is written as `inspect` writes it.
   to_exponent : (F32, Nat) -> Str
   to_exponent(x, places) -> Str.from_ascii(exponent(binary32, unpack32(x), places)).ok_or("")
   expect F32.to_exponent(1234.5, 2) == "1.23e3"
@@ -339,9 +339,9 @@ F32 : U32.(
   # Parses a decimal number, rounding to the nearest binary32, or returns
   # `Err(Malformed)` when the text is not a number.
   #
-  # It reads the notation `to_str` writes, and also `E`, a `+` in the exponent,
+  # It reads the notation `inspect` writes, and also `E`, a `+` in the exponent,
   # and digits on one side of the point only. It rounds to nearest, ties to
-  # even, so every text `to_str` writes reads back as the value it came from.
+  # even, so every text `inspect` writes reads back as the value it came from.
   from_str : Str -> Result(F32, [Malformed])
   from_str("NaN") -> Ok(nan)
   from_str("Infinity") -> Ok(infinity)

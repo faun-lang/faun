@@ -160,7 +160,7 @@ const BYTE_SUM: &str = "
     app : {stdin: List(U8), *} -> Str
     app(input) -> (
       terms = input.stdin.map(.to_nat())
-      total(terms, 0).to_str()
+      total(terms, 0).inspect()
     )
     main!(host) -> host.run_stdin!(app)
 ";
@@ -210,8 +210,8 @@ fn a_sum_returned_beside_a_list_keeps_its_bound() {
 #[test]
 fn list_sum_with_an_unbounded_initial_value_keeps_exact_addition() {
     let source = BYTE_SUM.replace(
-        "total(terms, 0).to_str()",
-        "start = Nat.from_utf8(input.stdin).ok_or(0)\n      total(terms, start).to_str()",
+        "total(terms, 0).inspect()",
+        "start = Nat.from_utf8(input.stdin).ok_or(0)\n      total(terms, start).inspect()",
     );
     let emitted = Emitted::of(Stage::Target, &source);
     let main = emitted.function("main!");
@@ -891,7 +891,7 @@ fn repeated_update(index: &str, item: &str, next: &str) -> usize {
               xs = List.range(args.len() + 5)
               args = host.args!()
               result = args.fold(xs, |row, _| bump(row, 0))
-              host.print_lines!([result.to_str()])
+              host.print_lines!([result.inspect()])
               host.exit!(0)
             )
             "
@@ -936,7 +936,7 @@ fn a_bounded_quotient_has_a_word_path_and_a_wide_product_fallback() {
 #[test]
 fn signed_addition_needs_both_mixed_sign_equations() {
     // Keep the adder out of line so its caller-independent proof is exercised.
-    let prints = "host.println!(plus(a, b).to_str())\n".repeat(12);
+    let prints = "host.println!(plus(a, b).inspect())\n".repeat(12);
     let source = format!(
         r"
         import std {{Pos, NegSucc, Succ}}
@@ -1144,7 +1144,7 @@ fn a_countdown_product_bounds_the_quotient_by_its_invariant_factor() {
                   w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
                   h = args.len() % 18
                   cells = List.range({length}).map(|i| if i / w <= 17 then i else 246)
-                  host.println!(cells.to_str())
+                  host.println!(cells.inspect())
                   host.exit!(0)
                 )
                 "

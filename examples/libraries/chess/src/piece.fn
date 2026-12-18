@@ -20,7 +20,7 @@ Piece : [Piece(Color, Role)].(
   expect Piece(Black, Rook).role() == Rook
 
   equals : (Piece, Piece) -> Bool
-  to_str : Piece -> Str
+  inspect : Piece -> Str
 )
 
 # The piece's letter in FEN: a capital for White, a small letter for

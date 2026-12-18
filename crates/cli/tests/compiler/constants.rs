@@ -27,7 +27,7 @@ const CRC: &str = r"
       crc(table.get((register ^ U32.of_u8(byte)).to_nat() & 0xff).ok_or(0) ^ register.shift_right(8), rest)
 
     app : {stdin: List(U8), *} -> Str
-    app(input) -> (!crc(0xffffffff, input.stdin)).to_nat().to_str()
+    app(input) -> (!crc(0xffffffff, input.stdin)).to_nat().inspect()
 
     main!(host) -> host.run_stdin!(app)
 ";
@@ -139,7 +139,7 @@ fn folds_constant_to_value() {
         sum([byte, *rest], total) -> sum(rest, total + squares.get(byte.to_nat() % 8).ok_or(0))
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> sum(input.stdin, 0).to_str()
+        app(input) -> sum(input.stdin, 0).inspect()
 
         main!(host) -> host.run_stdin!(app)
     ",
@@ -173,7 +173,7 @@ fn folds_fused_range_of_known_count() {
         squares(Succ(k), total) -> squares(k, total + List.range(k).map(|i| i * i).sum())
 
         app : {stdin: List(U8), *} -> Str
-        app(_) -> squares(12, 0).to_str()
+        app(_) -> squares(12, 0).inspect()
 
         main!(host) -> host.run_stdin!(app)
     ",
@@ -205,7 +205,7 @@ const CLOSED: &str = r"
     sum([byte, *rest], total) -> sum(rest, total + lookup(byte))
 
     app : {stdin: List(U8), *} -> Str
-    app(input) -> sum(input.stdin, 0).to_str()
+    app(input) -> sum(input.stdin, 0).inspect()
 
     main!(host) -> host.run_stdin!(app)
 ";
@@ -269,7 +269,7 @@ fn merges_identical_closed_calls() {
         sum([byte, *rest], total) -> sum(rest, if found(byte) then total + code(byte) else total)
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> sum(input.stdin, 0).to_str()
+        app(input) -> sum(input.stdin, 0).inspect()
 
         main!(host) -> host.run_stdin!(app)
     ",
@@ -308,7 +308,7 @@ fn computes_closed_argument_once() {
         sum([byte, *rest], total) -> sum(rest, total + code(256, byte))
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> sum(input.stdin, 0).to_str()
+        app(input) -> sum(input.stdin, 0).inspect()
 
         main!(host) -> host.run_stdin!(app)
     ",

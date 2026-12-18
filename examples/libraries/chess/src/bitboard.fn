@@ -75,11 +75,11 @@ Bitboard : U64.(
 
   # The set as a grid, the eighth rank first, `x` for a square in it and
   # `.` for one not, as a board is drawn from White's side.
-  to_str : Bitboard -> Str
-  to_str(board) -> List.range(8).reverse()
+  to_grid : Bitboard -> Str
+  to_grid(board) -> List.range(8).reverse()
     .map(|rank| List.range(8).map(|file| if board.contains(Square.at(rank * 8 + file)) then "x" else ".").join(""))
     .join("\n")
-  expect corners.to_str() == "x......x\n........\n........\n........\n........\n........\n........\nx......x"
+  expect corners.to_grid() == "x......x\n........\n........\n........\n........\n........\n........\nx......x"
 
   equals : (Bitboard, Bitboard) -> Bool
 )

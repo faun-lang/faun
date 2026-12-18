@@ -1,7 +1,7 @@
 import std.host {Host}
 
 Item : {id: Nat, score: Nat}.(
-  to_str : Item -> Str
+  inspect : Item -> Str
 )
 
 ranked : List(Item) -> List(Item)

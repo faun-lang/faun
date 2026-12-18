@@ -239,7 +239,7 @@ fn write_back_keeps_old_lists() {
             row = grid.get(r).ok_or([])
             grid.set(r, row.set(c, row.get(c).ok_or([]).append(n)))
           ))
-          words = List.range(2).map(|n| n.to_str())
+          words = List.range(2).map(|n| n.inspect())
           said = words.set(0, words.get(0).ok_or("").concat("!"))
           "${kept} ${row} ${grown} ${missed} ${cells} ${words} ${said}"
         )

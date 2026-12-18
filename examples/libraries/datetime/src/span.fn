@@ -24,7 +24,7 @@ export {
 Unit : [Nanosecond, Microsecond, Millisecond, Second, Minute, Hour, Day, Week, Month, Year].(
   cmp : (Unit, Unit) -> Order
 
-  to_str : Unit -> Str
+  inspect : Unit -> Str
 )
 
 Span : {
@@ -240,11 +240,11 @@ Span : {
   # As ISO 8601 writes a duration, Jiff's form: `P1Y2M3DT4H5M6.5S`, a
   # `-` before a negative one, and `PT0S` for none. The units below a
   # second are written as decimals of the seconds.
-  to_str : Span -> Str
-  to_str(span)
+  to_iso8601 : Span -> Str
+  to_iso8601(span)
     if span.is_zero() then "PT0S"
-    if span.is_negative() then "-".concat(span.negate().to_str())
-  to_str(Span(u)) -> (
+    if span.is_negative() then "-".concat(span.negate().to_iso8601())
+  to_iso8601(Span(u)) -> (
     below = Int.of_nat((u.milliseconds * 1000000 + u.microseconds * 1000 + u.nanoseconds).abs())
     secs = u.seconds + below / nanos_per_second
     rest = (below % nanos_per_second).abs()
@@ -255,14 +255,14 @@ Span : {
     mark = clock.is_empty().select("", "T")
     "P${written(date)}${mark}${clock}"
   )
-  expect Span.zero.years(1).months(2).days(3).hours(4).minutes(5).seconds(6).milliseconds(500).to_str() ==
+  expect Span.zero.years(1).months(2).days(3).hours(4).minutes(5).seconds(6).milliseconds(500).to_iso8601() ==
     "P1Y2M3DT4H5M6.5S"
-  expect Span.zero.to_str() == "PT0S"
-  expect Span.zero.weeks(-2).to_str() == "-P2W"
-  expect Span.zero.milliseconds(1500).to_str() == "PT1.5S"
-  expect Span.zero.nanoseconds(1).to_str() == "PT0.000000001S"
+  expect Span.zero.to_iso8601() == "PT0S"
+  expect Span.zero.weeks(-2).to_iso8601() == "-P2W"
+  expect Span.zero.milliseconds(1500).to_iso8601() == "PT1.5S"
+  expect Span.zero.nanoseconds(1).to_iso8601() == "PT0.000000001S"
 
-  # The span ISO 8601 writes, as `to_str` writes one: `P` then years,
+  # The span ISO 8601 writes, as `to_iso8601` writes one: `P` then years,
   # months, weeks and days, and `T` then hours, minutes and seconds, each
   # optional, upper or lower case. The last unit may have decimals, which
   # become the units below it: `PT1.5H` is an hour and 30 minutes.

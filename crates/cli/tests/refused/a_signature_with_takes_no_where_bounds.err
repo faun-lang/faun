@@ -1,8 +1,8 @@
 error: this signature cannot have both `_` and `where`
  --> a_signature_with_takes_no_where_bounds.fn:3:1
   |
-3 | shown : a -> _ where a.to_str : a -> Str
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+3 | shown : a -> _ where a.inspect : a -> Str
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: the compiler infers the bounds of a signature with `_`
   = help: write a type in place of `_`, or remove the `where`

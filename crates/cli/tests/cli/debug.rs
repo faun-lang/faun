@@ -12,7 +12,7 @@ total([], sum) -> sum
 total([n, *rest], sum) -> total(rest, sum + square(n))
 
 main!(host) -> (
-  host.println!(dbg(total([1, 2, 3], 0)).to_str())
+  host.println!(dbg(total([1, 2, 3], 0)).inspect())
   host.exit!(0)
 )
 
@@ -90,7 +90,7 @@ fn dbg_stands_on_own_line() {
           xs.sum()
         )
         main!(host) -> (
-          host.println!(total([1, 2]).to_str())
+          host.println!(total([1, 2]).inspect())
           host.exit!(0)
         )",
     );

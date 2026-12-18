@@ -77,8 +77,8 @@ U16 : Nat.(
   cmp : (U16, U16) -> Order
 
   # Returns the word as decimal text, with no leading zeros.
-  to_str : U16 -> Str
-  to_str(U16(value)) -> value.to_str()
+  inspect : U16 -> Str
+  inspect(U16(value)) -> value.inspect()
 
   # Computes the bitwise and of two words, setting each bit that both have.
   #

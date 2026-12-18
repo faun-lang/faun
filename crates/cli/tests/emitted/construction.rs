@@ -30,7 +30,7 @@ const DECIMAL: &str = r#"
       input = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
       n = input % 1000
       m = n + 1001
-      piece = n.to_str()
+      piece = n.inspect()
       host.print!("[${piece} kg; ${m} units]")
       host.exit!(0)
     )
@@ -56,7 +56,7 @@ fn prepending_to_a_counted_byte_builder_uses_one_buffer() {
           suffix = List.range(5).map(|i| U8.wrap(i + sum))
           bytes = [byte, 'a', 'b', *suffix]
           (sum + bytes.get(sum % 8).ok_or(0).to_nat() + 1) % 1009
-        )).to_str()
+        )).inspect()
         ",
     );
     assert_eq!(cost.printed(), "253");
@@ -277,10 +277,10 @@ const APPEND_DECIMAL: &str = r"
           read = host.stdin.read_to_end!()
           bytes = read.ok_or([])
           n = Nat.from_utf8(bytes).ok_or(0) % 100000
-          digits = n.to_str().to_utf8()
+          digits = n.inspect().to_utf8()
           joined = bytes.concat(digits)
           host.stdout.write_all!(joined) is Ok(_) else return host.exit!(1)
-          host.println!(bytes.len().to_str())
+          host.println!(bytes.len().inspect())
           host.exit!(0)
         )
     ";
@@ -359,7 +359,7 @@ fn small_decimals_can_share_and_slice_their_digits() {
         main!(host) -> (
           read = host.stdin.read_to_end!()
           n = Nat.from_utf8(read.ok_or([])).ok_or(0) % 100
-          digits = n.to_str()
+          digits = n.inspect()
           host.print!(digits)
           host.print!(Str.from_utf8(digits.to_utf8().take(1)).ok_or(""))
           host.exit!(0)
@@ -384,8 +384,8 @@ fn small_decimals_can_share_and_slice_their_digits() {
 #[test]
 fn a_prefix_shorter_than_the_decimal_keeps_its_formatter() {
     let source = DECIMAL.replace("input % 1000", "100 + input % 10").replace(
-        "piece = n.to_str()",
-        "piece = Str.from_utf8(n.to_str().to_utf8().take(1)).ok_or(\"\")",
+        "piece = n.inspect()",
+        "piece = Str.from_utf8(n.inspect().to_utf8().take(1)).ok_or(\"\")",
     );
     let emitted = Emitted::of(Stage::Target, &source);
     assert!(emitted.function("main!").calls("nat_decimal_onto") > 0);
@@ -452,7 +452,7 @@ const SIGNED_DECIMAL: &str = r#"
     main!(host) -> (
       args = host.args!()
       n = Int.from_utf8(args.get(1).ok_or([])).ok_or(0)
-      piece = n.to_str()
+      piece = n.inspect()
       host.print!("[${piece} units]")
       host.exit!(0)
     )
@@ -470,8 +470,8 @@ fn a_signed_decimal_is_written_in_the_join() {
 #[test]
 fn a_signed_decimal_with_a_second_reader_is_materialized() {
     let source = SIGNED_DECIMAL.replace(
-        "piece = n.to_str()",
-        "piece = n.to_str()\n      host.print!(piece)",
+        "piece = n.inspect()",
+        "piece = n.inspect()\n      host.print!(piece)",
     );
     let emitted = Emitted::of(Stage::Target, &source);
     assert_eq!(emitted.function("main!").calls("seq.decimal_length"), 0);
@@ -502,8 +502,8 @@ fn destination_decimals_write_zero_and_cross_the_word_boundary() {
 #[test]
 fn decimal_pieces_with_another_reader_stay_materialized() {
     let source = DECIMAL.replace(
-        "piece = n.to_str()",
-        "piece = n.to_str()\n      host.print!(piece)",
+        "piece = n.inspect()",
+        "piece = n.inspect()\n      host.print!(piece)",
     );
     let emitted = Emitted::of(Stage::Target, &source);
     assert!(emitted.function("main!").calls("nat_decimal_onto") > 0);
@@ -512,8 +512,8 @@ fn decimal_pieces_with_another_reader_stay_materialized() {
 #[test]
 fn decimal_pieces_built_before_an_effect_stay_materialized() {
     let source = DECIMAL.replace(
-        "piece = n.to_str()",
-        "piece = n.to_str()\n      host.print!(\"begin\")",
+        "piece = n.inspect()",
+        "piece = n.inspect()\n      host.print!(\"begin\")",
     );
     let emitted = Emitted::of(Stage::Target, &source);
     assert!(emitted.function("main!").calls("nat_decimal_onto") > 0);
@@ -528,7 +528,7 @@ fn a_digit_buffer_with_unproved_bytes_keeps_the_ascii_test() {
           args = host.args!()
           bytes = args.get(1).ok_or([])
           n = Nat.from_utf8(bytes).ok_or(0)
-          text = Str.from_ascii(n.to_str().to_utf8().concat(bytes)).ok_or("")
+          text = Str.from_ascii(n.inspect().to_utf8().concat(bytes)).ok_or("")
           host.print!(text)
           host.exit!(0)
         )
@@ -756,7 +756,7 @@ fn checking_a_string_suffix_does_not_allocate() {
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
           line = Str.from_ascii(input.stdin).ok_or(\"\").concat(\"café\")
-          count(line, input.stdin.len(), 0).to_str()
+          count(line, input.stdin.len(), 0).inspect()
         )
         ",
     );
@@ -813,7 +813,7 @@ fn list_returned_is_not_copied() {
 
         app : {stdin: List(U8), *} -> Str
         app(input) ->
-          step([], input.stdin.len()).reverse().fold(0, |sum, byte| sum * 3 + byte.to_nat()).to_str()
+          step([], input.stdin.len()).reverse().fold(0, |sum, byte| sum * 3 + byte.to_nat()).inspect()
         ",
     );
     assert_eq!(cost.printed(), "40953");
@@ -842,7 +842,7 @@ fn list_joined_to_another_is_built_at_its_end() {
         join(out, left) -> join(out.concat(squares(U8.wrap(left), 6)), left - 1)
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).to_str()
+        app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).inspect()
         ",
     );
     assert_eq!(cost.printed(), "128248");
@@ -867,7 +867,7 @@ fn list_pushed_after_an_element_is_built_after_it() {
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> step(0, input.stdin.len()).to_str()
+        app(input) -> step(0, input.stdin.len()).inspect()
         ",
     );
     assert_eq!(cost.printed(), "21074");
@@ -886,7 +886,7 @@ fn text_appended_alone_grows_where_it_lies() {
         spelled(text, left) -> spelled(if left % 3 == 0 then text.append('a').append('b').append('c').append('d') else text.append('c').append('d').append('e'), left - 1)
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> spelled([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).to_str()
+        app(input) -> spelled([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).inspect()
         ",
     );
     assert_eq!(cost.printed(), "66204");
@@ -902,10 +902,10 @@ fn list_with_blocks_after_it_grows_by_a_copy() {
         "
         named : (List(Str), Nat) -> List(Str)
         named(names, 0) -> names
-        named(names, left) -> named(names.append(left.to_str()), left - 1)
+        named(names, left) -> named(names.append(left.inspect()), left - 1)
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> named([], input.stdin.len()).fold(0, |sum, name| sum + name.len()).to_str()
+        app(input) -> named([], input.stdin.len()).fold(0, |sum, name| sum + name.len()).inspect()
         ",
     );
     assert_eq!(cost.printed(), "492");
@@ -931,7 +931,7 @@ fn list_joined_and_read_again_is_built_apart() {
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).to_str()
+        app(input) -> join([], input.stdin.len()).fold(0, |sum, byte| sum + byte.to_nat()).inspect()
         ",
     );
     let copied = cost.copies() + cost.calls_to("nat.extend") - cost.calls_to("seq.grow");
@@ -947,7 +947,7 @@ fn word_split_from_a_text_is_a_part_of_it() {
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
           text = Str.from_ascii(input.stdin.flat_map(|_| ['o', 'n', 'e', ' '])).ok_or(\"\")
-          text.split(\" \").fold(0, |sum, word| sum + word.len()).to_str()
+          text.split(\" \").fold(0, |sum, word| sum + word.len()).inspect()
         )
         ",
     );
@@ -976,7 +976,7 @@ fn run_copied_from_a_list_is_a_part_of_it() {
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
           text = input.stdin.flat_map(|_| ['o', 'n', 'e', ' '])
-          words(text, [], []).fold(0, |sum, word| sum * 3 % 1009 + word.len()).to_str()
+          words(text, [], []).fold(0, |sum, word| sum * 3 % 1009 + word.len()).inspect()
         )
         ",
     );
@@ -998,7 +998,7 @@ fn line_of_a_text_is_a_part_of_it() {
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
           text = Str.from_ascii(input.stdin.flat_map(|_| ['o', 'n', '\\r', '\\n', 'e', '\\n'])).ok_or(\"\")
-          text.concat(\"end\").lines().fold(0, |sum, line| sum * 3 % 1009 + line.len()).to_str()
+          text.concat(\"end\").lines().fold(0, |sum, line| sum * 3 % 1009 + line.len()).inspect()
         )
         ",
     );
@@ -1028,7 +1028,7 @@ fn run_of_other_elements_is_built() {
             app : {{stdin: List(U8), *}} -> Str
             app(input) -> (
               text = input.stdin.flat_map(|_| ['o', 'n', 'e', ' '])
-              words(text, [], []).fold(0, |sum, word| (sum * 3 + word.len() + word.first().ok_or(0).to_nat()) % 1009).to_str()
+              words(text, [], []).fold(0, |sum, word| (sum * 3 + word.len() + word.first().ok_or(0).to_nat()) % 1009).inspect()
             )
             "
         ));
@@ -1060,7 +1060,7 @@ fn list_reversed_where_it_is_returned_is_built_forwards() {
             app(input) -> input.stdin.fold(0, |sum, _| (
               list = squares(3 + sum % 3, {start})
               (sum * 3 + list.get(1).ok_or(0) + list.len()) % 1009
-            )).to_str()
+            )).inspect()
             "
         ))
     };
@@ -1086,7 +1086,7 @@ fn gap_list_of_unchanging_values_is_built_once() {
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> walk(input.stdin.len(), 0, input.stdin.len() + 97).to_str()
+        app(input) -> walk(input.stdin.len(), 0, input.stdin.len() + 97).inspect()
         ",
     );
     assert_eq!(cost.printed(), "9465");
@@ -1116,7 +1116,7 @@ fn tagged_result_destructured_at_once_is_not_built() {
           else sum
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> walk(List.repeat(0, 200), List.repeat(3, 200), input.stdin.len(), 0).to_str()
+        app(input) -> walk(List.repeat(0, 200), List.repeat(3, 200), input.stdin.len(), 0).inspect()
         ",
     );
     assert_eq!(cost.printed(), "15207");
@@ -1162,14 +1162,14 @@ fn split_skips_empty_fields_only_when_the_filter_is_its_only_reader() {
       text = Str.from_ascii(read.ok_or([])).ok_or("")
       parts = text.split(" ")
       words = parts.filter(|word| !word.is_empty())
-      host.println!(words.len().to_str())
+      host.println!(words.len().inspect())
       host.println!(words.join("|"))
       host.exit!(0)
     )
     "#;
     let both = source.replace(
         "host.println!(words.len()",
-        "host.println!(parts.len().to_str())\n      host.println!(words.len()",
+        "host.println!(parts.len().inspect())\n      host.println!(words.len()",
     );
     let appends = |s| Emitted::of(Stage::Claims, s).count(Pattern::BufferAppend);
     assert_eq!(appends(source), 2);
@@ -1293,7 +1293,7 @@ fn joining_slices_keeps_a_list_with_another_reader() {
         r#"host.println!(x.split("a").join("__"))"#,
         r#"pieces = x.split("a")
            host.println!(pieces.join("__"))
-           host.println!(pieces.len().to_str())"#,
+           host.println!(pieces.len().inspect())"#,
         1,
     );
     let code = Emitted::of(Stage::Claims, &source);
@@ -1319,8 +1319,8 @@ fn slices_feed_the_consumers_own_step() {
         (r#"filter(|s| !s.is_empty()).join("-")"#, "bc-d"),
         (r#"filter(|s| s.len() > 1).join("-")"#, "bc"),
         (r#"fold("", |acc, s| acc.concat(s))"#, "bcd"),
-        ("map(|s| s.len()).sum().to_str()", "3"),
-        ("map(|s| s.len()).to_str()", "[0, 2, 0, 1, 0]"),
+        ("map(|s| s.len()).sum().inspect()", "3"),
+        ("map(|s| s.len()).inspect()", "[0, 2, 0, 1, 0]"),
     ] {
         let program = source.replace("CONSUME", step);
         let code = Emitted::of(Stage::Claims, &program);
@@ -1347,7 +1347,7 @@ fn barb_fuses_a_private_split_before_machine_lowering() {
     "#;
     let shared = source.replace(
         "host.exit!(0)",
-        "host.println!(parts.len().to_str())\n      host.exit!(0)",
+        "host.println!(parts.len().inspect())\n      host.exit!(0)",
     );
     for (text, private) in [(source, true), (&shared, false)] {
         let package = support::Package::new("split", text);
@@ -1389,7 +1389,7 @@ fn barb_seeds_private_joins_across_literal_bindings() {
     main!(host) -> (
       read = host.stdin.read_to_end!()
       x = Str.from_ascii(read.ok_or([])).ok_or("")
-      parts = x.split("a").map(|s| s.len().to_str())
+      parts = x.split("a").map(|s| s.len().inspect())
       RENDER
       host.exit!(0)
     )
@@ -1430,7 +1430,7 @@ fn a_prefixed_join_keeps_the_prefix_when_there_are_no_pieces() {
     let source = r"
     main!(host) -> (
       read = host.stdin.read_to_end!()
-      host.println!(List.range(read.ok_or([]).len()).to_str())
+      host.println!(List.range(read.ok_or([]).len()).inspect())
       host.exit!(0)
     )
     ";
@@ -1467,7 +1467,7 @@ fn formatting_pairs_does_not_build_a_list_for_each_piece() {
     main!(host) -> (
       read = host.stdin.read_to_end!()
       x = Str.from_ascii(read.ok_or([])).ok_or("")
-      host.println!(x.split("a").map(|s| [s.len(), s.len()]).to_str())
+      host.println!(x.split("a").map(|s| [s.len(), s.len()]).inspect())
       host.exit!(0)
     )
     "#;
@@ -1622,7 +1622,7 @@ const PROJECTED_FIELDS: &str = r"
           n = args.len()
           xs = List.range(n).map(|k| Counter({key: k + 8, count: 0}))
           ys = List.range(n).fold(xs, |xs, _| xs.map(tick))
-          host.println!(ys.map(|c| c.count + (c.key % 7)).sum().to_str())
+          host.println!(ys.map(|c| c.count + (c.key % 7)).sum().inspect())
           host.exit!(0)
         )
     ";
@@ -1709,7 +1709,7 @@ fn returning_an_argument_still_runs_effects() {
         )
         main!(host) -> (
           args = host.args!()
-          result = count!(host, 3, args.len().to_str())
+          result = count!(host, 3, args.len().inspect())
           host.println!(result)
           host.exit!(0)
         )
@@ -1762,7 +1762,7 @@ fn a_stopped_fold_still_reads_and_validates_the_rest() {
 
 #[test]
 fn streaming_needs_a_single_reader_and_a_terminating_step() {
-    let shared = LINE_FOLD.replace("  sum =", "  host.println!(lines.len().to_str())\n  sum =");
+    let shared = LINE_FOLD.replace("  sum =", "  host.println!(lines.len().inspect())\n  sum =");
     let divergent = format!(
         "spin : Nat -> Nat\nspin(x) -> spin(x)\n{}",
         LINE_FOLD.replace("total + value.len()", "spin(total + value.len())")
@@ -1782,7 +1782,7 @@ fn read_segments(reader: &str, input: &[u8]) -> support::Called {
           n = input.stdin.len()
           cols = List.range(n)
           xs = List.range(n + 1).flat_map(|y| cols.map(|x| y * 10 + x))
-          xs.{reader}.to_str()
+          xs.{reader}.inspect()
         )
 
         main!(host) -> host.run_stdin!(app)
@@ -1826,7 +1826,7 @@ fn a_private_product_maps_without_building_the_coordinate_list() {
         app(input) -> (
           n = input.stdin.len()
           pairs = product2(List.range(n + 1), List.range(n))
-          pairs.map(|(y, x)| y * 10 + x).to_str()
+          pairs.map(|(y, x)| y * 10 + x).inspect()
         )
 
         main!(host) -> host.run_stdin!(app)
@@ -1840,7 +1840,7 @@ fn a_private_product_maps_without_building_the_coordinate_list() {
             "cols = List.range(n)\n          pairs = product2",
         )
         .replace(", List.range(n))", ", cols)")
-        .replace("x).to_str()", "x).concat(cols).to_str()");
+        .replace("x).inspect()", "x).concat(cols).inspect()");
     for (text, private, indexed) in [
         (source, true, true),
         (&repeated, true, true),
@@ -1880,8 +1880,8 @@ fn rectangular_maps_require_matching_strides_and_current_reads_to_overwrite() {
             src.get(i).ok_or(99) + 1
           ))
           # Observe the length too so formatting cannot consume the map directly.
-          host.println!(dst.len().to_str())
-          host.println!(dst.to_str())
+          host.println!(dst.len().inspect())
+          host.println!(dst.inspect())
           host.exit!(0)
         )
     ";
@@ -1918,7 +1918,7 @@ fn a_fold_over_mapped_rows_carries_its_state_across_row_boundaries() {
           n = input.stdin.len()
           product2(List.range(n + 1), List.range(n))
             .map(|(y, x)| y * 10 + x)
-            .fold(7, |sum, item| sum * 2 + item).to_str()
+            .fold(7, |sum, item| sum * 2 + item).inspect()
         )
 
         main!(host) -> host.run_stdin!(app)
@@ -1945,7 +1945,7 @@ fn nested_products_replay_the_inner_ranges_and_respect_a_shared_result() {
         app(input) -> (
           n = input.stdin.len()
           points = product3(List.range(n), List.range(n + 1), List.range(n + 2))
-          points.map(|(a, b, c)| a * 100 + b * 10 + c).to_str()
+          points.map(|(a, b, c)| a * 100 + b * 10 + c).inspect()
         )
 
         main!(host) -> host.run_stdin!(app)
@@ -1980,7 +1980,7 @@ fn a_fold_streams_through_arbitrarily_nested_flat_maps_in_order() {
               List.range(n).flat_map(|c|
                 List.range(n).map(|d| (a, b, c, d)))))
           points.map(|(a, b, c, d)| a * 8 + b * 4 + c * 2 + d)
-            .fold(7, |s, x| s * 2 + x).to_str()
+            .fold(7, |s, x| s * 2 + x).inspect()
         )
 
         main!(host) -> host.run_stdin!(app)

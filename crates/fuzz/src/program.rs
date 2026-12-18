@@ -319,7 +319,7 @@ fn render_declared(index: usize, declared: &Declared) -> String {
         }
     });
     format!(
-        "{name} : [{}].(\n  equals : ({name}, {name}) -> Bool\n  to_str : {name} -> Str\n)\n\n",
+        "{name} : [{}].(\n  equals : ({name}, {name}) -> Bool\n  inspect : {name} -> Str\n)\n\n",
         joined(variants)
     )
 }

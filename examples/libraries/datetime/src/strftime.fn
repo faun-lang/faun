@@ -127,7 +127,7 @@ on_zone(_, name, _) -> Err(MissingField(name))
 unix_seconds : (Fields, Str) -> Result(Str, FormatError)
 unix_seconds({date: OnDate(y, m, d), time: AtTime(h, mi, s, _), zone: InZone(offset, _, _)}, _) -> (
   local = days_from_civil(y, m, d) * seconds_per_day + Int.of_nat(h * 3600 + mi * 60 + s)
-  Ok((local - offset).to_str())
+  Ok((local - offset).inspect())
 )
 unix_seconds(_, name) -> Err(MissingField(name))
 
@@ -152,7 +152,7 @@ twelve(hour) -> (hour % 12 == 0).select(12, hour % 12)
 
 # `n` padded to `width` by `filler`, as `padding` says.
 numeral : (Int, Nat, U8, Padding) -> Str
-numeral(n, _, _, Unpadded) -> n.to_str()
+numeral(n, _, _, Unpadded) -> n.inspect()
 numeral(n, width, _, Zeros) -> padded(n, width)
 numeral(n, width, _, Spaces) -> spaced(n, width)
 numeral(n, width, '0', _) -> padded(n, width)
@@ -160,7 +160,7 @@ numeral(n, width, _, _) -> spaced(n, width)
 
 spaced : (Int, Nat) -> Str
 spaced(n, width) -> (
-  text = n.to_str()
+  text = n.inspect()
   " ".repeat(width - text.len()).concat(text)
 )
 

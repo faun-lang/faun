@@ -1162,10 +1162,10 @@ const RUNNING: &[Program] = &[
          n = -3
          half = 0.5
 
-         said = (t + t).to_str().len()
+         said = (t + t).inspect().len()
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(said + (n + n).to_str().len() * 10 + (half + half).to_str().len() * 40))",
+         main!(host) -> host.exit!(U8.wrap(said + (n + n).inspect().len() * 10 + (half + half).inspect().len() * 40))",
         expected: 3 + 20 + 120,
     },
     Program {
@@ -1205,7 +1205,7 @@ const RUNNING: &[Program] = &[
          main!(host) -> (
            x = make(3)
            y = keep(4)
-           host.exit!(U8.wrap(x.n + y.call + x.low.to_str().len() * 10 + x.half.to_str().len() * 40))
+           host.exit!(U8.wrap(x.n + y.call + x.low.inspect().len() * 10 + x.half.inspect().len() * 40))
          )",
         expected: 3 + 4 + 20 + 120,
     },
@@ -1283,7 +1283,7 @@ const RUNNING: &[Program] = &[
     Program {
         name: "values say themselves as text",
         source: "main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(1234.to_str().len() + (-56).to_str().len() * 10 + True.to_str().concat(\"x\").len() * 100))",
+         main!(host) -> host.exit!(U8.wrap(1234.inspect().len() + (-56).inspect().len() * 10 + True.inspect().concat(\"x\").len() * 100))",
         expected: 22,
     },
     Program {
@@ -1361,15 +1361,15 @@ const RUNNING: &[Program] = &[
         expected: 63,
     },
     Program {
-        name: "a declared type asks for equals, cmp, to_str and hash_into by its signature alone",
+        name: "a declared type asks for equals, cmp, inspect and hash_into by its signature alone",
         source: "Point : {x: Nat, y: Nat}.(
            equals : (Point, Point) -> Bool
-           to_str : Point -> Str
+           inspect : Point -> Str
          )
 
          Slot(k) : [Filled(k, Nat), Removed].(
            cmp : (Slot(k), Slot(k)) -> Order where k.cmp : (k, k) -> Order
-           to_str : Slot(k) -> Str where k.to_str : k -> Str
+           inspect : Slot(k) -> Str where k.inspect : k -> Str
            hash_into : (Slot(k), h) -> h where
              Hasher(h),
              k.hash_into : (k, h) -> h
@@ -1387,7 +1387,7 @@ const RUNNING: &[Program] = &[
          main! : Host => []
          main!(host) -> (
            p = Point({x: 1, y: 2})
-           points = bit(p == Point({y: 2, x: 1})) + bit(p != Point({x: 1, y: 3})) * 2 + bit(p.to_str() == \"Point({x: 1, y: 2})\") * 4
+           points = bit(p == Point({y: 2, x: 1})) + bit(p != Point({x: 1, y: 3})) * 2 + bit(p.inspect() == \"Point({x: 1, y: 2})\") * 4
            slots = bit(filled(\"a\", 1) == filled(\"a\", 1)) * 8 + bit(filled(\"a\", 1) != removed) * 16
            ordered = bit(filled(\"a\", 2) < filled(\"b\", 1)) * 32 + bit(removed > filled(\"z\", 9)) * 64
            both = [filled(\"a\", 1), removed]
@@ -1398,13 +1398,33 @@ const RUNNING: &[Program] = &[
         expected: 255 - 2 - 2 + 4,
     },
     Program {
+        name: "a splice inserts a Str as it is and any other value as its inspect",
+        source: "Email : Str.(
+           inspect : Email -> Str
+         )
+
+         wrap(x) -> \"<${x}>\"
+
+         bit : Bool -> Nat
+         bit(b) -> b.to_nat()
+
+         main! : Host => []
+         main!(host) -> (
+           quoted = bit(\"a\".inspect() == \"\\\"a\\\"\") + bit(3.inspect() == \"3\") * 2
+           derived = bit(Email(\"a\").inspect() == \"Email(\\\"a\\\")\") * 4 + bit([\"a\", \"b\"].inspect() == \"[\\\"a\\\", \\\"b\\\"]\") * 8
+           generic = bit(wrap(\"a\") == \"<a>\") * 16 + bit(wrap(3) == \"<3>\") * 32 + bit(wrap([\"a\"]) == \"<[\\\"a\\\"]>\") * 64
+           host.exit!(U8.wrap(quoted + derived + generic))
+         )",
+        expected: 127,
+    },
+    Program {
         name: "a type of one constructor named like it is the wrapper `T : X` is short for",
         source: "Point : [Point({x: Nat, y: Nat})].(
-           to_str : Point -> Str
+           inspect : Point -> Str
          )
 
          Email : Str.(
-           to_str : Email -> Str
+           inspect : Email -> Str
          )
 
          bit : Bool -> Nat
@@ -1431,7 +1451,7 @@ const RUNNING: &[Program] = &[
 
          Summable(a) = where
            Additive(a),
-           a.to_str : a -> Str
+           a.inspect : a -> Str
 
          total : List(a) -> a where Summable(a), Additive(a)
          total(values) -> values.fold(a.zero, |sum, value| sum + value)
@@ -1925,11 +1945,11 @@ const RUNNING: &[Program] = &[
            add : (Money, Money) -> Money
            add(Money(a), Money(b)) -> Money(a + b + 1)
 
-           to_str : Money -> Str
-           to_str(Money(n)) -> "money ${n}"
+           inspect : Money -> Str
+           inspect(Money(n)) -> "money ${n}"
          )
 
-         shown(x) -> x.map(|_| 1).sum().to_str()
+         shown(x) -> x.map(|_| 1).sum().inspect()
 
          main! : Host => []
          main!(host) -> host.exit!(if shown([1, 2]) == "2" then 1 else 0)"#,

@@ -629,7 +629,8 @@ fn write_program(functions: &[&Function], spell_calls: impl Fn(&Function) -> Str
     for function in functions {
         let called = spell_calls(function);
         if !called.is_empty() {
-            writeln!(written, "  host.println!([{called}].to_str())").expect("writing to a string");
+            writeln!(written, "  host.println!([{called}].inspect())")
+                .expect("writing to a string");
         }
     }
     written.push_str("  host.exit!(0)\n)\n");

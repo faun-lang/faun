@@ -7,7 +7,7 @@ Weekday : [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday].(
 
   hash_into : (Weekday, h) -> h where Hasher(h)
 
-  to_str : Weekday -> Str
+  inspect : Weekday -> Str
 
   # The day numbered `n`, from 1 for Monday to 7 for Sunday.
   from_monday_one_offset : Nat -> Result(Weekday, [OutOfRange])

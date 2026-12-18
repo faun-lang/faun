@@ -331,14 +331,14 @@ fn getter_named_like_its_field_reads_it() {
 }
 
 /// The expected strings follow Ori: a record's fields in the order of their
-/// names, and each member by its own `to_str`, so a string is quoted.
+/// names, and each member by its own `inspect`, so a string is quoted.
 #[test]
 fn records_and_tuples_print() {
     let package = Package::new(
         "structural-to-str",
-        "expect {y: 2, x: 1}.to_str() == \"{x: 1, y: 2}\"
-         expect (1, \"a\").to_str() == \"(1, \\\"a\\\")\" & {}.to_str() == \"{}\"
-         expect {name: \"n\", inner: {z: [1, 2], a: (True, -3)}}.to_str() == \"{inner: {a: (True, -3), z: [1, 2]}, name: \\\"n\\\"}\"",
+        "expect {y: 2, x: 1}.inspect() == \"{x: 1, y: 2}\"
+         expect (1, \"a\").inspect() == \"(1, \\\"a\\\")\" & {}.inspect() == \"{}\"
+         expect {name: \"n\", inner: {z: [1, 2], a: (True, -3)}}.inspect() == \"{inner: {a: (True, -3), z: [1, 2]}, name: \\\"n\\\"}\"",
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
@@ -350,7 +350,7 @@ fn infallible_result_compares() {
         "never : Result(Nat, [])
          never = Ok(1)
 
-         expect never.to_str() == \"Ok(1)\"
+         expect never.inspect() == \"Ok(1)\"
          expect never == Ok(1)",
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
@@ -367,7 +367,7 @@ fn unknown_read_defaults_to_empty_row() {
            done = Ok(\"done\")
            \"finished: ${done}\" == \"finished: Ok(\\\"done\\\")\"
          )
-         expect stub(1).to_str() == \"Ok(\\\"\\\")\"",
+         expect stub(1).inspect() == \"Ok(\\\"\\\")\"",
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
@@ -378,10 +378,10 @@ fn unknown_read_defaults_to_empty_row() {
 fn undecided_type_shown_or_compared_is_empty_row() {
     let package = Package::new(
         "undecided-shown",
-        "expect [].to_str() == \"[]\"
+        "expect [].inspect() == \"[]\"
          expect \"${[]}\" == \"[]\"
          expect [].reverse() == []
-         expect [[]].to_str() == \"[[]]\"",
+         expect [[]].inspect() == \"[[]]\"",
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(4));
 }
@@ -479,8 +479,8 @@ fn failed_comparison_shows_both() {
                 "main.fn:15: this expectation is false\n  left:  [\"a\", \"b\"]\n  right: [\"a\", \"b\"]".to_owned(),
                 "main.fn:16: this expectation is false\n  left:  9\n  right: 9".to_owned(),
                 "main.fn:20: this expectation is false\n  left:  4\n  right: 255".to_owned(),
-                "main.fn:21: this expectation is false\n  `Level` has no `to_str`, so neither side is shown".to_owned(),
-                "main.fn:22: this expectation is false\n  `Level` has no `to_str`, so neither side is shown".to_owned(),
+                "main.fn:21: this expectation is false\n  `Level` has no `inspect`, so neither side is shown".to_owned(),
+                "main.fn:22: this expectation is false\n  `Level` has no `inspect`, so neither side is shown".to_owned(),
                 "main.fn:23: this expectation is false".to_owned(),
             ],
  count: 8,
@@ -644,10 +644,10 @@ fn floats_parse_compute_and_print() {
         "third : F32
          third = F32.div(1.0, 3.0)
 
-         expect 0.1.add(0.2).to_str() == \"0.30000000000000004\"
+         expect 0.1.add(0.2).inspect() == \"0.30000000000000004\"
          expect F32.add(0.1, 0.2) == 0.3
-         expect third.to_str() == \"0.33333334\"
-         expect (-2.5).to_str() == \"-2.5\" & 2.5E2 == 250.0 & 1.0e-12.to_str() == \"1.0e-12\"
+         expect third.inspect() == \"0.33333334\"
+         expect (-2.5).inspect() == \"-2.5\" & 2.5E2 == 250.0 & 1.0e-12.inspect() == \"1.0e-12\"
          expect F64.from_str(\"0.1\") == Ok(0.1) & F32.from_str(\"1e\") == Err(Malformed)
          expect F32.sqrt(2.0).to_bits() == 0x3fb504f3 & F32.nan == F32.nan",
     );
@@ -669,7 +669,7 @@ fn fixed_rounds_exact_binary_values() {
            expect 1.0e20.to_fixed(2) == "100000000000000000000.00"
            expect F64.of_bits(1).to_fixed(324) == "0.".concat("0".repeat(323)).concat("5")
            expect (-0.001).to_fixed(2) == "-0.00"
-           expect F64.of_bits(0x4034ccac0d6e7dae).to_str() == "20.799500312304808"
+           expect F64.of_bits(0x4034ccac0d6e7dae).inspect() == "20.799500312304808"
            expect "${F64.of_bits(0x4034ccac0d6e7dae)}" == "20.799500312304808""#,
     );
     assert_eq!(
@@ -716,7 +716,7 @@ fn runtime_bitwise_and_powers() {
            a.and(b), a.or(b), a.xor(b), a.pow(b % 3), (b % 3).pow(a % 5),
            U32.wrap(a).rotate_left(b).to_nat(), U32.wrap(a).shift_right(b % 40).to_nat(),
            U8.wrap(a).and(U8.wrap(b)).to_nat(),
-         ].map(|n| n.to_str()).join(\" \")
+         ].map(|n| n.inspect()).join(\" \")
          answer(_) -> \"\"",
     );
     for (input, said) in BITWISE {
@@ -747,7 +747,7 @@ fn reads_float_from_stdin() {
          )
 
          read : Result(F64, [Malformed]) -> Str
-         read(Ok(x)) -> x.mul(2.0).to_str()
+         read(Ok(x)) -> x.mul(2.0).inspect()
          read(Err(Malformed)) -> \"err\"",
     );
     for (input, said) in [("1.25", "2.5\n"), ("x", "err\n")] {

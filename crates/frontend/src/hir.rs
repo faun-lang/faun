@@ -232,7 +232,7 @@ pub(crate) struct Sites {
     /// A splice of an existing string uses the string itself.
     #[serde(serialize_with = "crate::sorted::set")]
     spliced: HashSet<SiteId>,
-    /// When a type lacks `to_str`, a failed expectation shows its type name
+    /// When a type lacks `inspect`, a failed expectation shows its type name
     /// after a zero byte.
     #[serde(serialize_with = "crate::sorted::set")]
     shown: HashSet<SiteId>,

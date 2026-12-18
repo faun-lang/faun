@@ -6,8 +6,9 @@ expect "a\tb\nc".len() == 5
 expect "quote \" and backslash \\".len() == 23
 expect "Faun 🦌".len() == 9
 
-# A splice is its value's `to_str`. It may hold any expression that writes
-# no string and no brace, so it ends at its first `}`.
+# A splice inserts text: a `Str` as it is, and any other value as its
+# `inspect()`. It may hold any expression that writes no string and no
+# brace, so it ends at its first `}`.
 name : Str
 name = "Faun"
 

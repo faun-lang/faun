@@ -797,7 +797,7 @@ fn preserves_distinct_generated_callbacks() {
                     args = host.args!()
                     n = args.len()
                     r = built(n).ok_or({a: 0, b: 0, c: False})
-                    host.println!("${show(r.a)} ${r.b.to_str()} ${r.c}")
+                    host.println!("${show(r.a)} ${r.b.inspect()} ${r.c}")
                     host.exit!(0)
                   )"#;
     let program = read(text).expect("generated callbacks lower to first-order IR");

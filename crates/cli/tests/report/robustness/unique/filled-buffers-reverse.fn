@@ -7,6 +7,6 @@ main!(host) -> (
   count = wrote.ok_or(0) + 1
   buffers = List.range(count + 1).map(|size| fill(size + 1, []))
   bytes = buffers.reverse().get(count / 2).ok_or([])
-  host.println!(bytes.len().to_str())
+  host.println!(bytes.len().inspect())
   host.exit!(0)
 )

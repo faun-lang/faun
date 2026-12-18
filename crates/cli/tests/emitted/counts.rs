@@ -262,7 +262,7 @@ fn replaced_piles(filler: &str, kept: &str) -> String {
       read = host.stdin.read_to_end!()
       n = read.ok_or([]).len()
       piles = moved([Disk(1, Bottom), Bottom, Bottom], n, 0)
-      host.println!(piles.map(size).sum().to_str())
+      host.println!(piles.map(size).sum().inspect())
       host.exit!(0)
     )
     "
