@@ -21,17 +21,21 @@ fn has_blocks(program: &Program) -> bool {
 
 #[test]
 fn runs_every_case_as_its_meaning_says() {
-    assert_eq!(returned(&blocks::checked(), 64), BigUint::ZERO);
+    for program in [blocks::checked(), blocks::searched()] {
+        assert_eq!(returned(&program, 64), BigUint::ZERO);
+    }
 }
 
 #[test]
 fn writes_out_every_case_as_loops_at_each_word() {
-    for word_bits in [16, 32, 64] {
-        for words in [Words::Anywhere { word_bits }, Words::Aligned { word_bits }] {
-            let expanded = expand_blocks(&blocks::checked(), Native::Nothing, words);
-            assert!(!has_blocks(&expanded));
-            super::validate(&expanded).expect("a valid expansion");
-            assert_eq!(returned(&expanded, word_bits), BigUint::ZERO, "{words:?}");
+    for program in [blocks::checked(), blocks::searched()] {
+        for word_bits in [16, 32, 64] {
+            for words in [Words::Anywhere { word_bits }, Words::Aligned { word_bits }] {
+                let expanded = expand_blocks(&program, Native::Nothing, words);
+                assert!(!has_blocks(&expanded));
+                super::validate(&expanded).expect("a valid expansion");
+                assert_eq!(returned(&expanded, word_bits), BigUint::ZERO, "{words:?}");
+            }
         }
     }
 }
