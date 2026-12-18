@@ -2141,15 +2141,25 @@ impl Site<'_, '_> {
         self.lowering.argument_count(result);
     }
 
-    /// The result is where the program keeps the arguments' addresses,
-    /// which it asks for as it starts.
-    pub(crate) fn argument_array(&mut self) {
+    /// The result is the byte at the second operand's place in the
+    /// argument at the first's, whose addresses the program keeps where it
+    /// asked for them as it started.
+    pub(crate) fn argument_byte(&mut self) {
+        let [argument, place] = [self.operands[0], self.operands[1]];
         let result = self.result();
         let lowering = &mut *self.lowering;
         let cell = lowering.arguments.expect("the plan has a cell for them");
         lowering.constant_i32(cell);
         lowering.access(Width::Word, Offset::Bytes(0), LOADS);
-        lowering.set(result);
+        lowering.push_as(argument, ValueType::I32);
+        lowering.constant_i32(2);
+        lowering.body.byte(I32_SHL);
+        lowering.body.byte(I32_ADD);
+        lowering.access(Width::Word, Offset::Bytes(0), LOADS);
+        lowering.push_as(place, ValueType::I32);
+        lowering.body.byte(I32_ADD);
+        lowering.access(Width::Byte, Offset::Bytes(0), LOADS);
+        lowering.set_from(ValueType::I32, result);
     }
 
     /// The result is the address of as many more bytes as the first operand.

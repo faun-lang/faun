@@ -43,15 +43,7 @@ fn declared() -> BTreeSet<String> {
             names.extend(bodyless(&source, methods));
         }
     }
-    // Reading a unit of the command line is a load from the line the
-    // compiler asks for in its place.
-    names
-        .into_iter()
-        .map(|name| match name.as_str() {
-            "command_unit!" => "command_line".to_owned(),
-            _ => name,
-        })
-        .collect()
+    names.into_iter().collect()
 }
 
 /// The table performs exactly what the package declares and what the

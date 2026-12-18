@@ -76,7 +76,7 @@ pub(crate) const SIM65: &Table = &[
     ("heap_start", places_heap(heap::heap_start)),
     ("heap_bytes", places_heap(heap::heap_bytes)),
     ("argument_count!", reads_arguments(sim65::argument_count)),
-    ("argument_array", reads_arguments(sim65::argument_array)),
+    ("argument_byte!", reads_arguments(sim65::argument_byte)),
 ];
 
 pub(crate) const NES: &Table = &[

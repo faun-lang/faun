@@ -119,11 +119,11 @@ The pairs of a list of byte strings are words in the caller's frame, for its fir
   parameter too few passes the target whatever is in that register, so read both
   together.
 
-The compiler generates two routines from others: `argument_byte!` from
-`argument_array`, and `command_unit!` from `command_line`. On Linux, macOS, WASI and
-sim65 the arguments are read with `argument_count! : {} => Nat` and
-`argument_byte! : (Nat, Nat) => U8`, the byte at a place in one argument, and on
-Windows with `command_unit! : Nat => U16`, a unit of the command line. A target's
+On Linux, macOS, WASI and sim65 the arguments are read with
+`argument_count! : {} => Nat` and `argument_byte! : (Nat, Nat) => U8`, the byte at a
+place in one argument, and on Windows with `command_unit! : Nat => U16`, a unit of
+the command line. Each is a routine of the target's table like any other, which
+reads where the system left the arguments. A target's
 `Host` turns them into a list in Faun, in its effect `args! : Host => List(List(U8))`;
 `start!` reads nothing before `main!` runs.
 

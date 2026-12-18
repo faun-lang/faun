@@ -81,8 +81,8 @@ pub(crate) const ROUTINES: &[(&str, Routine)] = &[
     ),
     // Asking for the arguments needs their size as well.
     (
-        "argument_array",
-        performs(arguments::array, &["args_sizes_get", "args_get"]),
+        "argument_byte!",
+        performs(arguments::byte, &["args_sizes_get", "args_get"]),
     ),
     // The compiler asks for a binary64 computation by a routine, as the
     // pattern is wider than a word, and wasm computes it by an instruction.
