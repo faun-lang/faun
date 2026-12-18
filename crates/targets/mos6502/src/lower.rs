@@ -1060,9 +1060,8 @@ struct Lowering<'a> {
     /// the code.
     pool: Vec<ArgumentBlock>,
     fused: rustc_hash::FxHashSet<usize>,
-    /// A byte sum read only by a one-place downward shift can keep its ninth
-    /// bit in carry until the shift reads it.
-    halved_sums: Vec<Option<(ValueId, ValueId)>>,
+    /// Each value written by the instruction reading it, and how.
+    deferred: Vec<Option<Deferred>>,
     pending: Option<PendingComparison>,
     starts: Vec<super::asm::Label>,
     loops: Vec<OpenLoop>,
@@ -1098,6 +1097,18 @@ struct Lowering<'a> {
     kept_slots: Vec<KeptSlot>,
 }
 
+/// A value the instruction reading it writes, so its own writes nothing.
+#[derive(Clone, Copy)]
+enum Deferred {
+    /// A byte sum read only by a one-place downward shift keeps its ninth
+    /// bit in carry until the shift reads it.
+    Halved(ValueId, ValueId),
+    /// A byte shifted up by eight, read only by the next instruction, which
+    /// joins it with a byte below it: that instruction writes the two
+    /// bytes as a pair's halves.
+    Joined(ValueId),
+}
+
 #[derive(Clone, Copy)]
 struct Overflow {
     routine: super::asm::Label,
@@ -1118,7 +1129,7 @@ impl<'a> Lowering<'a> {
             needs: Vec::new(),
             pool: Vec::new(),
             fused: std::collections::HashSet::default(),
-            halved_sums: vec![None; program.values_count()],
+            deferred: vec![None; program.values_count()],
             pending: None,
             starts: Vec::new(),
             loops: Vec::new(),
@@ -2816,7 +2827,31 @@ impl Lowering<'_> {
                         .is_some_and(|shifted| self.needed(*shifted) <= 8) =>
                 {
                     self.fused.insert(result.index());
-                    self.halved_sums[result.index()] = Some((*left, *right));
+                    self.deferred[result.index()] = Some(Deferred::Halved(*left, *right));
+                }
+                (
+                    Op::Shift {
+                        direction: Direction::Up,
+                        value,
+                        by: 8,
+                    },
+                    Some((
+                        _,
+                        Op::Binary {
+                            op: Binary::Or | Binary::Add,
+                            left,
+                            right,
+                        },
+                    )),
+                ) if bits(program.class(*value)) <= 8
+                    && [(left, right), (right, left)]
+                        .into_iter()
+                        .any(|(shifted, low)| {
+                            *shifted == *result && bits(program.class(*low)) <= 8
+                        }) =>
+                {
+                    self.fused.insert(result.index());
+                    self.deferred[result.index()] = Some(Deferred::Joined(*value));
                 }
                 _ => {}
             }
@@ -3243,7 +3278,7 @@ impl Lowering<'_> {
         // An address reached another way has read nothing yet, nor has a
         // sum halved where the shift after it is written.
         let unread = results.first().is_some_and(|result| {
-            self.unbuilt[result.index()] || self.halved_sums[result.index()].is_some()
+            self.unbuilt[result.index()] || self.deferred[result.index()].is_some()
         });
         if self.asm.has_unread_stores() && !unread {
             let mut dead = Vec::new();
@@ -4224,6 +4259,29 @@ impl Lowering<'_> {
         }
     }
 
+    /// A byte and a byte shifted up by eight, or'd or added, are a pair's
+    /// halves. Both are read before either is written, since the shifted
+    /// byte's place may be the pair's.
+    fn join_bytes(&mut self, left: ValueId, right: ValueId, result: ValueId) -> bool {
+        let (low, high) = match (self.deferred[left.index()], self.deferred[right.index()]) {
+            (Some(Deferred::Joined(high)), _) => (right, high),
+            (_, Some(Deferred::Joined(high))) => (left, high),
+            _ => return false,
+        };
+        let low = self.operand(low, T0);
+        let high = self.operand(high, T1);
+        self.load(low.byte(0));
+        match high.byte(0) {
+            ByteOperand::Imm(value) => self.asm.ldx_imm(value),
+            ByteOperand::Zero(at) => self.asm.ldx_zp(at),
+        }
+        let dest = self.dest(result);
+        self.asm.sta_zp(dest);
+        self.asm.stx_zp(dest + 1);
+        self.commit(result, dest);
+        true
+    }
+
     fn may_borrow(&self, left: ValueId, right: ValueId) -> bool {
         may_borrow(self.program, left, right)
     }
@@ -4909,7 +4967,10 @@ impl Lowering<'_> {
                 right,
             } => self.monus(*left, *right, results[0]),
             Op::Binary { op, left, right } => {
-                if self.halved_sums[results[0].index()].is_some() {
+                if matches!(
+                    self.deferred[results[0].index()],
+                    Some(Deferred::Halved(..))
+                ) {
                     return;
                 }
                 // A sum equal to an operand whose place it shares is
@@ -4917,6 +4978,9 @@ impl Lowering<'_> {
                 if self.alias[results[0].index()]
                     .is_some_and(|from| self.same_place(from, results[0]))
                 {
+                    return;
+                }
+                if self.join_bytes(*left, *right, results[0]) {
                     return;
                 }
                 if *op == Binary::Mul {
@@ -4994,9 +5058,12 @@ impl Lowering<'_> {
                 value,
                 by,
             } => {
+                if matches!(self.deferred[results[0].index()], Some(Deferred::Joined(_))) {
+                    return;
+                }
                 if *direction == Direction::Down
                     && *by == 1
-                    && let Some((left, right)) = self.halved_sums[value.index()]
+                    && let Some(Deferred::Halved(left, right)) = self.deferred[value.index()]
                 {
                     self.halve_sum(left, right, results[0]);
                     return;
