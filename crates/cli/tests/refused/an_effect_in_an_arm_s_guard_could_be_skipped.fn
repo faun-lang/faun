@@ -1,0 +1,11 @@
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  args = host.args!()
+  status = args is (
+    [] if host.stdin.read_to_end!() is Ok(_) then 0
+    _ then 1
+  )
+  host.exit!(status)
+)

@@ -818,7 +818,13 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::OneMemberTuple, "f : (Nat,)\n"),
     (LateCheck::DiscardedValue, "f(x) -> (\n  x + 1\n  x\n)\n"),
     (LateCheck::UngroupedAlternative, "f(x) -> x is A | B\n"),
-    (LateCheck::TryOnRightSide, "f(x) -> x | g(x)?\n"),
+    (LateCheck::SkippedStep, "f(x) -> x | g(x)?\n"),
+    (LateCheck::SkippedStep, "f!(x) -> x | g!(x)\n"),
+    (LateCheck::SkippedStep, "f!(x) if g!(x) then 1\n"),
+    (
+        LateCheck::SkippedStep,
+        "f(x) -> x is (A if g(x)? then 1\n  _ then 2)\n",
+    ),
     (
         LateCheck::ReturnInsideExpression,
         "f(x) -> 1 + (x is (A return 1\n  B then 2))\n",
@@ -868,7 +874,7 @@ fn late_checks_are_the_listed_sixteen() {
             "OneMemberTuple",
             "DiscardedValue",
             "UngroupedAlternative",
-            "TryOnRightSide",
+            "SkippedStep",
             "ReturnInsideExpression",
             "ClauseHead",
             "SignatureHead",

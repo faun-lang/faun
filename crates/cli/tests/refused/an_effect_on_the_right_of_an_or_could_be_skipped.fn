@@ -1,0 +1,8 @@
+import std.host {Host}
+
+main! : Host => []
+main!(host) -> (
+  args = host.args!()
+  done = args.is_empty() | host.println!("the right side ran").is_ok()
+  host.exit!(if done then 0 else 1)
+)

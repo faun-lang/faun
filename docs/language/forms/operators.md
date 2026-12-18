@@ -50,8 +50,11 @@ the operator. It is an ordinary call, and evaluates both arguments first.
 
 Because the right side may not run:
 
-- A `!` call there is rejected, since a skipped effect would be silent
-  ([effects](effects.md)).
+- A step marked `!` or `?` there is rejected, since a skipped effect would
+  be silent and a skipped `?` would hide a failure. It is the one rule for
+  where a step may stand ([effects](effects.md#effects)). The parser
+  rejects it, and does not know the types, so it is rejected for every
+  type: `parse(a) | parse(b)?` too. Bind the value on the line above.
 - A name that a test on the left binds is in scope on the right of `&`:
   `r is Ok(v) & v < 100`.
 - A `File` that a test there destructures counts as consumed on one branch
@@ -59,11 +62,6 @@ Because the right side may not run:
 
 For any other type an operator's right side is an argument like any other,
 evaluated before the call.
-
-`?` on the right of `&` or `|` is rejected for every type, since on `Bool`
-it would return early from a side that may not run, and the parser, which
-rejects it, does not know the types. So `parse(a) | parse(b)?` is rejected
-too: bind the value with `?` on a line of its own.
 
 ## Shifts
 
@@ -333,6 +331,9 @@ domain. A named method says what it does.
 - **2026-12-17:** this note states that `?` on the right of `&` or `|` is
   rejected for every type. It always was, and the note said so only of
   `Bool`.
+- **2026-12-18:** a `!` call and a `?` on the right of `&` or `|` came to be
+  rejected by one rule, which also allows an effect as an operand
+  elsewhere ([effects](effects.md#history)).
 
 ## Related
 

@@ -1,7 +1,0 @@
-error: effect `read_to_end!` needs its own line
- --> an_effect_on_the_right_of_an_and_stands_on_a_line_of_its_own.fn:6:24
-  |
-6 |   if args.is_empty() & host.stdin.read_to_end!() is Ok(_) return host.exit!(0)
-  |                        ^^^^^^^^^^^^^^^^^^^^^^^^^ this call is inside an expression
-  |
-  = help: bind the result on its own line and use that name here

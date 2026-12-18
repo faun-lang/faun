@@ -2,7 +2,7 @@
 
 This note owns how a Faun program touches the world: effects marked by `!`
 in a name, `Host` and the capabilities every effect needs, the order effects run
-in, the rule that an effect stands on a line of its own, and linear
+in, where an effect may stand, and linear
 resources such as `File`, which must be consumed exactly once. The host's streams and error rows are in each
 target's host module, under `std/targets/`. Host modules to
 add next are in [effects](../effects/README.md).
@@ -14,13 +14,21 @@ add next are in [effects](../effects/README.md).
   it, or from a lambda passed to it, is rejected.
 - **An effect's type has `=>`,** and a pure function's `->`. The name and
   the arrow must agree, so `greet! : Host -> {}` is rejected.
-- **An effect stands at the top of a line:** as a binding's value, as a
-  body, as what a line's `if` or `is` tests, or on a line of its own, where
-  its result is discarded. It never stands inside an argument, an operand, a
-  guard or the right of `&`, nor on a line of a block inside one.
-- **Effects run in the order of the lines,** each as many times as written,
-  and `&` or `|` never skips one. Pure work may move across an effect, or be
-  omitted where nothing reads it.
+- **A step marked `!` or `?` may stand anywhere in an expression except
+  where it might be skipped: the right-hand side of `&` or `|`, or a
+  guard.** An effect's call and a `?` are steps, and follow this one rule.
+  So an effect may be an argument, `write!(out, read!())`, a receiver,
+  `host.args!().len()`, an operand, a member of a tuple, list or record, a
+  `${…}` splice or a lambda's body, and is rejected on the right of `&` or
+  `|`, in a clause's or an arm's guard, and on a line of a block in one of
+  those. A lambda's steps are its own, taken where it is called.
+- **Steps run left to right, inner before outer,** each as many times as
+  written: a call's arguments in order, then the call, and a receiver
+  before its method. `f(a!(), b!())` runs `a!` and then `b!`, as `f(p(x)?,
+  q(x)?)` returns the error of `p` where both fail, and in `f(a!(), b?)`
+  `a!` has run before `b?` returns. Lines run in order, and `&` or `|`
+  never skips a step. Pure work may move across an effect, or be omitted
+  where nothing reads it.
 - **Only an effect may stand alone on a line.** A line `call!()?` passes a
   failure on.
 - **Whatever comes from outside the program comes through an effect.** A
@@ -56,8 +64,8 @@ add next are in [effects](../effects/README.md).
 ### Effectful callbacks
 
 An effect may take a parameter whose type has `=>`, named with a `!`, as
-`each!(list, visit!)` does. It calls the parameter as it calls any effect,
-on a line of its own. The argument is a named effect, a callback the caller
+`each!(list, visit!)` does. It calls the parameter as it calls any effect.
+The argument is a named effect, a callback the caller
 was itself passed, a lambda that uses an effect, `each!(words, |word|
 out.println!(word))`, or a pure function. A pure definition takes no such
 parameter, so `map(words, shout!)` is rejected: `map` is free to call its
@@ -109,14 +117,34 @@ every path, by closing it or by returning it.
 
 So a reader sees every effect where it is called, and the compiler can
 check purity from a name alone. A pure definition is one whose calls may be
-shared, reordered or omitted, and the optimizer relies on that. Since
-effects stand one to a line, evaluation order inside an expression is never
-observable.
+shared, reordered or omitted, and the optimizer relies on that. An
+effect's place among other steps is not free: steps run left to right,
+inner before outer, so the order effects happen in is the order they are
+written in, within a line as across lines.
 
 The mark is one bit: a signature says that a definition may do something,
 not what. The capabilities it is passed say what it can reach. A set of
 effects in every type would change every caller's signature when a callee
 gains one.
+
+### Why may an effect stand inside an expression?
+
+So a program reads what it needs where it uses it, `host.args!().len()`
+or `write!(out, read!())`, rather than naming each result on a line above
+for one use. Order is what a line of its own bought, and the order inside
+an expression is already defined, left to right and inner before outer,
+for `?`: an effect follows it. One rule for both marks means one rule to
+learn, and one place in the parser that keeps it.
+
+The places still rejected are those where a step might not run. The right
+of `&` or `|` on `Bool` runs only where the left does not decide, and a
+guard only where the patterns before it match and earlier guards fail. A
+skipped effect is silent, and a skipped `?` hides a failure, so a reader
+who sees one there cannot tell from the line whether it ran. A branch of an
+`if` or an arm also may not run, but says so: choosing is what it is for.
+
+The cost is that a line can do several things, and two effects on it, such
+as `pair(read!(), read!())`, rely on the order of their arguments.
 
 ### Why `=>` as well as `!`?
 
@@ -165,8 +193,7 @@ The arguments are not a field, because they come from the system: a field
 holds only a capability. `host.args!()` reads them each time it is called,
 and builds their list then, so a program that never calls it pays nothing,
 and one that calls it in a loop pays each time round. A program counts its
-arguments with `args = host.args!()` and `args.len()`, two lines, since an
-effect stands at the top of a line.
+arguments with `host.args!().len()`.
 
 ### Why no effect handlers, IO monad, effect polymorphism or `async`?
 
@@ -285,6 +312,15 @@ The cost is that a failed print is silent where nothing checks it.
   `host.args!()`, and the `args` and `argument_count` fields went. Before,
   `start!` built the arguments into a field and the routines that read them
   passed for pure.
+- **2026-12-18:** an effect came to stand anywhere in an expression but
+  where it might be skipped, by the rule `?` followed: an argument, a
+  receiver, an operand, a member, a splice or a lambda's body. Before, it
+  stood at the top of a line, as a binding's value, a body, or what a
+  line's `if` or `is` tested. A `?` came to be rejected in an arm's guard,
+  as it already was in a clause's, so the two marks are rejected in the
+  same places. A record update came to evaluate its replacements before
+  the record, in the order written, where a `?` in the record had returned
+  before one in a replacement.
 
 ## Related
 
