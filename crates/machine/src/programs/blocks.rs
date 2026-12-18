@@ -77,17 +77,46 @@ pub fn cases() -> Vec<Case> {
         changed,
     }));
     let equal = [(0, 0), (40, 0xff), (40, 47), (9, 9), (40, 200), (300, 0)];
-    cases.extend(equal.map(|(bytes, byte)| find(bytes, byte, Match::Equal)));
+    cases.extend(equal.map(|(bytes, byte)| find(3, bytes, byte, Match::Equal)));
     cases.extend(
         [(40, 127), (40, 90), (8, 0), (17, 120)]
-            .map(|(bytes, byte)| find(bytes, byte, Match::Above)),
+            .map(|(bytes, byte)| find(3, bytes, byte, Match::Above)),
     );
     cases
 }
 
-const fn find(bytes: u16, byte: u8, matching: Match) -> Case {
+/// Searches over runs of every length a vector of 16 or 32 bytes meets,
+/// for the first byte, the last, none, and the bytes either side of the
+/// run, which a vector holding them must not report: too many for a
+/// 6502's memory beside [`cases`].
+#[must_use]
+pub fn searches() -> Vec<Case> {
+    let runs: [(u16, &[u16]); 2] = [
+        (3, &[0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 300]),
+        (30, &[1, 17, 33, 64]),
+    ];
+    let mut cases = Vec::new();
+    for (start, lengths) in runs {
+        for &bytes in lengths {
+            let at = |offset: u16| initial(usize::from(start + offset));
+            let mut equal = vec![0xff, at(bytes), initial(usize::from(start - 1))];
+            if bytes > 0 {
+                equal.extend([at(0), at(bytes - 1)]);
+            }
+            cases.extend(
+                equal
+                    .into_iter()
+                    .map(|byte| find(start, bytes, byte, Match::Equal)),
+            );
+            cases.extend([0, 120, 127].map(|byte| find(start, bytes, byte, Match::Above)));
+        }
+    }
+    cases
+}
+
+const fn find(start: u16, bytes: u16, byte: u8, matching: Match) -> Case {
     Case::Find {
-        start: 3,
+        start,
         bytes,
         byte,
         matching,
@@ -168,11 +197,21 @@ fn checksum(run: &[u8]) -> u64 {
 /// A program running every case of [`cases`].
 #[must_use]
 pub fn checked() -> Program {
+    checking(&cases())
+}
+
+/// A program running every case of [`searches`].
+#[must_use]
+pub fn searched() -> Program {
+    checking(&searches())
+}
+
+fn checking(cases: &[Case]) -> Program {
     let (mut program, main) = Program::new("main");
     let zero = program.global(&[0; 8]);
     let cases: Vec<_> = [Count::Known, Count::Read(zero)]
         .into_iter()
-        .flat_map(|count| cases().into_iter().map(move |case| (case, count)))
+        .flat_map(|count| cases.iter().map(move |&case| (case, count)))
         .map(|(case, count)| {
             let run: Vec<u8> = (0..run_bytes(case)).map(initial).collect();
             (case, count, program.global(&run))
