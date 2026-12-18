@@ -5163,7 +5163,7 @@ impl Site<'_, '_> {
         let status = self.lowering.operand(self.operands[0], T0);
         self.lowering.load(status.byte(0));
         let exit = self.lowering.machine.exit_address();
-        self.lowering.asm.jmp_abs(exit);
+        self.lowering.asm.jmp_end(exit);
     }
 
     /// Calls the routine at `at`, which the machine or the cartridge holds.
