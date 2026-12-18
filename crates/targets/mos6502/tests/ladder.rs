@@ -93,14 +93,8 @@ fn add_two_bytes() {
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(2) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes is (
-    [a, b] then a + b
-    _ then 0
-  ))
+  status = if host.stdin.read!(2) is Ok(Data([a, b])) then a + b else 0
+  host.exit!(status)
 )
 ",
         &[200, 100],
@@ -124,17 +118,11 @@ fn add_two_words() {
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(4) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes is (
-    [a0, a1, b0, b1] then (
-      (low, high) = (U16.of_le_bytes(a0, a1) + U16.of_le_bytes(b0, b1)).le_bytes()
-      low ^ high
-    )
-    _ then 0
-  ))
+  status = if host.stdin.read!(4) is Ok(Data([a0, a1, b0, b1])) then (
+    (low, high) = (U16.of_le_bytes(a0, a1) + U16.of_le_bytes(b0, b1)).le_bytes()
+    low ^ high
+  ) else 0
+  host.exit!(status)
 )
 ",
         &[0x34, 0x12, 0xF0, 0xED],
@@ -157,14 +145,8 @@ fn larger_of_two() {
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(2) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes is (
-    [a, b] then (if a < b then b else a)
-    _ then 0
-  ))
+  status = if host.stdin.read!(2) is Ok(Data([a, b])) then (if a < b then b else a) else 0
+  host.exit!(status)
 )
 ",
         &[7, 9],
@@ -306,17 +288,11 @@ fn multiply_bytes() {
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(2) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes is (
-    [a, b] then (
-      (low, high) = (U16.wrap(a) * U16.wrap(b)).le_bytes()
-      low ^ high
-    )
-    _ then 0
-  ))
+  status = if host.stdin.read!(2) is Ok(Data([a, b])) then (
+    (low, high) = (U16.wrap(a) * U16.wrap(b)).le_bytes()
+    low ^ high
+  ) else 0
+  host.exit!(status)
 )
 ",
         &[0xB7, 0x5D],
@@ -339,17 +315,11 @@ fn divide_words() {
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(4) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes is (
-    [a0, a1, b0, b1] then (
-      (low, high) = (U16.of_le_bytes(a0, a1) / U16.of_le_bytes(b0, b1)).le_bytes()
-      low ^ high
-    )
-    _ then 0
-  ))
+  status = if host.stdin.read!(4) is Ok(Data([a0, a1, b0, b1])) then (
+    (low, high) = (U16.of_le_bytes(a0, a1) / U16.of_le_bytes(b0, b1)).le_bytes()
+    low ^ high
+  ) else 0
+  host.exit!(status)
 )
 ",
         &[0xFF, 0xFF, 0x34, 0x12],
@@ -386,14 +356,8 @@ apply(Or, a, b) -> a | b
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(3) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes is (
-    [code, a, b] then apply(decode(code), a, b)
-    _ then 0
-  ))
+  status = if host.stdin.read!(3) is Ok(Data([code, a, b])) then apply(decode(code), a, b) else 0
+  host.exit!(status)
 )
 ",
         &[3, 30, 12],
@@ -421,17 +385,11 @@ hit(Player(fields), damage) -> Player({health: fields.health - damage, *fields})
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(4) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes is (
-    [x, y, health, damage] then (
-      player = hit(Player({x: x, y: y, health: health}), damage)
-      player.x ^ player.y ^ player.health
-    )
-    _ then 0
-  ))
+  status = if host.stdin.read!(4) is Ok(Data([x, y, health, damage])) then (
+    player = hit(Player({x: x, y: y, health: health}), damage)
+    player.x ^ player.y ^ player.health
+  ) else 0
+  host.exit!(status)
 )
 ",
         &[10, 20, 100, 30],
@@ -460,14 +418,8 @@ distance(x0, y0, x1, y1) -> gap(x0, x1) + gap(y0, y1)
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(6) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes is (
-    [x0, y0, x1, y1, x2, y2] then distance(x0, y0, x1, y1) + distance(x1, y1, x2, y2)
-    _ then 0
-  ))
+  status = if host.stdin.read!(6) is Ok(Data([x0, y0, x1, y1, x2, y2])) then distance(x0, y0, x1, y1) + distance(x1, y1, x2, y2) else 0
+  host.exit!(status)
 )
 ",
         &[1, 50, 40, 20, 3, 90],
@@ -495,14 +447,8 @@ fibonacci(n) -> if n < 2 then n else fibonacci(n - 1) + fibonacci(n - 2)
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(1) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes is (
-    [n] then fibonacci(n)
-    _ then 0
-  ))
+  status = if host.stdin.read!(1) is Ok(Data([n])) then fibonacci(n) else 0
+  host.exit!(status)
 )
 ",
         &[12],
@@ -526,14 +472,8 @@ fn closure() {
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(255) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes is (
-    [limit, *rest] then U8.wrap(rest.count(|byte| byte > limit))
-    _ then 0
-  ))
+  status = if host.stdin.read!(255) is Ok(Data([limit, *rest])) then U8.wrap(rest.count(|byte| byte > limit)) else 0
+  host.exit!(status)
 )
 ",
         &above(99),
@@ -594,14 +534,8 @@ wave = [0, 49, 90, 117, 127, 117, 90, 49, 0, 207, 166, 139, 129, 139, 166, 207]
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(1) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes is (
-    [step] then wave.get((step & 15).to_nat()).ok_or(0)
-    _ then 0
-  ))
+  status = if host.stdin.read!(1) is Ok(Data([step])) then wave.get((step & 15).to_nat()).ok_or(0) else 0
+  host.exit!(status)
 )
 ",
         &[21],
@@ -665,14 +599,8 @@ map = [
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(2) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes is (
-    [x, y] then map.get((y & 7).to_nat() * 8 + (x & 7).to_nat()).ok_or(0)
-    _ then 0
-  ))
+  status = if host.stdin.read!(2) is Ok(Data([x, y])) then map.get((y & 7).to_nat() * 8 + (x & 7).to_nat()).ok_or(0) else 0
+  host.exit!(status)
 )
 ",
         &[5, 4],
