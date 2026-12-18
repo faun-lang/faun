@@ -48,9 +48,9 @@ Host : {
   exit! : (Host, U8) => []
   exit!(_, status) -> system_exit!(status)
 
-  # The arguments the program was run with, its own name first, each as the
-  # bytes it was given. They come from outside the program, so reading them
-  # is an effect.
+  # Returns the program name and arguments as UTF-8, with the name first.
+  #
+  # Unpaired UTF-16 surrogates in the Windows command line become U+FFFD.
   args! : Host => List(List(U8))
   args!(_) -> (
     command = units_from!(0, [])
