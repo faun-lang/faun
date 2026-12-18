@@ -781,6 +781,62 @@ fn asks_of_a_difference_something_else_reads() {
     }
 }
 
+/// For `count` of `0..=high`: 10 where it is zero, 11 where it is one,
+/// 12 where it is two, and 13 otherwise, asked in that order.
+fn counted_to(high: u64, count: u64) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let class = Class::Bounded(Bounds {
+            low: 0,
+            high: Some(high),
+        });
+        let count = unknown(b, class, count);
+        let answer = asked_from(b, count, 0);
+        b.ret(&[answer]);
+    });
+    p
+}
+
+fn asked_from(b: &mut super::Builder, count: ValueId, from: u64) -> ValueId {
+    if from == 3 {
+        return b.constant(Class::Word, 13);
+    }
+    let asked = b.constant(Class::Word, from);
+    let same = b.compare(Relation::Equal, count, asked);
+    b.if_(
+        same,
+        &[Class::Word],
+        |b| {
+            let answer = b.constant(Class::Word, 10 + from);
+            b.yield_(&[answer]);
+        },
+        |b| {
+            let answer = asked_from(b, count, from + 1);
+            b.yield_(&[answer]);
+        },
+    )[0]
+}
+
+/// The branches left of [`counted_to`], each count checked.
+fn branches_counted_to(high: u64) -> usize {
+    let counts: Vec<usize> = (0..=high)
+        .map(|count| {
+            let held = settled(&counted_to(high, count));
+            assert_eq!(returns(&held), BigUint::from(10 + count), "{count}");
+            count_at(&held, |op, _| is_if(op))
+        })
+        .collect();
+    assert!(counts.iter().all(|&n| n == counts[0]));
+    counts[0]
+}
+
+#[test]
+fn answers_the_last_number_a_count_can_be() {
+    // A count of at most two that is not zero and not one is two; a count
+    // of at most three is asked whether it is two.
+    assert_eq!(branches_counted_to(2) + 1, branches_counted_to(3));
+}
+
 /// `3109 ∸ e`, for `e` known only to be in `2151..4196`, with the monus
 /// under `e < 3109` or not.
 fn exponent_difference(e: u64, guarded: bool) -> Program {

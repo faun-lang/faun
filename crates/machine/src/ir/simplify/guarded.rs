@@ -21,6 +21,11 @@
 
 use super::super::{Binary, Class, Op, Program, RegionId, Relation, ValueId, model::Comparison};
 use super::Wrote;
+use barb::Bounds;
+
+/// The most numbers past the first a class can be for [`Walk::only`] to
+/// rule each out.
+const FEW: u64 = 16;
 
 /// What one branch found: that `relation` of `left` and `right` holds, or
 /// fails.
@@ -89,15 +94,7 @@ impl Walk<'_> {
                     relation: relation @ (Relation::Less | Relation::Equal),
                     left,
                     right,
-                } => {
-                    let (left, right) = (self.same[left.index()], self.same[right.index()]);
-                    self.comparisons[results[0].index()] = Some(Comparison {
-                        relation,
-                        left,
-                        right,
-                    });
-                    self.branch_returns[results[0].index()] = self.answer(relation, left, right);
-                }
+                } => self.compare(relation, left, right, results[0]),
                 Op::Constant { value } => self.constants[results[0].index()] = Some(value),
                 Op::Convert { value } if self.keeps(value, results[0]) => {
                     self.same[results[0].index()] = self.same[value.index()];
@@ -120,6 +117,19 @@ impl Walk<'_> {
                 _ => {}
             }
         }
+    }
+
+    /// Note a comparison, and answer it where a branch above has.
+    fn compare(&mut self, relation: Relation, left: ValueId, right: ValueId, result: ValueId) {
+        let (left, right) = (self.same[left.index()], self.same[right.index()]);
+        self.comparisons[result.index()] = Some(Comparison {
+            relation,
+            left,
+            right,
+        });
+        self.branch_returns[result.index()] = self
+            .answer(relation, left, right)
+            .or_else(|| (relation == Relation::Equal).then(|| self.only(left, right))?);
     }
 
     fn record(
@@ -235,6 +245,47 @@ impl Walk<'_> {
                 _ => false,
             }
         })
+    }
+
+    /// That `left == right` holds, where one is a constant the other's
+    /// class can be and a branch enclosing the walk found the other is
+    /// none of the few other numbers its class can be: a pattern of two
+    /// elements asks of a length at most two whether it is zero, then one,
+    /// then two.
+    fn only(&self, left: ValueId, right: ValueId) -> Option<u64> {
+        let (value, asked) = match (self.constants[left.index()], self.constants[right.index()]) {
+            (None, Some(asked)) => (left, asked),
+            (Some(asked), None) => (right, asked),
+            _ => return None,
+        };
+        let Class::Bounded(Bounds {
+            low,
+            high: Some(high),
+        }) = self.program.class(value)
+        else {
+            return None;
+        };
+        if !(low..=high).contains(&asked) || high - low > FEW {
+            return None;
+        }
+        let ruled_out = |number: u64| {
+            self.found.iter().any(|found| {
+                let other = if found.left == value {
+                    found.right
+                } else if found.right == value {
+                    found.left
+                } else {
+                    return false;
+                };
+                found.relation == Relation::Equal
+                    && !found.holds
+                    && self.constants[other.index()] == Some(number)
+            })
+        };
+        (low..=high)
+            .filter(|&number| number != asked)
+            .all(ruled_out)
+            .then_some(1)
     }
 
     /// What a branch enclosing the walk says `relation` of `left` and
