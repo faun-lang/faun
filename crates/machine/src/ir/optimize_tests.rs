@@ -135,10 +135,12 @@ fn fuses_a_test_of_the_second_branch_result() {
     assert_eq!(returns(&held), BigUint::from(20u8));
 }
 
+/// A tag both arms answer alike is that answer, so its test needs no branch.
 #[test]
-fn skips_fusing_noncomparison_tag() {
+fn answers_a_tag_both_arms_agree_on() {
     let held = settled(&tagged([1, 1]));
-    assert_eq!(count(&held, is_if), 2, "neither branch is the other");
+    assert_eq!(count(&held, is_if), 1);
+    assert_eq!(returns(&held), BigUint::from(20u8));
 }
 
 /// Another user of the tag still needs it after the branch rewrite.

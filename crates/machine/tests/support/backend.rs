@@ -223,7 +223,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("values across a call", [233, 237, 168]),
     ("a global", [224, 118, 132]),
     ("a computed length", [236, 110, 152]),
-    ("eight bits", [133, 49, 104]),
+    ("eight bits", [133, 41, 104]),
     ("a flag", [205, 90, 124]),
     ("a carried total", [147, 75, 152]),
     ("a step first", [201, 79, 165]),
