@@ -933,10 +933,13 @@ fn a_bounded_quotient_has_a_word_path_and_a_wide_product_fallback() {
     assert_eq!(main.count(Pattern::CallPrefix("nat.mul")), 1, "{main:?}");
 }
 
+/// Enough sums that inlining keeps the adder out of line, so its
+/// caller-independent proof is exercised.
+const SUMS: usize = 16;
+
 #[test]
 fn signed_addition_needs_both_mixed_sign_equations() {
-    // Keep the adder out of line so its caller-independent proof is exercised.
-    let prints = "host.println!(plus(a, b).inspect())\n".repeat(12);
+    let prints = "host.println!(plus(a, b).inspect())\n".repeat(SUMS);
     let source = format!(
         r"
         import std {{Pos, NegSucc, Succ}}
@@ -985,7 +988,7 @@ fn check_signed_sums(source: &str) {
         let args: [&str; 2] = [&a.to_string(), &b.to_string()];
         let run = support::faun(&["run"], &program.entry(), &args, b"");
         assert_eq!(run.status, Some(0), "{}", run.stderr);
-        assert_eq!(run.stdout, format!("{}\n", a + b).repeat(12));
+        assert_eq!(run.stdout, format!("{}\n", a + b).repeat(SUMS));
     }
 }
 
