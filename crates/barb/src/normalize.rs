@@ -126,6 +126,24 @@ pub(super) fn inline_with_identities(program: &mut Program, limits: InlineLimits
     rewrite(program, inlining, rules, FoldLimits::default(), None);
 }
 
+/// Fusion leaves both the old producer and the fused loop calling its
+/// helper. Only after sweeping is the surviving call known to be unique.
+pub(super) fn inline_loops(program: &mut Program) {
+    let Some(inlining) = Inlining::new(program, InlineLimits::for_program(program)) else {
+        return;
+    };
+    let changed = inlining.loop_callers();
+    if !changed.is_empty() {
+        rewrite(
+            program,
+            Some(inlining),
+            Rules::Inline,
+            FoldLimits::default(),
+            Some(&changed),
+        );
+    }
+}
+
 pub(super) fn reinline(program: &mut Program, changed: &[FnId]) {
     if changed.is_empty() {
         return;
@@ -901,16 +919,22 @@ impl Rewrite<'_> {
         let &[list, at, value] = args else {
             return None;
         };
-        let Expr::Call(first, inputs) = self.program.expr(scope.wrote(list)?) else {
+        let Expr::Call(first, inputs) = self.written_as(list)? else {
             return None;
         };
         let &[original, place, _] = self.program.atoms(inputs) else {
             return None;
         };
-        if called != first || at != place {
+        if called != first || at != place || self.shadowed.iter().any(|&(i, _)| i > list.0.index())
+        {
             return None;
         }
-        for &id in &scope.bindings[list.0.index() - scope.base + 1..] {
+        // Follow the path into enclosing matches. Pattern fields bind
+        // existing values and do no work of their own.
+        for &id in self.written[list.0.index() + 1..scope.level]
+            .iter()
+            .flatten()
+        {
             match self.program.expr(id) {
                 Expr::Atom(_) | Expr::Static(_) => (),
                 Expr::Con(ctor, _) => {

@@ -66,6 +66,18 @@ fn numeric_ranges(numeric: &super::numeric::Numeric) -> Solution {
     }
 }
 
+/// Decide guards using intervals alone. Only the final program needs
+/// relational proofs and the rest of the lowering facts.
+pub(super) fn for_inlining(
+    program: &Program,
+    recognised: &super::facts::Recognised,
+    assumed: &Assumed,
+    callers: &[usize],
+) -> Vec<Vec<Bounds>> {
+    let numeric = super::numeric::extract(program, recognised, assumed);
+    super::solve::solve_calls::<Intervals<true, true>>(&numeric, callers)
+}
+
 pub(super) fn fields(
     program: &Program,
     recognised: &super::facts::Recognised,

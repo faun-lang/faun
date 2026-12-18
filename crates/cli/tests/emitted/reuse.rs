@@ -210,18 +210,25 @@ fn tally(signature: &str, step: &str, start: &str) -> String {
 
 #[test]
 fn unshared_list_is_replaced_in_place() {
-    let cost = StepCost::of(&tally(
-        "(List(U32), Nat) -> U32",
-        "tally(counts, 0) -> counts.sum()
-        tally(counts, left) -> (
-          key = left * left % 1000
-          tally(counts.set(key, counts.get(key).ok_or(0) + 1), left - 1)
-        )",
-        "tally(zeros, input.stdin.len())",
-    ));
-    assert_eq!(cost.printed(), "200");
-    assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
-    assert_eq!(cost.stored_bytes(), 4 * STEPS, "{cost:?}");
+    for update in [
+        "counts.set(key, counts.get(key).ok_or(0) + 1)",
+        "((old, cleared) = counts.replace(key, 0)\n cleared.set(key, old + 1))",
+    ] {
+        let cost = StepCost::of(&tally(
+            "(List(U32), Nat) -> U32",
+            &format!(
+                "tally(counts, 0) -> counts.sum()
+            tally(counts, left) -> (
+              key = left * left % 1000
+              tally({update}, left - 1)
+            )"
+            ),
+            "tally(zeros, input.stdin.len())",
+        ));
+        assert_eq!(cost.printed(), "200");
+        assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
+        assert_eq!(cost.stored_bytes(), 4 * STEPS, "{cost:?}");
+    }
 }
 
 #[test]

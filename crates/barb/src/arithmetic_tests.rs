@@ -489,7 +489,24 @@ fn intervals_cover_small_arithmetic_results() {
             .high,
         Some(u64::MAX)
     );
-    assert_eq!(Bounds::at(2).power(Bounds::at(64)).high, None);
+    assert_eq!(
+        Bounds::at(2).power(Bounds::at(64)),
+        Bounds {
+            low: u64::MAX,
+            high: None
+        }
+    );
+    assert_eq!(
+        Bounds::at(2).power(Bounds {
+            low: 20,
+            high: Some(23)
+        }),
+        Bounds {
+            low: 1 << 20,
+            high: Some(1 << 23)
+        }
+    );
+    assert_eq!(Bounds::at(0).power(Bounds::ANY).low, 0);
     assert_eq!(Bounds::ANY.power(Bounds::at(0)).high, None);
     assert_eq!(Bounds::at(1).power(Bounds::ANY), Bounds::at(1));
 }

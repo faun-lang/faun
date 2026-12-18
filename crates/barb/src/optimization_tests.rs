@@ -1495,3 +1495,118 @@ fn allows_extra_fields_to_offset_a_call() {
         assert_eq!(policy.callee(&p, helper, 0).is_some(), arg == wide);
     }
 }
+
+#[test]
+fn inlines_only_the_arm_decided_by_a_callers_range() {
+    check_guarded_calls(false, 1);
+    check_guarded_calls(true, 0);
+}
+
+fn check_guarded_calls(both_small: bool, remaining: usize) {
+    let lib = super::fixture::Library::new();
+    let nat = lib.nat;
+    let mut p = lib.program;
+    let eight = p.intern_number(nat, 8).unwrap();
+    let choose = p.declare("choose", &[nat], nat);
+    p.define(choose, |b, args| {
+        let limit = b.known(eight);
+        let test = b.call(lib.less_than, &[args[0], limit]);
+        b.match_(test, lib.bool_, |b, ctor, _| {
+            if ctor == lib.true_ {
+                b.call(lib.add, &[limit, args[0]])
+            } else {
+                b.call(lib.sub, &[args[0], limit])
+            }
+        })
+    });
+    let entry = p.declare("both", &[nat], nat);
+    p.define(entry, |b, args| {
+        let modulus = b.known(eight);
+        let residue = b.call(lib.modulo, &[args[0], modulus]);
+        let small = b.call(choose, &[residue]);
+        let other = if both_small {
+            b.call(choose, &[residue])
+        } else {
+            b.call(choose, args)
+        };
+        b.call(lib.add, &[small, other])
+    });
+    p.set_entry(entry);
+    let original = p.clone();
+    super::inline::bounded(&mut p, &super::Assumed::default());
+    validate(&p).unwrap();
+    assert_eq!(calls_to(&p, entry, choose), remaining, "{}", p.render());
+    for n in [0, 7, 8, 9, 16] {
+        let args = vec![super::tests::nat(&p, nat, n)];
+        assert_eq!(
+            run(&p, entry, args.clone(), &mut vec![]),
+            run(&original, entry, args, &mut vec![])
+        );
+    }
+}
+
+#[test]
+fn leaves_recursive_guards_for_loop_lowering() {
+    let lib = super::fixture::Library::new();
+    let nat = lib.nat;
+    let mut p = lib.program;
+    let ten = p.intern_number(nat, 10).unwrap();
+    let digits = p.declare("digits", &[nat], nat);
+    p.define(digits, |b, args| {
+        let limit = b.known(ten);
+        let test = b.call(lib.less_than, &[args[0], limit]);
+        b.match_(test, lib.bool_, |b, ctor, _| {
+            if ctor == lib.true_ {
+                args[0]
+            } else {
+                let next = b.call(lib.div, &[args[0], limit]);
+                b.call(digits, &[next])
+            }
+        })
+    });
+    let entry = p.declare("both", &[nat], nat);
+    p.define(entry, |b, args| {
+        let modulus = b.known(ten);
+        let residue = b.call(lib.modulo, &[args[0], modulus]);
+        let small = b.call(digits, &[residue]);
+        let any = b.call(digits, args);
+        b.call(lib.add, &[small, any])
+    });
+    p.set_entry(entry);
+    validate(&p).unwrap();
+    super::inline::bounded(&mut p, &super::Assumed::default());
+    assert_eq!(calls_to(&p, entry, digits), 2);
+}
+
+#[test]
+fn moves_a_single_use_helper_into_a_loop_within_budget() {
+    for (uses, budget, moves) in [(1, 100, true), (2, 100, false), (1, 2, false)] {
+        let (mut p, ty, _, _) = super::tests::types();
+        let effect = p.declare("effect!", &[], ty);
+        let helper = p.declare("helper", &[ty], ty);
+        let caller = p.declare("caller", &[ty], ty);
+        p.define(helper, |b, _| {
+            b.call(effect, &[]);
+            b.call(effect, &[])
+        });
+        p.define(caller, |b, args| {
+            for _ in 0..uses {
+                b.call(helper, &[args[0]]);
+            }
+            b.call(caller, &[args[0]])
+        });
+        let mut policy = super::inline::Inlining::new(
+            &p,
+            InlineLimits {
+                max_callee: 1,
+                per_function: budget,
+                small_callee: 0,
+                ..InlineLimits::default()
+            },
+        )
+        .unwrap();
+        policy.begin_function();
+        assert_eq!(policy.callee(&p, helper, 0).is_some(), moves);
+        assert!(policy.callee(&p, helper, 0).is_none());
+    }
+}

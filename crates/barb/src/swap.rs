@@ -17,9 +17,10 @@
 //! with the operations that walk nothing:
 //!
 //! ```text
-//! swap(list, index, value) = match drop(list, index)
-//!   nil => (value, list)
-//!   cons(found, _) => (found, replace(list, index, value))
+//! found = match drop(list, index)
+//!   nil => value
+//!   cons(head, _) => head
+//! (found, replace(list, index, value))
 //! ```
 //!
 //! Nothing is recognized by name, as for the operations themselves.
@@ -183,22 +184,22 @@ impl Swap {
     fn write(&self, program: &mut Program, id: FnId, operations: Operations) {
         program.define(id, |b, args| {
             let (whole, index, value) = (args[0], args[1], args[2]);
-            let pair = |b: &mut super::Builder, first, list| {
-                let fields = if self.rest == 0 {
-                    [list, first]
-                } else {
-                    [first, list]
-                };
-                b.con(self.pair, &fields)
-            };
             let from = b.call(operations.drop, &[whole, index]);
-            b.match_(from, self.list, |b, ctor, fields| {
+            let found = b.match_(from, self.list, |_, ctor, fields| {
                 if ctor == self.shape.empty {
-                    return pair(b, value, whole);
+                    value
+                } else {
+                    fields[1 - self.shape.recursive]
                 }
-                let written = b.call(operations.replace, &[whole, index, value]);
-                pair(b, fields[1 - self.shape.recursive], written)
-            })
+            });
+            // Out of bounds, replacement already returns the input. Keeping
+            // the write outside the match exposes a later overwrite.
+            let written = b.call(operations.replace, &[whole, index, value]);
+            let mut fields = [found, written];
+            if self.rest == 0 {
+                fields.reverse();
+            }
+            b.con(self.pair, &fields)
         });
     }
 }

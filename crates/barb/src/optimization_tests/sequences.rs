@@ -2030,6 +2030,35 @@ fn suffix_score(p: &mut Program, w: &Walks, width: u64) -> FnId {
 }
 
 #[test]
+fn a_group_of_folds_requires_independent_seeds_and_exhaustive_reads() {
+    for dependent in [false, true] {
+        let (mut p, w) = walks();
+        let length = crate::sequence::write_length(&mut p, w.list, w.nat);
+        let main = p.declare("summary", &[w.list, w.nat], w.nat);
+        p.define(main, |b, args| {
+            let empty = b.con(w.nil, &[]);
+            let xs = b.call(w.bump, &[args[0], empty]);
+            let first = b.call(w.total, &[xs, args[1]]);
+            let n = b.call(length, &[xs]);
+            let seed = if dependent { first } else { args[1] };
+            let second = b.call(w.total, &[xs, seed]);
+            let sum = b.call(w.add, &[first, second]);
+            b.call(w.add, &[sum, n])
+        });
+        p.set_entry(main);
+        let original = p.clone();
+        crate::fuse::fuse(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(callees(&p, main).contains(&w.bump), dependent);
+        for values in [&[][..], &[0, 3, 2]] {
+            let args = vec![w.list_of(&p, values), crate::tests::nat(&p, w.nat, 7)];
+            let expected = run(&original, main, args.clone(), &mut vec![]);
+            assert_eq!(run(&p, main, args, &mut vec![]), expected);
+        }
+    }
+}
+
+#[test]
 fn pairs_independent_folds_across_a_write_only_when_the_second_finishes() {
     for width in [0, 1, 2] {
         let (mut p, w) = walks();
@@ -2129,6 +2158,40 @@ fn leaves_only_the_last_write_at_the_same_position() {
             .filter(|&f| f == put)
             .count();
         assert_eq!(writes, if second == 1 && !keep_clear { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn overwrites_across_a_match_only_when_the_clear_can_go() {
+    for (same, work, expected) in [(true, false, 2), (false, false, 3), (true, true, 3)] {
+        let (mut p, w) = walks();
+        let put = crate::sequence::write_replace(&mut p, w.list, w.nat);
+        let update = p.declare("update", &[w.list, w.nat, w.nat], w.list);
+        p.define(update, |b, args| {
+            let cleared = b.call(put, &[args[0], args[1], args[2]]);
+            let test = if work {
+                b.call(w.total, &[args[0], args[2]])
+            } else {
+                args[2]
+            };
+            b.match_(test, w.nat, |b, _, fields| {
+                let value = fields.first().copied().unwrap_or(args[1]);
+                let index = if same { args[1] } else { args[2] };
+                b.call(put, &[cleared, index, value])
+            })
+        });
+        crate::fixture::enter(&mut p, &[update]);
+        crate::normalize::simplify(&mut p);
+        crate::cleanup::cleanup(&mut p);
+        validate(&p).unwrap();
+        let writes = callees(&p, update)
+            .into_iter()
+            .filter(|&f| f == put)
+            .count();
+        assert_eq!(
+            writes, expected,
+            "same index {same}, intervening call {work}"
+        );
     }
 }
 
