@@ -1208,6 +1208,50 @@ fn prepends_two_byte_elements_into_buffer() {
     no_live_objects(&legalized, &evaluation, config);
 }
 
+/// On a 16-bit target, a list of bytes put last first before nothing, held
+/// once, is turned where it lies a byte at a time with no routine called,
+/// while one of three-byte elements is turned by the routine.
+#[test]
+fn turns_bytes_in_place_without_the_routine() {
+    for (bits, calls) in [(8, 0), (24, 1)] {
+        let (mut source, main) = test_support::program("main");
+        source.define(main, |b, _| {
+            let element = b.shape(&[Class::fixed(bits)]);
+            let zero = b.constant(Class::Word, 0);
+            let mut list = BufferSlice::new(b.buffer_empty(BUFFERS, element), zero, zero);
+            for (len, value) in (1..).zip([3u64, 2, 1]) {
+                let value = b.constant(Class::fixed(bits), value);
+                let [buffer, start] = b.buffer_push(list, element, &[value]);
+                list = BufferSlice::new(buffer, start, b.constant(Class::Word, len));
+            }
+            let empty = BufferSlice::new(b.buffer_empty(BUFFERS, element), zero, zero);
+            let turned = b.buffer_prepend(empty, list, element);
+            let mut result = zero;
+            let ten = b.constant(Class::Word, 10);
+            for at in 0..3 {
+                let at = b.constant(Class::Word, at);
+                let at = b.binary(Binary::Add, turned[1], at);
+                let value = b.buffer_field(Class::fixed(bits), element, [turned[0], at].into(), 0);
+                let value = b.convert(Class::Word, value);
+                result = b.binary(Binary::Mul, result, ten);
+                result = b.binary(Binary::Add, result, value);
+            }
+            b.ret(&[result]);
+        });
+        let config = fixed_heap(16, 512);
+        let legalized = legalize(&source, config).unwrap();
+        let evaluation = run(&legalized, main, &[], 16);
+        let returned = evaluation.returned();
+        assert_eq!(returned, Some(&[BigUint::from(321u16)][..]), "{bits}");
+        assert_eq!(
+            calls_to(&legalized, &evaluation, "seq.reverse"),
+            calls,
+            "{bits}"
+        );
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
 /// `made(n)`: a perfect tree `n` deep, each leaf the one object of seven
 /// laid out before the program runs.
 fn define_tree_builder(source: &mut Program, build_tree: FunctionId) {

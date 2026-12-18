@@ -233,14 +233,13 @@ main!(host) -> (
 
 /// Rung 7: reverse 100 bytes and write them out.
 ///
-/// By hand: 1618 cycles and 26 bytes. Faun: 11503 and 1517, 7 times the
-/// cycles and 58 times the bytes. The main cost: 106 cycles a byte against
-/// 16, as rung 6, and the reversed list is built on the heap and written
-/// through the stream routines. The reversal's two pointers now share a
-/// page, since the heap starts lower, so each comparison of them goes on to
-/// the low bytes. Bounding the read's length took 48 bytes off the image
-/// and so moved the heap down onto that page, which alone cost 299 cycles:
-/// held higher for where the heap lands, not for the code.
+/// By hand: 1618 cycles and 26 bytes. Faun: 4083 and 1250, 3 times the
+/// cycles and 48 times the bytes. The main cost: the list is read into a
+/// buffer, turned round where it lies at 63 cycles a pair against the hand
+/// version's 32, and written through the stream routines. The pair's
+/// exchange sets Y to zero before each of its four indirect accesses. The
+/// two pointers share a page, since the heap starts lower, so each
+/// comparison of them goes on to the low bytes.
 #[test]
 fn reverse_a_list() {
     writing_rung(
@@ -259,8 +258,8 @@ main!(host) -> (
 ",
         &sequence(100),
         &reversed(sequence(100)),
-        11_503,
-        1_517,
+        4_083,
+        1_250,
     );
 }
 
