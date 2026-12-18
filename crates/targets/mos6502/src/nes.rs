@@ -138,10 +138,10 @@ impl Target for Mos6502Nes {
 fn image(code: &Code, program: &Program) -> Vec<u8> {
     let data = usize::from(DATA - PRG);
     let globals = data + program.data().len();
-    let begins = usize::from(code.reset - PRG);
+    let begins = usize::from(code.origin - PRG);
     let copied = u16::try_from(usize::from(PRG) + globals).expect("before the code");
     let length = u16::try_from(program.globals().len()).expect("fewer than the memory");
-    let runtime = runtime(code.reset, copied, length);
+    let runtime = runtime(code.entry, copied, length);
 
     let mut prg = vec![0xFF; PRG_SIZE];
     prg[..runtime.bytes.len()].copy_from_slice(&runtime.bytes);

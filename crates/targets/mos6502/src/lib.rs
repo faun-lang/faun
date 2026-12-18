@@ -198,5 +198,8 @@ const TRANSFER_COUNT: usize = 32;
 
 struct Code {
     bytes: Vec<u8>,
-    reset: u16,
+    /// Where the code is loaded, just past the data.
+    origin: u16,
+    /// Where the code is entered, which its layout may move past the origin.
+    entry: u16,
 }

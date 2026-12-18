@@ -914,7 +914,7 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Lowered, Stri
             stack = StackPointer::Unset;
             continue;
         }
-        let end = machine.heap_start(program, usize::from(code.reset) + code.settled.len());
+        let end = machine.heap_start(program, usize::from(code.origin) + code.settled.len());
         let end = u16::try_from(end).map_err(|_| too_large(machine, end))?;
         if end <= heap {
             check_stack_depth(&planned, heap)?;
@@ -1011,15 +1011,15 @@ fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Lowere
     state.emit_overflow_message();
 
     let pushes = state.asm.pushes();
-    let reset = state.asm.origin();
+    let origin = state.asm.origin();
     let settled = state.asm.settle().map_err(|end| too_large(machine, end))?;
-    let end = usize::from(reset) + settled.len();
+    let end = usize::from(origin) + settled.len();
     if end > machine.code_end() {
         return Err(too_large(machine, end));
     }
     Ok(Lowered {
         settled,
-        reset,
+        origin,
         pushes,
     })
 }
@@ -1029,15 +1029,19 @@ fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Lowere
 /// size as it is.
 pub(crate) struct Lowered {
     settled: Settled,
-    reset: u16,
+    origin: u16,
     pushes: bool,
 }
 
 impl Lowered {
     pub(crate) fn code(self) -> Code {
+        let (bytes, entry) = self.settled.bytes();
+        let entry =
+            u16::try_from(usize::from(self.origin) + entry).expect("an image within 64 KiB");
         Code {
-            bytes: self.settled.bytes(),
-            reset: self.reset,
+            bytes,
+            origin: self.origin,
+            entry,
         }
     }
 }
