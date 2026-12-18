@@ -5,7 +5,7 @@ use crate::ir::natural::{ReferenceCounts, WordAccess};
 use crate::ir::{Layout, Program, RegisterShifts, Watch};
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 21] = [
+pub const PREPARATION_PASSES: [&str; 22] = [
     "shifts",
     "split",
     "fit",
@@ -21,6 +21,7 @@ pub const PREPARATION_PASSES: [&str; 21] = [
     "steady",
     "final-common",
     "final-merge-ifs",
+    "joined-loads",
     "final-prune",
     "choices",
     "remainders",
@@ -169,6 +170,14 @@ fn optimize(
         target.budget().transfers(),
         watch,
     );
+    // A machine with a 16-bit word, the 6502, joins two bytes only by
+    // moving them, and reads a word at any byte.
+    let merged = if target.word() == 16 {
+        crate::ir::join_loads(&merged).unwrap_or(merged)
+    } else {
+        merged
+    };
+    watch("joined-loads", &merged);
     let passes = crate::ir::FinalPasses {
         choices: target.tuning().prefer_select && target.instructions().select,
         remainders: target.tuning().reuse_quotient,
