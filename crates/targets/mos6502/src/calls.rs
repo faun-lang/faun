@@ -20,9 +20,10 @@ pub(crate) const STACK: u32 = 256;
 const SPARE: u32 = 1;
 
 /// Each function in a call cycle gets the bytes its body may push before a
-/// function it calls checks again. Every other function gets `None`.
-pub(crate) fn reserves(program: &Program) -> Vec<Option<u16>> {
-    let callees = callees(program);
+/// function it calls checks again. Every other function gets `None`. A
+/// function `routines` marks calls a routine that calls nothing.
+pub(crate) fn reserves(program: &Program, routines: &[bool]) -> Vec<Option<u16>> {
+    let callees = callees(program, routines);
     let cycles = cycles(&callees);
     let nothing = vec![0; callees.len()];
     let mut measure = ChainMeasure::new(&callees, &cycles, &nothing, RETURN_ADDRESS);
@@ -51,9 +52,10 @@ pub(crate) struct Depth {
 }
 
 /// Returns `None` if the program has a call cycle, since then a function in
-/// the cycle checks the stack as it runs.
-pub(crate) fn depth(program: &Program, sizes: &[u32]) -> Option<Depth> {
-    let callees = callees(program);
+/// the cycle checks the stack as it runs. A function `routines` marks calls
+/// a routine that calls nothing and has no frame.
+pub(crate) fn depth(program: &Program, sizes: &[u32], routines: &[bool]) -> Option<Depth> {
+    let callees = callees(program, routines);
     let cycles = cycles(&callees);
     if cycles.iter().any(|&in_cycle| in_cycle) {
         return None;
@@ -72,7 +74,7 @@ pub(crate) fn depth(program: &Program, sizes: &[u32]) -> Option<Depth> {
 /// function in a call cycle gets `None`, and its frame, on the stack, adds
 /// nothing to the offsets of those it calls.
 pub(crate) fn fixed_offsets(program: &Program, sizes: &[u32]) -> Vec<Option<u32>> {
-    let callees = callees(program);
+    let callees = callees(program, &[]);
     let cycles = cycles(&callees);
     let mut start = vec![0u32; callees.len()];
     // Only a function outside every cycle adds to what follows it, so the
@@ -99,12 +101,13 @@ pub(crate) fn fixed_offsets(program: &Program, sizes: &[u32]) -> Vec<Option<u32>
 }
 
 /// `None` is a routine the simulator provides, which a `jsr` to one of its
-/// hooks reaches.
-fn callees(program: &Program) -> Vec<Vec<Option<usize>>> {
+/// hooks reaches, or one the lowering writes, which `routines` marks.
+fn callees(program: &Program, routines: &[bool]) -> Vec<Vec<Option<usize>>> {
     program
         .functions()
         .iter()
-        .map(|function| {
+        .enumerate()
+        .map(|(at, function)| {
             let Some(body) = function.body() else {
                 return Vec::new();
             };
@@ -117,6 +120,7 @@ fn callees(program: &Program) -> Vec<Vec<Option<usize>>> {
             calls
                 .chain(program.tail_calls_within(body))
                 .map(|function| callee(program, function))
+                .chain(routines.get(at).copied().unwrap_or(false).then_some(None))
                 .collect()
         })
         .collect()
