@@ -1,0 +1,4 @@
+Scheduler : {queued: Nat, held: Nat}
+
+renamed : Scheduler -> Scheduler
+renamed(scheduler) -> Scheduler({waiting: 1, *scheduler})

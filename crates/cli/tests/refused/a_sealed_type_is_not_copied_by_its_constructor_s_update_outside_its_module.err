@@ -1,0 +1,7 @@
+error: `Counter` is a type, not a value
+ --> a_sealed_type_is_not_copied_by_its_constructor_s_update_outside_its_module/main.fn:4:19
+  |
+4 | reset(counter) -> Counter({count: 0, *counter})
+  |                   ^^^^^^^
+  |
+  = note: a type's name is never a structural tag

@@ -27,7 +27,7 @@ Quote : {id: U32, quantity: U32, price: U32, is_buy: Bool}.(
   is_buy(quote) -> quote.is_buy
 
   with_quantity : (Quote, U32) -> Quote
-  with_quantity(Quote(fields), quantity) -> Quote({quantity, *fields})
+  with_quantity(quote, quantity) -> Quote({quantity, *quote})
 )
 
 Action = [Submit(Quote), Cancel(U32), Reduce(U32, U32)]
