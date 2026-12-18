@@ -1,9 +1,10 @@
-//! Batch unit-stride byte maps and sums of narrow integers in 8- or 16-bit lanes.
+//! Batch unit-stride byte and floating-point maps and sums of narrow integers.
 //!
-//! Both the word expansion and target vector selection read the same steps.
-//! Each word holds even and odd bytes in separate groups of four lanes.
+//! Both the scalar expansion and target vector selection read the same steps.
+//! For byte maps each word holds even and odd bytes in separate groups of four lanes.
 //! Leave the tail and any unsafe overlap to the original scalar loop.
 
+mod floats;
 mod sums;
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,7 @@ use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Exit, Op, Program, RegionId, Relation, ValueId};
 use crate::ir::{Direction, Offset, Width};
+use barb::float::{Float, Format};
 use rustc_hash::FxHashMap as HashMap;
 
 const W: Class = Class::Word;
@@ -45,7 +47,7 @@ pub(crate) fn widen(p: Program, batch: Batch) -> Program {
                     width: Width::Bits16 | Width::Byte,
                     ..
                 }
-            )
+            ) || (batch == Batch::Sixteen && matches!(op, Op::Float { .. }))
         })
     {
         return p;
@@ -110,6 +112,8 @@ impl Pass for Wide {
 enum Kind {
     Scalar,
     Index,
+    Scaled,
+    Float,
     Bytes(u64),
 }
 
@@ -131,9 +135,18 @@ struct Walk {
     dest: ValueId,
     stored: ValueId,
     offset: Offset,
+    format: Option<Format>,
 }
 
 impl Walk {
+    fn accepts(&self, kinds: &HashMap<ValueId, Kind>) -> bool {
+        matches!(
+            (self.format, kinds.get(&self.dest), kinds.get(&self.stored)),
+            (None, Some(Kind::Index), Some(Kind::Bytes(0..=255)))
+                | (Some(_), Some(Kind::Scaled), Some(Kind::Float))
+        )
+    }
+
     fn read(p: &Program, defs: &Definitions<'_>, body: RegionId) -> Option<Self> {
         let [index] = *p.values(p.region(body).params) else {
             return None;
@@ -144,7 +157,7 @@ impl Walk {
         let [
             ..,
             Op::Store {
-                width: Width::Byte,
+                width,
                 address,
                 value,
                 offset,
@@ -161,6 +174,12 @@ impl Walk {
             dest: *address,
             stored: *value,
             offset: *offset,
+            format: match width {
+                Width::Byte => None,
+                Width::Word => Some(Format::Binary64),
+                Width::Bits32 => Some(Format::Binary32),
+                _ => return None,
+            },
         })
     }
 }
@@ -265,31 +284,34 @@ impl Kind {
 impl Map {
     fn read(p: &Program, defs: &Definitions<'_>, body: RegionId, batch: Batch) -> Option<Self> {
         let walk = Walk::read(p, defs, body)?;
+        if walk.format.is_some() && batch != Batch::Sixteen {
+            return None;
+        }
         let mut kind = HashMap::from_iter([(walk.index, Kind::Index)]);
         let mut reads = vec![];
         let mut addresses = vec![];
         let mut lanes = vec![];
         for (&op, outs) in p.walk(body).take(p.ops(body).len() - 3) {
             let [out] = *outs else { return None };
-            let k = Kind::of(op, walk.offset, |v| {
-                kind.get(&v).copied().unwrap_or(Kind::Scalar)
-            })?;
+            let get = |v| kind.get(&v).copied().unwrap_or(Kind::Scalar);
+            let k = match walk.format {
+                None => Kind::of(op, walk.offset, get)?,
+                Some(f) => floats::classify(p, op, out, f, walk.offset, get)?,
+            };
             if let Op::Load { address, .. } = op {
                 reads.push(address);
             }
             match k {
-                Kind::Bytes(n) if n <= 65535 && n <= word_limit(p.class(out)) => {
-                    lanes.push((op, out));
-                }
-                Kind::Bytes(_) => return None,
+                Kind::Bytes(n) if n > 65535 || n > word_limit(p.class(out)) => return None,
+                Kind::Bytes(_) | Kind::Float => lanes.push((op, out)),
                 _ => addresses.push((op, out)),
             }
             kind.insert(out, k);
         }
         if kind.contains_key(&walk.end)
             || reads.is_empty()
-            || !matches!(kind.get(&walk.dest), Some(Kind::Index))
-            || !matches!(kind.get(&walk.stored), Some(Kind::Bytes(0..=255)))
+            || !walk.accepts(&kind)
+            || walk.format.is_some() && !lanes.iter().any(|(op, _)| matches!(op, Op::Float { .. }))
         {
             return None;
         }
@@ -315,10 +337,14 @@ impl Map {
         let end = r.value(self.walk.end);
         let one = b.constant(W, 1);
         let zero = b.constant(W, 0);
-        let bytes = b.binary_at(W, Binary::Sub, end, start);
+        let count = b.binary_at(W, Binary::Sub, end, start);
+        let lanes = self
+            .walk
+            .format
+            .map_or_else(|| self.batch.bytes(), floats::lanes);
         // The original loop tests after the body. Leave a nonempty tail.
-        let last = b.binary(Binary::Sub, bytes, one);
-        let mask = b.constant(W, !(self.batch.bytes() - 1));
+        let last = b.binary(Binary::Sub, count, one);
+        let mask = b.constant(W, !(lanes - 1));
         let len = b.binary(Binary::And, last, mask);
         let mut bad = b.compare(Relation::Less, end, start);
         let empty = b.compare(Relation::Equal, end, start);
@@ -328,7 +354,7 @@ impl Map {
         let n = b.select(fail, zero, len);
         let skip = b.compare(Relation::Equal, n, zero);
         b.unless(skip, |b| {
-            let stride = b.constant(W, self.batch.bytes());
+            let stride = b.constant(W, lanes);
             b.loop_(&[zero], &[], |b, args| {
                 let i = args[0];
                 let chunk = self.describe(r, i, dest);
@@ -365,7 +391,11 @@ impl Map {
             }
         }
         let dest = b.convert(W, r.value(self.walk.dest));
-        let limit = b.constant(W, self.batch.bytes() - 1);
+        let span = self
+            .walk
+            .format
+            .map_or_else(|| self.batch.bytes(), |_| floats::BYTES);
+        let limit = b.constant(W, span - 1);
         for &v in &self.reads {
             let from = b.convert(W, r.value(v));
             let distance = b.binary(Binary::Sub, dest, from);
@@ -378,7 +408,18 @@ impl Map {
 }
 
 impl Chunk {
+    /// Stores to skip when replacing the scalar expansion with a vector.
+    #[must_use]
+    pub fn stores(&self) -> u64 {
+        self.format
+            .map_or_else(|| self.batch.bytes() / 8, floats::lanes)
+    }
+
     fn emit(&self, b: &mut Builder) {
+        if let Some(f) = self.format {
+            self.floats(b, f);
+            return;
+        }
         self.word(b, self.index);
         if self.batch == Batch::Sixteen {
             let eight = b.constant(W, 8);
@@ -392,6 +433,7 @@ impl Chunk {
         let mask = b.constant(W, EVEN);
         for &op in &self.steps {
             let pair = match op {
+                Step::Float(..) | Step::Broadcast(_) => unreachable!(),
                 Step::Load(address) => {
                     let base = b.convert(W, address);
                     let ptr = b.binary(Binary::Add, base, i);
@@ -426,15 +468,18 @@ impl Chunk {
 /// Lane operations in evaluation order. Operands index earlier results.
 #[derive(Clone, Copy, Debug)]
 pub enum Step {
+    Broadcast(ValueId),
+    Float(Float, usize, usize),
     Load(ValueId),
     Add(usize, usize),
     Shift(Direction, usize, u16),
 }
 
-/// A vector equivalent of the word operations through the batch’s last store.
+/// A vector equivalent of the scalar operations through the batch’s last store.
 /// The loop counter and the tail remain ordinary Machine IR.
 #[derive(Clone, Debug)]
 pub struct Chunk {
+    pub format: Option<Format>,
     pub batch: Batch,
     pub index: ValueId,
     pub dest: ValueId,
@@ -457,6 +502,16 @@ impl Map {
         for &(op, out) in &self.lanes {
             let step = match op {
                 Op::Load { address, .. } => Step::Load(r.value(address)),
+                Op::Float { float, operands } => {
+                    let mut input = |v: ValueId| {
+                        ids.get(&v).copied().unwrap_or_else(|| {
+                            steps.push(Step::Broadcast(r.value(v)));
+                            steps.len() - 1
+                        })
+                    };
+                    let args = r.source().values(operands);
+                    Step::Float(float, input(args[0]), input(args[1]))
+                }
                 Op::Binary { left, right, .. } => Step::Add(ids[&left], ids[&right]),
                 Op::Shift {
                     direction,
@@ -473,6 +528,7 @@ impl Map {
             steps.push(step);
         }
         Chunk {
+            format: self.walk.format,
             batch: self.batch,
             index,
             dest,

@@ -116,20 +116,24 @@ impl Machine for X86 {
         let chunk = &s.source.byte_chunks()[id];
         let mut args = vec![chunk.index, chunk.dest];
         // Expand the batch as one instruction so 128- and 256-bit temporaries
-        // cannot be spilled into word slots. Fall back to word operations if
+        // cannot be spilled into word slots. Fall back to scalar operations if
         // an intermediate would be overwritten before its last read.
         let mut seen = vec![false; chunk.steps.len()];
         seen[chunk.stored] = true;
         for &step in &chunk.steps {
             let mut repeated = |i: usize| std::mem::replace(&mut seen[i], true);
             match step {
-                Step::Load(v) => args.push(v),
-                Step::Add(a, b) if repeated(a) || repeated(b) => return false,
+                Step::Load(v) | Step::Broadcast(v) => args.push(v),
+                Step::Add(a, b) | Step::Float(_, a, b)
+                    if repeated(a) || (a != b && repeated(b)) =>
+                {
+                    return false;
+                }
                 Step::Shift(_, a, _) if repeated(a) => return false,
                 _ => {}
             }
         }
-        // Each load gets one vector. The arithmetic consumes its inputs.
+        // Each load or broadcast gets one vector. The arithmetic consumes its inputs.
         if args.len() > VECTORS.len() + 2 || seen.contains(&false) {
             return false;
         }
