@@ -22,7 +22,7 @@ Duration : [Duration(Int)].(
   # Feeds the length's nanoseconds to the hasher, and returns the hasher.
   hash_into : (Duration, h) -> h where Hasher(h)
 
-  # Returns the length of no time at all.
+  # The length of no time at all.
   zero : Duration
   zero = Duration(Int.zero)
   expect Duration.zero.to_nanos() == 0

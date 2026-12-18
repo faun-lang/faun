@@ -1,11 +1,10 @@
 # Polymorphic list utilities that need neither tuples, records nor
-# constraints. They follow Ori's standard list: the receiver
-# comes first, so `xs.get(i)` means `get(xs, i)`.
+# constraints. The receiver comes first, so `xs.get(i)` means `get(xs, i)`.
 #
 # A lookup that can miss returns a `Result` whose error is a structural
 # tag naming the miss. A tag belongs to no module, so a caller's own
 # failures join it in one row.
-#
+
 # Every walk down a list is a loop, so a list is as long as memory allows
 # rather than as deep as a stack goes. A walk building a list is written as
 # what it returns, `[f(head), *map(tail, f)]`, and the compiler builds that
@@ -18,17 +17,16 @@ import bounds {Equatable, Ordered, Printable}
 export {List.*}
 
 List(a) : [Nil, Cons(a, List(a))].(
-  # Returns the empty list, `[]`.
+  # The empty list, `[]`.
   #
   # See also `is_empty`.
   empty : List(a)
   empty = []
   expect List.empty.is_empty()
 
-  # Returns the number of elements.
+  # Returns the number of elements in the list.
   #
-  # Takes time proportional to the list's length. See also `is_empty`, which
-  # takes constant time.
+  # See also `is_empty`.
   len : List(a) -> Nat
   len([]) -> 0
   len([_, *tail]) -> 1 + len(tail)
@@ -36,9 +34,6 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [].len() == 0
 
   # Returns whether the list has no elements.
-  #
-  # Takes constant time, where `len() == 0` takes time proportional to the
-  # list's length.
   is_empty : List(a) -> Bool
   is_empty([]) -> True
   is_empty([_, *_]) -> False
@@ -46,10 +41,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns the list with a value added at the end.
   #
-  # Takes time proportional to the list's length, since its elements are copied.
-  # Building a list by repeated appends takes quadratic time; prepend and
-  # `reverse` once instead, or build it with `map`. See also `prepend` and
-  # `concat`.
+  # See also `prepend` and `concat`.
   append : (List(a), a) -> List(a)
   append(values, value) -> concat(values, [value])
   expect [1, 2].append(3) == [1, 2, 3]
@@ -57,8 +49,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Concatenates two lists.
   #
-  # Takes time proportional to the first list's length. The second list is
-  # shared, not copied. See also `append` and `flatten`.
+  # See also `append` and `flatten`.
   concat : (List(a), List(a)) -> List(a)
   concat(left, right) -> reverse_into(reverse_into(left, []), right)
   expect [1, 2].concat([3, 4]) == [1, 2, 3, 4]
@@ -66,8 +57,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns the list with a value added at the front.
   #
-  # Takes constant time, since the list is shared, not copied. See also
-  # `append`.
+  # See also `append`.
   prepend : (List(a), a) -> List(a)
   prepend(values, value) -> [value, *values]
   expect [2, 3].prepend(1) == [1, 2, 3]
@@ -99,7 +89,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # results.
   #
   # The results are in the same order as the list. It gives what `map` followed
-  # by `flatten` gives, without building the list of lists. See also `flatten`.
+  # by `flatten` gives. See also `flatten`.
   flat_map : (List(a), a -> List(b)) -> List(b)
   flat_map(values, f) -> flat_map_into(values, f, [])
   expect [1, 2].flat_map(|n| [n, n]) == [1, 1, 2, 2]
@@ -108,8 +98,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Concatenates the lists.
   #
-  # Takes time proportional to the total number of elements. See also `flat_map`
-  # and `join`.
+  # See also `flat_map` and `join`.
   flatten : List(List(a)) -> List(a)
   flatten(lists) -> flatten_into(lists, [])
   expect [[1], [], [2, 3]].flatten() == [1, 2, 3]
@@ -119,10 +108,6 @@ List(a) : [Nil, Cons(a, List(a))].(
   #
   # An empty list gives the type's `empty`. Strings and lists are joined alike,
   # by their `concat`.
-  #
-  # Takes time proportional to the total length, since each piece is copied
-  # once, into the room a buffer keeps after its end. A list of pieces built
-  # only to be joined, as `map` builds one, is never built.
   join : (List(a), a) -> a where
     a.empty : a,
     a.concat : (a, a) -> a
@@ -228,8 +213,8 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Combines the elements from the right, starting from an initial value.
   #
-  # The function takes an element and the value so far, in that order. The list
-  # is reversed first, so it takes two walks of the list. See also `fold`.
+  # The function takes an element and the value so far, in that order. See also
+  # `fold`.
   fold_right : (List(a), b, (a, b) -> b) -> b
   fold_right(values, state, f) -> fold_back(reverse_into(values, []), state, f)
   expect ["a", "b", "c"].fold_right("", |piece, text| text.concat(piece)) == "cba"
@@ -239,7 +224,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # Returns every value a `fold` passes through, without the initial value.
   #
   # The result is as long as the list, and its last element is what `fold`
-  # returns. A running total is the usual use, which Python calls `accumulate`.
+  # returns. A running total is the usual use.
   trail : (List(a), b, (b, a) -> b) -> List(b)
   trail([], _, _) -> []
   trail([head, *tail], state, f) -> (
@@ -273,7 +258,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns whether some element equals the value.
   #
-  # Takes time proportional to the list's length. See also `any` and `find`.
+  # See also `any` and `find`.
   contains : (List(a), a) -> Bool where Equatable(a)
   contains(values, wanted) -> values.any(|value| value == wanted)
   expect ["a", "b"].contains("b")
@@ -290,8 +275,6 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [0].drop(1).sum() == 0
 
   # Returns the elements in the opposite order.
-  #
-  # Takes time proportional to the list's length.
   reverse : List(a) -> List(a)
   reverse(values) -> reverse_into(values, [])
   expect [1, 2, 3].reverse() == [3, 2, 1]
@@ -299,7 +282,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns the first element, or `Err(Empty)` when the list is empty.
   #
-  # Takes constant time. See also `last` and `get`.
+  # See also `last` and `get`.
   first : List(a) -> Result(a, [Empty])
   first([]) -> Err(Empty)
   first([head, *_]) -> Ok(head)
@@ -308,7 +291,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns the last element, or `Err(Empty)` when the list is empty.
   #
-  # Takes time proportional to the list's length. See also `first`.
+  # See also `first`.
   last : List(a) -> Result(a, [Empty])
   last([]) -> Err(Empty)
   last([*_, only]) -> Ok(only)
@@ -319,8 +302,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # Returns the element at an index, or `Err(OutOfBounds)` when the index is
   # past the end.
   #
-  # Indexes count from zero. Takes time proportional to the index. See also
-  # `first` and `set`.
+  # Indexes count from zero. See also `first` and `set`.
   get : (List(a), Nat) -> Result(a, [OutOfBounds])
   get(values, index) -> front(drop(values, index))
   expect ["a", "b"].get(1) == Ok("b")
@@ -330,12 +312,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   # Returns the list with the element at an index replaced by a value.
   #
   # An index past the end gives the list unchanged. To learn whether the index
-  # is in the list, `get` it or compare it with `len` first.
-  #
-  # Where nothing else holds the list, the compiler writes the value over the
-  # element rather than copying the elements before it, so a list threaded
-  # through repeated `set`s is not copied. See also `update`, `replace` and
-  # `swap`.
+  # is in the list, `get` it or compare it with `len` first. See also `update`,
+  # `replace` and `swap`.
   set : (List(a), Nat, a) -> List(a)
   set([], _, _) -> []
   set([_, *tail], 0, value) -> [value, *tail]
@@ -347,8 +325,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   #
   # An index past the end gives the value back, with the list unchanged. No
   # element is dropped or held twice, so an element that must not be copied,
-  # such as an open file, can be taken from a list this way. Like `set`, it does
-  # not copy a list nothing else holds. See also `set` and `swap`.
+  # such as an open file, can be taken from a list this way. See also `set` and
+  # `swap`.
   replace : (List(a), Nat, a) -> (a, List(a))
   replace([], _, value) -> (value, [])
   replace([found, *tail], 0, value) -> (found, [value, *tail])
@@ -364,8 +342,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   #
   # An index past the end, either one, gives the list unchanged, as `set` does.
   # Exchanging an element with itself gives the list unchanged too. To learn
-  # whether both indexes are in the list, `get` them first. Like `set`, it does
-  # not copy a list nothing else holds. See also `replace`.
+  # whether both indexes are in the list, `get` them first. See also `replace`.
   swap : (List(a), Nat, Nat) -> List(a)
   swap(values, i, j) -> drop(values, i) is (
     [found, *_] then drop(values, j) is (
@@ -389,9 +366,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   # An index past the end gives the list unchanged, as `set` does, and as
   # `Map.update` gives a map without the key unchanged.
   #
-  # The list is left without the element while the function runs, so an element
-  # nothing else holds is changed without being copied, as `replace` and `set`
-  # change one.
+  # No element is dropped or held twice, so an element that must not be copied,
+  # such as an open file, can be changed this way, as `replace` takes one.
   update : (List(a), Nat, a -> a) -> List(a)
   update(values, index, change) -> drop(values, index) is (
     [found, *_] then set(values, index, found).set(index, change(found))
@@ -431,18 +407,13 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect ["a", "b"].find_index(|s| s == "b") == Ok(1)
   expect ["a"].find_index(|s| s == "b") == Err(NotFound)
 
-  # Returns the number of leading elements that pass the test, found by binary
-  # search.
+  # Returns the number of leading elements that pass the test.
   #
   # The list must be partitioned: every element that passes comes before every
   # element that fails, as in a sorted list. On a list that is not, the result
   # is an index where a passing element follows failing ones. For a sorted list
   # and a test of being less than a value, it is the index at which the value
-  # would be inserted to keep the list sorted, as Python's `bisect_left` finds
-  # it.
-  #
-  # Applies the test a logarithmic number of times, but `get` takes time
-  # proportional to each index it reads.
+  # would be inserted to keep the list sorted.
   partition_point : (List(a), a -> Bool) -> Nat
   partition_point(values, test) -> partition_between(values, test, 0, values.len())
   expect [1, 3, 5, 7].partition_point(|n| n < 5) == 2
@@ -462,9 +433,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Returns the list without its first elements, up to a count.
   #
-  # A list shorter than the count gives `[]`. The rest of the list is shared,
-  # not copied, so it takes time proportional to the count. See also `take` and
-  # `split_at`.
+  # A list shorter than the count gives `[]`. See also `take` and `split_at`.
   drop : (List(a), Nat) -> List(a)
   drop(values, 0) -> values
   drop([], _) -> []
@@ -510,9 +479,6 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [].step_by(2) == [] & [].step_by(0) == []
 
   # Returns the naturals from zero up to a count, without the count.
-  #
-  # A walk that reads the result, such as `fold`, reads each element as it is
-  # made, so the list is never built.
   range : Nat -> List(Nat)
   range(count) -> range_from(0, count)
   expect List.range(4) == [0, 1, 2, 3]
@@ -555,7 +521,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # returns the final value with the results.
   #
   # The function takes the value so far and an element, and returns the next
-  # value and that element's result, so one walk can both rewrite a list and
+  # value and that element's result, so it can both rewrite a list and
   # compute something from it. See also `fold` and `trail`.
   map_accum : (List(a), s, (s, a) -> (s, b)) -> (s, List(b))
   map_accum([], state, _) -> (state, [])
@@ -650,9 +616,8 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Sorts the elements in ascending order, by their type's `cmp`.
   #
-  # The sort is stable: elements that compare equal keep their order. It is a
-  # merge sort, taking time proportional to n log n for n elements. Strings sort
-  # by byte, so capitals come before lowercase letters. See also `sort_on`.
+  # The sort is stable: elements that compare equal keep their order. Strings
+  # sort by byte, so capitals come before lowercase letters. See also `sort_on`.
   sort : List(a) -> List(a) where Ordered(a)
   sort(values) -> sort_on(values, |value| value)
   expect [3, 1, 2].sort() == [1, 2, 3]
@@ -661,9 +626,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Sorts the elements by a key, ascending. Ties keep their order.
   #
-  # A key wrapped in `Reverse` sorts in descending order. A key may be computed
-  # more than once for an element, so a costly key may be worth computing once
-  # with `map` first.
+  # A key wrapped in `Reverse` sorts in descending order.
   sort_on : (List(a), a -> k) -> List(a) where Ordered(k)
   sort_on(values, key) -> merge_sort(values, key)
   expect ["kiwi", "fig", "banana"].sort_on(.len()) == ["fig", "kiwi", "banana"]

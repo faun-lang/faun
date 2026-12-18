@@ -1,5 +1,7 @@
-# Unary naturals and the small arithmetic kernel used by the bootstrap
-# standard library.
+# Natural numbers: zero and every whole number above it, without bound.
+
+# Written as unary naturals, the small arithmetic kernel the bootstrap
+# standard library uses.
 
 import hasher {Hasher}
 
@@ -135,12 +137,11 @@ Nat : [Zero, Succ(Nat)].(
 
   # Raises the natural to a power.
   #
-  # Any natural to the power 0 is 1, `0.pow(0)` included. The base is squared as
-  # the exponent halves, so it takes as many steps as the exponent has bits; the
-  # compiler recognizes the walk. In `base.pow(exponent) % modulus`, a power
-  # used only by the remainder in the same block is reduced after every
-  # multiplication, without building the full power.
+  # Any natural to the power 0 is 1, `0.pow(0)` included.
   pow : (Nat, Nat) -> Nat
+  # The base is squared as the exponent halves, and the compiler recognizes
+  # the walk. In `base.pow(exponent) % modulus`, a power used only by the
+  # remainder in the same block is reduced after every multiplication.
   pow(base, exponent) -> pow_into(base, exponent, 1)
   expect 2.pow(10) == 1024
   expect 0.pow(0) == 1
@@ -154,12 +155,10 @@ Nat : [Zero, Succ(Nat)].(
   expect 3.times(1, |n| n * 2) == 8
   expect 0.times("a", |t| t.concat("b")) == "a"
 
-  # Compares two naturals in one comparison.
-  #
-  # The compiler recognizes it as instructions rather than a walk down both
-  # counts. `equals` is its `Eq`, which the compiler also returns as one
-  # comparison.
+  # Compares two naturals.
   cmp : (Nat, Nat) -> Order
+  # The compiler recognizes it as instructions rather than a walk down both
+  # counts, and `equals`, its `Eq`, as one comparison.
   cmp(a, b) -> nat_order(nat_below(a, b), nat_same(a, b))
   expect 3.cmp(5) == Lt
   expect 5.cmp(5) == Eq
@@ -181,10 +180,10 @@ Nat : [Zero, Succ(Nat)].(
   # Computes the bitwise and of two naturals, setting each bit that both have.
   #
   # Written `&`, which binds more loosely than `==`, so write `(a & b) == c`.
+  and : (Nat, Nat) -> Nat
   # The walk continues only while both have bits left. The compiler recognizes
   # it, as it does `or` and `xor`, and evaluates each as one instruction on a
   # word, or a digit at a time past one.
-  and : (Nat, Nat) -> Nat
   and(a, b) -> and_bits(a, b, 1, 0)
   expect (12 & 10) == 8
 
@@ -265,10 +264,10 @@ Nat : [Zero, Succ(Nat)].(
   # Returns the greatest common divisor, the largest natural dividing both.
   #
   # Every natural divides zero, so a natural and zero give the natural, and the
-  # result is zero only where both are zero. It is Euclid's algorithm, each step
-  # one remainder, which is one instruction where both fit a word and a digit at
-  # a time past one.
+  # result is zero only where both are zero.
   gcd : (Nat, Nat) -> Nat
+  # Euclid's algorithm, each step one remainder, which is one instruction
+  # where both fit a word and a digit at a time past one.
   gcd(a, 0) -> a
   gcd(a, b) -> gcd(b, a % b)
   expect Nat.gcd(12, 18) == 6
