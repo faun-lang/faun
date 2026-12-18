@@ -245,3 +245,42 @@ fn search_result(
     super::validate(&p).unwrap();
     returned(&p, word_bits)
 }
+
+/// A copy of a count known exactly, written out as loops: what they count
+/// is a word, not the count, which a later pass would read as always it.
+#[test]
+fn counts_a_copy_of_a_known_count_in_words() {
+    use super::block::{Block, BlockKind, Overlap};
+    use super::{Class, Width};
+
+    let exactly = Class::Bounded(barb::Bounds::at(5));
+    let (mut program, main) = Program::new("main");
+    let bytes = program.global(&[1, 2, 3, 4, 5, 0, 0, 0, 0, 0]);
+    program.define(main, |b, _| {
+        let start = b.address_of(bytes);
+        let five = b.constant(Class::Word, 5);
+        let from = b.convert(Class::Word, start);
+        let to = b.binary(super::Binary::Add, from, five);
+        let to = b.convert(Class::Address, to);
+        let count = b.constant(exactly, 5);
+        b.block(
+            Block::new(BlockKind::Copy(Overlap::DisjointShort)),
+            &[start, to, count],
+        );
+        let last = b.load(Width::Byte, to, super::Offset::Bytes(4));
+        b.ret(&[last]);
+    });
+    for words in [
+        Words::Anywhere { word_bits: 64 },
+        Words::Aligned { word_bits: 64 },
+    ] {
+        let expanded = expand_blocks(&program, Native::Nothing, words);
+        super::validate(&expanded).unwrap();
+        let counted = (0..expanded.values_count())
+            .map(super::ValueId::at)
+            .filter(|&value| expanded.class(value) == exactly)
+            .count();
+        assert_eq!(counted, 1, "only the count is of its class");
+        assert_eq!(returned(&expanded, 64), BigUint::from(5_u8));
+    }
+}
