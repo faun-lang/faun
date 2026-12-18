@@ -3,7 +3,9 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use faun_machine::ir::{Binary, Class, Direction, FunctionId, Offset, Program, Relation, Width};
+use faun_machine::ir::{
+    Binary, Builder, Class, Direction, FunctionId, Offset, Program, Relation, ValueId, Width,
+};
 use faun_machine::targets::Target;
 
 use crate::{Mos6502Sim65, T0, T1};
@@ -145,6 +147,81 @@ fn joins_two_bytes_as_a_pair() {
     let wider = joined(byte, Class::fixed(9), &[(0x34, 0x12), (0xFF, 0x80)]);
     assert!(!copied(&wider), "a wider high part is shifted");
     assert_eq!(shared::status(&wider), 0);
+}
+
+/// How many of `cases` adding `x` to whether it is in `64..192`, as the
+/// choice `if x < 64 then 0 else if x < 192 then inside else 0`, gets
+/// wrong.
+fn banded(inside: u64, cases: &[u64]) -> Program {
+    let byte = Class::fixed(8);
+    let (mut program, main) = Program::new("main");
+    let check = program.declare("banded", &[byte, Class::Word], &[Class::Word]);
+    program.define(check, |b, args| {
+        let x = args[0];
+        let chosen = band_choice(b, x, inside);
+        let sum = b.binary_at(Class::fixed(9), Binary::Add, x, chosen);
+        let equal = b.compare(Relation::Equal, sum, args[1]);
+        b.ret(&[equal]);
+    });
+    program.define(main, |b, _| {
+        let mut passed = b.constant(Class::Word, 0);
+        for &x in cases {
+            let within = if (64..192).contains(&x) { inside } else { 0 };
+            let args = [b.constant(byte, x), b.constant(Class::Word, x + within)];
+            let equal = b.call_one(check, &args);
+            passed = b.binary(Binary::Add, passed, equal);
+        }
+        let count = b.constant(Class::Word, u64::try_from(cases.len()).expect("a few"));
+        let failures = b.binary(Binary::Sub, count, passed);
+        b.ret(&[failures]);
+    });
+    program
+}
+
+/// `if x < 64 then 0 else if x < 192 then inside else 0`.
+fn band_choice(b: &mut Builder, x: ValueId, inside: u64) -> ValueId {
+    let (byte, two) = (Class::fixed(8), Class::fixed(2));
+    let low = b.constant(byte, 64);
+    let below = b.compare(Relation::Less, x, low);
+    let leaf = |b: &mut Builder, number: u64| {
+        let number = b.constant(two, number);
+        b.yield_(&[number]);
+    };
+    b.if_(
+        below,
+        &[two],
+        |b| leaf(b, 0),
+        |b| {
+            let high = b.constant(byte, 192);
+            let within = b.compare(Relation::Less, x, high);
+            let inner = b.if_(within, &[two], |b| leaf(b, inside), |b| leaf(b, 0));
+            b.yield_(&inner);
+        },
+    )[0]
+}
+
+/// How many times `program` writes zero where it writes `number`.
+fn zeros_beside(program: &Program, number: u8) -> usize {
+    let code = code(program);
+    let written = |value: u8| {
+        code.windows(4)
+            .filter(move |bytes| bytes[..3] == [0xA9, value, 0x85])
+            .map(|bytes| bytes[3])
+    };
+    let place = written(number).next().expect("the number written");
+    written(0).filter(|&at| at == place).count()
+}
+
+#[test]
+fn writes_each_bit_of_a_nested_choice_once() {
+    let cases = [0, 63, 64, 100, 191, 192, 255];
+    let bits = banded(1, &cases);
+    assert_eq!(zeros_beside(&bits, 1), 1, "the zero arms share one write");
+    assert_eq!(shared::status(&bits), 0);
+    // A choice of zero or two writes each arm's number in the arm.
+    let twos = banded(2, &cases);
+    assert_eq!(zeros_beside(&twos, 2), 2);
+    assert_eq!(shared::status(&twos), 0);
 }
 
 #[test]

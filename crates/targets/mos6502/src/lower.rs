@@ -358,6 +358,17 @@ struct LoopTest {
     continue_branch: BranchArm,
 }
 
+/// Branches written to jump where what reads their result would.
+#[derive(Clone, Default)]
+struct Jumps {
+    planned: Option<PlannedJumps>,
+    threaded: Option<Jumped>,
+    jumped_result: Option<ValueId>,
+    /// A nested choice of zero or one, whose arms jump to the one place
+    /// each number is written, and the value written there.
+    shared_leaves: Option<(ValueId, BranchTargets)>,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct BranchTargets {
     zero: super::asm::Label,
@@ -1067,9 +1078,7 @@ struct Lowering<'a> {
     loops: Vec<OpenLoop>,
     /// An absent label means the arm falls into its continuation.
     ifs: Vec<OpenIf>,
-    planned_jumps: Option<PlannedJumps>,
-    threaded: Option<Jumped>,
-    jumped_result: Option<ValueId>,
+    jumps: Jumps,
     /// These upper bounds are path-local, set by enclosing comparisons.
     bounds: Vec<Bound>,
     reserves: Vec<Option<u16>>,
@@ -1134,9 +1143,7 @@ impl<'a> Lowering<'a> {
             starts: Vec::new(),
             loops: Vec::new(),
             ifs: Vec::new(),
-            planned_jumps: None,
-            threaded: None,
-            jumped_result: None,
+            jumps: Jumps::default(),
             bounds: Vec::new(),
             reserves: Vec::new(),
             overflow: None,
@@ -3176,7 +3183,8 @@ impl Lowering<'_> {
             let after = order[at + 1..].iter().map(|&later| steps[later]);
             let jumped = self.plan_jumps(region, op, results, after);
             self.instruction(op, results);
-            self.jumped_result = jumped.or(self.jumped_result);
+            self.write_shared_leaves(results);
+            self.jumps.jumped_result = jumped.or(self.jumps.jumped_result);
             self.release_last_reads(region, op, results);
         }
     }
@@ -3228,8 +3236,101 @@ impl Lowering<'_> {
                 None
             }
             None => self.plan_jumps_through(region, result),
-            Some(_) => None,
+            Some(_) => {
+                self.plan_shared_leaves(op, result);
+                None
+            }
         }
+    }
+
+    /// A choice of zero or one made by branches inside branches writes each
+    /// number in every arm that ends with it, and each arm then jumps past
+    /// the others. Where every arm, however deep, ends with zero or one,
+    /// each instead jumps to the one place its number is written.
+    fn plan_shared_leaves(&mut self, op: &Op, result: ValueId) {
+        let &Op::If {
+            then_region,
+            else_region,
+            ..
+        } = op
+        else {
+            return;
+        };
+        let mut nested = false;
+        let leaves = [then_region, else_region]
+            .into_iter()
+            .all(|arm| self.ends_in_bits(arm, &mut nested));
+        if !leaves || !nested || !matches!(self.source[result.index()], Source::Home(_)) {
+            return;
+        }
+        let targets = self.branch_targets();
+        self.jumps.planned = Some(PlannedJumps {
+            into: targets,
+            next: None,
+        });
+        self.jumps.shared_leaves = Some((result, targets));
+    }
+
+    /// Whether every way out of `region` yields zero or one, noting in
+    /// `nested` whether one does so through a branch of its own.
+    fn ends_in_bits(&self, region: RegionId, nested: &mut bool) -> bool {
+        let program = self.program;
+        let Some(exit) = program.region(region).terminator else {
+            return false;
+        };
+        let &[value] = program.values(exit.values) else {
+            return false;
+        };
+        if exit.exit != Exit::Yield {
+            return false;
+        }
+        if let Some(number) = self.constant(value) {
+            return number <= 1;
+        }
+        let Some((
+            &Op::If {
+                then_region,
+                else_region,
+                ..
+            },
+            _,
+        )) = program
+            .walk(region)
+            .last()
+            .filter(|(_, results)| *results == [value])
+        else {
+            return false;
+        };
+        *nested = true;
+        self.ends_in_bits(then_region, nested) && self.ends_in_bits(else_region, nested)
+    }
+
+    /// Write the number each of a nested choice's arms jumped to write.
+    fn write_shared_leaves(&mut self, results: &[ValueId]) {
+        let Some((result, BranchTargets { zero, nonzero })) = self
+            .jumps
+            .shared_leaves
+            .take_if(|(chosen, _)| results == [*chosen])
+        else {
+            return;
+        };
+        let dest = self.dest(result);
+        let end = self.asm.label();
+        let order = if self.asm.jumps_to() == Some(nonzero) {
+            [(nonzero, 1), (zero, 0)]
+        } else {
+            [(zero, 0), (nonzero, 1)]
+        };
+        for (at, (start, number)) in order.into_iter().enumerate() {
+            self.asm.bind(start);
+            self.asm.lda_imm(number);
+            self.asm.sta_zp(dest);
+            if at == 0 {
+                self.asm.jmp(end);
+            }
+        }
+        self.asm.bind(end);
+        self.commit(result, dest);
     }
 
     fn plan_jumps_through(&mut self, region: RegionId, result: ValueId) -> Option<ValueId> {
@@ -3245,7 +3346,7 @@ impl Lowering<'_> {
             return None;
         };
         yields.then(|| {
-            self.planned_jumps = Some(PlannedJumps {
+            self.jumps.planned = Some(PlannedJumps {
                 into: targets,
                 next: None,
             });
@@ -3254,7 +3355,7 @@ impl Lowering<'_> {
     }
 
     const fn plan_read_by(&mut self, value: ValueId, into: BranchTargets, arms: BranchTargets) {
-        self.planned_jumps = Some(PlannedJumps {
+        self.jumps.planned = Some(PlannedJumps {
             into,
             next: Some(Jumped {
                 value,
@@ -3476,7 +3577,7 @@ impl Lowering<'_> {
         else_region: RegionId,
         results: &[ValueId],
     ) {
-        let planned_jumps = self.planned_jumps.take();
+        let planned_jumps = self.jumps.planned.take();
         let into = planned_jumps.map(|planned| planned.into);
         self.arms(condition, [then_region, else_region], results, into);
         if let Some(PlannedJumps {
@@ -3484,8 +3585,17 @@ impl Lowering<'_> {
             ..
         }) = planned_jumps
         {
-            self.threaded = Some(threaded);
+            self.jumps.threaded = Some(threaded);
         }
+    }
+
+    /// Where the arms of a branch on `condition` start, if a branch
+    /// before it was written to jump into them.
+    fn threaded_into(&mut self, condition: ValueId) -> Option<BranchTargets> {
+        self.jumps
+            .threaded
+            .take_if(|jumped| jumped.value == condition)
+            .map(|Jumped { targets, .. }| targets)
     }
 
     fn arms(
@@ -3503,9 +3613,7 @@ impl Lowering<'_> {
             falls(self.yields(then_region)),
             falls(self.yields(else_region)),
         );
-        if let Some(Jumped { targets, .. }) =
-            self.threaded.take_if(|jumped| jumped.value == condition)
-        {
+        if let Some(targets) = self.threaded_into(condition) {
             // A comparison waiting for this branch is never written, so it
             // reads nothing.
             self.dead_at_branch.clear();
@@ -5161,7 +5269,7 @@ impl Lowering<'_> {
     /// An arm whose last branch already jumped for it has already left.
     fn yield_by_jumping(&mut self, value: ValueId, targets: BranchTargets) {
         let BranchTargets { zero, nonzero } = targets;
-        if self.jumped_result.take() == Some(value) {
+        if self.jumps.jumped_result.take() == Some(value) {
             return;
         }
         match self.constant(value) {
