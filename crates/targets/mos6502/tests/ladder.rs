@@ -360,9 +360,10 @@ main!(host) -> (
 
 /// Rung 12: update a field of a small record.
 ///
-/// By hand: 13 cycles and 12 bytes. Faun: 65 and 59, 5 times the cycles and
+/// By hand: 13 cycles and 12 bytes. Faun: 59 and 55, 5 times the cycles and
 /// 5 times the bytes. The main cost: as rung 2, for four elements; the
-/// update itself is a few cycles.
+/// difference and one field of the sum are taken where they lie, `sbc
+/// (pointer),y` and `eor (pointer),y`, before the record is released.
 #[test]
 fn update_a_record() {
     rung(
@@ -385,8 +386,8 @@ main!(host) -> (
 ",
         &[10, 20, 100, 30],
         88,
-        65,
         59,
+        55,
     );
 }
 

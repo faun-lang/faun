@@ -2614,3 +2614,36 @@ fn releases_after_a_sum_of_what_was_read() {
 fn releases_before_a_product() {
     assert!(super::late_releases(&read_then_released(Binary::Mul)).is_none());
 }
+
+/// A release waits past a difference that cannot fall below zero, and over
+/// a conversion that reads nothing from the memory, to the last
+/// instruction that reads what was read from it for the last time.
+#[test]
+fn releases_after_a_difference_and_what_follows_it() {
+    let (mut p, main) = test_support::program("main");
+    let release = p.declare("nat.release", &[Class::Address], &[]);
+    p.define(release, |b, _| b.ret(&[]));
+    p.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let table = b.data(&[40, 21, 7]);
+        let at = b.address_of(table);
+        let left = b.load_as(super::Width::Byte, at, super::Offset::Bytes(0), byte);
+        let right = b.load_as(super::Width::Byte, at, super::Offset::Bytes(1), byte);
+        let other = b.load_as(super::Width::Byte, at, super::Offset::Bytes(2), byte);
+        b.call(release, &[at]);
+        let above = Class::Bounded(Bounds {
+            low: 256,
+            high: Some(511),
+        });
+        let high = b.constant(Class::fixed(9), 256);
+        let whole = b.binary_at(above, Binary::Add, left, high);
+        let difference = b.binary_at(Class::fixed(9), Binary::Monus, whole, right);
+        let low = b.convert(byte, difference);
+        let mixed = b.binary_at(byte, Binary::Xor, low, other);
+        b.ret(&[mixed]);
+    });
+    let late = super::late_releases(&p).expect("a release that waits");
+    assert_eq!(returns(&late), BigUint::from(0x13_u32 ^ 0x07));
+    // The constant 256 comes before the release too.
+    assert_eq!(released_at(&late), released_at(&p) + 5);
+}

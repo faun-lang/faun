@@ -3147,6 +3147,10 @@ impl Lowering<'_> {
         result: ValueId,
     ) -> bool {
         let other = if right == read { left } else { right };
+        let binary = match binary {
+            Binary::Monus if !self.may_borrow(left, right) => Binary::Sub,
+            binary => binary,
+        };
         left != right
             && (right == read || binary != Binary::Sub)
             && matches!(
@@ -3206,7 +3210,8 @@ impl Lowering<'_> {
     /// would be the next one's. And nothing between reads what another
     /// instruction between works out, so the address is kept only past a
     /// few instructions independent of each other, not a computation that
-    /// needs places of its own.
+    /// needs places of its own, unless something after the reader reads
+    /// the address too.
     fn fetched_by(
         &self,
         steps: &[(&Op, &[ValueId])],
@@ -3217,7 +3222,8 @@ impl Lowering<'_> {
         let program = self.program;
         let parts = summed_from(steps, address);
         let mut between: Vec<ValueId> = Vec::new();
-        for &(op, results) in &steps[index + 1..] {
+        let mut worked_out = false;
+        for (at, &(op, results)) in steps.iter().enumerate().skip(index + 1) {
             if let Op::Binary {
                 op: binary,
                 left,
@@ -3225,7 +3231,13 @@ impl Lowering<'_> {
             } = *op
                 && (left == read || right == read)
             {
-                return self.takes_in_place(binary, (left, right), read, results[0]);
+                // The address is kept to the reader. That costs nothing
+                // where something later reads it anyway.
+                return (!worked_out
+                    || steps[at + 1..]
+                        .iter()
+                        .any(|&(later, _)| op_reads(program, later, address)))
+                    && self.takes_in_place(binary, (left, right), read, results[0]);
             }
             if op_reads(program, op, read)
                 || matches!(
@@ -3234,10 +3246,10 @@ impl Lowering<'_> {
                 )
                 || (!matches!(op, Op::Load { .. })
                     && program.operands(op).any(|value| parts.contains(&value)))
-                || program.operands(op).any(|value| between.contains(&value))
             {
                 return false;
             }
+            worked_out |= program.operands(op).any(|value| between.contains(&value));
             if !matches!(op, Op::Constant { .. } | Op::AddressOf(_)) {
                 between.extend_from_slice(results);
             }
@@ -5703,7 +5715,16 @@ impl Lowering<'_> {
                 op: Binary::Monus,
                 left,
                 right,
-            } => self.monus(*left, *right, results[0]),
+            } => {
+                // A difference that cannot borrow reads a byte where it
+                // lies as a subtraction does.
+                if !self.may_borrow(*left, *right)
+                    && self.fetch_into(Binary::Sub, *left, *right, results[0])
+                {
+                    return;
+                }
+                self.monus(*left, *right, results[0]);
+            }
             Op::Binary { op, left, right } => {
                 if matches!(
                     self.deferred[results[0].index()],
