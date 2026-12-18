@@ -269,7 +269,7 @@ expect [0, 1, 2, 3, 50, 1000].all(|n| inflate(compress(text(n))) == Ok(text(n)))
 main! : Host => []
 main!(host) -> (
   args = host.args!()
-  size = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(1000)
+  size = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
   host.println!(report(size))
   host.exit!(0)
 )

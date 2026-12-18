@@ -8,7 +8,7 @@ use faun_machine::ir::Binary;
 const BELOW_ZERO: &str = "
     main!(host) -> (
       args = host.args!()
-      n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+      n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
       x = F32.of_bits(U32.wrap(n))
       host.exit!(if x.cmp(0.0) == Lt then 13 else 17)
     )
@@ -76,7 +76,7 @@ fn unordered_float_comparison_does_not_use_the_total_order_interval() {
 fn variable_float_less_compares_nonnegative_patterns_without_constructing_ranks() {
     let source = BELOW_ZERO.replace(
         "host.exit!(if x.cmp(0.0)",
-        "m = Str.from_ascii(args.get(2).ok_or([])).and_then(Nat.from_str).ok_or(0)
+        "m = Nat.from_utf8(args.get(2).ok_or([])).ok_or(0)
       y = F32.of_bits(U32.wrap(m))
       host.exit!(if x.cmp(y)",
     );
@@ -287,7 +287,7 @@ fn compares_bounded_float_elements_directly_unless_the_divisor_can_be_zero() {
 const CLAMPS: &str = "
     main!(host) -> (
       args = host.args!()
-      n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+      n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
       x = F32.of_bits(U32.wrap(n))
       a = x.max(0.0).min(255.0)
       b = (x + 1.0).max(0.0).min(255.0)

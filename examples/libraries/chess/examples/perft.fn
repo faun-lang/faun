@@ -16,7 +16,7 @@ import chess {Position, divide}
 # The lines to print for the program's arguments, its own name first.
 report : List(List(U8)) -> Result(Str, _)
 report(args) -> (
-  depth = Str.from_ascii(args.get(1).ok_or("1".to_utf8())).and_then(Nat.from_str)?
+  depth = Nat.from_utf8(args.get(1).ok_or("1".to_utf8()))?
   parts = args.drop(2).try_map(Str.from_utf8)?
   fen = parts.join(" ")
   position = if fen.is_empty() then Position.start else Position.from_fen(fen)?
