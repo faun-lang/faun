@@ -79,7 +79,7 @@ main!(host) -> host.exit!(42)
 
 /// Rung 2: add two bytes.
 ///
-/// By hand: 7 cycles and 8 bytes. Faun: 192 and 225, 27 times the cycles
+/// By hand: 7 cycles and 8 bytes. Faun: 191 and 225, 27 times the cycles
 /// and 28 times the bytes. The main cost: the read's count is decided on
 /// where the read returns, without building the `Result` or `Chunk`, but it
 /// is clamped, tested for an error and for zero, and becomes a list's
@@ -106,7 +106,7 @@ main!(host) -> (
 ",
         &[200, 100],
         44,
-        192,
+        191,
         225,
     );
 }
@@ -146,7 +146,7 @@ main!(host) -> (
 
 /// Rung 4: compare and branch, the larger of two bytes.
 ///
-/// By hand: 10 cycles and 11 bytes. Faun: 195 and 233, 20 times the cycles
+/// By hand: 10 cycles and 11 bytes. Faun: 194 and 233, 19 times the cycles
 /// and 21 times the bytes. The main cost: as rung 2; the comparison itself
 /// is a few cycles.
 #[test]
@@ -169,7 +169,7 @@ main!(host) -> (
 ",
         &[7, 9],
         9,
-        195,
+        194,
         233,
     );
 }
@@ -293,7 +293,7 @@ main!(host) -> (
 
 /// Rung 9: multiply two bytes to a 16-bit product.
 ///
-/// By hand: 109 cycles and 73 bytes. Faun: 776 and 282, 7 times the cycles
+/// By hand: 109 cycles and 73 bytes. Faun: 775 and 282, 7 times the cycles
 /// and 4 times the bytes. The main cost: a 16-bit shift-and-add multiply in
 /// zero-page pairs, where the hand version unrolls an 8-bit one in `A`, and
 /// the read of rung 2.
@@ -320,7 +320,7 @@ main!(host) -> (
 ",
         &[0xB7, 0x5D],
         57,
-        776,
+        775,
         282,
     );
 }
@@ -360,7 +360,7 @@ main!(host) -> (
 
 /// Rung 11: decode a byte to a tag and match on it.
 ///
-/// By hand: 18 cycles and 34 bytes. Faun: 271 and 334, 15 times the cycles
+/// By hand: 18 cycles and 34 bytes. Faun: 270 and 334, 15 times the cycles
 /// and 10 times the bytes. The main cost: as rung 2; the match itself is a
 /// few compares.
 #[test]
@@ -397,7 +397,7 @@ main!(host) -> (
 ",
         &[3, 30, 12],
         30,
-        271,
+        270,
         334,
     );
 }
@@ -513,7 +513,7 @@ main!(host) -> (
 
 /// Rung 15: count the bytes above the first with a lambda that captures it.
 ///
-/// By hand: 1249 cycles and 24 bytes. Faun: 11438 and 315, 9 times the
+/// By hand: 1249 cycles and 24 bytes. Faun: 11437 and 315, 9 times the
 /// cycles and 13 times the bytes. The main cost: 114 cycles a byte against
 /// 12.5: the lambda is inlined, `byte > limit` is one comparison, and the
 /// loop is rung 6's.
@@ -537,7 +537,7 @@ main!(host) -> (
 ",
         &above(99),
         47,
-        11_438,
+        11_437,
         315,
     );
 }

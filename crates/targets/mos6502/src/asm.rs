@@ -1025,6 +1025,7 @@ impl Assembler {
         self.settle()
             .unwrap_or_else(|end| panic!("an image within 64 KiB, not ending at {end:#x}"))
             .bytes()
+            .0
     }
 
     /// Settles every width, which fixes how large the image is wherever its
@@ -1254,7 +1255,9 @@ impl Assembler {
 
     /// Reorders the image's runs so fewer branches cross a page; see
     /// [`crate::place`].
-    fn place_runs(&mut self, layout: Layout) -> Layout {
+    /// Also returns where the image is entered, the first instruction's
+    /// offset.
+    fn place_runs(&mut self, layout: Layout) -> (Layout, usize) {
         let at = layout.offsets();
         let origin = usize::from(self.origin);
         let crosses = self
@@ -1264,7 +1267,7 @@ impl Assembler {
                 at[high] - at[low] < 0x100 && (origin + at[low]) >> 8 != (origin + at[high]) >> 8
             });
         if !crosses {
-            return layout;
+            return (layout, 0);
         }
         let insts = self.code.insts();
         let branches: Vec<(usize, usize)> = (0..insts.len())
@@ -1273,24 +1276,25 @@ impl Assembler {
                 _ => None,
             })
             .collect();
-        let Some((ranges, joined, first)) = self.runs(&branches) else {
-            return layout;
+        let Some((ranges, joined)) = self.runs(&branches) else {
+            return (layout, 0);
         };
         let (ranges, runs, joined) =
             merge_straight(&ranges, self.measure(&layout, &ranges), &joined);
-        let movable: Vec<bool> = ranges.iter().map(|range| range.start >= first).collect();
-        let placed_at = place::place(usize::from(self.origin), &runs, &movable, &joined);
+        let placed_at = place::place(usize::from(self.origin), &runs, &joined);
         // Most images have no branch to move, and keep the layout measured.
         if ranges
             .iter()
             .zip(&placed_at)
             .all(|(range, &placed)| at[range.start] == placed)
         {
-            return layout;
+            return (layout, 0);
         }
+        let entry = placed_at[0];
         let mut order: Vec<(usize, Range<usize>)> = placed_at.into_iter().zip(ranges).collect();
         order.sort_by_key(|(placed, range)| (*placed, range.start));
-        self.lay_out(&layout, &order).unwrap_or(layout)
+        self.lay_out(&layout, &order)
+            .map_or((layout, 0), |placed| (placed, entry))
     }
 
     /// Each run's size and the branches within it, from where it starts.
@@ -1370,12 +1374,11 @@ impl Assembler {
             .collect()
     }
 
-    /// The runs nothing falls into, in written order, whether each is joined
-    /// to the one before as the next piece of a function, and where the
-    /// functions that may move begin. `None` when the code's end falls out,
-    /// so nothing may follow it. `branches` holds each branch's position and
-    /// its target's.
-    fn runs(&self, branches: &[(usize, usize)]) -> Option<(Vec<Range<usize>>, Vec<bool>, usize)> {
+    /// The runs nothing falls into, in written order, and whether each is
+    /// joined to the one before as the next piece of a function. `None` when
+    /// the code's end falls out, so nothing may follow it. `branches` holds
+    /// each branch's position and its target's.
+    fn runs(&self, branches: &[(usize, usize)]) -> Option<(Vec<Range<usize>>, Vec<bool>)> {
         let insts = self.code.insts();
         let count = insts.len();
         if count == 0 || falls(insts[count - 1]) {
@@ -1411,7 +1414,7 @@ impl Assembler {
         }
         bounds.push(count);
         let ranges = bounds.windows(2).map(|pair| pair[0]..pair[1]).collect();
-        Some((ranges, joined, starts.first().copied().unwrap_or(count)))
+        Some((ranges, joined))
     }
 
     fn settle_widths(&self) -> Layout {
@@ -1781,16 +1784,17 @@ impl Settled {
         self.layout.offsets().last().copied().unwrap_or(0)
     }
 
-    /// The image, with its runs placed so that no loop crosses a page.
-    pub(crate) fn bytes(self) -> Vec<u8> {
+    /// The image, with its runs placed so that fewer branches cross a page,
+    /// and the offset in it where it is entered.
+    pub(crate) fn bytes(self) -> (Vec<u8>, usize) {
         let Self { mut asm, layout } = self;
-        let layout = asm.place_runs(layout);
+        let (layout, entry) = asm.place_runs(layout);
         let at = layout.offsets();
         let mut bytes = Vec::with_capacity(at.last().copied().unwrap_or(0));
         for (id, inst) in asm.code.insts().iter().enumerate() {
             asm.write(*inst, id, &layout, &mut bytes);
         }
-        bytes
+        (bytes, entry)
     }
 }
 
