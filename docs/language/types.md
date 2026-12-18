@@ -225,10 +225,10 @@ to be equal, and `[]` equals only itself. So a helper that reads an
 argument or exits, and returns a `Nat`, could not be written.
 
 The rule is one-way, so no value is passed out as a `[]`, and no value of
-another type is passed where a `[]` is expected. It applies only at joins
-because an effect is written on a line of its own, never as an argument or
-an operand. A branch, an arm, a `return` and a whole body are the only
-places a call that never returns can be.
+another type is passed where a `[]` is expected. It applies only at joins,
+the branch, arm, `return` or whole body where a call that never returns
+ends a path. As an argument or an operand such a call is a `[]` like any
+other value, and fits only a parameter whose type is a variable or `[]`.
 
 The cost is one rule in the checker, applied where it already unifies
 paths, at 2–4% of checking time.

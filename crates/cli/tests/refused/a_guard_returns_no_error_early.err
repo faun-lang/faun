@@ -4,4 +4,5 @@ error: this guard cannot return early with `?`
 2 | f(n) if n.inspect().to_nat()? > 1 then 1
   |         ^^^^^^^^^^^^^^^^^^^^^
   |
+  = note: a guard runs only where the patterns before it match
   = help: match the `Result` in the clause's body

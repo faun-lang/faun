@@ -23,10 +23,6 @@ pub(super) enum EffectError {
         by: EffectUse,
         code: PureCode,
     },
-    NestedCall {
-        effect: String,
-        nesting: Nesting,
-    },
 }
 
 #[derive(Clone, Copy)]
@@ -39,12 +35,6 @@ pub(super) enum PureCode {
     Function(String),
     Value(String),
     Lambda,
-}
-
-pub(super) enum Nesting {
-    Expression,
-    /// The call is on a line of a block that is inside an expression.
-    Block,
 }
 
 impl From<EffectError> for Unplaced {
@@ -62,21 +52,9 @@ impl From<EffectError> for Unplaced {
             }
             E::EffectAsValue { effect } => {
                 Self::from(format!("`{effect}` is an effect, not a value"))
-                    .help(format!("call it on its own line: `{effect}(…)`"))
+                    .help(format!("call it: `{effect}(…)`"))
             }
             E::InPureCode { effect, by, code } => in_pure_code(&effect, by, &code),
-            E::NestedCall { effect, nesting } => {
-                let error = Self::from(format!("effect `{effect}` needs its own line"));
-                match nesting {
-                    Nesting::Expression => error
-                        .label("this call is inside an expression")
-                        .help("bind the result on its own line and use that name here"),
-                    Nesting::Block => error
-                        .label("this call is in a block inside an expression")
-                        .note("an expression can skip a block, as on the right of `&` or `|`")
-                        .help("move this line above the one that contains the block"),
-                }
-            }
         }
     }
 }

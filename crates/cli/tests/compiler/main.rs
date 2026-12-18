@@ -8,6 +8,7 @@ mod checked_lengths;
 mod common_prefixes;
 mod constants;
 mod counted_room;
+mod effect_order;
 mod element_layout;
 mod erased_wrappers;
 mod filled_repeats;
