@@ -43,7 +43,7 @@ const BLOCK_CLOBBERS: [Reg; 8] = [
 ];
 
 /// Where a copy or a fill takes each operand, as `rep movsb` and `rep
-/// stosb` read them.
+/// stosb` read them, and where a search takes its own.
 fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
     let Immediate::Block(block) = immediate else {
         return None;
@@ -51,9 +51,16 @@ fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
     let registers = match block.kind {
         BlockKind::Copy(_) => [Reg::Rsi, Reg::Rdi, Reg::Rcx],
         BlockKind::Fill => [Reg::Rdi, Reg::Rcx, Reg::Rax],
-        BlockKind::Difference | BlockKind::Equal | BlockKind::Find(_) => return None,
+        BlockKind::Find(_) => [Reg::Rdi, Reg::Rsi, Reg::Rdx],
+        BlockKind::Difference | BlockKind::Equal => return None,
     };
     registers.get(use_at).copied()
+}
+
+/// A search leaves its operands as they were and writes only its result
+/// and [`crate::blocks::FIND_SCRATCH`].
+const fn is_search(immediate: Immediate) -> bool {
+    matches!(immediate, Immediate::Block(block) if matches!(block.kind, BlockKind::Find(_)))
 }
 
 const VECTORS: [Reg; 10] = [
@@ -364,6 +371,10 @@ const SCALARS: RegSet = RegSet(0xFFFF_FFFF);
 /// Where the registers may place an instruction's operands.
 trait Placed {
     fn can_place_result_anywhere(self) -> bool;
+    /// The registers it overwrites besides its result.
+    fn clobbers(self) -> RegSet;
+    /// The registers its expansion writes while it still reads its operands.
+    fn scratch(self) -> RegSet;
     fn operand_spec(self, at: usize) -> Option<OperandSpec>;
     fn allowed(self, role: Role, use_at: usize) -> RegSet;
 }
@@ -376,6 +387,22 @@ impl Placed for Inst {
         self.opcode == Opcode::Add && matches!(self.immediate, Immediate::Bits(bits) if bits > 32)
     }
 
+    fn clobbers(self) -> RegSet {
+        if self.opcode == Opcode::Block && is_search(self.immediate) {
+            RegSet::of(&crate::blocks::FIND_SCRATCH)
+        } else {
+            self.opcode.clobbers()
+        }
+    }
+
+    fn scratch(self) -> RegSet {
+        if self.opcode == Opcode::Block && is_search(self.immediate) {
+            RegSet::of(&crate::blocks::FIND_SCRATCH)
+        } else {
+            self.opcode.scratch()
+        }
+    }
+
     fn operand_spec(self, at: usize) -> Option<OperandSpec> {
         let def = usize::from(self.result.is_some());
         if at < def {
@@ -383,6 +410,7 @@ impl Placed for Inst {
                 (Opcode::CallResult, Immediate::Integer(place)) => {
                     Constraint::Fixed(*RESULT_REGISTERS.get(usize::try_from(place).ok()?)?)
                 }
+                (Opcode::Block, immediate) if is_search(immediate) => Constraint::Fixed(Reg::Rax),
                 _ => self.opcode.result_constraint(),
             };
             return Some(OperandSpec {

@@ -75,7 +75,7 @@ impl Target for X86_64Linux {
 
     fn instructions(&self) -> Instructions {
         Instructions {
-            blocks: faun_machine::ir::block::Native::Moves(
+            blocks: faun_machine::ir::block::Native::MovesAndSearches(
                 faun_machine::ir::block::Placement::Shared,
             ),
             ..faun_x86_64::instructions(self.level)
