@@ -1,0 +1,97 @@
+//! A function taking more words than a call passes in registers takes them
+//! in a block of its caller's frame, and answers in the same block.
+
+use faun_machine::ir::Class;
+
+use crate::support::emitted::{Emitted, Stage};
+use crate::support::{MACHINES, Package, Ran, faun};
+
+/// A record of thirteen words threaded through a recursion that changes
+/// one list a step, so every word comes back. `undo` calls it on each turn
+/// and then answers either what it answered or the record it was given.
+const LEDGER: &str = r#"
+Ledger = {a: List(Nat), b: List(Nat), c: List(Nat), d: List(Nat), total: Nat}
+
+fill : (Ledger, Nat) -> Ledger
+fill(ledger, 0) -> ledger
+fill(ledger, n) -> fill(
+  if n % 4 == 0 then {a: ledger.a.append(n), total: ledger.total + n, *ledger}
+  if n % 4 == 1 then {b: ledger.b.append(n), total: ledger.total + n, *ledger}
+  if n % 4 == 2 then {c: ledger.c.append(n), total: ledger.total + n, *ledger}
+  else {d: ledger.d.append(n), total: ledger.total + n, *ledger},
+  n - 1,
+)
+
+undo : (Ledger, Nat, Nat) -> Ledger
+undo(ledger, n, 0) -> (
+  changed = fill(ledger, n)
+  if changed.total > 29 then ledger else changed
+)
+undo(ledger, n, more) -> undo({total: ledger.total + 1, *ledger}, n, more - 1)
+
+count : (List(Nat), Nat) -> Nat
+count([], sum) -> sum
+count([n, *rest], sum) -> count(rest, sum + n)
+
+shown : Ledger -> Str
+shown(ledger) -> "${ledger.a.len()} ${ledger.b.len()} ${count(ledger.c, ledger.total)} ${ledger.d.len()}"
+
+main!(host) -> (
+  args = host.args!()
+  start = {a: [1], b: List.range(args.len() + 2), c: [], d: [], total: args.len()}
+  host.println!("${shown(fill(start, 9))} ${shown(undo(start, 9, 1))} ${shown(undo(start, 4, 2))}")
+  host.exit!(0)
+)
+"#;
+
+fn takes_a_block(emitted: &Emitted, name: &str) -> bool {
+    emitted
+        .function(name)
+        .params()
+        .iter()
+        .any(|class| matches!(class, Class::Frame(_)))
+}
+
+#[test]
+fn passes_a_wide_record_in_a_frame_block() {
+    // Seven words come back, past the six result registers, on each turn
+    // of `undo`.
+    let emitted = Emitted::of_target(Stage::Target, "x86_64-linux", LEDGER);
+    assert!(takes_a_block(&emitted, "fill"));
+}
+
+#[test]
+fn passes_what_fits_in_registers_as_it_was() {
+    let emitted = Emitted::of(Stage::Target, LEDGER);
+    assert!(!takes_a_block(&emitted, "count"));
+    // Called once, it would copy into a block what it saves on no other call.
+    assert!(!takes_a_block(&emitted, "undo"));
+    // Eight result registers carry the seven words back.
+    let emitted = Emitted::of_target(Stage::Target, "aarch64-macos", LEDGER);
+    assert!(!takes_a_block(&emitted, "fill"));
+    // A target without frame slots keeps every signature.
+    let emitted = Emitted::of_target(Stage::Target, "mos6502-sim65", LEDGER);
+    assert!(!takes_a_block(&emitted, "fill"));
+}
+
+#[test]
+fn a_record_passed_in_a_block_prints_alike_on_every_target() {
+    let package = Package::new("ledger", LEDGER);
+    for (args, expected) in [
+        (&[][..], "3 6 54 2 1 3 2 0 2 4 15 1"),
+        (&["a", "b"][..], "3 8 56 2 1 5 4 0 2 6 17 1"),
+    ] {
+        for target in MACHINES {
+            let Ran {
+                status,
+                stdout,
+                stderr,
+            } = faun(&["run", "--target", target], &package.entry(), args, b"");
+            assert_eq!(
+                (status, stdout.trim()),
+                (Some(0), expected),
+                "{target} {args:?}: {stderr}"
+            );
+        }
+    }
+}
