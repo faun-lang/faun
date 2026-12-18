@@ -294,7 +294,7 @@ const CLAMPS: &str = "
       c = (x - 1.0).max(0.0).min(255.0)
       d = x.max(-0.0).min(255.0)
       bits = [a, b, c, d].map(|v| v.to_bits().to_nat())
-      _ = host.stdout.write_all!(bits.to_str().to_utf8())
+      _ = host.stdout.write_all!(bits.inspect().to_utf8())
       host.exit!(0)
     )";
 
