@@ -5,13 +5,13 @@
 //! pays a cycle a turn for nothing but where it happened to land. Which
 //! branches run most is not known here, so every one counts the same.
 //!
-//! The image is cut into runs that nothing falls into and no branch leaves: the
-//! start, which the reset routine falls through, stays first, and the rest are
-//! whole functions and tables, which may move, and the further pieces of each,
-//! which follow it in order. Runs keep the order they were written in, so an
-//! image whose branches cross no page is laid out as written. A function with a
-//! branch that would cross where it comes up waits until the runs after it
-//! bring the end to a place where none does. A piece that may not wait goes
+//! The image is cut into runs that nothing falls into and no branch leaves:
+//! the start, which the reset routine falls through and which is where the
+//! image is entered wherever it goes, then whole functions and tables, and
+//! the further pieces of each, which follow it in order. Runs keep the order
+//! they were written in, so an image whose branches cross no page is laid
+//! out as written. A run with a branch that would cross where it comes up
+//! waits until the runs after it bring the end to a place where none does. A piece that may not wait goes
 //! after the smallest run still to place that ends just where none of the
 //! piece's branches cross. Runs are laid end to end with nothing between them,
 //! so the image is as large as it was written: what still crosses once every
@@ -61,30 +61,24 @@ impl Run {
 }
 
 /// Where each run starts, from `base`, the image's first address. Runs keep
-/// the order they were written in unless a branch would cross a page; only a
-/// `movable` run leaves its place. A `joined` run is the next piece of the
-/// run before it, and follows it in order.
-pub(crate) fn place(base: usize, runs: &[Run], movable: &[bool], joined: &[bool]) -> Vec<usize> {
+/// the order they were written in unless a branch would cross a page. A
+/// `joined` run is the next piece of the run before it, and follows it in
+/// order.
+pub(crate) fn place(base: usize, runs: &[Run], joined: &[bool]) -> Vec<usize> {
     let mut layout = Placing {
         runs,
-        movable,
         joined,
         end: base,
         least: runs.iter().map(Run::least).collect(),
         placed: vec![None; runs.len()],
         waiting: Vec::new(),
     };
-    // The image starts where it is entered, so the first run stays first.
-    if !runs.is_empty() {
-        layout.put(0);
-        layout.follow(0);
-    }
-    for at in 1..runs.len() {
+    for at in 0..runs.len() {
         layout.next(at);
     }
     // What still waits goes at the end, crossing as it must.
     while !layout.waiting.is_empty() {
-        let at = layout.waiting.remove(0);
+        let (at, _) = layout.waiting.remove(0);
         layout.put(at);
         layout.follow(at);
     }
@@ -97,7 +91,6 @@ pub(crate) fn place(base: usize, runs: &[Run], movable: &[bool], joined: &[bool]
 
 struct Placing<'a> {
     runs: &'a [Run],
-    movable: &'a [bool],
     joined: &'a [bool],
     end: usize,
     /// The least each run's branches cost wherever it goes.
@@ -105,7 +98,8 @@ struct Placing<'a> {
     placed: Vec<Option<usize>>,
     /// Runs whose branches would cost more than their least where they came
     /// up, waiting for the end to reach a place where they cost no more.
-    waiting: Vec<usize>,
+    /// Each with what it would have cost there.
+    waiting: Vec<(usize, Cost)>,
 }
 
 impl Placing<'_> {
@@ -123,7 +117,7 @@ impl Placing<'_> {
 
     /// A run with no pieces joined to it, which may go anywhere whole.
     fn single(&self, at: usize) -> bool {
-        self.movable[at] && !self.joined[at] && self.joined.get(at + 1) != Some(&true)
+        !self.joined[at] && self.joined.get(at + 1) != Some(&true)
     }
 
     fn next(&mut self, at: usize) {
@@ -132,8 +126,8 @@ impl Placing<'_> {
         }
         // A run that would cost more than its least where it came up waits
         // for the end to reach a place where it does not, moving only itself.
-        if self.movable[at] && !self.fits(at, self.end) {
-            self.waiting.push(at);
+        if !self.fits(at, self.end) {
+            self.waiting.push((at, self.runs[at].cost(self.end)));
             return;
         }
         self.put(at);
@@ -159,7 +153,7 @@ impl Placing<'_> {
                     })
                     .min_by_key(|&other| (self.runs[other].size, other));
                 if let Some(other) = fits {
-                    self.waiting.retain(|&waiting| waiting != other);
+                    self.waiting.retain(|&(waiting, _)| waiting != other);
                     self.put(other);
                 }
             }
@@ -168,12 +162,17 @@ impl Placing<'_> {
         }
     }
 
-    /// A waiting run goes as soon as the end is a place it costs its least.
+    /// A waiting run goes as soon as the end is a place it costs its least,
+    /// or where its loops cost their least and crossed more where it came up:
+    /// a loop counts before any other branch.
     fn wake(&mut self) {
         let end = self.end;
-        let ready = self.waiting.iter().position(|&at| self.fits(at, end));
+        let ready = self.waiting.iter().position(|&(at, arrival)| {
+            let (cost, least) = (self.runs[at].cost(end), self.least[at]);
+            cost == least || (cost.0 == least.0 && least.0 < arrival.0 && cost.1 <= arrival.1)
+        });
         if let Some(ready) = ready {
-            let at = self.waiting.remove(ready);
+            let (at, _) = self.waiting.remove(ready);
             self.put(at);
             self.follow(at);
             self.wake();
@@ -200,19 +199,13 @@ mod tests {
             run(0x20, &[(0x04, 0x10)]),
             run(0x08, &[]),
         ];
-        assert_eq!(
-            place(0, &runs, &[false, true, true], &[false, false, false]),
-            [0, 0x10, 0x30]
-        );
+        assert_eq!(place(0, &runs, &[false, false, false]), [0, 0x10, 0x30]);
     }
 
     #[test]
     fn moves_a_loop_past_a_later_table() {
         let runs = [run(0xF0, &[]), run(0x40, &[(0, 0x20)]), run(0x10, &[])];
-        assert_eq!(
-            place(0, &runs, &[false, true, true], &[false, false, false]),
-            [0, 0x100, 0xF0]
-        );
+        assert_eq!(place(0, &runs, &[false, false, false]), [0, 0x100, 0xF0]);
     }
 
     #[test]
@@ -225,12 +218,7 @@ mod tests {
             run(0x08, &[]),
         ];
         assert_eq!(
-            place(
-                0,
-                &runs,
-                &[false, true, true, true],
-                &[false, false, false, false]
-            ),
+            place(0, &runs, &[false, false, false, false]),
             [0, 0x100, 0xF0, 0xF8]
         );
     }
@@ -238,17 +226,14 @@ mod tests {
     #[test]
     fn moves_a_loop_past_a_larger_table() {
         let runs = [run(0xF0, &[]), run(0x40, &[(0, 0x20)]), run(0x30, &[])];
-        assert_eq!(
-            place(0, &runs, &[false, true, true], &[false, false, false]),
-            [0, 0x120, 0xF0]
-        );
+        assert_eq!(place(0, &runs, &[false, false, false]), [0, 0x120, 0xF0]);
     }
 
     #[test]
     fn leaves_a_loop_crossing_when_nothing_after_it_helps() {
         // Nothing follows the loop, and nothing pads it past the page.
         let runs = [run(0xF0, &[]), run(0x40, &[(0, 0x20)])];
-        assert_eq!(place(0, &runs, &[false, true], &[false, false]), [0, 0xF0]);
+        assert_eq!(place(0, &runs, &[false, false]), [0, 0xF0]);
     }
 
     #[test]
@@ -260,12 +245,7 @@ mod tests {
             run(0x20, &[(0, 0x18)]),
             run(0x10, &[]),
         ];
-        let placed = place(
-            0,
-            &runs,
-            &[false, true, true, true],
-            &[false, false, true, false],
-        );
+        let placed = place(0, &runs, &[false, false, true, false]);
         assert_eq!(placed, [0, 0x10, 0x100, 0xF0]);
     }
 
@@ -279,38 +259,40 @@ mod tests {
             run(0x108, &[(0x80, 0x104)]),
             run(0x80, &[(0x08, 0x18)]),
         ];
-        let placed = place(
-            0,
-            &runs,
-            &[false, true, true, true],
-            &[false, false, true, false],
-        );
+        let placed = place(0, &runs, &[false, false, true, false]);
         assert_eq!(placed, [0, 0xF0, 0x180, 0x100]);
     }
 
     #[test]
-    fn keeps_the_first_run_where_the_image_starts() {
+    fn goes_once_its_loop_crosses_no_page_though_another_branch_still_does() {
+        // Where it comes up both the loop and a branch out of it cross; past
+        // the table the loop crosses nothing, and one branch still crosses.
+        let looping = Run {
+            size: 0x40,
+            loops: vec![(0, 0x20)],
+            forward: vec![(0x08, 0x10), (0x30, 0x38)],
+        };
+        let runs = [run(0xF4, &[]), looping, run(0xD8, &[]), run(0x10, &[])];
+        assert_eq!(place(0, &runs, &[false; 4]), [0, 0x1CC, 0xF4, 0x20C]);
+    }
+
+    #[test]
+    fn moves_the_start_like_any_other_run() {
         let runs = [run(0x20, &[(0x08, 0x18)]), run(0x10, &[])];
-        assert_eq!(
-            place(0xF0, &runs, &[false, true], &[false, false]),
-            [0, 0x20]
-        );
+        assert_eq!(place(0xF0, &runs, &[false, false]), [0x10, 0]);
     }
 
     #[test]
     fn ignores_a_branch_of_a_page_or_more() {
         let runs = [run(0xF8, &[]), run(0x180, &[(0, 0x120)]), run(0x08, &[])];
-        assert_eq!(
-            place(0, &runs, &[false, true, true], &[false, false, false]),
-            [0, 0xF8, 0x278]
-        );
+        assert_eq!(place(0, &runs, &[false, false, false]), [0, 0xF8, 0x278]);
     }
 
     #[test]
     fn counts_pages_from_where_the_image_loads() {
         let runs = [run(0x10, &[]), run(0x20, &[(0, 0x18)]), run(0x10, &[])];
-        let flags = (&[false, true, true], &[false, false, false]);
-        assert_eq!(place(0x2F0, &runs, flags.0, flags.1), [0, 0x10, 0x30]);
-        assert_eq!(place(0x2E8, &runs, flags.0, flags.1), [0, 0x20, 0x10]);
+        let flags = [false; 3];
+        assert_eq!(place(0x2F0, &runs, &flags), [0, 0x10, 0x30]);
+        assert_eq!(place(0x2E8, &runs, &flags), [0, 0x20, 0x10]);
     }
 }
