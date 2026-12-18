@@ -36,6 +36,11 @@ starts with `is_`, `has_` or `can_`. A conversion is named as
 `slots_per_frame`, not `n`, and not
 `the_number_of_slots_each_frame_is_given`.
 
+**Write whole words, not abbreviations.** `count`, not `cnt`;
+`position`, not `pos`. The few that std already has, such as `Str`, `len`,
+`cmp` and `dbg`, stay because they are typed constantly. Do not add new
+ones.
+
 **Use standard words**, in names as much as in prose:
 
 | Write                    | Not             |
