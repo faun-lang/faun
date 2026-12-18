@@ -59,7 +59,7 @@ of them at both widths, with expected values from the host FPU.
 - **One NaN.** A NaN's sign and payload are not part of its value. The only
   methods that read a pattern, `to_bits`, `cmp` and `sign_bit`, read every
   NaN as one, `0x7ff8000000000000` for an `F64`.
-- **Text round-trips.** `to_str` writes the shortest decimal that reads back
+- **Text round-trips.** `inspect` writes the shortest decimal that reads back
   as the value, always as a float literal: `1.0`, `0.1`, `-0.0`, `NaN`,
   `Infinity`, `1.5e21`. `from_str` reads any decimal correctly rounded, so
   the two compose to the identity. `to_fixed`, `to_exponent` and

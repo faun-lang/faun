@@ -67,9 +67,9 @@ builders.
 
 ## Equality, text and hashing
 
-A closed record has `equals`, `to_str` and `hash_into` without declaring
+A closed record has `equals`, `inspect` and `hash_into` without declaring
 them. Each uses its fields' own, in the order of their names and never the
-order written, so `{y: 2, x: 1}.to_str()` is `"{x: 1, y: 2}"`. So a record's
+order written, so `{y: 2, x: 1}.inspect()` is `"{x: 1, y: 2}"`. So a record's
 hash, layout and printed type do not change with code elsewhere in the
 program or its libraries.
 
@@ -79,7 +79,7 @@ signature says it does not know.
 
 A record has no `cmp`, so `a < b` and sorting a list of records are
 rejected, with help naming a key to order by instead. A declared type over
-a record may derive `equals`, `to_str` and `hash_into`. It cannot derive
+a record may derive `equals`, `inspect` and `hash_into`. It cannot derive
 `cmp`, and writes its own ([methods](../forms/methods.md)).
 
 ## Record builders

@@ -18,7 +18,7 @@ from records.
   by nothing else. There is no `pair.0`.
 - **A tuple never unifies with a record.** `{_0: Nat, _1: Str}` is an
   ordinary record with odd field names.
-- **A tuple has `equals`, `cmp`, `to_str` and `hash_into`** without
+- **A tuple has `equals`, `cmp`, `inspect` and `hash_into`** without
   declaring them. Each uses its members' own, in position order. `cmp`
   compares the first members and continues to the next only on a tie. So a
   tuple is a sort key and a compound map key with nothing declared.
