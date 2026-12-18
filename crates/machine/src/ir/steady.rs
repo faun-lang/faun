@@ -64,7 +64,22 @@ impl Found {
         };
         let loops: Vec<LoopEntry> = roots
             .flat_map(|body| source.walk_within(body))
-            .filter_map(|(op, _)| match *op {
+            .filter_map(|(op, results)| match *op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    // Both arms can forward the same buffer even when one
+                    // writes to it. The store stays inside its arm.
+                    let (a, b) = (source.yielded(then_region)?, source.yielded(else_region)?);
+                    for ((&x, &y), &result) in a.iter().zip(b).zip(results) {
+                        if x == y && source.class(x) == source.class(result) {
+                            found.same[result.index()] = Some(x);
+                        }
+                    }
+                    None
+                }
                 Op::Loop { initial, body } => Some(LoopEntry {
                     initial: source.values(initial).to_vec(),
                     body,
