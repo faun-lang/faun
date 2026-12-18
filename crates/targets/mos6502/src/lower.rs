@@ -4659,10 +4659,11 @@ impl Lowering<'_> {
             }
             return;
         }
-        // This is byte-only because a word operation starts at its low half
-        // while the preceding operation leaves its high half in the
-        // accumulator.
-        if op == Binary::Add
+        // An operation whose operands commute starts from the one already
+        // in the accumulator. This is byte-only because a word operation
+        // starts at its low half while the preceding operation leaves its
+        // high half in the accumulator.
+        if matches!(op, Binary::Add | Binary::And | Binary::Or | Binary::Xor)
             && width == Width::Byte
             && self.asm.needs_load(left.byte(0))
             && !self.asm.needs_load(right.byte(0))
