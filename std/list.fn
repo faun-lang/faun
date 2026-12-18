@@ -130,8 +130,6 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 3].filter(|n| n % 2 == 0) == []
 
   # Counts the elements that pass the test.
-  #
-  # It builds no list, as `filter` followed by `len` would.
   count : (List(a), a -> Bool) -> Nat
   count(values, keep) -> count_from(values, keep, 0)
   expect ["fig", "kiwi", "plum"].count(|word| word.len() == 4) == 2
@@ -560,15 +558,6 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [(1, "a"), (2, "b")].unzip() == ([1, 2], ["a", "b"])
   expect [].unzip() == ([], [])
 
-  # Pairs every element with every element of the other list.
-  #
-  # The result holds the first element's pairs, then the second's, as two nested
-  # loops would give them. Its length is the product of the lengths. See also
-  # `zip`.
-  cross : (List(a), List(b)) -> List((a, b))
-  cross(values, other) -> cross_into(values, other, [])
-  expect [1, 2].cross(["x", "y"]) == [(1, "x"), (1, "y"), (2, "x"), (2, "y")]
-
   # Pairs each element with its index, counting from zero.
   enumerate : List(a) -> List((Nat, a))
   enumerate(values) -> enumerate_from(values, 0)
@@ -717,11 +706,6 @@ unzip_into([], firsts, seconds) -> (reverse_into(firsts, []), reverse_into(secon
 unzip_into([(first, second), *tail], firsts, seconds) ->
   unzip_into(tail, [first, *firsts], [second, *seconds])
 
-cross_into : (List(a), List(b), List((a, b))) -> List((a, b))
-cross_into([], _, built) -> reverse_into(built, [])
-cross_into([head, *tail], other, built) ->
-  cross_into(tail, other, reverse_into(other.map(|paired| (head, paired)), built))
-
 enumerate_from : (List(a), Nat) -> List((Nat, a))
 enumerate_from([], _) -> []
 enumerate_from([head, *tail], at) -> [(at, head), *enumerate_from(tail, at + 1)]
@@ -750,7 +734,6 @@ repeat_onto(value, Succ(count), built) -> repeat_onto(value, count, [value, *bui
 expect ["a"].join(", ") == "a" & ["", ""].join("-") == "-" & ["x"].drop(1).join("-") == "" & [[1], [], [2]].join([0]) == [1, 0, 0, 2]
 expect [0].drop(1).sort().is_empty()
 expect [5, 3, 9, 1, 5, 6, 2, 8, 7, 4, 0].sort() == [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9]
-expect [1].cross([0].drop(1)).is_empty()
 expect [1, 20, 3].inspect() == "[1, 20, 3]" & [0].drop(1).inspect() == "[]" & "${[[1], []]}" == "[[1], []]"
 expect [1, 3].partition_point(|x| x < 0) == 0 & [0].drop(1).partition_point(|x| x < 1) == 0
 expect [0].drop(1).update(0, |x| x + 1) == [0].drop(1)

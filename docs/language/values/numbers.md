@@ -103,9 +103,7 @@ whether the input is a `Nat`, an `Int` or another word, so a value's low
 bits are kept and `U8.wrap(-1)` is `255`. It takes any value with a
 `to_int`. `from_nat` is for a value that must fit, and returns
 `Err(TooBig)` otherwise. Exact widening, such as `U64.of_u8`, cannot wrap.
-The other way, `Nat.of_u8` through `Nat.of_u64`, `Int.of_u8` through
-`Int.of_u64`, and every word's `to_nat` and `to_int` return the word's
-value.
+The other way, every word's `to_nat` and `to_int` return the word's value.
 
 Word arithmetic compiles to machine arithmetic: a `U64` product is one
 multiplication.
@@ -217,6 +215,9 @@ in Faun. Rust's `div_euclid` and `rem_euclid` give Faun's results.
   rejected because the numeral defaulted to `Nat`.
 - **2026-12-17:** a numeral at a signature's type variable stopped
   suggesting a `from_nat` bound, which only the numeral types meet.
+- **2026-12-18:** `Nat.of_u8` through `Nat.of_u64` and `Int.of_u8`
+  through `Int.of_u64` were removed. Each was a duplicate of the word's
+  `to_nat` or `to_int`.
 
 ## Related
 
