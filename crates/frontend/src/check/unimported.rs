@@ -1,7 +1,9 @@
-//! Report a tag that was meant as a constructor the module has not imported.
+//! Report a tag or a word that was meant as a constructor the module has not
+//! imported.
 
 use super::unify::CONTAINS_ITSELF;
 use super::{Advised, Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View};
+use crate::ast::Span;
 use crate::unimported::UnimportedConstructor;
 
 /// A tag with the spelling of a constructor that its module could import.
@@ -12,7 +14,69 @@ pub(super) struct SuspectTag {
     ty: Ty,
 }
 
+/// A constructor written as its word alone, spelled like a constructor that
+/// its module could import but has not.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SuspectWord {
+    at: ModuleSite,
+    constructor: Symbol,
+    spelling: Symbol,
+}
+
 impl Checker<'_> {
+    pub(super) fn record_word(&mut self, at: ModuleSite, constructor: Symbol) {
+        let written = self.symbols.spelling(constructor);
+        let unimported = self.program.unimported_constructors[&at.module]
+            .iter()
+            .find(|found| self.symbols.text(found.spelling) == written);
+        if let Some(unimported) = unimported {
+            let spelling = unimported.spelling;
+            self.work.suspect_words.push(SuspectWord {
+                at,
+                constructor,
+                spelling,
+            });
+        }
+    }
+
+    /// A word written alone, within `span`, that builds one of `types` where
+    /// the other has a constructor of that spelling the module has not
+    /// imported.
+    pub(super) fn unimported_word(
+        &self,
+        module: ModuleId,
+        span: Span,
+        [a, b]: [Ty; 2],
+    ) -> Option<PassError> {
+        let (View::Named(a, _), View::Named(b, _)) = (a.view(), b.view()) else {
+            return None;
+        };
+        self.work
+            .suspect_words
+            .iter()
+            .filter(|word| {
+                word.at.module == module
+                    && span.start <= word.at.span.start
+                    && word.at.span.end <= span.end
+            })
+            .find_map(|word| {
+                let owner = self.constructor_owner(word.constructor)?;
+                let expected = match owner {
+                    owner if owner == a => b,
+                    owner if owner == b => a,
+                    _ => return None,
+                };
+                let unimported = self.unimported_constructor(module, expected, word.spelling)?;
+                let message = format!(
+                    "constructor `{}.{}` is not imported",
+                    self.symbols.spelling(expected),
+                    self.symbols.text(word.spelling)
+                );
+                let error = PassError::at(word.at.module, word.at.span, message);
+                Some(unimported.advise(error))
+            })
+    }
+
     pub(super) fn record_tag(&mut self, at: ModuleSite, tag: Symbol, ty: Ty) {
         let unimported = &self.program.unimported_constructors[&at.module];
         if unimported.iter().any(|found| found.spelling == tag) {

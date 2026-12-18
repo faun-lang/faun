@@ -228,7 +228,7 @@ fn appearance(ty: Ty, quantified: &[Ty], seen: &mut Vec<Ty>) {
 
 use private_fields::FieldUse;
 use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, substitute};
-use unimported::SuspectTag;
+use unimported::{SuspectTag, SuspectWord};
 
 /// Checks a program and elaborates it into typed HIR.
 ///
@@ -798,6 +798,7 @@ struct InferenceWork<'a> {
     pending_updates: Vec<PendingUpdate>,
     pending_bare: Vec<PendingBare>,
     suspect_tags: Vec<SuspectTag>,
+    suspect_words: Vec<SuspectWord>,
     pending_closings: Vec<PendingClosing>,
     joins: Vec<Join>,
     pending_join_inputs: Vec<Option<PendingJoinInput>>,

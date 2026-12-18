@@ -240,6 +240,9 @@ pub(crate) struct Sites {
     /// a pair that the compiler builds.
     #[serde(serialize_with = "crate::sorted::set")]
     compared: HashSet<SiteId>,
+    /// A constructor written as its word alone, without its type's name.
+    #[serde(serialize_with = "crate::sorted::set")]
+    words: HashSet<SiteId>,
 }
 
 impl Sites {
@@ -271,6 +274,14 @@ impl Sites {
 
     pub(crate) fn is_shown(&self, site: SiteId) -> bool {
         self.shown.contains(&site)
+    }
+
+    pub(crate) fn word(&mut self, site: SiteId) {
+        self.words.insert(site);
+    }
+
+    pub(crate) fn is_word(&self, site: SiteId) -> bool {
+        self.words.contains(&site)
     }
 
     pub(crate) const fn expr(&mut self, span: Span, kind: ExprKind) -> Expr {
