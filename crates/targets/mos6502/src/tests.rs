@@ -821,6 +821,72 @@ fn returns_two_distinct_addresses() {
     assert_eq!(status, Some(61), "{said}");
 }
 
+/// A byte read through a pointer that `op` takes with a byte the call
+/// gives, as `op(given, read)`. `whole` first adds 256 to the read byte, a
+/// sum whose low byte is the byte itself, and takes `op(sum, given)`.
+fn read_and_given(op: Binary, whole: bool, byte: u8, given: u64) -> Program {
+    let (mut program, main) = Program::new("main");
+    let table = program.intern(&[0, byte]);
+    let start = program.declare("start", &[], &[Class::Address, Class::Word]);
+    program.define(start, |b, _| {
+        let at = b.address_of(table);
+        let given = b.constant(Class::Word, given);
+        b.ret(&[at, given]);
+    });
+    program.define(main, |b, _| {
+        let started = b.call(start, &[]);
+        let given = b.convert(Class::fixed(8), started[1]);
+        let read = b.load_as(Width::Byte, started[0], Offset::Bytes(1), Class::fixed(8));
+        let read = if whole {
+            let above = Class::Bounded(barb::Bounds {
+                low: 256,
+                high: Some(511),
+            });
+            let high = b.constant(Class::fixed(9), 256);
+            b.binary_at(above, Binary::Add, read, high)
+        } else {
+            read
+        };
+        let combined = if whole {
+            b.binary_at(Class::fixed(9), op, read, given)
+        } else {
+            b.binary_at(Class::Word, op, given, read)
+        };
+        let low = b.convert(Class::fixed(8), combined);
+        b.ret(&[low]);
+    });
+    program
+}
+
+#[test]
+fn combines_a_byte_where_a_pointer_reaches_it() {
+    // adc (pointer),y: the read byte is not loaded and stored first
+    let program = read_and_given(Binary::Add, false, 40, 21);
+    assert!(
+        code(&program).contains(&0x71),
+        "the sum reads the byte in memory"
+    );
+    assert_eq!(shared::status(&program), 61);
+    for (op, expected) in [
+        (Binary::Sub, 200 - 40),
+        (Binary::And, 0xC8 & 0x28),
+        (Binary::Xor, 0xC8 ^ 0x28),
+    ] {
+        assert_eq!(
+            shared::status(&read_and_given(op, false, 40, 200)),
+            expected
+        );
+    }
+}
+
+/// A sum that adds 256 to a byte is that byte in its low eight bits, and no
+/// instruction is written for it, so a byte it reads must still be loaded.
+#[test]
+fn loads_a_byte_a_whole_byte_sum_reads() {
+    let program = read_and_given(Binary::Monus, true, 40, 21);
+    assert_eq!(shared::status(&program), 40 + 256 - 21 - 256);
+}
+
 fn run_reporting(program: &Program) -> Run {
     let dir = std::env::temp_dir().join(format!(
         "faun-sim65-stack-{}-{}",

@@ -196,7 +196,7 @@ const EXAMPLES: [&str; 10] = [
 /// read it from an empty write, and each is recorded past "an empty write",
 /// which leaves with that count.
 const SIZES: &[(&str, [usize; 3])] = &[
-    ("reading the count", [4608, 3810, 4149]),
+    ("reading the count", [4608, 3786, 4149]),
     ("an empty write", [185, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
@@ -221,7 +221,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     // On x86-64, treating all caller-saved registers as clobbered
     // costs 20 bytes here even though this callee uses few of them.
     ("values across a call", [233, 237, 168]),
-    ("a global", [224, 118, 132]),
+    ("a global", [224, 110, 132]),
     ("a computed length", [236, 110, 152]),
     ("eight bits", [133, 41, 104]),
     ("a flag", [205, 90, 124]),
