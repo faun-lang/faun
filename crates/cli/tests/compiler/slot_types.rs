@@ -20,9 +20,11 @@ fn types(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// A program folding over a list of tokens, each a text, a list of pairs
-/// or nothing, where `other` is what the token of one number in three is,
-/// and `pairs` whether a token can be a list of pairs at all.
+/// A program folding twice over a list of tokens, each a text, a list of
+/// pairs or nothing, where `other` is what the token of one number in three
+/// is, and `pairs` whether a token can be a list of pairs at all. Read
+/// twice, the list and its tokens are built; read once, each token would be
+/// read where it is made, and none built.
 fn tokens(other: &str, pairs: bool) -> String {
     let (case, clause) = if pairs {
         ("Pairs(List(Pair)), ", "weight(Pairs(pairs)) -> pairs.len()")
@@ -51,7 +53,8 @@ fn tokens(other: &str, pairs: bool) -> String {
     main!(host) -> (
       args = host.args!()
       tokens = List.range(args.len() + 9).map(|i| token(i))
-      host.exit!(U8.wrap(tokens.fold(0, |sum, each| sum + weight(each))))
+      total = tokens.fold(0, |sum, each| sum + weight(each))
+      host.exit!(U8.wrap(tokens.reverse().fold(total, |sum, each| sum + weight(each))))
     )
     "
     )

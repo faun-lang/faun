@@ -398,16 +398,7 @@ fn ordered_calls(arms: [usize; 3]) -> String {
             })
         })
     });
-    program.set_entry(main);
-    validate(&program).unwrap();
-    super::schedule(&mut program);
-    validate(&program).unwrap();
-    let rendered = program.render();
-    rendered
-        .split("\n\n")
-        .find(|definition| definition.starts_with("main"))
-        .unwrap()
-        .to_owned()
+    scheduled_main(program, main)
 }
 
 #[test]
@@ -495,4 +486,128 @@ fn reads_through_match_building_constructors() {
 fn keeps_constructor_built_after_a_call() {
     let (program, main) = option_read_twice(Carried::Sum);
     assert!(option_read(&program, main), "{}", program.render());
+}
+
+fn declare_result(
+    program: &mut Program,
+    nat: crate::TypeId,
+) -> (crate::TypeId, [crate::CtorId; 2]) {
+    let result = program.declare_type("Result");
+    program.define_type(
+        result,
+        &[constructor("Ok", &[nat]), constructor("Err", &[nat])],
+    );
+    (result, [0, 1].map(|at| program.ctor_at(result, at)))
+}
+
+/// `main(a, b, c)`: a `Result` decided as a call would decide it, `Ok(a)`
+/// where `a` is below `b`, else `Ok(c)` where `a` is `c`, else `Err` of
+/// `b - a`, then taken apart by `reads` matches, the first adding its value
+/// to `c` or multiplying it by `c`, the second doing so with `b`, the
+/// answers added: `main` as the whole schedule leaves it.
+fn result_read(reads: usize) -> String {
+    let library = super::fixture::Library::new();
+    let (nat, bool_, true_) = (library.nat, library.bool_, library.true_);
+    let mut program = library.program;
+    let (result, [ok, err]) = declare_result(&mut program, nat);
+    let main = program.declare("main", &[nat, nat, nat], nat);
+    program.define(main, |b, args| {
+        let below = b.call(library.less_than, &args[..2]);
+        let built = b.match_(below, bool_, |b, ctor, _| {
+            if ctor == true_ {
+                return b.con(ok, &[args[0]]);
+            }
+            let same = b.call(library.equals, &[args[0], args[2]]);
+            b.match_(same, bool_, |b, ctor, _| {
+                if ctor == true_ {
+                    return b.con(ok, &[args[2]]);
+                }
+                let left = b.call(library.sub, &[args[1], args[0]]);
+                b.con(err, &[left])
+            })
+        });
+        let mut total = None;
+        for at in 0..reads {
+            let read = b.match_(built, result, |b, ctor, fields| {
+                let by = if ctor == ok { library.add } else { library.mul };
+                b.call(by, &[fields[0], args[2 - at]])
+            });
+            total = Some(total.map_or(read, |sum| b.call(library.add, &[sum, read])));
+        }
+        total.unwrap()
+    });
+    scheduled_main(program, main)
+}
+
+/// `main` as the whole schedule leaves it.
+fn scheduled_main(mut program: Program, main: FnId) -> String {
+    program.set_entry(main);
+    validate(&program).unwrap();
+    super::schedule(&mut program);
+    validate(&program).unwrap();
+    let rendered = program.render();
+    rendered
+        .split("\n\n")
+        .find(|definition| definition.starts_with("main"))
+        .unwrap()
+        .to_owned()
+}
+
+/// A `Result` matched once, right where it was decided, is never built:
+/// each arm that decided it goes on to what the match does with it,
+/// working out again what it worked out before building.
+#[test]
+fn reads_through_a_result_decided_after_work() {
+    let body = result_read(1);
+    assert!(!body.contains("Ok(") && !body.contains("Err("), "{body}");
+    assert_eq!(body.matches("sub(").count(), 1, "{body}");
+}
+
+/// Read twice, working out again what the arms worked out would work it
+/// out twice, so the `Result` is built and read.
+#[test]
+fn builds_a_result_read_twice_after_work() {
+    let body = result_read(2);
+    assert!(body.contains("Err("), "{body}");
+    assert_eq!(body.matches("sub(").count(), 1, "{body}");
+}
+
+/// `main(a, b, c)`: whether `a` is below `b` and `b` is not `c`, decided by two
+/// questions and built as a `Bool`, then read once, adding `a` to `c` where
+/// it holds and multiplying `b` by `c` where not: `main` as the whole
+/// schedule leaves it.
+fn both_hold() -> String {
+    let library = super::fixture::Library::new();
+    let (nat, bool_, true_, false_) = (library.nat, library.bool_, library.true_, library.false_);
+    let mut program = library.program;
+    let main = program.declare("main", &[nat, nat, nat], nat);
+    program.define(main, |b, args| {
+        let below = b.call(library.less_than, &args[..2]);
+        let both = b.match_(below, bool_, |b, ctor, _| {
+            if ctor != true_ {
+                return b.con(false_, &[]);
+            }
+            let same = b.call(library.equals, &args[1..]);
+            b.match_(same, bool_, |b, ctor, _| {
+                b.con(if ctor == true_ { false_ } else { true_ }, &[])
+            })
+        });
+        b.match_(both, bool_, |b, ctor, _| {
+            if ctor == true_ {
+                b.call(library.add, &[args[0], args[2]])
+            } else {
+                b.call(library.mul, &[args[1], args[2]])
+            }
+        })
+    });
+    scheduled_main(program, main)
+}
+
+/// A `Bool` costs nothing to build, and a target asks a condition built as
+/// one in a single test, so the arm reached from two places is not copied
+/// to read through it.
+#[test]
+fn builds_a_bool_whose_arm_would_be_copied() {
+    let body = both_hold();
+    assert_eq!(body.matches("mul(").count(), 1, "{body}");
 }

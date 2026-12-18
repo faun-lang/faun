@@ -180,6 +180,31 @@ impl Builder<'_> {
         self.program.constant_value(value)
     }
 
+    /// The constant `value` is, read through conversions of it that each
+    /// keep it, to a constant or a range of one number.
+    pub(super) fn constant_through(&self, mut value: ValueId) -> Option<u64> {
+        let mut through = vec![self.class(value)];
+        let number = loop {
+            if let Class::Bounded(bounds) = self.class(value)
+                && bounds.high == Some(bounds.low)
+            {
+                break bounds.low;
+            }
+            match self.program.convertible[value] {
+                Some(Convertible::Constant(number)) => break number,
+                Some(Convertible::Converted(original)) if original != value => {
+                    value = original;
+                    through.push(self.class(value));
+                }
+                _ => return None,
+            }
+        };
+        through
+            .into_iter()
+            .all(|class| holds(class, number))
+            .then_some(number)
+    }
+
     pub fn natural(&mut self, value: &num_bigint::BigUint) -> ValueId {
         let data = self.program.intern(&value.to_bytes_le());
         self.push_one(Op::NaturalConstant(data), Class::Natural)
