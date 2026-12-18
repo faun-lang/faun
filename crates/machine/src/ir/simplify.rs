@@ -49,6 +49,7 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
     let wrote = Wrote::of(source);
     let implied = guarded::implied(source, &wrote);
     let uses = source.use_counts();
+    let spare = spare_differences(source, &wrote, &uses);
     let mut pass = Simplify {
         immediate_bits: lowered_for.or(word_bits),
         comparisons: HashMap::default(),
@@ -62,6 +63,7 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
         software_division,
         word: lowered_for.map_or_else(|| source.word(), super::WordWidth::new),
         uses,
+        spare,
         implied,
         small: vec![None; source.values_count()],
         sums: vec![None; source.values_count()],
@@ -87,6 +89,9 @@ struct Simplify<'a> {
     /// The target's word, known from lowering on, before a layout is.
     immediate_bits: Option<u16>,
     uses: Vec<usize>,
+    /// Whether each value is read only by asking whether it is a constant
+    /// and by differences taking a constant off it, each read so in turn.
+    spare: Vec<bool>,
     /// An enclosing branch can prove a subtraction never saturates. See
     /// [`guarded`].
     implied: guarded::Guarded,
@@ -427,10 +432,65 @@ impl rewrite::Pass for Simplify<'_> {
             } => {
                 self.natural_at_most(rebuild, b, left, right, results[0])
                     || self.at_most(rebuild, b, left, right, results[0])
+                    || self.equal_before_difference(rebuild, b, left, right, results[0])
             }
             _ => false,
         }
     }
+}
+
+/// Whether each value of `source` is read only by asking whether it is a
+/// constant and by differences taking a constant off it, each read only so
+/// in turn: a run of differences nothing needs once each question is asked
+/// of the number they start from.
+fn spare_differences(source: &Program, wrote: &Wrote<'_>, uses: &[usize]) -> Vec<bool> {
+    let constant = |value: ValueId| matches!(wrote.op(value), Some(Op::Constant { .. }));
+    let mut asked = vec![0; source.values_count()];
+    let mut taken: Vec<Vec<ValueId>> = vec![Vec::new(); source.values_count()];
+    for (op, results) in source.regions.ids().flat_map(|region| source.walk(region)) {
+        match *op {
+            Op::Binary {
+                op: Binary::Sub,
+                left,
+                right,
+            } if constant(right) => taken[left.index()].push(results[0]),
+            Op::Compare {
+                relation: Relation::Equal,
+                left,
+                right,
+            } => {
+                if constant(right) {
+                    asked[left.index()] += 1;
+                } else if constant(left) {
+                    asked[right.index()] += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut spare = vec![None; source.values_count()];
+    (0..source.values_count())
+        .map(|at| is_spare(ValueId::at(at), uses, &asked, &taken, &mut spare))
+        .collect()
+}
+
+fn is_spare(
+    value: ValueId,
+    uses: &[usize],
+    asked: &[usize],
+    taken: &[Vec<ValueId>],
+    spare: &mut [Option<bool>],
+) -> bool {
+    if let Some(known) = spare[value.index()] {
+        return known;
+    }
+    let readers = &taken[value.index()];
+    let known = uses[value.index()] == asked[value.index()] + readers.len()
+        && readers
+            .iter()
+            .all(|&reader| is_spare(reader, uses, asked, taken, spare));
+    spare[value.index()] = Some(known);
+    known
 }
 
 /// One shift avoids a multiply, divide, or repeated input.
