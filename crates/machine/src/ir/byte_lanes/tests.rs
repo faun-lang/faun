@@ -220,3 +220,97 @@ fn counts_flags_without_carries_at_batch_boundaries() {
         }
     }
 }
+
+fn patterns(format: Format) -> [u8; 256] {
+    let mut bytes = std::array::from_fn(|i| u8::try_from(i).unwrap().wrapping_mul(197));
+    let width = usize::from(format.bits() / 8);
+    let sign = 1_u64 << (format.bits() - 1);
+    let infinity = match format {
+        Format::Binary32 => u64::from(f32::INFINITY.to_bits()),
+        Format::Binary64 => f64::INFINITY.to_bits(),
+    };
+    for (slot, value) in bytes.chunks_exact_mut(width).zip([
+        0,
+        sign,
+        1,
+        infinity,
+        infinity | sign,
+        infinity | 1,
+        sign | 1,
+    ]) {
+        slot.copy_from_slice(&value.to_le_bytes()[..width]);
+    }
+    bytes
+}
+
+fn float_map(
+    format: Format,
+    count: u64,
+    destination: u64,
+    operation: barb::float::Operation,
+) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let data = p.global(&patterns(format));
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let base = b.convert(W, address);
+        let start = b.constant(W, 0);
+        let end = b.constant(W, count);
+        let one = b.constant(W, 1);
+        let offset = b.constant(W, destination);
+        let dst = b.binary(Binary::Add, base, offset);
+        let (width, scale, constant) = match format {
+            Format::Binary32 => (Width::Bits32, 2, u64::from(0.2f32.to_bits())),
+            Format::Binary64 => (Width::Word, 3, 0.2f64.to_bits()),
+        };
+        let class = Class::fixed(format.bits());
+        let factor = b.constant(class, constant);
+        b.loop_(&[start], &[], |b, args| {
+            let next = b.binary(Binary::Add, args[0], one);
+            let bytes = b.shift(W, Direction::Up, args[0], scale);
+            let read = b.binary(Binary::Add, base, bytes);
+            let read = b.convert(Class::Address, read);
+            let value = b.load_as(width, read, Offset::Bytes(0), class);
+            let result = b.float(Float { format, operation }, &[factor, value]);
+            let write = b.binary(Binary::Add, dst, bytes);
+            let write = b.convert(Class::Address, write);
+            b.store(width, write, Offset::Bytes(0), result);
+            let done = b.compare(Relation::Equal, next, end);
+            b.if_(done, &[], |b| b.break_(&[]), |b| b.continue_(&[next]));
+        });
+        b.ret(&[start]);
+    });
+    p
+}
+
+#[test]
+fn floating_maps_preserve_partial_overlaps_in_place_updates_and_tails() {
+    use barb::float::Operation::{Add, Div, Mul, Sub};
+    for format in [Format::Binary32, Format::Binary64] {
+        for operation in [Add, Sub, Mul, Div] {
+            for count in 1..=17 {
+                for dest in [0, 1, 4, 8, 16, 24, 31, 32, 96] {
+                    let p = float_map(format, count, dest, operation);
+                    let original = run(&p);
+                    let wide = widen(p, Batch::Sixteen);
+                    assert_eq!(wide.byte_chunks().len(), 1);
+                    assert_eq!(
+                        original.globals,
+                        run(&wide).globals,
+                        "{format:?} {operation:?} {count} {dest}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn floating_maps_require_wide_vectors_and_separate_rounding_steps() {
+    use barb::float::Operation::{Mul, ProductError};
+    for (batch, op) in [(Batch::Eight, Mul), (Batch::Sixteen, ProductError)] {
+        let p = float_map(Format::Binary64, 11, 0, op);
+        assert!(widen(p, batch).byte_chunks().is_empty());
+    }
+}

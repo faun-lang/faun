@@ -1107,11 +1107,15 @@ impl<'a> Lowering<'a> {
         let addr = |base| IndexedAddress {
             base,
             index: args[0],
-            scale: 0,
+            scale: chunk
+                .format
+                .map_or(0, |f| if f.bits() == 64 { 3 } else { 2 }),
         };
         let disp = displacement(chunk.offset)?;
-        let out = Self::byte_steps(asm, chunk, args, wide, disp);
-        if wide {
+        let out = Self::byte_steps(asm, chunk, args, wide, disp, addr);
+        if chunk.format.is_some() {
+            asm.packed(Packed::StoreFloats(addr(args[1]), disp), out, out);
+        } else if wide {
             asm.packed(Packed::StoreWide(addr(args[1]), disp), out, out);
         } else {
             asm.packed(Packed::Pack, out, out);
@@ -1120,46 +1124,63 @@ impl<'a> Lowering<'a> {
         Ok(())
     }
 
+    fn load_lanes(
+        asm: &mut crate::Assembler,
+        chunk: &Chunk,
+        r: Reg,
+        addr: IndexedAddress,
+        disp: i32,
+    ) {
+        use crate::machine::Packed;
+        if chunk.format.is_some() {
+            asm.packed(Packed::LoadFloats(addr, disp), r, r);
+        } else if chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen {
+            asm.packed(Packed::LoadWide(addr, disp), r, r);
+        } else {
+            asm.load_indexed(MemoryWidth::Word, r, addr, disp);
+            asm.packed(Packed::Extend, r, Reg::Xmm10);
+        }
+    }
+
     fn byte_steps(
         asm: &mut crate::Assembler,
         chunk: &Chunk,
         args: &[Reg],
         wide: bool,
         disp: i32,
+        addr: impl Fn(Reg) -> IndexedAddress,
     ) -> Reg {
         use crate::machine::Packed;
-        let addr = |base| IndexedAddress {
-            base,
-            index: args[0],
-            scale: 0,
-        };
         let mut regs = Vec::with_capacity(chunk.steps.len());
         let mut inputs = crate::selected::VECTORS.into_iter().zip(&args[2..]);
-        let add = if wide { Packed::AddWide } else { Packed::Add };
-        let shift = if wide {
-            Packed::ShiftWide
-        } else {
-            Packed::Shift
-        };
         for &step in &chunk.steps {
             let dst = match step {
                 Step::Load(_) => {
                     let (r, &base) = inputs.next().expect("one register per load");
-                    if wide {
-                        asm.packed(Packed::LoadWide(addr(base), disp), r, r);
-                    } else {
-                        asm.load_indexed(MemoryWidth::Word, r, addr(base), disp);
-                        asm.packed(Packed::Extend, r, Reg::Xmm10);
-                    }
+                    Self::load_lanes(asm, chunk, r, addr(base), disp);
                     r
                 }
+                Step::Broadcast(_) => {
+                    let (r, &value) = inputs.next().expect("one register per input");
+                    asm.packed(Packed::Broadcast(chunk.format.unwrap()), r, value);
+                    r
+                }
+                Step::Float(float, a, b) => {
+                    asm.packed(Packed::Float(float), regs[a], regs[b]);
+                    regs[a]
+                }
                 Step::Add(a, b) => {
-                    asm.packed(add, regs[a], regs[b]);
+                    let op = if wide { Packed::AddWide } else { Packed::Add };
+                    asm.packed(op, regs[a], regs[b]);
                     regs[a]
                 }
                 Step::Shift(dir, a, by) => {
-                    let shift = shift(dir, u8::try_from(by).unwrap());
-                    asm.packed(shift, regs[a], regs[a]);
+                    let shift = if wide {
+                        Packed::ShiftWide
+                    } else {
+                        Packed::Shift
+                    };
+                    asm.packed(shift(dir, u8::try_from(by).unwrap()), regs[a], regs[a]);
                     regs[a]
                 }
             };
