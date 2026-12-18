@@ -34,6 +34,7 @@ pub(crate) enum Pattern {
     Yield(u64),
     Load(Width),
     Memory,
+    /// A load or store at this offset of memory outside the frame.
     At(Offset),
     StoreAt(i32, u64),
     Frame(u32, u32),
@@ -215,6 +216,7 @@ impl<'a> Function<'a> {
         self.params().contains(&Class::Natural) || self.returns().contains(&Class::Natural)
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm for each pattern")]
     fn matches(&self, site: &Site<'_>, pattern: Pattern) -> bool {
         let p = self.program;
         let number = |id: ValueId| self.constants.get(&id).copied();
@@ -239,9 +241,15 @@ impl<'a> Function<'a> {
             (Op::Compare { relation, .. }, Pattern::Compare(wanted)) => relation == wanted,
             (_, Pattern::Uses(value)) => p.operands(site.op).any(|id| number(id) == Some(value)),
             (Op::Load { width, .. }, Pattern::Load(wanted)) => width == wanted,
-            (Op::Load { offset, .. } | Op::Store { offset, .. }, Pattern::At(wanted)) => {
-                offset == wanted
-            }
+            (
+                Op::Load {
+                    offset, address, ..
+                }
+                | Op::Store {
+                    offset, address, ..
+                },
+                Pattern::At(wanted),
+            ) => offset == wanted && !p.class(address).is_frame(),
             (
                 Op::Store {
                     offset: Offset::Bytes(at),
