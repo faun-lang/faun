@@ -738,7 +738,8 @@ impl ClauseResolver<'_> {
         Ok(resolved)
     }
 
-    /// Give the ambiguous name a site for recording the checker decision.
+    /// Give an owned word a site for recording the constructor the checker
+    /// chooses.
     pub(super) fn dual(&mut self, spelling: Symbol, candidates: &[Symbol]) -> h::Dual {
         let site = self.sites.fresh();
         h::Dual {

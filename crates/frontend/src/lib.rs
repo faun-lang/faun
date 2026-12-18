@@ -332,7 +332,7 @@ pub struct ResolvedProgram {
     pub context: Context,
 }
 
-/// Resolves names and expands record builders.
+/// Resolves names.
 ///
 /// # Errors
 /// Reports missing declarations, duplicate declarations or unresolved names.
@@ -378,7 +378,6 @@ fn resolve_after(
     if let Some(dbg) = dbg {
         debug::locate(&mut program, dbg, debug, &mut cx);
     }
-    let program = builders::desugar(program, &mut cx.sites, &mut names.pairings);
     Ok(ResolvedProgram {
         program,
         context: cx,

@@ -39,11 +39,12 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
         _ => None,
     };
     let word_bits = source.layout.map(|layout| layout.word_bits);
-    let constant_division_bits = match optimization {
+    let (constant_division_bits, software_division) = match optimization {
         Optimization::Legalized {
             constant_division_bits,
-        } => constant_division_bits,
-        _ => 0,
+            software_division,
+        } => (constant_division_bits, software_division),
+        _ => (0, false),
     };
     let wrote = Wrote::of(source);
     let implied = guarded::implied(source, &wrote);
@@ -58,6 +59,7 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
         folded: vec![None; source.values_count()],
         word_bits,
         constant_division_bits,
+        software_division,
         word: lowered_for.map_or_else(|| source.word(), super::WordWidth::new),
         uses,
         implied,
@@ -78,6 +80,8 @@ struct Simplify<'a> {
     folded: Vec<Option<u64>>,
     word_bits: Option<u16>,
     constant_division_bits: u16,
+    /// See [`crate::targets::Tuning::software_division`].
+    software_division: bool,
     /// The word whose classes the program reads at: see [`Program::word`].
     word: super::WordWidth,
     /// The target's word, known from lowering on, before a layout is.

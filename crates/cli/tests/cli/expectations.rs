@@ -62,6 +62,23 @@ fn runs_thousands_of_expectations() {
     assert_eq!(failed, [format!("main.fn:{}", failing + 4)]);
 }
 
+/// An example written in a type's block is inside it: a word the type
+/// declares is the type's, though another type owns it too.
+#[test]
+fn example_in_a_block_reads_its_own_words() {
+    let package = Package::new(
+        "block-example",
+        "Dim : [Low]
+         Light : [Low, High].(
+           brightness : Light -> Nat
+           brightness(Low) -> 1
+           brightness(High) -> 10
+           expect Low.brightness() == 1 & High.brightness() == 10
+         )",
+    );
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(1));
+}
+
 #[test]
 fn expect_below_definition_is_example() {
     let package = Package::new(
@@ -123,6 +140,33 @@ fn record_literal_uses_pairing() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
+/// A record held by a name builds what the same record written in place
+/// does, its fields paired in name order either way.
+#[test]
+fn named_record_builds_as_its_literal() {
+    let package = Package::new(
+        "record-builder-named",
+        "dims : (Str, Str) -> Result({width: Nat, height: Nat}, [Malformed])
+         dims(w, h) -> (
+           sides = {width: Nat.from_str(w), height: Nat.from_str(h)}
+           Result.map2(sides)
+         )
+
+         given : {b: Result(Nat, [A, B]), a: Result(Nat, [A, B]), c: Result(Bool, [A, B])} -> Result({a: Nat, b: Nat, c: Bool}, [A, B])
+         given(record) -> Result.map2(record)
+
+         written : {} -> Result({a: Nat, b: Nat, c: Bool}, [A, B])
+         written(_) -> Result.map2({b: Err(B), a: Err(A), c: Ok(True)})
+
+         expect dims(\"3\", \"4\") == Ok({width: 3, height: 4})
+         expect dims(\"3\", \"x\") == Err(Malformed)
+         expect given({b: Ok(2), a: Ok(1), c: Ok(True)}) == Ok({a: 1, b: 2, c: True})
+         expect given({b: Err(B), a: Err(A), c: Ok(True)}) == written({})
+         expect written({}) == Err(A)",
+    );
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(5));
+}
+
 /// Generated expressions must not need spare bytes in their source span.
 #[test]
 fn record_builders_ignore_whitespace() {
@@ -181,59 +225,60 @@ fn operator_reaches_unsigned_method() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
+/// An unsigned field read outside a block takes a record with at least the
+/// fields read, whose type a signature can write.
 #[test]
-fn generic_field_read_any_type() {
+fn unsigned_field_read_takes_a_record() {
     let package = Package::new(
-        "generic-field",
+        "unsigned-field",
         "Point : {x: Nat, y: Nat}.(
            of(x, y) -> Point({x, y})
-           sub(Point({x, y}), Point({x: u, y: v})) -> of(x - u, y - v)
-         )
-         Box(a) : {item: a}.(
-           of(item) -> Box({item})
          )
 
          x_of(v) -> v.x
          sum(p) -> p.x + p.y
-         item_of(b) -> b.item
          next_x(v) -> x_of(v) + 1
          deep(r) -> r.at.x
          xs(ps) -> ps.map(|p| p.x)
-         apart(a, b) -> (a.at - b.at).x
+         point_x : Point -> Nat
+         point_x(p) -> p.x
 
-         expect x_of(Point.of(1, 2)) == 1
+         written : {x: Nat, *} -> Nat
+         written(v) -> x_of(v)
+
          expect x_of({x: 3, name: \"r\"}) == 3
-         expect sum(Point.of(1, 2)) == 3 & sum({x: 10, y: 20, z: True}) == 30
-         expect item_of(Box.of(4)) == 4 & item_of(Box.of(\"s\")) == \"s\"
-         expect next_x(Point.of(5, 0)) == 6
-         expect deep({at: Point.of(6, 0)}) == 6
-         expect xs([Point.of(1, 0), Point.of(2, 0)]) == [1, 2]
-         expect apart({at: Point.of(9, 1)}, {at: Point.of(2, 1)}) == 7",
+         expect sum({x: 10, y: 20, z: True}) == 30
+         expect next_x({x: 5}) == 6
+         expect deep({at: {x: 6}}) == 6
+         expect xs([{x: 1, y: 0}, {x: 2, y: 5}]) == [1, 2]
+         expect point_x(Point.of(7, 0)) == 7 & written({x: 8, y: 1}) == 8",
     );
-    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(8));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(6));
 }
 
+/// Inside a type's block, a read of a value of no known type reads the
+/// type's own field, so the type's helpers need no signature.
 #[test]
-fn generic_field_read_across_modules() {
+fn block_field_read_takes_its_own_type() {
     let package = Package::new(
-        "generic-field-modules",
-        "import shapes {Point, x_of}
-
-         export {Mark.*}
-
-         Mark : {x: Nat}.(
-           of(x) -> Mark({x})
+        "block-field",
+        "Point : {x: Nat, y: Nat}.(
+           of(x, y) -> Point({x, y})
+           sum(p) -> p.x + p.y
+           apart(a, b) -> a.x - b.x
+           labelled(p) -> {x: p.x, name: \"p\"}.x
          )
 
-         expect x_of(Point.of(3, 4)) == 3
-         expect x_of(Mark.of(5)) == 5",
+         Box(a) : {item: a}.(
+           of(item) -> Box({item})
+           item(b) -> b.item
+         )
+
+         expect Point.of(1, 2).sum() == 3 & Point.of(9, 1).apart(Point.of(2, 5)) == 7
+         expect Point.of(4, 0).labelled() == 4
+         expect Box.of(4).item() == 4 & Box.of(\"s\").item() == \"s\"",
     );
-    fs::write(
-        package.entry().with_file_name("shapes.fn"),
-        "export {Point, x_of}\n\nPoint : {x: Nat, y: Nat}.(\n  of(x, y) -> Point({x, y})\n)\n\nx_of(v) -> v.x\n",
-    )
-    .unwrap();
-    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
 /// A dot without parentheses reads the field, and with them calls the
@@ -247,6 +292,7 @@ fn field_and_method_share_a_name() {
            a(both) -> both.a * 100
          )
 
+         read : Both -> Nat
          read(v) -> v.a
          called(v) -> v.a()
 
@@ -276,6 +322,7 @@ fn getter_named_like_its_field_reads_it() {
            of(count) -> Counter({count})\n  \
            count(counter) -> counter.count\n\
          )\n\n\
+         count_of : Counter -> Nat\n\
          count_of(v) -> v.count\n\n\
          expect Counter.of(5).count == 5 & Counter.of(5).count() == 5\n",
     )
@@ -323,6 +370,20 @@ fn unknown_read_defaults_to_empty_row() {
          expect stub(1).to_str() == \"Ok(\\\"\\\")\"",
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
+}
+
+/// A type that nothing decides and whose values are only shown or compared
+/// is `[]`.
+#[test]
+fn undecided_type_shown_or_compared_is_empty_row() {
+    let package = Package::new(
+        "undecided-shown",
+        "expect [].to_str() == \"[]\"
+         expect \"${[]}\" == \"[]\"
+         expect [].reverse() == []
+         expect [[]].to_str() == \"[[]]\"",
+    );
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(4));
 }
 
 /// Ori imports `Read` from the host this way.

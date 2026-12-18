@@ -222,6 +222,8 @@ fn a_table_selects_between_arms_of_a_byte_predicate() {
 
 #[test]
 fn four_arms_with_a_common_payload_split_in_half() {
+    // The marks are reversed so they are built: a fold straight over the map
+    // would read each mark where its match makes it, and dispatch on none.
     let emitted = Emitted::of(
         Stage::Claims,
         "
@@ -236,7 +238,7 @@ fn four_arms_with_a_common_payload_split_in_half() {
               2 then Green(n)
               _ then Clear(n)
             )
-          ))
+          )).reverse()
           total = marks.fold(7, |t, mark| mark is (
             Red(x) then t + x
             Blue(x) then t - x

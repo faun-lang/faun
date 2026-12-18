@@ -82,6 +82,9 @@ open_error(28) -> NoSpace
 open_error(45) -> Unsupported
 open_error(62) -> Escapes
 open_error(69) -> NoSpace
+# What the manual says a name reaching above gets. macOS 15 answers 13, as
+# for a file it may not read, so there it is Denied.
+open_error(107) -> Escapes
 open_error(code) -> Other(code)
 
 read_error : Nat -> ReadError

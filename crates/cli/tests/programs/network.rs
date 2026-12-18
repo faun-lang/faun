@@ -1,6 +1,9 @@
 //! Sockets and the poller, as programs run on this machine.
 
-#![cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#![cfg(any(
+    all(target_arch = "x86_64", target_os = "linux"),
+    all(target_arch = "aarch64", target_os = "macos")
+))]
 
 use crate::support;
 use crate::support::Ran;

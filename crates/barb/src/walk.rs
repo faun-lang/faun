@@ -137,6 +137,38 @@ pub(super) fn live_reads(program: &Program, body: Body, base: usize) -> Vec<usiz
     reads
 }
 
+/// The matches in `body`, whose first binding takes level `base`, or in
+/// any body within it, that are the only reader of the local they take
+/// apart.
+pub(super) fn sole_readers(program: &Program, body: Body, base: usize) -> Vec<ExprId> {
+    let mut found = vec![];
+    sole_readers_within(program, body, base, &mut found);
+    found
+}
+
+fn sole_readers_within(program: &Program, body: Body, base: usize, found: &mut Vec<ExprId>) {
+    let reads = live_reads(program, body, base);
+    let bindings = program.bindings(body.bindings);
+    for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
+        // What a match within this expression takes apart is this body's
+        // where it is below the level the expression's own arms begin at.
+        for inner in nested(program, [expr]) {
+            if let Expr::Match(on, _) = program.expr(inner)
+                && (base..base + at).contains(&on.0.index())
+                && reads[on.0.index() - base] == 1
+            {
+                found.push(inner);
+            }
+        }
+        if let Expr::Match(_, arms) = program.expr(expr) {
+            for arm in program.arms(arms) {
+                let fields = program.fields(arm.ctor).len();
+                sole_readers_within(program, arm.body, base + at + fields, found);
+            }
+        }
+    }
+}
+
 /// Whether two bodies say the same thing, term for term. Known values
 /// are compared by what they are, since equal ones are held apart.
 pub(super) fn same_body(program: &Program, a: Body, b: Body) -> bool {
@@ -166,6 +198,49 @@ pub(super) fn same_expr(program: &Program, a: ExprId, b: ExprId) -> bool {
                     .iter()
                     .zip(ys)
                     .all(|(l, r)| l.ctor == r.ctor && same_body(program, l.body, r.body))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `deeper`, written after one more local, bound at `level`, than
+/// `body`, says the same thing: it reads each local `body` reads from
+/// before `level` as itself, each from `level` on one level further, and
+/// never reads the local bound at `level`.
+pub(super) fn same_body_deeper(program: &Program, body: Body, deeper: Body, level: usize) -> bool {
+    let (left, right) = (
+        program.bindings(body.bindings),
+        program.bindings(deeper.bindings),
+    );
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(&x, &y)| same_expr_deeper(program, x, y, level))
+        && same_expr_deeper(program, body.tail, deeper.tail, level)
+}
+
+fn same_expr_deeper(program: &Program, a: ExprId, b: ExprId, level: usize) -> bool {
+    let atom = |x: Atom, y: Atom| {
+        let (x, y) = (x.0.index(), y.0.index());
+        if x < level { x == y } else { y == x + 1 }
+    };
+    let atoms = |xs: Range, ys: Range| {
+        let (xs, ys) = (program.atoms(xs), program.atoms(ys));
+        xs.len() == ys.len() && xs.iter().zip(ys).all(|(&x, &y)| atom(x, y))
+    };
+    match (program.expr(a), program.expr(b)) {
+        (Expr::Atom(x), Expr::Atom(y)) => atom(x, y),
+        (Expr::Static(_), Expr::Static(_)) => same_expr(program, a, b),
+        (Expr::Con(x, xs), Expr::Con(y, ys)) => x == y && atoms(xs, ys),
+        (Expr::Call(x, xs), Expr::Call(y, ys)) => x == y && atoms(xs, ys),
+        (Expr::Match(x, xs), Expr::Match(y, ys)) => {
+            let (xs, ys) = (program.arms(xs), program.arms(ys));
+            atom(x, y)
+                && xs.len() == ys.len()
+                && xs.iter().zip(ys).all(|(l, r)| {
+                    l.ctor == r.ctor && same_body_deeper(program, l.body, r.body, level)
+                })
         }
         _ => false,
     }

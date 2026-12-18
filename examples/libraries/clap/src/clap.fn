@@ -37,8 +37,8 @@ Match(a) : [
   Documented(Match(a), HelpItem)
 ].(
   # This signature is the record-builder shape. A call such as
-  # `Match.sequence({verbose: ... count: ...})` nests calls left-to-right and
-  # constructs the record written at the call site. Documentation wrappers
+  # `Match.sequence({verbose: ... count: ...})` pairs the record's fields in
+  # name order, so help lists the options by field name. Documentation wrappers
   # preserve every declaration even when ordinary parsing has failed.
   sequence : (Match(a), Match(b), (a, b) -> c) -> Match(c)
   sequence(Documented(inner, item), right, combine) ->
@@ -124,27 +124,27 @@ Opt : ArgSpec.(
 # optional, or defaulted cardinality. This keeps those three policies generic
 # rather than repeating them in every public builder.
 ParsedArg(a) : [
-  Absent(OptionDoc),
+  Omitted(OptionDoc),
   Value(a, OptionDoc),
   Failed(Str, OptionDoc)
 ].(
   # Requires an option to be present and valid.
   arg : ParsedArg(a) -> Match(a)
-  arg(Absent(doc)) -> lost(doc, Required, missing(doc))
+  arg(Omitted(doc)) -> lost(doc, Required, missing(doc))
   arg(Value(found, doc)) -> won(doc, Required, found)
   arg(Failed(message, doc)) -> lost(doc, Required, message)
 
   # Returns `Ok(value)` for a valid option or `Err(Missing)` for absence.
   # An invalid supplied value still fails the outer parse.
   opt : ParsedArg(a) -> Match(Result(a, [Missing]))
-  opt(Absent(doc)) -> won(doc, Optional, Err(Missing))
+  opt(Omitted(doc)) -> won(doc, Optional, Err(Missing))
   opt(Value(found, doc)) -> won(doc, Optional, Ok(found))
   opt(Failed(message, doc)) -> lost(doc, Optional, message)
 
   # Uses `fallback` only when the option is absent.
   # An invalid supplied value still fails. Generated help prints the fallback.
   default : (ParsedArg(a), a) -> Match(a) where Printable(a)
-  default(Absent(doc), fallback) ->
+  default(Omitted(doc), fallback) ->
     won(doc, Defaulted("${fallback}"), fallback)
   default(Value(found, doc), fallback) ->
     won(doc, Defaulted("${fallback}"), found)
@@ -163,7 +163,7 @@ document({spec, shape, *}, mode, matched) ->
 read_flag(spec) ->
   flag_parsed(scan_flag_spec(spec), {spec, shape: Flag, claims: []})
 
-flag_parsed(Absent, doc) -> Absent(doc)
+flag_parsed(Absent, doc) -> Omitted(doc)
 flag_parsed(Found(value, claims), doc) -> Value(value, {claims, *doc})
 flag_parsed(Repeated(name), doc) -> Failed(repeated(name), doc)
 flag_parsed(Conflict, doc) -> Failed(conflicting(doc.spec), doc)
@@ -172,15 +172,15 @@ flag_parsed(BadSpec(message), doc) -> Failed(message, doc)
 read_str(spec) ->
   str_parsed(scan_value_spec(spec), {spec, shape: Named("STR"), claims: []})
 
-str_parsed(Absent, doc) -> Absent(doc)
+str_parsed(Absent, doc) -> Omitted(doc)
 str_parsed(Found(value, claims), doc) -> Value(value, {claims, *doc})
 str_parsed(Repeated(name), doc) -> Failed(repeated(name), doc)
 str_parsed(NeedsValue(name), doc) ->
   Failed("option `${name}` needs a value", doc)
 str_parsed(BadSpec(message), doc) -> Failed(message, doc)
 
-parse_custom(Absent(doc), convert, metavar) ->
-  Absent(shaped(doc, metavar))
+parse_custom(Omitted(doc), convert, metavar) ->
+  Omitted(shaped(doc, metavar))
 parse_custom(Failed(message, doc), convert, metavar) ->
   Failed(message, shaped(doc, metavar))
 parse_custom(Value(value, doc), convert, metavar) -> (

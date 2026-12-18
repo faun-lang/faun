@@ -1,0 +1,7 @@
+error: field `height` is a `Nat`, not a `Result(_, e)`
+ --> a_builder_s_named_record_has_fields_of_the_shape_it_pairs.fn:4:15
+  |
+4 |   Result.map2(sides)
+  |               ^^^^^ expected `Result(_, e)`
+  |
+  = note: `Result.map2` pairs values of the shape `Result(_, e)`, so each field must be one

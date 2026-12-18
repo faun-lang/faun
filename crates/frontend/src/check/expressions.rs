@@ -130,23 +130,42 @@ impl Checker<'_> {
         }
     }
 
-    /// Point at the field whose value has another type, or at a copied value
-    /// that is not a record.
-    /// The record a record wrapper holds, which `{x: 1, *wrapped}` copies.
-    /// The update is a plain record; the program wraps it again itself.
-    fn record_in_wrapper(&mut self, ty: Ty) -> Option<Ty> {
+    /// The constructor of the record wrapper `ty` is, if it is one.
+    fn record_wrapper(&self, ty: Ty) -> Option<(Symbol, Symbol)> {
         let View::Named(owner, _) = self.env.infer.resolve(ty).view() else {
             return None;
         };
         let constructor = self.env.record_wrappers.get(&owner)?;
-        let scheme = self.env.constructors.get(constructor)?.clone();
-        let View::Function([record], built) = self.env.infer.instantiate(&scheme).view() else {
-            return None;
-        };
-        self.env.infer.unify(built, ty).ok()?;
-        Some(*record)
+        Some((owner, *constructor))
     }
 
+    /// An update copies a record, never a wrapper's: the program takes the
+    /// record out and wraps the update again itself.
+    fn wrapped_update(
+        &self,
+        pending: &PendingUpdate,
+        owner: Symbol,
+        constructor: Symbol,
+    ) -> PassError {
+        let (owner, constructor) = (
+            self.symbols.spelling(owner),
+            self.symbols.spelling(constructor),
+        );
+        let field = pending
+            .fields
+            .first()
+            .map_or("x", |(name, _)| self.symbols.text(*name));
+        let message = format!("an update copies a record, and this is a `{owner}`");
+        PassError::at(pending.at.module, pending.base.span, message)
+            .label(format!("this `{owner}` wraps a record"))
+            .note("an update builds a record from a record, and takes no wrapper apart")
+            .help(format!(
+                "take the record out with a pattern, `{constructor}(fields) = …`, and wrap the update again: `{constructor}({{{field}: …, *fields}})`"
+            ))
+    }
+
+    /// Point at the field whose value has another type, or at a copied value
+    /// that is not a record.
     fn update_mismatch(
         &self,
         ModuleSite { module, span }: ModuleSite,
@@ -179,19 +198,16 @@ impl Checker<'_> {
         )
     }
 
-    /// Check an update against the record it copies: the one a wrapper
-    /// holds, or the copied value itself.
+    /// Check an update against the record it copies.
     fn settle_update(&mut self, pending: &PendingUpdate) -> Result<(), PassError> {
         if let Some(data) = self.sealed_record(pending.base.ty, pending.at.module) {
             let error = self.sealed_fields(data, pending.at, FieldUse::Copy);
             return Err(self.unseal(error, data));
         }
-        let copied = TypedSpan {
-            ty: self
-                .record_in_wrapper(pending.base.ty)
-                .unwrap_or(pending.base.ty),
-            ..pending.base
-        };
+        if let Some((owner, constructor)) = self.record_wrapper(pending.base.ty) {
+            return Err(self.wrapped_update(pending, owner, constructor));
+        }
+        let copied = pending.base;
         let update = Update {
             copied,
             fields: &pending.fields,
@@ -454,8 +470,7 @@ impl Checker<'_> {
                 });
                 Ok(ty)
             }
-            // The expected type distinguishes a constructor from a nullary
-            // structural tag.
+            // A word several types own waits for its position's type.
             h::ExprKind::Dual(dual) => {
                 Ok(self.defer_tag(module, expression.span, dual, None, Vec::new()))
             }
@@ -564,15 +579,16 @@ impl Checker<'_> {
             // An update must preserve the record's field names and field types.
             h::ExprKind::Update(base, fields) => {
                 let base_ty = self.expr(module, base, locals)?;
-                // A name not known yet, such as a lambda's parameter, may
-                // be a wrapper once the call it is passed to is checked. A
-                // path's inner update copies a field and is checked at once.
+                // A name not known yet, such as a lambda's parameter, is
+                // checked once the call it is passed to says what it is, so
+                // a wrapper there is named as one. A path's inner update
+                // copies a field and is checked at once.
                 let waits = matches!(base.kind, h::ExprKind::Local(_))
                     && matches!(self.env.infer.resolve(base_ty).view(), View::Var(_));
                 let result = if waits {
                     self.env.infer.fresh()
                 } else {
-                    self.record_in_wrapper(base_ty).unwrap_or(base_ty)
+                    base_ty
                 };
                 let copied = TypedSpan {
                     span: base.span,
@@ -683,9 +699,16 @@ impl Checker<'_> {
                 self.record_tag(ModuleSite { module, span }, label, ty);
                 Ok(ty)
             }
-            h::ExprKind::Call(head, arguments) => {
-                self.call(module, expression.span, head, arguments, locals)
-            }
+            h::ExprKind::Call(head, arguments) => self.call(
+                module,
+                ExpressionSite {
+                    site: expression.site,
+                    span: expression.span,
+                },
+                head,
+                arguments,
+                locals,
+            ),
             h::ExprKind::Member(receiver, member) => {
                 let receiver = self.expr(module, receiver, locals)?;
                 Ok(self.defer_method(

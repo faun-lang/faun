@@ -1,7 +1,7 @@
 //! sim65 handles a `jsr` to one of its hooks itself.
 
 use crate::lower::Site;
-use crate::{ARGC, ARGV, HOOK_READ, HOOK_WRITE};
+use crate::{ARGC, HOOK_READ, HOOK_WRITE};
 
 pub(super) fn write(site: &mut Site) {
     site.stream(HOOK_WRITE);
@@ -25,6 +25,6 @@ pub(super) fn argument_count(site: &mut Site) {
     site.pair(ARGC);
 }
 
-pub(super) fn argument_array(site: &mut Site) {
-    site.pair(ARGV);
+pub(super) fn argument_byte(site: &mut Site) {
+    site.argument_byte();
 }

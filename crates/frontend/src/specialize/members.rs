@@ -176,17 +176,6 @@ impl Specializer<'_> {
         equations: &mut Equations,
     ) -> Result<(), Defect> {
         let required = equations.own(bound.ty);
-        // A bare read is met by a field and never by a method.
-        if bound.reach == Reach::Bare {
-            let field = self
-                .field_type(owner, bound.member)?
-                .ok_or_else(|| defect("a field bound is met by no field"))?;
-            let View::Function(_, result) = required.view() else {
-                return Err(defect("a field bound is not a function"));
-            };
-            equations.equate(result, field.to_checked());
-            return Ok(());
-        }
         let target = self.implementation(owner, bound.member)?;
         if self.is_structural(target, std::slice::from_ref(&owner)) {
             if let View::Function(_, result) = required.view() {

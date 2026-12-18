@@ -89,6 +89,9 @@ pub struct Tuning {
     /// Largest width where multiplying by a reciprocal beats constant division.
     /// Zero keeps native division at every width.
     pub constant_division_bits: u16,
+    /// Division is a routine rather than an instruction, so a number below
+    /// twice a constant divisor is divided by one comparison and subtraction.
+    pub software_division: bool,
 }
 
 /// How to name and mark an image on disk.

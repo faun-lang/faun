@@ -1,7 +1,7 @@
 # Types
 
 This note owns how Faun gives every value a type: inference, signatures and
-`_`, `where` bounds, aliases, and specialization. Rows are summarized here
+`_`, `where` bounds, aliases, defaulting, and specialization. Rows are summarized here
 and owned by [records](values/records.md) and [tags](values/tags.md).
 Numerals are owned by [numbers](values/numbers.md).
 
@@ -14,6 +14,10 @@ at the outside of a type. An unsigned definition is generic, and each
 member it uses of a value becomes a `where` bound on that value's type. So
 `double(x) -> x.mul(2)` accepts every type with a `mul`, and a use whose
 type lacks the member is rejected at the use.
+
+Every inferred type can be written as a signature, with `_` for a result
+whose row a caller may extend. A field read is no bound: it reads a record
+where the value's type is not known ([records](values/records.md)).
 
 Records and tag unions are row-polymorphic: a row is a set of fields or
 tags that may be open (a caller's value can have more) or closed. Rows are
@@ -86,6 +90,22 @@ needed. A branch that never returns ends the program, so it must consume
 its resources: an open `File` there is rejected
 ([effects](forms/effects.md#resources)).
 
+## Defaulting
+
+A type that nothing decides, in a definition or in its uses, takes a
+default where the program needs one, and is an error where it has none.
+
+- **A numeral** defaults to `Nat`, or to `Int` when it is negated
+  ([numbers](values/numbers.md)).
+- **Any other type whose values are only shown or compared for equality**
+  defaults to `[]`, the row with no tags. So `[].to_str()` is `"[]"`, `[]
+  == []` is `True`, and a stub's `Ok("")`, whose error type nothing
+  decides, is printed as a `Result(Str, [])`. No value has the type `[]`, so the default never changes what a
+  program does.
+- **A type that needs any other member** takes no default. Sorting an
+  empty list, `[].sort()`, needs its element type's `cmp`, and is rejected
+  with help to write the type.
+
 ## Specialization
 
 Faun compiles a whole program at once and monomorphizes it: each generic
@@ -130,17 +150,21 @@ Most signatures restate what inference finds. Some choose: `s : U8` above
 is part of the program, and deleting it changes the result. That happens
 only where nothing else decides the type, as with Haskell's defaulting.
 
-A type that nothing decides and whose values are only shown or compared
-defaults to `[]`, as GHCi's extended defaulting chooses `()`. A stub's
-`Ok("")` leaves its error type open, and printing the `Result` needs that
-type's `to_str`. Nothing builds a value of the type, so the choice cannot
-change what the program does. A type that needs any other member, such as
-`cmp` to sort, is still an error.
-
 `_` covers the common middle case. A function's parameters and result are
 worth writing. Its failure row is the union of what its `?`s pass on, and
 writing it by hand means editing the signature every time a callee gains a
 failure.
+
+### Why does a type only shown or compared default to `[]`?
+
+A stub's `Ok("")` leaves its error type open, and printing the `Result`
+needs that type's `to_str`; printing an empty list needs its element's.
+Rejecting these would ask for a signature that says nothing a reader needs.
+GHCi's extended defaulting chooses `()` for the same reason. `[]` is
+Faun's choice because it has no values: nothing can build one, so whatever
+`to_str` or `equals` it has is never called on a value, and the choice
+cannot change what the program does. A member that would be called on
+values of the type, such as `cmp` to sort, could, so it gets no default.
 
 ### Why structural `where` bounds instead of traits or typeclasses?
 
@@ -267,6 +291,10 @@ with scope checked by the program and not by the type.
 - **2026-12-17:** a method call whose receiver nothing decides stopped
   taking the method of the one type in scope that has it. In an unsigned
   definition it is a bound; elsewhere it is an error.
+- **2026-12-17:** defaulting to `[]` became a rule here. It had been
+  stated only as a reason in the rationale.
+- **2026-12-17:** a field read stopped being a bound, so every inferred
+  type became one a signature can write.
 
 ## Related
 

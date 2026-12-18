@@ -79,6 +79,7 @@ pub const fn tuning(level: Level) -> Tuning {
         prefer_select: true,
         reuse_quotient: true,
         constant_division_bits: WORD_BITS,
+        software_division: false,
     }
 }
 

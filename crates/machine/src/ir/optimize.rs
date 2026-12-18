@@ -37,8 +37,13 @@ pub fn optimize_lowered(program: &Program, word_bits: u16) -> Program {
 #[derive(Clone, Copy)]
 pub(crate) enum Optimization {
     Unspecified,
-    Lowered { word_bits: u16 },
-    Legalized { constant_division_bits: u16 },
+    Lowered {
+        word_bits: u16,
+    },
+    Legalized {
+        constant_division_bits: u16,
+        software_division: bool,
+    },
 }
 
 pub(crate) fn optimize_lowering(
@@ -73,12 +78,14 @@ pub(crate) fn optimize_lowering(
 pub(crate) fn optimize_runtime(
     program: &Program,
     constant_division_bits: u16,
+    software_division: bool,
     word_bits: u16,
     transfers: usize,
     watch: Watch<'_>,
 ) -> Program {
     let optimization = Optimization::Legalized {
         constant_division_bits,
+        software_division,
     };
     // Legalization has already lowered the buffer operations fronts matches.
     let simplified = simplify::simplify(program, optimization);

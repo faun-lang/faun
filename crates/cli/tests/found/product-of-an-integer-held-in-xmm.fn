@@ -1,0 +1,35 @@
+# Five running sums scaled in a recursive fold: under that pressure the
+# allocator held an integer in an XMM register, and x86-64 folded the copy
+# out of it into a multiply by a constant. `imul` cannot read XMM, so every
+# x86-64 build panicked on invalid register banks.
+package {}
+
+import std.host {Host}
+
+Totals : [Totals(Int, Int, Int, Int, Int)]
+
+mix : (Totals, Totals, Nat) -> Totals
+mix(Totals(a, b, c, d, e), Totals(p, q, r, s, t), amount) -> (
+  k = Int.of_nat(amount)
+  Totals(a + k * p, b + k * q, c + k * r, d + k * s, e + k * t)
+)
+
+search : (List(Totals), Nat, Totals) -> Int
+search([], _, _) -> 0
+search([last], remaining, totals) -> (
+  Totals(a, _, _, _, _) = mix(totals, last, remaining)
+  a
+)
+search([ingredient, *rest], remaining, totals) -> List.range(remaining + 1)
+  .map(|amount| search(rest, remaining - amount, mix(totals, ingredient, amount)))
+  .sum()
+
+main! : Host => []
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
+  x = 0 - Int.of_nat(n)
+  pantry = List.repeat(Totals(x, x, x, x, x), n)
+  host.println!("${search(pantry, n, Totals(0, 0, 0, 0, 0))}")
+  host.exit!(0)
+)

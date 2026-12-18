@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::OnceLock;
 
+use crate::Symbol;
 use crate::blessed::PreludeIds;
 use crate::check;
 use crate::context::Context;
@@ -21,7 +22,6 @@ use crate::packages::Packages;
 use crate::resolve::Resolution;
 use crate::typed;
 use crate::warnings::Warnings;
-use crate::{Symbol, builders};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Names {
@@ -29,8 +29,6 @@ pub(crate) struct Names {
     /// The prelude is available once the standard package has been checked.
     pub(crate) prelude: Option<PreludeIds>,
     pub(crate) resolution: Resolution,
-    #[serde(serialize_with = "crate::sorted::set")]
-    pub(crate) pairings: HashSet<Symbol>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -122,9 +120,7 @@ impl Library {
             .iter()
             .flat_map(|module| module.expectations.iter().copied())
             .collect();
-        let program = builders::desugar(program, &mut cx.sites, &mut names.pairings);
         let mut types = crate::analysis::check_program(program, &mut cx, Types::default())?;
-        names.pairings.retain(|name| !expectations.contains(name));
         types.forget(&expectations);
         loader.forget_syntax();
         loader.sources = cx.sources;

@@ -43,9 +43,16 @@ pub(crate) fn counters_owned(source: Program) -> Program {
     carry(paired)
 }
 
+/// `source` with each loop carrying addresses in place of counters used
+/// only to reach memory, its counters otherwise as they are, for a machine
+/// whose loads take no index.
+pub(crate) fn carry_addresses(source: Program) -> Program {
+    address::carry(&source, false).unwrap_or(source)
+}
+
 fn carry(paired: Program) -> Program {
     let divided = division::carry(&paired).unwrap_or(paired);
-    address::carry(&divided).unwrap_or(divided)
+    address::carry(&divided, true).unwrap_or(divided)
 }
 
 fn paired_counters(source: &Program) -> Option<Program> {

@@ -445,6 +445,9 @@ pub(crate) struct Assembler {
     stepped: Option<u8>,
     /// The comparison before the next branch is the last reader of these.
     dead_at_branch: Vec<u8>,
+    /// Addresses a jump to which ends the program, after which nothing the
+    /// program stored is read.
+    ends: Vec<u16>,
 }
 
 impl Assembler {
@@ -968,6 +971,7 @@ impl Assembler {
         self.drop_unread_stores();
         self.thread_jumps();
         self.drop_repeated_jumps();
+        self.drop_stores_before_ends();
         let layout = self.settle_widths();
         let at = layout.offsets();
         let end = usize::from(self.origin) + at.last().copied().unwrap_or(0);
@@ -1095,6 +1099,75 @@ impl Assembler {
             })
             .collect();
         self.code.keep(&kept);
+    }
+
+    /// A store that the code after it, without branching, jumping or
+    /// calling, never reads before a jump that ends the program is never
+    /// read. Threaded jumps put such a jump at the end of each arm that
+    /// went on to one.
+    fn drop_stores_before_ends(&mut self) {
+        if self.ends.is_empty() {
+            return;
+        }
+        let insts = self.code.insts();
+        let mut kept = vec![true; insts.len()];
+        for (end, inst) in insts.iter().enumerate() {
+            if !matches!(*inst, Inst::Op { mnemonic: Mnemonic::Jmp, operand: Operand::Abs(to) }
+                if self.ends.contains(&to))
+            {
+                continue;
+            }
+            self.drop_unread_before(insts, end, &mut kept);
+        }
+        self.code.keep(&kept);
+    }
+
+    /// Marks in `kept` each store before `end`, a jump that ends the program,
+    /// that the code between them, without branching, jumping or calling,
+    /// never reads.
+    fn drop_unread_before(&self, insts: &[Inst], end: usize, kept: &mut [bool]) {
+        let mut read = [false; 256];
+        for &at in &self.outside {
+            read[usize::from(at)] = true;
+        }
+        for at in (0..end).rev() {
+            match insts[at] {
+                Inst::Op {
+                    mnemonic: Mnemonic::Sta | Mnemonic::Stx,
+                    operand: Operand::Zero(byte),
+                } => {
+                    kept[at] &= read[usize::from(byte)];
+                    // What was stored before this is not read after it.
+                    read[usize::from(byte)] = self.outside.contains(&byte);
+                }
+                Inst::Op {
+                    mnemonic: Mnemonic::Jmp | Mnemonic::Jsr | Mnemonic::Rts,
+                    ..
+                }
+                | Inst::Branch { .. }
+                | Inst::Absolute { .. }
+                | Inst::Word(_)
+                | Inst::Address(_)
+                | Inst::Byte(_) => break,
+                Inst::Op {
+                    operand: Operand::Zero(byte),
+                    ..
+                } => read[usize::from(byte)] = true,
+                Inst::Op {
+                    operand: Operand::Indirect(byte),
+                    ..
+                } => {
+                    read[usize::from(byte)] = true;
+                    read[usize::from(byte.wrapping_add(1))] = true;
+                }
+                // The zero page named by its whole address.
+                Inst::Op {
+                    operand: Operand::Abs(at),
+                    ..
+                } if at < 0x100 => read[usize::from(at)] = true,
+                Inst::Op { .. } | Inst::Half { .. } => {}
+            }
+        }
     }
 
     fn bytes_read(&self) -> [bool; 256] {
@@ -1404,6 +1477,14 @@ impl Assembler {
         self.op(Mnemonic::Jmp, Operand::Abs(at));
     }
 
+    /// A jump to `at`, which ends the program.
+    pub(crate) fn jmp_end(&mut self, at: u16) {
+        if !self.ends.contains(&at) {
+            self.ends.push(at);
+        }
+        self.jmp_abs(at);
+    }
+
     pub(crate) fn rts(&mut self) {
         self.op(Mnemonic::Rts, Operand::Implied);
     }
@@ -1613,6 +1694,55 @@ mod tests {
         assert_eq!(
             asm.finish(),
             [0xA5, 0x30, 0x85, 0x20, 0xF0, 0x01, 0x60, 0xA6, 0x20, 0x60]
+        );
+    }
+
+    #[test]
+    fn drops_store_nothing_reads_before_the_end() {
+        // Read where the branch goes, but not on the way to the end.
+        let mut asm = Assembler::new(0x200);
+        let elsewhere = asm.label();
+        asm.lda_zp(0x30);
+        asm.branch(Cc::Equal, elsewhere);
+        asm.sta_zp(0x20);
+        asm.jmp_end(0xFFF9);
+        asm.bind(elsewhere);
+        asm.ldx_zp(0x20);
+        asm.rts();
+        assert_eq!(
+            asm.finish(),
+            [0xA5, 0x30, 0xF0, 0x03, 0x4C, 0xF9, 0xFF, 0xA6, 0x20, 0x60]
+        );
+    }
+
+    #[test]
+    fn keeps_store_read_or_branched_past_before_the_end() {
+        // Read on the way to the end.
+        let mut asm = Assembler::new(0x200);
+        asm.lda_zp(0x30);
+        asm.sta_zp(0x20);
+        asm.ldx_zp(0x20);
+        asm.jmp_end(0xFFF9);
+        assert_eq!(
+            asm.finish(),
+            [0xA5, 0x30, 0x85, 0x20, 0xA6, 0x20, 0x4C, 0xF9, 0xFF]
+        );
+
+        // A branch between them may go where it is read.
+        let mut asm = Assembler::new(0x200);
+        let elsewhere = asm.label();
+        asm.lda_zp(0x30);
+        asm.sta_zp(0x20);
+        asm.branch(Cc::Equal, elsewhere);
+        asm.jmp_end(0xFFF9);
+        asm.bind(elsewhere);
+        asm.ldx_zp(0x20);
+        asm.rts();
+        assert_eq!(
+            asm.finish(),
+            [
+                0xA5, 0x30, 0x85, 0x20, 0xF0, 0x03, 0x4C, 0xF9, 0xFF, 0xA6, 0x20, 0x60
+            ]
         );
     }
 

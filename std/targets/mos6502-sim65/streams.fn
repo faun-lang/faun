@@ -100,7 +100,8 @@ Files : [Files].(
   # What `name` names, opened as `mode` says. Parts of a name are separated by
   # `/`. A name reaching above where the program runs, by `..` or from the root
   # or through a link, is rejected as `Escapes`. On Windows so is one through
-  # any link, since it does not say where one leads.
+  # any link, since it does not say where one leads. macOS 15 reports such
+  # a name as `Denied`, since its error does not say which it is.
   open! : (Files, Str, Mode) => Result(File, OpenError)
   open!(_, name, mode) -> (
     path = path(name)?

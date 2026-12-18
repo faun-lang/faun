@@ -11,20 +11,25 @@ struct Program {
 
 const RUNNING: &[Program] = &[
     Program {
-        name: "an update copies a wrapped record's fields and is wrapped again",
+        name: "a wrapped record is taken out, updated and wrapped again",
         source: "Scheduler : {queued: Nat, held: Nat}
          Boxed(a) : {value: a, count: Nat}
 
          bumped : Scheduler -> Scheduler
-         bumped(scheduler) -> Scheduler({queued: scheduler.queued + 1, *scheduler})
+         bumped(scheduler) -> (
+           Scheduler(fields) = scheduler
+           Scheduler({queued: scheduler.queued + 1, *fields})
+         )
 
          main! : Host => []
          main!(host) -> (
            args = host.args!()
            s = bumped(bumped(Scheduler({queued: args.len(), held: 40})))
-           plain = {held: 2, *s}
+           Scheduler(record) = s
+           plain = {held: 2, *record}
            boxed = Boxed({value: \"ab\", count: 1})
-           again = Boxed({count: boxed.count + 1, *boxed})
+           Boxed(inner) = boxed
+           again = Boxed({count: boxed.count + 1, *inner})
            host.exit!(U8.wrap(s.queued + s.held + plain.held * 40 + again.count * 10 + again.value.len()))
          )",
         expected: 145,
@@ -93,15 +98,15 @@ const RUNNING: &[Program] = &[
         expected: 234,
     },
     Program {
-        name: "a lambda's parameter is updated through the wrapper the call passes it",
+        name: "a lambda's parameter takes the record out of a wrapper to update it",
         source: "Box : {n: Nat, label: Str}
          Boxed(a) : {value: a, count: Nat}
 
          bump : (Box, List(Nat)) -> Box
-         bump(box, xs) -> xs.fold(box, |box, x| Box({n: box.n + x, *box}))
+         bump(box, xs) -> xs.fold(box, |Box(fields), x| Box({n: fields.n + x, *fields}))
 
          counted : (Boxed(Str), List(Nat)) -> Boxed(Str)
-         counted(boxed, xs) -> xs.fold(boxed, |boxed, x| Boxed({count: boxed.count + x, *boxed}))
+         counted(boxed, xs) -> xs.fold(boxed, |Boxed(fields), x| Boxed({count: fields.count + x, *fields}))
 
          main! : Host => []
          main!(host) -> (
@@ -1409,7 +1414,8 @@ const RUNNING: &[Program] = &[
          main!(host) -> (
            p = Point({x: 3, y: 4})
            e = Email(\"a\")
-           moved = Point({x: 5, *p})
+           Point(fields) = p
+           moved = Point({x: 5, *fields})
            printed = bit(\"${p} ${e}\" == \"Point({x: 3, y: 4}) Email(\\\"a\\\")\") * 100
            host.exit!(U8.wrap(printed + p.x * 10 + moved.y))
          )",
@@ -1961,7 +1967,7 @@ const RUNNING: &[Program] = &[
          )).sum()
 
          Named(a) : {item: a, name: Str}
-         named(x) -> x.map(|name| Named({item: 250, name})).map(|named| named.item + 1).sum()
+         named(x) -> x.map(|name| Named({item: 250, name})).map(|Named(named)| named.item + 1).sum()
 
          bytes : List(U8)
          bytes = [200, 100]

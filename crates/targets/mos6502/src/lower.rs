@@ -4,6 +4,8 @@
 //! pair or a two-byte frame slot. A slot is reached as `(FP),Y`, or, past
 //! the first 256 bytes, through a pointer to its page of the frame. The
 //! first of those pointers is `FQ`, and a frame holds up to sixteen pages.
+//! A function that never calls itself again has its frame at a fixed
+//! address in the zero page instead, where it fits, and its slots are pairs.
 //! Two-operand forms load their operands into the scratch pairs and compute
 //! there, which is slow but obviously correct.
 
@@ -12,8 +14,8 @@ use super::machine::Machine;
 use super::split::MemorySplit;
 use super::system;
 use super::{
-    ARG_COUNT, ARGC, ARGS, ARGV, CSP, CSTACK_TOP, Code, FP, FQ, HOME_COUNT, HOMES, HOOK_ARGS,
-    HOOK_BYTES, HOOK_CLOSE, HOOK_OPEN, HOOK_WRITE, PTR, R0, RESULT_COUNT, T0, T1,
+    ARG_COUNT, ARGC, ARGS, ARGV, CSP, CSTACK_TOP, Code, FIXED_FRAMES, FP, FQ, HOME_COUNT, HOMES,
+    HOOK_ARGS, HOOK_BYTES, HOOK_CLOSE, HOOK_OPEN, HOOK_WRITE, PTR, R0, RESULT_COUNT, T0, T1,
 };
 use crate::WORD_BITS;
 use faun_machine::ir::{
@@ -190,6 +192,9 @@ fn note_read(read: &mut Vec<SlotReads>, slot: u16, value: ValueId) {
 struct Plan {
     frame: u16,
     homes: Vec<u8>,
+    /// The values given a frame slot, to move if the frame gets an address
+    /// of its own.
+    slotted: Vec<ValueId>,
 }
 
 /// A value may share with one that shares with another, and each lives
@@ -707,12 +712,13 @@ fn low_settles(
 /// Tracking the bits that are read, not the bits a value can hold, keeps a
 /// machine from computing bits nobody reads, such as those above a sum that
 /// is narrowed at once.
-fn reads(program: &Program) -> Vec<u16> {
+fn reads(program: &Program, machine: Machine) -> Vec<u16> {
     let mut needs = vec![0u16; program.values_count()];
     for function in program.functions() {
         if let Some(body) = function.body() {
             Reads {
                 program,
+                machine,
                 needs: &mut needs,
             }
             .region(body, Edges::default());
@@ -733,6 +739,7 @@ struct Edges<'p> {
 /// so a region is walked backwards once, and a loop body until it settles.
 struct Reads<'p, 'n> {
     program: &'p Program,
+    machine: Machine,
     needs: &'n mut [u16],
 }
 
@@ -814,9 +821,16 @@ impl<'p> Reads<'p, '_> {
         let read = results
             .first()
             .map_or(0, |result| self.needs[result.index()]);
-        // The simulator's exit hook reads only its one-byte status.
-        if let Some(status) = exit_status(program, op) {
-            return self.require(status, 8);
+        // A routine may read fewer bits of its operands than they hold.
+        if let Op::Call { function, args } = *op
+            && let Some(symbol) = program.function(function).external()
+        {
+            let routine = system::find(self.machine.routines(), program.name(symbol))
+                .expect("acceptance rejects any other routine");
+            for &value in program.values(args) {
+                self.require(value, routine.reads);
+            }
+            return;
         }
         match *op {
             // A conversion reads only the bits it keeps.
@@ -867,18 +881,6 @@ impl<'p> Reads<'p, '_> {
     }
 }
 
-fn exit_status(program: &Program, op: &Op) -> Option<ValueId> {
-    let Op::Call { function, args } = *op else {
-        return None;
-    };
-    program
-        .function(function)
-        .external()
-        .is_some_and(|symbol| program.name(symbol) == "exit!")
-        .then(|| program.values(args).first().copied())
-        .flatten()
-}
-
 /// The heap start only moves up and an address is two bytes however high,
 /// so every program here settles in two rounds; reaching this many means a
 /// round undid what an earlier one settled.
@@ -925,7 +927,7 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
 /// does not prove recursion stack depth or image/stack separation.
 fn plan_frames(program: &Program, machine: Machine) -> Result<Lowering<'_>, String> {
     let mut state = Lowering::new(program, machine, Assembler::new(0));
-    state.needs = reads(program);
+    state.needs = reads(program, machine);
     for (at, function) in program.functions().iter().enumerate() {
         let body = function.body().filter(|_| state.called[at]);
         let plan = body.map(|body| state.plan(body)).transpose();
@@ -938,6 +940,7 @@ fn plan_frames(program: &Program, machine: Machine) -> Result<Lowering<'_>, Stri
         })?;
         state.plans.push(plan);
     }
+    state.fix_frames();
     Ok(state)
 }
 
@@ -1172,7 +1175,7 @@ impl Lowering<'_> {
         if self.plans.iter().flatten().any(|plan| plan.frame > 0) {
             self.set_pair(FP, self.machine.frames_top());
         }
-        if self.program.reaches("argument_count!") || self.program.reaches("argument_array") {
+        if system::called(self.machine.routines(), self.program).any(|routine| routine.arguments) {
             self.fetch_arguments();
         }
 
@@ -1458,9 +1461,44 @@ impl Lowering<'_> {
         for Sharing { value, with: param } in shared {
             self.source[value.index()] = self.source[param.index()];
             self.framed[value.index()] = self.framed[param.index()];
+            if self.framed[param.index()] {
+                plan.slotted.push(value);
+            }
         }
         self.lend(&spans, &mut plan);
         Ok(plan)
+    }
+
+    /// A function that never calls itself has one call live at most, so its
+    /// frame can lie at a fixed address in the zero page rather than on the
+    /// stack, past every frame a chain of calls to it holds at once. Its
+    /// slots become pairs, read in three cycles rather than some twenty, and
+    /// it neither moves `FP` nor checks the stack for them. A frame that does
+    /// not fit what is left of the zero page stays on the stack.
+    fn fix_frames(&mut self) {
+        let offsets = super::calls::fixed_offsets(self.program, &self.frame_sizes());
+        let room = 0x100 - u32::from(FIXED_FRAMES);
+        for (plan, offset) in self.plans.iter_mut().zip(offsets) {
+            let (Some(plan), Some(offset)) = (plan.as_mut(), offset) else {
+                continue;
+            };
+            if plan.frame == 0 || offset + u32::from(plan.frame) > room {
+                continue;
+            }
+            let base = FIXED_FRAMES + u8::try_from(offset).expect("within the zero page");
+            for &value in &plan.slotted {
+                if let Source::Slot(slot) = self.source[value.index()] {
+                    let slot = u8::try_from(slot).expect("within the zero page");
+                    self.source[value.index()] = Source::Home(base + slot);
+                    self.framed[value.index()] = false;
+                }
+            }
+            plan.frame = 0;
+        }
+        // A slot copied to a pair around a loop is already a pair.
+        let framed = &self.framed;
+        self.kept_slots
+            .retain(|kept| kept.values.iter().all(|value| framed[value.index()]));
     }
 
     /// A frame read costs some twenty cycles to a pair's three, and a value
@@ -1832,6 +1870,7 @@ impl Lowering<'_> {
             plan.frame = plan.frame.max(slot + 2);
             self.source[value.index()] = Source::Slot(slot);
             self.framed[value.index()] = true;
+            plan.slotted.push(value);
         }
         self.home_spans = homes;
         if slots.len() > MOST_SLOTS {
@@ -3859,6 +3898,48 @@ impl Lowering<'_> {
         self.commit(result, dest);
     }
 
+    /// The byte at `place` in the argument at `argument`, through the
+    /// vector of their addresses the start kept at `ARGV`. `PTR` reaches the
+    /// argument's address in the vector, and `T0` its byte less the low byte
+    /// of `place`, which `Y` adds.
+    fn argument_byte(&mut self, argument: ValueId, place: ValueId, result: ValueId) {
+        let argument = self.operand(argument, T0);
+        let place = self.operand(place, T1);
+        self.load(argument.byte(1));
+        self.asm.sta_zp(PTR + 1);
+        self.load(argument.byte(0));
+        self.asm.asl();
+        self.asm.rol_zp(PTR + 1);
+        self.asm.clc();
+        self.asm.adc_zp(ARGV);
+        self.asm.sta_zp(PTR);
+        self.asm.lda_zp(PTR + 1);
+        self.asm.adc_zp(ARGV + 1);
+        self.asm.sta_zp(PTR + 1);
+        self.asm.ldy_imm(1);
+        self.asm.lda_ind_y(PTR);
+        self.asm.clc();
+        self.accumulate(Binary::Add, place.byte(1));
+        self.asm.sta_zp(T0 + 1);
+        self.asm.dey();
+        self.asm.lda_ind_y(PTR);
+        self.asm.sta_zp(T0);
+        match place.byte(0) {
+            ByteOperand::Imm(value) => self.asm.ldy_imm(value),
+            ByteOperand::Zero(at) => self.asm.ldy_zp(at),
+        }
+        self.asm.lda_ind_y(T0);
+        let dest = self.dest(result);
+        self.asm.sta_zp(dest);
+        if !self.is_wide(result) && dest != T0 {
+            self.commit(result, dest);
+            return;
+        }
+        self.asm.lda_imm(0);
+        self.asm.sta_zp(dest + 1);
+        self.commit(result, dest);
+    }
+
     fn store_at(&mut self, width: Width, address: ValueId, offset: Offset, value: ValueId) {
         let from = self.operand(value, T0);
         let base = self.reaching(address, offset);
@@ -4578,6 +4659,15 @@ impl Lowering<'_> {
                 self.test_equal(left.byte(0), right.byte(0));
                 Cc::Equal
             }
+            Relation::Less if self.compares_back(left.byte(0), right.byte(0)) => {
+                // Below is above the other way round: carry without equal.
+                let no = self.asm.label();
+                self.compare_byte(right.byte(0), left.byte(0));
+                self.asm.branch(Cc::Equal, no);
+                self.asm.branch(Cc::Carry, yes);
+                self.asm.bind(no);
+                return;
+            }
             Relation::Less => {
                 self.compare_byte(left.byte(0), right.byte(0));
                 Cc::NoCarry
@@ -4587,6 +4677,13 @@ impl Lowering<'_> {
             }
         };
         self.asm.branch(cc, yes);
+    }
+
+    /// Whether a byte comparison is cheaper the other way round: the right
+    /// byte is in A, and the left would be loaded over it, where comparing
+    /// A with the left byte reads both where they are.
+    const fn compares_back(&self, left: ByteOperand, right: ByteOperand) -> bool {
+        self.asm.needs_load(left) && !self.asm.is_in_x(left) && !self.asm.needs_load(right)
     }
 
     fn branch_if_holds(
@@ -4644,6 +4741,16 @@ impl Lowering<'_> {
                     self.test_equal(left.byte(1), right.byte(1));
                     self.asm.branch(Cc::NotEqual, no);
                 }
+            }
+            Relation::Less
+                if left.byte(1) == right.byte(1)
+                    && self.compares_back(left.byte(0), right.byte(0)) =>
+            {
+                // Not below is not above the other way round: no carry, or
+                // equal.
+                self.compare_byte(right.byte(0), left.byte(0));
+                self.asm.branch(Cc::NoCarry, no);
+                self.asm.branch(Cc::Equal, no);
             }
             Relation::Less if left.byte(1) == right.byte(1) => {
                 self.compare_byte(left.byte(0), right.byte(0));
@@ -4884,9 +4991,9 @@ impl Lowering<'_> {
             }
             Op::Call { function, args } => {
                 if let Some(symbol) = program.function(*function).external() {
-                    let body = system::find(self.machine.routines(), program.name(symbol))
+                    let routine = system::find(self.machine.routines(), program.name(symbol))
                         .expect("acceptance rejects any other routine");
-                    body(&mut Site {
+                    (routine.body)(&mut Site {
                         lowering: self,
                         operands: program.values(*args),
                         results,
@@ -5056,7 +5163,7 @@ impl Site<'_, '_> {
         let status = self.lowering.operand(self.operands[0], T0);
         self.lowering.load(status.byte(0));
         let exit = self.lowering.machine.exit_address();
-        self.lowering.asm.jmp_abs(exit);
+        self.lowering.asm.jmp_end(exit);
     }
 
     /// Calls the routine at `at`, which the machine or the cartridge holds.
@@ -5068,6 +5175,14 @@ impl Site<'_, '_> {
     pub(crate) fn pair(&mut self, pair: u8) {
         let result = self.result();
         self.lowering.commit(result, pair);
+    }
+
+    /// The result is the byte at the second operand's place in the argument
+    /// at the first's.
+    pub(crate) fn argument_byte(&mut self) {
+        let [argument, place] = [self.operands[0], self.operands[1]];
+        let result = self.result();
+        self.lowering.argument_byte(argument, place, result);
     }
 
     /// Moves bytes through sim65's `read` or `write` hook at `hook`.

@@ -5,4 +5,4 @@ error: type variable `a` has no field `count`
   |         ^^^^^^^
   |
   = note: a signature cannot bound a field
-  = help: remove the signature
+  = help: write a record with the field: `{count: _, *}`

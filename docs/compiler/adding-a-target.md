@@ -119,11 +119,11 @@ The pairs of a list of byte strings are words in the caller's frame, for its fir
   parameter too few passes the target whatever is in that register, so read both
   together.
 
-The compiler generates two routines from others: `argument_byte!` from
-`argument_array`, and `command_unit!` from `command_line`. On Linux, macOS, WASI and
-sim65 the arguments are read with `argument_count! : {} => Nat` and
-`argument_byte! : (Nat, Nat) => U8`, the byte at a place in one argument, and on
-Windows with `command_unit! : Nat => U16`, a unit of the command line. A target's
+On Linux, macOS, WASI and sim65 the arguments are read with
+`argument_count! : {} => Nat` and `argument_byte! : (Nat, Nat) => U8`, the byte at a
+place in one argument, and on Windows with `command_unit! : Nat => U16`, a unit of
+the command line. Each is a routine of the target's table like any other, which
+reads where the system left the arguments. A target's
 `Host` turns them into a list in Faun, in its effect `args! : Host => List(List(U8))`;
 `start!` reads nothing before `main!` runs.
 
@@ -150,7 +150,13 @@ call's routine in it.
 Where the image must be settled before any code is written, an entry also says
 what its routine needs, as each entry in
 [wasm's](../../crates/targets/wasm32-wasi/src/system/mod.rs) names the WASI
-functions it imports.
+functions it imports and says whether it ends the program, and each in the
+6502's says whether the start fetches the arguments for it, whether memory keeps a
+heap for it, and how many bits of its operands it reads. Where the code is
+written first, the image reads it off the instructions instead, as the mkr1010
+keeps a heap only where an instruction loads where the heap is. No target asks
+for a routine by name outside its table: a fact about a routine comes from its
+entry, its instructions or its declaration.
 
 A target that allocates registers with
 [the shared selector](../../crates/codegen/regalloc/src/selection.rs) builds each

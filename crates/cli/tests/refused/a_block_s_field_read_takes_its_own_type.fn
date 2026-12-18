@@ -1,0 +1,9 @@
+import std.host {Host}
+
+Counter : {count: Nat}.(
+  of(count) -> Counter({count})
+  count(counter) -> counter.count
+)
+
+main! : Host => []
+main!(host) -> host.exit!(U8.wrap(Counter.count({count: 3})))

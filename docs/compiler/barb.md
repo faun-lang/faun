@@ -36,6 +36,10 @@ What a program gains from the list work:
   mapped function at `i`.
 - A list literal that is only compared is never built. `key == [grey]`
   compares the key's element.
+- A value one match builds and another takes apart, such as the `Result`
+  a call answers, is never built where the second is its only reader.
+  Each arm that decided it goes on to what the second match does with
+  it.
 - A definition that takes nothing and does work is evaluated once
   ([computation](../language/computation.md#a-constant-is-evaluated-once)).
 

@@ -18,17 +18,9 @@ Nat: scalar
 Option<Tree>: tag and shared fields, 9 bytes. Tag comes first
   Barb: Some field 1 (Tree): tag 0..1
   Why: acyclic sum fits the slot limit
-Result<Nat, Nat>: tag and shared fields, 9 bytes. Tag comes first
-  Barb: Ok field 1 (Nat): 0..18446744073709547520
-  Barb: Err field 1 (Nat): 1..4095
-  Why: acyclic sum fits the slot limit
 Result<Nat, [BrokenPipe NoSpace Other(Nat)]>: tag and shared fields, 11 bytes. Tag comes first
   Barb: Ok field 1 (Nat): 0..18446744073709547520
   Barb: Err field 1 ([BrokenPipe NoSpace Other(Nat)]): tag 0..2
-  Why: acyclic sum fits the slot limit
-Result<Option<Tree>, [OutOfBounds]>: tag and shared fields, 10 bytes. Tag comes first
-  Barb: Ok field 1 (Option<Tree>): tag 0..1
-  Barb: Err field 1 ([OutOfBounds]): 0
   Why: acyclic sum fits the slot limit
 Stream: scalar
   Barb: Stream field 1 (U32): 1
@@ -72,4 +64,4 @@ choices
 
 Destination calls
 choices calling tree at line 14 of option_cell.fn: result is carried across a recursive call
-start main! calling choices at line 27 of option_cell.fn: result may build in a region owned here, reset after generated expression 200
+start main! calling choices at line 27 of option_cell.fn: result may build in a region owned here, reset after generated expression 44
