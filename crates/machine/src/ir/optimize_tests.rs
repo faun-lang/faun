@@ -571,6 +571,120 @@ fn shifted_quotient_of_one_reaches_zero() {
 
 const WIDE: Class = Class::fixed(9);
 
+/// A match of a read, as `if read is Ok(Data([a, b])) then ...` writes it:
+/// a first branch answering two tags and a count, the count a constant in
+/// the arms but the one that goes on, and a second asking each tag, then
+/// the count, with work where it passes. Where `known_second` is false, the
+/// arm with no count answers its second tag as a value, not a constant.
+fn read_match(known_second: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let count = opaque(b, 2);
+        let second = second_tag(b, known_second);
+        let [failed, low] = [1, 9].map(|limit| {
+            let limit = b.constant(Class::Word, limit);
+            b.compare(Relation::Less, count, limit)
+        });
+        let [first_tag, second_tag, counted] = b.if_(
+            low,
+            &[BIT, BIT, Class::Word],
+            |b| {
+                let answered = b.if_(
+                    failed,
+                    &[BIT, BIT, Class::Word],
+                    |b| {
+                        let tag = b.constant(BIT, 0);
+                        yields_tags(b, [tag, second], None);
+                    },
+                    |b| {
+                        let tag = b.constant(BIT, 0);
+                        yields_tags(b, [tag, tag], Some(count));
+                    },
+                );
+                b.yield_(&answered);
+            },
+            |b| {
+                let tag = b.constant(BIT, 1);
+                yields_tags(b, [tag, tag], None);
+            },
+        )[..] else {
+            unreachable!("three results")
+        };
+        let answer = asked_read(b, [first_tag, second_tag], counted);
+        b.ret(&[answer]);
+    });
+    p
+}
+
+/// One, as a constant or as a value.
+fn second_tag(b: &mut super::Builder, known: bool) -> ValueId {
+    if known {
+        return b.constant(BIT, 1);
+    }
+    let one = opaque(b, 1);
+    b.convert(BIT, one)
+}
+
+/// Yield `tags` and `count`, or a count of zero.
+fn yields_tags(b: &mut super::Builder, [first, second]: [ValueId; 2], count: Option<ValueId>) {
+    let count = count.unwrap_or_else(|| b.constant(Class::Word, 0));
+    b.yield_(&[first, second, count]);
+}
+
+/// What a match of a read answers, from its two tags and its count: nine
+/// where both tags are zero and the count two.
+fn asked_read(
+    b: &mut super::Builder,
+    [first_tag, second_tag]: [ValueId; 2],
+    counted: ValueId,
+) -> ValueId {
+    let zero = b.constant(BIT, 0);
+    let ok = b.compare(Relation::Equal, first_tag, zero);
+    b.if_(
+        ok,
+        &[Class::Word],
+        |b| {
+            let data = b.compare(Relation::Equal, second_tag, zero);
+            let answer = b.if_(
+                data,
+                &[Class::Word],
+                |b| {
+                    let two = b.constant(Class::Word, 2);
+                    let pair = b.compare(Relation::Equal, counted, two);
+                    let answer = b.if_(
+                        pair,
+                        &[Class::Word],
+                        |b| {
+                            let seven = b.constant(Class::Word, 7);
+                            let worked = b.binary(Binary::Add, counted, seven);
+                            b.yield_(&[worked]);
+                        },
+                        |b| answers(b, 10),
+                    );
+                    b.yield_(&answer);
+                },
+                |b| answers(b, 20),
+            );
+            b.yield_(&answer);
+        },
+        |b| answers(b, 20),
+    )[0]
+}
+
+/// The tags every arm answers as constants are asked where each arm answers
+/// them, though the count is not: two branches on them go, and the count is
+/// asked once, where it was read. A second tag one arm answers as a value
+/// is asked where it was.
+#[test]
+fn answers_the_tags_every_arm_knows() {
+    let held = settled(&read_match(true));
+    assert_eq!(returns(&held), BigUint::from(9u8));
+    assert_eq!(count(&held, is_if), 3, "the read's two and the count's");
+    let held = settled(&read_match(false));
+    assert_eq!(returns(&held), BigUint::from(9u8));
+    assert_eq!(count(&held, is_if), 5, "each tag asked where it was");
+}
+
 fn opaque(b: &mut super::Builder, value: u64) -> ValueId {
     let held = b.constant(Class::Word, value);
     b.loop_(&[held], &[Class::Word], |b, state| b.break_(&[state[0]]))[0]
