@@ -30,7 +30,7 @@ const SOURCE: &str = r#"
         main! : Host => []
         main!(host) -> (
           args = host.args!()
-          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
+          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
           list = List.range(n + 3)
           w = list.len()
           v = LIMIT + w
@@ -97,7 +97,7 @@ const COUNTED: &str = r#"
         main! : Host => []
         main!(host) -> (
           args = host.args!()
-          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
+          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
           list = List.range(n + 3)
           k = if n > 0 then LIMIT + list.len() - 2 else 1
           dropped = list.drop(k).fold(0, |a, x| a + x + 1)
@@ -125,7 +125,7 @@ const KNOWN: &str = r#"
         main! : Host => []
         main!(host) -> (
           args = host.args!()
-          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
+          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
           empty = List.repeat(List.repeat(U8.wrap(0), 0), 0)
           rows = n is (
             LIMIT then List.repeat(0, n).fold(List.range(1).map(|_| List.repeat(empty, n)).last().ok_or([]), |rows, _| rows.append(empty)).first().ok_or(empty)

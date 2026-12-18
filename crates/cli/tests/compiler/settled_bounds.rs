@@ -13,7 +13,7 @@ fn builds_record_around_length_capped_to_nothing() {
         main! : Host => []
         main!(host) -> (
           args = host.args!()
-          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
+          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(7)
           _half = List.range((n / 2))
           kept = (n is (
             281474976710655 then List.range(n).map(|_| 1).fold([1].fold(Kept(0, n, 0), |state, _| (state is (
