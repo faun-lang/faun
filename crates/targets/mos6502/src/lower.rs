@@ -1245,6 +1245,10 @@ enum Deferred {
     /// joins it with a byte below it: that instruction writes the two
     /// bytes as a pair's halves.
     Joined(ValueId),
+    /// A bitwise byte operation on two values, read only by the next
+    /// instruction, the same operation with a third: that instruction starts
+    /// from the third, often still in the accumulator, and applies both.
+    Chained(ValueId, ValueId),
 }
 
 #[derive(Clone, Copy)]
@@ -3191,6 +3195,31 @@ impl Lowering<'_> {
                     self.fused.insert(result.index());
                     self.deferred[result.index()] = Some(Deferred::Joined(*value));
                 }
+                (
+                    Op::Binary {
+                        op: first,
+                        left,
+                        right,
+                    },
+                    Some((
+                        next,
+                        Op::Binary {
+                            op: second,
+                            left: next_left,
+                            right: next_right,
+                        },
+                    )),
+                ) if matches!(first, Binary::And | Binary::Or | Binary::Xor)
+                    && first == second
+                    && (*next_left == *result) != (*next_right == *result)
+                    && self.needed(*result) <= 8
+                    && results[next]
+                        .first()
+                        .is_some_and(|chained| self.needed(*chained) <= 8) =>
+                {
+                    self.fused.insert(result.index());
+                    self.deferred[result.index()] = Some(Deferred::Chained(*left, *right));
+                }
                 _ => {}
             }
         }
@@ -4699,6 +4728,29 @@ impl Lowering<'_> {
         }
     }
 
+    /// The second of two bitwise operations, the first deferred to it,
+    /// starts from its own other operand and applies the first's two. All
+    /// three are read before the result is written, since its place may be
+    /// one of theirs.
+    fn chain_bytes(&mut self, op: Binary, left: ValueId, right: ValueId, result: ValueId) -> bool {
+        let (third, [first, second]) =
+            match (self.deferred[left.index()], self.deferred[right.index()]) {
+                (Some(Deferred::Chained(first, second)), _) => (right, [first, second]),
+                (_, Some(Deferred::Chained(first, second))) => (left, [first, second]),
+                _ => return false,
+            };
+        let third = self.operand(third, T0);
+        let first = self.operand(first, T1);
+        let second = self.operand(second, PTR);
+        self.load(third.byte(0));
+        self.accumulate(op, first.byte(0));
+        self.accumulate(op, second.byte(0));
+        let dest = self.dest(result);
+        self.asm.sta_zp(dest);
+        self.commit(result, dest);
+        true
+    }
+
     /// A byte and a byte shifted up by eight, or'd or added, are a pair's
     /// halves. Both are read before either is written, since the shifted
     /// byte's place may be the pair's.
@@ -5467,8 +5519,11 @@ impl Lowering<'_> {
             Op::Binary { op, left, right } => {
                 if matches!(
                     self.deferred[results[0].index()],
-                    Some(Deferred::Halved(..))
+                    Some(Deferred::Halved(..) | Deferred::Chained(..))
                 ) {
+                    return;
+                }
+                if self.chain_bytes(*op, *left, *right, results[0]) {
                     return;
                 }
                 // A sum equal to an operand whose place it shares is
