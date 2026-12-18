@@ -2413,6 +2413,46 @@ fn narrows_a_count_up_to_its_bound() {
     assert_eq!(narrowed_loop(&p), [up_to(7)]);
 }
 
+/// A count up from 5 by one beside a count down from at most 200 to zero
+/// keeps their sum, so is at most 205, and its first value starts the
+/// loop in that class, not converted to it.
+#[test]
+fn narrows_a_count_up_beside_one_down_to_their_sum() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let left = b.constant(Class::Word, 200);
+        let at = b.constant(Class::Word, 5);
+        let ended = b.loop_(&[left, at], &[Class::Word], |b, state| {
+            let [left, at] = [state[0], state[1]];
+            let zero = b.constant(Class::Word, 0);
+            let done = b.compare(Relation::Equal, left, zero);
+            let answer = b.if_(
+                done,
+                &[Class::Word],
+                |b| b.yield_(&[at]),
+                |b| {
+                    let one = b.constant(Class::Word, 1);
+                    let less = b.binary(Binary::Sub, left, one);
+                    let more = b.binary(Binary::Add, at, one);
+                    b.continue_(&[less, more]);
+                },
+            );
+            b.break_(&answer);
+        })[0];
+        b.ret(&[ended]);
+    });
+    let narrowed = super::branch_bounds::narrow_branches(&p).expect("a narrower loop");
+    assert_eq!(returns(&narrowed), returns(&p));
+    assert_eq!(loop_classes(&narrowed), [up_to(200), up_to(205)]);
+    let starts_converted = narrowed
+        .walk(narrowed.function(narrowed.entry()).body().expect("a body"))
+        .any(|(op, _)| matches!(op, Op::Convert { .. }));
+    assert!(
+        !starts_converted,
+        "constant starts are written in the class"
+    );
+}
+
 /// A count down by two is not one the rules know, so it stays a word.
 #[test]
 fn keeps_a_count_by_two_a_word() {

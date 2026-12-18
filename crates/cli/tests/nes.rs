@@ -206,10 +206,10 @@ const KERNELS: [Kernel; 8] = [
     kernel("band", 160, 793_280),
     kernel("count", 32, 1_013_492),
     kernel("find", 172, 740_141),
-    kernel("glide", 4, 249_830),
-    kernel("move", 83, 347_172),
+    kernel("glide", 4, 249_822),
+    kernel("move", 83, 347_131),
     kernel("rand", 90, 420_975),
-    kernel("touch", 16, 169_590),
+    kernel("touch", 16, 164_226),
 ];
 
 #[derive(Debug, PartialEq, Eq)]
