@@ -450,8 +450,8 @@ main!(host) -> (
 
 /// Rung 15: count the bytes above the first with a lambda that captures it.
 ///
-/// By hand: 1249 cycles and 24 bytes. Faun: 6774 and 170, 5 times the
-/// cycles and 7 times the bytes. The main cost: 68 cycles a byte against
+/// By hand: 1249 cycles and 24 bytes. Faun: 3434 and 134, 3 times the
+/// cycles and 6 times the bytes. The main cost: 34 cycles a byte against
 /// 12.5: the lambda is inlined, `byte > limit` is one comparison, and the
 /// loop is rung 6's.
 #[test]
@@ -468,8 +468,8 @@ main!(host) -> (
 ",
         &above(99),
         47,
-        6_774,
-        170,
+        3_434,
+        134,
     );
 }
 

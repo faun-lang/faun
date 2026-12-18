@@ -634,6 +634,46 @@ fn path_to_continue(program: &Program, region: RegionId, path: &mut Vec<Step>) -
     false
 }
 
+/// Every path from `region` to a `continue` of its own, each as
+/// [`path_to_continue`] gives one.
+fn paths_to_continues(
+    program: &Program,
+    region: RegionId,
+    path: &mut Vec<Step>,
+    out: &mut Vec<Vec<Step>>,
+) {
+    let ops = program.ops(region);
+    for (index, op) in ops.iter().enumerate() {
+        if let Op::If {
+            then_region,
+            else_region,
+            ..
+        } = *op
+        {
+            for child in [then_region, else_region] {
+                path.push(Step {
+                    region,
+                    descended: index,
+                });
+                paths_to_continues(program, child, path, out);
+                path.pop();
+            }
+        }
+    }
+    if program
+        .region(region)
+        .terminator
+        .is_some_and(|t| t.exit == Exit::Continue)
+    {
+        path.push(Step {
+            region,
+            descended: ops.len(),
+        });
+        out.push(path.clone());
+        path.pop();
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Step {
     region: RegionId,
@@ -2693,7 +2733,7 @@ impl Lowering<'_> {
                     }
                     Op::Loop { body, .. } => {
                         loops.push(body);
-                        self.share_loop(body, &mut out);
+                        self.share_any_loop(body, &mut out);
                     }
                     Op::Convert { value } => {
                         self.share_convert(value, results[0], &mut out);
@@ -2881,6 +2921,14 @@ impl Lowering<'_> {
         });
     }
 
+    fn share_any_loop(&self, body: RegionId, out: &mut Vec<Sharing>) {
+        if continues(self.program, body) > 1 {
+            self.share_loop_paths(body, out);
+        } else {
+            self.share_loop(body, out);
+        }
+    }
+
     fn share_loop(&self, body: RegionId, out: &mut Vec<Sharing>) {
         let program = self.program;
         let params = program.values(program.region(body).params).to_vec();
@@ -2926,6 +2974,96 @@ impl Lowering<'_> {
                 out.extend(unit.into_iter().map(|value| Sharing { value, with: param }));
             }
         }
+    }
+
+    /// A loop with several `continue`s shares a parameter's place with
+    /// what they carry into it where each carries the parameter itself or
+    /// one value, read through conversions that keep its place. That value
+    /// is written safely on every path carrying it, and never on a path
+    /// carrying the parameter, which would find its place overwritten.
+    fn share_loop_paths(&self, body: RegionId, out: &mut Vec<Sharing>) {
+        let program = self.program;
+        let params = program.values(program.region(body).params);
+        let mut paths = Vec::new();
+        paths_to_continues(program, body, &mut Vec::new(), &mut paths);
+        let carried: Vec<Vec<ValueId>> = paths
+            .iter()
+            .map(|path| {
+                let innermost = path.last().expect("a path to a continue").region;
+                program.outgoing(innermost).to_vec()
+            })
+            .collect();
+        let mut orders: Vec<RegionOrder> = Vec::new();
+        for (slot, &param) in params.iter().enumerate() {
+            let Some((value, origins)) = self.carried_one(&carried, slot, params, out) else {
+                continue;
+            };
+            let mut unit = None;
+            let safe = paths.iter().zip(&origins).all(|(path, &origin)| {
+                if origin == param {
+                    return !self.runs_on(path, value);
+                }
+                let found = self.overwrites_safely(path, params, value, param, &mut orders);
+                let same = found.is_some() && (unit.is_none() || unit == found);
+                if same {
+                    unit = found;
+                }
+                same
+            });
+            if safe && let Some(unit) = unit {
+                out.extend(unit.into_iter().map(|value| Sharing { value, with: param }));
+            }
+        }
+    }
+
+    /// The one value other than the parameter at `slot` that the
+    /// `continue`s carrying `carried` pass on in its place, with what each
+    /// passes there, each read through the conversions that keep its place,
+    /// where that value may take the parameter's place.
+    fn carried_one(
+        &self,
+        carried: &[Vec<ValueId>],
+        slot: usize,
+        params: &[ValueId],
+        out: &[Sharing],
+    ) -> Option<(ValueId, Vec<ValueId>)> {
+        let param = params[slot];
+        let origins: Vec<ValueId> = carried
+            .iter()
+            .map(|values| self.origin(values[slot]))
+            .collect();
+        let mut values = origins.iter().copied().filter(|&value| value != param);
+        let value = values.next()?;
+        if values.any(|other| other != value)
+            || params.contains(&value)
+            || matches!(
+                self.source[value.index()],
+                Source::Const(_) | Source::Addr(_)
+            )
+            || out.iter().any(|sharing| sharing.value == value)
+        {
+            return None;
+        }
+        // A parameter carried into another's place is still needed,
+        // unchanged, when the loop repeats.
+        let moved = carried.iter().any(|values| {
+            values
+                .iter()
+                .enumerate()
+                .any(|(other, &v)| other != slot && self.origin(v) == param)
+        });
+        (!moved).then_some((value, origins))
+    }
+
+    /// Whether `value` is written on the way along `path`.
+    fn runs_on(&self, path: &[Step], value: ValueId) -> bool {
+        let program = self.program;
+        path.iter().any(|step| {
+            program
+                .walk(step.region)
+                .take(step.descended)
+                .any(|(_, results)| results.contains(&value))
+        })
     }
 
     fn overwrites_safely(
