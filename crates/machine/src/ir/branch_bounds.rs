@@ -316,10 +316,15 @@ impl Narrow {
         let initial: Vec<ValueId> = rebuild
             .args(initial)
             .into_iter()
+            .zip(source.values(initial))
             .zip(&classes)
-            .map(|(value, &class)| {
+            .map(|((value, &old), &class)| {
                 if b.class(value) == class {
                     value
+                } else if let Some(number) = self.constants[old.index()]
+                    && narrowed.is_some()
+                {
+                    b.constant(class, number)
                 } else if narrowed.is_some() {
                     b.fit_word(class, value)
                 } else {
