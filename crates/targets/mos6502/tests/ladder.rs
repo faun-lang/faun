@@ -158,10 +158,11 @@ main!(host) -> (
 
 /// Rung 5: a counted loop over ten bytes, `List.range(10).fold` with `get`.
 ///
-/// By hand: 114 cycles and 14 bytes. Faun: 608 and 129, 5 times the cycles
-/// and 9 times the bytes. The main cost: the index and its bound are
-/// 16-bit, each element's address is worked out afresh, and the sum lives
-/// in memory, where the hand version adds `buffer,x` into `A`.
+/// By hand: 114 cycles and 14 bytes. Faun: 509 and 109, 4 times the cycles
+/// and 8 times the bytes. The main cost: each element is checked against
+/// the length read and loaded through a pointer, the loaded byte is also
+/// stored where nothing reads it, and the sum lives in memory, where the
+/// hand version adds `buffer,x` into `A`.
 #[test]
 fn counted_loop() {
     rung(
@@ -176,8 +177,8 @@ main!(host) -> (
 ",
         &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         55,
-        608,
-        129,
+        509,
+        109,
     );
 }
 

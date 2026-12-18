@@ -11,8 +11,8 @@
 //! that class, a conversion that takes nothing off. A target then holds
 //! the result, and what is worked out from it, as narrow as it can be.
 //!
-//! A loop parameter that counts down to zero, or up to a bound, from a start
-//! with a bound, gets the class of its range, by the rules of
+//! A loop parameter that counts down to zero, or up to a bound, or that
+//! the loop passes on unchanged, from a start with a bound, gets the class of its range, by the rules of
 //! [`super::bounds::highs`]; the loop starts and continues with each value
 //! converted to it.
 
