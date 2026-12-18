@@ -158,8 +158,8 @@ main!(host) -> (
 
 /// Rung 5: a counted loop over ten bytes, `List.range(10).fold` with `get`.
 ///
-/// By hand: 114 cycles and 14 bytes. Faun: 623 and 152, 5 times the cycles
-/// and 11 times the bytes. The main cost: the index and its bound are
+/// By hand: 114 cycles and 14 bytes. Faun: 608 and 129, 5 times the cycles
+/// and 9 times the bytes. The main cost: the index and its bound are
 /// 16-bit, each element's address is worked out afresh, and the sum lives
 /// in memory, where the hand version adds `buffer,x` into `A`.
 #[test]
@@ -170,27 +170,24 @@ fn counted_loop() {
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(10) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(List.range(10).fold(U8.zero, |sum, i| sum + bytes.get(i).ok_or(0)))
+  status = if host.stdin.read!(10) is Ok(Data(bytes)) then List.range(10).fold(U8.zero, |sum, i| sum + bytes.get(i).ok_or(0)) else 0
+  host.exit!(status)
 )
 ",
         &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         55,
-        623,
-        152,
+        608,
+        129,
     );
 }
 
 /// Rung 6: sum a list of 100 bytes.
 ///
-/// By hand: 1104 cycles and 15 bytes. Faun: 3372 and 106, 3 times the
-/// cycles and 7 times the bytes. The main cost: 33 cycles a byte against
-/// 11: the count is a byte, since it counts down from the read's length,
-/// but a 16-bit pointer is stepped per element and loaded through past the
-/// list's header.
+/// By hand: 1104 cycles and 15 bytes. Faun: 3367 and 80, 3 times the cycles
+/// and 5 times the bytes. The main cost: 33 cycles a byte against 11: the
+/// count is a byte, since it counts down from the read's length, but a
+/// 16-bit pointer is stepped per element and loaded through past the list's
+/// header.
 #[test]
 fn sum_a_list() {
     rung(
@@ -199,29 +196,26 @@ fn sum_a_list() {
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(255) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  host.exit!(bytes.sum())
+  status = if host.stdin.read!(255) is Ok(Data(bytes)) then bytes.sum() else 0
+  host.exit!(status)
 )
 ",
         &sequence(100),
         186,
-        3_372,
-        106,
+        3_367,
+        80,
     );
 }
 
 /// Rung 7: reverse 100 bytes and write them out.
 ///
-/// By hand: 1618 cycles and 26 bytes. Faun: 3783 and 1242, 2 times the
-/// cycles and 48 times the bytes. The main cost: the list is read into a
+/// By hand: 1618 cycles and 26 bytes. Faun: 3765 and 1212, 2 times the
+/// cycles and 47 times the bytes. The main cost: the list is read into a
 /// buffer, turned round where it lies at 57 cycles a pair against the hand
 /// version's 32, and written through the stream routines. The pair's
-/// exchange sets Y to zero once, for its four indirect accesses. The
-/// two pointers share a page, since the heap starts lower, so each
-/// comparison of them goes on to the low bytes.
+/// exchange sets Y to zero once, for its four indirect accesses. The two
+/// pointers share a page, since the heap starts lower, so each comparison
+/// of them goes on to the low bytes.
 #[test]
 fn reverse_a_list() {
     writing_rung(
@@ -230,25 +224,24 @@ fn reverse_a_list() {
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(255) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  _ = host.stdout.write!(bytes.reverse())
-  host.exit!(0)
+  status = if host.stdin.read!(255) is Ok(Data(bytes)) then (
+    _ = host.stdout.write!(bytes.reverse())
+    0
+  ) else 0
+  host.exit!(status)
 )
 ",
         &sequence(100),
         &reversed(sequence(100)),
-        3_783,
-        1_242,
+        3_765,
+        1_212,
     );
 }
 
 /// Rung 8: the length of a string ended by a zero byte, 100 bytes long.
 ///
-/// By hand: 920 cycles and 18 bytes. Faun: 3612 and 139, 4 times the cycles
-/// and 8 times the bytes. The main cost: 35 cycles a byte against 9, as
+/// By hand: 920 cycles and 18 bytes. Faun: 3606 and 116, 4 times the cycles
+/// and 6 times the bytes. The main cost: 35 cycles a byte against 9, as
 /// rung 6; the hand version stores a zero after the input and scans
 /// `buffer,x`.
 #[test]
@@ -259,18 +252,14 @@ fn string_length() {
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(255) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  length = bytes.find_index(|byte| byte == 0).ok_or(bytes.len())
-  host.exit!(U8.wrap(length))
+  status = if host.stdin.read!(255) is Ok(Data(bytes)) then U8.wrap(bytes.find_index(|byte| byte == 0).ok_or(bytes.len())) else 0
+  host.exit!(status)
 )
 ",
         &terminated(100),
         100,
-        3_612,
-        139,
+        3_606,
+        116,
     );
 }
 
@@ -485,7 +474,7 @@ main!(host) -> (
 
 /// Rung 16: Fletcher-16 over 100 bytes.
 ///
-/// By hand: 2440 cycles and 53 bytes. Faun: 10777 and 185, 4 times the
+/// By hand: 2440 cycles and 53 bytes. Faun: 10772 and 165, 4 times the
 /// cycles and 3 times the bytes. The main cost: 107 cycles a byte against
 /// 24: each `% 255` is now one compare and subtract, as by hand, but the
 /// sums are 16-bit, and the walk is rung 6's.
@@ -503,18 +492,17 @@ fletcher16(bytes) -> bytes.fold((U16.zero, U16.zero), |(low, high), byte| (
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(255) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  (low, high) = fletcher16(bytes)
-  host.exit!(U8.wrap(low) ^ U8.wrap(high))
+  status = if host.stdin.read!(255) is Ok(Data(bytes)) then (
+    (low, high) = fletcher16(bytes)
+    U8.wrap(low) ^ U8.wrap(high)
+  ) else 0
+  host.exit!(status)
 )
 ",
         &sequence(100),
         51,
-        10_777,
-        185,
+        10_772,
+        165,
     );
 }
 
@@ -547,8 +535,8 @@ main!(host) -> (
 
 /// Counts of 100 bytes' low three bits in an eight-element list, mixed into one byte.
 ///
-/// By hand: 2471 cycles and 48 bytes. Faun: 9874 and 808, 4 times the
-/// cycles and 17 times the bytes. The main cost: as rung 6 for the walk,
+/// By hand: 2471 cycles and 48 bytes. Faun: 9852 and 776, 4 times the
+/// cycles and 16 times the bytes. The main cost: as rung 6 for the walk,
 /// and each update of the counts reaches the list through a pointer and a
 /// 16-bit index where the hand version increments `counts,x`.
 #[test]
@@ -559,18 +547,17 @@ fn histogram() {
 
 main! : Host => []
 main!(host) -> (
-  bytes = host.stdin.read!(255) is (
-    Ok(Data(bytes)) then bytes
-    _ then []
-  )
-  counts = bytes.fold(List.repeat(U8.zero, 8), |counts, byte| counts.update((byte & 7).to_nat(), |count| count + 1))
-  host.exit!(counts.fold(U8.zero, |mixed, count| mixed * 3 + count))
+  status = if host.stdin.read!(255) is Ok(Data(bytes)) then (
+    counts = bytes.fold(List.repeat(U8.zero, 8), |counts, byte| counts.update((byte & 7).to_nat(), |count| count + 1))
+    counts.fold(U8.zero, |mixed, count| mixed * 3 + count)
+  ) else 0
+  host.exit!(status)
 )
 ",
         &sequence(100),
         152,
-        9_874,
-        808,
+        9_852,
+        776,
     );
 }
 
