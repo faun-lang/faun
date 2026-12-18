@@ -92,7 +92,8 @@ Score = {name: Str, wins: Nat, draws: Nat, losses: Nat}
 tournament : (List(p), Nat) -> List(Score) where Player(p)
 tournament(bots, rounds) -> (
   seats = bots.enumerate()
-  fresh = seats.fold(Map.empty, |lines, (place, bot)| lines.insert(place, blank(bot.name())))
+  lines = seats.map(|(place, bot)| (place, blank(bot.name())))
+  fresh = Map.of_list(lines)
   standings = pairs(seats).fold(fresh, |standings, ((left, a), (right, b))|
     settle(standings, left, right, play(a, b, rounds)))
   standings.values()

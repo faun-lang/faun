@@ -35,10 +35,12 @@ walk(graph, [current, *stack], {seen, path}) -> (
 walk(_, [], walked) -> walked
 
 # The cookbook's graphs.
-expect SortedMap.from_list([("a", ["b"]), ("b", []), ("c", ["d", "e"]), ("d", []), ("e", [])]).map_ok(connected) ==
-  Ok([["a", "b"], ["c", "d", "e"]])
 expect (
-  both_ways = SortedMap.from_list([
+  directed = SortedMap.of_list([("a", ["b"]), ("b", []), ("c", ["d", "e"]), ("d", []), ("e", [])])
+  connected(directed) == [["a", "b"], ["c", "d", "e"]]
+)
+expect (
+  both_ways = SortedMap.of_list([
     ("a", ["c"]),
     ("b", ["c", "e"]),
     ("c", ["a", "b", "d", "e"]),
@@ -46,6 +48,6 @@ expect (
     ("e", ["c", "b"]),
     ("f", []),
   ])
-  both_ways.map_ok(connected) == Ok([["a", "c", "b", "e", "d"], ["f"]])
+  connected(both_ways) == [["a", "c", "b", "e", "d"], ["f"]]
 )
 expect connected(SortedMap.empty) == []

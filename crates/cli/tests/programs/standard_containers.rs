@@ -44,7 +44,7 @@ fn sorted_keep_key_order() {
     let package = Package::new(
         "sorted-containers-keep-their-keys-in-order",
         r#"built : SortedMap(Nat, Str)
-         built = SortedMap.empty.insert(5, "five").insert(1, "one").insert(9, "nine").insert(3, "three").insert(7, "seven").insert(1, "uno")
+         built = SortedMap.of_list([(5, "five"), (1, "one"), (9, "nine"), (3, "three"), (7, "seven"), (1, "uno")])
 
          expect built.len() == 5
          expect built.keys() == [1, 3, 5, 7, 9]
@@ -55,7 +55,7 @@ fn sorted_keep_key_order() {
          expect built.fold(0, |total, key, _| total + key) == 25
          expect List.range(200).fold(SortedMap.empty, |map, n| map.insert(n * 7 % 200, n)).len() == 200
          expect List.range(100).fold(SortedMap.empty, |map, n| map.insert(n, n)).remove(50).remove(3).keys().len() == 98
-         expect SortedMap.empty.insert((1, 2), "a").insert((0, 5), "b").keys() == [(0, 5), (1, 2)]
+         expect SortedMap.of_list([((1, 2), "a"), ((0, 5), "b")]).keys() == [(0, 5), (1, 2)]
          expect SortedSet.of_list([1, 2, 3]).intersection(SortedSet.of_list([2, 3, 4])).to_list() == [2, 3]
          expect SortedSet.of_list([1, 2, 3]).difference(SortedSet.of_list([2])).to_list() == [1, 3]
          expect SortedSet.of_list(["b", "a", "c"]).contains("a")
@@ -73,7 +73,7 @@ fn hashed_keep_insertion_order() {
     let package = Package::new(
         "hashed-containers-keep-insertion-order",
         r#"counts : Map(Str, Nat)
-         counts = Map.empty.insert("b", 2).insert("a", 1).insert("c", 3)
+         counts = Map.of_list([("b", 2), ("a", 1), ("c", 3)])
 
          expect counts.get("a") == Ok(1)
          expect counts.get("z") == Err(Missing)
@@ -86,13 +86,13 @@ fn hashed_keep_insertion_order() {
          expect counts.update("c", |n| n * 2).get("c") == Ok(6)
          expect counts.map_values(|n| n + 1).values() == [3, 2, 4]
          expect counts.fold(0, |total, _, n| total + n) == 6
-         expect counts == Map.empty.insert("c", 3).insert("a", 1).insert("b", 2)
+         expect counts == Map.of_list([("c", 3), ("a", 1), ("b", 2)])
          expect counts != counts.insert("a", 5)
-         expect Map.from_list(List.range(100).map(|n| (n, n * n))).map_ok(|map| map.get(77)) == Ok(Ok(5929))
-         expect Map.from_list(List.range(100).map(|n| (n, n))).map_ok(Map.len) == Ok(100)
-         expect Map.empty.insert((1, "x"), True).contains((1, "x"))
-         expect Map.empty.insert({a: 1, b: [2]}, 7).get({b: [2], a: 1}) == Ok(7)
-         expect List.range(40).fold(Map.empty, |map, n| map.insert(n, n)).remove(3).remove(20).insert(3, 9).keys().len() == 39
+         expect Map.of_list(List.range(100).map(|n| (n, n * n))).get(77) == Ok(5929)
+         expect Map.of_list(List.range(100).map(|n| (n, n))).len() == 100
+         expect Map.of_list([((1, "x"), True)]).contains((1, "x"))
+         expect Map.of_list([({a: 1, b: [2]}, 7)]).get({b: [2], a: 1}) == Ok(7)
+         expect Map.of_list(List.range(40).map(|n| (n, n))).remove(3).remove(20).insert(3, 9).keys().len() == 39
 
          expect Map.grouped([1, 2, 3, 4, 5, 6], |n| n % 3).to_list() == [(1, [1, 4]), (2, [2, 5]), (0, [3, 6])]
          expect Map.grouped(["ab", "c", "de", "f"], |word| word.len()).values() == [["ab", "de"], ["c", "f"]]
