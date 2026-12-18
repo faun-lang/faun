@@ -192,11 +192,11 @@ main!(host) -> (
 
 /// Rung 6: sum a list of 100 bytes.
 ///
-/// By hand: 1104 cycles and 15 bytes. Faun: 6081 and 165, 6 times the
-/// cycles and 11 times the bytes. The main cost: 60 cycles a byte against
-/// 11: a 16-bit count and address per element and a load through a pointer
-/// past the list's header, though the read's 255 bounds the length to a
-/// byte.
+/// By hand: 1104 cycles and 15 bytes. Faun: 4698 and 151, 4 times the
+/// cycles and 10 times the bytes. The main cost: 46 cycles a byte against
+/// 11: a 16-bit count and a 16-bit pointer stepped per element, and a load
+/// through it past the list's header, though the read's 255 bounds the
+/// length to a byte.
 #[test]
 fn sum_a_list() {
     rung(
@@ -214,8 +214,8 @@ main!(host) -> (
 ",
         &sequence(100),
         186,
-        6_081,
-        165,
+        4_698,
+        151,
     );
 }
 
@@ -252,8 +252,8 @@ main!(host) -> (
 
 /// Rung 8: the length of a string ended by a zero byte, 100 bytes long.
 ///
-/// By hand: 920 cycles and 18 bytes. Faun: 6954 and 194, 8 times the cycles
-/// and 11 times the bytes. The main cost: 68 cycles a byte against 9, as
+/// By hand: 920 cycles and 18 bytes. Faun: 4646 and 194, 5 times the cycles
+/// and 11 times the bytes. The main cost: 45 cycles a byte against 9, as
 /// rung 6; the hand version stores a zero after the input and scans
 /// `buffer,x`.
 #[test]
@@ -274,7 +274,7 @@ main!(host) -> (
 ",
         &terminated(100),
         100,
-        6_954,
+        4_646,
         194,
     );
 }
@@ -532,8 +532,8 @@ main!(host) -> (
 
 /// Rung 16: Fletcher-16 over 100 bytes.
 ///
-/// By hand: 2440 cycles and 53 bytes. Faun: 13184 and 244, 5 times the
-/// cycles and 5 times the bytes. The main cost: 132 cycles a byte against
+/// By hand: 2440 cycles and 53 bytes. Faun: 11518 and 226, 5 times the
+/// cycles and 4 times the bytes. The main cost: 115 cycles a byte against
 /// 24: each `% 255` is now one compare and subtract, as by hand, but the
 /// sums are 16-bit, and the walk is rung 6's.
 #[test]
@@ -560,8 +560,8 @@ main!(host) -> (
 ",
         &sequence(100),
         51,
-        13_184,
-        244,
+        11_518,
+        226,
     );
 }
 
@@ -600,7 +600,7 @@ main!(host) -> (
 
 /// Counts of 100 bytes' low three bits in an eight-element list, mixed into one byte.
 ///
-/// By hand: 2471 cycles and 48 bytes. Faun: 10672 and 851, 4 times the
+/// By hand: 2471 cycles and 48 bytes. Faun: 10608 and 854, 4 times the
 /// cycles and 18 times the bytes. The main cost: as rung 6 for the walk,
 /// and each update of the counts reaches the list through a pointer and a
 /// 16-bit index where the hand version increments `counts,x`.
@@ -622,8 +622,8 @@ main!(host) -> (
 ",
         &sequence(100),
         152,
-        10_672,
-        851,
+        10_608,
+        854,
     );
 }
 
