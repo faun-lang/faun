@@ -135,10 +135,12 @@ fn fuses_a_test_of_the_second_branch_result() {
     assert_eq!(returns(&held), BigUint::from(20u8));
 }
 
+/// A tag both arms answer alike is that answer, so its test needs no branch.
 #[test]
-fn skips_fusing_noncomparison_tag() {
+fn answers_a_tag_both_arms_agree_on() {
     let held = settled(&tagged([1, 1]));
-    assert_eq!(count(&held, is_if), 2, "neither branch is the other");
+    assert_eq!(count(&held, is_if), 1);
+    assert_eq!(returns(&held), BigUint::from(20u8));
 }
 
 /// Another user of the tag still needs it after the branch rewrite.
@@ -1914,4 +1916,54 @@ fn cancels_matching_offsets_only_when_both_sums_fit() {
             adds
         );
     }
+}
+
+/// `if x < 10 then x else other`, a word.
+fn held_under(other: impl Fn(&mut super::Builder, ValueId) -> ValueId) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let x = opaque(b, 3);
+        let ten = b.constant(Class::Word, 10);
+        let test = b.compare(Relation::Less, x, ten);
+        let held = b.if_(
+            test,
+            &[Class::Word],
+            |b| b.yield_(&[x]),
+            |b| {
+                let answer = other(b, x);
+                b.yield_(&[answer]);
+            },
+        )[0];
+        b.ret(&[held]);
+    });
+    p
+}
+
+fn branch_classes(p: &Program) -> Vec<Class> {
+    let body = p.function(p.entry()).body().expect("a body");
+    p.walk_within(body)
+        .filter(|(op, _)| is_if(op))
+        .flat_map(|(_, results)| results.iter().map(|&result| p.class(result)))
+        .collect()
+}
+
+/// Both arms answer less than ten, so the branch's result is held so.
+#[test]
+fn narrows_a_branch_result_to_what_its_arms_answer() {
+    let p = held_under(|b, _| b.constant(Class::Word, 3));
+    let narrowed = super::branch_bounds::narrow_branches(&p).expect("a narrower result");
+    assert_eq!(returns(&narrowed), returns(&p));
+    let bounds = Bounds {
+        low: 0,
+        high: Some(9),
+    };
+    assert_eq!(branch_classes(&narrowed), [Class::Bounded(bounds)]);
+}
+
+/// An arm that answers `x` past the test bounds nothing, so the branch's
+/// result stays a word.
+#[test]
+fn keeps_a_branch_result_an_arm_does_not_bound() {
+    let p = held_under(|_, x| x);
+    assert!(super::branch_bounds::narrow_branches(&p).is_none());
 }
