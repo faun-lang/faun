@@ -470,8 +470,7 @@ impl Checker<'_> {
                 });
                 Ok(ty)
             }
-            // The expected type distinguishes a constructor from a nullary
-            // structural tag.
+            // A word several types own waits for its position's type.
             h::ExprKind::Dual(dual) => {
                 Ok(self.defer_tag(module, expression.span, dual, None, Vec::new()))
             }

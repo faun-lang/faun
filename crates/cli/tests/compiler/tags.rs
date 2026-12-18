@@ -2,9 +2,11 @@
 //!
 //! A tag exists by being written and belongs to no module. Rows of tags join
 //! where they meet. A signature's row is closed for its body and open to its
-//! callers. A word a declaration also claims is read as its position's type
-//! decides. Each case is a Faun package, lowered for x86-64 and run on the
-//! reference interpreter; the rejected cases are in `refused/`.
+//! callers. A word that a module's own constructor, or one it imports with
+//! `.*`, owns is that constructor throughout the module; when two types own
+//! it, a use in its definition chooses. Each case is a Faun package, lowered
+//! for x86-64 and run on the reference interpreter; the rejected cases are in
+//! `refused/`.
 
 use crate::support::Package;
 
@@ -169,20 +171,59 @@ const RUNNING: &[Program] = &[
         expected: 9,
     },
     Program {
-        name: "one word is a tag or a constructor as its position decides",
+        name: "a word its module declares is that constructor wherever it is written",
         source: "Light : [Low, High].(
+           to_str : Light -> Str
            brightness : Light -> Nat
            brightness(Low) -> 1
            brightness(High) -> 10
          )
 
-         lift : [Low, Found(Nat)] -> Light
-         lift(Low) -> Low
-         lift(Found(_)) -> High
+         glow(_) -> Low
+         bright(Low) -> 1
+         bright(High) -> 2
+         is_low(Low) -> True
+         is_low(_) -> False
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(lift(Low).brightness() + lift(Found(3)).brightness() * 2))",
-        expected: 21,
+         main!(host) -> (
+           kept = Low
+           shown = glow(0).to_str().len()
+           host.exit!(U8.wrap(kept.brightness() + shown + bright(High) * 10 + is_low(High).to_nat() * 100))
+         )",
+        expected: 24,
+    },
+    Program {
+        name: "the prelude's words are its constructors where nothing else decides",
+        source: "flag(n) -> n > 2
+         found(n) -> if n > 2 then Ok(n) else Err(Missing)
+
+         main! : Host => []
+         main!(host) -> (
+           yes = True
+           sum = Ok(20).map_ok(|n| n + 2).ok_or(0)
+           host.exit!(U8.wrap(sum + (yes & flag(3)).to_nat() + found(1).ok_or(5)))
+         )",
+        expected: 28,
+    },
+    Program {
+        name: "an alias claims no words, so a row of its tags meets another row",
+        source: "Light = [Low, High]
+
+         level : [Low, Other] -> Nat
+         level(Low) -> 1
+         level(Other) -> 2
+
+         dim : Light -> Nat
+         dim(Low) -> 3
+         dim(High) -> 4
+
+         main! : Host => []
+         main!(host) -> (
+           y = Low
+           host.exit!(U8.wrap(level(y) + dim(Low) * 10))
+         )",
+        expected: 31,
     },
     Program {
         name: "two types may each declare a word",
@@ -200,6 +241,55 @@ const RUNNING: &[Program] = &[
          main! : Host => []
          main!(host) -> host.exit!(U8.wrap(code(blame(Failed(4)))))",
         expected: 5,
+    },
+    Program {
+        name: "a word two types own is chosen by a use later in its definition",
+        source: "Match : [Failed(Nat), Matched]
+         Parse : [Failed(Nat), Parsed]
+
+         code : Parse -> Nat
+         code(Failed(n)) -> n
+         code(Parsed) -> 0
+
+         later(n) -> (
+           x = Failed(n)
+           y = x
+           code(y)
+         )
+
+         arms(n) -> (
+           p = if n > 0 then Parse.Failed(n) else Parsed
+           p is (
+             Failed(k) then k
+             _ then 1
+           )
+         )
+
+         main! : Host => []
+         main!(host) -> host.exit!(U8.wrap(later(4) + arms(0) * 10 + code(Parse.Failed(2)) * 100))",
+        expected: 214,
+    },
+    Program {
+        name: "a row of errors joins through `?` beside the prelude's words",
+        source: "AppError = [Missing, Bad(Str)]
+
+         check(n) -> if n > 3 then Ok(n) else Err(Missing)
+
+         run : Nat -> Result(Nat, [Missing, Bad(Str), Other])
+         run(n) -> (
+           m = check(n)?
+           if m > 9 then Err(Other) else Ok(m)
+         )
+
+         code : Result(Nat, [Missing, Bad(Str), Other]) -> Nat
+         code(Ok(n)) -> n
+         code(Err(Missing)) -> 20
+         code(Err(Bad(_))) -> 30
+         code(Err(Other)) -> 40
+
+         main! : Host => []
+         main!(host) -> host.exit!(U8.wrap(code(run(5)) + code(run(1)) + code(run(12))))",
+        expected: 65,
     },
     Program {
         name: "a qualified constructor names its type outright",

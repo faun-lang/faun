@@ -1,0 +1,8 @@
+error: `Ok` is `Result.Ok` throughout this module, never a tag
+ --> a_prelude_word_is_never_a_tag.fn:6:42
+  |
+6 | main!(host) -> host.exit!(U8.wrap(handle(Ok(2))))
+  |                                          ^^^^^ a `[Missing, Ok(Nat)]` is expected here
+  |
+  = note: a module's own constructors, and those it imports with `.*`, own their words throughout it
+  = help: rename the tag: every module imports `Result.*`
