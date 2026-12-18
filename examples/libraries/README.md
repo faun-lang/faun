@@ -37,6 +37,8 @@ release's notes give: [base64](https://github.com/faun-lang/base64),
   recently used entry when it fills.
 - [memoize](memoize/README.md): Reuse results of pure computations in a memo
   table you pass explicitly.
+- [orderbook](orderbook/README.md): Match limit orders by price, then time,
+  as an exchange's matching engine does.
 - [parser](parser/README.md): Parse bytes with an explicit cursor, or apply
   the same sequence of reads to every chunk.
 - [png](png/README.md): PNG decoding and encoding.

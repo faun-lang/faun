@@ -1,0 +1,363 @@
+# A price-time-priority limit order book, after Rust's `lobster` and its
+# `FlatLevelBook`. Each side keeps its prices in a sorted list, worst first,
+# so the best is last and a sweep takes from the end. Each price names a level,
+# a queue of orders in time priority, linked through their slots so a cancel
+# unlinks one without a search. An index by identifier finds any order.
+
+package {}
+
+export {Book, LimitOrder, Fill}
+
+# What the book requires of an order: an identifier to find it by, a quantity
+# that a smaller one can be taken from, a price, and a side. The book changes
+# an order only through `with_quantity`, and keeps the rest of it as it came.
+LimitOrder(o, i, q, p) = where
+  o.id : o -> i,
+  o.quantity : o -> q,
+  o.price : o -> p,
+  o.is_buy : o -> Bool,
+  o.with_quantity : (o, q) -> o,
+  Hashable(i),
+  Ordered(q),
+  q.sub : (q, q) -> q,
+  Ordered(p),
+  Equatable(p)
+
+# A resting order executed against an incoming one. The order's quantity is
+# the quantity executed. A full fill's order has left the book, and a
+# partial fill's order rests on with the rest.
+Fill(o) = [Full(o), Partial(o)]
+
+Link = [At(Nat), End]
+
+Node(o) = {order: o, level: Nat, previous: Link, next: Link}
+
+# A level exists only while it has an order, so its ends are always slots.
+Level = {head: Nat, tail: Nat}
+
+# The prices of one side, worst first, each with its level's slot.
+Prices(p) = List((p, Nat))
+
+Parts(o, i, p) = {
+  orders: List(Node(o)),
+  free_orders: List(Nat),
+  levels: List(Level),
+  free_levels: List(Nat),
+  bids: Prices(p),
+  asks: Prices(p),
+  by_id: Map(i, Nat),
+}
+
+Book(o, i, p) : Parts(o, i, p).(
+  # Returns the book with no orders.
+  empty : Book(o, i, p)
+  empty = Book({orders: [], free_orders: [], levels: [], free_levels: [], bids: [], asks: [], by_id: Map.empty})
+
+  # Returns the number of resting orders.
+  len : Book(o, i, p) -> Nat
+  len(Book(parts)) -> parts.by_id.len()
+
+  # Returns whether no order rests in the book.
+  is_empty : Book(o, i, p) -> Bool
+  is_empty(Book(parts)) -> parts.by_id.is_empty()
+
+  # Returns the resting order with an identifier, or `Err(Missing)` when none
+  # rests.
+  get : (Book(o, i, p), i) -> Result(o, [Missing]) where Hashable(i)
+  get(Book(parts), id) -> (
+    key = parts.by_id.get(id)?
+    parts.orders.get(key) is Ok(node) else return Err(Missing)
+    Ok(node.order)
+  )
+
+  # Returns whether an order with an identifier rests in the book.
+  contains : (Book(o, i, p), i) -> Bool where Hashable(i)
+  contains(Book(parts), id) -> parts.by_id.contains(id)
+
+  # Returns the bids, the highest price first and each price's orders in time
+  # priority.
+  bids : Book(o, i, p) -> List(o)
+  bids(Book(parts)) -> side_orders(parts, parts.bids)
+
+  # Returns the asks, the lowest price first and each price's orders in time
+  # priority.
+  asks : Book(o, i, p) -> List(o)
+  asks(Book(parts)) -> side_orders(parts, parts.asks)
+
+  # Returns the first bid in priority, or `Err(Empty)` when there is none.
+  best_bid : Book(o, i, p) -> Result(o, [Empty])
+  best_bid(Book(parts)) -> best_order(parts, parts.bids)
+
+  # Returns the first ask in priority, or `Err(Empty)` when there is none.
+  best_ask : Book(o, i, p) -> Result(o, [Empty])
+  best_ask(Book(parts)) -> best_order(parts, parts.asks)
+
+  # Matches an order against the other side, and returns its fills, in
+  # priority, and the book with what is left of the order resting.
+  #
+  # The order's identifier must not rest in the book already. An order that
+  # fills completely, including one of zero quantity that crosses, does not
+  # rest.
+  submit : (Book(o, i, p), o) -> (List(Fill(o)), Book(o, i, p)) where LimitOrder(o, i, q, p)
+  submit(Book(parts), order) -> (
+    (fills, matched) = matching(parts, order, [])
+    (fills, Book(matched))
+  )
+
+  # Returns the resting order with an identifier, and the book without it, or
+  # `Err(Missing)` and the book unchanged when none rests.
+  cancel : (Book(o, i, p), i) -> (Result(o, [Missing]), Book(o, i, p)) where LimitOrder(o, i, q, p)
+  cancel(Book(parts), id) -> (
+    parts.by_id.get(id) is Ok(key) else return (Err(Missing), Book(parts))
+    parts.orders.get(key) is Ok(node) else return (Err(Missing), Book(parts))
+    unlinked = unlink(parts, key, node)
+    (Ok(node.order), Book({by_id: unlinked.by_id.remove(id), *unlinked}))
+  )
+
+  # Lowers a resting order's quantity without changing its priority, and
+  # returns the book. Returns `Err(Missing)` when no order rests with the
+  # identifier and `Err(NotReduced)` when the quantity is not lower, each
+  # with the book unchanged.
+  reduce : (Book(o, i, p), i, q) -> (Result({}, [Missing, NotReduced]), Book(o, i, p)) where LimitOrder(o, i, q, p)
+  reduce(Book(parts), id, quantity) -> (
+    parts.by_id.get(id) is Ok(key) else return (Err(Missing), Book(parts))
+    parts.orders.get(key) is Ok(node) else return (Err(Missing), Book(parts))
+    if node.order.quantity() <= quantity return (Err(NotReduced), Book(parts))
+    reduced = {order: node.order.with_quantity(quantity), *node}
+    (Ok({}), Book({orders: parts.orders.set(key, reduced), *parts}))
+  )
+)
+
+side_orders : (Parts(o, i, p), Prices(p)) -> List(o)
+side_orders(parts, prices) -> prices.reverse().flat_map(|(_, level)| (
+  parts.levels.get(level) is Ok({head, *}) else return []
+  queue(parts.orders, At(head), [])
+))
+
+queue : (List(Node(o)), Link, List(o)) -> List(o)
+queue(_, End, found) -> found
+queue(orders, At(key), found) -> (
+  orders.get(key) is Ok(node) else return found
+  queue(orders, node.next, found.append(node.order))
+)
+
+best_order : (Parts(o, i, p), Prices(p)) -> Result(o, [Empty])
+best_order(parts, prices) -> (
+  (_, level) = prices.last()?
+  parts.levels.get(level) is Ok({head, *}) else return Err(Empty)
+  parts.orders.get(head) is Ok(node) else return Err(Empty)
+  Ok(node.order)
+)
+
+# The fills so far and the book once the taker has met every maker it
+# crosses, resting whatever of it is left.
+matching : (Parts(o, i, p), o, List(Fill(o))) -> (List(Fill(o)), Parts(o, i, p)) where LimitOrder(o, i, q, p)
+matching(parts, taker, fills) -> (
+  buying = taker.is_buy()
+  best_maker(parts, buying) is Ok(key) else return (fills, rest(parts, taker))
+  parts.orders.get(key) is Ok(node) else return (fills, rest(parts, taker))
+  maker = node.order
+  crossing = if buying then taker.price() >= maker.price() else taker.price() <= maker.price()
+  if !crossing return (fills, rest(parts, taker))
+  wanted = taker.quantity()
+  offered = maker.quantity()
+  wanted.cmp(offered) is (
+    Eq then (fills.append(Full(maker)), remove(parts, key, node))
+    Gt then matching(remove(parts, key, node), taker.with_quantity(wanted - offered), fills.append(Full(maker)))
+    Lt then (
+      left = {order: maker.with_quantity(offered - wanted), *node}
+      (fills.append(Partial(maker.with_quantity(wanted))), {orders: parts.orders.set(key, left), *parts})
+    )
+  )
+)
+
+best_maker : (Parts(o, i, p), Bool) -> Result(Nat, [Empty])
+best_maker(parts, buying) -> (
+  (_, level) = (if buying then parts.asks else parts.bids).last()?
+  parts.levels.get(level) is Ok({head, *}) else return Err(Empty)
+  Ok(head)
+)
+
+remove : (Parts(o, i, p), Nat, Node(o)) -> Parts(o, i, p) where LimitOrder(o, i, q, p)
+remove(parts, key, node) -> (
+  unlinked = unlink(parts, key, node)
+  {by_id: unlinked.by_id.remove(node.order.id()), *unlinked}
+)
+
+# The book with an order resting at the back of its price's level.
+rest : (Parts(o, i, p), o) -> Parts(o, i, p) where LimitOrder(o, i, q, p)
+rest(parts, order) -> (
+  price = order.price()
+  buying = order.is_buy()
+  prices = if buying then parts.bids else parts.asks
+  index = position(prices, price, buying)
+  key = parts.free_orders.last().ok_or(parts.orders.len())
+  free_orders = if parts.free_orders.is_empty() then [] else parts.free_orders.take(parts.free_orders.len() - 1)
+  prices.get(index) is (
+    Ok((at, level)) if at == price then (
+      parts.levels.get(level) is Ok({head, tail}) else return parts
+      node = {order, level, previous: At(tail), next: End}
+      orders = with_next(claim(parts.orders, key, node), At(tail), At(key))
+      {
+        orders,
+        free_orders,
+        levels: parts.levels.set(level, {head, tail: key}),
+        by_id: parts.by_id.insert(order.id(), key),
+        *parts,
+      }
+    )
+    _ then (
+      level = parts.free_levels.last().ok_or(parts.levels.len())
+      free_levels = if parts.free_levels.is_empty() then [] else parts.free_levels.take(parts.free_levels.len() - 1)
+      node = {order, level, previous: End, next: End}
+      inserted = [*prices.take(index), (price, level), *prices.drop(index)]
+      placed = {
+        orders: claim(parts.orders, key, node),
+        free_orders,
+        levels: claim(parts.levels, level, {head: key, tail: key}),
+        free_levels,
+        by_id: parts.by_id.insert(order.id(), key),
+        *parts,
+      }
+      if buying then {bids: inserted, *placed} else {asks: inserted, *placed}
+    )
+  )
+)
+
+# Where a price is, or would be, among a side's prices, worst first: bids
+# ascend and asks descend.
+position : (Prices(p), p, Bool) -> Nat where Ordered(p)
+position(prices, price, buying) ->
+  if buying then prices.partition_point(|(at, _)| at < price) else prices.partition_point(|(at, _)| at > price)
+
+# The slots with a value at a key, which is either a slot freed earlier or
+# the next past the end.
+claim : (List(a), Nat, a) -> List(a)
+claim(slots, key, value) -> if key < slots.len() then slots.set(key, value) else slots.append(value)
+
+with_next : (List(Node(o)), Link, Link) -> List(Node(o))
+with_next(orders, End, _) -> orders
+with_next(orders, At(key), next) -> orders.update(key, |node| {next, *node})
+
+with_previous : (List(Node(o)), Link, Link) -> List(Node(o))
+with_previous(orders, End, _) -> orders
+with_previous(orders, At(key), previous) -> orders.update(key, |node| {previous, *node})
+
+# The book with an order unlinked from its level, its slot freed and the
+# level gone where the order was its last. The identifier index is the
+# caller's to change.
+unlink : (Parts(o, i, p), Nat, Node(o)) -> Parts(o, i, p) where LimitOrder(o, i, q, p)
+unlink(parts, key, node) -> (
+  orders = with_previous(with_next(parts.orders, node.previous, node.next), node.next, node.previous)
+  free_orders = parts.free_orders.append(key)
+  parts.levels.get(node.level) is Ok({head, tail}) else return {orders, free_orders, *parts}
+  if head != key | tail != key return (
+    level = {head: if head == key then slot_or(node.next, head) else head, tail: if tail == key then slot_or(node.previous, tail) else tail}
+    {orders, free_orders, levels: parts.levels.set(node.level, level), *parts}
+  )
+  buying = node.order.is_buy()
+  prices = if buying then parts.bids else parts.asks
+  index = position(prices, node.order.price(), buying)
+  removed = [*prices.take(index), *prices.drop(index + 1)]
+  emptied = {orders, free_orders, free_levels: parts.free_levels.append(node.level), *parts}
+  if buying then {bids: removed, *emptied} else {asks: removed, *emptied}
+)
+
+slot_or : (Link, Nat) -> Nat
+slot_or(At(key), _) -> key
+slot_or(End, fallback) -> fallback
+
+Simple : {id: Nat, quantity: Nat, price: Nat, side: [Buy, Sell]}.(
+  id : Simple -> Nat
+  id(order) -> order.id
+  quantity : Simple -> Nat
+  quantity(order) -> order.quantity
+  price : Simple -> Nat
+  price(order) -> order.price
+  is_buy : Simple -> Bool
+  is_buy(order) -> order.side == Buy
+  with_quantity : (Simple, Nat) -> Simple
+  with_quantity(Simple(fields), quantity) -> Simple({quantity, *fields})
+  equals : (Simple, Simple) -> Bool
+  inspect : Simple -> Str
+)
+
+buy : (Nat, Nat, Nat) -> Simple
+buy(id, quantity, price) -> Simple({id, quantity, price, side: Buy})
+
+sell : (Nat, Nat, Nat) -> Simple
+sell(id, quantity, price) -> Simple({id, quantity, price, side: Sell})
+
+# A book with each order submitted in turn.
+placed : List(Simple) -> Book(Simple, Nat, Nat)
+placed(orders) -> orders.fold(Book.empty, |book, order| (
+  (_, next) = book.submit(order)
+  next
+))
+
+ladder : Book(Simple, Nat, Nat)
+ladder = placed([buy(0, 4, 99), buy(1, 3, 100), buy(2, 2, 100), sell(3, 2, 101), sell(4, 5, 101), sell(5, 3, 102)])
+
+empty_book : Book(Simple, Nat, Nat)
+empty_book = Book.empty
+
+expect empty_book.is_empty() & empty_book.best_bid() == Err(Empty) & empty_book.best_ask() == Err(Empty)
+
+# Bids come highest first and asks lowest first, each price in time order.
+expect ladder.bids() == [buy(1, 3, 100), buy(2, 2, 100), buy(0, 4, 99)]
+expect ladder.asks() == [sell(3, 2, 101), sell(4, 5, 101), sell(5, 3, 102)]
+expect ladder.best_bid() == Ok(buy(1, 3, 100)) & ladder.best_ask() == Ok(sell(3, 2, 101))
+expect ladder.len() == 6 & ladder.get(4) == Ok(sell(4, 5, 101)) & !ladder.contains(9)
+
+# An order that crosses nothing rests and fills nothing.
+expect (
+  (fills, book) = ladder.submit(buy(6, 1, 100))
+  fills == [] & book.bids() == [buy(1, 3, 100), buy(2, 2, 100), buy(6, 1, 100), buy(0, 4, 99)]
+)
+
+# A sweep takes makers in priority up to its limit and rests the rest.
+expect (
+  (fills, book) = ladder.submit(buy(6, 10, 101))
+  fills == [Full(sell(3, 2, 101)), Full(sell(4, 5, 101))] &
+    book.best_bid() == Ok(buy(6, 3, 101)) & book.asks() == [sell(5, 3, 102)] & !book.contains(3)
+)
+
+# A taker smaller than the maker fills it in part, and the maker keeps its place.
+expect (
+  (fills, book) = ladder.submit(sell(6, 1, 99))
+  fills == [Partial(buy(1, 1, 100))] & book.best_bid() == Ok(buy(1, 2, 100)) & !book.contains(6)
+)
+
+# An exact match fills and leaves nothing resting.
+expect (
+  (fills, book) = ladder.submit(sell(6, 3, 100))
+  fills == [Full(buy(1, 3, 100))] & book.len() == 5 & !book.contains(6)
+)
+
+# A cancel unlinks from the middle of a level, and the last cancel at a price
+# removes the price.
+expect (
+  (cancelled, book) = ladder.cancel(2)
+  (again, _) = book.cancel(2)
+  (_, gone) = book.cancel(0)
+  cancelled == Ok(buy(2, 2, 100)) & again == Err(Missing) & book.bids() == [buy(1, 3, 100), buy(0, 4, 99)] &
+    gone.bids() == [buy(1, 3, 100)]
+)
+
+# A reduction keeps priority and must lower the quantity.
+expect (
+  (reduced, book) = ladder.reduce(1, 1)
+  (same, _) = book.reduce(1, 1)
+  (unknown, _) = book.reduce(9, 1)
+  reduced == Ok({}) & same == Err(NotReduced) & unknown == Err(Missing) & book.best_bid() == Ok(buy(1, 1, 100))
+)
+
+# A freed slot is used again, and a sweep through every level empties the side.
+expect (
+  (_, cancelled) = ladder.cancel(3)
+  refilled = placed([sell(7, 1, 101)]).asks() == [sell(7, 1, 101)]
+  (fills, swept) = cancelled.submit(buy(8, 100, 200))
+  (_, rested) = swept.submit(sell(9, 1, 300))
+  refilled & fills.len() == 2 & swept.asks() == [] & swept.best_bid() == Ok(buy(8, 92, 200)) &
+    rested.asks() == [sell(9, 1, 300)]
+)
