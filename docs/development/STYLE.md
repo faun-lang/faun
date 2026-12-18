@@ -141,8 +141,9 @@ choosing a particular way to lose information:
   value as Faun source writes it, a `Str` in quotes, and is how a value
   prints itself: a splice inserts a `Str` as it is and any other value as
   its `inspect()`. Text in another format is named for the format:
-  `to_rfc3339`, `to_hex`, `encode`, `message` for an error described in
-  words, or `to_text` where no standard names it.
+  `Timestamp.to_rfc3339`, `Str.hex` for bytes as hexadecimal digits,
+  `message` for an error described in words, or `to_text` where no
+  standard names it.
 
 ### A conversion is an interface
 
