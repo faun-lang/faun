@@ -208,6 +208,59 @@ fn distinct_continuing_states_survive_until_the_exit() {
     assert!(long < short * 2);
 }
 
+#[test]
+fn a_chain_of_tests_stops_once_its_answer_is_decided() {
+    let package = Package::new(
+        "chain-search",
+        r"
+        costly : Nat -> Bool
+        costly(x) -> List.range(x % 50).fold(0, |a, y| a + y * x) != 7
+
+        main!(host) -> (
+          args = host.args!()
+          args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+          args.get(2).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          host.println!(List.range(n).fold(True, |ok, x| ok & x != at & costly(x)).inspect())
+          host.println!(List.range(n).fold(False, |seen, x| seen | x == at | x == at + n).inspect())
+          host.exit!(0)
+        )",
+    );
+    let search = |n, at, expected| count_branches(&package, &[n, at], b"", expected);
+    search("8", "9", "True\nFalse\n");
+    let short = search("1000", "5", "False\nTrue\n");
+    let long = search("100000", "5", "False\nTrue\n");
+    assert!(long < short * 2);
+}
+
+#[test]
+fn a_constant_the_step_keeps_ends_the_fold() {
+    let package = Package::new(
+        "constant-search",
+        r#"
+        main!(host) -> (
+          args = host.args!()
+          args.get(1).and_then(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+          args.get(2).and_then(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          found = List.range(n).fold(Looking, |s, x| if x == at then Found else s)
+          host.println!(found is (
+            Found then "found"
+            Looking then "miss"
+          ))
+          kept = List.range(n).fold(Start(n), |s, x| if x != at then s else Halt)
+          host.println!(kept is (
+            Start(k) then k.inspect()
+            Halt then "halt"
+          ))
+          host.exit!(0)
+        )"#,
+    );
+    let search = |n, at, expected| count_branches(&package, &[n, at], b"", expected);
+    search("8", "9", "miss\n8\n");
+    let short = search("1000", "5", "found\nhalt\n");
+    let long = search("100000", "5", "found\nhalt\n");
+    assert!(long < short * 2);
+}
+
 fn count_branches(package: &Package, args: &[&str], input: &[u8], expected: &str) -> u64 {
     let result = crate::support::faun(&["census", "--code"], &package.entry(), args, input);
     assert_eq!(result.status, Some(0), "{}", result.stderr);
