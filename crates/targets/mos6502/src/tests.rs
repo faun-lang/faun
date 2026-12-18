@@ -388,6 +388,60 @@ fn rotates_values_across_loop_edge() {
     assert_eq!(status, Some(26), "{said}");
 }
 
+/// A count down from 200 beside a count of its odd steps, which two
+/// `continue`s carry on: one the count plus one, the other the count
+/// itself. Both counts stay in their own places and step there.
+fn counted_odd() -> Program {
+    let (mut program, main) = Program::new("main");
+    program.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let start = [b.constant(byte, 200), b.constant(byte, 0)];
+        let zero = b.constant(byte, 0);
+        let one = b.constant(byte, 1);
+        let odd = b.loop_(&start, &[byte], |b, values| {
+            let &[left, count] = values else {
+                unreachable!("the loop must carry two values")
+            };
+            let done = b.compare(Relation::Equal, left, zero);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[count]),
+                |b| {
+                    let low = b.binary_at(byte, Binary::And, left, one);
+                    let less = b.binary_at(byte, Binary::Sub, left, one);
+                    let even = b.compare(Relation::Equal, low, zero);
+                    b.if_(
+                        even,
+                        &[],
+                        |b| b.continue_(&[less, count]),
+                        |b| {
+                            let more = b.binary_at(byte, Binary::Add, count, one);
+                            b.continue_(&[less, more]);
+                        },
+                    );
+                },
+            );
+        });
+        b.ret(&odd);
+    });
+    program
+}
+
+#[test]
+fn steps_counts_two_continues_carry_in_place() {
+    let program = counted_odd();
+    let image = code(&program);
+    // dec zp; inc zp
+    for (opcode, step) in [(0xC6, "the count down"), (0xE6, "the count of odd steps")] {
+        assert!(
+            image.windows(2).any(|bytes| bytes[0] == opcode),
+            "{step} steps in its place"
+        );
+    }
+    assert_eq!(shared::status(&program), 100);
+}
+
 #[test]
 fn frame_spanning_pages_keeps_every_value() {
     let (mut program, main) = Program::new("main");
