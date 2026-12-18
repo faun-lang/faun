@@ -1,7 +1,8 @@
 Scheduler : {queued: Nat, held: Nat}
+Other : {queued: Nat, held: Nat}
 
 bumped : Scheduler -> Scheduler
 bumped(scheduler) -> {queued: scheduler.queued + 1, *scheduler}
 
-renamed : Scheduler -> Scheduler
-renamed(scheduler) -> Scheduler({waiting: 1, *scheduler})
+crossed : Scheduler -> Other
+crossed(scheduler) -> Other({queued: 1, *scheduler})

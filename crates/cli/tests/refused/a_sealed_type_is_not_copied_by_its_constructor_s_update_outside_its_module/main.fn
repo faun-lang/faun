@@ -1,0 +1,4 @@
+import counter {Counter}
+
+reset : Counter -> Counter
+reset(counter) -> Counter({count: 0, *counter})

@@ -1,17 +1,8 @@
-error: an update copies a record, and this is a `Box`
+error: this update copies a `Box` without naming the type it builds
  --> a_lambda_parameter_known_later_to_be_a_wrapper_is_not_updated.fn:4:56
   |
 4 | bump(box, xs) -> xs.fold(box, |box, x| {n: box.n + x, *box})
-  |                                                        ^^^ this `Box` wraps a record
+  |                                                        ^^^ this is a `Box`
   |
-  = note: an update builds a record from a record, and takes no wrapper apart
-  = help: take the record out with a pattern, `Box(fields) = …`, and wrap the update again: `Box({n: …, *fields})`
-
-error: an update copies a record, and this is a `Box`
- --> a_lambda_parameter_known_later_to_be_a_wrapper_is_not_updated.fn:7:61
-  |
-7 | renamed(box, xs) -> xs.fold(box, |box, x| Box({waiting: x, *box}))
-  |                                                             ^^^ this `Box` wraps a record
-  |
-  = note: an update builds a record from a record, and takes no wrapper apart
-  = help: take the record out with a pattern, `Box(fields) = …`, and wrap the update again: `Box({waiting: …, *fields})`
+  = note: braces alone build a record, and a wrapper is copied only inside its own constructor
+  = help: wrap the update in `Box(…)`: `Box({n: …, *…})`
