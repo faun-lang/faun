@@ -156,9 +156,11 @@ reads gets a [warning](../../compiler/lints.md).
   integers, so these would be for floats.
 - **A bare `expect` in a body,** an assumption checked in development that
   binds nothing. Until it is designed, `expect` in a body is rejected.
-- **A local function,** a lambda bound to a name that can call itself, would
-  end the passing of context to a helper by hand. Clauses would remain the
-  top-level form. It is not built.
+- **A recursive local function,** a lambda bound to a name that calls
+  itself, would end the passing of context to a recursive helper by hand.
+  Clauses would remain the top-level form. A lambda bound to a name that
+  does not call itself is built
+  ([functions](../values/functions.md#definitions-values-and-lambdas)).
 
 ## Rationale
 
@@ -590,6 +592,12 @@ block returns `{}`, and points at its last line.
 - **2026-12-08:** `return` as one of a condition's results was removed, a
   day after a value's `if` gained it; an arm's guard had taken one since
   10-16. An early return has one spelling, and no value hides control flow.
+- **2026-12-14:** a built list came to take elements after the rest,
+  `[a, *xs, b]`, and several spreads, `[a, *xs, b, *ys]`. A list pattern
+  keeps one `*`, since two could split a list more than one way.
+- **2026-12-14:** a lambda's parameter came to name the whole value it
+  destructures, `|f is Finder(s)|`, as a clause's parameter could. A
+  line's binding still cannot.
 - **2026-12-18:** a `?` in an arm's guard came to be rejected, as one in a
   clause's guard was, and as an effect in either is
   ([effects](effects.md#history)).
