@@ -1249,6 +1249,11 @@ enum Deferred {
     /// instruction, the same operation with a third: that instruction starts
     /// from the third, often still in the accumulator, and applies both.
     Chained(ValueId, ValueId),
+    /// A byte or word read through a pointer, read only by one add,
+    /// subtract or bitwise operation later in its region with nothing
+    /// between that writes memory: that operation reads each byte where it
+    /// lies, `op (pointer),y`.
+    Fetched(ValueId, Offset, Width),
 }
 
 #[derive(Clone, Copy)]
@@ -1614,6 +1619,7 @@ impl Lowering<'_> {
         // Value numbers are unique across the program, so what one function
         // marks cannot be mistaken for another's.
         self.mark(body, &uses);
+        self.mark_fetched(body, &uses);
         self.count_readers(&values, &uses);
         self.settled = false;
         self.narrow_counts(body, &mut Vec::new(), &uses);
@@ -2161,6 +2167,17 @@ impl Lowering<'_> {
         spans
     }
 
+    /// What `op` reads is live at `at`, and so is the address of a read
+    /// it takes where the read lies.
+    fn touch_operands(&self, op: &Op, at: usize, spans: &mut Spans) {
+        for value in self.program.operands(op) {
+            spans.touch(value, at);
+            if let Some(Deferred::Fetched(address, ..)) = self.deferred[value.index()] {
+                spans.touch(address, at);
+            }
+        }
+    }
+
     fn span_region(&self, region: RegionId, params: &[ValueId], at: &mut usize, spans: &mut Spans) {
         let program = self.program;
         for &param in program.values(program.region(region).params) {
@@ -2173,9 +2190,7 @@ impl Lowering<'_> {
             for &result in results {
                 spans.touch(result, *at);
             }
-            program
-                .operands(op)
-                .for_each(|value| spans.touch(value, *at));
+            self.touch_operands(op, *at, spans);
             match *op {
                 Op::Call { function, .. } if program.function(function).body().is_some() => {
                     spans.calls.push(*at);
@@ -3118,6 +3133,116 @@ impl Lowering<'_> {
         });
         let results: Vec<&[ValueId]> = program.walk(region).map(|(_, results)| results).collect();
         (!after && !deeper).then(|| unit.iter().map(|&at| results[at][0]).collect())
+    }
+
+    /// Whether `binary` on `operands`, one of them `read`, giving `result`,
+    /// may take `read` where it lies: an add, a bitwise operation, or a
+    /// subtraction of it, of another value with no deferred work of its
+    /// own, and written as an instruction.
+    fn takes_in_place(
+        &self,
+        binary: Binary,
+        (left, right): (ValueId, ValueId),
+        read: ValueId,
+        result: ValueId,
+    ) -> bool {
+        let other = if right == read { left } else { right };
+        left != right
+            && (right == read || binary != Binary::Sub)
+            && matches!(
+                binary,
+                Binary::Add | Binary::Sub | Binary::And | Binary::Or | Binary::Xor
+            )
+            && self.deferred[result.index()].is_none()
+            // A sum that adds whole bytes is its operand, and no
+            // instruction is written for it.
+            && (binary != Binary::Add || self.added_whole_bytes(left, right, result).is_none())
+            && self.deferred[other.index()].is_none()
+    }
+
+    /// Mark each byte or word read through a pointer that one operation
+    /// later in its region reads where it lies, as [`Deferred::Fetched`]
+    /// says.
+    fn mark_fetched(&mut self, region: RegionId, uses: &[u32]) {
+        let program = self.program;
+        let steps: Vec<(&Op, &[ValueId])> = program.walk(region).collect();
+        for (index, &(op, values)) in steps.iter().enumerate() {
+            match *op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    self.mark_fetched(then_region, uses);
+                    self.mark_fetched(else_region, uses);
+                }
+                Op::Loop { body, .. } => self.mark_fetched(body, uses),
+                Op::Load {
+                    width,
+                    address,
+                    offset,
+                } if let [result] = values
+                    && uses[result.index()] == 1
+                    && self.deferred[result.index()].is_none()
+                    && self.fetched_by(&steps, index, *result, address) =>
+                {
+                    self.fused.insert(result.index());
+                    self.deferred[result.index()] =
+                        Some(Deferred::Fetched(address, offset, machine_width(width)));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether the one reader of `read`, read at `index` of `steps`, is an
+    /// operation that may read it where it lies: one that adds it, takes it
+    /// away, or combines it bitwise, with nothing between that writes
+    /// memory or leaves the region's straight line.
+    ///
+    /// Nor may anything between but a load read a value the address is
+    /// summed from: a loop steps its count in the count's own place, and
+    /// the address, or the index `Y` reaches it with, read after the step
+    /// would be the next one's. And nothing between reads what another
+    /// instruction between works out, so the address is kept only past a
+    /// few instructions independent of each other, not a computation that
+    /// needs places of its own.
+    fn fetched_by(
+        &self,
+        steps: &[(&Op, &[ValueId])],
+        index: usize,
+        read: ValueId,
+        address: ValueId,
+    ) -> bool {
+        let program = self.program;
+        let parts = summed_from(steps, address);
+        let mut between: Vec<ValueId> = Vec::new();
+        for &(op, results) in &steps[index + 1..] {
+            if let Op::Binary {
+                op: binary,
+                left,
+                right,
+            } = *op
+                && (left == read || right == read)
+            {
+                return self.takes_in_place(binary, (left, right), read, results[0]);
+            }
+            if op_reads(program, op, read)
+                || matches!(
+                    op,
+                    Op::Store { .. } | Op::Call { .. } | Op::If { .. } | Op::Loop { .. }
+                )
+                || (!matches!(op, Op::Load { .. })
+                    && program.operands(op).any(|value| parts.contains(&value)))
+                || program.operands(op).any(|value| between.contains(&value))
+            {
+                return false;
+            }
+            if !matches!(op, Op::Constant { .. } | Op::AddressOf(_)) {
+                between.extend_from_slice(results);
+            }
+        }
+        false
     }
 
     #[expect(
@@ -4412,6 +4537,10 @@ impl Lowering<'_> {
     }
 
     fn load_at(&mut self, width: Width, address: ValueId, offset: Offset, result: ValueId) {
+        // A read taken where it lies is read by its one reader.
+        if matches!(self.deferred[result.index()], Some(Deferred::Fetched(..))) {
+            return;
+        }
         let base = self.reaching(address, offset);
         // The result goes to its home unless that is the pair being read
         // through, whose low byte the read of the high byte still needs.
@@ -4749,6 +4878,65 @@ impl Lowering<'_> {
         self.asm.sta_zp(dest);
         self.commit(result, dest);
         true
+    }
+
+    /// An operation on a byte or word read through a pointer reads each
+    /// byte where it lies: `Y` and the pointer first, since reaching may
+    /// pass through `A`, then each byte of the other operand into `A` and
+    /// the operation on the byte `Y` reaches. A byte read has a zero above.
+    fn fetch_into(&mut self, op: Binary, left: ValueId, right: ValueId, result: ValueId) -> bool {
+        let (other, address, offset, width) =
+            match (self.deferred[left.index()], self.deferred[right.index()]) {
+                (_, Some(Deferred::Fetched(address, offset, width))) => {
+                    (left, address, offset, width)
+                }
+                (Some(Deferred::Fetched(address, offset, width)), _) => {
+                    (right, address, offset, width)
+                }
+                _ => return false,
+            };
+        let other = self.operand(other, T0);
+        let base = self.reaching(address, offset);
+        let dest = self.dest(result);
+        self.load(other.byte(0));
+        let mnemonic = self.starting(op);
+        self.asm.op_ind_y(mnemonic, base);
+        self.asm.sta_zp(dest);
+        if self.is_wide(result) {
+            self.load(other.byte(1));
+            if width == Width::Byte {
+                self.accumulate(op, ByteOperand::Imm(0));
+            } else {
+                self.asm.iny();
+                self.asm.op_ind_y(mnemonic, base);
+            }
+            self.asm.sta_zp(dest + 1);
+        }
+        self.commit(result, dest);
+        true
+    }
+
+    /// The instruction that applies `op` to a byte, with carry clear for
+    /// the first byte of a sum and set for a difference's.
+    fn starting(&mut self, op: Binary) -> Mnemonic {
+        match op {
+            Binary::Add => {
+                if self.asm.known_carry() != Some(false) {
+                    self.asm.clc();
+                }
+                Mnemonic::Adc
+            }
+            Binary::Sub => {
+                if self.asm.known_carry() != Some(true) {
+                    self.asm.sec();
+                }
+                Mnemonic::Sbc
+            }
+            Binary::And => Mnemonic::And,
+            Binary::Or => Mnemonic::Ora,
+            Binary::Xor => Mnemonic::Eor,
+            _ => unreachable!("only these read a byte where it lies"),
+        }
     }
 
     /// A byte and a byte shifted up by eight, or'd or added, are a pair's
@@ -5536,6 +5724,9 @@ impl Lowering<'_> {
                 if self.join_bytes(*left, *right, results[0]) {
                     return;
                 }
+                if self.fetch_into(*op, *left, *right, results[0]) {
+                    return;
+                }
                 if *op == Binary::Mul {
                     let scaled = match (self.constant(*left), self.constant(*right)) {
                         (Some(3), _) => Some(*right),
@@ -5908,6 +6099,26 @@ impl Site<'_, '_> {
         let result = self.result();
         self.lowering.heap_bytes(result);
     }
+}
+
+/// `address` and every value it is summed or converted from within
+/// `steps`.
+fn summed_from(steps: &[(&Op, &[ValueId])], address: ValueId) -> Vec<ValueId> {
+    let mut parts = Vec::new();
+    let mut next = vec![address];
+    while let Some(value) = next.pop() {
+        if parts.contains(&value) {
+            continue;
+        }
+        parts.push(value);
+        let made = steps.iter().find(|(_, results)| results.contains(&value));
+        match made.map(|&(op, _)| *op) {
+            Some(Op::Binary { left, right, .. }) => next.extend([left, right]),
+            Some(Op::Convert { value }) => next.push(value),
+            _ => {}
+        }
+    }
+    parts
 }
 
 fn machine_width(width: Width) -> Width {

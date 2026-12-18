@@ -415,6 +415,12 @@ const fn opcode(mnemonic: Mnemonic, operand: Operand) -> u8 {
         (M::Clc, O::Implied) => 0x18,
         (M::Sec, O::Implied) => 0x38,
         (M::Adc, O::Zero(_)) => 0x65,
+        (M::Adc, O::Indirect(_)) => 0x71,
+        (M::Sbc, O::Indirect(_)) => 0xF1,
+        (M::And, O::Indirect(_)) => 0x31,
+        (M::Ora, O::Indirect(_)) => 0x11,
+        (M::Eor, O::Indirect(_)) => 0x51,
+        (M::Cmp, O::Indirect(_)) => 0xD1,
         (M::Adc, O::Imm(_)) => 0x69,
         (M::Sbc, O::Zero(_)) => 0xE5,
         (M::Sbc, O::Imm(_)) => 0xE9,
@@ -1529,6 +1535,21 @@ impl Assembler {
 
     pub(crate) fn sta_ind_y(&mut self, pair: u8) {
         self.op(Mnemonic::Sta, Operand::Indirect(pair));
+    }
+
+    /// An add, subtract, bitwise operation or compare on the byte a pointer
+    /// and `Y` reach.
+    pub(crate) fn op_ind_y(&mut self, mnemonic: Mnemonic, pair: u8) {
+        debug_assert!(matches!(
+            mnemonic,
+            Mnemonic::Adc
+                | Mnemonic::Sbc
+                | Mnemonic::And
+                | Mnemonic::Ora
+                | Mnemonic::Eor
+                | Mnemonic::Cmp
+        ));
+        self.op(mnemonic, Operand::Indirect(pair));
     }
 
     /// A step from a known neighbour sets N and Z as the load would, in one
