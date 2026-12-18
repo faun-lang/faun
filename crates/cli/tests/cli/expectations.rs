@@ -62,6 +62,23 @@ fn runs_thousands_of_expectations() {
     assert_eq!(failed, [format!("main.fn:{}", failing + 4)]);
 }
 
+/// An example written in a type's block is inside it: a word the type
+/// declares is the type's, though another type owns it too.
+#[test]
+fn example_in_a_block_reads_its_own_words() {
+    let package = Package::new(
+        "block-example",
+        "Dim : [Low]
+         Light : [Low, High].(
+           brightness : Light -> Nat
+           brightness(Low) -> 1
+           brightness(High) -> 10
+           expect Low.brightness() == 1 & High.brightness() == 10
+         )",
+    );
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(1));
+}
+
 #[test]
 fn expect_below_definition_is_example() {
     let package = Package::new(

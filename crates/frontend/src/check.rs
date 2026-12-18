@@ -59,13 +59,6 @@ const NEVER_RETURNS_HELP: &str =
 
 const UNIT_BLOCK_NOTE: &str = "a block ending in a binding or an early-return line returns `{}`";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reading {
-    /// An undecided use defaults to its sole declared constructor.
-    Constructor(Symbol),
-    Tag(Symbol),
-}
-
 /// Dense site IDs allow a vector in place of a hash table.
 #[derive(Debug)]
 struct SiteMap<T> {
@@ -129,7 +122,8 @@ struct Facts {
     methods: HashMap<h::SiteId, Symbol>,
     projections: HashMap<h::SiteId, Symbol>,
     widenings: HashMap<h::SiteId, Ty>,
-    readings: HashMap<h::SiteId, Reading>,
+    /// The constructor each word several types own was chosen to be.
+    chosen: HashMap<h::SiteId, Symbol>,
     bound_sites: HashMap<h::SiteId, BoundMember>,
     deferred_numerals: SiteMap<crate::typed::Numeral>,
     /// These conversions wait until the numeral's type is known.

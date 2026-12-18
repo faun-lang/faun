@@ -1,0 +1,15 @@
+import std.host {Host}
+
+Match : [Failed(Nat), Matched]
+Parse : [Failed(Nat), Parsed]
+
+matched : Match -> Nat
+matched(_) -> 1
+
+parsed : Parse -> Nat
+parsed(_) -> 2
+
+both(n) -> (
+  x = Failed(n)
+  matched(x) + parsed(x)
+)

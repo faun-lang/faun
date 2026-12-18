@@ -1,7 +1,7 @@
 //! Attach inference decisions to typed HIR before releasing resolved syntax.
 
 use super::builders::Build;
-use super::{Facts, Reading, Ty};
+use super::{Facts, Ty};
 use crate::Symbol;
 use crate::ast::{BinaryOp, Span};
 use crate::blessed::{self, PreludeIds};
@@ -205,10 +205,7 @@ impl Elaborator<'_> {
             }
             h::Pattern::Dual(dual, fields) => {
                 let fields = fields.into_iter().map(|p| self.pattern(p)).collect();
-                match self.facts.readings[&dual.site] {
-                    Reading::Constructor(name) => t::Pattern::Constructor(name, fields),
-                    Reading::Tag(name) => t::Pattern::Tag(name, fields),
-                }
+                t::Pattern::Constructor(self.facts.chosen[&dual.site], fields)
             }
             h::Pattern::Number {
                 magnitude,
@@ -306,11 +303,7 @@ impl Elaborator<'_> {
                 h::ExprKind::Constructor(name) | h::ExprKind::Tag(name) => {
                     t::ExprKind::Constructor(name)
                 }
-                h::ExprKind::Dual(dual) => {
-                    let (Reading::Constructor(name) | Reading::Tag(name)) =
-                        self.facts.readings[&dual.site];
-                    t::ExprKind::Constructor(name)
-                }
+                h::ExprKind::Dual(dual) => t::ExprKind::Constructor(self.facts.chosen[&dual.site]),
                 h::ExprKind::Associated(..) => {
                     t::ExprKind::Method(self.target(site, MemberAccess::Call), Vec::new())
                 }
@@ -391,9 +384,7 @@ impl Elaborator<'_> {
                             t::ExprKind::Construct(*name, arguments)
                         }
                         h::ExprKind::Dual(dual) => {
-                            let (Reading::Constructor(name) | Reading::Tag(name)) =
-                                self.facts.readings[&dual.site];
-                            t::ExprKind::Construct(name, arguments)
+                            t::ExprKind::Construct(self.facts.chosen[&dual.site], arguments)
                         }
                         _ => t::ExprKind::Call(Box::new(self.expr(*head)), arguments),
                     }
