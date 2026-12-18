@@ -63,6 +63,7 @@ mod accumulate;
 mod arithmetic;
 pub mod block;
 mod bounds;
+mod branch_bounds;
 mod builder;
 pub mod byte_lanes;
 mod cell;
