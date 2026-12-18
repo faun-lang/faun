@@ -1967,3 +1967,104 @@ fn keeps_a_branch_result_an_arm_does_not_bound() {
     let p = held_under(|_, x| x);
     assert!(super::branch_bounds::narrow_branches(&p).is_none());
 }
+
+/// A loop over one word from `start`, continuing with what `step` gives
+/// where the test `going` writes is as it says and answering the word
+/// where it is not.
+fn counted(
+    start: u64,
+    going: impl Fn(&mut super::Builder, ValueId) -> (ValueId, bool),
+    step: impl Fn(&mut super::Builder, ValueId) -> ValueId,
+) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let start = b.constant(Class::Word, start);
+        let ended = b.loop_(&[start], &[Class::Word], |b, state| {
+            let count = state[0];
+            let (test, held) = going(b, count);
+            let go = |b: &mut super::Builder| {
+                let next = step(b, count);
+                b.continue_(&[next]);
+            };
+            let answer_it = |b: &mut super::Builder| b.yield_(&[count]);
+            let answer = if held {
+                b.if_(test, &[Class::Word], go, answer_it)
+            } else {
+                b.if_(test, &[Class::Word], answer_it, go)
+            }[0];
+            b.break_(&[answer]);
+        })[0];
+        b.ret(&[ended]);
+    });
+    p
+}
+
+fn loop_classes(p: &Program) -> Vec<Class> {
+    let body = p.function(p.entry()).body().expect("a body");
+    p.walk_within(body)
+        .filter_map(|(op, _)| match *op {
+            Op::Loop { body, .. } => Some(body),
+            _ => None,
+        })
+        .flat_map(|body| {
+            p.values(p.region(body).params)
+                .iter()
+                .map(|&param| p.class(param))
+        })
+        .collect()
+}
+
+fn not_zero(b: &mut super::Builder, count: ValueId) -> (ValueId, bool) {
+    let zero = b.constant(Class::Word, 0);
+    (b.compare(Relation::Equal, count, zero), false)
+}
+
+fn by(op: Binary, amount: u64) -> impl Fn(&mut super::Builder, ValueId) -> ValueId {
+    move |b, count| {
+        let amount = b.constant(Class::Word, amount);
+        b.binary(op, count, amount)
+    }
+}
+
+fn below(limit: u64) -> impl Fn(&mut super::Builder, ValueId) -> (ValueId, bool) {
+    move |b, count| {
+        let limit = b.constant(Class::Word, limit);
+        (b.compare(Relation::Less, count, limit), true)
+    }
+}
+
+fn narrowed_loop(p: &Program) -> Vec<Class> {
+    let narrowed = super::branch_bounds::narrow_branches(p).expect("a narrower loop");
+    assert_eq!(returns(&narrowed), returns(p));
+    loop_classes(&narrowed)
+}
+
+const fn up_to(high: u64) -> Class {
+    Class::Bounded(Bounds {
+        low: 0,
+        high: Some(high),
+    })
+}
+
+/// A count down from at most 200 by one, going on only while it is not
+/// zero, as `Nat.times` and a list's walk count, is at most 200.
+#[test]
+fn narrows_a_count_down_to_its_start() {
+    let p = counted(200, not_zero, by(Binary::Sub, 1));
+    assert_eq!(narrowed_loop(&p), [up_to(200)]);
+}
+
+/// A count up from zero by one, going on only while it is below 7, is at
+/// most 7.
+#[test]
+fn narrows_a_count_up_to_its_bound() {
+    let p = counted(0, below(7), by(Binary::Add, 1));
+    assert_eq!(narrowed_loop(&p), [up_to(7)]);
+}
+
+/// A count down by two is not one the rules know, so it stays a word.
+#[test]
+fn keeps_a_count_by_two_a_word() {
+    let p = counted(200, not_zero, by(Binary::Sub, 2));
+    assert!(super::branch_bounds::narrow_branches(&p).is_none());
+}
