@@ -404,9 +404,11 @@ undone. Do not reopen one without new evidence.
   value ([conversions](#conversions)). Each rule replaced a name that hid
   a loss: `U8.of_nat` wrapped until 2026-12-15, the floats' `of_nat`
   rounded until 12-16, and on 12-18 `Duration.to_secs` rounded,
-  `Timestamp.unix_secs` floored, `Map.of_list` dropped a repeated key's
-  value and `Nat.from_utf8` read digits where `Str.from_utf8` decodes
-  text. All were renamed or removed.
+  `Timestamp.unix_secs` floored and `Nat.from_utf8` read digits where
+  `Str.from_utf8` decodes text. All were renamed or removed.
+  `Map.of_list` stays an `of_`: it inserts each pair in order, so a later
+  value for a key replaces an earlier one, as `insert` does, and nothing
+  about that is a loss the name hides (decided 2026-12-18).
 
 ## Open questions
 
