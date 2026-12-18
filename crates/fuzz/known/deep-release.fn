@@ -13,7 +13,7 @@ import std.host {Host}
 
 T0 : [A0, B0(Nat, T0), C0(T0, T0)].(
   equals : (T0, T0) -> Bool
-  to_str : T0 -> Str
+  inspect : T0 -> Str
 )
 
 main! : Host => []

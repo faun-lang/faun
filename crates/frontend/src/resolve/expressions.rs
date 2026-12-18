@@ -123,12 +123,12 @@ impl ClauseResolver<'_> {
                         s::StringPart::Splice(spliced, width) => {
                             let value = self.expr(spliced)?;
                             let expression = &tree[spliced];
-                            let to_str = self.symbols.intern("to_str");
+                            let inspect = self.symbols.intern("inspect");
                             let text = self.sites.expr(
                                 expression.span,
                                 h::ExprKind::Method(
                                     Box::new(value),
-                                    to_str,
+                                    inspect,
                                     expression.span,
                                     Vec::new(),
                                 ),

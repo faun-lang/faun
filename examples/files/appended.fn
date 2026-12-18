@@ -29,7 +29,7 @@ read!(file) -> (
   (one, _) = file.read_onto!(first, 3)
   (two, _) = file.read_onto!(first, 3)
   rest = read_rest!(file, first)?
-  Ok([Nat.to_str(size).to_utf8(), one, two, rest])
+  Ok([Nat.inspect(size).to_utf8(), one, two, rest])
 )
 
 read_rest! : (File, List(U8)) => Result(List(U8), IoError)

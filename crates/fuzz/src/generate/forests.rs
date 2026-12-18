@@ -90,7 +90,7 @@ impl Shape {
             Expr::new(self.list.clone(), Kind::List(vec![child]))
         };
         let value = if *payload == Ty::Str {
-            Expr::apply(Ty::Str, "{0}.to_str()", vec![k])
+            Expr::apply(Ty::Str, "{0}.inspect()", vec![k])
         } else {
             k
         };

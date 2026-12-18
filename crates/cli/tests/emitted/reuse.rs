@@ -29,7 +29,7 @@ const TREE: &str = "
     rounds(tree, left) -> rounds(bump(tree), left - 1)
 
     app : {stdin: List(U8), *} -> Str
-    app(input) -> total(rounds(build(4, 1), input.stdin.len())).to_str()
+    app(input) -> total(rounds(build(4, 1), input.stdin.len())).inspect()
 ";
 const NODES: u64 = 15;
 
@@ -72,7 +72,7 @@ fn shared_node_is_copied() {
         )
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> rounds(build(4, 1), input.stdin.len(), 0).to_str()
+        app(input) -> rounds(build(4, 1), input.stdin.len(), 0).inspect()
         ",
     );
     assert_eq!(cost.printed(), "325620");
@@ -125,7 +125,7 @@ fn node_of_another_size_is_allocated() {
         rounds(links, left) -> rounds(flip(links), left - 1)
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> weigh(rounds(chain(8, End), input.stdin.len()), 0).to_str()
+        app(input) -> weigh(rounds(chain(8, End), input.stdin.len()), 0).inspect()
         ",
     );
     assert_eq!(cost.printed(), "2460");
@@ -155,7 +155,7 @@ fn changed_field_of_node_is_the_only_one_stored() {
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
           steps = input.stdin.len()
-          count(rounds(Node(Leaf, U32.wrap(steps), 0, Leaf), steps)).to_str()
+          count(rounds(Node(Leaf, U32.wrap(steps), 0, Leaf), steps)).inspect()
         )
         ",
     );
@@ -182,7 +182,7 @@ fn changed_field_of_list_element_is_the_only_one_stored() {
         app(input) -> (
           n = U32.wrap(input.stdin.len())
           bodies = List.range(8).map(|i| {x: n, y: n + 1, vx: U32.wrap(i) + n, vy: n * 3})
-          drift(bodies, input.stdin.len()).fold(0, |sum, body| sum + body.x + body.y + body.vy).to_str()
+          drift(bodies, input.stdin.len()).fold(0, |sum, body| sum + body.x + body.y + body.vy).inspect()
         )
         ",
     );
@@ -202,7 +202,7 @@ fn tally(signature: &str, step: &str, start: &str) -> String {
         app : {{stdin: List(U8), *}} -> Str
         app(input) -> (
           zeros = List.repeat(0, 1000)
-          {start}.to_str()
+          {start}.inspect()
         )
         "
     )
@@ -274,7 +274,7 @@ fn unshared_map_is_updated_in_place() {
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
           start = List.range(8).fold(Map.empty, |map, key| map.insert(U32.wrap(key), 0))
-          fill(start, input.stdin.len()).fold(0, |sum, _, value| sum + value).to_str()
+          fill(start, input.stdin.len()).fold(0, |sum, _, value| sum + value).inspect()
         )
         ",
     );
@@ -298,7 +298,7 @@ fn previous_map_read_next_step_is_not_copied() {
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
           start = List.range(8).fold(Map.empty, |map, key| map.insert(U32.wrap(key), 0))
-          fill(start, start, input.stdin.len(), 0).to_str()
+          fill(start, start, input.stdin.len(), 0).inspect()
         )
         ",
     );
@@ -318,7 +318,7 @@ fn unshared_set_is_updated_in_place() {
           churn(set.insert(U32.wrap(left % 8)).remove(U32.wrap((left + 4) % 8)), left - 1)
 
         app : {stdin: List(U8), *} -> Str
-        app(input) -> churn(Set.empty, input.stdin.len()).len().to_str()
+        app(input) -> churn(Set.empty, input.stdin.len()).len().inspect()
         ",
     );
     assert_eq!(cost.printed(), "4");
@@ -337,7 +337,7 @@ fn unshared_sorted_map_is_updated_in_place() {
         app : {stdin: List(U8), *} -> Str
         app(input) -> (
           start = List.range(8).fold(SortedMap.empty, |map, key| map.insert(U32.wrap(key), 0))
-          fill(start, input.stdin.len()).to_list().fold(0, |sum, (_, value)| sum + value).to_str()
+          fill(start, input.stdin.len()).to_list().fold(0, |sum, (_, value)| sum + value).inspect()
         )
         ",
     );
@@ -511,7 +511,7 @@ fn check_recursive_list_map_reuse(tree: &str) {
         rounds(tree, 0) -> tree
         rounds(tree, left) -> rounds(bump(tree), left - 1)
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> weigh(rounds(build(3, 1), input.stdin.len())).to_str()
+        app(input) -> weigh(rounds(build(3, 1), input.stdin.len())).inspect()
         "
     ));
     assert_eq!(cost.printed(), "3720");
@@ -534,7 +534,7 @@ fn check_recursive_list_map_copy(tree: &str) {
         rounds(tree, left, sum) ->
           rounds(bump(tree), left - 1, sum + weigh(tree))
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> rounds(build(3, 1), input.stdin.len(), 0).to_str()
+        app(input) -> rounds(build(3, 1), input.stdin.len(), 0).inspect()
         "
     ));
     assert_eq!(cost.printed(), "446220");
@@ -551,7 +551,7 @@ fn recursive_list_map_keeps_a_shared_descendant() {
           left = Branch({{children: [child], fixed: 0, key: 1}})
           right = Branch({{children: [child], fixed: 0, key: 2}})
           updated = bump(left)
-          (weigh(updated) + weigh(right)).to_str()
+          (weigh(updated) + weigh(right)).inspect()
         )
         "
     ));
@@ -569,7 +569,7 @@ fn recursive_list_map_can_change_the_child_count() {
         app(input) -> (
           old = build(3, U32.wrap(input.stdin.len()))
           trimmed = prune(old)
-          (weigh(trimmed) + weigh(old)).to_str()
+          (weigh(trimmed) + weigh(old)).inspect()
         )
         "
     ));
@@ -589,7 +589,7 @@ fn recursive_list_map_preserves_a_tree_when_a_node_returns_early() {
         app(input) -> (
           old = build(3, U32.wrap(input.stdin.len() / 200))
           updated = cut(old)
-          (weigh(updated) + weigh(old)).to_str()
+          (weigh(updated) + weigh(old)).inspect()
         )
         "
     ));
@@ -618,7 +618,7 @@ fn recursive_list_map_can_change_a_constructor() {
         app(input) -> (
           old = build(3, U32.wrap(input.stdin.len()))
           changed = change(old)
-          (weigh(changed) + weigh(old)).to_str()
+          (weigh(changed) + weigh(old)).inspect()
         )
         ",
     );
@@ -633,7 +633,7 @@ fn composed_recursive_maps_reuse_the_child_slots() {
         rounds(tree, 0) -> tree
         rounds(tree, left) -> rounds(bump(bump(tree)), left - 1)
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> weigh(rounds(build(3, 1), input.stdin.len())).to_str()
+        app(input) -> weigh(rounds(build(3, 1), input.stdin.len())).inspect()
         "
     ));
     assert_eq!(cost.printed(), "6720");
@@ -655,7 +655,7 @@ fn recursive_map_and_fold_reuse_only_private_slots() {
               rounds(next, left - 1, sum + weight + {extra})
             )
             app : {{stdin: List(U8), *}} -> Str
-            app(input) -> rounds(build(3, 1), input.stdin.len(), 0).to_str()
+            app(input) -> rounds(build(3, 1), input.stdin.len(), 0).inspect()
             "
         ));
         assert_eq!(cost.printed(), expected);
@@ -681,7 +681,7 @@ fn a_private_recursive_map_needs_no_reference_count_test() {
             )
             main!(host) -> (
               args = host.args!()
-              host.println!(rounds(build(args.len() + 1, 1), 5, 0).to_str())
+              host.println!(rounds(build(args.len() + 1, 1), 5, 0).inspect())
               host.exit!(0)
             )"
         );
@@ -712,7 +712,7 @@ fn counted_tree_builders_allocate_once_per_nonempty_list() {
         app(input) -> List.range(input.stdin.len()).fold(0, |sum, i| (
           (after, tree) = build(1, i)
           sum + after + score(tree)
-        )).to_str()
+        )).inspect()
         ",
     );
     assert_eq!(cost.printed(), "252000");
@@ -765,7 +765,7 @@ fn overlapping_reads_load_one_byte_per_step_even_with_a_gap() {
           xs = input.stdin
           List.range(xs.len() + 2).fold(0, |s, i|
             s + xs.get(i + 2).ok_or(7).to_nat() * 3 + xs.get(i).ok_or(7).to_nat()
-          ).to_str()
+          ).inspect()
         )
         main!(host) -> host.run_stdin!(app)
         ",

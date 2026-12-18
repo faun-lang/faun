@@ -287,7 +287,7 @@ impl Elaborator<'_> {
             .get(site)
             .expect("checking records each expression's type");
         let kind = if let Some(unshown) = self.facts.unshown.get(&site) {
-            // A failed expectation without `to_str` displays the type name
+            // A failed expectation without `inspect` displays the type name
             // after a null byte.
             let named = [&[0u8][..], unshown.as_bytes()].concat();
             t::ExprKind::Literal(blessed::string(&named, self.prelude))
@@ -402,7 +402,7 @@ impl Elaborator<'_> {
                 h::ExprKind::Method(receiver, _, _, arguments) if self.sites.is_spliced(site) => {
                     debug_assert!(
                         arguments.is_empty(),
-                        "a splice's `to_str` takes no arguments"
+                        "a splice's `inspect` takes no arguments"
                     );
                     let target = self.target(site, MemberAccess::Call);
                     t::ExprKind::Spliced(target, Box::new(self.expr(*receiver)))

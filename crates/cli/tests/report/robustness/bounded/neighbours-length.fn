@@ -13,7 +13,7 @@ main!(host) -> (
   count = wrote.ok_or(0) + 1
   grid = List.range(count + 1).map(neighbours)
   adjacent = grid.get(count / 2).ok_or([])
-  host.println!(adjacent.len().to_str())
-  host.println!(adjacent.get(count % 4).ok_or(0).to_str())
+  host.println!(adjacent.len().inspect())
+  host.println!(adjacent.get(count % 4).ok_or(0).inspect())
   host.exit!(0)
 )

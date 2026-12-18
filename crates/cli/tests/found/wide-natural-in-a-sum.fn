@@ -6,7 +6,7 @@ package {}
 import std.host {Host}
 
 Held : [Listed(List(U16)), Counted(Nat)].(
-  to_str : Held -> Str
+  inspect : Held -> Str
 )
 
 main! : Host => []

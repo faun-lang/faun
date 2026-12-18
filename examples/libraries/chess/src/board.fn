@@ -109,7 +109,7 @@ Board : Sets.(
   # without one returns `a1`.
   king : (Board, Color) -> Square
   king(board, color) -> (board.by_color(color) & board.by_role(King)).squares().first().ok_or(A1)
-  expect Board.start.king(Black).to_str() == "e8"
+  expect Board.start.king(Black).name() == "e8"
 
   # The squares the piece on `square` attacks: those it could take a piece
   # of the other side on, each slider's up to the first piece in its way,

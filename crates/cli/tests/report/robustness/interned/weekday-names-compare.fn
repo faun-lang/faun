@@ -12,6 +12,6 @@ main!(host) -> (
   count = wrote.ok_or(0) + 1
   labels = List.range(count + 1).map(|day| weekday(day % 7))
   day = labels.get(count / 2).ok_or("Mon")
-  host.println!((day == "Sat").to_str())
+  host.println!((day == "Sat").inspect())
   host.exit!(0)
 )

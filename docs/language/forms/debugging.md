@@ -9,7 +9,7 @@ that asks it to, and why it is the one place pure code writes anything.
 `value` to standard error, after its source position and the expression it
 was passed: `[square.fn:2] n = 3`.
 
-- **The argument must have a `to_str`.** That is checked with `--debug` or
+- **The argument must have an `inspect`.** That is checked with `--debug` or
   without, so a program that builds one way builds the other.
 - **`dbg` is not an effect,** so it may stand anywhere a value may: inside
   an argument, an operand, a guard, a lambda, a constant or an `expect`.

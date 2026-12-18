@@ -124,7 +124,8 @@ choosing a particular way to lose information:
 - **`T.from_x(x) -> Result(T, …)`** builds a `T` from an `x` where one
   fits exactly: `U8.from_nat`, `F64.from_nat`. Use it when a value must
   fit. It returns an `Err` that says why, and does not wrap or round.
-- **`t.to_x() -> X`** is an `X` from a `t`: `to_str`, `to_nat`. A new
+- **`t.to_x() -> X`** is an `X` from a `t`: `to_nat`, `to_int`. On an
+  `X` it returns the value unchanged, as `to_nat` on a `Nat` does. A new
   numeric `to_*` preserves the numeric value.
 - **`T.wrap(x)`** is deliberate modular reduction, not clamping, rounding
   or an arbitrary bit mask. It is on the destination, so changing the
@@ -136,8 +137,12 @@ choosing a particular way to lose information:
 - **`to_int` is an exact integer value.** `Nat`, `Bool`, `Int` and every
   word have one, and the word types' `wrap` accepts any source that has
   one, so `U8.wrap(-1)` is `255`.
-- **`to_str` is also how a value prints itself.** A string's splice calls
-  it.
+- **`inspect` is not a conversion.** `t.inspect() -> Str` writes the
+  value as Faun source writes it, a `Str` in quotes, and is how a value
+  prints itself: a splice inserts a `Str` as it is and any other value as
+  its `inspect()`. Text in another format is named for the format:
+  `to_rfc3339`, `to_hex`, `encode`, `message` for an error described in
+  words, or `to_text` where no standard names it.
 
 ### A conversion is an interface
 
@@ -334,3 +339,10 @@ it is. Keep API listings, usage examples and measurements out of it: the
   as well as `p.count()`, and returned that field and nothing else, since
   it answered `p.count` in the field's place. `p.count` came to read only
   the field.
+- **2026-12-18:** `to_str` was a conversion, and `Str.to_str` quoted its
+  receiver, so `t.to_t()` did not return every value unchanged. It became
+  `inspect`, the value as source writes it, as Roc and Gleam name it;
+  every language with one method for a value's text quotes strings in it.
+  A `to_str` that wrote a format of its own was renamed for it:
+  `Timestamp.to_rfc3339`, and `to_text` for `Duration` and `Ip`, whose
+  text no standard names.

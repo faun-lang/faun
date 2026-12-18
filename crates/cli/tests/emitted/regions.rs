@@ -44,7 +44,7 @@ const APP: &str = "
     seed(byte) -> U32.wrap(byte.to_nat()) + 1
 
     app : {stdin: List(U8), *} -> Str
-    app(input) -> input.stdin.fold(0, |sum, byte| sum + step(byte)).to_str()
+    app(input) -> input.stdin.fold(0, |sum, byte| sum + step(byte)).inspect()
 ";
 const NODES: u64 = 15;
 
@@ -297,7 +297,7 @@ const PARSER: &str = "
     weighted(Add(a, b), by) -> weighted(a, by) + weighted(b, by)
 
     app : {stdin: List(U8), *} -> Str
-    app(input) -> input.stdin.fold(0, |sum, byte| sum + step(byte)).to_str()
+    app(input) -> input.stdin.fold(0, |sum, byte| sum + step(byte)).inspect()
 ";
 
 /// `1+-(2+3)+4` is nine nodes.
@@ -486,7 +486,7 @@ const FOREST_MAIN: &str = "
     read = host.stdin.read_to_end!()
     text = read.ok_or([])
     forest(text, []) is Ok(forms) else return host.exit!(1)
-    host.println!(forms.map(weight).sum().to_str())
+    host.println!(forms.map(weight).sum().inspect())
     host.exit!(0)
 ";
 
@@ -645,8 +645,8 @@ fn forest_with_a_member_read_after_the_root_remains_counted() {
         text = read.ok_or([])
         forest(text, []) is Ok(forms) else return host.exit!(1)
         kept = forms.first().ok_or(Number(0))
-        host.println!(forms.map(weight).sum().to_str())
-        host.println!(weight(kept).to_str())
+        host.println!(forms.map(weight).sum().inspect())
+        host.println!(weight(kept).inspect())
         host.exit!(0)
         ",
         b"(a(b))c",
@@ -742,9 +742,9 @@ fn two_folds() -> String {
           read = host.stdin.read_to_end!()
           text = read.ok_or([])
           forest(text, []) is Ok(forms) else return host.exit!(1)
-          host.println!(forms.map(size).sum().to_str())
-          host.println!(forms.len().to_str())
-          host.println!(forms.map(weight).sum().to_str())
+          host.println!(forms.map(size).sum().inspect())
+          host.println!(forms.len().inspect())
+          host.println!(forms.map(weight).sum().inspect())
           host.exit!(0)
         )
         "
@@ -783,7 +783,7 @@ fn extra_forest_observations_still_see_the_original_items() {
             Ok(Number(n)) then n
             _ then 0
           )
-          host.println!(first.to_str())
+          host.println!(first.inspect())
           host.exit!(0)",
     );
     let lengths = source.replace("1 + xs.map(size).sum()", "xs.len() + xs.map(size).sum()");

@@ -36,13 +36,13 @@ Str : List(U8).(
   # It escapes `"`, `\`, a `$` opening `${`, and control characters, so a text
   # among a list's elements or a record's fields reads as one. A splice of a
   # `Str` writes its text, not this.
-  to_str : Str -> Str
-  to_str(Str(bytes)) -> (
+  inspect : Str -> Str
+  inspect(Str(bytes)) -> (
     after = bytes.drop(1).append(0)
     Str(['"'].concat(bytes.zip(after).flat_map(|(byte, next)| literal_byte(byte, next))).append('"'))
   )
-  expect "hi".to_str() == "\"hi\""
-  expect "a\tb".to_str() == "\"a\\tb\""
+  expect "hi".inspect() == "\"hi\""
+  expect "a\tb".inspect() == "\"a\\tb\""
 
   # Returns the text's UTF-8 bytes.
   #
@@ -335,10 +335,10 @@ then_cmp(decided, _, _) -> decided
 
 expect (
   plain = "plain"
-  plain.to_str() == "\"plain\"" & "${plain}" == "plain"
+  plain.inspect() == "\"plain\"" & "${plain}" == "plain"
 )
-expect "say \"hi\"\\".to_str() == "\"say \\\"hi\\\"\\\\\""
-expect "a\tb\n\u{1}".to_str() == "\"a\\tb\\n\\u{01}\"" & "\${x} $5".to_str() == "\"\\\${x} $5\""
-expect ["a", "b, c"].to_str() == "[\"a\", \"b, c\"]" & ("é", 1).to_str() == "(\"é\", 1)"
+expect "say \"hi\"\\".inspect() == "\"say \\\"hi\\\"\\\\\""
+expect "a\tb\n\u{1}".inspect() == "\"a\\tb\\n\\u{01}\"" & "\${x} $5".inspect() == "\"\\\${x} $5\""
+expect ["a", "b, c"].inspect() == "[\"a\", \"b, c\"]" & ("é", 1).inspect() == "(\"é\", 1)"
 expect ["pear", "fig", "apple"].sort() == ["apple", "fig", "pear"]
 expect Str.hex([0x0f, 0xa0, 0x00, 0xff]) == "0fa000ff" & Str.hex([]) == ""

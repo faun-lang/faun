@@ -103,8 +103,8 @@ const LEVELED: &str = r"sum : (Nat, F64, U64) -> (F64, U64)
         main!(host) -> (
           args = host.args!()
           (total, ones) = sum(1000 + args.len(), 0.0, 0)
-          host.println!(total.to_str())
-          host.println!(ones.to_str())
+          host.println!(total.inspect())
+          host.println!(ones.inspect())
           host.exit!(0)
         )";
 

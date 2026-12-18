@@ -9,12 +9,12 @@ Fault = [Bad, Worse(Nat)]
 
 T0 : [A0(List(U64), Nat), B0(T0, T0), C0(Str)].(
   equals : (T0, T0) -> Bool
-  to_str : T0 -> Str
+  inspect : T0 -> Str
 )
 
 T1 : [A1(List(U32)), B1(T1, Nat, (U64, Bool), T1), C1(Nat, Str), D1({a: U16}, Nat, {a: T1, b: Nat}, T1)].(
   equals : (T1, T1) -> Bool
-  to_str : T1 -> Str
+  inspect : T1 -> Str
 )
 
 main! : Host => []

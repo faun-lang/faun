@@ -87,10 +87,10 @@ clamped(nanos)
 Ip : [V4(U32), V6(U64, U64)].(
   equals : (Ip, Ip) -> Bool
 
-  to_str : Ip -> Str
-  to_str(V4(word)) -> [24, 16, 8, 0].map(|at| ((word >> at) & 255).to_str()).join(".")
-  to_str(V6(high, low)) -> [high, low].flat_map(|word| [48, 32, 16, 0].map(|at| hex16(U64.wrap(word >> at) & 65535))).join(":")
-  expect V4(0x7f000001).to_str() == "127.0.0.1"
+  to_text : Ip -> Str
+  to_text(V4(word)) -> [24, 16, 8, 0].map(|at| ((word >> at) & 255).inspect()).join(".")
+  to_text(V6(high, low)) -> [high, low].flat_map(|word| [48, 32, 16, 0].map(|at| hex16(U64.wrap(word >> at) & 65535))).join(":")
+  expect V4(0x7f000001).to_text() == "127.0.0.1"
 
   # Every interface, `0.0.0.0`, and this machine alone, `127.0.0.1`.
   any : Ip

@@ -36,7 +36,7 @@ Direction : [North, NorthEast, East, SouthEast, South, SouthWest, West, NorthWes
   expect Direction.all.all(|way| way.opposite().opposite() == way)
 
   equals : (Direction, Direction) -> Bool
-  to_str : Direction -> Str
+  inspect : Direction -> Str
 )
 
 # The square one step from `square` the way `direction` points, or

@@ -132,7 +132,7 @@ fn shared_trees_given_up_free_every_cell() {
         )
 
         app : {{stdin: List(U8), *}} -> Str
-        app(input) -> weigh(input.stdin.len(), 0).to_str()
+        app(input) -> weigh(input.stdin.len(), 0).inspect()
         ",
         SHARED_TREE.split("main!").next().unwrap()
     ));
@@ -180,7 +180,7 @@ fn buffer_release_walks_no_descriptor() {
         Stage::Target,
         "
         built : Nat -> List(Str)
-        built(n) -> List.range(n).fold([], |words, i| words.append(i.to_str()))
+        built(n) -> List.range(n).fold([], |words, i| words.append(i.inspect()))
 
         main!(host) -> (
           args = host.args!()

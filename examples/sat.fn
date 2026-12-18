@@ -68,13 +68,13 @@ satisfies(model, formula) -> formula.all(.any(|literal| model.contains(literal))
 Region : [WA, NT, SA, Q, NSW, V, T].(
   equals : (Region, Region) -> Bool
 
-  to_str : Region -> Str
+  inspect : Region -> Str
 )
 
 Colour : [Red, Green, Blue].(
   equals : (Colour, Colour) -> Bool
 
-  to_str : Colour -> Str
+  inspect : Colour -> Str
 )
 
 regions : List(Region)
@@ -111,7 +111,7 @@ colouring(regions, borders, colours) -> regions
 legend : Model((Region, Colour)) -> Str
 legend(model) -> regions
   .map(|region| (
-    colour = colour_of(model, region).map_ok(Colour.to_str).ok_or("any")
+    colour = colour_of(model, region).map_ok(Colour.inspect).ok_or("any")
     "${region:<4}${colour}"
   ))
   .join("\n")

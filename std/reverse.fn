@@ -10,7 +10,7 @@ export {Reverse.*}
 
 Reverse(a) : [Reverse(a)].(
   # Returns the wrapped value's text inside `Reverse(…)`.
-  to_str : Reverse(a) -> Str where Printable(a)
+  inspect : Reverse(a) -> Str where Printable(a)
 
   # Compares the wrapped values in reverse, so the larger comes first.
   #
@@ -23,4 +23,4 @@ Reverse(a) : [Reverse(a)].(
   expect [("fig", 2), ("kiwi", 5), ("apple", 2), ("pear", 5)].sort_on(|(word, count)| (Reverse(count), word)) == [("kiwi", 5), ("pear", 5), ("apple", 2), ("fig", 2)]
 )
 
-expect Reverse(2).to_str() == "Reverse(2)"
+expect Reverse(2).inspect() == "Reverse(2)"

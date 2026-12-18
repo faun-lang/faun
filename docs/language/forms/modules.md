@@ -156,7 +156,7 @@ module makes about its own definitions.
   package at `PATH` and reports each that is false. The expectations of the
   packages it depends on are theirs to test.
 - **An expectation whose last line is a comparison** shows each side where
-  it is false, by its `to_str`, as Rust's `assert_eq!` does. Any other
+  it is false, by its `inspect`, as Rust's `assert_eq!` does. Any other
   reports only that it is false.
 
 ### Examples

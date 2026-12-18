@@ -15,7 +15,7 @@ main!(host) -> (
   count = wrote.ok_or(0) + 1
   weights = List.range(count + 1).map(weight)
   row = weights.get(count / 2).ok_or({amount: 0, unit: "kg"})
-  host.println!(row.unit.len().to_str())
+  host.println!(row.unit.len().inspect())
   host.println!("${row.amount} ${row.unit}")
   host.exit!(0)
 )

@@ -39,7 +39,7 @@ Each file's signatures and `expect` lines state its methods.
 - **A container is built from a list by a function of the container**:
   `Map.of_list(entries)`, `SortedMap.counted(values)`,
   `Map.grouped(values, key)`.
-- **A container's `to_str`** writes it as the call that builds it,
+- **A container's `inspect`** writes it as the call that builds it,
   `Map.of_list([("b", 2), ("a", 1)])`, with its entries in the order
   `to_list` returns them.
 
@@ -176,7 +176,7 @@ chain as `words.counted()`.
 
 ### Why is a map written as the call that builds it?
 
-Every `to_str` writes a value as source writes it, and source has no map
+Every `inspect` writes a value as source writes it, and source has no map
 literal. The text reads back as an equal map and names its container, so a
 `Map` and a `SortedMap` with the same entries are distinguished. Python's
 braces, `{"a": 1}` and `{1, 2}`, are shorter, but braces are records in

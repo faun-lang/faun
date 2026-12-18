@@ -293,14 +293,14 @@ ansi_style_code(StyleForeground(color)) -> ansi_color_code(color, 30)
 ansi_style_code(StyleBackground(color)) -> ansi_color_code(color, 40)
 
 ansi_color_code : (Color, Nat) -> Str
-ansi_color_code(ColorDefault, offset) -> offset.add(9).to_str()
+ansi_color_code(ColorDefault, offset) -> offset.add(9).inspect()
 ansi_color_code(ColorStandard(name), offset) ->
-  offset.add(ansi_color_name_code(name)).to_str()
+  offset.add(ansi_color_name_code(name)).inspect()
 ansi_color_code(ColorBright(name), offset) ->
-  offset.add(60).add(ansi_color_name_code(name)).to_str()
-ansi_color_code(ColorIndexed(index), offset) -> offset.add(8).to_str()
+  offset.add(60).add(ansi_color_name_code(name)).inspect()
+ansi_color_code(ColorIndexed(index), offset) -> offset.add(8).inspect()
   .concat(";5;")
-  .concat(index.to_nat().to_str())
+  .concat(index.to_nat().inspect())
 ansi_color_code(ColorRgb(red, green, blue), offset) ->
   ansi_rgb_code(red, green, blue, offset)
 ansi_color_code(ColorHex(value), offset) -> (
@@ -309,13 +309,13 @@ ansi_color_code(ColorHex(value), offset) -> (
 )
 
 ansi_rgb_code : (U8, U8, U8, Nat) -> Str
-ansi_rgb_code(red, green, blue, offset) -> offset.add(8).to_str()
+ansi_rgb_code(red, green, blue, offset) -> offset.add(8).inspect()
   .concat(";2;")
-  .concat(red.to_nat().to_str())
+  .concat(red.to_nat().inspect())
   .concat(";")
-  .concat(green.to_nat().to_str())
+  .concat(green.to_nat().inspect())
   .concat(";")
-  .concat(blue.to_nat().to_str())
+  .concat(blue.to_nat().inspect())
 
 # `0x00RRGGBB` little-endian is `(BB GG RR 00)` — the channels are the
 # word's own bytes, read back to front, and the quartet destructures
@@ -343,28 +343,28 @@ ansi_control_code(ControlCursorSave) -> "s"
 ansi_control_code(ControlCursorRestore) -> "u"
 ansi_control_code(ControlCursorShow) -> "?25h"
 ansi_control_code(ControlCursorHide) -> "?25l"
-ansi_control_code(ControlCursorUp(amount)) -> amount.to_str().concat("A")
-ansi_control_code(ControlCursorDown(amount)) -> amount.to_str().concat("B")
-ansi_control_code(ControlCursorRight(amount)) -> amount.to_str().concat("C")
-ansi_control_code(ControlCursorLeft(amount)) -> amount.to_str().concat("D")
+ansi_control_code(ControlCursorUp(amount)) -> amount.inspect().concat("A")
+ansi_control_code(ControlCursorDown(amount)) -> amount.inspect().concat("B")
+ansi_control_code(ControlCursorRight(amount)) -> amount.inspect().concat("C")
+ansi_control_code(ControlCursorLeft(amount)) -> amount.inspect().concat("D")
 ansi_control_code(ControlCursorNextRow(amount)) ->
-  amount.to_str().concat("E")
+  amount.inspect().concat("E")
 ansi_control_code(ControlCursorPreviousRow(amount)) ->
-  amount.to_str().concat("F")
-ansi_control_code(ControlCursorTo(row, column)) -> row.to_str()
+  amount.inspect().concat("F")
+ansi_control_code(ControlCursorTo(row, column)) -> row.inspect()
   .concat(";")
-  .concat(column.to_str())
+  .concat(column.inspect())
   .concat("H")
 ansi_control_code(ControlCursorColumn(column)) ->
-  column.to_str().concat("G")
+  column.inspect().concat("G")
 ansi_control_code(ControlEraseDisplayToEnd) -> "0J"
 ansi_control_code(ControlEraseDisplayToStart) -> "1J"
 ansi_control_code(ControlEraseDisplayAll) -> "2J"
 ansi_control_code(ControlEraseLineToEnd) -> "0K"
 ansi_control_code(ControlEraseLineToStart) -> "1K"
 ansi_control_code(ControlEraseLineAll) -> "2K"
-ansi_control_code(ControlScrollUp(amount)) -> amount.to_str().concat("S")
-ansi_control_code(ControlScrollDown(amount)) -> amount.to_str().concat("T")
+ansi_control_code(ControlScrollUp(amount)) -> amount.inspect().concat("S")
+ansi_control_code(ControlScrollDown(amount)) -> amount.inspect().concat("T")
 
 expect Ansi.escape(Control.cursor_up(3)).to_utf8() == [27, '[', '3', 'A']
 expect Ansi.escape(Control.cursor_to(12, 40)).to_utf8() == [

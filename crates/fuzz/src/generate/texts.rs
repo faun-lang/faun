@@ -71,7 +71,7 @@ impl Generator {
         let width = Expr::apply(Ty::Nat, "({0} % 3 + {1})", vec![size(), base]);
         let built = Expr::apply(
             Ty::Str,
-            r#"({0} % 10).to_str().concat("abcdefghijklmnopqrstuv")"#,
+            r#"({0} % 10).inspect().concat("abcdefghijklmnopqrstuv")"#,
             vec![size()],
         );
         let piece = Expr::apply(
@@ -174,7 +174,7 @@ impl Generator {
         if self.rng.chance(50) {
             return Expr::apply(
                 Ty::Str,
-                "{0}.to_str().concat({1})",
+                "{0}.inspect().concat({1})",
                 vec![at, self.near_inline_text()],
             );
         }

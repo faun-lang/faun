@@ -260,7 +260,7 @@ pub enum ExprKind {
     /// Specialization selects short circuiting when the target is a `Bool`
     /// method.
     Connective(Target, Box<Expr>, Box<Expr>),
-    /// Specialization uses a `Str` splice directly and calls `to_str` on other
+    /// Specialization uses a `Str` splice directly and calls `inspect` on other
     /// values.
     Spliced(Target, Box<Expr>),
     Project(Box<Expr>, Symbol),

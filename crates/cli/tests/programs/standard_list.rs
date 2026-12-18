@@ -245,7 +245,7 @@ fn take_is_view() {
              front.len() * 10 + back.len(),
              cut.complete.map(|b| b.fold(0, |s, x| s * 10 + x)).fold(0, |s, x| s + x),
              cut.remainder.fold(0, |s, x| s * 10 + x),
-           ].map(|n| n.to_str()).join(\",\")
+           ].map(|n| n.inspect()).join(\",\")
          )",
     );
     let program = package.compile();

@@ -1,5 +1,5 @@
 //! The members a closed record, a tuple or a tag row has without anything
-//! declaring them: `equals`, `cmp`, `to_str` and `hash_into`, each made at
+//! declaring them: `equals`, `cmp`, `inspect` and `hash_into`, each made at
 //! the type specialization reached it at, from its components' own members.
 //!
 //! A declared type's members are written before checking instead, so they
@@ -74,8 +74,8 @@ impl Shape {
 
 impl Specializer<'_> {
     /// Whether `name` on these parameters is a closed record's or a
-    /// tuple's own `equals`, `cmp`, `to_str` or `hash_into`, or a tag row's
-    /// own `equals` or `to_str`.
+    /// tuple's own `equals`, `cmp`, `inspect` or `hash_into`, or a tag row's
+    /// own `equals` or `inspect`.
     pub(super) fn is_structural(&self, name: Symbol, parameters: &[Type]) -> bool {
         match parameters.first().map(|ty| ty.kind()) {
             Some(TypeKind::Record(_) | TypeKind::Tuple(_)) => self.is_product_member(name),
@@ -89,14 +89,14 @@ impl Specializer<'_> {
     }
 
     pub(super) fn is_row_member(&self, name: Symbol) -> bool {
-        [self.prelude.equals, self.prelude.to_str].contains(&Some(name))
+        [self.prelude.equals, self.prelude.inspect].contains(&Some(name))
     }
 
     /// Only `hash_into` has a type its owner does not give, its hasher's.
     pub(super) fn structural_type(&self, member: Symbol, owner: Ty, hasher: Ty) -> Ty {
         let named = |name| Ty::named(name, Vec::new());
         let member = Some(member);
-        if member == self.prelude.to_str {
+        if member == self.prelude.inspect {
             Ty::function(vec![owner], Arrow::Pure, named(self.prelude.str_))
         } else if member == self.prelude.hash_into {
             Ty::function(vec![owner, hasher], Arrow::Pure, hasher)
@@ -118,7 +118,7 @@ impl Specializer<'_> {
         let result_type = key.signature.result;
         let shapes = Shape::of(*receiver);
         let mut clauses = Vec::with_capacity(shapes.len() + 1);
-        if member == self.prelude.to_str {
+        if member == self.prelude.inspect {
             for shape in &shapes {
                 clauses.push(self.shown(key.name, at, shape)?);
             }
@@ -148,7 +148,7 @@ impl Specializer<'_> {
         })
     }
 
-    /// `to_str` of one shape, as Ori writes it: a tag's name, its fields'
+    /// `inspect` of one shape, as Ori writes it: a tag's name, its fields'
     /// own text after it in parentheses, `Invalid(3)`; a tuple's members in
     /// parentheses, `(1, "a")`; a record's fields after their names in
     /// braces, in the order of their names, `{x: 1, y: 2}`.

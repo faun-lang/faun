@@ -8,7 +8,10 @@ use super::{
 use crate::ModuleId;
 use crate::ast::Arrow;
 use crate::check::calls::PassedArguments;
-use crate::check::{Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, TypedSpan};
+use crate::check::{
+    Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, RETIRED_TO_STR, TO_STR_HELP, TO_STR_NOTE,
+    TypedSpan,
+};
 use crate::spelling::closest;
 
 /// How many method calls a numeral's types are followed through.
@@ -291,6 +294,9 @@ impl Checker<'_> {
         if let Some(help) = self.derivable(pending.name, receiver) {
             return error.help(help);
         }
+        if name == RETIRED_TO_STR {
+            return error.note(TO_STR_NOTE).help(TO_STR_HELP);
+        }
         let owners = self.env.methods.get(&pending.name).into_iter().flatten();
         let unimported = owners
             .map(|method| method.owner)
@@ -441,7 +447,7 @@ impl Checker<'_> {
             (format!("({ty}, {ty}) -> Order"), |a| {
                 format!("Ordered({a})")
             })
-        } else if is(self.prelude.to_str) {
+        } else if is(self.prelude.inspect) {
             (format!("{ty} -> Str"), |a| format!("Printable({a})"))
         } else if is(self.prelude.hash_into) {
             (format!("({ty}, h) -> h"), |a| {
@@ -574,7 +580,7 @@ impl Checker<'_> {
         if !matches!(receiver.view(), View::Var(_)) {
             return false;
         }
-        let consumers = [self.prelude.equals, self.prelude.to_str];
+        let consumers = [self.prelude.equals, self.prelude.inspect];
         waiting
             .iter()
             .map(|&index| &self.work.pending_methods[index])
@@ -916,7 +922,7 @@ impl Checker<'_> {
             Ty::named(self.prelude.bool_, Vec::new())
         } else if is(self.prelude.cmp) && matches!(receiver.view(), View::Tuple(_)) {
             Ty::named(self.prelude.order, Vec::new())
-        } else if is(self.prelude.to_str) {
+        } else if is(self.prelude.inspect) {
             Ty::named(self.prelude.str_, Vec::new())
         } else if hashing {
             pending.arguments[0]
@@ -960,7 +966,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let unary = is(self.prelude.to_str);
+        let unary = is(self.prelude.inspect);
         match pending.arguments.as_slice() {
             [] if unary => {}
             [_] if hashing => {}

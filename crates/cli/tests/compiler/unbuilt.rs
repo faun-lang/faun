@@ -337,7 +337,7 @@ fn adjacent_positions_carry_the_previous_element() {
           List.range(n).fold(sum, |s, i|
             s + (xs.get(i + 1).ok_or(0) - xs.get(i).ok_or(0))
           )
-        )).to_str()
+        )).inspect()
         ",
     );
     assert_eq!(cost.printed(), "2646700");
@@ -354,7 +354,7 @@ fn adjacent_positions_keep_the_last_fallback() {
           xs = List.range(n).map(|i| i * 2)
           List.range(n).fold(0, |s, i|
             s + xs.get(i).ok_or(0) + xs.get(i + 1).ok_or(13)
-          ).to_str()
+          ).inspect()
         )
         main!(host) -> host.run_stdin!(app)
         ",
@@ -377,7 +377,7 @@ fn three_positions_shift_in_index_order() {
             s + xs.get(i + 2).ok_or(0) * 3 +
               xs.get(i).ok_or(0) + xs.get(i + 1).ok_or(0) * 2
           )
-        )).to_str()
+        )).inspect()
         ",
     );
     let expected: usize = (0..200).map(|n| n * (3 * n + 11)).sum();
@@ -397,7 +397,7 @@ fn a_window_can_return_rows_it_still_needs() {
             rows.get(y).ok_or([]),
             rows.get(y + 1).ok_or([]),
             rows.get(y + 2).ok_or([])
-          ]).reverse().to_str()
+          ]).reverse().inspect()
         )
         main!(host) -> host.run_stdin!(app)
         ",
@@ -424,7 +424,7 @@ fn a_gap_in_three_positions_keeps_the_fallback() {
           xs = List.range(n + 2).map(|i| i * 2)
           List.range(n).fold(0, |s, i|
             s + xs.get(i).ok_or(0) + xs.get(i + 1).ok_or(0) + xs.get(i + 3).ok_or(99)
-          ).to_str()
+          ).inspect()
         )
         main!(host) -> host.run_stdin!(app)
         ",
@@ -445,7 +445,7 @@ fn overlapping_reads_keep_their_own_fallbacks() {
                   xs = input.stdin
                   List.range(xs.len() + 2).fold(0, |s, i|
                     s + xs.get(i + 2).ok_or(7).to_nat() * 3 + xs.get(i).ok_or({fallback}).to_nat()
-                  ).to_str()
+                  ).inspect()
                 )
                 main!(host) -> host.run_stdin!(app)
                 "

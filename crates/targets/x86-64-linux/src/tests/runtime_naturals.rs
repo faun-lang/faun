@@ -66,9 +66,9 @@ main!(host) -> (
   b = U16.wrap(x * 256 + 5)
   c = U32.wrap(x * 16777216 + 5)
   d = U64.wrap(x * 72057594037927936 + 5)
-  host.print!([a.rotate_left(n).to_str(), b.rotate_left(n).to_str(),
-    c.rotate_left(9).to_str(), c.rotate_left(n).to_str(),
-    d.rotate_left(7).to_str(), d.rotate_left(11).to_str()].join(","))
+  host.print!([a.rotate_left(n).inspect(), b.rotate_left(n).inspect(),
+    c.rotate_left(9).inspect(), c.rotate_left(n).inspect(),
+    d.rotate_left(7).inspect(), d.rotate_left(11).inspect()].join(","))
   host.exit!(0)
 )
 "#;

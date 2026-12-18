@@ -166,12 +166,12 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
 
   # Returns the `Map.of_list` call that builds the map, with its entries in
   # insertion order.
-  to_str : Map(k, v) -> Str where
+  inspect : Map(k, v) -> Str where
     Printable(k),
     Printable(v)
-  to_str(map) -> "Map.of_list(${to_list(map)})"
-  expect Map.of_list([("b", [1]), ("a", [])]).to_str() == "Map.of_list([(\"b\", [1]), (\"a\", [])])"
-  expect Map.counted([0].drop(1)).to_str() == "Map.of_list([])"
+  inspect(map) -> "Map.of_list(${to_list(map)})"
+  expect Map.of_list([("b", [1]), ("a", [])]).inspect() == "Map.of_list([(\"b\", [1]), (\"a\", [])])"
+  expect Map.counted([0].drop(1)).inspect() == "Map.of_list([])"
 
   # Returns the map's keys, in insertion order.
   keys : Map(k, v) -> List(k)
@@ -191,7 +191,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   map_values(Map({seed, slots, index, size}), change) ->
     Map({seed: seed, slots: slots.map(|slot| value_changed(slot, change)), index: index, size: size})
   expect Map.of_list([("a", 1), ("b", 2)]).map_values(|n| n * 10).to_list() == [("a", 10), ("b", 20)]
-  expect Map.of_list([("a", 1)]).map_values(|n| n.to_str()).get("a") == Ok("1")
+  expect Map.of_list([("a", 1)]).map_values(|n| n.inspect()).get("a") == Ok("1")
 
   # Combines the entries in insertion order, starting from an initial value.
   #

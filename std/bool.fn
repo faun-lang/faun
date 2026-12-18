@@ -73,7 +73,7 @@ Bool : [False, True].(
   cmp : (Bool, Bool) -> Order
 
   # Returns `"True"` or `"False"`, the value as it is written.
-  to_str : Bool -> Str
+  inspect : Bool -> Str
 
   # Returns the hasher with the value fed to it, as 0 or 1.
   hash_into : (Bool, h) -> h where Hasher(h)

@@ -3,7 +3,7 @@
 //! Run expectations in module load order. A record contains a one-based test
 //! number and a status, `-` for failure or `+` for success, and ends at byte
 //! `0x1e`. A failed comparison includes both operands, each introduced by byte
-//! `0x1f`. An operand without `to_str` uses a null byte and its type name. See
+//! `0x1f`. An operand without `inspect` uses a null byte and its type name. See
 //! [`crate::hir::Sites::show`] and [`crate::Tests::parse_output`].
 //!
 //! The default reports failures together. [`Reporting::Each`] streams every
@@ -212,7 +212,7 @@ const fn compares(operator: BinaryOp) -> bool {
 /// Bind both operands before comparing so diagnostics can display each value
 /// without reevaluating it.
 fn record_comparison(clause: &mut h::Clause, cx: &mut Context, record: &Record) -> bool {
-    let to_str = cx.symbols.intern("to_str");
+    let inspect = cx.symbols.intern("inspect");
     let locals = clause.locals;
     let last = last_line(&mut clause.body.result);
     if !matches!(last.kind, h::ExprKind::Binary(operator, ..) if compares(operator)) {
@@ -233,7 +233,7 @@ fn record_comparison(clause: &mut h::Clause, cx: &mut Context, record: &Record) 
             span: second.span,
             local: h::LocalId(locals + 1),
         },
-        to_str,
+        inspect,
     };
     let span = last.span;
     let pair = cx
@@ -282,7 +282,7 @@ fn arm(
 struct Sides {
     left: Operand,
     right: Operand,
-    to_str: Symbol,
+    inspect: Symbol,
 }
 
 struct Operand {
@@ -313,7 +313,7 @@ fn failed(sites: &mut h::Sites, span: Span, both: &Sides, record: &Record) -> h:
         let value = sites.expr(place, h::ExprKind::Local(local));
         let written = sites.expr(
             place,
-            h::ExprKind::Method(Box::new(value), both.to_str, place, Vec::new()),
+            h::ExprKind::Method(Box::new(value), both.inspect, place, Vec::new()),
         );
         sites.show(written.site);
         h::StringPart::Splice(written)

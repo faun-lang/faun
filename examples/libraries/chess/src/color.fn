@@ -20,7 +20,7 @@ Color : [White, Black].(
   expect !!White == White
 
   equals : (Color, Color) -> Bool
-  to_str : Color -> Str
+  inspect : Color -> Str
 )
 
 # The side's letter in FEN, `w` or `b`.

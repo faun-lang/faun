@@ -62,10 +62,10 @@ Set(k) : Map(k, Bool).(
 
   # Returns the `Set.of_list` call that builds the set, with its members in
   # insertion order.
-  to_str : Set(k) -> Str where Printable(k)
-  to_str(set) -> "Set.of_list(${to_list(set)})"
+  inspect : Set(k) -> Str where Printable(k)
+  inspect(set) -> "Set.of_list(${to_list(set)})"
   expect "${Set.of_list([3, 1, 3])}" == "Set.of_list([3, 1])"
-  expect Set.of_list(["x"]).to_str() == "Set.of_list([\"x\"])"
+  expect Set.of_list(["x"]).inspect() == "Set.of_list([\"x\"])"
 
   # Combines the members in insertion order, starting from an initial value.
   #

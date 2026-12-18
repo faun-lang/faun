@@ -305,7 +305,7 @@ const FUSED: &str = "
     )
 
     main!(host) -> (
-      host.println!(sum(88172645463325252, 20000, 0).to_str())
+      host.println!(sum(88172645463325252, 20000, 0).inspect())
       host.exit!(0)
     )
 ";

@@ -218,7 +218,7 @@ const HEAP_PROGRAMS: [(&str, u8, &str); 6] = [
 
         main!(host) -> (
           big = fact!(host.timer, 60, 1)
-          host.exit!(U8.wrap(big.to_str().to_utf8().map(|b| b.to_nat() - 48).sum()))
+          host.exit!(U8.wrap(big.inspect().to_utf8().map(|b| b.to_nat() - 48).sum()))
         )",
     ),
     // Far more is allocated in all than the board has.

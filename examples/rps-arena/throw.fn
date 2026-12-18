@@ -7,7 +7,7 @@ export {Throw.*}
 Throw : [Rock, Paper, Scissors].(
   equals : (Throw, Throw) -> Bool
 
-  to_str : Throw -> Str
+  inspect : Throw -> Str
 
   counter : Throw -> Throw
   counter(Rock) -> Paper

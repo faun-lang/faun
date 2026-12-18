@@ -78,7 +78,7 @@ part2 : Str -> Result(Nat, _)
 part2(input) -> (
   wiring = rules(input)
   first = solved(wiring, "a")?
-  solved([("b", [first.to_str()]), *wiring], "a")
+  solved([("b", [first.inspect()]), *wiring], "a")
 )
 
 app : {stdin: List(U8), *} -> Result({part1: Nat, part2: Nat}, _)
