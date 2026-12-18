@@ -113,7 +113,7 @@ wanted(Sending(_, _, _)) -> writable
 # taken as ready both ways, so a new connection's first operation is tried
 # at once.
 enrolled : (Polling(c), Nat) -> Polling(c)
-enrolled(state, fd) -> slotted(state, fd, Known(readable + writable, Idle))
+enrolled(state, fd) -> slotted(state, fd, Known(readable + writable, Holding.Idle))
 
 # `state` waiting on `fd` for `pending`, which gives up at `deadline`, or
 # never where that is zero, and done next where `fd` is already ready the
@@ -141,7 +141,7 @@ unpend({slots, busy, timers, ready, expired, counter, soonest, interrupt}, fd, s
   was = slots.get(fd).ok_or(Vacant)
   held = readiness_in(was)
   {
-    slots: placed(slots, fd, Known(held - (held & spent), Idle)),
+    slots: placed(slots, fd, Known(held - (held & spent), Holding.Idle)),
     busy: busy - pending_in(was).is_ok().select(1, 0),
     timers,
     ready,
@@ -240,7 +240,7 @@ poller_step(state is {interrupt: Asked(payload), *}) -> Signal(interrupting(stat
 poller_step(state is {ready: [fd, *rest], *}) -> ready_step(readied(state, rest), fd, pending_in(slot(state, fd)))
 poller_step(state is {expired: [(fd, deadline), *rest], *}) -> expired_step(expiring(state, rest), (fd, deadline), pending_in(slot(state, fd)))
 poller_step(state)
-  if state.busy == 0 & state.timers.is_empty() & !is_watching(state.interrupt) then Idle(state)
+  if state.busy == 0 & state.timers.is_empty() & !is_watching(state.interrupt) then Step.Idle(state)
   else Timed(state)
 
 ready_step : (Polling(c), Nat, Result(Pending(c), [Missing])) -> Step(c)
@@ -279,7 +279,7 @@ step_said(Perform(_, fd, _)) -> "perform ${fd}"
 step_said(Expire(_, fd, _)) -> "expire ${fd}"
 step_said(Fire(_, payload)) -> "fire ${payload}"
 step_said(Wait(_, timeout)) -> "wait ${timeout}"
-step_said(Idle(_)) -> "idle"
+step_said(Step.Idle(_)) -> "idle"
 step_said(Timed(_)) -> "timed"
 step_said(Signal(_, payload)) -> "signal ${payload}"
 

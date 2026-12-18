@@ -155,7 +155,7 @@ ParsedArg(a) : [
 # The two outcomes every cardinality judges: a value carrying the doc's
 # claims, or a failure — each documented under its mode.
 won(doc, mode, value) -> document(doc, mode, Matched(value, doc.claims))
-lost(doc, mode, message) -> document(doc, mode, Failed(message))
+lost(doc, mode, message) -> document(doc, mode, Match.Failed(message))
 
 document({spec, shape, *}, mode, matched) ->
   Documented(matched, help_option(spec, shape, mode))
@@ -165,30 +165,30 @@ read_flag(spec) ->
 
 flag_parsed(Absent, doc) -> Omitted(doc)
 flag_parsed(Found(value, claims), doc) -> Value(value, {claims, *doc})
-flag_parsed(Repeated(name), doc) -> Failed(repeated(name), doc)
-flag_parsed(Conflict, doc) -> Failed(conflicting(doc.spec), doc)
-flag_parsed(BadSpec(message), doc) -> Failed(message, doc)
+flag_parsed(Repeated(name), doc) -> ParsedArg.Failed(repeated(name), doc)
+flag_parsed(Conflict, doc) -> ParsedArg.Failed(conflicting(doc.spec), doc)
+flag_parsed(BadSpec(message), doc) -> ParsedArg.Failed(message, doc)
 
 read_str(spec) ->
   str_parsed(scan_value_spec(spec), {spec, shape: Named("STR"), claims: []})
 
 str_parsed(Absent, doc) -> Omitted(doc)
 str_parsed(Found(value, claims), doc) -> Value(value, {claims, *doc})
-str_parsed(Repeated(name), doc) -> Failed(repeated(name), doc)
+str_parsed(Repeated(name), doc) -> ParsedArg.Failed(repeated(name), doc)
 str_parsed(NeedsValue(name), doc) ->
-  Failed("option `${name}` needs a value", doc)
-str_parsed(BadSpec(message), doc) -> Failed(message, doc)
+  ParsedArg.Failed("option `${name}` needs a value", doc)
+str_parsed(BadSpec(message), doc) -> ParsedArg.Failed(message, doc)
 
 parse_custom(Omitted(doc), convert, metavar) ->
   Omitted(shaped(doc, metavar))
-parse_custom(Failed(message, doc), convert, metavar) ->
-  Failed(message, shaped(doc, metavar))
+parse_custom(ParsedArg.Failed(message, doc), convert, metavar) ->
+  ParsedArg.Failed(message, shaped(doc, metavar))
 parse_custom(Value(value, doc), convert, metavar) -> (
   typed = shaped(doc, metavar)
   if convert(value) is Ok(found) then Value(found, typed) else (
     long = spec_long(doc.spec)
     refusal = "option `--${long}` could not parse `${value}` as ${metavar}"
-    Failed(refusal, typed)
+    ParsedArg.Failed(refusal, typed)
   )
 )
 
@@ -210,7 +210,7 @@ missing({spec, shape: Named(_), *}) ->
 
 finish_match(argv, Documented(inner, _), n) ->
   finish_match(argv, inner, n)
-finish_match(_, Failed(message), _) -> Err(Invalid(message))
+finish_match(_, Match.Failed(message), _) -> Err(Invalid(message))
 finish_match(argv, Matched(value, claims), n) -> (
   rest = collect_rest(argv, claims).map_err(Invalid)?
   with_rest(value, rest, n)
