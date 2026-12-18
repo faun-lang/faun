@@ -1,8 +1,9 @@
 use super::{
-    Arm, Binding, Body, Callable, Clause, Connective, Expr, ExprKind, FunctionKey, GuardedPattern,
-    HashMap, Instance, IntegerLiteral, LocateDefect, ModuleId, ModuleSite, Notation, NumeralType,
-    PassError, Pattern, PatternTests, RowBody, Specializer, Split, StepError, Symbol, Type,
-    TypeKind, TypeVariable, convert_pattern, defect, h, t,
+    Arm, Binding, Body, Callable, Clause, Connective, Conversion, Expr, ExprKind, FunctionKey,
+    GuardedPattern, HashMap, Instance, IntegerLiteral, LiteralExpr, LocateDefect, ModuleId,
+    ModuleSite, Notation, NumeralType, PassError, Pattern, PatternTests, RowBody, Sign,
+    Specializer, Split, StepError, Symbol, Type, TypeKind, TypeVariable, convert_pattern, defect,
+    h, t,
 };
 
 struct ConstructorPattern<'a> {
@@ -89,8 +90,8 @@ impl Specializer<'_> {
         })
     }
 
-    /// Extract word numerals and string literals into equality tests on fresh
-    /// locals. Run those tests before the clause guard.
+    /// Extract string literals and ranges into tests on fresh locals, run
+    /// before the clause guard. A word numeral is the pattern of its value.
     pub(super) fn tested(
         &mut self,
         site: ModuleSite,
@@ -146,33 +147,33 @@ impl Specializer<'_> {
                 magnitude,
                 sign,
                 notation,
-            } => match ty.kind() {
-                TypeKind::Named(name, _) => self
-                    .prelude
-                    .words
-                    .iter()
-                    .find(|word| word.ty == *name)
-                    .map(|word| {
-                        let kind = NumeralType::Word(word);
-                        if *notation == Notation::Character {
-                            crate::blessed::character(magnitude, kind, self.prelude)
-                                .map_err(|failure| failure.at(module, span))?;
-                        }
-                        crate::blessed::numeral(
+            } => {
+                let word = match ty.kind() {
+                    TypeKind::Named(name, _) => {
+                        self.prelude.words.iter().find(|word| word.ty == *name)
+                    }
+                    _ => None,
+                };
+                match word {
+                    Some(word) => {
+                        let value = self.word_numeral(
+                            site,
+                            word,
                             IntegerLiteral {
                                 magnitude: magnitude.clone(),
                                 sign: *sign,
                                 notation: *notation,
                             },
-                            kind,
-                            self.prelude,
-                        )
-                        .map(|literal| (literal, word.equals))
-                        .map_err(|failure| failure.at(module, span))
-                    })
-                    .transpose()?,
-                _ => None,
-            },
+                            ty,
+                        )?;
+                        if let Some(shape) = shape_of(&value) {
+                            return Ok(shape);
+                        }
+                        Some((value, word.equals))
+                    }
+                    None => None,
+                }
+            }
             _ => None,
         };
         if let Some((literal, equals)) = literal {
@@ -320,6 +321,41 @@ impl Specializer<'_> {
             ),
             _ => convert_pattern(pattern),
         })
+    }
+
+    /// The value `from_nat` makes of a word numeral at compile time.
+    fn word_numeral(
+        &self,
+        site: ModuleSite,
+        word: &crate::blessed::Word,
+        numeral: IntegerLiteral,
+        ty: Type,
+    ) -> Result<LiteralExpr, PassError> {
+        let ModuleSite { module, span } = site;
+        let kind = NumeralType::Word(word);
+        if numeral.notation == Notation::Character {
+            crate::blessed::character(&numeral.magnitude, kind, self.prelude)
+                .map_err(|failure| failure.at(module, span))?;
+        }
+        let LiteralExpr::Narrowed {
+            from_nat,
+            written,
+            notation,
+        } = crate::blessed::numeral(numeral, kind, self.prelude)
+            .map_err(|failure| failure.at(module, span))?
+        else {
+            return Err(defect("a word numeral is not narrowed").at(site));
+        };
+        self.narrowed(
+            module,
+            span,
+            Conversion {
+                from_nat,
+                written: &written,
+                notation,
+            },
+            ty,
+        )
     }
 
     pub(super) fn joined(
@@ -609,5 +645,22 @@ impl Specializer<'_> {
             ty,
             kind,
         })
+    }
+}
+
+/// A word numeral as the pattern of its value, so the match compiler tests
+/// it in its column's turn, as a `Nat` numeral. Each word's `equals` is
+/// derived from its `cmp`, and that from the natural it wraps.
+fn shape_of(value: &LiteralExpr) -> Option<Pattern> {
+    match value {
+        LiteralExpr::Natural(magnitude) => Some(Pattern::Number {
+            magnitude: magnitude.clone(),
+            sign: Sign::Nonnegative,
+        }),
+        LiteralExpr::Construct(constructor, fields) => Some(Pattern::Constructor(
+            *constructor,
+            fields.iter().map(shape_of).collect::<Option<_>>()?,
+        )),
+        _ => None,
     }
 }
