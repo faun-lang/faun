@@ -359,7 +359,7 @@ main!(host) -> (
 
 /// Rung 12: update a field of a small record.
 ///
-/// By hand: 13 cycles and 12 bytes. Faun: 72 and 63, 6 times the cycles and
+/// By hand: 13 cycles and 12 bytes. Faun: 65 and 59, 5 times the cycles and
 /// 5 times the bytes. The main cost: as rung 2, for four elements; the
 /// update itself is a few cycles.
 #[test]
@@ -384,8 +384,8 @@ main!(host) -> (
 ",
         &[10, 20, 100, 30],
         88,
-        72,
-        63,
+        65,
+        59,
     );
 }
 
