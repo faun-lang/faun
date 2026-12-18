@@ -1579,6 +1579,100 @@ fn an_absorbing_state_must_keep_its_fields_and_skip_no_call() {
 }
 
 #[test]
+fn a_chain_of_tests_is_regrouped_to_match_its_state_first() {
+    let (mut p, w) = walks();
+    let all = p.declare("all", &[w.list, w.bool_, w.nat], w.bool_);
+    p.define(all, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            let mut ok = args[1];
+            for pair in [[fields[0], args[2]], [args[2], fields[0]]] {
+                ok = b.match_(ok, w.bool_, |b, tag, _| {
+                    if tag == w.false_ {
+                        b.con(w.false_, &[])
+                    } else {
+                        b.call(w.less_than, &pair)
+                    }
+                });
+            }
+            b.call(all, &[fields[1], ok, args[2]])
+        })
+    });
+    crate::fixture::enter(&mut p, &[all]);
+    let before = p.clone();
+    crate::absorbing::stop(&mut p);
+    validate(&p).unwrap();
+    assert_ne!(p.function(all).body(), before.function(all).body());
+    let n = |i| crate::tests::nat(&p, w.nat, i);
+    let truth = |b| Value(if b { w.true_ } else { w.false_ }, vec![]);
+    for values in [&[][..], &[5], &[2, 2], &[1, 5], &[4, 4, 0, 9]] {
+        for start in [false, true] {
+            for limit in [2, 4] {
+                let args = vec![w.list_of(&p, values), truth(start), n(limit)];
+                let expected = run(&before, all, args.clone(), &mut vec![]);
+                assert_eq!(run(&p, all, args, &mut vec![]), expected, "{values:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one walk the pass shortens beside each it must leave"
+)]
+fn a_constant_kept_on_every_branch_of_a_test_ends_the_walk() {
+    let (mut p, w) = walks();
+    let observe = p.declare("observe!", &[w.nat], w.nat);
+    let settle = p.declare("settle", &[w.list, w.nat, w.nat], w.nat);
+    let reading = p.declare("reading", &[w.list, w.nat, w.nat], w.nat);
+    let eager = p.declare("eager", &[w.list, w.nat, w.nat], w.nat);
+    let moving = p.declare("moving", &[w.list, w.nat, w.nat], w.nat);
+    for id in [settle, reading, eager, moving] {
+        p.define(id, |b, args| {
+            b.match_(args[0], w.list, |b, ctor, fields| {
+                if ctor == w.nil {
+                    return args[1];
+                }
+                if id == eager {
+                    b.call(observe, &[fields[0]]);
+                }
+                let against = if id == reading { args[1] } else { args[2] };
+                let test = b.call(w.less_than, &[fields[0], against]);
+                let next = b.match_(test, w.bool_, |b, tag, _| {
+                    if tag == w.false_ {
+                        args[1]
+                    } else if id == moving {
+                        b.con(w.succ, &[fields[0]])
+                    } else {
+                        b.con(w.zero, &[])
+                    }
+                });
+                b.call(id, &[fields[1], next, args[2]])
+            })
+        });
+    }
+    crate::fixture::enter(&mut p, &[settle, reading, eager, moving]);
+    let before = p.clone();
+    crate::absorbing::stop(&mut p);
+    validate(&p).unwrap();
+    assert_ne!(p.function(settle).body(), before.function(settle).body());
+    for id in [reading, eager, moving] {
+        assert_eq!(p.function(id).body(), before.function(id).body());
+    }
+    let n = |i| crate::tests::nat(&p, w.nat, i);
+    for values in [&[][..], &[5], &[1, 5], &[5, 1, 5], &[4, 4, 0, 9]] {
+        for start in [0, 3] {
+            let args = vec![w.list_of(&p, values), n(start), n(2)];
+            let expected = run(&before, settle, args.clone(), &mut vec![]);
+            assert_eq!(run(&p, settle, args, &mut vec![]), expected, "{values:?}");
+        }
+    }
+}
+
+#[test]
 fn expands_a_fold_only_over_a_short_known_sequence() {
     for length in [1, 4, 8, 9] {
         let (mut p, w) = walks();
