@@ -170,29 +170,14 @@ List(a) : [Nil, Cons(a, List(a))].(
   #
   # The function takes the value so far and an element, and returns the next
   # value. An empty list gives the initial value. See also `fold_right`,
-  # `fold_until` to stop early, `try_fold` for a function that may fail, and
-  # `trail` for every value on the way.
+  # `try_fold` for a function that may fail, and `trail` for every value on
+  # the way.
   fold : (List(a), b, (b, a) -> b) -> b
   fold([], state, _) -> state
   fold([head, *tail], state, f) -> fold(tail, f(state, head), f)
   expect [1, 2, 3].fold(0, |total, n| total + n) == 6
   expect ["a", "b", "c"].fold("", |text, piece| text.concat(piece)) == "abc"
   expect [].fold(7, |total, n| total + n) == 7
-
-  # Combines the elements from the left, starting from an initial value, until
-  # the function returns `Stop`.
-  #
-  # The function returns `Continue(value)` to go on to the next element, and
-  # `Stop(value)` to give that value as the result. An empty list gives the
-  # initial value. See also `fold` and `try_fold`.
-  fold_until : (List(a), b, (b, a) -> [Continue(b), Stop(b)]) -> b
-  fold_until([], state, _) -> state
-  fold_until([head, *tail], state, f) -> f(state, head) is (
-    Continue(next) then fold_until(tail, next, f)
-    Stop(done) then done
-  )
-  expect [1, 2, 3, 4].fold_until(0, |total, n| if n > 2 then Stop(total) else Continue(total + n)) == 3
-  expect [1, 2].fold_until(0, |total, n| Continue(total + n)) == 3
 
   # Combines the elements from the left with a function that may fail, or
   # returns the first `Err` it gives.

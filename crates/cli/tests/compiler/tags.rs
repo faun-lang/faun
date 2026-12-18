@@ -504,7 +504,14 @@ const RUNNING: &[Program] = &[
 
          trail(xs) -> xs.fold([Start], |seen, x| if x > 3 then seen.append(Big(x)) else seen)
 
-         hunt(xs) -> xs.fold_until(None, |seen, x| if x > 3 then Stop(Found(x)) else Continue(seen)) is Found(_)
+         until : (List(a), b, (b, a) -> [Continue(b), Stop(b)]) -> b
+         until([], state, _) -> state
+         until([x, *rest], state, f) -> f(state, x) is (
+           Continue(next) then until(rest, next, f)
+           Stop(done) then done
+         )
+
+         hunt(xs) -> until(xs, None, |seen, x| if x > 3 then Stop(Found(x)) else Continue(seen)) is Found(_)
 
          wide : List(Nat) -> [Done, Stopped, Missing]
          wide([]) -> Missing
