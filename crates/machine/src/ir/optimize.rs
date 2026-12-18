@@ -94,6 +94,9 @@ pub(crate) fn optimize_lowering(
     let pruned =
         super::branch_bounds::narrow_branches(&pruned).map_or(pruned, |narrowed| prune(&narrowed));
     watch("branch-bounds", &pruned);
+    // A chain of tests of one value is asked as one test.
+    let pruned = super::chain::chains(&pruned).map_or(pruned, |chained| prune(&chained));
+    watch("chains", &pruned);
     report_unused(&pruned);
     pruned
 }
