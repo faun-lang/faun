@@ -1278,8 +1278,8 @@ impl Lowering<'_> {
 
     /// A repetition onto an empty sequence as one fresh buffer filled with
     /// the element, and nothing left to repeat: `f(x, n, [])` is
-    /// `f(x, 0, [x, x, ...])`. Only for an element of one byte-wide scalar,
-    /// which a fill writes.
+    /// `f(x, 0, [x, x, ...])`. Only for an element of one scalar that a fill
+    /// writes: one byte wide, or zero.
     fn repeat_onto_nothing(
         &self,
         b: &mut super::Builder,
@@ -1356,8 +1356,9 @@ impl Lowering<'_> {
         )
     }
 
-    /// The one byte-wide scalar a repetition puts before its sequence, at
-    /// the class the sequence holds it at.
+    /// The one scalar a repetition puts before its sequence, at the class
+    /// the sequence holds it at, where a fill can write it: one byte wide,
+    /// or zero at any width.
     fn repeated_byte(
         &self,
         b: &mut super::Builder,
@@ -1371,7 +1372,8 @@ impl Lowering<'_> {
         let &[leaf] = &self.element_classes(list_type)[..] else {
             return None;
         };
-        if !leaf.width().is_some_and(|bits| (1..=8).contains(&bits)) {
+        let bits = leaf.width()?;
+        if bits == 0 {
             return None;
         }
         let field = match repeated {
@@ -1389,9 +1391,11 @@ impl Lowering<'_> {
             leaf.facts()
                 .is_some_and(|bounds| n >= bounds.low && bounds.high.is_none_or(|high| n <= high))
         };
+        // A wider element is filled only where it is zero, every byte of
+        // which a fill of zeros writes.
         match b.constant_value(field) {
-            Some(n) if held(n) => Some(b.constant(leaf, n)),
-            _ if b.class(field).fits(leaf, b.word()) => Some(b.convert(leaf, field)),
+            Some(n) if held(n) && (bits <= 8 || n == 0) => Some(b.constant(leaf, n)),
+            _ if bits <= 8 && b.class(field).fits(leaf, b.word()) => Some(b.convert(leaf, field)),
             _ => None,
         }
     }
