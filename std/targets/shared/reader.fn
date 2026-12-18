@@ -19,9 +19,9 @@ Reader(r) : {input: r, unread: Unread}.(
   new : r -> Reader(r)
   new(input) -> Reader({input, unread: {bytes: [], ended: False}})
 
-  # The stream, and the bytes read from it and not returned.
-  into_parts : Reader(r) -> (r, List(U8))
-  into_parts(Reader({input, unread})) -> (input, unread.bytes)
+  # Returns the stream, and the bytes read from it and not yet returned.
+  to_parts : Reader(r) -> (r, List(U8))
+  to_parts(Reader({input, unread})) -> (input, unread.bytes)
 
   # The next line, without its ending, which is `\n` or `\r\n`: lines as
   # `Str.lines` parts text, so the last need not end with one. The stream is
