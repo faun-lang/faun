@@ -920,7 +920,13 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Lowered, Stri
     let mut stack = StackPointer::Set;
     planned.place_code()?;
     for _ in 0..ROUNDS {
-        let code = assemble(&planned, heap, stack)?;
+        let (routines, code) = assemble(&planned, heap, stack);
+        // Which routines are called is known once a round has counted the
+        // places that need them.
+        if planned.routines.counted(&routines) {
+            continue;
+        }
+        let code = code?;
         if stack == StackPointer::Set && !code.pushes {
             stack = StackPointer::Unset;
             continue;
@@ -964,7 +970,7 @@ fn check_stack_depth(planned: &Lowering, heap: u16) -> Result<(), String> {
     let (program, machine) = (planned.program, planned.machine);
     let target = machine.name();
     let frames = planned.frame_sizes();
-    let Some(depth) = super::calls::depth(program, &frames) else {
+    let Some(depth) = super::calls::depth(program, &frames, &planned.routines.callers) else {
         return Ok(());
     };
     let entry = program.entry();
@@ -1007,7 +1013,13 @@ fn too_large(machine: Machine, end: usize) -> String {
     )
 }
 
-fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Lowered, String> {
+/// The image, and the routines it counted even where it does not fit:
+/// counted, they may make it fit.
+fn assemble(
+    planned: &Lowering,
+    heap: u16,
+    stack: StackPointer,
+) -> (Routines, Result<Lowered, String>) {
     let mut state = planned.clone();
     let (program, machine) = (state.program, state.machine);
     state.watch_the_stack(heap);
@@ -1018,21 +1030,25 @@ fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Lowere
         FunctionEntry::Call
     };
     state.functions(entry_mode);
+    state.write_routines();
     state.emit_pool();
     state.emit_overflow_message();
 
     let pushes = state.asm.pushes();
     let origin = state.asm.origin();
-    let settled = state.asm.settle().map_err(|end| too_large(machine, end))?;
-    let end = usize::from(origin) + settled.len();
-    if end > machine.code_end() {
-        return Err(too_large(machine, end));
-    }
-    Ok(Lowered {
-        settled,
-        origin,
-        pushes,
-    })
+    let settled = state.asm.settle().map_err(|end| too_large(machine, end));
+    let lowered = settled.and_then(|settled| {
+        let end = usize::from(origin) + settled.len();
+        if end > machine.code_end() {
+            return Err(too_large(machine, end));
+        }
+        Ok(Lowered {
+            settled,
+            origin,
+            pushes,
+        })
+    });
+    (state.routines, lowered)
 }
 
 /// A program lowered with every width known, which fixes how large its image
@@ -1104,6 +1120,79 @@ struct Lowering<'a> {
     framed: Vec<bool>,
     home_spans: Vec<Vec<Span>>,
     kept_slots: Vec<KeptSlot>,
+    routines: Routines,
+}
+
+/// A loop that multiplies or divides, which every place that needs it
+/// writes in line, or, where two or more places need the same one, calls.
+#[derive(Clone, Copy)]
+enum Routine {
+    /// Two bytes into a byte.
+    ByteProduct,
+    /// Two bytes into a word.
+    BytesProduct,
+    /// Two words into a word.
+    Product,
+    /// A word's quotient and remainder by another.
+    Quotient,
+}
+
+impl Routine {
+    const ALL: [Self; ROUTINE_KINDS] = [
+        Self::ByteProduct,
+        Self::BytesProduct,
+        Self::Product,
+        Self::Quotient,
+    ];
+
+    const fn index(self) -> usize {
+        match self {
+            Self::ByteProduct => 0,
+            Self::BytesProduct => 1,
+            Self::Product => 2,
+            Self::Quotient => 3,
+        }
+    }
+}
+
+const ROUTINE_KINDS: usize = 4;
+
+/// Where each [`Routine`] is written. A round counts the places that need
+/// each, and the next writes as called each that two or more places need.
+#[derive(Clone, Default)]
+struct Routines {
+    /// The places that need each, as the round before counted them.
+    sites: [u16; ROUTINE_KINDS],
+    /// The places this round has found needing each.
+    seen: [u16; ROUTINE_KINDS],
+    /// The entry of each that is called.
+    labels: [Option<super::asm::Label>; ROUTINE_KINDS],
+    /// The function being written.
+    function: usize,
+    /// Each function's routines this round, one bit for each.
+    needed: Vec<u8>,
+    /// Whether each function calls a routine, as the round before found.
+    callers: Vec<bool>,
+}
+
+impl Routines {
+    /// Takes the counts of a round, if they differ from those it was
+    /// written with: then the round is written again.
+    fn counted(&mut self, round: &Self) -> bool {
+        if self.sites == round.seen {
+            return false;
+        }
+        self.sites = round.seen;
+        let shared = (0..ROUTINE_KINDS)
+            .filter(|&at| self.sites[at] >= 2)
+            .fold(0u8, |bits, at| bits | 1 << at);
+        self.callers = round
+            .needed
+            .iter()
+            .map(|&bits| bits & shared != 0)
+            .collect();
+        true
+    }
 }
 
 /// A value the instruction reading it writes, so its own writes nothing.
@@ -1164,6 +1253,7 @@ impl<'a> Lowering<'a> {
             framed: vec![false; program.values_count()],
             home_spans: Vec::new(),
             kept_slots: Vec::new(),
+            routines: Routines::default(),
         }
     }
 }
@@ -1288,7 +1378,7 @@ impl Lowering<'_> {
     }
 
     fn watch_the_stack(&mut self, heap: u16) {
-        self.reserves = super::calls::reserves(self.program);
+        self.reserves = super::calls::reserves(self.program, &self.routines.callers);
         if self.reserves.iter().any(Option::is_some) {
             self.overflow = Some(Overflow {
                 routine: self.asm.label(),
@@ -1305,6 +1395,7 @@ impl Lowering<'_> {
             return;
         };
         let start = self.starts[id.index()];
+        self.routines.function = id.index();
         // A call may come from anywhere, even code written later; only
         // falling in from the reset routine, then the one way in, keeps what
         // that routine left in the accumulator.
@@ -4708,7 +4799,14 @@ impl Lowering<'_> {
         self.asm.sta_zp(T0);
         self.load(multiplier.byte(0));
         self.asm.sta_zp(T1);
+        self.routine(Routine::ByteProduct);
+        let dest = self.dest(result);
+        self.asm.sta_zp(dest);
+        self.commit(result, dest);
+    }
 
+    /// The product of the bytes in `T0` and `T1`, in A.
+    fn byte_product(&mut self) {
         let add = self.asm.label();
         let loop_ = self.asm.label();
         let enter = self.asm.label();
@@ -4723,10 +4821,6 @@ impl Lowering<'_> {
         self.asm.lsr_zp(T1);
         self.asm.branch(Cc::Carry, add);
         self.asm.branch(Cc::NotEqual, loop_);
-
-        let dest = self.dest(result);
-        self.asm.sta_zp(dest);
-        self.commit(result, dest);
     }
 
     /// Two bytes into a word, a bit of the multiplier at a time: the sum so
@@ -4741,6 +4835,12 @@ impl Lowering<'_> {
         self.asm.sta_zp(T0);
         self.load(multiplier.byte(0));
         self.asm.sta_zp(T1);
+        self.routine(Routine::BytesProduct);
+        self.commit(result, T1);
+    }
+
+    /// The product of the bytes in `T0` and `T1`, in the pair `T1`.
+    fn bytes_product(&mut self) {
         self.asm.lda_imm(0);
         self.asm.ldx_imm(8);
         self.asm.lsr_zp(T1);
@@ -4756,7 +4856,47 @@ impl Lowering<'_> {
         self.asm.dex();
         self.asm.branch(Cc::NotEqual, head);
         self.asm.sta_zp(T1 + 1);
-        self.commit(result, T1);
+    }
+
+    /// `routine` here, in line where this is the only place that needs it,
+    /// and otherwise as a call to the one copy.
+    fn routine(&mut self, routine: Routine) {
+        let at = routine.index();
+        let routines = &mut self.routines;
+        routines.seen[at] += 1;
+        if routines.needed.len() <= routines.function {
+            routines.needed.resize(routines.function + 1, 0);
+        }
+        routines.needed[routines.function] |= 1 << at;
+        if routines.sites[at] < 2 {
+            self.routine_loop(routine);
+            return;
+        }
+        let label = self.routines.labels[at].unwrap_or_else(|| self.asm.label());
+        self.routines.labels[at] = Some(label);
+        self.asm.jsr(label);
+    }
+
+    fn routine_loop(&mut self, routine: Routine) {
+        match routine {
+            Routine::ByteProduct => self.byte_product(),
+            Routine::BytesProduct => self.bytes_product(),
+            Routine::Product => self.multiply(),
+            Routine::Quotient => self.divide(),
+        }
+    }
+
+    /// Each routine that is called, after the functions that call it.
+    fn write_routines(&mut self) {
+        for routine in Routine::ALL {
+            let Some(label) = self.routines.labels[routine.index()] else {
+                continue;
+            };
+            self.asm.bind_reentered(label);
+            self.asm.movable(label);
+            self.routine_loop(routine);
+            self.asm.rts();
+        }
     }
 
     /// This destroys only the scratch pairs and X, and the fit proof
@@ -5126,10 +5266,10 @@ impl Lowering<'_> {
                     self.read(T0, *left);
                     self.read(T1, *right);
                     let pair = if *op == Binary::Mul {
-                        self.multiply();
+                        self.routine(Routine::Product);
                         PTR
                     } else {
-                        self.divide();
+                        self.routine(Routine::Quotient);
                         if *op == Binary::Div { T0 } else { PTR }
                     };
                     self.commit(results[0], pair);

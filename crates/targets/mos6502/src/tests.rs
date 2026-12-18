@@ -102,6 +102,71 @@ fn multiplies_two_bytes_in_eight_steps() {
     assert_eq!(shared::status(&word), 0);
 }
 
+/// How many of `cases` the product of two words, taken at each of `sites`
+/// places, gets wrong: each place multiplies by a number one larger.
+fn word_products(sites: u64, cases: &[(u64, u64)]) -> Program {
+    let word = Class::fixed(16);
+    let (mut program, main) = Program::new("main");
+    let check = program.declare("products", &[word, word, word], &[Class::Word]);
+    program.define(check, |b, args| {
+        let mut sum = b.constant(word, 0);
+        let mut by = args[1];
+        for _ in 0..sites {
+            let product = b.binary_at(word, Binary::Mul, args[0], by);
+            sum = b.binary_at(word, Binary::Add, sum, product);
+            let one = b.constant(word, 1);
+            by = b.binary_at(word, Binary::Add, by, one);
+        }
+        let equal = b.compare(Relation::Equal, sum, args[2]);
+        b.ret(&[equal]);
+    });
+    program.define(main, |b, _| {
+        let mut passed = b.constant(Class::Word, 0);
+        for &(x, y) in cases {
+            let expected = (0..sites).map(|at| x * (y + at)).sum::<u64>() % 0x1_0000;
+            let args = [
+                b.constant(word, x),
+                b.constant(word, y),
+                b.constant(word, expected),
+            ];
+            let equal = b.call_one(check, &args);
+            passed = b.binary(Binary::Add, passed, equal);
+        }
+        let count = b.constant(Class::Word, u64::try_from(cases.len()).expect("a few"));
+        let failures = b.binary(Binary::Sub, count, passed);
+        b.ret(&[failures]);
+    });
+    program
+}
+
+#[test]
+fn writes_a_loop_two_places_need_once_and_calls_it() {
+    // ldx #16; lsr T1+1; ror T1: the head of the sixteen steps.
+    const HEAD: &[u8] = &[0xA2, 0x10, 0x46, T1 + 1, 0x66, T1];
+    // Where each copy of the steps starts, and whether it returns at its end.
+    let copies = |program: &Program| {
+        let code = code(program);
+        code.windows(HEAD.len())
+            .enumerate()
+            .filter(|(_, bytes)| *bytes == HEAD)
+            .map(|(at, _)| {
+                let end = code[at..]
+                    .windows(2)
+                    .position(|pair| pair[0] == 0xCA && pair[1] == 0xD0)
+                    .expect("the steps end in dex; bne");
+                code.get(at + end + 3) == Some(&0x60)
+            })
+            .collect::<Vec<_>>()
+    };
+    let cases = &[(3, 5), (300, 200), (65_535, 1)];
+    let once = word_products(1, cases);
+    assert_eq!(copies(&once), [false], "one place writes the steps in line");
+    assert_eq!(shared::status(&once), 0);
+    let thrice = word_products(3, cases);
+    assert_eq!(copies(&thrice), [true], "three places call one copy");
+    assert_eq!(shared::status(&thrice), 0);
+}
+
 /// How many of `cases` joining `low` with `high` shifted up by eight gets
 /// wrong, each of its class.
 fn joined(low: Class, high: Class, cases: &[(u64, u64)]) -> Program {

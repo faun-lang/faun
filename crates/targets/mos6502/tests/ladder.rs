@@ -235,8 +235,8 @@ main!(host) -> (
 
 /// Rung 7: reverse 100 bytes and write them out.
 ///
-/// By hand: 1618 cycles and 26 bytes. Faun: 11541 and 1544, 7 times the
-/// cycles and 59 times the bytes. The main cost: 106 cycles a byte against
+/// By hand: 1618 cycles and 26 bytes. Faun: 11503 and 1517, 7 times the
+/// cycles and 58 times the bytes. The main cost: 106 cycles a byte against
 /// 16, as rung 6, and the reversed list is built on the heap and written
 /// through the stream routines. The reversal's two pointers now share a
 /// page, since the heap starts lower, so each comparison of them goes on to
@@ -261,8 +261,8 @@ main!(host) -> (
 ",
         &sequence(100),
         &reversed(sequence(100)),
-        11_541,
-        1_544,
+        11_503,
+        1_517,
     );
 }
 
