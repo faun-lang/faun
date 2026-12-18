@@ -34,36 +34,38 @@ impl Facts {
         (empty || known(seed, writer.list.empty)) && writer.proves()
     }
 
-    /// The item a walk looks for when each miss just advances the index.
+    /// A walk whose miss arms only pass the rest of the list on, so
+    /// leading misses can be skipped at once.
     #[must_use]
-    pub fn counted_search(&self, program: &Program, function: FnId) -> Option<u8> {
+    pub fn search(&self, program: &Program, function: FnId) -> Option<Search> {
         let analysis = Ascii {
             program,
             operations: &self.recognised().operations,
-        };
-        let [_, _] = program.params(function) else {
-            return None;
         };
         let scan = analysis.scan(function)?;
         let Operation::Equals { no, yes } = scan.operation else {
             return None;
         };
         let [miss, _] = analysis.ascii_arms(scan.branch, local(scan.base + 1), [no, yes])?;
-        let &[one, step] = program.bindings(miss.bindings) else {
+        let Expr::Call(callee, args) = program.expr(miss.tail) else {
             return None;
         };
-        let Expr::Call(add, args) = program.expr(step) else {
-            return None;
-        };
-        if analysis.operations[add.index()] != Some(Operation::Add)
-            || program.atoms(args) != [local(1), local(scan.base + 2)]
-            || literal(program, one)? != 1
-            || !matches!(program.expr(miss.tail), Expr::Call(id, args)
-                if id == function && program.atoms(args) == [scan.rest, local(scan.base + 3)])
-        {
+        let args = program.atoms(args);
+        if callee != function || args.first() != Some(&scan.rest) {
             return None;
         }
-        scan.limit.try_into().ok()
+        let counter = match *program.bindings(miss.bindings) {
+            [] => None,
+            [one, step] => Some(analysis.search_counter(&scan, [one, step], args)?),
+            _ => return None,
+        };
+        let unchanged = (1..args.len())
+            .filter(|&at| Some(at) != counter)
+            .all(|at| args[at] == local(at));
+        unchanged.then_some(Search {
+            byte: scan.limit.try_into().ok()?,
+            counter,
+        })
     }
 
     /// Recognise a two-tag predicate that tests every element against a limit.
@@ -121,6 +123,16 @@ pub(super) fn all_below(
         .collect()
 }
 
+/// A walk of a list of bytes that stops at the first byte equal to
+/// `byte`, each miss calling the walk again on the rest of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Search {
+    pub byte: u8,
+    /// The parameter each miss adds one to. Every other is passed on
+    /// unchanged.
+    pub counter: Option<usize>,
+}
+
 struct Ascii<'a> {
     program: &'a Program,
     operations: &'a [Option<Operation>],
@@ -136,6 +148,29 @@ struct Scan {
 }
 
 impl Ascii<'_> {
+    /// The parameter of `args` that a search's miss adds one to, where it
+    /// binds `one` and then `step`, their sum.
+    fn search_counter(
+        &self,
+        scan: &Scan,
+        [one, step]: [ExprId; 2],
+        args: &[Atom],
+    ) -> Option<usize> {
+        let program = self.program;
+        let Expr::Call(add, added) = program.expr(step) else {
+            return None;
+        };
+        let &[count, by] = program.atoms(added) else {
+            return None;
+        };
+        let counter = (1..args.len()).find(|&at| count == local(at))?;
+        let counts = self.operations[add.index()] == Some(Operation::Add)
+            && by == local(scan.base + 2)
+            && literal(program, one)? == 1
+            && args[counter] == local(scan.base + 3);
+        counts.then_some(counter)
+    }
+
     // Match the list and any wrapper around its head. Only the comparison
     // and its threshold can precede the branch, so skipping a step is pure.
     fn scan(&self, function: FnId) -> Option<Scan> {
