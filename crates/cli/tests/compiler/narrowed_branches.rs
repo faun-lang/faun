@@ -36,7 +36,7 @@ fn compares_converted_number_after_walk_and_print() {
         main! : Host => []
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(7)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
           v = List.repeat(U16.wrap(0), n).min().ok_or(U16.wrap(0))
           host.println!("${v}")
           w = if U16.wrap(n) == 0 then 0 else 1
@@ -98,7 +98,7 @@ fn compares_each_width_with_zero_after_other_work() {
         main! : Host => []
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(7)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
           {}
           host.exit!(0)
         )

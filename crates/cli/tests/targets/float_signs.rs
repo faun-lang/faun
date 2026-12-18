@@ -17,7 +17,7 @@ const SOURCE: &str = r#"
     main!(host) -> (
       args = host.args!()
       args.drop(1).each!(|arg| (
-        n = Str.from_ascii(arg).and_then(Nat.from_str).ok_or(0)
+        n = Nat.from_utf8(arg).ok_or(0)
         x = FLOAT.of_bits(WORD.wrap(n))
         y = x * 1.5
         host.println!("${(y.abs() * 2.0).to_bits()} ${(y.neg() * 2.0).to_bits()} ${(FLOAT.copy_sign(y, 1.0) * 2.0).to_bits()} ${(FLOAT.copy_sign(y, -1.0) * 2.0).to_bits()}")

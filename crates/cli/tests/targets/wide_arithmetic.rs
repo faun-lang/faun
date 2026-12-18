@@ -74,7 +74,7 @@ fn folding_program() -> Package {
              main! : Host => []\n\
              main!(host) -> (\n  \
              args = host.args!()\n  \
-             n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)\n  \
+             n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)\n  \
              list = List.range(n)\n\
              {}  \
              host.println!(\"{}\")\n  \
@@ -254,8 +254,8 @@ fn operations_program() -> Package {
              main! : Host => []\n\
              main!(host) -> (\n  \
              args = host.args!()\n  \
-             s = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)\n  \
-             values = args.drop(2).map(|bytes| U64.wrap(Str.from_ascii(bytes).and_then(Nat.from_str).ok_or(0)))\n  \
+             s = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)\n  \
+             values = args.drop(2).map(|bytes| U64.wrap(Nat.from_utf8(bytes).ok_or(0)))\n  \
              rows = values.flat_map(|a| values.map(|b| row(a, b, s)))\n  \
              host.println!(rows.join(\"\\n\"))\n  \
              host.exit!(0)\n\

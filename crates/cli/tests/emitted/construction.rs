@@ -27,7 +27,7 @@ const INTERPOLATION: &str = r#"
 const DECIMAL: &str = r#"
     main!(host) -> (
       args = host.args!()
-      input = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+      input = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
       n = input % 1000
       m = n + 1001
       piece = n.inspect()
@@ -276,7 +276,7 @@ const APPEND_DECIMAL: &str = r"
         main!(host) -> (
           read = host.stdin.read_to_end!()
           bytes = read.ok_or([])
-          n = Str.from_ascii(bytes).and_then(Nat.from_str).ok_or(0) % 100000
+          n = Nat.from_utf8(bytes).ok_or(0) % 100000
           digits = n.inspect().to_utf8()
           joined = bytes.concat(digits)
           host.stdout.write_all!(joined) is Ok(_) else return host.exit!(1)
@@ -336,8 +336,8 @@ fn bounded_decimals_are_written_in_the_join() {
 #[test]
 fn short_pieces_and_a_single_digit_need_no_descriptor_table() {
     let source = DECIMAL.replace("input % 1000", "input % 10").replace(
-        "input = Str.from_ascii(args.get(1)",
-        "read = host.stdin.read_to_end!()\n      input = Str.from_ascii(read",
+        "input = Nat.from_utf8(args.get(1)",
+        "read = host.stdin.read_to_end!()\n      input = Nat.from_utf8(read",
     );
     let emitted = Emitted::of(Stage::Target, &source);
     let main = emitted.function("main!");
@@ -358,7 +358,7 @@ fn small_decimals_can_share_and_slice_their_digits() {
     let source = r#"
         main!(host) -> (
           read = host.stdin.read_to_end!()
-          n = Str.from_ascii(read.ok_or([])).and_then(Nat.from_str).ok_or(0) % 100
+          n = Nat.from_utf8(read.ok_or([])).ok_or(0) % 100
           digits = n.inspect()
           host.print!(digits)
           host.print!(Str.from_utf8(digits.to_utf8().take(1)).ok_or(""))
@@ -404,7 +404,7 @@ fn unbounded_decimal_selects_its_writer_at_runtime() {
     let source = r#"
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           host.print!("[${n} units]")
           host.exit!(0)
         )
@@ -422,7 +422,7 @@ fn printing_one_number_keeps_the_single_formatter_loop() {
     let source = r#"
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           host.println!("${n}")
           host.exit!(0)
         )
@@ -437,7 +437,7 @@ fn repeating_an_unbounded_decimal_keeps_its_formatter() {
     let source = r#"
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(0)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
           host.print!("[${n} by ${n}]")
           host.exit!(0)
         )
@@ -451,7 +451,7 @@ fn repeating_an_unbounded_decimal_keeps_its_formatter() {
 const SIGNED_DECIMAL: &str = r#"
     main!(host) -> (
       args = host.args!()
-      n = Str.from_ascii(args.get(1).ok_or([])).and_then(Int.from_str).ok_or(0)
+      n = Int.from_utf8(args.get(1).ok_or([])).ok_or(0)
       piece = n.inspect()
       host.print!("[${piece} units]")
       host.exit!(0)
@@ -480,8 +480,8 @@ fn a_signed_decimal_with_a_second_reader_is_materialized() {
 #[test]
 fn destination_decimals_write_zero_and_cross_the_word_boundary() {
     let source = SIGNED_DECIMAL.replace(
-        "n = Str.from_ascii(args.get(1).ok_or([])).and_then(Int.from_str).ok_or(0)",
-        "read = host.stdin.read_to_end!()\n      n = Str.from_ascii(read.ok_or([])).and_then(Int.from_str).ok_or(0)",
+        "n = Int.from_utf8(args.get(1).ok_or([])).ok_or(0)",
+        "read = host.stdin.read_to_end!()\n      n = Int.from_utf8(read.ok_or([])).ok_or(0)",
     );
     let package = support::Package::new("destination-decimals", &source);
     let program = package.compile();
@@ -527,7 +527,7 @@ fn a_digit_buffer_with_unproved_bytes_keeps_the_ascii_test() {
         main!(host) -> (
           args = host.args!()
           bytes = args.get(1).ok_or([])
-          n = Str.from_ascii(bytes).and_then(Nat.from_str).ok_or(0)
+          n = Nat.from_utf8(bytes).ok_or(0)
           text = Str.from_ascii(n.inspect().to_utf8().concat(bytes)).ok_or("")
           host.print!(text)
           host.exit!(0)
@@ -1871,9 +1871,9 @@ fn rectangular_maps_require_matching_strides_and_current_reads_to_overwrite() {
 
         main!(host) -> (
           args = host.args!()
-          h = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(2)
-          w = Str.from_ascii(args.get(2).ok_or([])).and_then(Nat.from_str).ok_or(3)
-          n = Str.from_ascii(args.get(3).ok_or([])).and_then(Nat.from_str).ok_or(6)
+          h = Nat.from_utf8(args.get(1).ok_or([])).ok_or(2)
+          w = Nat.from_utf8(args.get(2).ok_or([])).ok_or(3)
+          n = Nat.from_utf8(args.get(3).ok_or([])).ok_or(6)
           src = List.range(n).map(U8.wrap)
           dst = product2(List.range(h), List.range(w)).map(|(y, x)| (
             i = y * w + x
@@ -2036,8 +2036,8 @@ fn overwrite_skips_only_unchanged_items_of_a_matching_input() {
     let source = "
         main!(host) -> (
           args = host.args!()
-          n = Str.from_ascii(args.get(1).ok_or([])).and_then(Nat.from_str).ok_or(5)
-          m = Str.from_ascii(args.get(2).ok_or([])).and_then(Nat.from_str).ok_or(5)
+          n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(5)
+          m = Nat.from_utf8(args.get(2).ok_or([])).ok_or(5)
           src = List.range(n).map(F64.round_of_nat)
           dst = List.range(m).map(|i| if i < 2 then 42.0 else src.get(i).ok_or(99.0))
           host.println!(dst.get(0).ok_or(0.0).inspect())

@@ -26,12 +26,12 @@ Counts = {requests: Nat, paths: Map(Str, Nat)}
 
 main! : Host => []
 main!(host) -> (
-  port = Str.from_ascii(host.args!().get(1).ok_or("8080".to_utf8())).and_then(U16.from_str)
+  port = U16.from_utf8(host.args!().get(1).ok_or("8080".to_utf8()))
   host.exit!(started!(host, port))
 )
 
 # Serve on `port`, or say why there is no such port.
-started! : (Host, Result(U16, [Malformed, TooBig, NotAscii])) => U8
+started! : (Host, Result(U16, [Malformed, TooBig])) => U8
 started!(host, Ok(port)) -> (
   host.println!("serving http://127.0.0.1:${port}")
   (site, status) = serve!(host, {ip: Ip.loopback, port}, {files: host.files, counts: {requests: 0, paths: Map.empty}}, route!)
