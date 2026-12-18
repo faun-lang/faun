@@ -28,20 +28,17 @@ use expressions::{CASES, COUNTS, Case, baseline};
 // Case, image bytes past the baseline's, and the most cycles past the
 // baseline's over `COUNTS`, rejected inputs included.
 const BASELINES: &[(Case, usize, u64)] = &[
-    (Case::Chain, 2, 2),
+    (Case::Chain, 2, 1),
     // An exit status is a `U8`, so the sum is taken modulo 256 where the arm
     // is not seen to bound it. Narrowing a refined local would save this.
-    // The sum is eleven cycles; the twelfth is a taken branch past it that
-    // the sum's eight bytes move across a page. The last two bytes store
-    // the sum before the exit, which takes it in A; dropping stores nothing
-    // reads would save them.
-    (Case::Shared, 10, 12),
-    (Case::ConstantLeft, 2, 2),
+    // The sum is eleven cycles.
+    (Case::Shared, 10, 11),
+    (Case::ConstantLeft, 2, 1),
     // The guard branches on the count rather than a narrowed copy, and the
     // arm that proves the count small adds at its word width. Narrowing a
     // refined local in its arm would save this.
-    (Case::Carry, 50, 60),
-    (Case::Monus, 20, 17),
+    (Case::Carry, 48, 56),
+    (Case::Monus, 18, 14),
 ];
 
 #[test]
