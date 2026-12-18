@@ -29,7 +29,10 @@ use expressions::{CASES, COUNTS, Case, baseline};
 // baseline's over `COUNTS`, rejected inputs included. No branch in the
 // baseline crosses a page, so it does not pay for where its code lands; it
 // once paid 3 cycles for that, which hid as much of each case's cost, and
-// until its read got shorter, 1. A case that pays for one says so.
+// until its read got shorter, 1. A case that pays for one says so. The
+// baseline's count, known below 32, leaves as its exit status without being
+// taken modulo 256; Carry's and Monus's differences, not seen to be that
+// small, are.
 const BASELINES: &[(Case, usize, u64)] = &[
     // Bounding the read's length saves the baseline 7 cycles and these 6.
     (Case::Chain, 2, 3),
@@ -41,8 +44,8 @@ const BASELINES: &[(Case, usize, u64)] = &[
     // The guard branches on the count rather than a narrowed copy, and the
     // arm that proves the count small adds at its word width. Narrowing a
     // refined local in its arm would save this.
-    (Case::Carry, 48, 59),
-    (Case::Monus, 18, 17),
+    (Case::Carry, 50, 61),
+    (Case::Monus, 20, 19),
 ];
 
 #[test]

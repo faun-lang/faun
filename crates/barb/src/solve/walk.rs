@@ -952,6 +952,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
         if D::DIRECT_FACTS && !computed.is_nothing() {
             computed = self.direct_result(arithmetic, call.recognition.sequence, args, computed);
             computed = self.grid_result(arithmetic, call.recognition.sequence, args, computed);
+            if let Some(ArithmeticRecognition {
+                operation: operation @ (Operation::Div | Operation::Mod),
+                ..
+            }) = arithmetic
+            {
+                computed = self.division_below(operation, args, computed);
+            }
             if call.recognition.sequence == Some(SequenceOperation::Replace) {
                 let (list, index) = (args[0], args[1]);
                 let within = self.difference(index, list) < 0 || self.below_product(index, list);
@@ -1403,6 +1410,22 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 .high
                 .zip(self.exact[width])
                 .is_some_and(|(high, limit)| u128::from(high) < limit)
+    }
+
+    /// Where the dividend is below the divisor in every context that
+    /// reaches the division, the quotient is zero and the remainder the
+    /// dividend.
+    fn division_below(&mut self, operation: Operation, args: &[Var], computed: Bounds) -> Bounds {
+        let below = self.difference(args[0], args[1]) < 0;
+        self.found.written.push(RecordedBounds::Check {
+            expr: self.site,
+            omitted: below.then_some(super::Check::Division),
+        });
+        match operation {
+            _ if !below => computed,
+            Operation::Div => computed.and(Bounds::at(0)),
+            _ => computed.and(self.state.values[args[0]]),
+        }
     }
 
     fn division_bounds(&self, args: &[Var]) -> Bounds {
