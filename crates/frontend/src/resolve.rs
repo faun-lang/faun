@@ -234,23 +234,26 @@ struct ConstraintAlias {
 
 type ConstraintAliases = HashMap<Symbol, ConstraintAlias>;
 
-/// Examples in a type's method block resolve after the type.
+/// Examples in a type's method block resolve after the type, inside its
+/// block.
 #[derive(Clone, Copy)]
 enum Step<'a> {
     Item(&'a s::Item),
-    Example(&'a s::Expect),
+    Example(&'a s::DataDecl, &'a s::Expect),
 }
 
 fn in_order<'a>(items: &'a [s::Item], tree: &'a s::Tree) -> impl Iterator<Item = Step<'a>> {
     items.iter().flat_map(move |item| {
-        let methods = match item {
-            s::Item::Data(data) => &tree[data.methods],
-            _ => &[],
+        let (data, methods) = match item {
+            s::Item::Data(data) => (Some(data), &tree[data.methods]),
+            _ => (None, &[][..]),
         };
-        let examples = methods.iter().filter_map(|method| match method {
-            s::MethodItem::Expect(expect) => Some(Step::Example(expect)),
-            _ => None,
-        });
+        let examples = methods
+            .iter()
+            .filter_map(move |method| match (data, method) {
+                (Some(data), s::MethodItem::Expect(expect)) => Some(Step::Example(data, expect)),
+                _ => None,
+            });
         std::iter::once(Step::Item(item)).chain(examples)
     })
 }
@@ -346,10 +349,13 @@ impl ModuleResolver<'_> {
             }
             Step::Item(s::Item::Clause(clause)) => {
                 let name = self.global(clause.name)?;
-                self.clause(clause, name)?;
+                self.clause(clause, name, None)?;
             }
-            Step::Item(s::Item::Expect(expect)) | Step::Example(expect) => {
-                self.expectation(expect)?;
+            Step::Item(s::Item::Expect(expect)) => self.expectation(expect, None)?,
+            Step::Example(data, expect) => {
+                let spelling = self.ids.symbols.intern(data.name.text(self.syntax.source));
+                let block = self.names.scope.names.types.get(&spelling);
+                self.expectation(expect, block)?;
             }
             Step::Item(s::Item::Alias(alias)) => self.alias(alias)?,
             Step::Item(s::Item::Constraints(alias)) => self.constraint_alias(alias)?,
@@ -371,14 +377,19 @@ impl ModuleResolver<'_> {
         )
     }
 
-    fn clause(&mut self, clause: &s::Clause, name: Symbol) -> Result<(), PassErrors> {
+    fn clause(
+        &mut self,
+        clause: &s::Clause,
+        name: Symbol,
+        block: Option<&TypeBinding>,
+    ) -> Result<(), PassErrors> {
         let clauses = resolve_clause(
             self.module.id,
             clause,
             name,
             self.syntax,
             self.names,
-            None,
+            block,
             self.ids.reborrow(),
         )?;
         self.items.extend(clauses.into_iter().map(h::Item::Clause));
@@ -388,6 +399,7 @@ impl ModuleResolver<'_> {
     fn expectation(
         &mut self,
         s::Expect { clause, example_of }: &s::Expect,
+        block: Option<&TypeBinding>,
     ) -> Result<(), PassErrors> {
         let symbols = &mut *self.ids.symbols;
         let name = symbols.intern(&format!(
@@ -411,7 +423,7 @@ impl ModuleResolver<'_> {
             source: h::SignatureSource::Expect,
             constraints: Vec::new(),
         }));
-        self.clause(clause, name)?;
+        self.clause(clause, name, block)?;
         let value = clause.results.otherwise;
         let value = value.expect("an expectation has no guard");
         certain_expectation::warn(self.module.id, value, self.syntax, self.ids.warnings);

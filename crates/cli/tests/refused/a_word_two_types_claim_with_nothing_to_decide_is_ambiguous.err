@@ -1,8 +1,0 @@
-error: constructor `Failed` is ambiguous here
- --> a_word_two_types_claim_with_nothing_to_decide_is_ambiguous.fn:6:14
-  |
-6 | orphan(m) -> Failed(m)
-  |              ^^^^^^^^^
-  |
-  = note: more than one type has it
-  = help: name the type: `Match.Failed` or `Parse.Failed`

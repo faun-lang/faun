@@ -126,7 +126,7 @@ expect size(Circle(3)) == 3 & size(Square(4)) == 4 & size(Dot) == 0
 
 # `value is ( arms )`: the first arm whose pattern matches, and whose guard
 # holds, returns. An arm is a line; its value may be a block.
-Reading : [Celsius(Nat), Kelvin(Nat), Missing]
+Reading = [Celsius(Nat), Kelvin(Nat), Missing]
 
 described : Reading -> Str
 described(reading) -> reading is (
@@ -178,7 +178,7 @@ expect warmest([Celsius(12), Missing]) == Err(Unreadable)
 
 # Arms on a line of their own go on with nothing: each that does not leave
 # returns `{}`.
-Outcome : [Done, Skipped, Failed]
+Outcome = [Done, Skipped, Failed]
 
 completed : List(Outcome) -> Result(Nat, [Failed])
 completed([]) -> Ok(0)

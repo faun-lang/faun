@@ -1,0 +1,7 @@
+error: constructor `Low` is not imported
+  --> a_type_imported_without_its_constructors_leaves_its_words_tags/main.fn:12:52
+   |
+12 | main!(host) -> host.exit!(U8.wrap(level(Low) + dim(Low)))
+   |                                                    ^^^
+   |
+   = help: import it: `import lights {Low}`

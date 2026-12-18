@@ -135,8 +135,9 @@ impl ClauseResolver<'_> {
                     let constructor = self.qualified(*qualifier, *name)?;
                     return Ok(h::Pattern::Constructor(constructor, fields));
                 }
-                // An undeclared name is structural. A claim by a declaration
-                // makes the choice type-dependent.
+                // A word no constructor owns is structural. One that a
+                // constructor owns is that constructor, the pattern's type
+                // choosing among several owners.
                 Ok(match self.scope.use_constructors(spelling) {
                     Some(candidates) => h::Pattern::Dual(self.dual(spelling, candidates), fields),
                     None if capitalised(name.text(self.source)) => {

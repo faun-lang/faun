@@ -282,8 +282,8 @@ impl Sites {
     }
 }
 
-/// A claimed spelling can still denote a structural tag until its type is
-/// known.
+/// A word that constructors in scope own: one of them, chosen by type
+/// where several own it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dual {
     pub site: SiteId,

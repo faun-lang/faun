@@ -1,5 +1,5 @@
 use super::unify::contains;
-use super::{Checker, Coverage, CoverageRow, Mismatch, Reading, Symbol, Ty, View, h};
+use super::{Checker, Coverage, CoverageRow, Mismatch, Symbol, Ty, View, h};
 
 impl Checker<'_> {
     /// Report a pattern's tag that no value of `ty` can have.
@@ -235,11 +235,8 @@ impl Checker<'_> {
             return self.desugared(*pattern);
         }
         if let h::Pattern::Dual(dual, fields) = pattern {
-            return match self.work.checked.readings.get(&dual.site) {
-                Some(Reading::Constructor(constructor)) => {
-                    h::Pattern::Constructor(*constructor, fields)
-                }
-                Some(Reading::Tag(label)) => h::Pattern::Tag(*label, fields),
+            return match self.work.checked.chosen.get(&dual.site) {
+                Some(constructor) => h::Pattern::Constructor(*constructor, fields),
                 None => h::Pattern::Dual(dual, fields),
             };
         }
