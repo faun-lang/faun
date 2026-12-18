@@ -91,8 +91,8 @@ pub(crate) fn optimize_lowering(
     }
     watch("thread", &pruned);
     // A branch's results are held as narrow as what its arms answer.
-    let pruned =
-        super::branch_bounds::narrow_branches(&pruned).map_or(pruned, |narrowed| prune(&narrowed));
+    let pruned = super::branch_bounds::narrow_branches(&pruned, word)
+        .map_or(pruned, |narrowed| prune(&narrowed));
     watch("branch-bounds", &pruned);
     // A chain of tests of one value is asked as one test.
     let pruned = super::chain::chains(&pruned).map_or(pruned, |chained| prune(&chained));
