@@ -5,6 +5,7 @@ use super::{
     LiveLocal, LocalId, ModuleSite, Pattern, Row, RunOut, StepError, Subject, Type, Value,
     branches_leave, d, defect, hoisted, irrefutable, live_in,
 };
+use crate::Symbols;
 use crate::specialize::{Instance, Signature};
 use std::cell::{Cell, RefCell};
 
@@ -24,9 +25,9 @@ pub(super) struct Joins {
 }
 
 impl Joins {
-    pub(super) fn hoist(&self, body: d::Body) -> d::Body {
+    pub(super) fn hoist(&self, body: d::Body, symbols: &Symbols) -> d::Body {
         let mut fresh = self.hoisted.get();
-        let body = hoisted(body, &mut fresh);
+        let body = hoisted(body, &mut fresh, symbols);
         self.hoisted.set(fresh);
         body
     }

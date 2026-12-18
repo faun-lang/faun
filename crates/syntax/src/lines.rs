@@ -105,8 +105,13 @@ pub(crate) fn is_type_name(name: Name, source: &str) -> bool {
 
 pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<(), SyntaxError> {
     tree.find_suspects();
+    // A guard may hold a step that it could skip.
     let checked = |clause: &Clause| {
-        if tree.has_suspect_within(clause.span) {
+        let guarded = || {
+            tree.branches(clause.results)
+                .any(|branch| branch.guard.is_some())
+        };
+        if tree.has_suspect_within(clause.span) || guarded() {
             clause_expressions(tree, clause, source)
         } else {
             Ok(())
@@ -1052,7 +1057,7 @@ fn nested_path(path: &[Name], source: &str) -> SyntaxError {
 fn clause_expressions(tree: &Tree, clause: &Clause, source: &str) -> Result<(), SyntaxError> {
     tree.branches(clause.results).try_for_each(|branch| {
         if let Some(guard) = branch.guard {
-            expression(tree, guard, source, Placement::Inner)?;
+            guard_expression(tree, guard, source, Skipped::ClauseGuard)?;
         }
         body_expressions(tree, branch.result, source)
     })
@@ -1169,13 +1174,8 @@ fn expression(
             {
                 return Err(ungrouped_alternative(tree, left, right, source));
             }
-            if let Some(span) = passed_on(tree, right) {
-                return Err(SyntaxError::late(
-                    LateCheck::TryOnRightSide,
-                    span,
-                    "`?` cannot return early from the right side of `&` or `|`",
-                )
-                .help("bind the value with `?` on the line above, and use its name here"));
+            if let Some(step) = step_within(tree, right, source) {
+                return Err(step.skipped(Skipped::RightSide, source));
             }
             tree.try_for_each_child(expr, |inner| {
                 expression(tree, inner, source, Placement::Inner)
@@ -1194,7 +1194,7 @@ fn expression(
             let branches = tree[arms].iter().flat_map(|arm| tree.branches(arm.results));
             for branch in branches {
                 if let Some(guard) = branch.guard {
-                    expression(tree, guard, source, Placement::Inner)?;
+                    guard_expression(tree, guard, source, Skipped::ArmGuard)?;
                 }
                 let error = || {
                     SyntaxError::late(
@@ -1309,16 +1309,118 @@ fn is_constructor(tree: &Tree, expr: ExprId, source: &str) -> bool {
     }
 }
 
-/// A `?` inside a lambda returns from the lambda, not from the clause, so it
-/// is not counted.
-fn passed_on(tree: &Tree, expr: ExprId) -> Option<Span> {
-    match tree[expr].kind {
-        ExprKind::Try(_) => Some(tree[expr].span),
-        ExprKind::Lambda(..) | ExprKind::Section(_) => None,
-        _ => tree
-            .try_for_each_child(expr, |inner| passed_on(tree, inner).map_or(Ok(()), Err))
-            .err(),
+fn guard_expression(
+    tree: &Tree,
+    guard: ExprId,
+    source: &str,
+    place: Skipped,
+) -> Result<(), SyntaxError> {
+    if let Some(step) = step_within(tree, guard, source) {
+        return Err(step.skipped(place, source));
     }
+    expression(tree, guard, source, Placement::Inner)
+}
+
+/// A step is a `?` or an effect's call, which a reader counts on running
+/// where it is written: one may stand anywhere in an expression but where
+/// it might be skipped.
+#[derive(Clone, Copy)]
+enum Step {
+    Try(Span),
+    Effect(Span, Name),
+}
+
+/// Where a step might be skipped, and so may not stand.
+#[derive(Clone, Copy)]
+enum Skipped {
+    /// The right of `&` or `|`, which on `Bool` runs only where the left
+    /// does not decide.
+    RightSide,
+    /// A clause's guard, tried only where the patterns before it match.
+    ClauseGuard,
+    /// An arm's guard, tried only where its pattern matches.
+    ArmGuard,
+}
+
+impl Step {
+    fn skipped(self, place: Skipped, source: &str) -> SyntaxError {
+        let (span, message, help) = match self {
+            Self::Try(span) => {
+                let (message, help) = match place {
+                    Skipped::RightSide => (
+                        "`?` cannot return early from the right side of `&` or `|`",
+                        "bind the value with `?` on the line above, and use its name here",
+                    ),
+                    Skipped::ClauseGuard => (
+                        "this guard cannot return early with `?`",
+                        "match the `Result` in the clause's body",
+                    ),
+                    Skipped::ArmGuard => (
+                        "this guard cannot return early with `?`",
+                        "bind the value with `?` above the `is`, and use its name here",
+                    ),
+                };
+                (span, message.to_owned(), help)
+            }
+            Self::Effect(span, name) => {
+                let name = name.text(source);
+                let (message, help) = match place {
+                    Skipped::RightSide => (
+                        format!("effect `{name}` cannot run on the right side of `&` or `|`"),
+                        "call it on the line above, and use its result here",
+                    ),
+                    Skipped::ClauseGuard => (
+                        format!("effect `{name}` cannot run in a guard"),
+                        "call it in the clause's body, and test its result there",
+                    ),
+                    Skipped::ArmGuard => (
+                        format!("effect `{name}` cannot run in a guard"),
+                        "call it above the `is`, and use its result here",
+                    ),
+                };
+                (span, message, help)
+            }
+        };
+        SyntaxError::late(LateCheck::SkippedStep, span, message)
+            .note(place.why())
+            .help(help)
+    }
+}
+
+impl Skipped {
+    const fn why(self) -> &'static str {
+        match self {
+            Self::RightSide => "this side runs only where the left does not decide",
+            Self::ClauseGuard | Self::ArmGuard => {
+                "a guard runs only where the patterns before it match"
+            }
+        }
+    }
+}
+
+/// The first step that `expr` takes: a lambda's steps are its own, taken
+/// where it is called, so they are not counted.
+fn step_within(tree: &Tree, expr: ExprId, source: &str) -> Option<Step> {
+    let Expr { span, kind } = tree[expr];
+    match kind {
+        ExprKind::Try(_) => return Some(Step::Try(span)),
+        ExprKind::Lambda(..) | ExprKind::Section(_) => return None,
+        ExprKind::Method { name, .. } if name.is_effect(source) => {
+            return Some(Step::Effect(span, name));
+        }
+        ExprKind::Call(head, _) => {
+            if let ExprKind::Name(name) | ExprKind::Member(_, name) = tree[tree.bare(head)].kind
+                && name.is_effect(source)
+            {
+                return Some(Step::Effect(span, name));
+            }
+        }
+        _ => {}
+    }
+    tree.try_for_each_child(expr, |inner| {
+        step_within(tree, inner, source).map_or(Ok(()), Err)
+    })
+    .err()
 }
 
 fn bound_value(bound: Bound, source: &str) -> Option<num_bigint::BigInt> {

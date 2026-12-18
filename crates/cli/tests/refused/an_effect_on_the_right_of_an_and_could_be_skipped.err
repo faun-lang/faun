@@ -1,0 +1,8 @@
+error: effect `read_to_end!` cannot run on the right side of `&` or `|`
+ --> an_effect_on_the_right_of_an_and_could_be_skipped.fn:6:24
+  |
+6 |   if args.is_empty() & host.stdin.read_to_end!() is Ok(_) return host.exit!(0)
+  |                        ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this side runs only where the left does not decide
+  = help: call it on the line above, and use its result here

@@ -1,0 +1,8 @@
+error: effect `read_to_end!` cannot run in a guard
+ --> an_effect_in_a_clause_s_guard_could_be_skipped.fn:4:16
+  |
+4 | main!(host) if host.stdin.read_to_end!().is_ok() then host.exit!(0)
+  |                ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: a guard runs only where the patterns before it match
+  = help: call it in the clause's body, and test its result there

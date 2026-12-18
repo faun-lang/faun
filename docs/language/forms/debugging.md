@@ -51,16 +51,17 @@ A program that reads what `dbg` writes to decide anything has a bug.
 Printing is how most debugging is done, and it is usually wanted deep in
 pure code: inside a walk, an argument or a constant. Every alternative
 requires the program to change shape: pass the host down, name each
-definition on the path with `!`, and lift each print out of its argument
-onto a line of its own. That is a rewrite of the code being examined, done
+definition on the path with `!`, and lift each print out of a guard or
+the right of `&` or `|`. That is a rewrite of the code being examined, done
 to examine it, and undone after. `dbg` is the one hole in purity, kept
 small: it returns what it was passed, so nothing that reads its result can
 detect it.
 
 ### Why not an effect, written or inferred?
 
-An effect is rejected inside an argument, on the right of `&` or `|`, in a
-lambda and in a constant, which are the places `dbg` is most wanted. An
+An effect is rejected in pure code: in a pure definition, a lambda passed
+to one, and a constant, which are the places `dbg` is most wanted, and on
+the right of `&` or `|` and in a guard. An
 inferred effect, colouring every definition that reaches a `dbg`, would
 raise those errors in code nobody touched, and would stop the compiler
 treating the constants it reaches as constants. It would also make `!` mean

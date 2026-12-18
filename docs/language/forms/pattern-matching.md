@@ -67,8 +67,10 @@ first, as a clause of its own or an early return.
 - **Alternatives after `is` are parenthesized,** `x is (A | B)`, since `|`
   is also the `Bool` or.
 - **A test is neither chained nor compared.** `a is P is Q` and `x is 3 ==
-  y` are rejected. So is `?` on the right of `&` or `|`, since that side may
-  not be evaluated.
+  y` are rejected.
+- **A step marked `!` or `?` is rejected where it might be skipped:** on
+  the right of `&` or `|`, and in a clause's or an arm's guard. The rule
+  is one for both marks, and is in [effects](effects.md#effects).
 - **Arms,** `value is ( … )`, choose the first arm whose pattern matches
   and, where it has conditions, has one that is true. An arm's value follows
   `then`, and every arm has the same type.
@@ -588,6 +590,9 @@ block returns `{}`, and points at its last line.
 - **2026-12-08:** `return` as one of a condition's results was removed, a
   day after a value's `if` gained it; an arm's guard had taken one since
   10-16. An early return has one spelling, and no value hides control flow.
+- **2026-12-18:** a `?` in an arm's guard came to be rejected, as one in a
+  clause's guard was, and as an effect in either is
+  ([effects](effects.md#history)).
 
 ## Related
 

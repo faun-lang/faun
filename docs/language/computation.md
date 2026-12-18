@@ -12,9 +12,11 @@ only the selected arm, and a definition only the selected clause.
 `Bool.select` is an ordinary definition, so both of its candidates are
 evaluated before it is called. `if` is the form that chooses.
 
-Effects happen in the order their lines are written. An effect is written
-on a line of its own, or is bound to a name there. One inside an argument
-is rejected.
+Effects happen in the order they are written: lines in order, and within
+a line left to right, inner before outer, so a call's arguments run before
+the call. An effect is rejected only where it might be skipped, on the
+right of `&` or `|` or in a guard, as a `?` is
+([effects](forms/effects.md#effects)).
 
 ## Purity
 

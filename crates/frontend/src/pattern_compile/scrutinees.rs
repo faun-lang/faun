@@ -7,16 +7,16 @@ use super::{
 ///
 /// Fresh locals avoid capture. Branch bindings remain inside the branch,
 /// including the right side of a short-circuit operator.
-pub(super) fn hoisted(body: d::Body, fresh: &mut u32) -> d::Body {
+pub(super) fn hoisted(body: d::Body, fresh: &mut u32, symbols: &Symbols) -> d::Body {
     let mut bindings = Vec::with_capacity(body.bindings.len());
     for binding in body.bindings {
-        let value = lifted(binding.value, &mut bindings, fresh);
+        let value = lifted(binding.value, &mut bindings, fresh, symbols);
         bindings.push(d::Binding {
             pattern: binding.pattern,
             value,
         });
     }
-    let result = lifted(body.result, &mut bindings, fresh);
+    let result = lifted(body.result, &mut bindings, fresh, symbols);
     d::Body { bindings, result }
 }
 
@@ -543,61 +543,142 @@ fn boolean(like: &Expr, value: bool, prelude: &PreludeIds) -> Expr {
     }
 }
 
-fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> Expr {
+/// Lift each of `parts`, which run in the order given. Where one lifts a
+/// binding, each part before it that calls an effect is bound first, so the
+/// effect stays before what the later part does, such as returning early by
+/// `?`. Pure parts may move.
+fn in_order(
+    parts: impl IntoIterator<Item = Expr>,
+    bindings: &mut Vec<d::Binding>,
+    fresh: &mut u32,
+    symbols: &Symbols,
+) -> Vec<Expr> {
+    let mut done: Vec<Expr> = Vec::new();
+    for part in parts {
+        let mut own = Vec::new();
+        let part = lifted(part, &mut own, fresh, symbols);
+        if !own.is_empty() {
+            for earlier in &mut done {
+                if calls_effect(earlier, symbols) {
+                    settled(earlier, bindings, fresh);
+                }
+            }
+            bindings.append(&mut own);
+        }
+        done.push(part);
+    }
+    done
+}
+
+/// Whether evaluating `expression` calls an effect, a definition whose name
+/// ends in `!`, or a lambda or instance of one.
+fn calls_effect(expression: &Expr, symbols: &Symbols) -> bool {
+    let mut found = false;
+    expression.for_each_within(&mut |inner| {
+        if let ExprKind::DirectCall(key, _) = &inner.kind {
+            found |= symbols.text(key.name).ends_with('!');
+        }
+    });
+    found
+}
+
+/// Bind `part` to a fresh local, where it is not one already or a constant.
+fn settled(part: &mut Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) {
+    if matches!(
+        part.kind,
+        ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_)
+    ) {
+        return;
+    }
+    let local = LocalId(u32::MAX - *fresh);
+    *fresh += 1;
+    let read = Expr {
+        module: part.module,
+        span: part.span,
+        ty: part.ty,
+        kind: ExprKind::Local(local),
+    };
+    bindings.push(d::Binding {
+        pattern: Pattern::Bind(local),
+        value: std::mem::replace(part, read),
+    });
+}
+
+fn lifted(
+    expression: Expr,
+    bindings: &mut Vec<d::Binding>,
+    fresh: &mut u32,
+    symbols: &Symbols,
+) -> Expr {
     if let ExprKind::Block(block) = expression.kind {
         for binding in block.bindings {
-            let value = lifted(binding.value, bindings, fresh);
+            let value = lifted(binding.value, bindings, fresh, symbols);
             bindings.push(d::Binding {
                 pattern: binding.pattern,
                 value,
             });
         }
-        return lifted(block.result, bindings, fresh);
+        return lifted(block.result, bindings, fresh, symbols);
     }
-    let mut extract = |inner: Expr| lifted(inner, bindings, fresh);
+    let mut extract = |inner: Expr| lifted(inner, bindings, fresh, symbols);
     let kind = match expression.kind {
         ExprKind::Block(_) => unreachable!("taken out above"),
         ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_) => {
             return expression;
         }
         ExprKind::Construct(constructor, fields) => {
-            ExprKind::Construct(constructor, fields.into_iter().map(&mut extract).collect())
+            ExprKind::Construct(constructor, in_order(fields, bindings, fresh, symbols))
         }
         ExprKind::List(elements, rest) => {
-            let elements = elements.into_iter().map(&mut extract).collect();
-            ExprKind::List(elements, rest.map(|rest| Box::new(extract(*rest))))
+            let count = elements.len();
+            let mut parts = in_order(
+                elements.into_iter().chain(rest.map(|rest| *rest)),
+                bindings,
+                fresh,
+                symbols,
+            );
+            let rest = (parts.len() > count).then(|| Box::new(parts.pop().expect("counted")));
+            ExprKind::List(parts, rest)
         }
-        ExprKind::Record(fields) => ExprKind::Record(
-            fields
-                .into_iter()
-                .map(|(name, field)| (name, extract(field)))
-                .collect(),
-        ),
-        ExprKind::Tuple(members) => {
-            ExprKind::Tuple(members.into_iter().map(&mut extract).collect())
-        }
-        ExprKind::Update(base, fields) => {
-            let base = extract(*base);
-            ExprKind::Update(
-                Box::new(base),
-                fields
+        ExprKind::Record(fields) => {
+            let (names, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
+            ExprKind::Record(
+                names
                     .into_iter()
-                    .map(|(name, field)| (name, extract(field)))
+                    .zip(in_order(values, bindings, fresh, symbols))
                     .collect(),
             )
+        }
+        ExprKind::Tuple(members) => ExprKind::Tuple(in_order(members, bindings, fresh, symbols)),
+        // The replacements are written before the record they replace in,
+        // and Barb evaluates the record first: where it calls an effect,
+        // each replacement that calls one is bound before it.
+        ExprKind::Update(base, fields) => {
+            let (names, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
+            let parts = values.into_iter().chain([*base]);
+            let mut parts = in_order(parts, bindings, fresh, symbols);
+            let base = parts.pop().expect("the base is last");
+            if calls_effect(&base, symbols) {
+                for part in &mut parts {
+                    if calls_effect(part, symbols) {
+                        settled(part, bindings, fresh);
+                    }
+                }
+            }
+            ExprKind::Update(Box::new(base), names.into_iter().zip(parts).collect())
         }
         ExprKind::Project(receiver, field) => {
             ExprKind::Project(Box::new(extract(*receiver)), field)
         }
         ExprKind::DirectCall(key, arguments) => {
-            ExprKind::DirectCall(key, arguments.into_iter().map(&mut extract).collect())
+            ExprKind::DirectCall(key, in_order(arguments, bindings, fresh, symbols))
         }
         // Put lifted bindings from the right operand under a branch to preserve
         // short circuiting.
         ExprKind::Connective(connective, left, rest) => {
             let left = extract(*left);
             let mut within = Vec::new();
-            let rest = lifted(*rest, &mut within, fresh);
+            let rest = lifted(*rest, &mut within, fresh, symbols);
             if within.is_empty() {
                 ExprKind::Connective(connective, Box::new(left), Box::new(rest))
             } else {
@@ -666,7 +747,7 @@ fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> 
                     module: expression.module,
                     span: expression.span,
                     ty: expression.ty,
-                    kind: ExprKind::Block(Box::new(hoisted(body, fresh))),
+                    kind: ExprKind::Block(Box::new(hoisted(body, fresh, symbols))),
                 }
             };
             let yes = branch(*yes, fresh);
@@ -701,7 +782,7 @@ fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> 
                             module: expression.module,
                             span: expression.span,
                             ty: expression.ty,
-                            kind: ExprKind::Block(Box::new(hoisted(body, fresh))),
+                            kind: ExprKind::Block(Box::new(hoisted(body, fresh, symbols))),
                         },
                     }
                 })

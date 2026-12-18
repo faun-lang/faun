@@ -1,0 +1,5 @@
+f : (Nat, Str) -> Result(Nat, [Malformed])
+f(n, text) -> Ok(n is (
+  0 if Nat.from_str(text)? > 1 then 1
+  _ then 2
+))

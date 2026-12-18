@@ -60,8 +60,9 @@ listed! {
         DiscardedValue,
         /// `a is B | C`, where `| C` is outside the test.
         UngroupedAlternative,
-        /// `?` on the right of `&` or `|`.
-        TryOnRightSide,
+        /// `?` or an effect's call where it might be skipped: on the right
+        /// of `&` or `|`, or in a guard.
+        SkippedStep,
         /// An arm that returns early where its `is` is not a line's value.
         ReturnInsideExpression,
         /// A clause or a value whose head cannot be one: `f() -> …`,
