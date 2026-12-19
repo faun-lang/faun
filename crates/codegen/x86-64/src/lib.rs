@@ -35,8 +35,8 @@ pub use encode::{encode, encode_at};
 pub use faun_regalloc::registers::{BlockId, VReg};
 pub use features::Level;
 pub use machine::{
-    Address, Allocated, Alu, Assembler, Bitwise, Condition, IndexedAddress, Inst, MemoryWidth, Reg,
-    RegisterWidth, ScanDirection, ShiftDirection,
+    Address, Allocated, Alu, Assembler, Bitwise, ByteVector, Condition, IndexedAddress, Inst,
+    Lanes, MemoryWidth, Reg, RegisterWidth, ScanDirection, ShiftDirection,
 };
 pub use selected::{CALL_ABI, CALL_CLOBBERS, FramePointers};
 pub use system::{
@@ -63,6 +63,8 @@ pub const fn instructions(level: Level) -> Instructions {
         },
         counts: counts(level),
         blocks: block::Native::Nothing,
+        // `cvttss2si` and `cvttsd2si` with a 64-bit destination.
+        truncates: true,
     }
 }
 

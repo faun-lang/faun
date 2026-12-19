@@ -36,6 +36,72 @@ impl Format {
             Self::Binary64 => u64::MAX,
         }
     }
+
+    /// The sign bit of a pattern.
+    #[must_use]
+    pub const fn sign(self) -> u64 {
+        1 << (self.bits() - 1)
+    }
+
+    /// The pattern of positive infinity, above every finite magnitude.
+    #[must_use]
+    pub const fn infinity(self) -> u64 {
+        match self {
+            Self::Binary32 => 0x7F80_0000,
+            Self::Binary64 => 0x7FF0_0000_0000_0000,
+        }
+    }
+
+    /// The pattern of `2^bits`: a pattern below it, with its sign bit
+    /// clear, has an integer part below `2^bits`.
+    #[must_use]
+    pub fn power_of_two(self, bits: u16) -> u64 {
+        match self {
+            Self::Binary32 => (127 + u64::from(bits)) << 23,
+            Self::Binary64 => (1023 + u64::from(bits)) << 52,
+        }
+    }
+
+    /// The magnitude of the integer part of `pattern`, rounded toward zero,
+    /// where it is finite and that fits 64 bits.
+    #[must_use]
+    pub fn truncated(self, pattern: u64) -> Option<u64> {
+        let magnitude = pattern & !self.sign() & self.greatest();
+        if magnitude >= self.power_of_two(64) {
+            return None;
+        }
+        let whole = match self {
+            Self::Binary32 => f64::from(f32::from_bits(u32::try_from(magnitude).ok()?)).trunc(),
+            Self::Binary64 => f64::from_bits(magnitude).trunc(),
+        };
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a whole number below 2^64 converts exactly"
+        )]
+        Some(whole as u64)
+    }
+
+    /// The magnitudes of the integer parts of patterns within `patterns`,
+    /// where all of them are finite of one sign: a magnitude grows with the
+    /// pattern on either side of the sign bit.
+    #[must_use]
+    pub fn truncated_bounds(self, patterns: crate::Bounds) -> Option<crate::Bounds> {
+        let high = patterns.high?;
+        let side = |pattern: u64| pattern & self.sign() != 0;
+        if patterns.is_nothing()
+            || high > self.greatest()
+            || side(patterns.low) != side(high)
+            || high & !self.sign() >= self.infinity()
+        {
+            return None;
+        }
+        Some(crate::Bounds {
+            low: self.truncated(patterns.low).unwrap_or(u64::MAX),
+            high: self.truncated(high),
+        })
+    }
 }
 
 /// An operation every IEEE 754 format has, correctly rounded.
@@ -281,6 +347,55 @@ mod tests {
         assert_eq!(
             error.calculate(&[0x3ff0_0000_0000_0001, 0x3ff0_0000_0000_0001]),
             0x3970_0000_0000_0000
+        );
+    }
+
+    #[test]
+    fn truncates_within_a_word() {
+        let narrow = Format::Binary32;
+        assert_eq!(narrow.truncated(u64::from(2.75f32.to_bits())), Some(2));
+        assert_eq!(narrow.truncated(u64::from((-2.75f32).to_bits())), Some(2));
+        assert_eq!(narrow.truncated(u64::from((-0.0f32).to_bits())), Some(0));
+        assert_eq!(narrow.truncated(u64::from(1.0e-40f32.to_bits())), Some(0));
+        assert_eq!(narrow.truncated(narrow.power_of_two(63)), Some(1 << 63));
+        assert_eq!(narrow.truncated(narrow.power_of_two(64)), None);
+        assert_eq!(narrow.truncated(narrow.infinity()), None);
+        let wide = Format::Binary64;
+        assert_eq!(
+            wide.truncated(wide.power_of_two(64) - 1),
+            Some(u64::MAX - 2047)
+        );
+        assert_eq!(wide.truncated(0x7FF8_0000_0000_0000), None);
+    }
+
+    /// A range of patterns of one sign bounds its magnitudes; one that
+    /// crosses the sign or reaches an infinity bounds nothing.
+    #[test]
+    fn bounds_truncations_of_one_sign() {
+        let narrow = Format::Binary32;
+        let within = |low: f32, high: f32| crate::Bounds {
+            low: u64::from(low.to_bits()),
+            high: Some(u64::from(high.to_bits())),
+        };
+        assert_eq!(
+            narrow.truncated_bounds(within(0.0, 255.0)),
+            Some(crate::Bounds {
+                low: 0,
+                high: Some(255)
+            })
+        );
+        assert_eq!(
+            narrow.truncated_bounds(within(-1.5, -300.25)),
+            Some(crate::Bounds {
+                low: 1,
+                high: Some(300)
+            })
+        );
+        assert_eq!(narrow.truncated_bounds(within(0.0, -1.0)), None);
+        assert_eq!(narrow.truncated_bounds(within(1.0, f32::INFINITY)), None);
+        assert_eq!(
+            narrow.truncated_bounds(within(1.0, 1.0e30)),
+            Some(crate::Bounds { low: 1, high: None })
         );
     }
 }

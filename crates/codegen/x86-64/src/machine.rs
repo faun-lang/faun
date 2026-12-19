@@ -258,12 +258,96 @@ pub enum Packed {
     Shift(faun_machine::ir::Direction, u8),
     Pack,
 }
+/// How many bytes a vector of bytes holds: 16 in an `xmm` register with
+/// SSE2's encodings, which every level has, or 32 in a `ymm` register with
+/// AVX2's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lanes {
+    Sixteen,
+    ThirtyTwo,
+}
+
+impl Lanes {
+    pub(crate) const fn bytes(self) -> i32 {
+        match self {
+            Self::Sixteen => 16,
+            Self::ThirtyTwo => 32,
+        }
+    }
+}
+
+/// An instruction on a vector of bytes. SSE2's forms overwrite their left
+/// operand, so at sixteen lanes `dst` must be `left`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ByteVector {
+    /// Every byte the low byte of the general register `src`.
+    Broadcast {
+        dst: Reg,
+        src: Reg,
+    },
+    /// The bytes at `base`, which is a multiple of the vector's width
+    /// where `aligned` says so.
+    Load {
+        dst: Reg,
+        base: Reg,
+        aligned: bool,
+    },
+    Copy {
+        dst: Reg,
+        src: Reg,
+    },
+    /// Each byte all ones where `left` and `right` are equal, else zero.
+    Equal {
+        dst: Reg,
+        left: Reg,
+        right: Reg,
+    },
+    /// Each byte the larger of `left`'s and `right`'s, unsigned.
+    Max {
+        dst: Reg,
+        left: Reg,
+        right: Reg,
+    },
+    /// The high bit of each byte of `src`, the first lowest, into the
+    /// general register `dst`.
+    MoveMask {
+        dst: Reg,
+        src: Reg,
+    },
+    /// `vzeroupper`, which a routine that wrote a `ymm` register runs
+    /// before it leaves, so that SSE code after it does not wait on the
+    /// upper halves.
+    ZeroUpper,
+}
+
+impl ByteVector {
+    fn has_valid_banks(self, lanes: Lanes) -> bool {
+        match self {
+            Self::Broadcast { dst, src } => dst.is_xmm() && !src.is_xmm(),
+            Self::Load { dst, base, .. } => dst.is_xmm() && !base.is_xmm(),
+            Self::Copy { dst, src } => dst.is_xmm() && src.is_xmm(),
+            Self::Equal { dst, left, right } | Self::Max { dst, left, right } => {
+                dst.is_xmm()
+                    && left.is_xmm()
+                    && right.is_xmm()
+                    && (lanes == Lanes::ThirtyTwo || dst == left)
+            }
+            Self::MoveMask { dst, src } => !dst.is_xmm() && src.is_xmm(),
+            Self::ZeroUpper => lanes == Lanes::ThirtyTwo,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Inst {
     Packed {
         op: Packed,
         dst: Reg,
         src: Reg,
+    },
+    Bytes {
+        op: ByteVector,
+        lanes: Lanes,
     },
     XorSelf {
         dst: Reg,
@@ -449,6 +533,13 @@ pub enum Inst {
         left: Reg,
         right: Option<Reg>,
     },
+    /// `cvttss2si` or `cvttsd2si` into a whole register: the integer part
+    /// of the float in `src`, rounded toward zero.
+    Truncate {
+        dst: Reg,
+        src: Reg,
+        bits: u16,
+    },
     /// `andps`, `orps` or `xorps`, which give the bits the integer operation
     /// would across the whole vector register.
     FloatBits {
@@ -561,6 +652,7 @@ impl Inst {
     )]
     fn has_valid_banks(self) -> bool {
         match self {
+            Self::Bytes { op, lanes } => op.has_valid_banks(lanes),
             Self::Exchange { left, right } => !left.is_xmm() && !right.is_xmm() && left != right,
             Self::Packed {
                 op:
@@ -593,6 +685,9 @@ impl Inst {
             }
             Self::FloatCompare { left, right, bits } => {
                 left.is_xmm() && right.is_xmm() && matches!(bits, 32 | 64)
+            }
+            Self::Truncate { dst, src, bits } => {
+                !dst.is_xmm() && src.is_xmm() && matches!(bits, 32 | 64)
             }
             Self::Float {
                 float,
@@ -970,6 +1065,10 @@ impl Assembler {
         self.push(Inst::Packed { op, dst, src });
     }
 
+    pub fn bytes(&mut self, op: ByteVector, lanes: Lanes) {
+        self.push(Inst::Bytes { op, lanes });
+    }
+
     pub fn mov_imm64(&mut self, dst: Reg, value: u64) {
         self.push(Inst::MoveImmediate64 { dst, value });
     }
@@ -1216,6 +1315,10 @@ impl Assembler {
 
     pub fn float_compare(&mut self, left: Reg, right: Reg, bits: u16) {
         self.push(Inst::FloatCompare { left, right, bits });
+    }
+
+    pub fn truncate(&mut self, bits: u16, dst: Reg, src: Reg) {
+        self.push(Inst::Truncate { dst, src, bits });
     }
 
     pub fn float_bits(&mut self, op: Bitwise, dst: Reg, left: Reg, right: Reg) {
