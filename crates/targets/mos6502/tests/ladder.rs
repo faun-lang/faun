@@ -106,7 +106,7 @@ main!(host) -> (
 
 /// Rung 3: a 16-bit add.
 ///
-/// By hand: 19 cycles and 16 bytes. Faun: 63 and 55, 3 times the cycles and
+/// By hand: 19 cycles and 16 bytes. Faun: 51 and 49, 3 times the cycles and
 /// 3 times the bytes. The main cost: as rung 2, for four elements; one word
 /// is read into a pair and the other added to it where it lies, `adc
 /// (pointer),y`, before the buffer is released, so only the sum is kept
@@ -128,8 +128,8 @@ main!(host) -> (
 ",
         &[0x34, 0x12, 0xF0, 0xED],
         36,
-        63,
-        55,
+        51,
+        49,
     );
 }
 
@@ -361,7 +361,7 @@ main!(host) -> (
 
 /// Rung 12: update a field of a small record.
 ///
-/// By hand: 13 cycles and 12 bytes. Faun: 56 and 53, 4 times the cycles and
+/// By hand: 13 cycles and 12 bytes. Faun: 51 and 49, 4 times the cycles and
 /// 4 times the bytes. The main cost: as rung 2, for four elements; the
 /// difference and one field of the sum are taken where they lie, `sbc
 /// (pointer),y` and `eor (pointer),y`, before the record is released.
@@ -387,8 +387,8 @@ main!(host) -> (
 ",
         &[10, 20, 100, 30],
         88,
-        56,
-        53,
+        51,
+        49,
     );
 }
 

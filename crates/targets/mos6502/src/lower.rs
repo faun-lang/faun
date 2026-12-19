@@ -3174,8 +3174,11 @@ impl Lowering<'_> {
             Binary::Monus if !self.may_borrow(left, right) => Binary::Sub,
             binary => binary,
         };
+        // Where the other operand is a read taken where it lies too, the
+        // operation starts from the left one and applies the right one.
+        let both = matches!(self.deferred[other.index()], Some(Deferred::Fetched(..)));
         left != right
-            && (right == read || binary != Binary::Sub)
+            && (right == read || binary != Binary::Sub || both)
             && matches!(
                 binary,
                 Binary::Add | Binary::Sub | Binary::And | Binary::Or | Binary::Xor
@@ -3184,7 +3187,7 @@ impl Lowering<'_> {
             // A sum that adds whole bytes is its operand, and no
             // instruction is written for it.
             && (binary != Binary::Add || self.added_whole_bytes(left, right, result).is_none())
-            && self.deferred[other.index()].is_none()
+            && (self.deferred[other.index()].is_none() || both)
     }
 
     /// Mark each byte or word read through a pointer that one operation
@@ -5457,6 +5460,12 @@ impl Lowering<'_> {
     /// pass through `A`, then each byte of the other operand into `A` and
     /// the operation on the byte `Y` reaches. A byte read has a zero above.
     fn fetch_into(&mut self, op: Binary, left: ValueId, right: ValueId, result: ValueId) -> bool {
+        if let (Some(Deferred::Fetched(..)), Some(Deferred::Fetched(..))) =
+            (self.deferred[left.index()], self.deferred[right.index()])
+        {
+            self.fetch_both(op, left, right, result);
+            return true;
+        }
         let (other, address, offset, width) =
             match (self.deferred[left.index()], self.deferred[right.index()]) {
                 (_, Some(Deferred::Fetched(address, offset, width))) => {
@@ -5468,6 +5477,100 @@ impl Lowering<'_> {
                 _ => return false,
             };
         let other = self.operand(other, T0);
+        self.fetch_with(op, other, (address, offset, width), result);
+        true
+    }
+
+    /// The pair a read taken where it lies is reached through and its first
+    /// byte's index, when that needs neither `A` nor a step of a loop's
+    /// index: an address in a pair of its own, its bytes in the first page.
+    fn plainly_reached(&self, address: ValueId, offset: Offset, width: Width) -> Option<(u8, u8)> {
+        let Source::Home(home) = self.source[address.index()] else {
+            return None;
+        };
+        let [at, pages] = displacement(offset).to_le_bytes();
+        let last = u8::from(width != Width::Byte);
+        (self.is_wide(address)
+            && self.reached[address.index()].is_none()
+            && pages == 0
+            && at.checked_add(last).is_some())
+        .then_some((home, at))
+    }
+
+    /// Both operands read where they lie: each byte of the left one into
+    /// `A` and the operation on the right one's, `Y` set for each. Where
+    /// either needs `A` to be reached, the left one is read into `T0` first,
+    /// as [`Self::fetch_left_first`] says.
+    fn fetch_both(&mut self, op: Binary, left: ValueId, right: ValueId, result: ValueId) {
+        let fetched = |value: ValueId| match self.deferred[value.index()] {
+            Some(Deferred::Fetched(address, offset, width)) => (address, offset, width),
+            _ => unreachable!("both operands are read where they lie"),
+        };
+        let (left_read, right_read) = (fetched(left), fetched(right));
+        let wide = self.is_wide(result);
+        let plain = |lowering: &Self, (address, offset, width): (ValueId, Offset, Width)| {
+            lowering.plainly_reached(address, offset, width)
+        };
+        let (Some((left_base, left_at)), Some((right_base, right_at))) =
+            (plain(self, left_read), plain(self, right_read))
+        else {
+            self.fetch_left_first(op, left_read, right_read, result);
+            return;
+        };
+        let dest = self.dest(result);
+        let mut mnemonic = None;
+        for byte in 0..if wide { 2u8 } else { 1 } {
+            if byte == 0 || left_read.2 != Width::Byte {
+                self.asm.ldy_imm(left_at + byte);
+                self.asm.lda_ind_y(left_base);
+            } else {
+                self.asm.lda_imm(0);
+            }
+            let applied = *mnemonic.get_or_insert_with(|| self.starting(op));
+            if byte == 0 || right_read.2 != Width::Byte {
+                self.asm.ldy_imm(right_at + byte);
+                self.asm.op_ind_y(applied, right_base);
+            } else {
+                self.accumulate(op, ByteOperand::Imm(0));
+            }
+            self.asm.sta_zp(dest + byte);
+        }
+        self.commit(result, dest);
+    }
+
+    /// Both operands read where they lie, the left one into `T0` first,
+    /// since reaching either may pass through `A`.
+    fn fetch_left_first(
+        &mut self,
+        op: Binary,
+        (address, offset, width): (ValueId, Offset, Width),
+        right_read: (ValueId, Offset, Width),
+        result: ValueId,
+    ) {
+        let base = self.reaching(address, offset);
+        self.asm.lda_ind_y(base);
+        self.asm.sta_zp(T0);
+        if self.is_wide(result) {
+            if width == Width::Byte {
+                self.asm.lda_imm(0);
+            } else {
+                self.asm.iny();
+                self.asm.lda_ind_y(base);
+            }
+            self.asm.sta_zp(T0 + 1);
+        }
+        self.fetch_with(op, Operand::pair(T0), right_read, result);
+    }
+
+    /// The operation on `other`, byte by byte in `A`, and the read taken
+    /// where it lies.
+    fn fetch_with(
+        &mut self,
+        op: Binary,
+        other: Operand,
+        (address, offset, width): (ValueId, Offset, Width),
+        result: ValueId,
+    ) {
         let base = self.reaching(address, offset);
         let dest = self.dest(result);
         self.load(other.byte(0));
@@ -5485,7 +5588,6 @@ impl Lowering<'_> {
             self.asm.sta_zp(dest + 1);
         }
         self.commit(result, dest);
-        true
     }
 
     /// The instruction that applies `op` to a byte, with carry clear for
