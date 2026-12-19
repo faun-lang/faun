@@ -2551,7 +2551,7 @@ fn joined_bytes(stored: Option<u64>) -> Program {
 #[test]
 fn reads_two_joined_bytes_as_a_word() {
     let p = joined_bytes(None);
-    let joined = super::join_loads(&p).expect("a joined read");
+    let joined = super::join_loads(&p, 16).expect("a joined read");
     assert_eq!(returns(&joined), BigUint::from(0x1234_u32));
     let joined = super::prune::prune(&joined);
     let reads: Vec<super::Width> = joined
@@ -2568,7 +2568,74 @@ fn reads_two_joined_bytes_as_a_word() {
 /// two reads.
 #[test]
 fn keeps_bytes_a_store_comes_between() {
-    assert!(super::join_loads(&joined_bytes(Some(0x56))).is_none());
+    assert!(super::join_loads(&joined_bytes(Some(0x56)), 16).is_none());
+}
+
+/// Bytes `0x99, 0x78, 0x56, 0x34, 0x12` read one at a time from `1 + k`
+/// past the table's start, for `k` from `order`, each address worked out on
+/// its own, and joined little-endian in a 64-bit word.
+fn joined_word(order: [u64; 4]) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let table = b.data(&[0x99, 0x78, 0x56, 0x34, 0x12]);
+        let at = b.address_of(table);
+        let start = b.convert(Class::Word, at);
+        let one = b.constant(Class::Word, 1);
+        let mut joined = None;
+        for (k, past) in order.into_iter().enumerate() {
+            let past = b.constant(Class::Word, past);
+            let index = b.binary(Binary::Add, one, past);
+            let address = b.binary(Binary::Add, start, index);
+            let address = b.convert(Class::Address, address);
+            let read = b.load_as(super::Width::Byte, address, super::Offset::Bytes(0), byte);
+            let shifted = if k == 0 {
+                b.convert(Class::Word, read)
+            } else {
+                let by = 8 * u16::try_from(k).expect("a small k");
+                b.shift(Class::Word, super::Direction::Up, read, by)
+            };
+            joined = Some(joined.map_or(shifted, |joined| b.binary(Binary::Or, joined, shifted)));
+        }
+        b.ret(&[joined.expect("four bytes")]);
+    });
+    p.bind_word(super::WordWidth::new(64))
+        .expect("an unbound word");
+    p
+}
+
+/// The widths of the reads left in `p`'s entry.
+fn reads(p: &Program) -> Vec<super::Width> {
+    p.walk(p.function(p.entry()).body().expect("a body"))
+        .filter_map(|(op, _)| match *op {
+            Op::Load { width, .. } => Some(width),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Four bytes read through addresses summed apart, each one past the last,
+/// are one 32-bit read where the target reads one.
+#[test]
+fn reads_four_adjacent_bytes_as_a_word() {
+    let p = joined_word([0, 1, 2, 3]);
+    assert_eq!(returns(&p), BigUint::from(0x1234_5678_u32));
+    let joined = super::join_loads(&p, 64).expect("a joined read");
+    assert_eq!(returns(&joined), returns(&p));
+    assert_eq!(reads(&super::prune::prune(&joined)), [super::Width::Bits32]);
+    let halves = super::join_loads(&p, 16).expect("a joined read");
+    assert_eq!(returns(&halves), returns(&p));
+    assert_eq!(reads(&super::prune::prune(&halves)).len(), 3);
+}
+
+/// Bytes read out of order are not the word at the first.
+#[test]
+fn keeps_bytes_read_out_of_order() {
+    let p = joined_word([0, 1, 3, 2]);
+    assert_eq!(returns(&p), BigUint::from(0x3412_5678_u32));
+    let joined = super::join_loads(&p, 64).map_or(p, |joined| super::prune::prune(&joined));
+    assert_eq!(returns(&joined), BigUint::from(0x3412_5678_u32));
+    assert!(!reads(&joined).contains(&super::Width::Bits32));
 }
 
 /// Two bytes read from a table, the table released, and the bytes then

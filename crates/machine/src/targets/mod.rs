@@ -96,6 +96,9 @@ pub struct Tuning {
     /// Division is a routine rather than an instruction, so a number below
     /// twice a constant divisor is divided by one comparison and subtraction.
     pub software_division: bool,
+    /// Widest word, in bits, read at any byte that is cheaper than joining
+    /// the bytes read one by one, little-endian. Zero joins none.
+    pub joined_reads: u16,
 }
 
 /// How to name and mark an image on disk.

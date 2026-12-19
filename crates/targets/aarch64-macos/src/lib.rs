@@ -72,6 +72,7 @@ impl Target for Aarch64Macos {
             reuse_quotient: true,
             constant_division_bits: WORD_BITS,
             software_division: false,
+            joined_reads: 0,
         }
     }
 
