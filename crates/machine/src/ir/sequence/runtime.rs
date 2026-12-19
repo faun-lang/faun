@@ -138,6 +138,80 @@ impl Runtime {
         );
     }
 
+    /// [`Self::claim_slots`] for the one slot before a sequence, which
+    /// starts at `slot + 1`. A slot a shorter sequence left counted, as
+    /// taking a tail leaves its head, gives up what it holds where it lies,
+    /// without walking a span.
+    fn claim_slot_before(
+        self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        walkers: Walkers,
+        object: ValueId,
+        slot: ValueId,
+    ) {
+        let one = number(b, 1);
+        let start = b.binary(Binary::Add, slot, one);
+        let low = b.load(Width::Word, object, Offset::Words(LOW));
+        let adjoining = b.compare(Relation::Equal, start, low);
+        b.if_(
+            adjoining,
+            &[],
+            |b| {
+                b.store(Width::Word, object, Offset::Words(LOW), slot);
+                b.yield_(&[]);
+            },
+            |b| {
+                self.give_slot(b, element, walkers, object, (slot, low));
+                b.yield_(&[]);
+            },
+        );
+    }
+
+    /// Give up what `slot` of `object` holds where it is counted, and
+    /// otherwise count it from now on. `low` is where the counted slots
+    /// start.
+    fn give_slot(
+        self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        walkers: Walkers,
+        object: ValueId,
+        (slot, low): (ValueId, ValueId),
+    ) {
+        let below = b.compare(Relation::Less, slot, low);
+        let counted = b.if_(
+            below,
+            &[Class::Word],
+            |b| {
+                let zero = number(b, 0);
+                b.yield_(&[zero]);
+            },
+            |b| {
+                let high = b.load(Width::Word, object, Offset::Words(HIGH));
+                let inside = b.compare(Relation::Less, slot, high);
+                b.yield_(&[inside]);
+            },
+        )[0];
+        b.if_(
+            counted,
+            &[],
+            |b| {
+                let header = element.form.header(element.packed);
+                let stride = number(b, element.form.step(element.packed));
+                let place = element_at(b, object, header, stride, slot, self.word_bits);
+                give_leaves(b, self.claims, element, place);
+                b.yield_(&[]);
+            },
+            |b| {
+                let one = number(b, 1);
+                let to = b.binary(Binary::Add, slot, one);
+                b.call(walkers.stale, &[object, slot, to]);
+                b.yield_(&[]);
+            },
+        );
+    }
+
     /// A buffer of `layout` with room for `capacity` elements. Scalar
     /// layouts can use a fixed slot before asking the arena to grow.
     pub(super) fn destination(
@@ -881,6 +955,7 @@ pub(super) fn define_reserve(
     program: &mut Program,
     id: FunctionId,
     layout: ElementLayout<'_>,
+    runtime: Runtime,
     grow: FunctionId,
 ) {
     program.define(id, |b, args| {
@@ -900,7 +975,7 @@ pub(super) fn define_reserve(
                 // sequence.
                 if let Some(walkers) = layout.walkers {
                     let slot = b.binary(Binary::Sub, start, one);
-                    Runtime::claim_slots(b, walkers, object, Span::new(slot, start), End::First);
+                    runtime.claim_slot_before(b, layout.element, walkers, object, slot);
                 }
                 b.yield_(&[object]);
             },
@@ -1227,18 +1302,31 @@ fn each_claim(
         let more = b.compare(Relation::Less, at, to);
         b.exit_unless(more, |b| b.break_(&[]));
         let element = place(b, at);
-        for ((offset, kind), last) in layout.claims() {
-            let at = Offset::Bytes(i32::try_from(offset).expect("checked object layout"));
-            let value = b.load(Width::Word, element, at);
-            match action {
-                ClaimAction::Release => claims.release(b, kind, value, last),
-                ClaimAction::Retain => claims.retain(b, kind, value, last.code),
+        match action {
+            ClaimAction::Release => give_leaves(b, claims, layout, element),
+            ClaimAction::Retain => {
+                for ((offset, kind), last) in layout.claims() {
+                    let value = b.load(Width::Word, element, leaf_offset(offset));
+                    claims.retain(b, kind, value, last.code);
+                }
             }
         }
         let one = number(b, 1);
         let next = b.binary(Binary::Add, at, one);
         b.continue_(&[next]);
     });
+}
+
+/// Give up the claims the element at `element` holds.
+fn give_leaves(b: &mut Builder<'_>, claims: Claims, layout: Element<'_>, element: ValueId) {
+    for ((offset, kind), last) in layout.claims() {
+        let value = b.load(Width::Word, element, leaf_offset(offset));
+        claims.release(b, kind, value, last);
+    }
+}
+
+fn leaf_offset(offset: u64) -> Offset {
+    Offset::Bytes(i32::try_from(offset).expect("checked object layout"))
 }
 
 /// The routines that take claims to what the elements of one layout hold.

@@ -235,3 +235,52 @@ fn buffers_grown_where_they_lie_keep_the_heap_whole() {
         );
     }
 }
+
+const REPLACED_HEADS: &str = r"
+    import std {Succ}
+
+    # The list with its first element given up and `next` put in its place.
+    replaced : (List(Nat), Nat) -> List(Nat)
+    replaced([], next) -> [next]
+    replaced([_, *rest], next) -> [next, *rest]
+
+    rounds : (Nat, Nat, List(Nat)) -> List(Nat)
+    rounds(0, _, list) -> list
+    rounds(Succ(left), next, list) -> rounds(left, next + 1, replaced(list, next))
+
+    main!(host) -> (
+      big = 1180591620717411303424 * host.args!().len()
+      list = rounds(400, big, List.range(5).map(|at| big + at))
+      host.println!(list.fold(0, |sum, each| sum + each).inspect())
+      host.exit!(0)
+    )
+";
+
+/// A list whose first element is taken off and another put in front, as a
+/// stack's top is replaced, gives up the claim of the element taken off
+/// where the new one is written, without a call. A leaked claim would fill
+/// the 6502's heap, and one given up twice would change the sum.
+#[test]
+fn replaced_heads_give_up_their_claims_where_they_lie() {
+    let package = Package::new("replaced-heads", REPLACED_HEADS);
+    let big: u128 = 1 << 70;
+    let expected = (big + 399 + (1..5).map(|at| big + at).sum::<u128>()).to_string();
+    let called = crate::support::run_counting_calls(&package.entry(), &[]);
+    assert_eq!(
+        (called.status, called.written.trim()),
+        (0, expected.as_str())
+    );
+    assert_eq!(called.calls_to("seq.stale"), 0, "{called:?}");
+    for target in MACHINES {
+        let Ran {
+            status,
+            stdout,
+            stderr,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(
+            (status, stdout.trim()),
+            (Some(0), expected.as_str()),
+            "{target}: {stderr}"
+        );
+    }
+}

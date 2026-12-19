@@ -1917,7 +1917,7 @@ fn define_growth(
     match (layout.element.form, growth) {
         (ListForm::Slice, Growth::Push) => {
             let id = program.declare(&format!("seq.reserve.{n}"), &[A, W, W], &[A]);
-            define_reserve(program, id, layout, grow);
+            define_reserve(program, id, layout, runtime, grow);
             id
         }
         (ListForm::Slice, Growth::Prepend) => {
