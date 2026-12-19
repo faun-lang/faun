@@ -144,6 +144,24 @@ pub(super) fn inline_loops(program: &mut Program) {
     }
 }
 
+/// See [`super::inline::matched_callees`].
+pub(super) fn inline_matched(program: &mut Program) {
+    let (only, callers) = super::inline::matched_callees(program);
+    if callers.is_empty() {
+        return;
+    }
+    let Some(inlining) = Inlining::new(program, InlineLimits::for_program(program)) else {
+        return;
+    };
+    rewrite(
+        program,
+        Some(inlining.restricted(only)),
+        Rules::Inline,
+        FoldLimits::default(),
+        Some(&callers),
+    );
+}
+
 pub(super) fn reinline(program: &mut Program, changed: &[FnId]) {
     if changed.is_empty() {
         return;

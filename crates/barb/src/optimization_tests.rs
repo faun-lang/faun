@@ -1610,3 +1610,71 @@ fn moves_a_single_use_helper_into_a_loop_within_budget() {
         assert!(policy.callee(&p, helper, 0).is_none());
     }
 }
+
+/// A small definition whose result a caller matches is copied there
+/// whatever the caller has spent; a recursive one, and one whose result
+/// nobody matches, stay calls.
+#[test]
+fn inlines_a_small_callee_whose_result_is_matched() {
+    let (mut p, ty, _, _) = super::tests::types();
+    let choice = p.declare_type("Choice");
+    p.define_type(choice, &[constructor("Yes", &[ty]), constructor("No", &[])]);
+    let (yes, no) = (p.ctor_at(choice, 0), p.ctor_at(choice, 1));
+    let pick = |p: &mut Program, name: &str| {
+        let id = p.declare(name, &[ty], choice);
+        p.define(id, |b, args| {
+            b.match_(args[0], ty, |b, _, fields| {
+                if fields.is_empty() {
+                    b.con(no, &[])
+                } else {
+                    b.con(yes, fields)
+                }
+            })
+        });
+        id
+    };
+    let matched = pick(&mut p, "matched");
+    let returned = pick(&mut p, "returned");
+    let deep = p.declare("deep", &[ty], choice);
+    p.define(deep, |b, args| {
+        b.match_(args[0], ty, |b, _, fields| {
+            if fields.is_empty() {
+                b.con(no, &[])
+            } else {
+                b.call(deep, fields)
+            }
+        })
+    });
+    let test = p.declare("test", &[ty], ty);
+    p.define(test, |b, args| {
+        let n = args[0];
+        let first = b.call(matched, &[n]);
+        let first = b.match_(first, choice, |_, _, fields| {
+            fields.first().copied().unwrap_or(n)
+        });
+        let second = b.call(deep, &[first]);
+        b.match_(second, choice, |_, _, fields| {
+            fields.first().copied().unwrap_or(n)
+        })
+    });
+    let other = p.declare("other", &[ty], choice);
+    p.define(other, |b, args| b.call(returned, args));
+    p.set_entry(test);
+    super::normalize::inline_matched(&mut p);
+    let body = |p: &Program, id| p.function(id).body().unwrap();
+    assert!(
+        !super::walk::calls(&p, body(&p, test), matched),
+        "{}",
+        p.render()
+    );
+    assert!(
+        super::walk::calls(&p, body(&p, test), deep),
+        "{}",
+        p.render()
+    );
+    assert!(
+        super::walk::calls(&p, body(&p, other), returned),
+        "{}",
+        p.render()
+    );
+}

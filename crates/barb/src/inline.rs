@@ -54,6 +54,9 @@ pub(super) struct Inlining {
     limits: InlineLimits,
     function_left: usize,
     total_left: usize,
+    /// Where set, the only callees expanded, whatever their caller has
+    /// spent: see [`matched_callees`].
+    only: Option<Vec<bool>>,
 }
 
 impl Inlining {
@@ -77,7 +80,14 @@ impl Inlining {
             limits,
             function_left: 0,
             total_left: limits.total,
+            only: None,
         })
+    }
+
+    /// Expand only the callees `only` marks.
+    pub(super) fn restricted(mut self, only: Vec<bool>) -> Self {
+        self.only = Some(only);
+        self
     }
 
     pub(super) fn loop_callers(&self) -> Vec<FnId> {
@@ -115,6 +125,13 @@ impl Inlining {
             return program.function(called).body();
         }
         let cost = self.costs[called.index()];
+        if let Some(only) = &self.only {
+            if !only[called.index()] || cost > self.total_left {
+                return None;
+            }
+            self.total_left -= cost;
+            return program.function(called).body();
+        }
         if (cost > self.limits.max_callee && matches!(movement, Move::No))
             || (cost > self.function_left
                 && cost > self.limits.small_callee + field_allowance(program, called))
@@ -220,6 +237,75 @@ pub(super) fn cost(program: &Program, body: Body) -> usize {
         }
     }
     cost
+}
+
+/// The most a definition may cost to be copied where its caller takes its
+/// result apart at once: a dozen tests and constructions.
+const MATCHED_CALLEE: usize = 64;
+
+/// Definitions whose result some caller matches as soon as it is bound,
+/// small enough to copy there whatever the caller has spent, and the
+/// callers. Specialization has removed what they no longer read, so a
+/// definition too big for the caller's budget before may now be small; and
+/// copied, the caller's match reads the constructor each of its arms
+/// builds, so neither the result nor the match is left.
+///
+/// A recursive definition, or one answering a type of one constructor,
+/// which a match does not choose between, is not one.
+pub(super) fn matched_callees(program: &Program) -> (Vec<bool>, Vec<FnId>) {
+    let breakers = super::calls::breakers(program);
+    let callee = |called: FnId| {
+        let function = program.function(called);
+        !breakers[called.index()]
+            && program.ctors(function.result).len() >= 2
+            && function
+                .body()
+                .is_some_and(|body| cost(program, body) <= MATCHED_CALLEE)
+    };
+    let mut only = vec![false; program.functions().len()];
+    let mut callers = Vec::new();
+    for at in 0..program.functions().len() {
+        let id = FnId::at(at);
+        let Some(body) = program.function(id).body() else {
+            continue;
+        };
+        let before = callers.len();
+        matched_calls(program, body, program.params(id).len(), &mut |called| {
+            if callee(called) {
+                only[called.index()] = true;
+                if callers.len() == before {
+                    callers.push(id);
+                }
+            }
+        });
+    }
+    (only, callers)
+}
+
+/// Each definition called in `body` whose result a later expression of the
+/// body matches; `base` is the level of the body's first binding.
+fn matched_calls(program: &Program, body: Body, base: usize, found: &mut impl FnMut(FnId)) {
+    let exprs: Vec<_> = program
+        .bindings(body.bindings)
+        .iter()
+        .copied()
+        .chain([body.tail])
+        .collect();
+    for (at, &expr) in exprs.iter().enumerate() {
+        if let Expr::Call(called, _) = program.expr(expr)
+            && exprs[at + 1..].iter().any(|&later| {
+                matches!(program.expr(later), Expr::Match(on, _) if on.0.index() == base + at)
+            })
+        {
+            found(called);
+        }
+        if let Expr::Match(_, arms) = program.expr(expr) {
+            for arm in program.arms(arms) {
+                let fields = program.fields(arm.ctor).len();
+                matched_calls(program, arm.body, base + at + fields, found);
+            }
+        }
+    }
 }
 
 /// Combining products can cost more in argument and result transfers
