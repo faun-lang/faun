@@ -1,4 +1,5 @@
-//! Delay arithmetic and its loads read by only one arm until that arm runs.
+//! Delay arithmetic and its loads read by only one arm until that arm runs,
+//! however deep the arm, but never into a loop, which would run it again.
 //! After lowering, fields of one product can have different readers.
 
 use super::{Op, Program, Range, RegionId, ValueId};
@@ -16,22 +17,29 @@ struct Plan {
     reads: Vec<Reads>,
     prefix: Vec<Vec<usize>>,
     moved: Vec<bool>,
+    /// Loop bodies, which hold what they read but take nothing delayed.
+    loops: Vec<bool>,
 }
 
+/// How many branches deep an instruction is delayed at most: each round
+/// moves it into the outermost arm that reads it.
+const ROUNDS: usize = 4;
+
 pub(super) fn sink(p: &mut Program) {
-    if !p.ops.iter().any(|op| matches!(op, Op::Float { .. })) {
-        return;
-    }
-    let mut plan = Plan {
-        parents: vec![None; p.regions.len()],
-        reads: vec![Reads::None; p.values_count()],
-        prefix: vec![vec![]; p.regions.len()],
-        moved: vec![false; p.ops.len()],
-    };
-    for body in p.bodies() {
-        plan.visit(p, body);
-    }
-    if plan.moved.contains(&true) {
+    for _ in 0..ROUNDS {
+        let mut plan = Plan {
+            parents: vec![None; p.regions.len()],
+            reads: vec![Reads::None; p.values_count()],
+            prefix: vec![vec![]; p.regions.len()],
+            moved: vec![false; p.ops.len()],
+            loops: vec![false; p.regions.len()],
+        };
+        for body in p.bodies() {
+            plan.visit(p, body);
+        }
+        if !plan.moved.contains(&true) {
+            return;
+        }
         plan.apply(p);
     }
 }
@@ -52,13 +60,32 @@ fn keeps_memory(p: &Program, op: Op) -> bool {
 }
 
 impl Plan {
+    /// Note that `region` reads `value`. Reads in different arms are one
+    /// read in the innermost region holding both, where branches nest.
     fn read(&mut self, value: ValueId, region: RegionId) {
-        let slot = &mut self.reads[value.index()];
-        *slot = match *slot {
+        let slot = self.reads[value.index()];
+        self.reads[value.index()] = match slot {
             Reads::None => Reads::One(region),
             Reads::One(r) if r == region => Reads::One(r),
-            _ => Reads::Many,
+            Reads::One(r) => self.holding_both(r, region).map_or(Reads::Many, Reads::One),
+            Reads::Many => Reads::Many,
         }
+    }
+
+    fn ancestors(&self, region: RegionId) -> impl Iterator<Item = RegionId> + '_ {
+        std::iter::successors(Some(region), |&r| self.parents[r.index()].map(|(p, _)| p))
+    }
+
+    fn holding_both(&self, a: RegionId, b: RegionId) -> Option<RegionId> {
+        self.ancestors(a)
+            .find(|&r| self.ancestors(b).any(|other| other == r))
+    }
+
+    /// The arm of a branch in `id` that holds `region`, where one does.
+    fn arm_within(&self, id: RegionId, region: RegionId) -> Option<RegionId> {
+        self.ancestors(region)
+            .find(|&r| self.parents[r.index()].is_some_and(|(p, _)| p == id))
+            .filter(|&r| !self.loops[r.index()])
     }
 
     fn destination(
@@ -71,13 +98,10 @@ impl Plan {
         let [result] = p.values(p.results[at]) else {
             return None;
         };
-        // A fit proof is transparent to the arithmetic it describes.
-        if matches!(p.ops[at], Op::Convert { .. }) && !p.fitted.contains(result) {
-            return None;
-        }
-        let Reads::One(arm) = self.reads[result.index()] else {
+        let Reads::One(reader) = self.reads[result.index()] else {
             return None;
         };
+        let arm = self.arm_within(id, reader)?;
         let (parent, branch) = self.parents[arm.index()]?;
         if parent != id
             || matches!(p.ops[at], Op::Load { .. })
@@ -108,13 +132,14 @@ impl Plan {
                     else_region,
                     ..
                 } => {
-                    for child in [then_region, else_region] {
-                        self.parents[child.index()] = Some((id, at));
-                        self.visit(p, child);
-                    }
+                    self.visit_child(p, (id, at), then_region);
+                    self.visit_child(p, (id, at), else_region);
                 }
-                Op::Loop { body, .. } => self.visit(p, body),
-                Op::Float { .. } | Op::Load { .. } | Op::Convert { .. } => {
+                Op::Loop { body, .. } => {
+                    self.loops[body.index()] = true;
+                    self.visit_child(p, (id, at), body);
+                }
+                Op::Float { .. } | Op::Load { .. } | Op::Convert { .. } | Op::Shift { .. } => {
                     if let Some(arm) = self.destination(p, id, at, barrier) {
                         self.moved[at] = true;
                         self.prefix[arm.index()].push(at);
@@ -127,6 +152,11 @@ impl Plan {
                 self.read(value, here);
             }
         }
+    }
+
+    fn visit_child(&mut self, p: &Program, parent: (RegionId, usize), child: RegionId) {
+        self.parents[child.index()] = Some(parent);
+        self.visit(p, child);
     }
 
     fn apply(self, p: &mut Program) {
@@ -149,7 +179,7 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Class, test_support::returned, validate};
+    use crate::ir::{Binary, Class, Direction, test_support::returned, validate};
     use barb::float::{Float, Format, Operation};
 
     #[test]
@@ -230,5 +260,79 @@ mod tests {
                 overwrite
             );
         }
+    }
+
+    /// A program reading one shift in an arm's arm and another in a loop in
+    /// the other arm.
+    fn nested_and_looped_shifts() -> (Program, crate::ir::FunctionId) {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let one = b.constant(Class::Word, 1);
+            let word = b.constant(Class::Word, 0xff00);
+            let nested = b.shift(Class::Word, Direction::Down, word, 8);
+            let looped = b.shift(Class::Word, Direction::Down, word, 4);
+            let result = b.if_(
+                one,
+                &[Class::Word],
+                |b| {
+                    let inner = b.if_(
+                        one,
+                        &[Class::Word],
+                        |b| b.yield_(&[nested]),
+                        |b| b.yield_(&[one]),
+                    );
+                    b.yield_(&inner);
+                },
+                |b| {
+                    let counted = b.loop_(&[one], &[Class::Word], |b, state| {
+                        let sum = b.binary(Binary::Add, state[0], looped);
+                        b.break_(&[sum]);
+                    });
+                    b.yield_(&counted);
+                },
+            );
+            b.ret(&result);
+        });
+        (p, main)
+    }
+
+    /// The arms of the first branch in `region`.
+    fn arms(p: &Program, region: RegionId) -> (RegionId, RegionId) {
+        p.ops(region)
+            .iter()
+            .find_map(|op| match *op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => Some((then_region, else_region)),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    /// A shift read in an arm's arm moves to the arm that reads it, a level
+    /// a round, and one a loop reads moves to the arm holding the loop but
+    /// not into the loop.
+    #[test]
+    fn delays_shifts_into_nested_arms_but_never_into_a_loop() {
+        let (mut p, main) = nested_and_looped_shifts();
+        let expected = returned(&p, main);
+        sink(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(returned(&p, main), expected);
+        let shifts = |region| {
+            p.ops(region)
+                .iter()
+                .filter(|op| matches!(op, Op::Shift { .. }))
+                .count()
+        };
+        let body = p.function(main).body().unwrap();
+        let (then_region, else_region) = arms(&p, body);
+        let (innermost, _) = arms(&p, then_region);
+        assert_eq!(
+            [body, then_region, innermost, else_region].map(shifts),
+            [0, 0, 1, 1]
+        );
     }
 }
