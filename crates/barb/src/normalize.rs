@@ -314,7 +314,7 @@ fn order(program: &Program, rules: Rules, only: Option<&[FnId]>) -> Vec<FnId> {
 }
 
 type CallRule<'a> = Rule<Rewrite<'a>, Scope, Called, Atom>;
-fn call_rules<'a>() -> [CallRule<'a>; 10] {
+fn call_rules<'a>() -> [CallRule<'a>; 11] {
     const fn always(_: &Rewrite<'_>) -> bool {
         true
     }
@@ -333,6 +333,7 @@ fn call_rules<'a>() -> [CallRule<'a>; 10] {
         Rule::new(always, Rewrite::inlined),
         Rule::new(always, Rewrite::shared_call),
         Rule::new(algebra, Rewrite::chained),
+        Rule::new(algebra, Rewrite::offset),
         Rule::new(algebra, Rewrite::associated),
         Rule::new(algebra, Rewrite::reduced),
     ]
@@ -1031,6 +1032,39 @@ impl Rewrite<'_> {
         let combine = if op == Monus { Add } else { Mul };
         let combined = self.calculate(combine, called, inner_constant, outer, scope)?;
         Some(Again(Called(called, vec![dynamic, combined])))
+    }
+
+    /// `(x + a) monus b` is `x + (a - b)` where `a` is at least `b`, since
+    /// the sum is then never below what is taken, and `x monus (b - a)`
+    /// where it is less, which stops at zero exactly where the sum would.
+    fn offset(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
+        let (called, args) = site.parts();
+        let (Monus, &[sum, by]) = (self.op(called)?, args) else {
+            return None;
+        };
+        let BinaryCall {
+            callee: add,
+            operation: Add,
+            operands: [left, right],
+        } = self.op_call(scope, sum)?
+        else {
+            return None;
+        };
+        let ConstantOperand {
+            dynamic, constant, ..
+        } = self.one_constant(scope, left, right)?;
+        let result = self.program.function(called).result;
+        if self.program.function(add).result != result {
+            return None;
+        }
+        let (added, taken) = (self.number(scope, constant)?, self.number(scope, by)?);
+        Some(Again(if added >= taken {
+            let rest = self.calculate(Monus, called, constant, by, scope)?;
+            Called(add, vec![dynamic, rest])
+        } else {
+            let rest = self.calculate(Monus, called, by, constant, scope)?;
+            Called(called, vec![dynamic, rest])
+        }))
     }
 
     /// Recognition proves both nested calls are pure and total, so combining
