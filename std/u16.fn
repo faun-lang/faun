@@ -235,18 +235,21 @@ U16 : Nat.(
   # Parses decimal digits, or returns `Err(Malformed)` when a byte isn't a digit
   # and `Err(TooBig)` when the number is above 65535.
   #
-  # No bytes give `Err(Malformed)`, and so does a byte other than a digit even
-  # past the bound. Leading zeros are read, and a sign is not. It is the checked
+  # One `+` before the digits is read. No digits give `Err(Malformed)`, and so
+  # does a byte other than a digit even past the bound. Leading zeros are read,
+  # and a `-` is not. It is the checked
   # parse, as `from_nat` is the checked narrowing, so a number too large is
   # rejected rather than wrapped. It undoes `inspect` followed by `to_utf8`.
   # See also `from_str`.
   from_utf8 : List(U8) -> Result(U16, [Malformed, TooBig])
-  from_utf8([]) -> Err(Malformed)
-  from_utf8(bytes) if bytes.len() < 5 then u16_digits(bytes, zero)
-  from_utf8(bytes) -> u16_checked(bytes, zero)
+  from_utf8(['+', *digits]) -> u16_unsigned(digits)
+  from_utf8(digits) -> u16_unsigned(digits)
   expect U16.from_utf8("65535".to_utf8()) == Ok(65535)
   expect U16.from_utf8("65536".to_utf8()) == Err(TooBig)
   expect U16.from_utf8([]) == Err(Malformed)
+  expect U16.from_utf8("+65535".to_utf8()) == Ok(65535)
+  expect U16.from_utf8("+".to_utf8()) == Err(Malformed)
+  expect U16.from_utf8("++1".to_utf8()) == Err(Malformed)
   expect U16.from_utf8("1x".to_utf8()) == Err(Malformed)
   expect U16.from_utf8("0".to_utf8()) == Ok(0)
   expect U16.from_utf8("9999".to_utf8()) == Ok(9999)
@@ -265,6 +268,8 @@ U16 : Nat.(
   expect [0, 1, 65535].all(|value| U16.from_utf8(value.inspect().to_utf8()) == Ok(value))
   expect U16.from_str("65535") == Ok(65535)
   expect U16.from_str("65536") == Err(TooBig)
+  expect U16.from_str("+7") == Ok(7)
+  expect U16.from_str("+-1") == Err(Malformed)
   expect U16.from_str("-1") == Err(Malformed)
 
   # Raises the word to a power, wrapping modulo 2^16.
@@ -322,6 +327,12 @@ U16 : Nat.(
   hash_into : (U16, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(U64.wrap(to_nat(a)))
 )
+
+# The digits after any sign: at least one, and nothing else.
+u16_unsigned : List(U8) -> Result(U16, [Malformed, TooBig])
+u16_unsigned([]) -> Err(Malformed)
+u16_unsigned(digits) if digits.len() < 5 then u16_digits(digits, U16.zero)
+u16_unsigned(digits) -> u16_checked(digits, U16.zero)
 
 # Digits too few to pass the word's top, so no step can carry out of it.
 u16_digits : (List(U8), U16) -> Result(U16, [Malformed, TooBig])
