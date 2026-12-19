@@ -1328,6 +1328,17 @@ impl<H: Host> Machine<'_, H> {
                     .collect::<Result<Vec<_>, _>>()?;
                 Number::from(float.calculate(&patterns))
             }
+            Op::Truncate { format, value } => {
+                let pattern = self
+                    .value(value)?
+                    .small()
+                    .ok_or_else(|| invalid("a truncated pattern"))?;
+                let whole = format
+                    .truncated(pattern)
+                    .filter(|&whole| pattern < format.sign() && whole < 1 << 63)
+                    .ok_or_else(|| invalid("a pattern whose integer part fits a signed word"))?;
+                Number::from(whole)
+            }
             Op::Count { count, value } => {
                 let value = self
                     .value(value)?

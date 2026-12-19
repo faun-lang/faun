@@ -1,6 +1,7 @@
 use super::{
-    Binary, BufferSlice, CallSite, Callee, Carried, Class, Fact, Known, Locals, LoweredValue,
-    Lowering, PrependOrder, Relation, ReturnValue, ValueId, below, bits_counted, met, width,
+    Binary, BufferSlice, CallSite, Callee, Carried, Class, Fact, FunctionId, Known, Locals,
+    LoweredValue, Lowering, PrependOrder, Relation, ReturnValue, ValueId, below, bits_counted, met,
+    width,
 };
 use crate::ir::Builder;
 
@@ -237,6 +238,11 @@ impl Lowering<'_> {
                             }
                         });
                 let result = super::fused::fused(b, float, &args, fallback, split);
+                return ReturnValue::Value(LoweredValue::One(result));
+            }
+            &Callee::Truncation { format, fallback } => {
+                let args = self.call_arguments(function, arguments, locals);
+                let result = truncation(b, format, args[0], fallback, self.width(expr));
                 return ReturnValue::Value(LoweredValue::One(result));
             }
             &Callee::WideFloat(routine) => {
@@ -1245,4 +1251,38 @@ fn converted_tag(
         },
     )[0];
     met(b, tag, class)
+}
+
+/// The magnitude of the integer part of `pattern`, a pattern of `format`:
+/// the instruction's where that is below 2^63, which leaves out every
+/// infinity and NaN, and otherwise what the definition `fallback` answers.
+fn truncation(
+    b: &mut Builder,
+    format: barb::float::Format,
+    pattern: ValueId,
+    fallback: FunctionId,
+    class: Class,
+) -> ValueId {
+    let bits = Class::fixed(format.bits());
+    let pattern = met(b, pattern, bits);
+    let sign = b.constant(bits, format.sign() - 1);
+    let magnitude = b.binary(Binary::And, pattern, sign);
+    let limit = b.constant(bits, format.power_of_two(63));
+    let small = b.compare(Relation::Less, magnitude, limit);
+    b.if_(
+        small,
+        &[class],
+        |b| {
+            let whole = b.truncate(format, magnitude);
+            let whole = met(b, whole, class);
+            b.yield_(&[whole]);
+        },
+        |b| {
+            let required = b.parameter_classes(fallback)[0];
+            let pattern = met(b, pattern, required);
+            let whole = b.call(fallback, &[pattern])[0];
+            let whole = met(b, whole, class);
+            b.yield_(&[whole]);
+        },
+    )[0]
 }

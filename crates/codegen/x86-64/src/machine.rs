@@ -533,6 +533,13 @@ pub enum Inst {
         left: Reg,
         right: Option<Reg>,
     },
+    /// `cvttss2si` or `cvttsd2si` into a whole register: the integer part
+    /// of the float in `src`, rounded toward zero.
+    Truncate {
+        dst: Reg,
+        src: Reg,
+        bits: u16,
+    },
     /// `andps`, `orps` or `xorps`, which give the bits the integer operation
     /// would across the whole vector register.
     FloatBits {
@@ -678,6 +685,9 @@ impl Inst {
             }
             Self::FloatCompare { left, right, bits } => {
                 left.is_xmm() && right.is_xmm() && matches!(bits, 32 | 64)
+            }
+            Self::Truncate { dst, src, bits } => {
+                !dst.is_xmm() && src.is_xmm() && matches!(bits, 32 | 64)
             }
             Self::Float {
                 float,
@@ -1305,6 +1315,10 @@ impl Assembler {
 
     pub fn float_compare(&mut self, left: Reg, right: Reg, bits: u16) {
         self.push(Inst::FloatCompare { left, right, bits });
+    }
+
+    pub fn truncate(&mut self, bits: u16, dst: Reg, src: Reg) {
+        self.push(Inst::Truncate { dst, src, bits });
     }
 
     pub fn float_bits(&mut self, op: Bitwise, dst: Reg, left: Reg, right: Reg) {
