@@ -407,6 +407,9 @@ struct OpenIf {
 struct OpenLoop {
     params: Vec<ValueId>,
     head: super::asm::Label,
+    /// The number `Y` holds at the head, loaded before the loop, where
+    /// every byte the body reaches through a pointer is that far past it.
+    y: Option<u8>,
     results: Vec<ValueId>,
     end: super::asm::Label,
 }
@@ -4334,28 +4337,29 @@ impl Lowering<'_> {
         let kept = self.keep_slots(body);
         self.base_pairs(body);
         self.transfer(initial, params);
-        // A narrowed count has its next value computed in both bytes of its
-        // pair, so the high byte starts at zero.
-        for &param in params {
-            if let (true, Source::Home(home)) = (
-                self.narrowed_counts[param.index()],
-                self.source[param.index()],
-            ) {
-                self.asm.copy_byte(ByteOperand::Imm(0), home + 1);
-            }
-        }
+        self.clear_narrowed_highs(params);
         let order = self.order(body, params);
+        let test = self.find_loop_test(body, &order);
+        let y = if test.is_none() {
+            self.held_y(body)
+        } else {
+            None
+        };
+        if let Some(at) = y {
+            self.asm.ldy_imm(at);
+        }
         let open = OpenLoop {
             params: params.to_vec(),
             head,
+            y,
             results: results.to_vec(),
             end,
         };
-        if let Some(test) = self.find_loop_test(body, &order) {
+        if let Some(test) = test {
             self.loops.push(open);
             self.loop_entered_at_test(body, &order, test, head);
         } else {
-            self.asm.bind_reentered(head);
+            self.asm.bind_reentered_holding(head, y);
             self.loops.push(open);
             self.region(body);
         }
@@ -4365,6 +4369,93 @@ impl Lowering<'_> {
             for value in values {
                 self.source[value.index()] = Source::Slot(slot);
             }
+        }
+    }
+
+    /// A narrowed count has its next value computed in both bytes of its
+    /// pair, so the high byte starts at zero.
+    fn clear_narrowed_highs(&mut self, params: &[ValueId]) {
+        for &param in params {
+            if let (true, Source::Home(home)) = (
+                self.narrowed_counts[param.index()],
+                self.source[param.index()],
+            ) {
+                self.asm.copy_byte(ByteOperand::Imm(0), home + 1);
+            }
+        }
+    }
+
+    /// `Y` back at the number the innermost loop's head holds it at, where
+    /// it holds one, before an edge back to the head.
+    fn hold_y(&mut self) {
+        if let Some(at) = self.loops.last().and_then(|open| open.y) {
+            self.asm.ldy_imm(at);
+        }
+    }
+
+    /// The number `Y` can hold through every turn of a loop tested at its
+    /// head: the one distance past its pointer of every byte the body reads
+    /// or writes, where the body has no loop, call or routine of its own and
+    /// nothing else in it sets `Y`. A loop entered at its test may run no
+    /// turns, and would pay for loading `Y` before it, so it is not asked.
+    fn held_y(&self, body: RegionId) -> Option<u8> {
+        let mut at = None;
+        self.sets_y_only_to(body, &mut at).then_some(at).flatten()
+    }
+
+    fn sets_y_only_to(&self, region: RegionId, held: &mut Option<u8>) -> bool {
+        self.program
+            .walk(region)
+            .all(|(op, results)| self.held_through(op, results) && self.keeps_y(op, held))
+    }
+
+    /// Whether what `op` reads and writes is held in pairs, not in the frame
+    /// or as a natural, which routines reach through `Y`.
+    fn held_through(&self, op: &Op, results: &[ValueId]) -> bool {
+        let program = self.program;
+        let held = |value: ValueId| {
+            !(self.framed[value.index()] && matches!(self.source[value.index()], Source::Slot(_)))
+                && program.class(value) != Class::Natural
+        };
+        results.iter().copied().all(held) && program.operands(op).all(held)
+    }
+
+    /// Whether `op` leaves `Y` alone or sets it only to `held`, which the
+    /// first byte reached through a pointer sets.
+    fn keeps_y(&self, op: &Op, held: &mut Option<u8>) -> bool {
+        match *op {
+            Op::Constant { .. }
+            | Op::AddressOf(_)
+            | Op::Compare { .. }
+            | Op::Convert { .. }
+            | Op::Select { .. }
+            | Op::Shift { .. } => true,
+            Op::Binary { op, .. } => !matches!(
+                op,
+                Binary::Mul | Binary::MulHigh | Binary::Div | Binary::Mod
+            ),
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => self.sets_y_only_to(then_region, held) && self.sets_y_only_to(else_region, held),
+            Op::Load {
+                width: Width::Byte,
+                address,
+                offset,
+            }
+            | Op::Store {
+                width: Width::Byte,
+                address,
+                offset,
+                ..
+            } => {
+                let [at, pages] = displacement(offset).to_le_bytes();
+                self.reached[address.index()].is_none()
+                    && pages == 0
+                    && *held.get_or_insert(at) == at
+            }
+            _ => false,
         }
     }
 
@@ -5959,6 +6050,7 @@ impl Lowering<'_> {
             Exit::Continue => {
                 let frame = self.loops.last().expect("a continue inside a loop");
                 let (params, head) = (frame.params.clone(), frame.head);
+                self.hold_y();
                 self.transfer(values, &params);
                 self.asm.jmp(head);
             }
