@@ -16,7 +16,7 @@ use super::budget::{Budget, FoldLimits, outgrows};
 use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
 use super::facts::Recognised;
-use super::inline::{InlineLimits, Inlining};
+use super::inline::{Fusion, InlineLimits, Inlining};
 use super::rules::{self, Rule, Step::Again, Step::Done};
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, Range, SequenceOperation,
@@ -127,13 +127,21 @@ pub(super) fn inline_with_identities(program: &mut Program, limits: InlineLimits
 }
 
 /// Fusion leaves both the old producer and the fused loop calling its
-/// helper. Only after sweeping is the surviving call known to be unique.
+/// helper. Only after sweeping is the surviving call known to be unique,
+/// and once fusion is done a producer need not stay small for it. A helper
+/// taken into a loop leaves its own callees with one caller fewer, so look
+/// again after sweeping it, a few times.
 pub(super) fn inline_loops(program: &mut Program) {
-    let Some(inlining) = Inlining::new(program, InlineLimits::for_program(program)) else {
-        return;
-    };
-    let changed = inlining.loop_callers();
-    if !changed.is_empty() {
+    const ROUNDS: usize = 3;
+    for _ in 0..ROUNDS {
+        let limits = InlineLimits::for_program(program);
+        let Some(inlining) = Inlining::at(program, limits, Fusion::Done) else {
+            return;
+        };
+        let changed = inlining.loop_callers();
+        if changed.is_empty() {
+            return;
+        }
         rewrite(
             program,
             Some(inlining),
@@ -141,6 +149,7 @@ pub(super) fn inline_loops(program: &mut Program) {
             FoldLimits::default(),
             Some(&changed),
         );
+        super::sweep::sweep(program);
     }
 }
 

@@ -56,8 +56,19 @@ pub(super) struct Inlining {
     total_left: usize,
 }
 
+/// Whether fusion may still read a producer's body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fusion {
+    Pending,
+    Done,
+}
+
 impl Inlining {
     pub(super) fn new(program: &Program, limits: InlineLimits) -> Option<Self> {
+        Self::at(program, limits, Fusion::Pending)
+    }
+
+    pub(super) fn at(program: &Program, limits: InlineLimits, fusion: Fusion) -> Option<Self> {
         if limits.total == 0
             || limits.per_function == 0
             || limits.max_callee == 0
@@ -67,7 +78,7 @@ impl Inlining {
         }
         let breakers = super::calls::breakers(program);
         Some(Self {
-            moved: moved(program, &breakers),
+            moved: moved(program, &breakers, fusion),
             breakers,
             costs: program
                 .functions()
@@ -80,11 +91,11 @@ impl Inlining {
         })
     }
 
+    /// The loops each taking a helper called nowhere else.
     pub(super) fn loop_callers(&self) -> Vec<FnId> {
         let mut callers = Vec::new();
         for (movement, &cost) in self.moved.iter().zip(&self.costs) {
             if let Move::IntoLoop(from) = movement
-                && cost > self.limits.max_callee
                 && cost <= self.limits.per_function
             {
                 callers.push(*from);
@@ -140,7 +151,7 @@ enum Move {
     Cycle,
 }
 
-fn moved(program: &Program, breakers: &[bool]) -> Vec<Move> {
+fn moved(program: &Program, breakers: &[bool], fusion: Fusion) -> Vec<Move> {
     let calls = super::calls::graph(program);
     let mut sites = vec![0usize; calls.len()];
     let mut caller = vec![None; calls.len()];
@@ -160,10 +171,11 @@ fn moved(program: &Program, breakers: &[bool]) -> Vec<Move> {
             } else if reaches(&calls, FnId::at(at), from) {
                 Move::Cycle
             } else if !program.params(FnId::at(at)).is_empty()
-                && !matches!(
-                    super::type_shape(program, program.function(from).result),
-                    super::TypeShape::Sequence { .. }
-                )
+                && (fusion == Fusion::Done
+                    || !matches!(
+                        super::type_shape(program, program.function(from).result),
+                        super::TypeShape::Sequence { .. }
+                    ))
             {
                 // Preserve small producer bodies for fusion. Reanalysing
                 // a large map body on every loop visit can be expensive.
