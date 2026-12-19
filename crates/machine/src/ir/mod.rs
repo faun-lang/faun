@@ -109,6 +109,7 @@ mod residue;
 mod reuse;
 mod rewrite;
 mod rotate;
+mod select_compare;
 mod selects;
 mod sequence;
 mod shifts;
