@@ -2762,3 +2762,92 @@ fn keeps_a_clamp_asked_what_it_answers_or_read_again() {
     assert_eq!(count(&held, is_less), 1);
     assert_eq!(returns(&held), BigUint::from(5u8));
 }
+
+/// One where `first[0] < first[1]` and `second[0] <= second[1]`, as a
+/// test of both is lowered, a branch answering a branch, and zero where not.
+fn both(b: &mut super::Builder, first: [ValueId; 2], second: [ValueId; 2]) -> ValueId {
+    let (no, yes) = (b.constant(BIT, 0), b.constant(BIT, 1));
+    let before = b.compare(Relation::Less, first[0], first[1]);
+    b.if_(
+        before,
+        &[BIT],
+        |b| {
+            let short = b.compare(Relation::Less, second[1], second[0]);
+            let room = b.if_(short, &[BIT], |b| b.yield_(&[no]), |b| b.yield_(&[yes]));
+            b.yield_(&room);
+        },
+        |b| b.yield_(&[no]),
+    )[0]
+}
+
+const SMALL: Class = Class::Bounded(Bounds {
+    low: 0,
+    high: Some(1000),
+});
+
+const SUMMED: Class = Class::Bounded(Bounds {
+    low: 0,
+    high: Some(1010),
+});
+
+/// Reads `at + read` of `len` where `at < 50 & at + 4 <= len` held: the
+/// test of the read is answered for every read within the four.
+fn window(len: u64, at: u64, read: u64) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let (len, at, end) = (
+            unknown(b, SMALL, len),
+            unknown(b, SMALL, at),
+            unknown(b, SMALL, 50),
+        );
+        let four = b.constant(SMALL, 4);
+        let reach = b.binary_at(SUMMED, Binary::Add, at, four);
+        let no = b.constant(BIT, 0);
+        let room = both(b, [at, end], [reach, len]);
+        let none = b.compare(Relation::Equal, room, no);
+        let result = b.if_(
+            none,
+            &[Class::Word],
+            |b| {
+                let zero = b.constant(Class::Word, 0);
+                b.yield_(&[zero]);
+            },
+            |b| {
+                let byte = read_within(b, at, read, len);
+                b.yield_(&[byte]);
+            },
+        )[0];
+        b.ret(&[result]);
+    });
+    p
+}
+
+/// `at + read` where it is below `len`, and 999 where not.
+fn read_within(b: &mut super::Builder, at: ValueId, read: u64, len: ValueId) -> ValueId {
+    let read = b.constant(SMALL, read);
+    let at = b.binary_at(SUMMED, Binary::Add, at, read);
+    let within = b.compare(Relation::Less, at, len);
+    let missed = b.constant(SUMMED, 999);
+    let byte = b.if_(
+        within,
+        &[SUMMED],
+        |b| b.yield_(&[at]),
+        |b| b.yield_(&[missed]),
+    );
+    b.convert(Class::Word, byte[0])
+}
+
+#[test]
+fn a_sum_guarded_by_a_larger_sum_reads_within_the_window() {
+    for (len, at) in [(10, 3), (10, 6), (10, 7), (3, 0), (100, 60)] {
+        let compares = |read| {
+            let source = window(len, at, read);
+            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+            let held = super::prune::prune(&held);
+            assert_eq!(returns(&held), returns(&source), "{len} {at} {read}");
+            count(&held, |op| matches!(op, Op::Compare { .. }))
+        };
+        // `at + 3 < len` follows from `at + 4 <= len`; `at + 4 < len` does not.
+        assert_eq!(compares(3) + 1, compares(4), "{len} {at}");
+    }
+}
