@@ -205,6 +205,46 @@ fn nat_read_from_borrowed_cell_is_borrowed() {
     );
 }
 
+/// A search down a tree becomes a loop carrying the subtree it is in: each
+/// round hands the next a child of the last, which the tree the caller
+/// holds keeps alive, so the loop borrows it and counts nothing. A walk
+/// that returns the subtree it stops at takes a claim to that one alone.
+#[test]
+fn walk_down_borrowed_tree_is_borrowed() {
+    let emitted = Emitted::of(
+        Stage::Claims,
+        &format!(
+            "{TREE}
+            found : (Tree, U32) -> Bool
+            found(Leaf, _) -> False
+            found(Node(left, key, right), wanted) -> wanted.cmp(key) is (
+              Lt then found(left, wanted)
+              Gt then found(right, wanted)
+              Eq then True
+            )
+
+            below : (Tree, U32) -> Tree
+            below(Leaf, _) -> Leaf
+            below(Node(left, key, right), wanted) -> wanted.cmp(key) is (
+              Lt then below(left, wanted)
+              Gt then below(right, wanted)
+              Eq then Node(left, key, right)
+            )
+
+            main!(host) -> (
+              args = host.args!()
+              tree = build(args.len() + 3, 1)
+              host.exit!(if found(tree, 5) & found(tree, 6) & total(below(tree, 3)) > total(below(tree, 6)) then 1 else 0)
+            )
+            "
+        ),
+    );
+    let found = emitted.function("found");
+    assert_eq!(counts(&found), 0, "{found:?}");
+    let below = emitted.function("below");
+    assert!(below.count(Pattern::Claim) > 0, "{below:?}");
+}
+
 #[test]
 fn value_is_released_after_its_last_use() {
     let emitted = Emitted::of(
