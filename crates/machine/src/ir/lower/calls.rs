@@ -537,7 +537,8 @@ impl Lowering<'_> {
                 BufferSlice::new(buffer, later, rest),
             );
         }
-        let skipped = Self::skipped(b, count, len, None);
+        let bounded = self.bounded_length(b, expr, len);
+        let skipped = Self::skipped(b, count, bounded, None);
         let later = b.binary(Binary::Add, first, skipped);
         let rest = b.binary_at(Class::Word, Binary::Sub, len, skipped);
         LoweredValue::list(
@@ -713,11 +714,10 @@ impl Lowering<'_> {
                 },
             )[0];
         }
-        let class = if b.class(count) == Class::Natural {
-            Class::Natural
-        } else {
-            Class::Word
-        };
+        if b.class(count) == Class::Natural {
+            return Self::natural_skipped(b, count, len);
+        }
+        let class = Class::Word;
         let (wide_count, wide_len) = (met(b, count, class), met(b, len, class));
         let more = b.compare(Relation::Less, wide_len, wide_count);
         let skipped = b.if_(
@@ -763,6 +763,38 @@ impl Lowering<'_> {
                 narrowed(b, count, bound)
             }
             _ => count,
+        }
+    }
+
+    /// As many of `len` as the natural `count` says, or all of them. Where
+    /// the count is below the length it is a number, which a length held
+    /// narrower than half a word proves small.
+    fn natural_skipped(b: &mut Builder, count: ValueId, len: ValueId) -> ValueId {
+        let wide_len = met(b, len, Class::Natural);
+        let within = b.compare(Relation::Less, count, wide_len);
+        b.if_(
+            within,
+            &[Class::Word],
+            |b| {
+                let count = b.convert(Class::Word, count);
+                b.yield_(&[count]);
+            },
+            |b| {
+                let len = met(b, len, Class::Word);
+                b.yield_(&[len]);
+            },
+        )[0]
+    }
+
+    /// `len`, the length of the sequence a call's first argument is, held
+    /// as narrow as range analysis bounds that argument where it is narrower
+    /// than a word.
+    fn bounded_length(&self, b: &mut Builder, expr: barb::ExprId, len: ValueId) -> ValueId {
+        match self.facts.argument_bounds(expr).first() {
+            Some(&bounds) if narrower_than_word(b, bounds) => {
+                b.fit_word(Class::Bounded(bounds), len)
+            }
+            _ => len,
         }
     }
 
