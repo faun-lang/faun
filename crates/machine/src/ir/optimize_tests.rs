@@ -2647,3 +2647,80 @@ fn releases_after_a_difference_and_what_follows_it() {
     // The constant 256 comes before the release too.
     assert_eq!(released_at(&late), released_at(&p) + 5);
 }
+
+/// `count` clamped as a read's count is, `if 4 < count then 0 else count`,
+/// and the clamp asked whether it is `asked`; with `also`, the clamp is
+/// added to the answer too, so the test is not its only reader.
+fn clamped(count: u64, asked: u64, also: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let count = opaque(b, count);
+        let four = b.constant(Class::Word, 4);
+        let over = b.compare(Relation::Less, four, count);
+        let range = Class::Bounded(Bounds {
+            low: 0,
+            high: Some(4),
+        });
+        let clamp = b.if_(
+            over,
+            &[range],
+            |b| {
+                let zero = b.constant(range, 0);
+                b.yield_(&[zero]);
+            },
+            |b| {
+                let held = b.convert(range, count);
+                b.yield_(&[held]);
+            },
+        )[0];
+        let asked = b.constant(range, asked);
+        let is = b.compare(Relation::Equal, clamp, asked);
+        let answer = if also {
+            b.binary(Binary::Add, is, clamp)
+        } else {
+            is
+        };
+        b.ret(&[answer]);
+    });
+    p
+}
+
+const fn is_less(op: &Op) -> bool {
+    matches!(
+        *op,
+        Op::Compare {
+            relation: Relation::Less,
+            ..
+        }
+    )
+}
+
+/// The clamp answers 0 where `4 < count`, and the count is not 4 there,
+/// so whether the clamp is 4 is whether the count is: the clamp goes.
+#[test]
+fn asks_a_clamped_count_of_the_count() {
+    for (given, answer) in [(4, 1u8), (3, 0), (0, 0), (5, 0), (300, 0)] {
+        let held = settled(&clamped(given, 4, false));
+        assert_eq!(count(&held, is_less), 0, "no clamp for {given}");
+        assert_eq!(returns(&held), BigUint::from(answer));
+    }
+    for (given, answer) in [(2, 1u8), (4, 0), (6, 0)] {
+        let held = settled(&clamped(given, 2, false));
+        assert_eq!(count(&held, is_less), 0, "no clamp asking 2 of {given}");
+        assert_eq!(returns(&held), BigUint::from(answer));
+    }
+}
+
+/// Asking 0, which the clamp answers past four too, or a clamp read again,
+/// keeps the clamp.
+#[test]
+fn keeps_a_clamp_asked_what_it_answers_or_read_again() {
+    for given in [0, 7] {
+        let held = settled(&clamped(given, 0, false));
+        assert_eq!(count(&held, is_less), 1);
+        assert_eq!(returns(&held), BigUint::from(1u8));
+    }
+    let held = settled(&clamped(4, 4, true));
+    assert_eq!(count(&held, is_less), 1);
+    assert_eq!(returns(&held), BigUint::from(5u8));
+}
