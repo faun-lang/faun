@@ -19,6 +19,11 @@ pub struct Program {
     pub(super) word: Option<super::WordWidth>,
     /// Narrow targets may support cells without the natural runtime.
     pub(super) runtime_cells: bool,
+    /// Whether a loop walking down from a cell to one of its fields
+    /// borrows the cells: where the target gives up a chain of cells down
+    /// its last field in no stack, so that a tree given up after a walk
+    /// needs no more of it than one given up during the walk.
+    pub(super) walks_borrow: bool,
     pub(super) runtime_naturals: bool,
     /// Targets keep datum offsets and supply only the base address.
     pub(super) data: Vec<u8>,

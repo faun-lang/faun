@@ -281,3 +281,36 @@ fn machine_functions_hand_each_other_their_words() {
         assert_eq!(u64::try_from(found).unwrap(), expected, "{name}");
     }
 }
+
+/// A chain of cells given up whole after it is read: where claims are
+/// counted in place, giving up a cell gives up its last field by a tail
+/// call, so the chain holds no frame a cell. A target counting claims by
+/// calls gives a cell's fields up in less code, recursively, so there the
+/// chain is only as long as its stack allows.
+#[test]
+fn a_chain_given_up_whole_holds_no_frame_a_cell() {
+    let steps = steps(60);
+    ends_with(
+        "import std.host {Host}
+
+         Tree : [Leaf, Node(Tree, Nat, Tree)]
+
+         built : (Nat, Tree) -> Tree
+         built(0, tree) -> tree
+         built(n, tree) -> built(n - 1, Node(Leaf, n, tree))
+
+         top : Tree -> Nat
+         top(Leaf) -> 0
+         top(Node(_, v, _)) -> v
+
+         main! : Host => []
+         main!(host) -> (
+           args = host.args!()
+           tree = built(args.len() * STEPS, Leaf)
+           host.exit!(U8.wrap(top(tree) * 3 + top(tree)))
+         )",
+        steps,
+        // The cell built last, for 1, is on top.
+        4,
+    );
+}
