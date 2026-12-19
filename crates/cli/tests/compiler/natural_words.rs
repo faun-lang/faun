@@ -394,7 +394,7 @@ fn unbounded_natural_exact() {
           args = host.args!()
           lift = args.len()
           lines = [16, 32, 64].map(|bits| walk(2.pow(bits) - 7 + lift, 2.pow(bits) + 8, 0, 0))
-          printed = host.println!(lines.join(" | "))
+          host.println!(lines.join(" | "))
           host.exit!(0)
         )
         "#,
@@ -422,7 +422,7 @@ fn branch_narrows_natural() {
 
         main!(host) -> (
           args = host.args!()
-          printed = host.println!("${digits(12345 + args.len(), 0)}")
+          host.println!("${digits(12345 + args.len(), 0)}")
           host.exit!(0)
         )
         "#,
@@ -457,7 +457,7 @@ fn power_of_two_divide_shifts() {
           x = (1000 + lift) * 97 % 65536
           ks = [0, 1, 7, 15, 16, 17, 63, 64, 1000, 2.pow(64)].map(|k| k + lift - 1)
           lines = ks.map(|k| "${x / 2.pow(k)} ${x % 2.pow(k)}")
-          printed = host.println!(lines.join(" | "))
+          host.println!(lines.join(" | "))
           host.exit!(0)
         )
         "#,
@@ -493,7 +493,7 @@ fn power_of_two_divisor_unbuilt() {
         main!(host) -> (
           args = host.args!()
           k = args.len() + 3
-          printed = host.println!("${walk([5, 6, 7, 200], k, 1, 0)}")
+          host.println!("${walk([5, 6, 7, 200], k, 1, 0)}")
           host.exit!(0)
         )
         "#,
@@ -523,7 +523,7 @@ fn natural_shifts_by_digits() {
           xs = [5, 65535, 4294967297, 2.pow(100) + 12345, 3.pow(90)].map(|x| x + lift)
           ks = [0, 1, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 200, 2.pow(70)].map(|k| k + lift)
           lines = xs.map(|x| ks.map(|k| "${x >> k} ${(x << k.min(300)) >> k.min(300) == x}").join(" "))
-          printed = host.println!(lines.join(" | "))
+          host.println!(lines.join(" | "))
           host.exit!(0)
         )
         "#,
@@ -594,7 +594,7 @@ fn bounded_dividend_divides_by_any_natural() {
           lift = args.len()
           cells = List.range(40 + lift).map(|n| U8.wrap(n))
           divisors = [0, 1, 2, 7, 40, 41, 42, 1000, 2.pow(40), 2.pow(64), 2.pow(70)].map(|d| d + lift - 1)
-          printed = host.println!("${divisors.map(|by| split(cells, by, 0, 0))}")
+          host.println!("${divisors.map(|by| split(cells, by, 0, 0))}")
           host.exit!(0)
         )
         "#,

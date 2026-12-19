@@ -4,8 +4,8 @@ main! : Host => []
 main!(host) -> (
   args = host.args!()
   ok = args.is_empty() & (
-    printed = host.println!("the right side ran")
-    printed.is_ok()
+    written = host.stdout.write_all!("the right side ran\n".to_utf8())
+    written.is_ok()
   )
   host.exit!(if ok then 0 else 1)
 )
