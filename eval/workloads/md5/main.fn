@@ -1,0 +1,19 @@
+# MD5: hash standard input a piece at a time, and print the digest in hex.
+
+package {uses: {md5: "https://github.com/faun-lang/md5/releases/download/v0.1.5/ESxu7QHNNs77pshuwF8Ca3EJBLKV1DNo1PjzMiYCC2wE.tar.zst"}}
+
+import std.host {Host}
+import md5 {Md5}
+
+hash! : (Host, Md5) => []
+hash!(host, hash) -> (
+  host.stdin.read!(65536) is Ok(chunk) else return host.exit!(1)
+  if chunk is Data(bytes) then hash!(host, hash.update(bytes))
+  else (
+    host.println!(Str.hex(hash.digest()))
+    host.exit!(0)
+  )
+)
+
+main! : Host => []
+main!(host) -> hash!(host, Md5.empty)
