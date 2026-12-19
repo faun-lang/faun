@@ -784,12 +784,13 @@ impl Lowering<'_> {
         };
         // A length is held in a word, which is what the tier above was told
         // a length can be; only a class with no greatest number needs it
-        // converted.
+        // converted, and one narrower than a word is the bound range
+        // analysis proved.
         let class = self.width(expr);
-        if class == Class::Natural {
-            b.convert(class, len)
-        } else {
-            len
+        match class {
+            Class::Natural => b.convert(class, len),
+            Class::Bounded(bounds) if narrower_than_word(b, bounds) => b.fit_word(class, len),
+            _ => len,
         }
     }
 
@@ -1079,6 +1080,11 @@ impl Lowering<'_> {
             }
         }
     }
+}
+
+/// Whether a number within `bounds` takes fewer bits than a word.
+fn narrower_than_word(b: &Builder, bounds: barb::Bounds) -> bool {
+    bounds.width().is_some_and(|bits| bits < b.word().bits())
 }
 
 fn coefficient_runs(
