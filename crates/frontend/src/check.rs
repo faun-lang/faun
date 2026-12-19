@@ -3,8 +3,8 @@
 //! Algorithm W keeps unsigned recursive groups monomorphic until the
 //! whole group is checked.
 //! Tag rows use Rémy's unification. A signature's result row is closed
-//! in the body, and callers may widen it: each returned value is widened
-//! to the caller's row.
+//! in the body, and callers may widen it: specialization builds each
+//! returned value in the caller's row, or widens it there.
 //! Structural `where` bounds defer member selection until specialization.
 
 #![allow(
@@ -131,7 +131,6 @@ struct Facts {
     literals: SiteMap<LiteralExpr>,
     methods: HashMap<h::SiteId, Symbol>,
     projections: HashMap<h::SiteId, Symbol>,
-    widenings: HashMap<h::SiteId, Ty>,
     bound_sites: HashMap<h::SiteId, BoundMember>,
     deferred_numerals: SiteMap<crate::typed::Numeral>,
     /// These conversions wait until the numeral's type is known.
@@ -814,7 +813,6 @@ struct InferenceWork<'a> {
     function_inputs: Vec<FunctionInputs>,
     component_uses: Vec<ComponentUse>,
     clause_types: Vec<ClauseType>,
-    widenings: Vec<TypedSite>,
     /// The signed definition's type with its result rows open to callers,
     /// while its body is checked against the closed rows it writes.
     opened: Option<Ty>,

@@ -374,8 +374,8 @@ impl<'a> Checker<'a> {
                 ty: opened,
                 replacements: rigid,
             } = self.env.infer.skolemize(&scheme);
-            // The body answers the closed rows it writes, and each value it
-            // returns is widened to the rows its caller chose.
+            // The body answers the closed rows it writes, and specialization
+            // gives each value it returns in the rows its caller chose.
             let ty = closed_result(opened);
             self.work.opened = (ty != opened).then_some(opened);
             // Check the body with the signature's rigid variables and
@@ -439,12 +439,6 @@ impl<'a> Checker<'a> {
             .builds
             .iter()
             .map(|(site, build)| (*site, build.resolved(|ty| self.env.infer.resolve(ty))))
-            .collect();
-        self.work.checked.widenings = self
-            .work
-            .widenings
-            .iter()
-            .map(|typed| (typed.site, self.env.infer.resolve(typed.ty)))
             .collect();
         self.work.checked.clauses = self
             .work

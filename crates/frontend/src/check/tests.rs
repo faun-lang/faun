@@ -158,7 +158,6 @@ fn retains_inferred_operations() {
         context: mut cx,
     } = fixture.load(
         "field : {value: Nat} -> Nat\nfield(record) -> record.value\n\
-         wide : [A] -> [A, B]\nwide(x) -> x\n\
          Flip : [Off, On].(not : Flip -> Flip\nnot(Off) -> On\nnot(On) -> Off)\n\
          flip(x) -> x.not()\n",
     );
@@ -168,11 +167,6 @@ fn retains_inferred_operations() {
         expressions
             .iter()
             .any(|expr| matches!(expr.kind, ExprKind::Project(..)))
-    );
-    assert!(
-        expressions
-            .iter()
-            .any(|expr| matches!(expr.kind, ExprKind::Widen(_)))
     );
     assert!(
         expressions

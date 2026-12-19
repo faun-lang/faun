@@ -6,7 +6,7 @@
 
 use super::render::rests_tags;
 use super::unify::{Mismatch, NO_REST, OTHER_REST};
-use super::{Cause, Checker, Marks, ModuleSite, TypedSite};
+use super::{Cause, Checker, Marks, ModuleSite};
 use super::{Ty, View};
 use crate::ModuleId;
 use crate::ast::Span;
@@ -19,9 +19,6 @@ pub(super) struct Join {
     span: Span,
     kind: JoinKind,
     pub(super) result_ty: Ty,
-    /// A signed definition's result with its rows open to callers: every
-    /// value returned is widened to it.
-    pub(super) widen_to: Option<Ty>,
     /// The first input whose type was known explains a later mismatch.
     decided_by: Option<Span>,
     /// A signature or a returning input can determine the result.
@@ -58,9 +55,9 @@ pub(super) enum JoinKind {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum JoinConstraint {
     Unified,
-    /// Widen a closed row at its result site when the signature expects a
-    /// larger row.
-    Subsumed(h::SiteId),
+    /// A result, which may be a closed row the signature's larger row
+    /// takes.
+    Subsumed,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -119,7 +116,6 @@ impl Checker<'_> {
             span,
             kind,
             result_ty,
-            widen_to: None,
             decided_by: None,
             result,
             waiting: 0,
@@ -204,23 +200,14 @@ impl Checker<'_> {
         self.work.joins[join].result = JoinResult::Constrained;
         let result_ty = self.work.joins[join].result_ty;
         let joined = match input.constraint {
-            JoinConstraint::Unified => self.env.infer.unify(ty, result_ty).map(|()| None),
-            JoinConstraint::Subsumed(site) => self
-                .env
-                .infer
-                .widens(ty, result_ty)
-                .map(|widened| Some((site, widened))),
+            JoinConstraint::Unified => self.env.infer.unify(ty, result_ty),
+            // Specialization widens the value where its types are known.
+            JoinConstraint::Subsumed => self.env.infer.subsume(ty, result_ty),
         };
-        let subsumed = joined.map_err(|reason| {
+        joined.map_err(|reason| {
             let error = mismatch(self, &result_ty, &reason);
             self.input_mismatch(input, error, &reason)
         })?;
-        if let Some((site, widened)) = subsumed {
-            let widened = widened.then_some(result_ty);
-            if let Some(ty) = self.work.joins[join].widen_to.or(widened) {
-                self.work.widenings.push(TypedSite { site, ty });
-            }
-        }
         if is_known && self.work.joins[join].decided_by.is_none() {
             self.work.joins[join].decided_by = Some(span);
         }

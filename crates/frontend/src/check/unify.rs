@@ -362,14 +362,15 @@ impl Infer {
         }
     }
 
-    /// Check a result: whether its closed rows are rebuilt in the expected
-    /// ones. For `f : [A] -> [A, B]`, `f(x) -> x` widens the closed
-    /// parameter into the written result row.
-    pub(super) fn widens(
+    /// Check a value answered where `expected` is: its closed rows may hold
+    /// fewer tags, and specialization rebuilds them in the expected ones.
+    /// For `f : [A] -> [A, B]`, `f(x) -> x` answers the closed parameter
+    /// in the written result row.
+    pub(super) fn subsume(
         &mut self,
         actual: impl Into<Ty>,
         expected: impl Into<Ty>,
-    ) -> Result<bool, Mismatch> {
+    ) -> Result<(), Mismatch> {
         let actual = self.resolve(actual);
         let expected = self.resolve(expected);
         match (actual.view(), expected.view()) {
@@ -378,10 +379,9 @@ impl Infer {
             }
             (View::Tuple(a), View::Tuple(b)) if a.len() == b.len() => self.subsume_all(a, b),
             (View::Record(a, a_tail), View::Record(b, b_tail)) => {
-                let mut widened = false;
                 for (name, field) in a {
                     if let Some((_, other)) = b.iter().find(|(found, _)| found == name) {
-                        widened |= self.widens(*field, *other)?;
+                        self.subsume(*field, *other)?;
                     }
                 }
                 // Take the expected types for fields already unified.
@@ -396,22 +396,20 @@ impl Infer {
                     Former::Fields,
                     Row::new(&settled, a_tail),
                     Row::new(&entries(b), b_tail),
-                )?;
-                Ok(widened)
+                )
             }
             (View::Variants(a, a_tail), View::Variants(b, b_tail)) => {
                 self.subsume_rows(Row::new(a, a_tail), Row::new(b, b_tail), expected)
             }
-            _ => self.unify(actual, expected).map(|()| false),
+            _ => self.unify(actual, expected),
         }
     }
 
-    fn subsume_all(&mut self, actual: &[Ty], expected: &[Ty]) -> Result<bool, Mismatch> {
-        let mut widened = false;
+    fn subsume_all(&mut self, actual: &[Ty], expected: &[Ty]) -> Result<(), Mismatch> {
         for (&a, &b) in actual.iter().zip(expected) {
-            widened |= self.widens(a, b)?;
+            self.subsume(a, b)?;
         }
-        Ok(widened)
+        Ok(())
     }
 
     fn subsume_rows(
@@ -425,14 +423,13 @@ impl Infer {
             tail: b_tail,
         }: Row<TagList>,
         expected: Ty,
-    ) -> Result<bool, Mismatch> {
-        let mut widened = false;
+    ) -> Result<(), Mismatch> {
         for (name, fields) in a {
             if let Some((_, other)) = b.iter().find(|(found, _)| found == name) {
                 if fields.len() != other.len() {
                     return Err(Mismatch::Fields(fields.len(), other.len()));
                 }
-                widened |= self.subsume_all(fields, other)?;
+                self.subsume_all(fields, other)?;
             }
         }
         // Take the expected types for shared tags before comparing row
@@ -453,14 +450,14 @@ impl Infer {
             Row::new(&left, a_tail),
             Row::new(&right, b_tail),
         ) {
-            Ok(()) => Ok(widened),
+            Ok(()) => Ok(()),
             Err(_)
                 if a_tail.is_none()
                     && matches!(tail, None | Some(View::Rigid(_)))
                     && a.iter()
                         .all(|(name, _)| b.iter().any(|(found, _)| found == name)) =>
             {
-                Ok(true)
+                Ok(())
             }
             // A flexible join absorbs extra tags and the closed value is
             // rebuilt in the resulting row.
@@ -470,8 +467,7 @@ impl Infer {
                     Former::Tags,
                     Row::new(&left, Some(open)),
                     Row::new(&right, b_tail),
-                )?;
-                Ok(true)
+                )
             }
             Err(_) if a_tail.is_none() && matches!(tail, Some(View::Rigid(_))) => {
                 Err(Mismatch::NotAmong {

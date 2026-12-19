@@ -386,8 +386,8 @@ impl<'a> Checker<'a> {
     }
 
     /// Open nonempty rows the definition gives so callers can combine them
-    /// with their own tags: its result's, which the body answers closed,
-    /// each value widened where it is returned, and a callback parameter's.
+    /// with their own tags: its result's, which the body answers closed and
+    /// specialization gives in the caller's rows, and a callback parameter's.
     /// Parameter rows describe what the function handles and stay closed.
     fn open_result_rows(&mut self, ty: Ty, given: bool) -> Ty {
         let all = |this: &mut Self, types: &[Ty], given| -> Vec<Ty> {

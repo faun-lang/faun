@@ -189,7 +189,6 @@ impl Expr {
             ExprKind::Lambda(_, inner)
             | ExprKind::Is(inner, _)
             | ExprKind::Project(inner, _)
-            | ExprKind::Widen(inner)
             | ExprKind::Try(inner)
             | ExprKind::Return(inner) => visit(inner),
             ExprKind::If(condition, yes, no) => {
@@ -259,7 +258,6 @@ pub enum ExprKind {
     /// values.
     Spliced(Target, Box<Expr>),
     Project(Box<Expr>, Symbol),
-    Widen(Box<Expr>),
     Try(Box<Expr>),
     /// See [`crate::hir::ExprKind::Return`].
     Return(Box<Expr>),

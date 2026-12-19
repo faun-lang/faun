@@ -68,9 +68,6 @@ impl Checker<'_> {
         let own = join.is_none();
         let join_kind = self.return_kind();
         let join = join.unwrap_or_else(|| self.join(module, clause.span, join_kind, result));
-        if let Some(View::Function(_, opened)) = opened.map(Ty::view) {
-            self.work.joins[join].widen_to = Some(opened);
-        }
         self.work.return_joins.push(Some(join));
         let checked = self.clause_body(module, clause, &mut locals, ClauseJoin { join, marks });
         self.work.return_joins.pop();
@@ -150,17 +147,11 @@ impl Checker<'_> {
     ) -> Result<(), PassError> {
         self.bindings(module, &clause.body.bindings, locals)?;
         let actual = self.expr(module, &clause.body.result, locals)?;
-        // Settle pending operations first so subsumption can see and widen a
-        // closed result row.
+        // Settle pending operations first so subsumption can see a closed
+        // result row.
         self.settle(marks)?;
         let body_result = &clause.body.result;
-        self.add_join_input(
-            join,
-            module,
-            body_result,
-            &actual,
-            JoinConstraint::Subsumed(body_result.site),
-        )
+        self.add_join_input(join, module, body_result, &actual, JoinConstraint::Subsumed)
     }
 
     /// Settle the value first, so that its patterns meet the tags it can have.
