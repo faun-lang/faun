@@ -36,8 +36,9 @@ fn fuel(word_bits: u16) -> evaluate::Config {
 
 /// What `source` returns legalized for a 64-bit and a 32-bit word, which
 /// must be what it returns as written, with no heap block left claimed, and
-/// the tail calls the legalized program makes, by the function each
-/// becomes.
+/// the tail calls the legalized program's own functions make, by the
+/// function each becomes. The runtime's routines, such as a release giving
+/// up a cell's last field, are left out.
 fn jumped(source: &Program) -> (Vec<BigUint>, Vec<FunctionId>) {
     super::validate(source).unwrap();
     let evaluation = evaluate::evaluate(source, source.entry(), &[], fuel(64), &mut RejectHost);
@@ -57,14 +58,17 @@ fn jumped(source: &Program) -> (Vec<BigUint>, Vec<FunctionId>) {
         if legalized.runtime_cells {
             no_live_objects(&legalized, &evaluation, config(bits));
         }
-        calls = tail_calls(&legalized);
+        calls = tail_calls(&legalized, source.functions().len());
     }
     (expected, calls)
 }
 
-fn tail_calls(p: &Program) -> Vec<FunctionId> {
+fn tail_calls(p: &Program, own: usize) -> Vec<FunctionId> {
     let mut found = Vec::new();
-    for body in p.functions().iter().filter_map(super::Function::body) {
+    for body in p.functions()[..own]
+        .iter()
+        .filter_map(super::Function::body)
+    {
         tail_calls_within(p, body, &mut found);
     }
     found

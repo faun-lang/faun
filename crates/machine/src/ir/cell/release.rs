@@ -4,8 +4,8 @@
 //! A routine reads a cell's count, and where its claim is the last it gives
 //! up what the cell's fields hold, at places known for the cell's shape,
 //! and the block. Where claims are counted in place, the last cell field
-//! goes after the block, as the routine's last call, so a target that
-//! jumps to a last call recurses down that field in no stack. It reads the tag, and the variant, only to choose among
+//! goes after the block, as a tail call, so the routine recurses down that
+//! field in no stack. It reads the tag, and the variant, only to choose among
 //! the shapes of its family: the shapes holding no claim first, as the
 //! cells most often given up, then each set of shapes holding claims in
 //! the same leaves. A family whose cells hold no claim has no routine.
