@@ -30,11 +30,12 @@ name, as `Line = [Line(List(U8)), End]` does.
 - **A row in a parameter** is what the definition handles, and stays
   closed. Clauses or arms that destructure a row with no catch-all close it
   too.
-- **A parameter's row may write `*` last**, as a record does: `[A, *]` is
-  `A` and any other tags the caller's row has. The body must destructure it
-  with a catch-all, may name only the tags the row writes, and cannot
-  compare or print it. A `*` is rejected in a result's row, in the
-  parameter of a callback, and in a declared type.
+- **A row may write `*` last**, as a record does: `[A, *]` is `A` and any
+  other tags the caller's row has. Where the `*` may be written follows
+  the record's rule: only where the definition receives a value from its
+  caller ([records](records.md#records-and-their-types)). The body must
+  destructure the row with a catch-all, may name only the tags the row
+  writes, and cannot compare or print it.
 - **A result written `_`** is inferred, so a definition can return the row
   it was passed or leave the row to its `?`s.
 - **A closed row has `equals` and `inspect`** without declaring them.
@@ -171,21 +172,13 @@ The cost of `*` is one more thing a reader of a parameter must notice.
 Wrapping a producer's row in a tag with a variable payload,
 `[TimedOut, Inner(e)]`, is still how a program keeps provenance.
 
-### Why is `*` rejected in a result's row?
+### Why may `*` be written only where a value comes in?
 
 A written result row is already closed for the body and open to callers. A
 `*` there would let the caller choose tags that the definition cannot know
 and so cannot return, while `Nat -> [A, *]` reads as if the definition may
-return more. The same applies to the row a definition passes to its
-callback. An alias may write `*` and be used as a result, because the same
-alias may be a parameter's type. The recourse for returning a row unchanged
-is a result of `_`.
-
-### Why is `*` rejected in a declared type?
-
-A declared type's tags are its own. With a `*`, the type would contain a
-rest that no one chose. The same applies to a record with `*` inside a
-constructor.
+return more. The rest of the reason is a record's
+([records](records.md#why-may--be-written-only-where-a-value-comes-in)).
 
 ### Why can't a test name a tag its value cannot have?
 
@@ -253,6 +246,12 @@ bot's own.
 - **2026-12-18:** a word that two or more constructors in scope own became
   an error wherever it is written bare. Before, the types its uses in its
   definition expected chose between the owners.
+- **2026-12-19:** where a row's `*` may be written came to be checked
+  after aliases are expanded, in signatures with `_`, and in `where`
+  bounds, and each `*` in a signature with `_` became a rest of its own,
+  which the body can neither fill nor join with another. Before, an alias
+  with `*` could be a result's type, `_` anywhere in a signature let any of
+  its rows write `*`, and a bound could pass a row with `*`.
 
 ## Related
 
