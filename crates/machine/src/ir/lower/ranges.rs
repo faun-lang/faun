@@ -1,5 +1,6 @@
 //! Read a decision over one natural as intervals before lowering its arms.
 
+use barb::flow::reachable;
 use barb::{Arm, Atom, Body, CtorId, Expr, ExprId, Operation};
 
 use super::{Callee, Locals, LoweredValue, Lowering, ValueId};
@@ -227,6 +228,12 @@ impl ReadDecision<'_, '_> {
         let Expr::Match(on, arms) = self.lower.barb.expr(body.tail) else {
             return None;
         };
+        // Demand skips an arm the facts rule out, so a search, which
+        // lowers every arm it reaches by value, must not take it in.
+        let bounds = self.lower.facts.scrutinee_bounds(body.tail);
+        if reachable(self.lower.barb, arms, bounds).count() < 2 {
+            return None;
+        }
         let arms = self.arms(arms)?;
         let (level, tests, subject, has_order) = (
             self.bindings.len(),
