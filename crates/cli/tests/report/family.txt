@@ -4,6 +4,8 @@ Family 1
   First join: family.fn:11, definition of start main!
   Stored length: no bound known
   A second claim may reach here: family.fn:11, definition of start main!
+  Peeled from the front: str.fn:327, definition of bytes_cmp
+  Read or written by index: family.fn:4, definition of read
   Unique: skipped — a second claim to this buffer type may reach the family (family.fn:11, definition of start main!)
   Slices of one source: skipped — the slices do not have one outer list to hold their source (family.fn:11, definition of start main!)
   Bounded: skipped — no upper bound on stored length (build.forward.counted.asked)
