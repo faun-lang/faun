@@ -28,6 +28,12 @@ pub(super) struct Unique {
     pub(super) kept: HashMap<ValueId, Vec<usize>>,
     /// Appends to a buffer nothing else holds.
     pub(super) appended: HashSet<ValueId>,
+    /// Each replacement's leaves holding claims that are read from the
+    /// element it replaces, with nothing written to the buffer since, and
+    /// that nothing reads but the replacement and the claim taken for it:
+    /// the claim the element gives up there is the one taken, so neither
+    /// need be counted where the replacement is written in place.
+    pub(super) kept_claims: HashMap<ValueId, KeptClaims>,
     /// Each loop's buffers made ones nothing else holds on entry.
     pub(super) owned: HashMap<RegionId, Vec<Owned>>,
 }
@@ -117,6 +123,15 @@ fn makes_empty_list(source: &Program, op: Op) -> bool {
         }
         _ => false,
     }
+}
+
+/// The leaves of a replacement in `buffer`'s elements of `shape` that keep
+/// the claim the element held, each with the value read from it.
+#[derive(Debug)]
+pub(super) struct KeptClaims {
+    pub(super) buffer: ValueId,
+    pub(super) shape: ShapeId,
+    pub(super) leaves: Vec<(usize, ValueId)>,
 }
 
 /// A loop's buffer made one nothing else holds on entry.
@@ -564,6 +579,17 @@ impl<'a> Walk<'a> {
                     found.kept.insert(results[0], kept);
                 }
             }
+            if !plain(shape) && matches!(op, Op::BufferReplace { .. }) {
+                let leaves = self.kept_claims(at, operands, shape);
+                if !leaves.is_empty() {
+                    let kept = KeptClaims {
+                        buffer,
+                        shape,
+                        leaves,
+                    };
+                    found.kept_claims.insert(results[0], kept);
+                }
+            }
             if plain(shape) && self.fresh(buffer, carried, known) && self.moved(buffer, *site) {
                 if matches!(op, Op::BufferAppend { .. }) {
                     found.appended.insert(results[0]);
@@ -583,33 +609,83 @@ impl<'a> Walk<'a> {
             .iter()
             .rposition(|instruction| is_buffer_read_barrier(instruction.op))
             .map_or(0, |previous| previous + 1);
+        let element = (buffer, start, self.clamped(index, len), shape);
         fields
             .iter()
             .zip(self.source.shaped(shape))
             .enumerate()
             .filter_map(|(leaf, (&value, &class))| {
-                let Def::Result(read, 0) = *self.defs.get(&value)? else {
-                    return None;
-                };
-                let Op::BufferField {
-                    buffer: from,
-                    start: position,
-                    index: field,
-                    shape: read_shape,
-                } = self.ops[read].op
-                else {
-                    return None;
-                };
-                (read >= first
-                    && read < at
-                    && from == buffer
-                    && read_shape == shape
-                    && self.source.class(value) == class
-                    && usize::try_from(field) == Ok(leaf)
-                    && self.is_element_position(position, start, self.clamped(index, len)))
-                .then_some(leaf)
+                let read = self.element_read(value, leaf, element)?;
+                (read >= first && read < at && self.source.class(value) == class).then_some(leaf)
             })
             .collect()
+    }
+
+    /// The leaves of the replacement `at` holding claims whose value is
+    /// read from the element replaced, with nothing written to the buffer
+    /// since, as [`Self::unchanged_fields`] finds, and read by nothing but
+    /// the replacement, once, and one claim taken between. Taking and
+    /// giving up a claim writes no buffer, so neither ends the search.
+    fn kept_claims(&self, at: usize, operands: Range, shape: ShapeId) -> Vec<(usize, ValueId)> {
+        let &[buffer, start, len, index, ref fields @ ..] = self.source.values(operands) else {
+            unreachable!("a replacement names a sequence and index");
+        };
+        let first = self.ops[..at]
+            .iter()
+            .rposition(|instruction| {
+                is_buffer_read_barrier(instruction.op)
+                    && !matches!(instruction.op, Op::Claim { .. } | Op::Release { .. })
+            })
+            .map_or(0, |previous| previous + 1);
+        let element = (buffer, start, self.clamped(index, len), shape);
+        fields
+            .iter()
+            .zip(self.source.shaped(shape))
+            .enumerate()
+            .filter(|&(_, (_, &class))| ownership::managed(class))
+            .filter_map(|(leaf, (&value, &class))| {
+                let read = self.element_read(value, leaf, element)?;
+                let claims = self.ops[read + 1..at]
+                    .iter()
+                    .filter(|instruction| {
+                        matches!(instruction.op, Op::Claim { value: claimed } if claimed == value)
+                    })
+                    .count();
+                let reads = self.uses.get(&value).map_or(0, Vec::len);
+                let passed = fields.iter().filter(|&&field| field == value).count();
+                let alike = std::mem::discriminant(&self.source.class(value))
+                    == std::mem::discriminant(&class);
+                (read >= first && alike && claims == 1 && reads == 2 && passed == 1)
+                    .then_some((leaf, value))
+            })
+            .collect()
+    }
+
+    /// Where `value` is read, where that is leaf `leaf` of the element at
+    /// `position` of the sequence from `start` of `buffer`, of `shape`.
+    fn element_read(
+        &self,
+        value: ValueId,
+        leaf: usize,
+        (buffer, start, position, shape): (ValueId, ValueId, ValueId, ShapeId),
+    ) -> Option<usize> {
+        let Def::Result(read, 0) = *self.defs.get(&value)? else {
+            return None;
+        };
+        let Op::BufferField {
+            buffer: from,
+            start: at,
+            index: field,
+            shape: read_shape,
+        } = self.ops[read].op
+        else {
+            return None;
+        };
+        (from == buffer
+            && read_shape == shape
+            && usize::try_from(field) == Ok(leaf)
+            && self.is_element_position(at, start, position))
+        .then_some(read)
     }
 
     fn definition(&self, value: ValueId) -> Option<Op> {
