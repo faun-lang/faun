@@ -879,6 +879,39 @@ fn combines_a_byte_where_a_pointer_reaches_it() {
     }
 }
 
+/// A difference that cannot borrow takes away the byte read where it lies,
+/// `sbc (pointer),y`, as a subtraction does.
+#[test]
+fn takes_away_a_byte_where_a_pointer_reaches_it() {
+    let (mut program, main) = Program::new("main");
+    let table = program.intern(&[0, 40]);
+    let start = program.declare("start", &[], &[Class::Address, Class::Word]);
+    program.define(start, |b, _| {
+        let at = b.address_of(table);
+        let given = b.constant(Class::Word, 200);
+        b.ret(&[at, given]);
+    });
+    program.define(main, |b, _| {
+        let started = b.call(start, &[]);
+        let given = b.convert(Class::fixed(8), started[1]);
+        let read = b.load_as(Width::Byte, started[0], Offset::Bytes(1), Class::fixed(8));
+        let above = Class::Bounded(barb::Bounds {
+            low: 256,
+            high: Some(511),
+        });
+        let high = b.constant(Class::fixed(9), 256);
+        let given = b.binary_at(above, Binary::Add, given, high);
+        let difference = b.binary_at(Class::fixed(9), Binary::Monus, given, read);
+        let low = b.convert(Class::fixed(8), difference);
+        b.ret(&[low]);
+    });
+    assert!(
+        code(&program).contains(&0xF1),
+        "the difference reads the byte in memory"
+    );
+    assert_eq!(shared::status(&program), 200 - 40);
+}
+
 /// A sum that adds 256 to a byte is that byte in its low eight bits, and no
 /// instruction is written for it, so a byte it reads must still be loaded.
 #[test]
