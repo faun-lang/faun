@@ -341,7 +341,8 @@ impl Library {
     ) -> [ValueId; 2] {
         let reserve = self.routines[&(Growth::Push, key(element))];
         let one = number(b, 1);
-        if element.claims().next().is_some() {
+        let naturals = self.naturals_only(element);
+        if element.claims().next().is_some() && !naturals {
             let room = b.call_one(reserve, &[buffer, start, len]);
             let front = self.started(b, element, BufferSlice::new(buffer, start, len), room, one);
             return [room, front];
@@ -350,7 +351,14 @@ impl Library {
         let alone = b.compare(Relation::Equal, refs, one);
         let both = b.both(alone, |b| {
             let zero = number(b, 0);
-            b.compare(Relation::Less, zero, start)
+            let room = b.compare(Relation::Less, zero, start);
+            if !naturals {
+                return room;
+            }
+            b.both(room, |b| {
+                let slot = b.binary(Binary::Sub, start, one);
+                self.fresh_slot(b, element, buffer, slot)
+            })
         });
         let result = b.if_(
             both,
@@ -361,9 +369,8 @@ impl Library {
             },
             |b| {
                 let room = b.call_one(reserve, &[buffer, start, len]);
-                let capacity = element.header().capacity(b, room, self.word_bits);
-                let longer = b.binary(Binary::Add, len, one);
-                let front = b.binary(Binary::Sub, capacity, longer);
+                let sequence = BufferSlice::new(buffer, start, len);
+                let front = self.reserved_front(b, element, sequence, room, naturals);
                 b.yield_(&[room, front]);
             },
         );
@@ -430,6 +437,97 @@ impl Library {
         let at = b.binary(Binary::Add, front, index);
         let written = element.address(b, owned, at, self.word_bits);
         [owned, front, written]
+    }
+
+    /// Where a sequence starts in `room`, the routine's answer for one more
+    /// element before it: a buffer it moved to, where nothing else could
+    /// be written here, and otherwise, where a slot holding a claim may be
+    /// written where it lies, either.
+    fn reserved_front(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        sequence: BufferSlice,
+        room: ValueId,
+        naturals: bool,
+    ) -> ValueId {
+        let one = number(b, 1);
+        if naturals {
+            return self.started(b, element, sequence, room, one);
+        }
+        let capacity = element.header().capacity(b, room, self.word_bits);
+        let longer = b.binary(Binary::Add, sequence.len, one);
+        b.binary(Binary::Sub, capacity, longer)
+    }
+
+    /// Whether every leaf of `element` holding a claim is a natural, of an
+    /// element its buffer's family holds alone, where claims are counted
+    /// inline: a slot written with one is then written here where it holds
+    /// nothing to give up, as [`Self::fresh_slot`] finds.
+    fn naturals_only(&self, element: Element<'_>) -> bool {
+        self.giving == SmallPaths::Inline
+            && element.held.variant.is_none()
+            && element.claims().next().is_some()
+            && element
+                .claims()
+                .all(|((_, kind), _)| kind == super::packing::NATURAL)
+    }
+
+    /// Whether `slot` of `buffer`, just before its sequence, may be
+    /// written without the routine: where it adjoins the slots counted as
+    /// holding claims, they are made to count it; where it is one of them,
+    /// it holds only naturals small enough to hold no claim, so nothing is
+    /// given up. Otherwise the routine counts it and gives up what it holds.
+    fn fresh_slot(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        buffer: ValueId,
+        slot: ValueId,
+    ) -> ValueId {
+        let one = number(b, 1);
+        let beside = b.binary(Binary::Add, slot, one);
+        let low = b.load(Width::Word, buffer, Offset::Words(LOW));
+        let adjoining = b.compare(Relation::Equal, beside, low);
+        b.if_(
+            adjoining,
+            &[W],
+            |b| {
+                b.store(Width::Word, buffer, Offset::Words(LOW), slot);
+                let yes = number(b, 1);
+                b.yield_(&[yes]);
+            },
+            |b| {
+                let high = b.load(Width::Word, buffer, Offset::Words(HIGH));
+                let past = b.binary(Binary::Sub, slot, low);
+                let counted = b.binary(Binary::Sub, high, low);
+                let within = b.compare(Relation::Less, past, counted);
+                let held = b.both(within, |b| self.immediate_at(b, element, buffer, slot));
+                b.yield_(&[held]);
+            },
+        )[0]
+    }
+
+    /// Whether every natural `slot` of `buffer` holds is immediate.
+    fn immediate_at(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        buffer: ValueId,
+        slot: ValueId,
+    ) -> ValueId {
+        let place = element.address(b, buffer, slot, self.word_bits);
+        let mut immediate = number(b, 1);
+        for ((offset, _), _) in element.claims() {
+            let bytes = number(b, offset);
+            let leaf = byte_offset(b, place, bytes);
+            let value = b.load(Width::Word, leaf, Offset::Words(0));
+            let tag = b.convert(Class::fixed(1), value);
+            let zero = number(b, 0);
+            let small = b.compare(Relation::Equal, tag, zero);
+            immediate = b.both(immediate, |_| small);
+        }
+        immediate
     }
 
     /// Whether [`Library::replace_keeping`] can write a replacement of
