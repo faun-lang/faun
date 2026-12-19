@@ -131,6 +131,9 @@ pub(super) struct Call {
     pub recognition: CallRecognition,
     pub float: Option<FloatBounds>,
     pub count: Option<crate::BitCount>,
+    /// The format the callee truncates patterns of, where it is the
+    /// standard's truncation.
+    pub truncation: Option<crate::float::Format>,
     pub exit: CallExit,
 }
 
@@ -706,6 +709,7 @@ impl Reading<'_> {
             },
             float: self.float_bounds(called),
             count: self.recognised.counts[called.index()],
+            truncation: self.recognised.truncations[called.index()],
             exit: if self.program.ctors(function.result).is_empty() {
                 CallExit::Diverges
             } else {

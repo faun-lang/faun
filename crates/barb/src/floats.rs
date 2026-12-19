@@ -10,7 +10,7 @@
 
 use num_bigint::BigUint;
 
-use crate::float::Float;
+use crate::float::{Float, Format};
 
 use super::budget::Budget;
 use super::constant::{ConstantView, OwnedConstant};
@@ -20,6 +20,16 @@ use super::program::single_field;
 use super::{CtorId, FnId, Program, TypeId, TypeShape, type_shape};
 
 mod known;
+
+/// What a reference routine of the standard computes.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Known {
+    /// An IEEE 754 operation on patterns of one format.
+    Float(Float),
+    /// The magnitude of a pattern's integer part, rounded toward zero, and
+    /// zero where the pattern is an infinity or a NaN.
+    Truncation(Format),
+}
 
 /// The constructors a pattern of `ty` is wrapped in, outermost first, and
 /// the natural inside them; nothing where `ty` is not a wrapped natural.
@@ -56,19 +66,42 @@ pub(super) fn recognise(program: &mut Program) {
     }
     let found: Vec<_> = (0..program.functions().len())
         .map(FnId::at)
-        .filter(|&id| candidate(program, id))
+        .filter(|&id| candidate(program, id) || truncation_candidate(program, id))
         .filter_map(|id| {
             let print = fingerprint(program, id)?;
-            let &(_, float) = known::KNOWN.iter().find(|(known, _)| *known == print)?;
-            (float.operation.arity() == program.params(id).len()
-                && !(program.without_floats()
-                    && float.operation == crate::float::Operation::ProductError))
-                .then_some((id, float))
+            let &(_, known) = known::KNOWN.iter().find(|(known, _)| *known == print)?;
+            Some((id, known))
         })
         .collect();
-    for (id, float) in found {
-        program.recognise_float(id, float);
+    for (id, known) in found {
+        match known {
+            Known::Float(float)
+                if candidate(program, id)
+                    && float.operation.arity() == program.params(id).len()
+                    && !(program.without_floats()
+                        && float.operation == crate::float::Operation::ProductError) =>
+            {
+                program.recognise_float(id, float);
+            }
+            Known::Truncation(format) if truncation_candidate(program, id) => {
+                program.recognise_truncation(id, format);
+            }
+            Known::Float(_) | Known::Truncation(_) => {}
+        }
     }
+}
+
+/// Whether `id` has the shape of a truncation: a body, taking one pattern
+/// in one-field wrappers and answering a natural.
+fn truncation_candidate(program: &Program, id: FnId) -> bool {
+    let function = program.function(id);
+    function.body().is_some()
+        && matches!(
+            type_shape(program, function.result),
+            TypeShape::Natural { .. }
+        )
+        && matches!(program.params(id), &[param]
+            if wrapped(program, param).is_some_and(|(wrappers, _)| !wrappers.is_empty()))
 }
 
 /// Whether `id` has the shape of a float operation: a body, taking one to
