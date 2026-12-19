@@ -14,15 +14,42 @@ Faun aims for the speed and memory use of C++ and Rust, with less code to write 
 
 ```ruby
 Tree : [Leaf, Node(Tree, Tree)].(
-  # Builds a perfect tree of the given depth.
-  new(0) -> Leaf
-  new(depth) -> Node(new(depth - 1), new(depth - 1))
+    # Derive structural equality.
+    equals : (Tree, Tree) -> Bool
 
-  # Returns the number of nodes in the tree.
-  len(Leaf) -> 1
-  len(Node(left, right)) -> 1 + len(left) + len(right)
+    # Build a perfect binary tree of the given depth.
+    new : Nat -> Tree  # optional type signature
+    new(0) -> Leaf
+    new(depth) -> Node(new(depth - 1), new(depth - 1))
+    expect Tree.new(1) == Node(Leaf, Leaf)  # doctest
+
+    # Count all nodes, including leaves.
+    len(Leaf) -> 1
+    len(Node(left, right)) -> 1 + len(left) + len(right)
+    expect Tree.new(3).len() == 15
+)
+
+main!(host) -> (  # host exposes effects of target
+    depth = host.args!().get(1)
+        .and_then(Nat.from_utf8)
+        .ok_or(10)
+
+    tree = Tree.new(depth)
+    host.println!("Depth ${depth}: ${tree.len()} nodes")
+    host.exit!(0)
 )
 ```
+
+At depth 24, a tree of 33,554,431 nodes:
+
+| Language | Time    | Memory |
+| -------- | ------- | ------ |
+| C        | 296 ms  | 539 MB |
+| C++      | 356 ms  | 541 MB |
+| Rust     | 446 ms  | 539 MB |
+| Faun     | 0.06 ms | 57 kB  |
+
+Faun never builds the tree: its compiler shares the two equal subtrees and fuses building with counting, so it adds up the count in 24 steps, while C, C++ and Rust allocate and walk every node ([the program in every language](https://faun-lang.github.io/benchmarks/everyday/perfect-tree/)). Where every language must build the tree, as in [invert-tree](https://faun-lang.github.io/benchmarks/everyday/invert-tree/), Faun takes 196 ms against 217 ms for C, 259 ms for C++ and 341 ms for Rust, all at about 270 MB.
 
 See more [examples](https://faun-lang.org/examples/) and how they compare in the [benchmarks](https://faun-lang.github.io/benchmarks/).
 
