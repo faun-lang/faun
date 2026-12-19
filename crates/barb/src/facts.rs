@@ -129,6 +129,8 @@ pub(super) struct Recognised {
     /// The IEEE 754 operation a definition's code is the standard's
     /// routine for.
     pub floats: Vec<Option<Float>>,
+    /// The format a definition's code is the standard's truncation of.
+    pub truncations: Vec<Option<crate::float::Format>>,
     pub rotations: Vec<Option<super::Rotation>>,
     /// The count of a word's bits a definition evaluates.
     pub counts: Vec<Option<super::BitCount>>,
@@ -142,6 +144,7 @@ impl Recognised {
             operations: vec![None; functions],
             sequences: vec![None; functions],
             floats: vec![None; functions],
+            truncations: vec![None; functions],
             rotations: vec![None; functions],
             counts: vec![None; functions],
             tags: vec![None; functions],
@@ -154,6 +157,7 @@ impl Recognised {
         self.operations[id.index()].is_some()
             || self.sequences[id.index()].is_some()
             || self.floats[id.index()].is_some()
+            || self.truncations[id.index()].is_some()
             || self.rotations[id.index()].is_some()
             || self.counts[id.index()].is_some()
             || self.tags[id.index()].is_some()
@@ -329,6 +333,18 @@ impl Facts {
     pub fn float(&self, id: FnId) -> Option<Float> {
         self.recognised.floats.get(id.index()).copied().flatten()
     }
+    /// The format `id`'s code is recognized as truncating: a target with
+    /// the instruction converts in its place, and one without it walks the
+    /// body.
+    #[must_use]
+    pub fn truncation(&self, id: FnId) -> Option<crate::float::Format> {
+        self.recognised
+            .truncations
+            .get(id.index())
+            .copied()
+            .flatten()
+    }
+
     #[must_use]
     pub fn sequence_operation(&self, id: FnId) -> Option<SequenceOperation> {
         self.recognised.sequences.get(id.index()).copied().flatten()

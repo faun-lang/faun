@@ -33,7 +33,7 @@ export {
   add_unpacked, binary32, binary64, bits, convert, div_unpacked, even, exponent, fixed,
   fused, from_decimal, integer, is_eq, mul_unpacked, normal, observe,
   overflow, parse_sign, precision, rank, root, round_pack, rounded,
-  Rounding.*, sqrt_unpacked, text, unpack, Unpacked.*,
+  Rounding.*, sqrt_unpacked, text, truncated, unpack, Unpacked.*,
 }
 
 # A binary format, by the numbers the core reads: the precision in bits
@@ -494,18 +494,24 @@ bump(Up, negative, _, rest, _) -> (negative.not() & (rest > 0)).to_nat()
 bump(Away, _, _, rest, unit) -> (rest * 2 >= unit).to_nat()
 bump(Even, _, whole, rest, unit) -> ((rest * 2 > unit) | ((rest * 2 == unit) & (whole % 2 == 1))).to_nat()
 
-# Truncation maps every magnitude below one, including subnormals, to zero.
-# Above that threshold every finite value has the hidden bit set.
-integer : (Format, Nat) -> Result(Int, [NotFinite])
-integer({hidden, field_max, sign, offset, precision, *}, bits) -> (
+# Truncation maps every magnitude below one, including subnormals, to zero,
+# and so every infinity and the NaN, which `integer` refuses. Above that
+# threshold every finite value has the hidden bit set.
+truncated : (Format, Nat) -> Nat
+truncated({hidden, field_max, offset, precision, *}, bits) -> (
   field = bits / hidden % (field_max + 1)
-  if field == field_max return Err(NotFinite)
-  if field <= offset - precision return Ok(0)
+  if field == field_max | field <= offset - precision return 0
   mantissa = bits % hidden + hidden
-  negative = bits / sign == 1
-  if field >= offset then Ok(signed_int(negative, mantissa * 2.pow(field - offset)))
-  else Ok(signed_int(negative, mantissa / 2.pow(offset - field)))
+  if field >= offset then mantissa * 2.pow(field - offset)
+  else mantissa / 2.pow(offset - field)
 )
+
+# The integer part of the value `bits`, given its magnitude cut to a whole
+# number, which `truncated` computes.
+integer : (Format, Nat, Nat) -> Result(Int, [NotFinite])
+integer({hidden, field_max, sign, *}, bits, magnitude)
+  if bits / hidden % (field_max + 1) == field_max then Err(NotFinite)
+  else Ok(signed_int(bits / sign == 1, magnitude))
 
 signed_int : (Bool, Nat) -> Int
 signed_int(True, n) -> Int.of_nat(n).neg()

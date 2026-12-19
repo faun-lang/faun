@@ -983,6 +983,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
         {
             computed = computed.and(bounds);
         }
+        if let Some(format) = call.truncation
+            && let [input] = stored.as_slice()
+            && let Some(bounds) = format.truncated_bounds(*input)
+        {
+            computed = computed.and(bounds);
+        }
         // Recognized arithmetic has IEEE semantics even when its reference
         // body was analyzed with wider arguments. Keep the full format
         // for unknown inputs, including every possible NaN payload.

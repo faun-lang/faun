@@ -198,6 +198,9 @@ impl Program {
         if let Some(float) = self.function(id).float {
             return Some(float.to_string());
         }
+        if let Some(format) = self.function(id).truncation {
+            return Some(format!("{format} truncate"));
+        }
         let facts = facts?;
         if let Some(rotation) = facts.rotation(id) {
             return Some(format!("rotate left {}", rotation.bits));
