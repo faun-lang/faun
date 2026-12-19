@@ -2111,6 +2111,15 @@ impl Pass<'_> {
     fn converted(&self, b: &mut Builder, value: ValueId, result: ValueId) -> ValueId {
         let class = self.source.class(result);
         match (self.source.class(value), class) {
+            // A natural proven to fit is an immediate: its number,
+            // without asking whether it is an object.
+            (Class::Natural, _)
+                if self.source.fitted.contains(&result)
+                    && always_small(class, self.word_bits()) =>
+            {
+                let number = natural::unwrapped(b, self.value(value));
+                b.fit_word(class, number)
+            }
             _ if self.source.fitted.contains(&result) => b.fit_word(class, self.value(value)),
             (Class::Natural, Class::Natural) | (Class::Cell(_), Class::Cell(_)) => {
                 self.value(value)

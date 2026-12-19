@@ -52,7 +52,7 @@ impl Lowering<'_> {
             )
             && later.all(|expr| self.leaves_empty_unread(expr, locals.len()))
         {
-            let dropped = self.dropped(b, arguments, locals, DroppedStart::Unread);
+            let dropped = self.dropped(b, binding, arguments, locals, DroppedStart::Unread);
             return ReturnValue::Value(dropped);
         }
         self.body_expr(b, binding, modular, locals, statics)
@@ -156,14 +156,19 @@ impl Lowering<'_> {
                 let mut args = self.call_arguments(function, arguments, locals);
                 for (value, &bound) in args.iter_mut().zip(self.facts.argument_bounds(expr)) {
                     if b.class(*value) == Class::Natural && width(bound) != Class::Natural {
-                        *value = b.convert(width(bound), *value);
+                        *value = narrowed(b, *value, bound);
                     }
                 }
                 if matches!(operation, barb::Operation::Add | barb::Operation::Mul)
                     && let Some(affine) = self.facts.affine(expr)
                 {
+                    let atoms = self.barb.atoms(arguments);
+                    let passed = (atoms.len() == args.len()).then(|| Passed {
+                        atoms,
+                        values: &args,
+                    });
                     return ReturnValue::Value(LoweredValue::One(
-                        self.affine(b, expr, affine, locals),
+                        self.affine(b, expr, affine, locals, passed),
                     ));
                 }
                 return ReturnValue::Value(LoweredValue::One(
@@ -280,7 +285,13 @@ impl Lowering<'_> {
                 ));
             }
             Callee::Sequence(barb::SequenceOperation::Drop) => {
-                return ReturnValue::Value(self.dropped(b, arguments, locals, DroppedStart::Held));
+                return ReturnValue::Value(self.dropped(
+                    b,
+                    expr,
+                    arguments,
+                    locals,
+                    DroppedStart::Held,
+                ));
             }
             Callee::Sequence(barb::SequenceOperation::Take) => {
                 return ReturnValue::Value(self.taken(b, arguments, locals));
@@ -495,6 +506,7 @@ impl Lowering<'_> {
     fn dropped(
         &self,
         b: &mut Builder,
+        expr: barb::ExprId,
         arguments: barb::Range,
         locals: &Locals,
         start: DroppedStart,
@@ -511,7 +523,7 @@ impl Lowering<'_> {
             start: first,
             len,
         } = b.list_slice(sequence.values());
-        let count = Self::scalar(locals, count);
+        let count = self.drop_count(b, expr, Self::scalar(locals, count));
         if b.class(count).fits(Class::Word, b.word()) {
             let rest = b.binary_at(Class::Word, Binary::Monus, len, count);
             let skipped = match start {
@@ -738,6 +750,20 @@ impl Lowering<'_> {
         let shorter = b.convert(Class::fixed(1), shorter);
         // A minimum is at most its count operand, even on the length arm.
         b.select_at(class.down_to_zero(), shorter, len, count)
+    }
+
+    /// The count a drop passes, as the number range analysis bounds it at
+    /// where it is passed, such as a position below a length a guard
+    /// compared, where a word holds that number.
+    fn drop_count(&self, b: &mut Builder, expr: barb::ExprId, count: ValueId) -> ValueId {
+        match self.facts.argument_bounds(expr).get(1) {
+            Some(&bound)
+                if b.class(count) == Class::Natural && width(bound).fits(Class::Word, b.word()) =>
+            {
+                narrowed(b, count, bound)
+            }
+            _ => count,
+        }
     }
 
     fn known_count(
@@ -1021,12 +1047,18 @@ impl Lowering<'_> {
         expr: barb::ExprId,
         affine: &barb::Affine,
         locals: &Locals,
+        passed: Option<Passed<'_>>,
     ) -> ValueId {
         let class = self.width(expr);
         let mut steps = Steps::of(affine, class);
         let mut result = None;
+        let scalar = |atom: barb::Atom| {
+            passed
+                .and_then(|passed| passed.value(atom))
+                .unwrap_or_else(|| Self::scalar(locals, atom))
+        };
         for terms in coefficient_runs(&affine.terms, class) {
-            let term = self.affine_term(b, locals, terms, &mut steps);
+            let term = self.affine_term(b, &scalar, terms, &mut steps);
             result = Some(result.map_or(term, |lowered| {
                 let class = steps.next_of(b, barb::Operation::Add, [lowered, term]);
                 self.arithmetic()
@@ -1050,7 +1082,7 @@ impl Lowering<'_> {
     fn affine_term(
         &self,
         b: &mut Builder,
-        locals: &Locals,
+        scalar: &impl Fn(barb::Atom) -> ValueId,
         terms: &[barb::AffineTerm],
         steps: &mut Steps,
     ) -> ValueId {
@@ -1058,9 +1090,9 @@ impl Lowering<'_> {
             unreachable!("an affine term group is nonempty")
         };
         let arithmetic = self.arithmetic();
-        let mut value = Self::scalar(locals, first.atom);
+        let mut value = scalar(first.atom);
         for term in rest {
-            let addend = Self::scalar(locals, term.atom);
+            let addend = scalar(term.atom);
             let class = steps.next_of(b, barb::Operation::Add, [value, addend]);
             value = arithmetic.lower(b, barb::Operation::Add, class, value, addend);
         }
@@ -1082,9 +1114,37 @@ impl Lowering<'_> {
     }
 }
 
+/// The atoms a call passes and the values it reads them as, which may be
+/// narrower than the locals they name.
+#[derive(Clone, Copy)]
+struct Passed<'a> {
+    atoms: &'a [barb::Atom],
+    values: &'a [ValueId],
+}
+
+impl Passed<'_> {
+    fn value(self, atom: barb::Atom) -> Option<ValueId> {
+        let at = self.atoms.iter().position(|&passed| passed == atom)?;
+        Some(self.values[at])
+    }
+}
+
 /// Whether a number within `bounds` takes fewer bits than a word.
 fn narrower_than_word(b: &Builder, bounds: barb::Bounds) -> bool {
     bounds.width().is_some_and(|bits| bits < b.word().bits())
+}
+
+/// A natural read at the width range analysis proved it has where it is
+/// read. Proved below half a word, it is a number and never an object, and
+/// the conversion only says so.
+fn narrowed(b: &mut Builder, value: ValueId, bound: barb::Bounds) -> ValueId {
+    let class = width(bound);
+    let half = crate::ir::natural::half(b.word().bits());
+    if bound.high.is_some_and(|high| high < half) {
+        b.fit_word(class, value)
+    } else {
+        b.convert(class, value)
+    }
 }
 
 fn coefficient_runs(
