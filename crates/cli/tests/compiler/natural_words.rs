@@ -644,3 +644,30 @@ fn bounded_dividend_divides_by_any_natural() {
         .collect();
     assert_prints_everywhere(&package, &format!("[{}]", expected.join(", ")));
 }
+
+#[test]
+fn unbounded_position_reads_a_list() {
+    // Each position is a natural nothing bounds, so a read, a drop and a
+    // replacement test it once against a power of two a word holds and
+    // compare it as a word below that, and as a natural past it.
+    let package = Package::new(
+        "unbounded-positions",
+        r#"
+        probe : (List(Nat), Nat) -> Str
+        probe(xs, at) -> "${xs.get(at).ok_or(99)}:${xs.drop(at).len()}:${xs.set(at, 7).sum()}"
+
+        main!(host) -> (
+          args = host.args!()
+          lift = args.len()
+          xs = List.range(5 + lift)
+          positions = [0, 4, 5, 6, 2.pow(14), 2.pow(30), 2.pow(62), 2.pow(64)]
+          printed = host.println!(positions.map(|at| probe(xs, at + lift - 1)).join(" "))
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert_prints_everywhere(
+        &package,
+        "0:6:22 4:2:18 5:1:17 99:0:15 99:0:15 99:0:15 99:0:15 99:0:15",
+    );
+}
