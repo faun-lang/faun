@@ -40,7 +40,7 @@ pub fn lower_to_machine_ir(
 }
 
 /// The passes [`lower_to_machine_ir`] runs, in order.
-pub const MACHINE_PASSES: [&str; 13] = [
+pub const MACHINE_PASSES: [&str; 14] = [
     "lower",
     "fronts",
     "simplify",
@@ -50,6 +50,7 @@ pub const MACHINE_PASSES: [&str; 13] = [
     "prune",
     "join-ifs",
     "thread",
+    "guarded-naturals",
     "branch-bounds",
     "chains",
     "select-compares",

@@ -307,6 +307,12 @@ index is in terms of other values, for addressing. Machine IR's guard
 analysis reads comparisons of machine values, which no Barb term names one
 for one.
 
+Where Barb bounds a `Nat`, lowering reads it as a number of that range and
+never asks whether it is an object. Where only a comparison made below Barb
+bounds one, such as a divisor compared with the most a word division takes,
+Machine IR's guarded naturals pass reads it as a number in the arm where
+the comparison held, as long as the bound is below half a word.
+
 ## History
 
 - **2026-12-14:** magnitudes of floats.

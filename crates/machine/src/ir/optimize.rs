@@ -95,6 +95,13 @@ fn branches(pruned: Program, word: Option<u16>, watch: Watch<'_>) -> Program {
         pruned = prune(&threaded);
     }
     watch("thread", &pruned);
+    // A natural a branch found small is a number in the arm it took.
+    let pruned = match word {
+        Some(word_bits) => super::guarded_naturals::guarded_naturals(&pruned, word_bits)
+            .map_or(pruned, |narrowed| prune(&narrowed)),
+        _ => pruned,
+    };
+    watch("guarded-naturals", &pruned);
     // A branch's results are held as narrow as what its arms answer.
     let pruned = super::branch_bounds::narrow_branches(&pruned, word)
         .map_or(pruned, |narrowed| prune(&narrowed));

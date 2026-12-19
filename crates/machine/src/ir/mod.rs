@@ -86,6 +86,7 @@ mod fit;
 mod frame;
 mod frame_calls;
 mod fronts;
+mod guarded_naturals;
 mod high_products;
 mod inactive;
 mod joined_loads;
@@ -214,6 +215,8 @@ mod fit_tests;
 mod flow_tests;
 #[cfg(test)]
 mod frame_tests;
+#[cfg(test)]
+mod guarded_naturals_tests;
 #[cfg(test)]
 mod interpreter_tests;
 #[cfg(test)]
