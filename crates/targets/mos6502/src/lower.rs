@@ -76,6 +76,15 @@ struct Reached {
     least: u8,
 }
 
+/// A loop parameter `Y` may hold as an index: the value, its place, and
+/// where it stands among the loop's parameters.
+#[derive(Clone, Copy)]
+struct Index {
+    param: ValueId,
+    home: u8,
+    at: usize,
+}
+
 /// The name `Y` holds `index` under, shifted up `scale` places.
 fn y_name(index: ValueId, scale: u16) -> u32 {
     u32::try_from(index.index()).expect("fewer values") << 3 | u32::from(scale)
@@ -4654,46 +4663,37 @@ impl Lowering<'_> {
                 && !self.narrowed_counts[param.index()]
                 && bits(self.program.class(param)) > 0;
             let mut loads = 0;
-            (byte && self.indexes_y(body, param, home, at, &mut loads) && loads > 0)
+            (byte && self.indexes_y(body, Index { param, home, at }, &mut loads) && loads > 0)
                 .then_some((at, home))
         })
     }
 
     /// Whether `region` leaves `Y` to the index `param`, at `home`, and
     /// reads it only as [`Self::indexed_in_y`] says, counting its loads.
-    fn indexes_y(
-        &self,
-        region: RegionId,
-        param: ValueId,
-        home: u8,
-        at: usize,
-        loads: &mut usize,
-    ) -> bool {
+    fn indexes_y(&self, region: RegionId, index: Index, loads: &mut usize) -> bool {
         let program = self.program;
         program.walk(region).all(|(op, results)| {
-            self.plain(op, results, home) && self.keeps_index(op, results, param, home, at, loads)
-        }) && self.leaves_x(region, home, at)
+            self.plain(op, results, index.home)
+                && self.keeps_index(region, op, results, index, loads)
+        }) && self.leaves_x(region, index.home, index.at)
     }
 
-    /// Whether `op` leaves `Y` to the index `param`, at `home`, and reads
-    /// it only to reach a byte, or steps it in its place.
+    /// Whether `op` leaves `Y` to the index, and reads it only to reach a
+    /// byte, to compare it for a branch, or to step it in its place.
     fn keeps_index(
         &self,
+        region: RegionId,
         op: &Op,
         results: &[ValueId],
-        param: ValueId,
-        home: u8,
-        at: usize,
+        index: Index,
         loads: &mut usize,
     ) -> bool {
         let program = self.program;
-        let indexed = |value: ValueId| self.lives_at(value, home);
+        let indexed = |value: ValueId| self.lives_at(value, index.home);
         let reads = program.operands(op).any(indexed);
         let writes = results.iter().copied().any(indexed);
-        // A value that only forms an address reached through `Y` is never
-        // built, and is where the index is read.
-        if !results.is_empty() && results.iter().all(|value| self.unbuilt[value.index()]) {
-            return !writes;
+        if let Some(kept) = self.unwritten(results, index.home) {
+            return kept;
         }
         match *op {
             Op::If {
@@ -4703,25 +4703,62 @@ impl Lowering<'_> {
             } => {
                 !indexed(condition)
                     && !writes
-                    && self.indexes_y(then_region, param, home, at, loads)
-                    && self.indexes_y(else_region, param, home, at, loads)
+                    && self.indexes_y(then_region, index, loads)
+                    && self.indexes_y(else_region, index, loads)
             }
             Op::Binary {
                 op: Binary::Add,
                 left,
                 right,
-            } if indexed(left) => self.steps_index(right, results, home),
-            Op::Convert { value } if reads || writes => self.narrows_index(value, results, home),
+            } if indexed(left) => self.steps_index(right, results, index.home),
+            Op::Convert { value } if reads || writes => {
+                self.narrows_index(value, results, index.home)
+            }
+            // A comparison of the index that only a branch reads, `cpy`.
+            Op::Compare { left, right, .. } if reads => {
+                self.compares_index(region, (left, right), results, index.home)
+            }
             Op::Load {
                 width: Width::Byte,
                 address,
                 offset,
             } => {
                 *loads += 1;
-                !writes && self.reaches_through(param, address, offset)
+                !writes && self.reaches_through(index.param, address, offset)
             }
             _ => !reads && !writes && Self::leaves_y_alone(op),
         }
+    }
+
+    /// Whether `results`, written by no instruction, keep the index at
+    /// `home`, where they are values only reached addresses are formed from
+    /// and so never built, or the index under another name in its place.
+    fn unwritten(&self, results: &[ValueId], home: u8) -> Option<bool> {
+        let writes = results.iter().any(|&value| self.lives_at(value, home));
+        if !results.is_empty() && results.iter().all(|value| self.unbuilt[value.index()]) {
+            return Some(!writes);
+        }
+        let [result] = results else {
+            return None;
+        };
+        (writes && self.alias[result.index()].is_some_and(|from| self.lives_at(from, home)))
+            .then_some(true)
+    }
+
+    /// Whether the index at `home` is compared as the left of a comparison
+    /// that only a branch reads, `cpy`.
+    fn compares_index(
+        &self,
+        region: RegionId,
+        (left, right): (ValueId, ValueId),
+        results: &[ValueId],
+        home: u8,
+    ) -> bool {
+        self.lives_at(left, home)
+            && !self.lives_at(right, home)
+            && !results.iter().any(|&value| self.lives_at(value, home))
+            && !self.is_wide(right)
+            && self.branched_on(region, results)
     }
 
     /// Whether `op` is worked out without `Y`: no product or quotient,
@@ -4740,6 +4777,17 @@ impl Lowering<'_> {
             | Op::Shift { .. } => true,
             _ => false,
         }
+    }
+
+    /// The value `value` equals in its own place, which `Y` holds it
+    /// under: itself, unless it is another's alias where that one lies.
+    fn named_as(&self, mut value: ValueId) -> ValueId {
+        while let Some(from) = self.alias[value.index()]
+            && self.same_place(from, value)
+        {
+            value = from;
+        }
+        value
     }
 
     /// Whether the index at `home` is stepped up by `right` in its own
@@ -4773,7 +4821,7 @@ impl Lowering<'_> {
         let [past, pages] = displacement(offset).to_le_bytes();
         pages == 0
             && self.reached[address.index()].is_some_and(|reached| {
-                reached.index == param && reached.scale == 0 && reached.least == past
+                self.named_as(reached.index) == param && reached.scale == 0 && reached.least == past
             })
     }
 
@@ -4972,7 +5020,7 @@ impl Lowering<'_> {
         );
         // `Y` may still contain the index from the last byte reached with
         // it, and then only steps to this one.
-        let named = y_name(reached.index, reached.scale);
+        let named = y_name(self.named_as(reached.index), reached.scale);
         let past = at - reached.least;
         // Loading afresh costs a read of the byte, its shifts, and the steps
         // from there. Stepping back from where `Y` was left costs two cycles
@@ -5999,6 +6047,14 @@ impl Lowering<'_> {
             }
             return;
         }
+        // An index `Y` holds in its place is compared where it is.
+        if self.asm.is_in_y(left) {
+            match right {
+                ByteOperand::Imm(value) => self.asm.cpy_imm(value),
+                ByteOperand::Zero(at) => self.asm.cpy_zp(at),
+            }
+            return;
+        }
         self.load(left);
         match right {
             ByteOperand::Imm(value) => self.asm.cmp_imm(value),
@@ -6014,7 +6070,10 @@ impl Lowering<'_> {
             }
             // Loading the byte sets Z, but a byte that `X` holds is compared
             // without a load.
-            if matches!(left, ByteOperand::Zero(_)) && !self.asm.is_in_x(left) {
+            if matches!(left, ByteOperand::Zero(_))
+                && !self.asm.is_in_x(left)
+                && !self.asm.is_in_y(left)
+            {
                 self.load(left);
                 if self.asm.is_reflected_in_z(left) {
                     return;
@@ -6063,7 +6122,10 @@ impl Lowering<'_> {
     /// byte is in A, and the left would be loaded over it, where comparing
     /// A with the left byte reads both where they are.
     const fn compares_back(&self, left: ByteOperand, right: ByteOperand) -> bool {
-        self.asm.needs_load(left) && !self.asm.is_in_x(left) && !self.asm.needs_load(right)
+        self.asm.needs_load(left)
+            && !self.asm.is_in_x(left)
+            && !self.asm.is_in_y(left)
+            && !self.asm.needs_load(right)
     }
 
     fn branch_if_holds(
