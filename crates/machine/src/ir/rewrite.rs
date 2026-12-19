@@ -176,6 +176,7 @@ pub(super) fn empty(
         word: source.word,
         runtime_cells: source.runtime_cells,
         runtime_naturals: source.runtime_naturals,
+        walks_borrow: source.walks_borrow,
         kept_heap: source.kept_heap,
         census: source.census,
         data: source.data.clone(),

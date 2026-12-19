@@ -113,6 +113,11 @@ chosen:
   Nothing is retained only to be released.
 - A parameter that its function neither keeps nor rebuilds is borrowed. The
   caller keeps its claim, and passing the value costs nothing.
+- A loop that hands each round a cell read from the last one's fields, as
+  a search down a tree does, borrows it the same way: the cell it started
+  from holds every cell below it, so a step costs no count. A target that
+  counts claims by calls gives up a long chain of cells recursively, so
+  there the walk owns them and gives each up as it leaves it.
 - An element a list gives up where it is replaced may be a value laid out
   before the program runs, such as the `Bottom` a `replace` leaves. Its count,
   the greatest a word holds, is left as it is without a call. Other
