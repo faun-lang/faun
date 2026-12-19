@@ -807,6 +807,21 @@ impl Infer {
         rigid
     }
 
+    /// `ty` with each row's `*` made a rigid rest of its own, which the body
+    /// cannot join with another or fill, with the rests made.
+    pub(super) fn rigid_rests(&mut self, ty: Ty) -> (Ty, Vec<u32>) {
+        let mut tails = Vec::new();
+        row_tails(ty, &mut tails);
+        let mut rests = Vec::with_capacity(tails.len());
+        let mut replacements = HashMap::default();
+        for tail in tails {
+            let rest = self.new_rigid();
+            rests.push(rest);
+            replacements.insert(tail, Ty::rigid(rest));
+        }
+        (substitute(ty, &replacements), rests)
+    }
+
     /// Mark the rigid tail in an output position as implicit so diagnostics can
     /// omit it.
     pub(super) fn skolemize(&mut self, scheme: &Scheme) -> Instantiation {
@@ -857,6 +872,19 @@ fn given_rests(ty: Ty, variance: Variance, rests: &mut Vec<u32>) {
     }
     for part in ty.parts() {
         given_rests(part, variance, rests);
+    }
+}
+
+/// Collect the variables that end rows.
+fn row_tails(ty: Ty, tails: &mut Vec<u32>) {
+    if let View::Variants(_, Some(tail)) | View::Record(_, Some(tail)) = ty.view()
+        && let View::Var(tail) = tail.view()
+        && !tails.contains(&tail)
+    {
+        tails.push(tail);
+    }
+    for part in ty.parts() {
+        row_tails(part, tails);
     }
 }
 

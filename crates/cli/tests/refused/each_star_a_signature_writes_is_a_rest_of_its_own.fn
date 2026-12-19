@@ -1,4 +1,4 @@
-# The result's `*` is not the parameter's: each is a rest its caller
-# chooses, so the two would show alike were their rests not numbered.
-ranked : List({x: Nat, *}) -> List({x: Nat, *})
-ranked(items) -> items.sort_on(|r| r.x)
+# Each `*` is a rest its caller chooses, so the two would show alike were
+# their rests not numbered.
+longer : (List({x: Nat, *}), List({x: Nat, *}), Bool) -> Nat
+longer(a, b, first) -> (if first then a else b).len()

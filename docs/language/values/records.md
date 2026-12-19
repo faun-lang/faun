@@ -16,13 +16,22 @@ builders.
 - **A closed record type** has exactly the fields it names. `{name: Str,
   *}` is open: a record with at least a `name`. The `*` stands for fields
   that only the caller knows, and it is never named.
-- **Each `*` a signature writes is a separate rest.** In
-  `List({x: Nat, *}) -> List({x: Nat, *})` the caller chooses the result's
-  rest separately from the parameter's, so a body that returns what it was
-  passed is rejected. Writing the result's type as `_` returns the records
-  passed.
-- **A declared type contains no record with `*`**, since the type would
-  contain a rest that no one chose.
+- **A `*` may be written only where the definition receives a value from
+  its caller**: in a parameter's type, in what a callback returns, in a
+  parameter of a callback's own callback, and so on, each function type
+  turning the direction around. A `where` bound is read as a callback,
+  since the caller supplies it. Everywhere else the definition gives the
+  value out, as in its result or in what it passes to a callback, and a
+  `*` there is rejected where it is written. An alias may write `*`, and is
+  rejected where it is used in a place that gives a value out. A tag row's
+  `*` follows the same rule ([tags](tags.md)).
+- **A declared type contains no record with `*`**, since its fields are
+  given out by its patterns and field reads.
+- **Each `*` a signature writes is a separate rest**, which the caller
+  chooses, in a signature with `_` too. With `pick : ({x: Nat, *}, {x:
+  Nat, *}, Bool) -> _`, `pick(a, b, c) -> if c then a else b` is rejected,
+  since the two records may have different fields. A definition that
+  returns a record it was passed writes its result as `_`.
 - **A declared type's fields follow its constructor.** A module that
   exports `T.*` publishes the fields of `T`'s record, and one that exports
   `T` keeps them, as it keeps the constructor
@@ -155,6 +164,21 @@ function nothing: it still cannot read those fields. Update needs no name
 either: `{x: e, *r}` takes the rest from the value `r`, not from a type
 variable. The cost is that a definition returning the records it was passed
 writes its result as `_`.
+
+### Why may `*` be written only where a value comes in?
+
+`*` stands for what the caller chooses, which the definition never learns.
+Where a value comes in from the caller, the definition takes whatever more
+the caller's value has and leaves it alone. Where the definition gives a
+value out, it would have to supply fields or tags that only the caller
+knows, and `Nat -> {x: Nat, *}` would read as if the definition may give
+out more than it names. A declared type's values are built in one place and
+taken apart in another, so its fields go both ways and hold no `*`.
+
+The rule applies to what an alias stands for, not only to what a signature
+spells out, and to a signature with `_`, where each `*` is still a rest the
+caller chooses. The recourse for returning what was passed is a result of
+`_`.
 
 ### Why may an update name a path?
 
@@ -320,6 +344,12 @@ could be added later if getters pile up.
 - **2026-12-18:** an update written as the sole argument of a wrapper's
   constructor came to copy a value of that wrapper, so `Point({x: 1, *p})`
   replaced `Point(fields) = p` followed by `Point({x: 1, *fields})`.
+- **2026-12-19:** a record's `*` came to be rejected wherever the
+  definition gives a value out, as a tag row's was. Before, `Nat -> {x:
+  Nat, *}` was accepted and failed only where the body returned a record,
+  and a callback's parameter could write one. In a signature with `_`, each
+  `*` became a rest of its own, which the body can neither fill nor join
+  with another.
 
 ## Related
 

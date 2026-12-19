@@ -1,0 +1,4 @@
+Open = {x: Nat, *}
+
+apply : (Open -> Nat) -> Nat
+apply(g) -> g({x: 1})

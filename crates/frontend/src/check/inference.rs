@@ -189,7 +189,11 @@ impl<'a> Checker<'a> {
             let arity = clauses.first().map_or(0, |clause| clause.patterns.len());
             parameter_counts::check(function, self.symbols)?;
             let ty = if let Some(signature) = self.env.partial.get(name).cloned() {
-                self.signed_type(&signature, &mut HashMap::default())
+                let ty = self.signed_type(&signature, &mut HashMap::default());
+                // Each `*` is the caller's, as in a signature without `_`.
+                let (ty, rests) = self.env.infer.rigid_rests(ty);
+                self.work.partial_rests.extend(rests);
+                ty
             } else {
                 let parameters = (0..arity).map(|_| self.env.infer.fresh()).collect();
                 let arrow = Arrow::of_name(self.symbols.text(*name));
@@ -323,9 +327,17 @@ impl<'a> Checker<'a> {
         mut bounds: HashMap<Symbol, Vec<Bound>>,
         fixed: &HashSet<u32>,
     ) {
+        let rests: HashMap<u32, Ty> = std::mem::take(&mut self.work.partial_rests)
+            .into_iter()
+            .map(|rest| (rest, self.env.infer.fresh()))
+            .collect();
         for function in functions {
             let name = function.name;
             let ty = self.env.infer.resolve(monotypes[&name]);
+            let ty = super::unify::replaced(ty, &|leaf| match leaf.view() {
+                View::Rigid(rest) => rests.get(&rest).copied(),
+                _ => None,
+            });
             if self.work.held.contains(&name)
                 && let View::Function(_, result) = ty.view()
             {
