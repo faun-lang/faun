@@ -83,7 +83,10 @@ fn loops(selector: &Selector<'_, X86>, literals: &[Option<Literal>]) -> Map<Bloc
 pub(super) const fn is_float(opcode: Opcode) -> bool {
     matches!(
         opcode,
-        Opcode::Float | Opcode::FloatNotAbove | Opcode::Target(Extra::FloatBits(_))
+        Opcode::Float
+            | Opcode::FloatNotAbove
+            | Opcode::Truncate
+            | Opcode::Target(Extra::FloatBits(_))
     )
 }
 

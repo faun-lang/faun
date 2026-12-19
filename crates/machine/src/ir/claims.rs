@@ -759,6 +759,7 @@ fn region_bits(source: &Program, region: RegionId, nonzero: &[bool], bits: &mut 
             Op::Constant { value } => Some(u64::BITS - value.leading_zeros()),
             Op::Convert { value } => value_bits(source, bits, value),
             Op::Count { count, .. } => Some(u16::BITS - count.bits.leading_zeros()),
+            Op::Truncate { .. } => Some(63),
             Op::Binary { op, left, right } => {
                 // A remainder by zero is the dividend, however narrow the divisor.
                 let divisor = if op == Binary::Mod && !nonzero[right.index()] {

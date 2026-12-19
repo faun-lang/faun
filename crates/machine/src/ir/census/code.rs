@@ -238,7 +238,7 @@ const fn kind(op: Op) -> &'static str {
         Op::Call { .. } => "call",
         Op::Compare { .. } => "compare",
         Op::Select { .. } => "select",
-        Op::Float { .. } => "float",
+        Op::Float { .. } | Op::Truncate { .. } => "float",
         Op::Binary {
             op: Binary::Div, ..
         } => "divide",

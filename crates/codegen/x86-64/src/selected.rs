@@ -418,7 +418,7 @@ impl Placed for Inst {
 
     fn allowed(self, role: Role, use_at: usize) -> RegSet {
         match self.opcode {
-            Opcode::FloatNotAbove if role == Role::Use => XMMS,
+            Opcode::FloatNotAbove | Opcode::Truncate if role == Role::Use => XMMS,
             Opcode::Float
             | Opcode::Target(
                 Extra::FloatConstant | Extra::FloatBits(_) | Extra::VexBits(_) | Extra::FloatBinary,

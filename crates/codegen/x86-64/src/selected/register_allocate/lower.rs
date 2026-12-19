@@ -809,6 +809,9 @@ impl<'a> Lowering<'a> {
                     None => self.out.asm.float(float, result()?, reg(0)?, right),
                 }
             }
+            (Opcode::Truncate, Immediate::Bits(bits)) => {
+                self.out.asm.truncate(bits, result()?, reg(0)?);
+            }
             // `mul rcx` reads its operands from `rax` and `rcx`, and the high
             // word, in `rdx`, is the result.
             (Opcode::MultiplyHigh, Immediate::Bits(_)) => {

@@ -1441,7 +1441,11 @@ impl rewrite::Pass for Split {
                 self.call(rebuild, b, CallSite { function, args }, results);
                 return true;
             }
-            Op::Load { .. } | Op::Store { .. } | Op::Float { .. } | Op::Count { .. } => {
+            Op::Load { .. }
+            | Op::Store { .. }
+            | Op::Float { .. }
+            | Op::Count { .. }
+            | Op::Truncate { .. } => {
                 assert!(
                     !wide_result && !source.operands(&op).any(|v| self.wide(rebuild, v)),
                     "nothing wider than a word is loaded, stored, computed as a float or counted"
