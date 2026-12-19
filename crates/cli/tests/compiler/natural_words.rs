@@ -105,6 +105,38 @@ fn index_below_length() {
 }
 
 #[test]
+fn drop_below_length() {
+    // `at < input.len()` holds where the walk drops `at`, so Barb bounds
+    // the count and the drop reads it as that number.
+    assert_as_cheap(
+        "guarded-drop",
+        3,
+        r"
+        step : (List(U8), Nat, Nat) -> Nat
+        step(input, at, total) -> (
+          if at >= input.len() return total
+          rest = input.drop(at)
+          step(input, at + 1, total + rest.get(0).ok_or(0).to_nat() + rest.len())
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, 0, 0)
+        ",
+        r"
+        step : (List(U8), U64, Nat) -> Nat
+        step(input, at, total) -> (
+          if at.to_nat() >= input.len() return total
+          rest = input.drop(at.to_nat())
+          step(input, at + 1, total + rest.get(0).ok_or(0).to_nat() + rest.len())
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, U64.wrap(0), 0)
+        ",
+    );
+}
+
+#[test]
 fn count_to_stop() {
     // `spread(48, sum)` stops the count at 48, so a count past that clause is
     // 47 or less and one more is 48 or less again. Only a bound that stops at
