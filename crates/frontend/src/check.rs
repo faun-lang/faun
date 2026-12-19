@@ -52,7 +52,8 @@ const UNDECLARED_CONSTRUCTOR: &str = "a constructor has no declared type";
 
 pub(crate) const NUMERAL_NOTE: &str = "a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`";
 
-pub(crate) const DECIMAL_NOTE: &str = "a numeral with a decimal point is an `F32` or an `F64`";
+pub(crate) const DECIMAL_NOTE: &str =
+    "a numeral with a decimal point or an exponent is an `F32` or an `F64`";
 
 /// A name a reader may expect for `inspect`, so a call or a declaration of it is pointed there.
 pub(crate) const TO_STR: &str = "to_str";

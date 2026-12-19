@@ -1,5 +1,4 @@
 grouped = 1_000
-scaled = 1e5
 octal = 0o17
 hexadecimal = 0xFG
 prefix = 0x
