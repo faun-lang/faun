@@ -13,7 +13,7 @@ const SOURCE: &str = r#"
     main!(host) -> (
       args = host.args!()
       n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
-      printed = host.println!("${squares(n)}")
+      host.println!("${squares(n)}")
       host.exit!(0)
     )
     "#;

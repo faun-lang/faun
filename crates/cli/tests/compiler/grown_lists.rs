@@ -53,7 +53,7 @@ fn grown_lists_keep_each_claim_once() {
 
         main!(host) -> (
           args = host.args!()
-          printed = host.println!(rounds(120, 1180591620717411303424 * args.len(), 0).inspect())
+          host.println!(rounds(120, 1180591620717411303424 * args.len(), 0).inspect())
           host.exit!(0)
         )
         ",

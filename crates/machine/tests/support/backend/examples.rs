@@ -182,7 +182,7 @@ fn reads_wall_clock_epoch_seconds() {
          main! : Host => []
          main!(host) -> (
            now = host.wall_clock.now!()
-           told = host.println!(\"${now.to_unix_nanos() / 1000000000}\")
+           host.println!(\"${now.to_unix_nanos() / 1000000000}\")
            host.exit!(0)
          )",
     )
@@ -434,7 +434,7 @@ fn preserves_sums_across_loop_specialization_threshold() {
            args = host.args!()
            n = {base} + args.len()
            down = summed(List.range(n).map(|i| i * 7919 % 251), 0)
-           printed = host.println!(\"${{down}} ${{below(0, n, 0)}}\")
+           host.println!(\"${{down}} ${{below(0, n, 0)}}\")
            host.exit!(0)
          )"
     );
@@ -553,7 +553,7 @@ fn indexes_mapped_ranges_and_checks_bounds() {
              main!(host) -> (
                args = host.args!()
                n = 3 + args.len()
-               printed = host.println!(\"{}\")
+               host.println!(\"{}\")
                host.exit!(0)
              )",
             definitions.join("\n\n"),

@@ -1,8 +1,8 @@
-error: effect `println!` cannot run on the right side of `&` or `|`
+error: effect `write_all!` cannot run on the right side of `&` or `|`
  --> an_effect_on_the_right_of_an_or_could_be_skipped.fn:6:28
   |
-6 |   done = args.is_empty() | host.println!("the right side ran").is_ok()
-  |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+6 |   done = args.is_empty() | host.stdout.write_all!("the right side ran\n".to_utf8()).is_ok()
+  |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: this side runs only where the left does not decide
   = help: call it on the line above, and use its result here
