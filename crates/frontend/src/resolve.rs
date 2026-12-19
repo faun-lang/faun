@@ -659,7 +659,7 @@ impl Resolution {
                                     },
                                     symbols,
                                 )
-                                .map_err(|problem| error(id, signature.span, problem));
+                                .map_err(|(span, problem)| error(id, span, problem));
                                 errors.collect(signed);
                             }
                         }
@@ -673,7 +673,7 @@ impl Resolution {
                             },
                             symbols,
                         )
-                        .map_err(|problem| error(id, signature.span, problem));
+                        .map_err(|(span, problem)| error(id, span, problem));
                         errors.collect(signed);
                     }
                     h::Item::Clause(_) => {}
@@ -691,9 +691,14 @@ fn expand_signature(
         constraint_aliases,
     }: ExpandedAliases<'_>,
     symbols: &mut Symbols,
-) -> Result<(), ResolveError> {
-    signature.constraints =
-        expand_constraints(&signature.constraints, constraint_aliases, symbols)?;
+) -> Result<(), (s::Span, ResolveError)> {
+    let whole = |problem| (signature.span, problem);
+    let constraints =
+        expand_constraints(&signature.constraints, constraint_aliases, symbols).map_err(whole)?;
+    signature.constraints = constraints;
+    if let Some(found) = handed_out_through_alias(signature, aliases, symbols) {
+        return Err(found);
+    }
     let written = signature
         .parameters
         .iter_mut()
@@ -708,11 +713,9 @@ fn expand_signature(
                 }),
         );
     for ty in written {
-        *ty = typed(
-            expand(ty, aliases, symbols, &mut Vec::new())?,
-            constraint_aliases,
-            symbols,
-        )?;
+        *ty = expand(ty, aliases, symbols, &mut Vec::new())
+            .and_then(|ty| typed(ty, constraint_aliases, symbols))
+            .map_err(|problem| (signature.span, problem))?;
     }
     if signature.parameters.is_empty()
         && let h::Type::Function(parameters, arrow, result) = &signature.result
@@ -723,6 +726,87 @@ fn expand_signature(
         signature.result = result;
     }
     Ok(())
+}
+
+/// Find a `*` that an alias, or a constraint alias, writes where the
+/// definition gives a value out. Resolution already refused one written in
+/// the signature itself, outside an alias's arguments.
+fn handed_out_through_alias(
+    signature: &h::SignatureDecl,
+    aliases: &Aliases,
+    symbols: &Symbols,
+) -> Option<(s::Span, ResolveError)> {
+    let (parameter_spans, result_span) = match &signature.source {
+        h::SignatureSource::Written {
+            parameters, result, ..
+        } => (Some(parameters), *result),
+        h::SignatureSource::Expect | h::SignatureSource::Implied => (None, signature.span),
+    };
+    let parts = signature
+        .parameters
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| {
+            let span = parameter_spans
+                .and_then(|spans| spans.get(index).copied())
+                .unwrap_or(signature.span);
+            (ty, Flow::In, span)
+        })
+        .chain([(&signature.result, Flow::Out, result_span)])
+        .chain(
+            signature
+                .constraints
+                .iter()
+                .filter_map(|constraint| match constraint {
+                    // The caller supplies what a bound requires, as it does a callback.
+                    h::Constraint::Member { ty, .. } => Some((ty, Flow::In, signature.span)),
+                    h::Constraint::Alias { .. } => None,
+                }),
+        );
+    for (ty, flow, span) in parts {
+        if let Some(rest) = handed_out_rest(ty, flow, aliases, symbols) {
+            let alias = match rest {
+                HandedOut::Written => None,
+                HandedOut::ThroughAlias(alias) => Some(symbols.spelling(alias).to_owned()),
+            };
+            return Some((span, ResolveError::HandedOutRest { alias }));
+        }
+    }
+    None
+}
+
+/// Where a `*` that crosses out of the definition came from.
+enum HandedOut {
+    Written,
+    ThroughAlias(Symbol),
+}
+
+/// Find a row with `*` in `ty` that crosses out of the definition.
+fn handed_out_rest(
+    ty: &h::Type,
+    flow: Flow,
+    aliases: &Aliases,
+    symbols: &Symbols,
+) -> Option<HandedOut> {
+    match ty {
+        h::Type::Named(name, _) if aliases.contains_key(name) => {
+            // A broken alias is reported by its expansion.
+            let expanded = expand(ty, aliases, symbols, &mut Vec::new()).ok()?;
+            handed_out_rest(&expanded, flow, &HashMap::default(), symbols)
+                .map(|_| HandedOut::ThroughAlias(*name))
+        }
+        h::Type::Function(parameters, _, result) => parameters
+            .iter()
+            .find_map(|ty| handed_out_rest(ty, flow.reversed(), aliases, symbols))
+            .or_else(|| handed_out_rest(result, flow, aliases, symbols)),
+        h::Type::Variants(_, true) | h::Type::Record(_, true) if flow == Flow::Out => {
+            Some(HandedOut::Written)
+        }
+        _ => ty
+            .children()
+            .into_iter()
+            .find_map(|ty| handed_out_rest(ty, flow, aliases, symbols)),
+    }
 }
 
 fn typed(
@@ -1036,7 +1120,7 @@ fn expand(
 }
 
 mod types;
-use types::{resolve_constraint, resolve_data, resolve_signature, written_type};
+use types::{Flow, resolve_constraint, resolve_data, resolve_signature, written_type};
 
 fn names_bound(
     ModuleSyntax { source, tree }: ModuleSyntax<'_>,

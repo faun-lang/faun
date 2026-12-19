@@ -1,0 +1,9 @@
+error: these `if` branches have incompatible types
+ --> each_star_in_a_signature_with_a_hole_is_a_rest_of_its_own.fn:3:35
+  |
+3 | pick(x, y, c) -> if c then x else y
+  |                            -      ^ expected `[A, *1]`, found `[A, *2]`
+  |                            |
+  |                            expected because of this
+  |
+  = note: each `*` in a signature stands for a different rest, which the caller chooses

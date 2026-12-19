@@ -1,0 +1,8 @@
+error: `[A, *]` has no tag `B`
+ --> a_signature_with_a_hole_names_only_the_tags_its_row_writes.fn:3:3
+  |
+3 | f(B, n) -> n + 1
+  |   ^
+  |
+  = note: the caller chooses the tags that `*` stands for
+  = help: add `B` to the row, before the `*`

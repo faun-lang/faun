@@ -1,0 +1,10 @@
+# The alias may write `*`, and may name a parameter's type, but not a
+# value the definition gives out.
+Open = [A, *]
+
+code : Open -> Nat
+code(A) -> 1
+code(_) -> 0
+
+f : Nat -> Open
+f(n) -> A

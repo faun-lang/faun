@@ -835,6 +835,9 @@ struct InferenceWork<'a> {
     held_methods: Vec<usize>,
     /// Record builders, by the site of their call.
     builds: Vec<(h::SiteId, builders::Build)>,
+    /// The rests that the `*`s of signatures with `_` stand for while the
+    /// component is checked, quantified when it is generalized.
+    partial_rests: HashSet<u32>,
     checked: Facts,
 }
 

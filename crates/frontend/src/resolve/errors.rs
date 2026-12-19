@@ -128,7 +128,10 @@ pub(super) enum ResolveError {
     },
 
     MisplacedHole,
-    ResultRest,
+    /// `alias` names the alias that wrote the `*`, where one did.
+    HandedOutRest {
+        alias: Option<String>,
+    },
     VariableWithArguments {
         variable: String,
     },
@@ -440,9 +443,16 @@ impl From<ResolveError> for Unplaced {
             ))
             .help("replace the whole field or its parts, not both"),
 
-            E::ResultRest => Self::from("this result row cannot end in `*`")
-                .note("`*` stands for tags the caller chooses, and a definition returns only the tags it names")
-                .help("remove the `*`, or write `_` as the result to let the compiler infer it"),
+            E::HandedOutRest { alias } => {
+                let error = Self::from("`*` cannot be written in a value the definition gives out")
+                    .note("`*` stands for what the caller chooses, so it may be written only where the definition receives a value from its caller: a parameter, a callback's result, and so on");
+                match alias {
+                    Some(alias) => error
+                        .label(format!("`{alias}` stands for a type with `*`"))
+                        .help(format!("write the type without its `*` in place of `{alias}`, or `_` to let the compiler infer it")),
+                    None => error.help("remove the `*`, or write `_` to let the compiler infer the type"),
+                }
+            }
             E::MisplacedHole => Self::from("`_` cannot be a type here").note(
                 "`_` is a type only in a function's signature, where the compiler infers it from the clauses",
             ),

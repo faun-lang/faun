@@ -1,0 +1,3 @@
+# The two rows may hold different tags, so the result `_` cannot be both.
+pick : ([A, *], [A, *], Bool) -> _
+pick(x, y, c) -> if c then x else y
