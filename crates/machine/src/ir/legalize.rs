@@ -66,6 +66,7 @@ pub(crate) fn legalize_reporting(
         source,
         config.word_bits,
         config.heap,
+        config.reference_counts == natural::ReferenceCounts::Inline,
         report.as_deref_mut(),
         &mut |_, _| {},
     );

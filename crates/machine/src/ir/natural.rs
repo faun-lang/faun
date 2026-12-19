@@ -274,18 +274,16 @@ impl Counting {
     }
 
     /// [`Self::give`] as the last thing a routine does. Each path returns,
-    /// so the call is the routine's last and can be a jump: a release
-    /// recursing into its last child holds no frame for it.
+    /// so the call is the routine's last, made as a tail call: a release
+    /// recursing into its last child holds no frame for it, on a target
+    /// that jumps to a call it is told is last as on one that finds it so.
     pub(super) fn give_and_return(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
         let refs = b.load(Width::Word, object.at, object.count);
         let two = number(b, 2);
         let above = sub(b, refs, two);
         let span = number(b, self.immortal - 2);
         let here = lt(b, above, span);
-        b.exit_unless(here, |b| {
-            b.call(last, &[object.passed]);
-            b.ret(&[]);
-        });
+        b.exit_unless(here, |b| b.tail_call(last, &[object.passed]));
         let one = number(b, 1);
         let next = add(b, above, one);
         b.store(Width::Word, object.at, object.count, next);

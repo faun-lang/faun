@@ -16,13 +16,19 @@ use super::rewrite::{Declarations, Rebuild, skeleton};
 use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
 
 /// Record buffer uses before removing claims that need no runtime work.
+/// `walks_borrow` says whether the target gives up a chain of cells in no
+/// stack, which a loop walking down cells it borrows relies on.
 pub(crate) fn insert(
     source: &Program,
     word_bits: u16,
     heap: super::natural::Heap,
+    walks_borrow: bool,
     report: Option<&mut super::Report>,
     watch: super::Watch<'_>,
 ) -> Program {
+    let mut source = source.clone();
+    source.walks_borrow = walks_borrow;
+    let source = &source;
     let mut placed = place(source, word_bits, heap);
     if word_bits == 64
         && let Some(shared) = super::region::share_prefixes(source, &placed)
@@ -438,7 +444,12 @@ impl Placing<'_> {
     /// or to a branch's result borrowing what its arms yield.
     fn leaves_unclaimed(&self, left: &Scope, exit: Exit, at: usize, old: ValueId) -> bool {
         match exit {
-            Exit::Continue => left.borrowed.contains(&(at, old)),
+            // A loop borrowing a place is handed back its parameter there,
+            // or a cell read from it, which the parameter's holder keeps.
+            Exit::Continue => left
+                .borrowed
+                .iter()
+                .any(|&(place, param)| place == at && (param == old || self.is_borrowed(old))),
             Exit::Yield => self.unclaimed.is_yielded(left.region, at),
             Exit::Return | Exit::Break => false,
             Exit::TailCall(function) => !ownership::taken(&self.owned, function)[at],

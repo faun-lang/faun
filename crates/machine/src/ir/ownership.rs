@@ -414,6 +414,9 @@ pub(super) struct Ownership<'a> {
 struct Reads<'a> {
     passed: &'a mut [bool],
     consumed: &'a mut Vec<ValueId>,
+    /// Cells read from a loop parameter's fields, or from theirs, by the
+    /// parameter's place.
+    walked: HashMap<ValueId, usize>,
 }
 
 /// The values some instruction in a region, or its exit, takes a claim to.
@@ -512,11 +515,13 @@ pub(super) fn taken_by(
 }
 
 /// Which parameters of a loop of body `body` it borrows rather than owns:
-/// each a managed value every way round forwards as it came, in its own
-/// place, and nothing in the loop takes, hands elsewhere or leaves with.
-/// The value it started from lives past the loop, so no claim of the
-/// loop's own is needed to keep it: none is taken on the way in, none
-/// carried round, and none given up on the way out.
+/// each a managed value every way round forwards as it came, or a cell
+/// read from its fields, in its own place, and nothing in the loop takes,
+/// hands elsewhere or leaves with. The value it started from lives past
+/// the loop, and every cell reached from it lives as long, so no claim of
+/// the loop's own is needed to keep it: none is taken on the way in, none
+/// carried round, and none given up on the way out. A walk down a tree
+/// borrows the tree as a read of one field does.
 fn borrowed_loop(source: &Program, body: RegionId, ownership: Ownership<'_>) -> Vec<bool> {
     let params = source.values(source.region(body).params);
     let mut passed = vec![true; params.len()];
@@ -530,6 +535,7 @@ fn borrowed_loop(source: &Program, body: RegionId, ownership: Ownership<'_>) -> 
         &mut Reads {
             passed: &mut passed,
             consumed: &mut consumed,
+            walked: HashMap::default(),
         },
     );
     params
@@ -560,6 +566,19 @@ fn loop_reads(
     for (op, results) in source.walk(region) {
         taken_by(source, op, results, ownership, reads.consumed);
         match *op {
+            Op::CellField { cell, .. }
+                if source.walks_borrow
+                    && matches!(continuation, Continuation::Tracked)
+                    && source.class(results[0]).is_cell() =>
+            {
+                let place = params
+                    .iter()
+                    .position(|&param| param == cell)
+                    .or_else(|| reads.walked.get(&cell).copied());
+                if let Some(place) = place {
+                    reads.walked.insert(results[0], place);
+                }
+            }
             Op::If {
                 then_region,
                 else_region,
@@ -596,7 +615,7 @@ fn leaving_reads(
         return;
     }
     for (at, &value) in leaving.iter().enumerate() {
-        if params.get(at) == Some(&value) {
+        if params.get(at) == Some(&value) || reads.walked.get(&value) == Some(&at) {
             continue;
         }
         if let Some(passed) = reads.passed.get_mut(at) {

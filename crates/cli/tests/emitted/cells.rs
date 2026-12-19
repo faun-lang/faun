@@ -104,13 +104,16 @@ fn cell_laid_out_in_the_image_keeps_its_tag_in_its_address() {
 }
 
 /// `Expr`'s release routine knows where `Add` holds its two cells, and
-/// that `Number` holds nothing counted: it walks no descriptor.
+/// that `Number` holds nothing counted: it walks no descriptor. It gives up
+/// the first cell with a call and the last with a tail call.
 #[test]
 fn cell_release_walks_no_descriptor() {
     let emitted = Emitted::of(Stage::Target, SHARED_TREE);
     let release = emitted.function("cell.release");
     assert_eq!(release.count(Pattern::Loop), 0, "{release:?}");
-    assert_eq!(release.calls("cell.release"), 2, "{release:?}");
+    assert_eq!(release.calls("cell.release"), 1, "{release:?}");
+    let shown = format!("{release:?}");
+    assert_eq!(shown.matches("TailCall cell.release").count(), 1, "{shown}");
 }
 
 /// Each step builds a tree, shares it, reads it and gives it up whole.
