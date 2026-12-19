@@ -992,17 +992,22 @@ impl Assembler {
                 },
                 ..before
             },
-            M::Iny | M::Dey => MachineState {
-                flags: before.flags.with_nz(None),
-                y: before.y.map(|YIndex { named, past }| {
+            M::Iny | M::Dey => {
+                let y = before.y.map(|YIndex { named, past }| {
                     let step = if mnemonic == M::Iny { 1 } else { u8::MAX };
                     YIndex {
                         named,
                         past: past.wrapping_add(step),
                     }
-                }),
-                ..before
-            },
+                });
+                // A step from a number leaves the flags as its load would.
+                let number = y.and_then(|held| (held.named == NUMBER).then_some(held.past));
+                MachineState {
+                    flags: before.flags.with_nz(number),
+                    y,
+                    ..before
+                }
+            }
             // The stack pointer is not tracked.
             M::Tsx => MachineState {
                 x: Register::NOTHING,
@@ -1744,9 +1749,14 @@ impl Assembler {
 
     /// `Y` already holding `value` is left as it is: nothing that sets `Y`
     /// reads the flags its load would set.
+    /// A number one step from the one `Y` holds is stepped to, in the same
+    /// cycles and a byte fewer.
     pub(crate) fn ldy_imm(&mut self, value: u8) {
-        if self.y_past(NUMBER) != Some(value) {
-            self.op(Mnemonic::Ldy, Operand::Imm(value));
+        match self.y_past(NUMBER) {
+            Some(held) if held == value => {}
+            Some(held) if held.checked_add(1) == Some(value) => self.iny(),
+            Some(held) if held.checked_sub(1) == Some(value) => self.dey(),
+            _ => self.op(Mnemonic::Ldy, Operand::Imm(value)),
         }
     }
 
@@ -2172,7 +2182,7 @@ mod tests {
         asm.ldy_imm(0);
         asm.sta_ind_y(0x22);
         asm.iny();
-        // One now, which the step made it.
+        // One now, which the step made it, and zero a step back.
         asm.ldy_imm(1);
         asm.ldy_imm(0);
         asm.ldy_zp(0x24);
@@ -2181,7 +2191,7 @@ mod tests {
         assert_eq!(
             asm.finish(),
             [
-                0xA0, 0x00, 0xB1, 0x20, 0x91, 0x22, 0xC8, 0xA0, 0x00, 0xA4, 0x24, 0xA0, 0x00
+                0xA0, 0x00, 0xB1, 0x20, 0x91, 0x22, 0xC8, 0x88, 0xA4, 0x24, 0xA0, 0x00
             ]
         );
     }
