@@ -8,7 +8,7 @@ import int {Pos, NegSucc}
 import float.format {
   add_unpacked, binary32, binary64, convert, div_unpacked, exponent, fixed,
   fused, from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
-  precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, unpack,
+  precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, truncated, unpack,
   Unpacked.*,
 }
 
@@ -233,7 +233,7 @@ F64 : U64.(
   # It is a noun rather than `to_int`, since a `to_` conversion cannot fail, and
   # is here rather than on `Int`, since only this module reads the fields it is
   # computed from.
-  integer_part(F64(word)) -> integer(binary64, U64.to_nat(word))
+  integer_part(F64(word)) -> integer(binary64, U64.to_nat(word), truncated64(F64(word)))
   expect (-2.5).integer_part() == Ok(-2)
   expect F64.nan.integer_part() == Err(NotFinite)
 
@@ -811,6 +811,12 @@ rounded64(_, _, x) -> x
 
 exact_int64 : (F64, Int) -> Result(F64, [Inexact])
 exact_int64(x, i) -> if F64.integer_part(x) == Ok(i) then Ok(x) else Err(Inexact)
+
+# The magnitude of the integer part, and zero for an infinity or the NaN.
+# Barb knows this definition by its code, so a target with the instruction
+# converts in its place.
+truncated64 : F64 -> Nat
+truncated64(F64(word)) -> truncated(binary64, U64.to_nat(word))
 
 # The exponent thresholds work for all NaN payloads and signs.
 magnitude64 : F64 -> Nat

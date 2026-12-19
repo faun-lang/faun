@@ -436,10 +436,17 @@ fn operations(float: &str) -> impl Iterator<Item = Spelling> {
     OPERATIONS.into_iter().chain(wide.iter().copied())
 }
 
+/// An operation of a format, or `None` for the format's truncation.
 struct Recognized {
-    operation: &'static str,
+    operation: Option<&'static str>,
     format: &'static str,
 }
+
+/// Each format's truncation of a pattern to its integer part's magnitude.
+const TRUNCATIONS: [Spelling; 2] = [
+    spelled("truncated64", "Binary64"),
+    spelled("truncated32", "Binary32"),
+];
 
 fn every_float_operation() -> Package {
     Package::new(
@@ -453,6 +460,8 @@ fn every_float_operation() -> Package {
           host.print!((wide + wide - wide * wide / wide).sqrt().fma(wide, wide).inspect())
           host.print!(wide.product_error(wide).inspect())
           host.print!((narrow + narrow - narrow * narrow / narrow).sqrt().fma(narrow, narrow).inspect())
+          host.print!(wide.integer_part().ok_or(0).inspect())
+          host.print!(narrow.integer_part().ok_or(0).inspect())
           host.exit!(0)
         )
     ",
@@ -489,8 +498,33 @@ fn reference_fingerprints() -> BTreeMap<u128, Recognized> {
                     .unwrap_or_else(|| panic!("the standard has no `{name}`"));
                 let print = barb::test_support::fingerprint(&program, id)
                     .unwrap_or_else(|| panic!("`{name}` has no fingerprint"));
-                known.insert(print, Recognized { operation, format });
+                known.insert(
+                    print,
+                    Recognized {
+                        operation: Some(operation),
+                        format,
+                    },
+                );
             }
+        }
+        for Spelling {
+            faun: name,
+            barb: format,
+        } in TRUNCATIONS
+        {
+            let id = program
+                .function_ids()
+                .find(|&id| program.name(program.function(id).name) == name)
+                .unwrap_or_else(|| panic!("the standard has no `{name}`"));
+            let print = barb::test_support::fingerprint(&program, id)
+                .unwrap_or_else(|| panic!("`{name}` has no fingerprint"));
+            known.insert(
+                print,
+                Recognized {
+                    operation: None,
+                    format,
+                },
+            );
         }
     }
     known
@@ -501,8 +535,9 @@ fn reference_table() -> String {
         "//! Written by `FAUN_BLESS=1 cargo nextest run -p faun --test compiler barb_recognition`\n\
          //! from the standard's float operations, as the code of each comes to after\n\
          //! canonicalizing. Do not edit by hand.\n\n\
+         use super::Known;\n\
          use crate::float::{Float, Format, Operation};\n\n\
-         pub(super) const KNOWN: &[(u128, Float)] = &[\n",
+         pub(super) const KNOWN: &[(u128, Known)] = &[\n",
     );
     for (print, Recognized { operation, format }) in reference_fingerprints() {
         let digits = format!("{print:032x}");
@@ -512,10 +547,16 @@ fn reference_table() -> String {
             .map(|chunk| std::str::from_utf8(chunk).unwrap())
             .collect::<Vec<_>>()
             .join("_");
-        writeln!(
-            table,
-            "    (\n        0x{print},\n        Float {{\n            operation: Operation::{operation},\n            format: Format::{format},\n        }},\n    ),"
-        )
+        match operation {
+            Some(operation) => writeln!(
+                table,
+                "    (\n        0x{print},\n        Known::Float(Float {{\n            operation: Operation::{operation},\n            format: Format::{format},\n        }}),\n    ),"
+            ),
+            None => writeln!(
+                table,
+                "    (\n        0x{print},\n        Known::Truncation(Format::{format}),\n    ),"
+            ),
+        }
         .unwrap();
     }
     table.push_str("];\n");
@@ -1518,4 +1559,64 @@ fn a_tree_fold_passes_state_in_reader_order_and_keeps_shared_children() {
         assert_eq!(found, fused, "{children}");
         assert_eq!(package.compile().run(&[0, 0]).written, expected);
     }
+}
+
+/// The standard's truncation of each format is recognized; a definition
+/// that answers the same shape by other code is not.
+#[test]
+fn recognizes_the_standard_truncation_alone() {
+    for Spelling {
+        faun: name,
+        barb: format,
+    } in TRUNCATIONS
+    {
+        let float = if format == "Binary32" { "F32" } else { "F64" };
+        let package = Package::new(
+            &format!("truncation-{float}"),
+            &format!(
+                r"
+            main!(host) -> (
+              x = {float}.round_of_nat(host.args!().len()) / 3.0
+              host.print!(x.integer_part().ok_or(0).inspect())
+              host.exit!(0)
+            )
+        "
+            ),
+        );
+        let optimized = optimize_package(&package);
+        let (program, facts) = (optimized.program(), optimized.facts());
+        let recognized = program
+            .function_ids()
+            .find(|&id| program.name(program.function(id).name) == name)
+            .and_then(|id| facts.truncation(id))
+            .unwrap_or_else(|| panic!("`{name}` is not recognized: {STALE}"));
+        assert_eq!(format!("{recognized:?}"), format, "{name}: {STALE}");
+    }
+    let lookalike = Package::new(
+        "truncation-lookalike",
+        r"
+        # Rounds a magnitude of one half or more up, where the standard cuts.
+        cut : F32 -> Nat
+        cut(x) -> (
+          bits = x.to_bits().to_nat()
+          field = bits / 8388608 % 256
+          if field == 255 | field < 126 return 0
+          mantissa = bits % 8388608 + 8388608
+          if field >= 150 then mantissa * 2.pow(field - 150)
+          else (mantissa + 2.pow(149 - field)) / 2.pow(150 - field)
+        )
+        main!(host) -> (
+          host.print!(cut(F32.round_of_nat(host.args!().len()) / 3.0).inspect())
+          host.exit!(0)
+        )
+    ",
+    );
+    let optimized = optimize_package(&lookalike);
+    let (program, facts) = (optimized.program(), optimized.facts());
+    assert!(
+        program
+            .function_ids()
+            .all(|id| facts.truncation(id).is_none()),
+        "only the standard's code is a truncation"
+    );
 }

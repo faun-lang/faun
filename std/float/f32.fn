@@ -8,7 +8,7 @@ import int {Pos, NegSucc}
 import float.format {
   add_unpacked, binary32, binary64, convert, div_unpacked, exponent, fixed, fused,
   from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
-  precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, unpack,
+  precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, truncated, unpack,
   Unpacked.*,
 }
 
@@ -243,7 +243,7 @@ F32 : U32.(
   # It is a noun rather than `to_int`, since a `to_` conversion cannot fail, and
   # is here rather than on `Int`, since only this module reads the fields it is
   # computed from.
-  integer_part(F32(word)) -> integer(binary32, U32.to_nat(word))
+  integer_part(F32(word)) -> integer(binary32, U32.to_nat(word), truncated32(F32(word)))
   expect F32.integer_part(-2.5) == Ok(-2)
   expect F32.nan.integer_part() == Err(NotFinite)
 
@@ -555,6 +555,12 @@ exact32(y, x) -> if F64.of_f32(y) == x then Ok(y) else Err(Inexact)
 
 exact_int32 : (F32, Int) -> Result(F32, [Inexact])
 exact_int32(x, i) -> if F32.integer_part(x) == Ok(i) then Ok(x) else Err(Inexact)
+
+# The magnitude of the integer part, and zero for an infinity or the NaN.
+# Barb knows this definition by its code, so a target with the instruction
+# converts in its place.
+truncated32 : F32 -> Nat
+truncated32(F32(word)) -> truncated(binary32, U32.to_nat(word))
 
 # The exponent thresholds work for all NaN payloads and signs.
 magnitude32 : F32 -> Nat
