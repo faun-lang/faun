@@ -451,22 +451,7 @@ impl Specializer<'_> {
                     .collect::<Result<_, _>>()?,
             ),
             t::ExprKind::Lambda(patterns, body) => {
-                let answer = match ty.kind() {
-                    TypeKind::Function(signature) => Some(signature.result),
-                    _ => None,
-                };
-                let outer = std::mem::replace(&mut self.answer, answer);
-                let body = match answer {
-                    Some(answer) => self.widened(module, body, substitution, answer),
-                    None => self.expr(module, body, substitution).map_err(Into::into),
-                };
-                self.answer = outer;
-                ExprKind::Lambda(
-                    expression.site,
-                    patterns.iter().map(convert_pattern).collect(),
-                    Box::new(body?),
-                    Callable,
-                )
+                self.lambda(module, expression.site, patterns, body, substitution, ty)?
             }
             t::ExprKind::Call(head, arguments) => {
                 let arguments = arguments

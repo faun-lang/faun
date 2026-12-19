@@ -1,11 +1,13 @@
 //! A value returned at a wider type than it is built at. Where it is a call
 //! to a definition that can give the wider type itself, that definition is
-//! specialized to give it, so nothing is rebuilt on the way out.
+//! specialized to give it, so nothing is rebuilt on the way out. A
+//! callback written in place in such a call is built at the wider type too.
 
 use super::{
-    Binding, Body, Expr, ExprKind, FunctionKey, HashMap, Instance, LocateDefect, ModuleId,
-    ModuleSite, PassError, Signature, Specializer, StepError, Type, TypeKind, TypeVariable,
-    convert_pattern, match_parameters, t,
+    Binding, Body, Callable, Expr, ExprKind, FunctionKey, HashMap, Instance, LocateDefect,
+    ModuleId, ModuleSite, PassError, Signature, Specializer, StepError, Type, TypeKind,
+    TypeVariable, convert_pattern, h, match_parameters, match_type, ordinary_variables,
+    substitute_type, t,
 };
 use crate::check::{Ty, View};
 
@@ -145,6 +147,14 @@ impl Specializer<'_> {
                 let body = self.body_at(module, body, substitution, target)?;
                 return Ok(at(ExprKind::Block(Box::new(body))));
             }
+            t::ExprKind::Lambda(patterns, body)
+                if let (TypeKind::Function(wanted), TypeKind::Function(written)) =
+                    (target.kind(), given.kind())
+                    && wanted.parameters == written.parameters =>
+            {
+                let kind = self.lambda(module, value.site, patterns, body, substitution, target)?;
+                return Ok(at(kind));
+            }
             // An early return gives no value here.
             t::ExprKind::Return(returned) => {
                 let returned = self.returned(module, returned, substitution)?;
@@ -176,66 +186,157 @@ impl Specializer<'_> {
     ) -> Result<Expr, StepError> {
         let span = value.span;
         let given = self.site_type(&value.ty, substitution)?;
-        match &value.kind {
-            t::ExprKind::Call(head, arguments)
-                if let t::ExprKind::Function(name) = head.kind
-                    && given != target =>
-            {
-                let mut signature = self.site_type(&head.ty, substitution)?.into_signature()?;
-                signature.result = target;
-                if !self.gives(name, given, &signature) {
-                    return Ok(self.expr(module, value, substitution)?);
-                }
-                let arguments = self.each(module, arguments, substitution)?;
-                let key = FunctionKey {
-                    name,
-                    signature,
-                    instance: Instance::Written,
-                };
-                self.request_from(key.clone(), ModuleSite { module, span })?;
-                Ok(Expr {
-                    module,
-                    span,
-                    ty: target,
-                    kind: ExprKind::DirectCall(key, arguments),
-                })
+        let (name, arguments) = match &value.kind {
+            t::ExprKind::Call(head, arguments) if let t::ExprKind::Function(name) = head.kind => {
+                (name, arguments)
             }
             t::ExprKind::Method(method @ t::Target::Direct(_), arguments)
-                if !arguments.is_empty() && given != target =>
+                if !arguments.is_empty() =>
             {
-                let name = self.target_name(method, substitution)?;
-                let arguments = self.each(module, arguments, substitution)?;
-                let signature = Signature {
-                    parameters: arguments.iter().map(|argument| argument.ty).collect(),
-                    result: target,
-                };
-                let ty = if self.gives(name, given, &signature) {
-                    target
-                } else {
-                    given
-                };
-                let kind = self.method_call(module, span, ty, name, arguments)?;
-                Ok(Expr {
-                    module,
-                    span,
-                    ty,
-                    kind,
-                })
+                (self.target_name(method, substitution)?, arguments)
             }
-            _ => Ok(self.expr(module, value, substitution)?),
-        }
+            _ => return Ok(self.expr(module, value, substitution)?),
+        };
+        let written = arguments
+            .iter()
+            .map(|argument| self.site_type(&argument.ty, substitution))
+            .collect::<Result<Vec<_>, _>>()?;
+        let original = Signature {
+            parameters: written.clone(),
+            result: given,
+        };
+        let Some(parameters) = self.given_parameters(name, arguments, &original, target) else {
+            return Ok(self.expr(module, value, substitution)?);
+        };
+        let arguments = arguments
+            .iter()
+            .zip(written.iter().zip(&parameters))
+            .map(|(argument, (written, wanted))| {
+                if written == wanted {
+                    Ok(self.expr(module, argument, substitution)?)
+                } else {
+                    self.widened(module, argument, substitution, *wanted)
+                }
+            })
+            .collect::<Result<Vec<_>, StepError>>()?;
+        let kind = if let t::ExprKind::Call(..) = value.kind {
+            let key = FunctionKey {
+                name,
+                signature: Signature {
+                    parameters,
+                    result: target,
+                },
+                instance: Instance::Written,
+            };
+            self.request_from(key.clone(), ModuleSite { module, span })?;
+            ExprKind::DirectCall(key, arguments)
+        } else {
+            self.method_call(module, span, target, name, arguments)?
+        };
+        Ok(Expr {
+            module,
+            span,
+            ty: target,
+            kind,
+        })
     }
 
-    fn each(
+    /// The parameters at which `name` gives `target` where it gave
+    /// `original`: its arguments' own types, or with each callback written
+    /// in place given at the wider type the callback's result then has.
+    fn given_parameters(
+        &self,
+        name: crate::Symbol,
+        arguments: &[t::Expr],
+        original: &Signature,
+        target: Type,
+    ) -> Option<Vec<Type>> {
+        if original.result == target {
+            return None;
+        }
+        let same = Signature {
+            parameters: original.parameters.clone(),
+            result: target,
+        };
+        if self.gives(name, original, &same) {
+            return Some(same.parameters);
+        }
+        let lambda = |argument: &t::Expr| matches!(argument.kind, t::ExprKind::Lambda(..));
+        if !arguments.iter().any(lambda) {
+            return None;
+        }
+        let t::Definition::Body(clauses) = &self.definitions.get(&name)?.definition else {
+            return None;
+        };
+        let clause = clauses.first()?;
+        let mut matched = HashMap::default();
+        match_type(&clause.signature.result, target, &mut matched).ok()?;
+        for ((parameter, argument), ty) in clause
+            .signature
+            .parameters
+            .iter()
+            .zip(arguments)
+            .zip(&original.parameters)
+        {
+            if !lambda(argument) {
+                match_type(parameter, *ty, &mut matched).ok()?;
+            }
+        }
+        let parameters = clause
+            .signature
+            .parameters
+            .iter()
+            .zip(arguments)
+            .zip(&original.parameters)
+            .map(|((parameter, argument), ty)| {
+                if !lambda(argument) {
+                    return Some(*ty);
+                }
+                let mut variables = Vec::new();
+                ordinary_variables(parameter, &mut variables);
+                if !variables
+                    .iter()
+                    .all(|variable| matched.contains_key(variable))
+                {
+                    return None;
+                }
+                substitute_type(parameter, &matched, self.symbols).ok()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let wider = Signature {
+            parameters,
+            result: target,
+        };
+        self.gives(name, original, &wider)
+            .then_some(wider.parameters)
+    }
+
+    /// A lambda at `ty`, its body given at the result `ty` has.
+    pub(super) fn lambda(
         &mut self,
         module: ModuleId,
-        values: &[t::Expr],
+        site: h::SiteId,
+        patterns: &[t::Pattern],
+        body: &t::Expr,
         substitution: &HashMap<TypeVariable, Type>,
-    ) -> Result<Vec<Expr>, PassError> {
-        values
-            .iter()
-            .map(|value| self.expr(module, value, substitution))
-            .collect()
+        ty: Type,
+    ) -> Result<ExprKind, StepError> {
+        let answer = match ty.kind() {
+            TypeKind::Function(signature) => Some(signature.result),
+            _ => None,
+        };
+        let outer = std::mem::replace(&mut self.answer, answer);
+        let body = match answer {
+            Some(answer) => self.widened(module, body, substitution, answer),
+            None => self.expr(module, body, substitution).map_err(Into::into),
+        };
+        self.answer = outer;
+        Ok(ExprKind::Lambda(
+            site,
+            patterns.iter().map(convert_pattern).collect(),
+            Box::new(body?),
+            Callable,
+        ))
     }
 
     fn each_widened(
@@ -253,9 +354,9 @@ impl Specializer<'_> {
     }
 
     /// Whether every clause of `name` gives `signature` where it gave
-    /// `given`, with the same bounds met: only variables no bound mentions
-    /// change.
-    fn gives(&self, name: crate::Symbol, given: Type, signature: &Signature) -> bool {
+    /// `original`, with the same bounds met: only variables no bound
+    /// mentions change.
+    fn gives(&self, name: crate::Symbol, original: &Signature, signature: &Signature) -> bool {
         if self.is_structural(name, &signature.parameters) {
             return false;
         }
@@ -265,15 +366,11 @@ impl Specializer<'_> {
         let t::Definition::Body(clauses) = &function.definition else {
             return false;
         };
-        let original = Signature {
-            parameters: signature.parameters.clone(),
-            result: given,
-        };
         clauses.iter().all(|clause| {
             let (mut before, mut after) = (HashMap::default(), HashMap::default());
             let parameters = &clause.signature.parameters;
             let result = &clause.signature.result;
-            if match_parameters(parameters, result, &original, &mut before).is_err()
+            if match_parameters(parameters, result, original, &mut before).is_err()
                 || match_parameters(parameters, result, signature, &mut after).is_err()
             {
                 return false;
