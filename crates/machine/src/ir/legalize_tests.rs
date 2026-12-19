@@ -2481,3 +2481,100 @@ fn nested_reservation_rejects_a_branch_reading_the_output() {
     assert!(plans.loops.is_empty());
     assert!(plans.written.is_empty());
 }
+
+/// An element of three naturals too large to be immediate and a word, the
+/// word counted up by `bump` and the naturals written back as read, in a
+/// buffer `shared` or not. The element's own claims to the naturals are the
+/// new one's: in a buffer nothing else holds no claim is taken or given up,
+/// and no routine is called to give up what the element held; a shared
+/// buffer is copied, and the copy claims
+/// them again. Either way nothing is left when the program ends.
+fn keeps_claims_of_fields_written_back(shared: bool) -> (Vec<BigUint>, u64, u64) {
+    let (mut source, main) = test_support::program("main");
+    let list = Class::Buffer(BUFFERS);
+    let bump = source.declare("bump", &[list, Class::Word], &[list, Class::Word]);
+    source.define(bump, |b, args| {
+        let shape = b.shape(&NATURALS_AND_WORD);
+        let (zero, one) = (b.constant(Class::Word, 0), b.constant(Class::Word, 1));
+        let at = BufferPosition::new(args[0], args[1]);
+        let read: Vec<_> = (0..3)
+            .map(|leaf| b.buffer_field(Class::Natural, shape, at, leaf))
+            .collect();
+        let word = b.buffer_field(Class::Word, shape, at, 3);
+        let counted = b.binary(Binary::Add, word, one);
+        let written = b.buffer_replace(
+            BufferSlice::new(args[0], args[1], one),
+            zero,
+            shape,
+            &[read[0], read[1], read[2], counted],
+        );
+        b.ret(&written);
+    });
+    source.define(main, |b, _| bumping(b, bump, shared));
+    let config = Config {
+        reference_counts: ReferenceCounts::Inline,
+        ..fixed_heap(64, 1024)
+    };
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    no_live_objects(&legalized, &evaluation, config);
+    let returned = evaluation.returned().unwrap().to_vec();
+    let own = calls_to(&legalized, &evaluation, "seq.own");
+    let gives = calls_to(&legalized, &evaluation, "seq.give");
+    (returned, own, gives)
+}
+
+const NATURALS_AND_WORD: [Class; 4] = [Class::Natural, Class::Natural, Class::Natural, Class::Word];
+
+/// A list of one element of three large naturals and 5, given to `bump`:
+/// ten times the word bumped, plus the third natural less twice the
+/// largest word, plus a hundred times the word as it was where `shared`.
+fn bumping(b: &mut Builder, bump: FunctionId, shared: bool) {
+    let shape = b.shape(&NATURALS_AND_WORD);
+    let max = b.constant(Class::Natural, u64::MAX);
+    let large: Vec<_> = (1..=3)
+        .map(|n| {
+            let n = b.constant(Class::Natural, n);
+            let sum = b.binary(Binary::Add, max, max);
+            b.binary(Binary::Add, sum, n)
+        })
+        .collect();
+    let empty = b.buffer_empty(BUFFERS, shape);
+    let zero = b.constant(Class::Word, 0);
+    let five = b.constant(Class::Word, 5);
+    let pushed = [large[0], large[1], large[2], five];
+    let [buffer, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &pushed);
+    let bumped = b.call(bump, &[buffer, start]);
+    let after = BufferPosition::new(bumped[0], bumped[1]);
+    let new = b.buffer_field(Class::Word, shape, after, 3);
+    let third = b.buffer_field(Class::Natural, shape, after, 2);
+    let third = b.binary(Binary::Sub, third, max);
+    let third = b.binary(Binary::Sub, third, max);
+    let third = b.convert(Class::Word, third);
+    let ten = b.constant(Class::Word, 10);
+    let total = b.binary(Binary::Mul, new, ten);
+    let mut total = b.binary(Binary::Add, total, third);
+    if shared {
+        let old = b.buffer_field(Class::Word, shape, BufferPosition::new(buffer, start), 3);
+        let hundred = b.constant(Class::Word, 100);
+        let old = b.binary(Binary::Mul, old, hundred);
+        total = b.binary(Binary::Add, total, old);
+    }
+    let total = b.convert(Class::fixed(16), total);
+    b.ret(&[total]);
+}
+
+#[test]
+fn keeps_claims_of_fields_written_back_in_place() {
+    let (returned, own, gives) = keeps_claims_of_fields_written_back(false);
+    assert_eq!(returned, [BigUint::from(63u8)]);
+    // The one give is the buffer's, given up whole when the program ends.
+    assert_eq!((own, gives), (0, 1));
+}
+
+#[test]
+fn keeps_claims_of_fields_written_back_in_a_copy() {
+    let (returned, own, _) = keeps_claims_of_fields_written_back(true);
+    assert_eq!(returned, [BigUint::from(563u16)]);
+    assert_eq!(own, 1);
+}
