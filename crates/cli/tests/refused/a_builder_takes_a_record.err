@@ -1,8 +1,0 @@
-error: a builder takes a record, and this is a `Result(Nat, [Malformed, *])`
- --> a_builder_takes_a_record.fn:2:24
-  |
-2 | dims(w) -> Result.map2(Nat.from_str(w))
-  |                        ^^^^^^^^^^^^^^^
-  |
-  = note: a function whose signature pairs two values of one shape, as `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)` does, builds a record when called with one: each field is one value of that shape
-  = help: pass `Result.map2` a record of two fields or more, or three arguments

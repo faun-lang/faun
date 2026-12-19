@@ -1,5 +1,0 @@
-dims : (Str, Nat) -> Result({width: Nat, height: Nat}, [Malformed])
-dims(w, h) -> (
-  sides = {width: Nat.from_str(w), height: h}
-  Result.map2(sides)
-)

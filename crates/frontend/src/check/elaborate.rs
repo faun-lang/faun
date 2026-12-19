@@ -1,8 +1,6 @@
 //! Attach inference decisions to typed HIR before releasing resolved syntax.
 
-use super::builders::Build;
 use super::{Facts, Ty};
-use crate::Symbol;
 use crate::ast::{BinaryOp, Span};
 use crate::blessed::{self, PreludeIds};
 use crate::hir as h;
@@ -20,7 +18,6 @@ pub(super) fn finish(
         facts,
         prelude,
         sites,
-        next_local: 0,
     };
     let functions = program
         .functions
@@ -80,8 +77,6 @@ struct Elaborator<'a> {
     facts: Facts,
     prelude: &'a PreludeIds,
     sites: &'a mut h::Sites,
-    /// The next local the clause being elaborated has not numbered.
-    next_local: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,7 +88,6 @@ enum MemberAccess {
 impl Elaborator<'_> {
     fn clause(&mut self, clause: h::Clause) -> t::Clause {
         let super::ClauseSignature { signature, bounds } = self.facts.clauses[&clause.site].clone();
-        self.next_local = clause.locals;
         let guard = clause.guard.map(|expr| self.expr(expr));
         let body = self.body(clause.body);
         t::Clause {
@@ -104,73 +98,9 @@ impl Elaborator<'_> {
             pattern_spans: clause.pattern_spans,
             guard,
             body,
-            locals: self.next_local,
+            locals: clause.locals,
             effects: clause.effects,
         }
-    }
-
-    const fn fresh_local(&mut self) -> h::LocalId {
-        let local = h::LocalId(self.next_local);
-        self.next_local = self
-            .next_local
-            .checked_add(1)
-            .expect("fewer than 2^32 locals");
-        local
-    }
-
-    /// Write out a record builder as its calls. The record is bound once,
-    /// the first call pairs its first two fields, and each later call
-    /// pairs the record so far with the next field.
-    fn built(
-        &mut self,
-        span: Span,
-        function: Symbol,
-        argument: h::Expr,
-        build: &Build,
-    ) -> t::ExprKind {
-        let bound = self.fresh_local();
-        let argument = self.expr(argument);
-        let pattern_span = argument.span;
-        let read = |this: &mut Self, at: usize| {
-            let (name, ty) = build.fields[at];
-            let whole = this.generated(span, build.record, t::ExprKind::Local(bound));
-            this.generated(span, ty, t::ExprKind::Project(Box::new(whole), name))
-        };
-        let mut so_far = read(self, 0);
-        for (step, added) in build.steps.iter().zip(1..) {
-            let (whole, value) = (self.fresh_local(), self.fresh_local());
-            let mut fields = Vec::with_capacity(added + 1);
-            if added == 1 {
-                let first = self.generated(span, step.so_far, t::ExprKind::Local(whole));
-                fields.push((build.fields[0].0, first));
-            } else {
-                for ((name, _), ty) in build.fields[..added].iter().zip(&step.kept) {
-                    let read = self.generated(span, step.so_far, t::ExprKind::Local(whole));
-                    let kept = t::ExprKind::Project(Box::new(read), *name);
-                    fields.push((*name, self.generated(span, *ty, kept)));
-                }
-            }
-            let added_value = self.generated(span, step.added, t::ExprKind::Local(value));
-            fields.push((build.fields[added].0, added_value));
-            let record = self.generated(span, step.built, t::ExprKind::Record(fields));
-            let combine = t::ExprKind::Lambda(
-                vec![t::Pattern::Bind(whole), t::Pattern::Bind(value)],
-                Box::new(record),
-            );
-            let combine = self.generated(span, step.combine, combine);
-            let callee = self.generated(span, step.function, t::ExprKind::Function(function));
-            let field = read(self, added);
-            let call = t::ExprKind::Call(Box::new(callee), vec![so_far, field, combine]);
-            so_far = self.generated(span, step.result, call);
-        }
-        t::ExprKind::Block(Box::new(t::Body {
-            bindings: vec![t::Binding {
-                pattern: t::Pattern::Bind(bound),
-                pattern_span,
-                value: argument,
-            }],
-            result: so_far,
-        }))
     }
 
     fn body(&mut self, body: h::Body) -> t::Body {
@@ -307,13 +237,6 @@ impl Elaborator<'_> {
                 }
                 h::ExprKind::Lambda(patterns, body) => {
                     t::ExprKind::Lambda(patterns, Box::new(self.expr(*body)))
-                }
-                h::ExprKind::Call(head, mut arguments)
-                    if let h::ExprKind::Global(function) = head.kind
-                        && let Some(build) = self.facts.builds.remove(&site) =>
-                {
-                    let argument = arguments.pop().expect("a builder has one argument");
-                    self.built(span, function, argument, &build)
                 }
                 h::ExprKind::Call(head, arguments) => {
                     let arguments = arguments.into_iter().map(|e| self.expr(e)).collect();

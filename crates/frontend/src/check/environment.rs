@@ -198,9 +198,6 @@ impl<'a> Checker<'a> {
             self.env.partial.insert(signature.name, signature.clone());
             return Ok(());
         }
-        if crate::builders::pairs(signature) {
-            self.env.pairings.insert(signature.name);
-        }
         let mut variables = HashMap::default();
         let ty = self.signed_type(signature, &mut variables);
         let ty = self.open_result_rows(ty, Variance::Covariant);

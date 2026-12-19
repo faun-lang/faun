@@ -90,26 +90,26 @@ a record may derive `equals`, `inspect` and `hash_into`. It cannot derive
 
 ## Record builders
 
-A record passed alone to a function whose signature pairs two values of one
-shape, `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)`, is that function
-applied a field at a time. `Result.map2({width: Nat.from_str(w), height:
-Nat.from_str(h)})` is `Ok` of a record of two numbers, or the first `Err`.
+`f <- {a: x, b: y}` builds a record a field at a time with `f`, a function
+that combines two values with a function, as `Result.map2` does.
+`Result.map2 <- {width: Nat.from_str(w), height: Nat.from_str(h)}` is `Ok`
+of a record of two numbers, or the first `Err`.
 
-- **Any record of that shape builds**, written in place or not: with
-  `dims = {width: Nat.from_str(w), height: Nat.from_str(h)}`,
-  `Result.map2(dims)` is the same value. Each field is an `F` of the same
-  `e`, as each `Result` here has `Result`'s error type.
-- **Each field is evaluated once**, in the order written, as in any record.
-  The fields are then paired in name order, the order a record's text uses,
-  so of two `Err`s the one returned is the field's that comes first by
-  name, and a record held by a name builds what the record written in place
-  does.
-- **A builder needs two fields or more**, a record whose fields are known
-  where it is called, and a function with a written signature. A call of
-  one argument that has the shape and misses one of these is rejected as
-  a builder: it names the field of another shape, as in `` field `height` is
-  a `Nat`, not a `Result(_, e)` ``, or says the function needs a written
-  signature or the record another field.
+- **A builder is calls of its function.** `f <- {a: x, b: y, c: z}` is
+  `f(f(x, y, |a, b| {a, b}), z, |{a, b}, c| {a, b, c})`, with each field
+  evaluated once, in the order written, before the first call. Any
+  function those calls fit builds records, whatever its name:
+  `Result.map2`, `List.map2`, which zips, and the command line's
+  `Match.sequence`.
+- **Fields are combined in the order written.** The first field is
+  combined with the second, then the record so far with each field after.
+  So of two `Err`s the one returned is the first written, and a command
+  line's help lists its options in the order written.
+- **A builder is written in place.** Its record is written after `<-`, with
+  two fields or more and no base, and its function is a name or a path
+  such as `Result.map2`. A record held by a name is not a builder's.
+- **A field of the wrong shape is reported as the field's,** as in
+  `` field `height` is a `Nat`, not a `Result(_, e)` ``.
 
 ## Rationale
 
@@ -173,35 +173,39 @@ no other record form has.
 Patterns have no paths because a pattern already nests, and `{a.b: n, *}`
 would be a second spelling of `{a: {b: n, *}, *}`.
 
-### Why builders by signature shape, and never by name?
+### Why does a builder name its function?
 
-The shape is the whole requirement. A function that pairs two `F`s with a
-combiner is enough to fold any number of fields, whatever its name: `map2`
-for `Result` and `List`, `sequence` for the command-line `Match` and the
-JSON `Decode`. A feature tied to a name would force every library to adopt
-that name. By shape, nothing is registered, and any library gets builders
-by writing the signature.
+The function is what a builder means: `Result.map2` returns the first
+`Err`, `List.map2` zips, and a type may offer more than one way to
+combine. Naming the function where the record is built lets a type offer
+several, lets each library choose its own name, as `Match.sequence` does,
+and lets a reader see what builds the record. Nothing is reserved: a
+builder is calls, and any function those calls fit builds, as any type
+with `add` takes `+`.
 
-A builder never changes a program that compiled. Faun has no currying, so
-a three-parameter function called with one record is otherwise always a
-type error. The cost is that the function must have a written signature,
-since the shape is read from it.
+`<-` marks the builder where it is written. A builder was once a call of
+one record to a function whose written signature had the shape `(F(a, e),
+F(b, e), (a, b) -> c) -> F(c, e)`. That rule read the signature as it was
+spelled, so a signature written through an alias, or one whose type varied
+in a parameter other than its first, built nothing, a function without a
+signature never built, and a call that left out two arguments was reported
+as a builder. A reader could tell a builder from a call only by knowing the
+signature. The cost of `<-` is one more token.
 
-### Why may a builder take any record, and why name order?
+### Why is a builder's record written in place, and combined in order?
 
-A builder first accepted only a record literal written in its call, and
-paired the fields in the order written. Binding that literal to a name
-first, `dims = {…}`, then made `Result.map2(dims)` a bare error about the
-number of arguments, though the name and the literal hold the same record.
-A builder now reads the fields from the record's type, so any expression
-of a record works, and a mistake is reported as a builder's: the field of
-another shape, a missing signature, too few fields.
+Combining is not always commutative. A parser reads its fields in turn, a
+log keeps its entries in order, and a command line lists its options in its
+help. The order written is the order the reader sees.
 
-A record's type has no written order, so a record held by a name can only
-be paired in name order, and the literal is paired the same way, so the
-two agree. The cost is that the order written no longer chooses which of
-two failing fields is reported, or the order in which a command line's
-help lists its options: both follow the names.
+A record's type has no order, so a record held by a name can be combined
+only in some order of its own, such as the order of the names. Builders
+once took any record and combined it in name order, so the order written
+chose nothing: a log built from `open`, `write` and `close` read `close`,
+`open`, `write`. A record written in place keeps the order written. The
+cost is that a builder cannot take a record built elsewhere: its fields
+are written out where it is built, and reordering them may change what it
+returns, as reordering a block's lines may.
 
 ### Why not let a declared type pass where a record is written?
 
@@ -320,6 +324,11 @@ could be added later if getters pile up.
 - **2026-12-18:** an update written as the sole argument of a wrapper's
   constructor came to copy a value of that wrapper, so `Point({x: 1, *p})`
   replaced `Point(fields) = p` followed by `Point({x: 1, *fields})`.
+- **2026-12-19:** a builder came to be written `f <- {…}`, which resolution
+  expands into calls of `f`, combining the fields in the order written.
+  Before, a call of one record to a function whose written signature had
+  the shape of a pairing was a builder, of any record, combined in name
+  order.
 
 ## Related
 
