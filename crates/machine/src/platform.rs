@@ -258,6 +258,7 @@ pub struct Routines {
     floats: bool,
     fused: Fused,
     counts: barb::Counts,
+    truncates: bool,
 }
 
 /// Tests without a target use 64-bit words.
@@ -272,6 +273,7 @@ impl Default for Routines {
             floats: false,
             fused: Fused::Software,
             counts: barb::Counts::NONE,
+            truncates: false,
         }
     }
 }
@@ -310,6 +312,7 @@ impl Routines {
             floats: false,
             fused: Fused::Software,
             counts: barb::Counts::NONE,
+            truncates: false,
         }
     }
 
@@ -359,6 +362,19 @@ impl Routines {
             ));
         }
         self
+    }
+
+    /// Whether a recognized truncation converts a float below 2^63 with
+    /// an instruction; see [`crate::ir::Op::Truncate`].
+    #[must_use]
+    pub const fn with_truncation(mut self, truncates: bool) -> Self {
+        self.truncates = truncates;
+        self
+    }
+
+    #[must_use]
+    pub const fn truncates(&self) -> bool {
+        self.truncates
     }
 
     #[must_use]

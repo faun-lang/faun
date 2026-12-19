@@ -1062,6 +1062,7 @@ impl Lowering<'_> {
                 self.set_from(at, results[0]);
             }
             Op::Count { count, value } => self.bit_count(*count, *value, results[0]),
+            Op::Truncate { .. } => unreachable!("this target says it truncates no float itself"),
             Op::Block { block, operands } => self.block(*block, program.values(*operands)),
             Op::Compare {
                 relation,

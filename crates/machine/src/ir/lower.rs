@@ -170,6 +170,10 @@ fn describe_functions(
                         body: machine_id, ..
                     },
                 ..
+            }
+            | Callee::Truncation {
+                fallback: machine_id,
+                ..
             } => machine.name(machine.functions[machine_id].name),
             Callee::Inline { .. }
                 if !optimized.returned_pieces(id).is_empty()
@@ -322,7 +326,8 @@ impl Callee {
             | Self::Detected {
                 fallback: fused::Fallback { body: id, .. },
                 ..
-            } => Some(id),
+            }
+            | Self::Truncation { fallback: id, .. } => Some(id),
             _ => None,
         }
     }
@@ -370,6 +375,13 @@ enum Callee {
     Detected {
         float: barb::float::Float,
         fallback: fused::Fallback,
+    },
+    /// A recognized truncation, which the target's instruction computes
+    /// where the integer part fits a signed word and `fallback`, the
+    /// definition, elsewhere.
+    Truncation {
+        format: barb::float::Format,
+        fallback: FunctionId,
     },
     Rotation(barb::Rotation),
     Count(barb::BitCount, CountPlan),
@@ -499,6 +511,16 @@ fn declare(
                 } else {
                     machine.declare_named(name, &named, &returns)
                 };
+                if let Some(format) = facts
+                    .truncation(id)
+                    .filter(|format| routines.truncates() && format.bits() <= routines.word())
+                {
+                    callees.push(Callee::Truncation {
+                        format,
+                        fallback: lowered,
+                    });
+                    continue;
+                }
                 float_detected(facts, routines, id).map_or(Callee::Function(lowered), |float| {
                     let available =
                         (routines.fused() == crate::platform::Fused::Detected).then(|| {

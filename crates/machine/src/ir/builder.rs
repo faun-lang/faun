@@ -788,6 +788,11 @@ impl Builder<'_> {
         )
     }
 
+    /// See [`Op::Truncate`].
+    pub fn truncate(&mut self, format: barb::float::Format, value: ValueId) -> ValueId {
+        self.push_one(Op::Truncate { format, value }, Class::fixed(63))
+    }
+
     /// `value` at `class`: `value` itself where it has the class, a
     /// constant where it is one the class holds, and otherwise a conversion,
     /// of what `value` was converted from where that conversion kept every

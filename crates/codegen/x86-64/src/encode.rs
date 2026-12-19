@@ -186,6 +186,14 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
                 left,
                 right,
             } => asm.float(float, dst, left, right),
+            Inst::Truncate { dst, src, bits } => {
+                // F3 or F2, REX.W, 0F 2C: the general register is the
+                // ModRM reg field and the vector register the rm field.
+                asm.step();
+                asm.emit(&[if bits == 64 { 0xF2 } else { 0xF3 }]);
+                asm.rex(RegisterWidth::Word, Some(dst), src);
+                asm.emit(&[0x0F, 0x2C, modrm(dst, src)]);
+            }
             Inst::Packed { op, dst, src } => asm.packed(op, dst, src),
             Inst::Bytes { op, lanes } => asm.byte_vector(op, lanes),
             Inst::FloatBits {

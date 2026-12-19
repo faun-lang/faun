@@ -2516,6 +2516,7 @@ impl Pass<'_> {
                 b.float(float, &operands)
             }
             Op::Count { count, value } => b.count(count, v(value)),
+            Op::Truncate { format, value } => b.truncate(format, v(value)),
             Op::Block { block, operands } => {
                 let operands: Vec<_> = self
                     .source

@@ -31,6 +31,7 @@ enum Expression {
     Shift(Direction, ValueId, u16),
     Float(Float, ValueId, Option<ValueId>),
     Count(barb::BitCount, ValueId),
+    Truncate(barb::float::Format, ValueId),
 }
 
 pub(super) fn common(mut program: Program) -> Program {
@@ -77,7 +78,7 @@ impl Reach {
             ),
             Op::Compare { left, right, .. } => is_natural(left) || is_natural(right),
             Op::Convert { value } => is_natural(value),
-            Op::Count { .. } | Op::Float { .. } => true,
+            Op::Count { .. } | Op::Float { .. } | Op::Truncate { .. } => true,
             _ => false,
         };
         if costly { Self::Lasting } else { Self::Nearby }
@@ -116,6 +117,7 @@ pub(super) const fn keeps_memory(op: Op) -> bool {
             | Op::Shift { .. }
             | Op::Float { .. }
             | Op::Count { .. }
+            | Op::Truncate { .. }
             | Op::Select { .. }
             | Op::Load { .. }
     )
@@ -238,6 +240,10 @@ impl Common {
                 )
             }
             Op::Count { count, value: from } => Expression::Count(count, value(from)),
+            Op::Truncate {
+                format,
+                value: from,
+            } => Expression::Truncate(format, value(from)),
             // Loads, allocations and calls are deliberately not candidates.
             _ => return,
         };

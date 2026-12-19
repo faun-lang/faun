@@ -63,6 +63,8 @@ pub const fn instructions(level: Level) -> Instructions {
         },
         counts: counts(level),
         blocks: block::Native::Nothing,
+        // `cvttss2si` and `cvttsd2si` with a 64-bit destination.
+        truncates: true,
     }
 }
 

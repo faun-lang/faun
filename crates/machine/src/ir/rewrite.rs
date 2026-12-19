@@ -572,6 +572,7 @@ impl<'a> Rebuild<'a> {
             }
             Op::Float { float, operands } => b.float(float, &self.args(operands)),
             Op::Count { count, value } => b.count(count, self.value(value)),
+            Op::Truncate { format, value } => b.truncate(format, self.value(value)),
             Op::Block { block, operands } => {
                 let Some(value) = b.block(block, &self.args(operands)) else {
                     return;
@@ -728,6 +729,7 @@ fn rename_inline(op: &mut Op, names: &[ValueId]) {
         | Op::Convert { value }
         | Op::Shift { value, .. }
         | Op::Count { value, .. }
+        | Op::Truncate { value, .. }
         | Op::If {
             condition: value, ..
         } => rename(value),

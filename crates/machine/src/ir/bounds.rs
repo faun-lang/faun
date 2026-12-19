@@ -641,6 +641,7 @@ fn scalar_arm(p: &Program, region: RegionId) -> bool {
                 | Op::Binary { .. }
                 | Op::Float { .. }
                 | Op::Count { .. }
+                | Op::Truncate { .. }
                 | Op::Shift { .. }
                 | Op::Compare { .. }
         ) || matches!(*op, Op::Call { function, .. }

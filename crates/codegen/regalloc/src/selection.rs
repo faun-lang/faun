@@ -75,6 +75,9 @@ pub enum Opcode<X> {
     Block,
     Float,
     FloatNotAbove,
+    /// [`faun_machine::ir::Op::Truncate`], whose immediate gives the
+    /// pattern's bits.
+    Truncate,
     Target(X),
 }
 
