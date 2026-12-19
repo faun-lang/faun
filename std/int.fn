@@ -170,11 +170,12 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   # Parses decimal text with an optional `-`, or returns `Err(Malformed)` when
   # the text writes no integer.
   #
-  # One `-` before the digits makes it negative, and `-0` is 0. The digits are
-  # read as `Nat.from_str` reads them: ASCII only, at least one, with no `+`,
-  # space or other text. See also `from_utf8`.
+  # It undoes `inspect`. One `-` before the digits makes it negative, and `-0`
+  # is 0. The digits are read as `Nat.from_str` reads them: ASCII only, at least
+  # one, with no `+`, space or other text. See also `from_utf8`.
   from_str : Str -> Result(Int, [Malformed])
   from_str(text) -> from_utf8(text.to_utf8())
+  expect [0, 1, -1, -9223372036854775808, -18446744073709551616, Int.of_nat(2.pow(200)), Int.of_nat(2.pow(200)).neg()].all(|n| Int.from_str(n.inspect()) == Ok(n))
   expect Int.from_str("-42") == Ok(-42)
   expect Int.from_str("--1") == Err(Malformed)
   expect Int.from_str("+1") == Err(Malformed)
@@ -183,7 +184,8 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   # Parses decimal digits with an optional `-`, or returns `Err(Malformed)` when
   # the bytes write no integer.
   #
-  # It reads as `from_str` does, without first making a text.
+  # It reads as `from_str` does, without first making a text. It undoes
+  # `inspect` followed by `to_utf8`.
   from_utf8 : List(U8) -> Result(Int, [Malformed])
   from_utf8(['-', *digits]) -> Nat.from_utf8(digits).map_ok(|n| Int.of_nat(n).neg())
   from_utf8(digits) -> Nat.from_utf8(digits).map_ok(Int.of_nat)
@@ -191,6 +193,7 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect Int.from_utf8([45, 48]) == Ok(0)
   expect Int.from_utf8([45]) == Err(Malformed)
   expect Int.from_utf8([45, 255]) == Err(Malformed)
+  expect [0, 1, -1, -18446744073709551616, Int.of_nat(2.pow(200)).neg()].all(|n| Int.from_utf8(n.inspect().to_utf8()) == Ok(n))
 
   # Raises the integer to a power.
   #
