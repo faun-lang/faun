@@ -67,7 +67,7 @@ See more [examples](https://faun-lang.org/examples/) and how they compare in the
 - Arbitrary-precision integers with automatic narrowing
 - Competitive performance with C and Rust ([benchmarks](https://faun-lang.github.io/benchmarks/))
 - Every benchmark compiles in under 200 ms
-- Small, statically linked binaries - hello world is 225 bytes on Linux
+- Small, statically linked binaries - hello world is 233 bytes on Linux
 - Multiple targets including x86-64, AArch64, WebAssembly and the 6502
 
 Read about more things I think are cool [here](docs/README.md)
