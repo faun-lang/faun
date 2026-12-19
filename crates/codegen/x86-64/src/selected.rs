@@ -451,10 +451,13 @@ impl Placed for Inst {
             | Opcode::Target(
                 Extra::FloatConstant | Extra::FloatBits(_) | Extra::VexBits(_) | Extra::FloatBinary,
             ) => XMMS,
-            // Every scalar already fits a word, so this conversion emits no
-            // instruction and must not force an otherwise floating chain
-            // through the integer bank.
-            Opcode::Convert if self.immediate == Immediate::Bits(64) => SCALARS,
+            // Every scalar already fits a word, and a conversion that keeps
+            // every bit gives no width, so neither emits an instruction, and
+            // neither must force an otherwise floating chain through the
+            // integer bank.
+            Opcode::Convert if matches!(self.immediate, Immediate::Bits(64) | Immediate::None) => {
+                SCALARS
+            }
             Opcode::Load
                 if role == Role::Def
                     && matches!(
@@ -757,6 +760,24 @@ mod tests {
             inst.opcode == Opcode::Store
                 && selected.operands[inst.operands.range()][1] == vreg(byte)
         }));
+    }
+
+    /// A conversion that emits nothing leaves its value in either bank, so
+    /// a pattern loaded for float arithmetic need not pass through an
+    /// integer register; one that narrows needs an integer instruction.
+    #[test]
+    fn only_a_conversion_that_narrows_needs_the_integer_bank() {
+        let convert = |immediate| Inst {
+            opcode: Opcode::Convert,
+            result: Some(VReg::at(1)),
+            operands: Range::EMPTY,
+            immediate,
+        };
+        for immediate in [Immediate::None, Immediate::Bits(64)] {
+            assert_eq!(convert(immediate).allowed(Role::Def, 0), SCALARS);
+            assert_eq!(convert(immediate).allowed(Role::Use, 0), SCALARS);
+        }
+        assert_eq!(convert(Immediate::Bits(30)).allowed(Role::Use, 0), GPRS);
     }
 
     #[test]
