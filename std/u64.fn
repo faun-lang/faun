@@ -240,18 +240,21 @@ U64 : Nat.(
   # Parses decimal digits, or returns `Err(Malformed)` when a byte isn't a digit
   # and `Err(TooBig)` when the number is above 18446744073709551615.
   #
-  # No bytes give `Err(Malformed)`, and so does a byte other than a digit even
-  # past the bound. Leading zeros are read, and a sign is not. It is the checked
+  # One `+` before the digits is read. No digits give `Err(Malformed)`, and so
+  # does a byte other than a digit even past the bound. Leading zeros are read,
+  # and a `-` is not. It is the checked
   # parse, as `from_nat` is the checked narrowing, so a number too large is
   # rejected rather than wrapped. It undoes `inspect` followed by `to_utf8`.
   # See also `from_str`.
   from_utf8 : List(U8) -> Result(U64, [Malformed, TooBig])
-  from_utf8([]) -> Err(Malformed)
-  from_utf8(bytes) if bytes.len() < 20 then u64_digits(bytes, zero)
-  from_utf8(bytes) -> u64_checked(bytes, zero)
+  from_utf8(['+', *digits]) -> u64_unsigned(digits)
+  from_utf8(digits) -> u64_unsigned(digits)
   expect U64.from_utf8("18446744073709551615".to_utf8()) == Ok(18446744073709551615)
   expect U64.from_utf8("18446744073709551616".to_utf8()) == Err(TooBig)
   expect U64.from_utf8([]) == Err(Malformed)
+  expect U64.from_utf8("+18446744073709551615".to_utf8()) == Ok(18446744073709551615)
+  expect U64.from_utf8("+".to_utf8()) == Err(Malformed)
+  expect U64.from_utf8("++1".to_utf8()) == Err(Malformed)
   expect U64.from_utf8("1x".to_utf8()) == Err(Malformed)
   expect U64.from_utf8("0".to_utf8()) == Ok(0)
   expect U64.from_utf8("9999999999999999999".to_utf8()) == Ok(9999999999999999999)
@@ -270,6 +273,8 @@ U64 : Nat.(
   expect [0, 1, 18446744073709551615].all(|value| U64.from_utf8(value.inspect().to_utf8()) == Ok(value))
   expect U64.from_str("18446744073709551615") == Ok(18446744073709551615)
   expect U64.from_str("18446744073709551616") == Err(TooBig)
+  expect U64.from_str("+7") == Ok(7)
+  expect U64.from_str("+-1") == Err(Malformed)
   expect U64.from_str("-1") == Err(Malformed)
 
   # Raises the word to a power, wrapping modulo 2^64.
@@ -353,6 +358,12 @@ U64 : Nat.(
   hash_into : (U64, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(a)
 )
+
+# The digits after any sign: at least one, and nothing else.
+u64_unsigned : List(U8) -> Result(U64, [Malformed, TooBig])
+u64_unsigned([]) -> Err(Malformed)
+u64_unsigned(digits) if digits.len() < 20 then u64_digits(digits, U64.zero)
+u64_unsigned(digits) -> u64_checked(digits, U64.zero)
 
 # Digits too few to pass the word's top, so no step can carry out of it.
 u64_digits : (List(U8), U64) -> Result(U64, [Malformed, TooBig])

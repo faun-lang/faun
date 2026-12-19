@@ -316,7 +316,7 @@ unpaired UTF-16 surrogates with U+FFFD.
 
 `run!` and `run_stdin!` pass those byte lists to the application. Programs
 that need text call `Str.from_utf8` and handle its error. Decimal digits and
-the minus sign are ASCII, so `Nat.from_utf8` and `Int.from_utf8` read a
+the signs are ASCII, so `Nat.from_utf8` and `Int.from_utf8` read a
 number straight from the bytes.
 
 History. The arguments used to be validated as text on first read, and the

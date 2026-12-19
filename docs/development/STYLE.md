@@ -157,15 +157,16 @@ choosing a particular way to lose information:
 
 Parsing undoes `inspect`. For every value `v` of a number type `T`,
 `T.from_str(v.inspect())` is `Ok(v)`, and `T.from_utf8` parses the same
-text given as bytes. An integer may also have leading zeros, and `-0` is
-the `Int` zero. Digits above a word's largest value are `Err(TooBig)`.
-Anything else, such as hex, a plus sign or spaces, is `Err(Malformed)`.
+text given as bytes. Every number may also have one `+` before it. An
+integer may have leading zeros, and `-0` is the `Int` zero. Digits above
+a word's largest value are `Err(TooBig)`. Anything else, such as hex, two
+signs, underscores or spaces, is `Err(Malformed)`.
 
-The floats have `from_str` and no `from_utf8`. Their round trip keeps
-every bit, the sign of zero included, and `NaN` parses as the NaN, which
-equals nothing, itself included. A float's `from_str` also accepts the
-other common spellings of a decimal number: `E`, a `+` in the exponent,
-no point, and digits on one side of the point only.
+A float's round trip keeps every bit, the sign of zero included.
+`Infinity` and `-Infinity` parse as the infinities, and `NaN` as the NaN,
+which equals nothing, itself included. A float also accepts the other
+common spellings of a decimal number: `E`, a `+` in the exponent, no
+point, and digits on one side of the point only.
 
 ### A conversion is an interface
 
@@ -481,3 +482,8 @@ undone. Do not reopen one without new evidence.
   `Str.from_ascii(bytes).and_then(Nat.from_str)`. They were restored the
   same day, with the rule that `T.from_utf8(bytes)` is the `T` the UTF-8
   text in `bytes` spells, for a number as for `Str`.
+- **2026-12-19:** a number's text could not begin with `+`, and the
+  floats had no `from_utf8`. Every number's `from_str` and `from_utf8`
+  came to accept one `+` before it, as a float's exponent already did,
+  and `F32.from_utf8` and `F64.from_utf8` were added, so every number
+  type reads its value from bytes.

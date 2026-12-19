@@ -113,10 +113,10 @@ expect F64.of_bits(0xfff8000000000001).to_bits() == 0x7ff8000000000000
   form. A splice writes a float with `inspect`.
 - **`from_str`** reads a decimal and rounds it once to the nearest float,
   ties to even, or returns `Err(Malformed)`. It reads every text `inspect`
-  writes, and also `E`, a `+` in the exponent, no point, and digits on one
-  side of the point only. It reads no space. A value too large for the
+  writes, and also a `+` before the number or in the exponent, `E`, no
+  point, and digits on one side of the point only. It reads no space. A value too large for the
   format reads as an infinity. So `from_str(x.inspect())` is `Ok(x)` for
-  every `x`.
+  every `x`. `from_utf8` reads the same text given as bytes.
 - **`to_fixed`, `to_exponent` and `to_precision`** round the exact value
   once at the last digit they write, ties to even. `to_fixed` writes a
   number of digits after the point, `to_exponent` a number of digits after
@@ -131,6 +131,7 @@ expect 1.0e16.inspect() == "1.0e16"
 expect 0.00001.inspect() == "1.0e-5"
 expect F64.from_str("2.5E+2") == Ok(250.0)
 expect F64.from_str(".5") == Ok(0.5)
+expect F64.from_str("+1.5") == Ok(1.5)
 expect F64.from_str("1.0e400") == Ok(F64.infinity)
 expect F64.from_str(" 1.0") == Err(Malformed)
 expect 0.1.to_fixed(20) == "0.10000000000000000555"
@@ -270,6 +271,9 @@ requests one rounding, on every target.
   each operation costs there. That moved to
   [floats in the compiler](../../compiler/floats.md), and this note keeps
   what a program can observe.
+- **2026-12-19:** `from_str` rejected a `+` before the number, and the
+  floats had no `from_utf8`. A `+` came to be read, and `from_utf8` was
+  added.
 
 ## Related
 
