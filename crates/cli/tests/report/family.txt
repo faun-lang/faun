@@ -8,6 +8,6 @@ Family 1
   Read or written by index: family.fn:4, definition of read
   Unique: skipped — a second claim to this buffer type may reach the family (family.fn:11, definition of start main!)
   Slices of one source: skipped — the slices do not have one outer list to hold their source (family.fn:11, definition of start main!)
-  Bounded: skipped — no upper bound on stored length (build.forward.counted.asked)
-  Fixed: skipped — stored lengths are not always equal (build.forward.counted.asked)
-  Interned: skipped — a stored value is not a known constant (build.forward.counted.asked)
+  Bounded: skipped — no upper bound on stored length (family.fn:11, definition of start main!)
+  Fixed: skipped — stored lengths are not always equal (family.fn:11, definition of start main!)
+  Interned: skipped — a stored value is not a known constant (family.fn:11, definition of start main!)

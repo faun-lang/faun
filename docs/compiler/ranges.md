@@ -233,8 +233,13 @@ count to a word on every target, and what the count was worked out from
 with it: past a test of `n * 8`, `n` is at most an eighth of the longest
 list. It does not bound the count to half a word, so the copy still pays
 for products. A count already known to be within the longest list is not
-tested, and one a word holds is tested as a word. A walk counting a number
-down that stands for no list, plain recursion on an argument, has no such
+tested, and one a word holds is tested as a word. A walk that builds a
+list by counting down, as `List.repeat` does, is tested where it is
+called, not in a definition of its own, so the caller knows past the call
+that the count fits the longest list. A hash table built with lists of
+`cap` elements keeps `cap` beside them, and every probe masked by
+`cap - 1` is then a word: hbench's hashmap ran 191 million instructions
+and runs 123. A walk counting a number down that stands for no list, plain recursion on an argument, has no such
 test to lean on, since no list would have run out of memory.
 
 Until the test bounded counts on wasm32 and the 6502, they were left

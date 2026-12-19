@@ -8,7 +8,7 @@ use super::facts::Recognised;
 use super::program::FunctionBody;
 use super::{
     Arm, Atom, Body, ConstId, ConstantView, CtorId, Expr, ExprId, FnId, Local, Operation, Program,
-    SequenceOperation, TypeId, TypeShape, type_shape, walk,
+    Range, SequenceOperation, TypeId, TypeShape, type_shape, walk,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +127,7 @@ fn redirect_calls(
         let arity = split.params(id).len();
         let known = known_arguments(split, body, arity);
         let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
-        let mut edit = |program: &mut Program, _: &mut Scope, from: ExprId, expr: Expr| {
+        let mut edit = |program: &mut Program, scope: &mut Scope, from: ExprId, expr: Expr| {
             let Expr::Call(callee, args) = expr else {
                 return expr;
             };
@@ -138,12 +138,8 @@ fn redirect_calls(
                 .iter()
                 .find(|(call, _)| *call == from)
                 .map(|(_, known)| known.as_slice());
-            match dispatch_check(program, walk, known_args, walk.most) {
-                DispatchCheck::Unknown => Expr::Call(walk.dispatch, args),
-                DispatchCheck::Fits => Expr::Call(walk.copy, args),
-                DispatchCheck::Outside if walk.fails.is_some() => Expr::Call(walk.dispatch, args),
-                DispatchCheck::Outside => expr,
-            }
+            let check = dispatch_check(program, walk, known_args, walk.most);
+            redirected(program, scope, walk, check, args).unwrap_or(expr)
         };
         bodies.push(FunctionBody::new(
             id,
@@ -151,6 +147,29 @@ fn redirect_calls(
         ));
     }
     bodies
+}
+
+/// What a call of `walk` with `args` becomes, where it changes.
+fn redirected(
+    program: &mut Program,
+    scope: &mut Scope,
+    walk: &Walk,
+    check: DispatchCheck,
+    args: Range,
+) -> Option<Expr> {
+    Some(match check {
+        // Tested where it is called, a count that stops the program past
+        // the test is known to fit after the call as well.
+        DispatchCheck::Unknown if walk.fails.is_some() => {
+            let args = program.atoms(args).to_vec();
+            let tests: Vec<&Test> = walk.tests.iter().collect();
+            build_dispatch(program, scope, walk, &tests, &args)
+        }
+        DispatchCheck::Unknown => Expr::Call(walk.dispatch, args),
+        DispatchCheck::Fits => Expr::Call(walk.copy, args),
+        DispatchCheck::Outside if walk.fails.is_some() => Expr::Call(walk.dispatch, args),
+        DispatchCheck::Outside => return None,
+    })
 }
 
 fn copied(split: &mut Program, walk: &Walk) -> FunctionBody {
@@ -217,6 +236,7 @@ struct Test {
     bound: ConstId,
 }
 
+#[derive(Clone, Copy)]
 enum DispatchCheck {
     Fits,
     Outside,
@@ -978,7 +998,12 @@ mod tests {
             },
         )
         .expect("a counted walk to split");
-        assert_eq!(called(&split, callers[0]), ["repeat.counted.asked"]);
+        // The caller tests the count itself, so what follows the call
+        // knows that it fits.
+        assert_eq!(
+            called(&split, callers[0]),
+            ["less_than", "faun.too_long", "repeat.counted"]
+        );
         assert_eq!(called(&split, callers[1]), ["placed"]);
     }
 }
