@@ -8,54 +8,86 @@
 [![Check](https://github.com/faun-lang/faun/actions/workflows/check.yml/badge.svg)](https://github.com/faun-lang/faun/actions/workflows/check.yml)
 [![License: 0BSD](https://img.shields.io/badge/license-0BSD-555)](LICENSE)
 
-A small, functional, statically typed language with explicit effects and value semantics.
+The compiler for Faun - a small, functional, statically typed language with explicit effects and value semantics.
 
-Faun aims for the speed and memory use of C++ and Rust, with less code to write and fewer concepts to learn.
+The faun language explores whether a sufficiently simple language can make a sufficiently smart compiler practical.
+
+Faun aims to outperform C++ and Rust in speed and memory usage with less code to write and fewer concepts to learn.
 
 ```ruby
 Tree : [Leaf, Node(Tree, Tree)].(
-  # Builds a perfect tree of the given depth.
-  new(0) -> Leaf
-  new(depth) -> Node(new(depth - 1), new(depth - 1))
+    # Derive structural equality.
+    equals : (Tree, Tree) -> Bool
 
-  # Returns the number of nodes in the tree.
-  len(Leaf) -> 1
-  len(Node(left, right)) -> 1 + len(left) + len(right)
+    # Build a perfect binary tree of the given depth.
+    new : Nat -> Tree  # optional type signature
+    new(0) -> Leaf
+    new(depth) -> Node(new(depth - 1), new(depth - 1))
+    expect Tree.new(1) == Node(Leaf, Leaf)  # doctest
+
+    # Count all nodes, including leaves.
+    len(Leaf) -> 1
+    len(Node(left, right)) -> 1 + len(left) + len(right)
+    expect Tree.new(3).len() == 15
+)
+
+main!(host) -> (  # host exposes effects of target
+    depth = host.args!().get(1)
+        .and_then(Nat.from_utf8)
+        .ok_or(10)
+
+    tree = Tree.new(depth)
+    host.println!("Depth ${depth}: ${tree.len()} nodes")
+    host.exit!(0)
 )
 ```
+
+At depth 24, a tree of 33,554,431 nodes:
+
+| Language | Time    | Memory |
+| -------- | ------- | ------ |
+| C        | 296 ms  | 539 MB |
+| C++      | 356 ms  | 541 MB |
+| Rust     | 446 ms  | 539 MB |
+| Faun     | 0.06 ms | 57 kB  |
+
+Faun never builds the tree: its compiler shares the two equal subtrees and fuses building with counting, so it adds up the count in 24 steps, while C, C++ and Rust allocate and walk every node ([the program in every language](https://faun-lang.github.io/benchmarks/everyday/perfect-tree/)). Where every language must build the tree, as in [invert-tree](https://faun-lang.github.io/benchmarks/everyday/invert-tree/), Faun takes 196 ms against 217 ms for C, 259 ms for C++ and 341 ms for Rust, all at about 270 MB.
 
 See more [examples](https://faun-lang.org/examples/) and how they compare in the [benchmarks](https://faun-lang.github.io/benchmarks/).
 
 ## Features
 
-- Competitive performance with C, C++ and Rust ([benchmarks](https://faun-lang.github.io/benchmarks/))
-- Fast builds: hello world compiles in about 15 ms
-- Small, statically linked binaries. Hello world is 225 bytes on Linux.
-- Programs are short and read well
-- A wide range of targets: x86-64 (Linux, Windows), AArch64 (macOS), wasm32, ARMv6-M (Arduino) and the 6502 (NES)
+- Static typing with full type inference
+- Records, tuples, tags (ADTs) with exhaustive pattern matching
 - Generics and structural polymorphism
-- Records, tuples, tags (algebraic data types) and pattern matching
-- Static types with optional type signatures
-- Ergonomic error handling: error types unify
-- Effectful functions modeled in the type system
-- Capabilities: give libraries only what they need
+- Automatic inference and unification of error types
+- Pure by default, with explicit, statically checked effects
+- Capabilities give libraries only the effects they need
+- Immutable values with automatic in-place updates
+- Arbitrary-precision integers with automatic narrowing
+- Competitive performance with C and Rust ([benchmarks](https://faun-lang.github.io/benchmarks/))
+- Every benchmark compiles in under 200 ms
+- Small, statically linked binaries - hello world is 233 bytes on Linux
+- Multiple targets including x86-64, AArch64, WebAssembly and the 6502
+
+Read about more things I think are cool [here](docs/README.md)
 
 ## Anti-features
 
 - No pointers, references or lifetime annotations
-- No tracing garbage collector or manual memory management
-- No nulls, exceptions or panics[^exits]
-- No observable mutation, no global state
-- No dynamic dispatch, traits[^bounds], vtables or inheritance
+- No manual memory management or tracing garbage collector
+- No observable mutation or object identity
+- No global state
+- No nulls, exceptions or panics
+- No implicit conversions
+- No loops - iteration through recursion and higher-order functions
+- No dynamic dispatch, vtables or inheritance
+- No traits, typeclasses or subtyping
 - No macros or runtime reflection
-- No dependent types, subtyping or higher-kinded types
+- No ambient authority (implicit access to the filesystem, network or environment)
 - No dependency on LLVM or libc
 
-[^exits]: A program that runs out of memory exits with status 2, and one that overflows its stack exits with status 3.
-
-[^bounds]: A generic function can ask for an operation with a structural bound, such as `where a.cmp : (a, a) -> Order`. Nothing declares that a type implements it.
-
-How do I do X without this feature? See the FAQ.
+How do I do X without this feature? See [FAQ](docs/language/anti-features.md).
 
 ## Unique features
 
@@ -122,5 +154,3 @@ The Arduino, 6502 and NES targets test how far the abstractions generalize. They
 
 - Tooling: language server, formatter, linter, debugger
 - A better graphics API
-
-This README is 100% human authored.
