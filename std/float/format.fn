@@ -715,12 +715,18 @@ digits_of(n, width) -> (
   zeros(width - digits.len()).concat(digits)
 )
 
-# Parsing: an optional sign, digits with at most one point among them, and
-# an optional exponent. The significand is read as one natural with a count
-# of the digits after the point.
+# Parsing: `NaN`, or an optional sign and then `Infinity` or digits with at
+# most one point among them and an optional exponent. The significand is read
+# as one natural with a count of the digits after the point.
 parse_sign : (Format, List(U8)) -> Result(Nat, [Malformed])
-parse_sign(fmt, ['-', *rest]) -> parse_digits(fmt, rest, True, 0, 0, False, False)
-parse_sign(fmt, bytes) -> parse_digits(fmt, bytes, False, 0, 0, False, False)
+parse_sign(fmt, ['N', 'a', 'N']) -> Ok(nan_bits(fmt))
+parse_sign(fmt, ['-', *rest]) -> parse_magnitude(fmt, rest, True)
+parse_sign(fmt, ['+', *rest]) -> parse_magnitude(fmt, rest, False)
+parse_sign(fmt, bytes) -> parse_magnitude(fmt, bytes, False)
+
+parse_magnitude : (Format, List(U8), Bool) -> Result(Nat, [Malformed])
+parse_magnitude(fmt, ['I', 'n', 'f', 'i', 'n', 'i', 't', 'y'], negative) -> Ok(inf_bits(fmt, negative))
+parse_magnitude(fmt, bytes, negative) -> parse_digits(fmt, bytes, negative, 0, 0, False, False)
 
 parse_digits : (Format, List(U8), Bool, Nat, Nat, Bool, Bool) -> Result(Nat, [Malformed])
 parse_digits(fmt, [b, *rest], negative, n, after, seen, point) if b.is_digit() then

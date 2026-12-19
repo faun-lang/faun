@@ -357,14 +357,12 @@ F32 : U32.(
   # Parses decimal text, rounding to the nearest `F32` with ties to even, or
   # returns `Err(Malformed)` when the text is not a number.
   #
-  # It undoes `inspect`, and also accepts `E`, a `+` in the exponent, no point,
-  # and digits on one side of the point only. A number too large for the format
-  # reads as an infinity. No space is read.
+  # It undoes `inspect`, and also accepts a `+` before the number or in the
+  # exponent, `E`, no point, and digits on one side of the point only. A number
+  # too large for the format reads as an infinity. No space is read. See also
+  # `from_utf8`.
   from_str : Str -> Result(F32, [Malformed])
-  from_str("NaN") -> Ok(nan)
-  from_str("Infinity") -> Ok(infinity)
-  from_str("-Infinity") -> Ok(neg(infinity))
-  from_str(s) -> wrap32_result(parse_sign(binary32, s.to_utf8()))
+  from_str(text) -> from_utf8(text.to_utf8())
   expect F32.from_str("1.5") == Ok(1.5)
   expect F32.from_str("x") == Err(Malformed)
   expect F32.from_str("2.5E+2") == Ok(250.0)
@@ -372,12 +370,34 @@ F32 : U32.(
   expect F32.from_str("1e3") == Ok(1000.0)
   expect F32.from_str("-Infinity") == Ok(F32.infinity.neg())
   expect F32.from_str(" 1.0") == Err(Malformed)
+  expect F32.from_str("+1.5") == Ok(1.5)
+  expect F32.from_str("+Infinity") == Ok(F32.infinity)
+  expect F32.from_str("+-1.5") == Err(Malformed)
+  expect F32.from_str("+") == Err(Malformed)
   expect F32.from_str(F32.inspect(-0.0)).map_ok(.to_bits()) == Ok(F32.to_bits(-0.0))
   expect F32.from_str(F32.inspect(0.1)).map_ok(.to_bits()) == Ok(F32.to_bits(0.1))
   expect F32.from_str(F32.inspect(F32.epsilon)).map_ok(.to_bits()) == Ok(F32.to_bits(F32.epsilon))
   expect F32.from_str(F32.inspect(F32.smallest_subnormal)).map_ok(.to_bits()) == Ok(F32.to_bits(F32.smallest_subnormal))
   expect F32.from_str(F32.inspect(F32.largest)).map_ok(.to_bits()) == Ok(F32.to_bits(F32.largest))
   expect F32.from_str(F32.nan.inspect()).map_ok(.is_nan()) == Ok(True)
+
+  # Parses decimal text given as bytes, rounding to the nearest `F32` with ties
+  # to even, or returns `Err(Malformed)` when the bytes are not a number.
+  #
+  # It reads as `from_str` does, without first making a text. It undoes
+  # `inspect` followed by `to_utf8`.
+  from_utf8 : List(U8) -> Result(F32, [Malformed])
+  from_utf8(bytes) -> wrap32_result(parse_sign(binary32, bytes))
+  expect F32.from_utf8("1.5".to_utf8()) == Ok(1.5)
+  expect F32.from_utf8("+1.5".to_utf8()) == Ok(1.5)
+  expect F32.from_utf8([]) == Err(Malformed)
+  expect F32.from_utf8([49, 255]) == Err(Malformed)
+  expect F32.from_utf8(F32.inspect(-0.0).to_utf8()).map_ok(.to_bits()) == Ok(F32.to_bits(-0.0))
+  expect F32.from_utf8(F32.inspect(0.1).to_utf8()).map_ok(.to_bits()) == Ok(F32.to_bits(0.1))
+  expect F32.from_utf8(F32.inspect(F32.largest).to_utf8()).map_ok(.to_bits()) == Ok(F32.to_bits(F32.largest))
+  expect F32.from_utf8(F32.infinity.inspect().to_utf8()) == Ok(F32.infinity)
+  expect F32.from_utf8(F32.infinity.neg().inspect().to_utf8()) == Ok(F32.infinity.neg())
+  expect F32.from_utf8(F32.nan.inspect().to_utf8()).map_ok(.is_nan()) == Ok(True)
 
   # Adds the two numbers, rounding to nearest, ties to even.
   #
