@@ -71,6 +71,9 @@ pub(crate) fn optimize_lowering(
     watch("echoes", &shared);
     let pruned = prune(&shared);
     watch("prune", &pruned);
+    // What a function or a loop passes only to itself goes.
+    let pruned = super::unread_params::unread_params(&pruned).map_or(pruned, |cut| prune(&cut));
+    watch("unread-params", &pruned);
     let pruned = branches(pruned, word, &mut *watch);
     report_unused(&pruned);
     pruned
