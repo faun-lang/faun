@@ -604,8 +604,8 @@ fn lowered(source: &str, name: &str) -> usize {
 
 /// A signed definition's body answers the rows it writes, and its caller
 /// wants them with its own tags. A call, a tag or a branch the definition
-/// answers is built in the caller's row, so nothing is rebuilt on the way
-/// out; a value the body holds is.
+/// answers, and a callback's result passed on, is built in the caller's
+/// row, so nothing is rebuilt on the way out.
 #[test]
 fn a_returned_value_is_built_in_its_caller_s_row() {
     let built = "
@@ -613,11 +613,14 @@ fn a_returned_value_is_built_in_its_caller_s_row() {
         stop(0) -> Err(Stop)
         stop(n) -> Ok(n)
 
+        all : List(Nat) -> Result(List(Nat), [Stop])
+        all(values) -> values.try_map(|n| stop(n))
+
         count : Nat -> Result(Nat, [Stop, Low])
         count(0) -> Err(Low)
         count(n) -> (
           m = stop(n - 1)?
-          if m > 3 then count(m - 1) else stop(m)
+          if m > 3 then count(m - 1) else Ok(all([m])?.len())
         )
 
         wider : Nat -> Result(Nat, [Stop, Low, High])
@@ -630,6 +633,12 @@ fn a_returned_value_is_built_in_its_caller_s_row() {
           Err(_) then 2
         )))";
     assert_eq!(lowered(built, "widen"), 0);
+}
+
+/// A value the body holds was built before its row was known, so it is
+/// rebuilt in the caller's row.
+#[test]
+fn a_held_value_is_rebuilt_in_its_caller_s_row() {
     let held = "
         stop : Nat -> [Stop, Go]
         stop(0) -> Stop
