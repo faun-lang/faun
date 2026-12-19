@@ -133,6 +133,9 @@ pub(crate) fn optimize_runtime(
     // again to release its operands. Merge before pruning the dead tests.
     let mut merged = super::merge_ifs(&shared, transfers, word_bits);
     watch("final-merge-ifs", &merged);
+    if let Some(rejoined) = super::packed_joins::packed_joins(&merged, word_bits) {
+        merged = rejoined;
+    }
     super::sink::sink(&mut merged);
     merged
 }

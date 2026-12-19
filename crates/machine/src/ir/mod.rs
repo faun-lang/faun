@@ -98,6 +98,7 @@ mod model;
 pub mod natural;
 mod optimize;
 mod ownership;
+mod packed_joins;
 mod packing;
 mod pretty;
 mod program;
