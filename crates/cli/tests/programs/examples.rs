@@ -243,8 +243,8 @@ fn forwarded_failure_continues() {
 
          greet! : Host => Result({}, WriteError)
          greet!(host) -> (
-           host.print!(\"Hi, \")?
-           host.println!(\"Faun\")?
+           host.stdout.write_all!(\"Hi, \".to_utf8())?
+           host.stdout.write_all!(\"Faun\\n\".to_utf8())?
            Ok({})
          )",
     );
@@ -255,6 +255,37 @@ fn forwarded_failure_continues() {
             written: "Hi, Faun\n".to_owned()
         }
     );
+}
+
+/// Printing returns `{}`, and a print that cannot be written finishes the
+/// program with status 1, whatever it would have finished with.
+#[test]
+fn printing_finishes_when_output_fails() {
+    let package = support::Package::new(
+        "print-fails",
+        "main! : Host => []
+         main!(host) -> (
+           host.print!(\"a\")
+           host.println!(\"b\")
+           shown!(host, [\"c\", \"d\"])
+           host.exit!(7)
+         )
+
+         shown! : (Host, List(Str)) => {}
+         shown!(host, lines) -> host.print_lines!(lines)",
+    );
+    let program = package.compile();
+    assert_eq!(
+        program.run(b""),
+        Exited {
+            status: 7,
+            written: "ab\nc\nd\n".to_owned()
+        }
+    );
+    // 32 and 28 are Linux's EPIPE and ENOSPC, as the host module reads them.
+    for errno in [32, 28, 5] {
+        assert_eq!(program.failing_writes(b"", errno).status, 1);
+    }
 }
 
 /// The reference interpreter has no arguments to read, so this test runs
