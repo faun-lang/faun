@@ -20,7 +20,6 @@ mod analysis;
 pub mod ast;
 mod barb_lower;
 pub mod blessed;
-mod builders;
 mod callbacks;
 pub mod check;
 pub mod context;

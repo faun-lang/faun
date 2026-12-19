@@ -1,8 +1,0 @@
-error: a builder needs every field of its record, and this record's fields are not known here
- --> a_builder_needs_its_record_s_fields_known.fn:2:36
-  |
-2 | dims(rs) -> rs.map(|r| Result.map2(r))
-  |                                    ^
-  |
-  = note: a function whose signature pairs two values of one shape, as `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)` does, builds a record when called with one: each field is one value of that shape
-  = help: write the record's type in a signature

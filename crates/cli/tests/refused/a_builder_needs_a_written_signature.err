@@ -1,8 +1,0 @@
-error: `both` needs a written signature to build a record
- --> a_builder_needs_a_written_signature.fn:6:15
-  |
-6 | dims(w, h) -> both({width: Nat.from_str(w), height: Nat.from_str(h)})
-  |               ^^^^
-  |
-  = note: a function whose signature pairs two values of one shape, as `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)` does, builds a record when called with one: each field is one value of that shape
-  = help: write the signature of `both`, such as `both : (F(a, e), F(b, e), (a, b) -> c) -> F(c, e)`, or pass it three arguments

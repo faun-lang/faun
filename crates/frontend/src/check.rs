@@ -137,7 +137,6 @@ struct Facts {
     unshown: HashMap<h::SiteId, String>,
     unsigned_members: HashMap<(Symbol, Symbol), Symbol>,
     visible_owners: HashSet<VisibleOwner>,
-    builds: HashMap<h::SiteId, builders::Build>,
 }
 
 mod builders;
@@ -260,10 +259,6 @@ pub(crate) struct Environment {
     /// copy the fields of a wrapped record.
     #[serde(serialize_with = "crate::sorted::map")]
     record_wrappers: HashMap<Symbol, Symbol>,
-    /// Each function whose written signature pairs two values of one
-    /// shape, so a call with one record builds it a field at a time.
-    #[serde(serialize_with = "crate::sorted::set")]
-    pairings: HashSet<Symbol>,
     #[serde(serialize_with = "crate::sorted::map")]
     bounds: HashMap<Symbol, Vec<Bound>>,
     #[serde(serialize_with = "crate::sorted::maps")]
@@ -297,7 +292,6 @@ impl Environment {
             implementations.retain(|method| kept(&method.target));
         }
         self.bounds.retain(|name, _| kept(name));
-        self.pairings.retain(kept);
         self.variable_names.retain(|name, _| kept(name));
         self.partial.retain(|name, _| kept(name));
         self.defined.retain(|name, _| kept(name));
@@ -550,7 +544,6 @@ struct MethodCall {
 
 #[derive(Clone, Copy)]
 struct WrittenCall<'a> {
-    site: h::SiteId,
     span: super::ast::Span,
     head: &'a h::Expr,
     arguments: &'a [h::Expr],
@@ -832,8 +825,6 @@ struct InferenceWork<'a> {
     /// Members left waiting on a held value's types, settled once every
     /// definition is checked.
     held_methods: Vec<usize>,
-    /// Record builders, by the site of their call.
-    builds: Vec<(h::SiteId, builders::Build)>,
     checked: Facts,
 }
 

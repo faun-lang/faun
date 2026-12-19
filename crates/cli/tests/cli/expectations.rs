@@ -139,33 +139,6 @@ fn builder_calls_the_function_it_names() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
-/// A record held by a name builds what the same record written in place
-/// does, its fields paired in name order either way.
-#[test]
-fn named_record_builds_as_its_literal() {
-    let package = Package::new(
-        "record-builder-named",
-        "dims : (Str, Str) -> Result({width: Nat, height: Nat}, [Malformed])
-         dims(w, h) -> (
-           sides = {width: Nat.from_str(w), height: Nat.from_str(h)}
-           Result.map2(sides)
-         )
-
-         given : {b: Result(Nat, [A, B]), a: Result(Nat, [A, B]), c: Result(Bool, [A, B])} -> Result({a: Nat, b: Nat, c: Bool}, [A, B])
-         given(record) -> Result.map2(record)
-
-         written : {} -> Result({a: Nat, b: Nat, c: Bool}, [A, B])
-         written(_) -> Result.map2({b: Err(B), a: Err(A), c: Ok(True)})
-
-         expect dims(\"3\", \"4\") == Ok({width: 3, height: 4})
-         expect dims(\"3\", \"x\") == Err(Malformed)
-         expect given({b: Ok(2), a: Ok(1), c: Ok(True)}) == Ok({a: 1, b: 2, c: True})
-         expect given({b: Err(B), a: Err(A), c: Ok(True)}) == written({})
-         expect written({}) == Err(A)",
-    );
-    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(5));
-}
-
 /// A builder combines its fields in the order written, which an
 /// order-sensitive function such as a log's shows.
 #[test]
