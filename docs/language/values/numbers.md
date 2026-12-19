@@ -39,8 +39,10 @@ note.
   about what is written, not what is computed: `U8.wrap(300)` is `44`.
 - **A character literal** is its Unicode scalar value, and at `U8` only
   ASCII is allowed ([strings](strings.md)).
-- **A numeral with a point** belongs to the floats, and a numeral without
-  one never does ([floats](floats.md)).
+- **A numeral with a point or an exponent**, such as `1.5` or `1e-4`,
+  belongs to the floats, and a numeral with neither never does
+  ([floats](floats.md)). An integer literal is digits alone, in base 10,
+  in base 16 after `0x`, or in base 2 after `0b`.
 
 ## `Nat` and `Int`
 
@@ -222,11 +224,13 @@ in Faun. Rust's `div_euclid` and `rem_euclid` give Faun's results.
 - **2026-12-18:** `Nat.of_u8` through `Nat.of_u64` and `Int.of_u8`
   through `Int.of_u64` were removed. Each was a duplicate of the word's
   `to_nat` or `to_int`.
+- **2026-12-19:** a numeral with an exponent and no point, such as
+  `1e-4`, was rejected. It became a float, as one with a point is.
 
 ## Related
 
-- [Floats](floats.md): the numerals with a point, and conversions from
-  integers
+- [Floats](floats.md): the numerals with a point or an exponent, and
+  conversions from integers
 - [Strings](strings.md): character literals in byte positions, and
   `inspect`
 - [Operators](../forms/operators.md): `+`, `%`, `&` and `<` as methods

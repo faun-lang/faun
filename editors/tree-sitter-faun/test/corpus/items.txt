@@ -458,7 +458,7 @@ f([*front, last], [*, a3, a2, a1], [a, b, *middle, y, z]) -> 1
 Numerals and characters
 ========================================
 
-expect 0x10 == 16 & 0b101 == 5 & 2.0e3 > 1.5 & 'a' == 97 & '\n' == 10
+expect 0x10 == 16 & 0b101 == 5 & 2.0e3 > 1.5 & 1e-4 < 2E10 & 'a' == 97 & '\n' == 10
 
 ---
 
@@ -469,11 +469,15 @@ expect 0x10 == 16 & 0b101 == 5 & 2.0e3 > 1.5 & 'a' == 97 & '\n' == 10
         (binary_expression
           (binary_expression
             (binary_expression
-              (number)
-              (number))
+              (binary_expression
+                (number)
+                (number))
+              (binary_expression
+                (number)
+                (number)))
             (binary_expression
-              (number)
-              (number)))
+              (decimal)
+              (decimal)))
           (binary_expression
             (decimal)
             (decimal)))
