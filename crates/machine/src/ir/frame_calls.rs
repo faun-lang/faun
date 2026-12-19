@@ -556,6 +556,25 @@ fn loop_regions(source: &Program, body: RegionId) -> Vec<RegionId> {
     found
 }
 
+/// Which parameters of a loop some iteration passes on unchanged, by
+/// position. One that every iteration replaces stays out of the block,
+/// where it would be written and read back on each of them.
+fn kept_somewhere(source: &Program, regions: &[RegionId], params: &[ValueId]) -> Vec<bool> {
+    let mut kept = vec![false; params.len()];
+    for &region in regions {
+        if let Some(Terminator {
+            exit: Exit::Continue,
+            values,
+        }) = source.region(region).terminator
+        {
+            for (at, (&arg, &param)) in source.values(values).iter().zip(params).enumerate() {
+                kept[at] |= arg == param;
+            }
+        }
+    }
+    kept
+}
+
 fn calls(source: &Program, body: Option<RegionId>) -> Vec<FunctionId> {
     let Some(body) = body else {
         return Vec::new();
@@ -1022,9 +1041,11 @@ impl FrameCalls {
                 results: Vec::new(),
             };
         }
+        let regions = loop_regions(source, body);
+        let kept = kept_somewhere(source, &regions, params);
         let mut used = std::collections::HashSet::new();
         for (m, &start) in initial.iter().enumerate() {
-            if !held(source.class(params[m])) {
+            if !held(source.class(params[m])) || !kept[m] {
                 continue;
             }
             if let Some((&home, _)) = self
@@ -1049,6 +1070,7 @@ impl FrameCalls {
                 for &(param, word) in &plan.block_params {
                     if let Some(m) = params.iter().position(|&p| p == args[param])
                         && state[m].is_none()
+                        && kept[m]
                         && held(source.class(params[m]))
                         && used.insert((own.at, word))
                     {
@@ -1057,7 +1079,6 @@ impl FrameCalls {
                 }
             }
         }
-        let regions = loop_regions(source, body);
         let breaks: Vec<_> = regions
             .iter()
             .filter_map(|&region| match source.region(region).terminator {
