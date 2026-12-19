@@ -956,7 +956,11 @@ impl Tree {
                 visit(head)?;
                 self[arguments].iter().copied().try_for_each(visit)
             }
-            ExprKind::Binary { left, right, .. } => {
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Build {
+                function: left,
+                record: right,
+            } => {
                 visit(left)?;
                 visit(right)
             }
@@ -1184,6 +1188,12 @@ pub enum ExprKind {
     Tuple(Run<ExprId>),
     Lambda(Run<PatternId>, ExprId),
     Call(ExprId, Run<ExprId>),
+    /// `f <- {a: x, b: y}` pairs the record's fields with `f`, a field at a
+    /// time in the order written.
+    Build {
+        function: ExprId,
+        record: ExprId,
+    },
     Member(ExprId, Name),
     Method {
         receiver: ExprId,

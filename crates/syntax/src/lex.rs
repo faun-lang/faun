@@ -87,6 +87,8 @@ pub enum Kind {
     Colon,
     Arrow,
     FatArrow,
+    /// `<-`, between a record builder's function and its record.
+    LeftArrow,
     Eq,
     EqEq,
     Ne,
@@ -751,6 +753,7 @@ impl Lexer<'_> {
             b'=' => one(self, Kind::Eq),
             b'!' if next == Some(b'=') => two(self, Kind::Ne),
             b'!' => one(self, Kind::Bang),
+            b'<' if next == Some(b'-') => two(self, Kind::LeftArrow),
             b'<' if next == Some(b'=') => two(self, Kind::Le),
             b'<' if next == Some(b'<') => two(self, Kind::Shl),
             b'<' => one(self, Kind::Lt),
@@ -1132,7 +1135,7 @@ mod tests {
 
     #[test]
     fn shifts_are_two_angles_touching() {
-        use Kind::{Arrow, Ge, Gt, Ident, Le, Lt, Minus, Number, Shl, Shr};
+        use Kind::{Arrow, Ge, Gt, Ident, Le, LeftArrow, Lt, Minus, Number, Shl, Shr};
         for (source, expected) in [
             ("a << b", &[Ident, Shl, Ident][..]),
             ("a>>b", &[Ident, Shr, Ident]),
@@ -1142,7 +1145,8 @@ mod tests {
             ("a <= b", &[Ident, Le, Ident]),
             ("a >= b", &[Ident, Ge, Ident]),
             ("a < b", &[Ident, Lt, Ident]),
-            ("a<-1", &[Ident, Lt, Minus, Number]),
+            ("a<-1", &[Ident, LeftArrow, Number]),
+            ("a < -1", &[Ident, Lt, Minus, Number]),
             ("a -> b", &[Ident, Arrow, Ident]),
             ("a ->> b", &[Ident, Arrow, Gt, Ident]),
             ("a <<\n  b", &[Ident, Shl, Ident]),

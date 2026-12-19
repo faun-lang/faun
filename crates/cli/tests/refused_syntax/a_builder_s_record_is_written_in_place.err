@@ -1,0 +1,7 @@
+error: expected `{`, found `sides`
+ --> a_builder_s_record_is_written_in_place.fn:2:31
+  |
+2 | dims(sides) -> Result.map2 <- sides
+  |                               ^^^^^
+  |
+  = help: write the record to build after `<-`: `f <- {a: x, b: y}`

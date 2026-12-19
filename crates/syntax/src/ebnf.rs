@@ -104,6 +104,7 @@ fn terminal(spelling: &str) -> Kind {
         "\":\"" => Kind::Colon,
         "\"->\"" => Kind::Arrow,
         "\"=>\"" => Kind::FatArrow,
+        "\"<-\"" => Kind::LeftArrow,
         "\"=\"" => Kind::Eq,
         "\"?\"" => Kind::Question,
         "\"!\"" => Kind::Bang,
@@ -565,6 +566,7 @@ const ACCEPTED: &[&str] = &[
     "expect 'a'..'z' == \"s${x}t\"\n",
     "f(x) -> [(x), (x, y), _, 1.5, -2, *xs]\n",
     "f(x) -> x\n  .map(g)\n  .filter(h) +\n  1\n",
+    "f(x) -> Result.map2 <- {a: x, b}\ng(x) -> h(map2 <-\n  {a: x.y, b: (c <- {d, e})})\n",
     "f([x, *r], {a, *}) if x.p(|y| y) ^ !a then\n  r\nf(_, _) if\n  (a, b) == c then 0\n",
     "T : [A, B].(\n  f(A) if g then 1\n  f(_) -> 0\n)\n",
     "",
@@ -602,6 +604,9 @@ const REJECTED: &[&str] = &[
     "main! : Host => [] main!(host) -> 0\n",
     "Name = 1 + 2\n",
     "f(x) -> x .y\n",
+    "f(x) -> g <- x\n",
+    "f(x) -> 1 + g <- {a, b}\n",
+    "f(x) -> g <- {a, b} == c\n",
     "f(x) -> x?? .y\n",
     "f(c) -> {a.: 1, *c}\n",
     "f(x) -> [a\"b\"]\n",
@@ -967,7 +972,7 @@ fn operators_and_their_levels_are_counted() {
     let punctuation = spellings
         .iter()
         .filter(|spelling| !spelling.starts_with(|c: char| c.is_ascii_lowercase() || c == '_'));
-    assert_eq!(punctuation.count(), 33, "{INVARIANT}");
+    assert_eq!(punctuation.count(), 34, "{INVARIANT}");
     let mut levels: Vec<u8> = spellings
         .iter()
         .filter_map(|spelling| super::grammar::precedence(terminal(&format!("\"{spelling}\""))))
@@ -988,7 +993,7 @@ fn grammar_is_no_larger_than_pinned() {
     let alternatives = productions + count("|");
     assert!(productions <= 60, "{productions} productions: {INVARIANT}");
     assert!(
-        alternatives <= 139,
+        alternatives <= 140,
         "{alternatives} alternatives: {INVARIANT}"
     );
 }
@@ -1010,7 +1015,7 @@ fn tree_sitter_declares_one_conflict() {
     let rules = tree_sitter_section("rules")
         .filter(|line| line.starts_with("    \"") && line.ends_with(": {"))
         .count();
-    assert!(rules <= 82, "{rules} tree-sitter rules: {INVARIANT}");
+    assert!(rules <= 83, "{rules} tree-sitter rules: {INVARIANT}");
     assert!(rules > 40, "the rules of `grammar.json` are found");
 }
 

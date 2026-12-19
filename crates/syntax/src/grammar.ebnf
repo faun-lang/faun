@@ -111,7 +111,10 @@ field-types       = NAME ":" type [ "," [ field-types ] ]
    and is no operand: `1 + (if c then a else b)`. *)
 expr              = guards otherwise
                   | plain ;
-plain             = operand ( shift operand [ comparisons [ combined ] ]
+(* A record builder, `f <- {a: x, b: y}`, pairs its record's fields with
+   the function before `<-`; a record with a base is refused later. *)
+plain             = operand ( "<-" "{" [ fields ] "}"
+                            | shift operand [ comparisons [ combined ] ]
                             | { arithmetic operand } [ comparisons ] [ combined ] ) ;
 combined          = and-tail [ or-tail ] | or-tail | xor-tail ;
 (* What `&`, `|` and `^` join: a shift only within a comparison. *)

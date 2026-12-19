@@ -126,6 +126,11 @@ pub(super) enum ResolveError {
     OverlappingUpdate {
         field: String,
     },
+    BuilderFunction,
+    BuilderBase,
+    BuilderFields {
+        count: usize,
+    },
 
     MisplacedHole,
     ResultRest,
@@ -439,6 +444,17 @@ impl From<ResolveError> for Unplaced {
                 "this update replaces both `{field}` and a part of `{field}`"
             ))
             .help("replace the whole field or its parts, not both"),
+            E::BuilderFunction => Self::from("a builder calls a function, and this names none")
+                .note("`f <- {a: x, b: y}` calls `f` once for each field after the first")
+                .help("name the function before `<-`, as in `Result.map2 <- {a: x, b: y}`"),
+            E::BuilderBase => Self::from("a builder's record cannot have a base")
+                .note("a builder builds its record from its fields alone")
+                .help("remove the `*` and its base"),
+            E::BuilderFields { count } => Self::from(format!(
+                "a builder needs two fields or more, and this record has {}",
+                if count == 0 { "none" } else { "one" }
+            ))
+            .help("add a field, or call the function on the values themselves"),
 
             E::ResultRest => Self::from("this result row cannot end in `*`")
                 .note("`*` stands for tags the caller chooses, and a definition returns only the tags it names")

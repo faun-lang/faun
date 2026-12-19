@@ -1,0 +1,2 @@
+dims : {width: Result(Nat, [Malformed]), height: Result(Nat, [Malformed])} -> Result({width: Nat, height: Nat}, [Malformed])
+dims(sides) -> Result.map2 <- sides

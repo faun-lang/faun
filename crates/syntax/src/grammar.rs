@@ -1378,8 +1378,29 @@ impl Parser<'_> {
         match self.peek() {
             Kind::KwIf => self.if_(),
             Kind::KwReturn => Err(self.unconditional_return()),
-            _ => self.binary(0),
+            _ => {
+                let left = self.operand()?;
+                if self.peek() == Kind::LeftArrow {
+                    return self.build(left);
+                }
+                self.binary_from(left, 0)
+            }
         }
+    }
+
+    /// The record after `<-` is checked to be one without a base once the
+    /// tree is built.
+    fn build(&mut self, function: ExprId) -> Parsed<ExprId> {
+        self.bump();
+        if self.peek() != Kind::LBrace {
+            self.note("`{`");
+            return Err(self
+                .fail()
+                .help("write the record to build after `<-`: `f <- {a: x, b: y}`"));
+        }
+        let record = self.record()?;
+        let span = self.tree[function].span.through(self.tree[record].span);
+        Ok(self.add(span, ExprKind::Build { function, record }))
     }
 
     fn unconditional_return(&self) -> SyntaxError {
