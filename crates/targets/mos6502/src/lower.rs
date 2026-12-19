@@ -4059,22 +4059,33 @@ impl Lowering<'_> {
         self.asm.branch(Cc::Equal, target);
     }
 
-    fn comparison_bound(&self, comparison: Option<Comparison>) -> Option<Bound> {
-        let Comparison {
+    /// What each arm of a branch on `comparison` knows of a value's top:
+    /// `v < K` holding puts `v` at `K - 1` at most, and `K < v` failing
+    /// puts it at `K` at most.
+    fn comparison_bounds(&self, comparison: Option<Comparison>) -> [Option<Bound>; 2] {
+        let Some(Comparison {
             relation: Relation::Less,
             left,
             right,
-        } = comparison?
+        }) = comparison
         else {
-            return None;
+            return [None, None];
         };
-        let Source::Const(limit) = self.source[right.index()] else {
-            return None;
+        let then_bound = match self.source[right.index()] {
+            Source::Const(limit) => limit.checked_sub(1).map(|high| Bound {
+                value: left,
+                most: high,
+            }),
+            _ => None,
         };
-        limit.checked_sub(1).map(|high| Bound {
-            value: left,
-            most: high,
-        })
+        let else_bound = match self.source[left.index()] {
+            Source::Const(limit) => Some(Bound {
+                value: right,
+                most: limit,
+            }),
+            _ => None,
+        };
+        [then_bound, else_bound]
     }
 
     fn take_comparison(&mut self, condition: ValueId) -> Option<Comparison> {
@@ -4126,7 +4137,7 @@ impl Lowering<'_> {
         into: Option<BranchTargets>,
     ) {
         let comparison = self.take_comparison(condition);
-        let bound = self.comparison_bound(comparison);
+        let [then_bound, else_bound] = self.comparison_bounds(comparison);
         // An arm that exits by jumping never falls through.
         let falls = |yields: bool| yields && into.is_none();
         let (then_yields, else_yields) = (
@@ -4152,9 +4163,9 @@ impl Lowering<'_> {
         if then_yields && !else_yields {
             let continuing = self.asm.label();
             self.branch_if_true(condition, comparison, continuing);
-            self.arm(else_region, open.clone(), None);
+            self.arm(else_region, open.clone(), else_bound);
             self.asm.bind(continuing);
-            self.arm(then_region, open, bound);
+            self.arm(then_region, open, then_bound);
             return;
         }
         let otherwise = self.asm.label();
@@ -4168,9 +4179,9 @@ impl Lowering<'_> {
             end: over.then_some(end),
             ..open.clone()
         };
-        self.arm(then_region, then_open, bound);
+        self.arm(then_region, then_open, then_bound);
         self.asm.bind(otherwise);
-        self.arm(else_region, open, None);
+        self.arm(else_region, open, else_bound);
         self.asm.bind(end);
     }
 
