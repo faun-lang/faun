@@ -219,26 +219,38 @@ impl Specializer<'_> {
                 }
             })
             .collect::<Result<Vec<_>, StepError>>()?;
-        let kind = if let t::ExprKind::Call(..) = value.kind {
-            let key = FunctionKey {
-                name,
-                signature: Signature {
-                    parameters,
-                    result: target,
-                },
-                instance: Instance::Written,
-            };
-            self.request_from(key.clone(), ModuleSite { module, span })?;
-            ExprKind::DirectCall(key, arguments)
-        } else {
-            self.method_call(module, span, target, name, arguments)?
-        };
         Ok(Expr {
             module,
             span,
             ty: target,
-            kind,
+            kind: if let t::ExprKind::Call(..) = value.kind {
+                self.direct_call(module, span, name, arguments, target)?
+            } else {
+                self.method_call(module, span, target, name, arguments)?
+            },
         })
+    }
+
+    /// A call of the definition `name` that gives `result`, requested at
+    /// `span`.
+    pub(super) fn direct_call(
+        &mut self,
+        module: ModuleId,
+        span: crate::ast::Span,
+        name: crate::Symbol,
+        arguments: Vec<Expr>,
+        result: Type,
+    ) -> Result<ExprKind, PassError> {
+        let key = FunctionKey {
+            name,
+            signature: Signature {
+                parameters: arguments.iter().map(|argument| argument.ty).collect(),
+                result,
+            },
+            instance: Instance::Written,
+        };
+        self.request_from(key.clone(), ModuleSite { module, span })?;
+        Ok(ExprKind::DirectCall(key, arguments))
     }
 
     /// The parameters at which `name` gives `target` where it gave
