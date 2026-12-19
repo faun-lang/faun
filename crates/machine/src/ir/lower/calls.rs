@@ -984,6 +984,17 @@ impl Lowering<'_> {
     ) -> ValueId {
         let class = self.width(expr);
         let word = self.arithmetic();
+        if matches!(operation, barb::Operation::Div | barb::Operation::Mod)
+            && self.facts.divides_by_more(expr)
+        {
+            return if operation == barb::Operation::Mod {
+                b.convert(class, args[0])
+            } else if class == Class::Natural {
+                b.natural(&num_bigint::BigUint::ZERO)
+            } else {
+                b.constant(class, 0)
+            };
+        }
         if operation == barb::Operation::Monus
             && self.facts.is_exact_difference(expr)
             && word.bits() >= 32

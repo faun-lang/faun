@@ -72,6 +72,9 @@ const UNSAID: Bound = -INFINITE;
 pub(super) enum Check {
     Subtraction,
     Replacement,
+    /// The dividend is below the divisor: the remainder is the dividend
+    /// and the quotient zero.
+    Division,
 }
 
 /// Unreachable values are `None` or [`Bounds::NOTHING`].

@@ -27,6 +27,7 @@ mod resource_paths;
 mod resources;
 mod settled_bounds;
 mod slot_types;
+mod smaller_dividends;
 mod storage;
 mod tags;
 mod unbuilt;
