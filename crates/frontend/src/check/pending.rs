@@ -384,7 +384,7 @@ impl Checker<'_> {
             self.close_rows(&closing.ty, closing.rows)
                 .map_err(|message| PassError::at(closing.module, closing.span, message))?;
         }
-        self.settle_rest_flows()
+        Ok(())
     }
 
     /// Settle what unification and the joins already decide.

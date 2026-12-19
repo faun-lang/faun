@@ -497,7 +497,7 @@ impl Checker<'_> {
             })?;
         self.env
             .infer
-            .subsume(error, returned_error)
+            .widens(error, returned_error)
             .map_err(|reason| {
                 let returned = Ty::named(self.prelude.result, vec![unknown, error]);
                 let error = self

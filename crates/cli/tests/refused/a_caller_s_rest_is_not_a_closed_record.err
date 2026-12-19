@@ -7,3 +7,4 @@ error: mismatched types
   |                 ^^^^^ expected `List({x: Nat})`, found `List({x: Nat, *})`
   |
   = note: the caller chooses what `*` stands for, and the other type has none
+  = help: write `_` as the return type to let the compiler infer the record's rest

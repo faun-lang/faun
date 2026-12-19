@@ -29,9 +29,10 @@ impl Checker<'_> {
         ClauseExpectation { function, join }: ClauseExpectation<'_>,
         marks: Marks,
     ) -> Result<(), PassError> {
+        let opened = self.work.opened.take();
         self.work.clause_types.push(ClauseType {
             site: clause.site,
-            ty: *function,
+            ty: opened.unwrap_or(*function),
             bounds: self.work.current.clone(),
         });
         let View::Function(parameters, result) = self.env.infer.resolve(function).view() else {
@@ -67,6 +68,9 @@ impl Checker<'_> {
         let own = join.is_none();
         let join_kind = self.return_kind();
         let join = join.unwrap_or_else(|| self.join(module, clause.span, join_kind, result));
+        if let Some(View::Function(_, opened)) = opened.map(Ty::view) {
+            self.work.joins[join].widen_to = Some(opened);
+        }
         self.work.return_joins.push(Some(join));
         let checked = self.clause_body(module, clause, &mut locals, ClauseJoin { join, marks });
         self.work.return_joins.pop();
