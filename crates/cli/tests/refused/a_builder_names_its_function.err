@@ -1,0 +1,8 @@
+error: a builder calls a function, and this names none
+ --> a_builder_names_its_function.fn:2:12
+  |
+2 | dims(w) -> pick(1) <- {width: Nat.from_str(w), height: Nat.from_str(w)}
+  |            ^^^^^^^
+  |
+  = note: `f <- {a: x, b: y}` calls `f` once for each field after the first
+  = help: name the function before `<-`, as in `Result.map2 <- {a: x, b: y}`

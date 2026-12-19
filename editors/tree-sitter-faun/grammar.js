@@ -315,8 +315,17 @@ module.exports = grammar({
     _expression: $ => choice(
       $.binary_expression,
       $.is_expression,
+      $.build_expression,
       $._operand,
       $.if_expression,
+    ),
+
+    // `f <- {a: x, b: y}`: a record built a field at a time by `f`. Nothing
+    // follows it; the compiler refuses a record with a base here.
+    build_expression: $ => seq(
+      field('function', $._operand),
+      '<-',
+      field('record', $.record),
     ),
 
     // A block's line: go on where the condition holds, else leave.

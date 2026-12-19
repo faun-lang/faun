@@ -167,6 +167,68 @@ fn named_record_builds_as_its_literal() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(5));
 }
 
+/// A builder combines its fields in the order written, which an
+/// order-sensitive function such as a log's shows.
+#[test]
+fn builder_combines_fields_in_written_order() {
+    let package = Package::new(
+        "builder-order",
+        "Logged(a) : [Logged(a, List(Str))].(
+           map2 : (Logged(a), Logged(b), (a, b) -> c) -> Logged(c)
+           map2(Logged(x, xs), Logged(y, ys), f) -> Logged(f(x, y), xs.concat(ys))
+         )
+
+         step : (Str, Nat) -> Logged(Nat)
+         step(name, n) -> Logged(n, [name])
+
+         entries : Logged(a) -> List(Str)
+         entries(Logged(_, logged)) -> logged
+
+         value : Logged(a) -> a
+         value(Logged(built, _)) -> built
+
+         run = Logged.map2 <- {open: step(\"open\", 1), write: step(\"write\", 2), close: step(\"close\", 3)}
+         first = Result.map2 <- {zeta: Err(Z), alpha: Err(A)}
+
+         expect entries(run) == [\"open\", \"write\", \"close\"]
+         expect value(run) == {open: 1, write: 2, close: 3}
+         expect first == Err(Z)",
+    );
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
+}
+
+/// A builder is calls of its function, so any function those calls fit
+/// builds: one signed through an alias, one with no signature, and one
+/// whose type varies in its second parameter.
+#[test]
+fn builder_calls_any_function_its_calls_fit() {
+    let package = Package::new(
+        "builder-calls",
+        "Checked(a) = Result(a, [Bad])
+
+         both : (Checked(a), Checked(b), (a, b) -> c) -> Checked(c)
+         both(x, y, f) -> Result.map2(x, y, f)
+
+         unsigned(x, y, f) -> Result.map2(x, y, f)
+
+         Either(e, a) : [Left(e), Right(a)].(
+           both : (Either(e, a), Either(e, b), (a, b) -> c) -> Either(e, c)
+           both(Right(x), Right(y), f) -> Right(f(x, y))
+           both(Left(error), _, _) -> Left(error)
+           both(_, Left(error), _) -> Left(error)
+           equals : (Either(e, a), Either(e, a)) -> Bool where Equatable(e), Equatable(a)
+         )
+
+         either : Either(Str, {a: Nat, b: Bool})
+         either = Either.both <- {a: Right(1), b: Right(True)}
+
+         expect (both <- {a: Ok(1), b: Ok(2), c: Ok(3)}) == Ok({a: 1, b: 2, c: 3})
+         expect (unsigned <- {a: Ok(1), b: Err(Bad)}) == Err(Bad)
+         expect either == Right({a: 1, b: True})",
+    );
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
+}
+
 /// Generated expressions must not need spare bytes in their source span.
 #[test]
 fn record_builders_ignore_whitespace() {

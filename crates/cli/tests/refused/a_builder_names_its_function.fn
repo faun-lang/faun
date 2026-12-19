@@ -1,0 +1,2 @@
+dims : Str -> Result({width: Nat, height: Nat}, [Malformed])
+dims(w) -> pick(1) <- {width: Nat.from_str(w), height: Nat.from_str(w)}

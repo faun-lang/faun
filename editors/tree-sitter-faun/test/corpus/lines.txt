@@ -471,3 +471,29 @@ h(x) -> x is (
         (arm
           (type_identifier)
           (number))))))
+
+========================================
+A record builder names its function before `<-`
+========================================
+
+f(w, h) -> Result.map2 <- {width: w, height}
+
+---
+
+(source_file
+  (clause
+    (call_expression
+      (identifier)
+      (arguments
+        (identifier)
+        (identifier)))
+    (build_expression
+      (field_expression
+        (type_identifier)
+        (identifier))
+      (record
+        (field
+          (identifier)
+          (identifier))
+        (field
+          (identifier))))))

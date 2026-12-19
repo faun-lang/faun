@@ -277,6 +277,9 @@ impl ClauseResolver<'_> {
                     h::ExprKind::Call(Box::new(applied), arguments)
                 }
             }
+            s::ExprKind::Build { function, record } => {
+                self.built(expression.span, function, record)?
+            }
             s::ExprKind::Member(head, member) => {
                 self.reject_module_head(head, member, "use")?;
                 if let Some(found) = self.static_member(head, member) {

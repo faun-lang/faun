@@ -163,6 +163,9 @@ impl Checker<'_> {
         }
         match resolved.view() {
             View::Function(parameters, _) if parameters.len() != arguments.len() => {
+                if self.sites.is_build(site) {
+                    return Err(self.miscounted_builder(module, head, parameters.len()));
+                }
                 Err(self.miscounted_call(module, call, parameters))
             }
             // Report a mismatched argument at its own span when the callee's
@@ -171,6 +174,15 @@ impl Checker<'_> {
                 for (at, argument) in arguments.iter().enumerate() {
                     let (ty, parameter) = (argument_types[at], parameters[at]);
                     self.env.infer.unify(ty, parameter).map_err(|reason| {
+                        if let Some(field) = self.sites.built_field(argument.site) {
+                            return self.built_field_mismatch(
+                                module,
+                                head,
+                                argument,
+                                field,
+                                (ty, parameter),
+                            );
+                        }
                         let error = self.mismatch_in(module, argument, &ty, &parameter, &reason);
                         let spans: Vec<_> =
                             arguments.iter().map(|argument| argument.span).collect();

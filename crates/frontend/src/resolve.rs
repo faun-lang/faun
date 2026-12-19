@@ -1339,6 +1339,7 @@ struct ClauseResolver<'a> {
 }
 
 mod bindings;
+mod builders;
 mod certain_expectation;
 mod errors;
 use errors::{AliasKind, Comparison, HiddenPlace, MemberKind, NameKind, Outside, ResolveError};
