@@ -55,7 +55,7 @@ main!(host) -> host.exit!(0)
 fn baseline() {
     let input = [3, 30, 12];
     let (cycles, bytes) = measure(BASELINE, &input, Some((3, &[])));
-    compare("baseline", (cycles, bytes), (1_313, 1_364));
+    compare("baseline", (cycles, bytes), (1_313, 1_356));
 }
 
 /// Rung 1: leave with a constant.
@@ -79,7 +79,7 @@ main!(host) -> host.exit!(42)
 
 /// Rung 2: add two bytes.
 ///
-/// By hand: 7 cycles and 8 bytes. Faun: 30 and 37, 4 times the cycles and 5
+/// By hand: 7 cycles and 8 bytes. Faun: 30 and 36, 4 times the cycles and 4
 /// times the bytes. The main cost: the read's count is decided on where the
 /// read returns, without building the `Result` or `Chunk`, but it is
 /// clamped and tested for an error, and the pattern tests it once, for two;
@@ -100,13 +100,13 @@ main!(host) -> (
         &[200, 100],
         44,
         30,
-        37,
+        36,
     );
 }
 
 /// Rung 3: a 16-bit add.
 ///
-/// By hand: 19 cycles and 16 bytes. Faun: 63 and 55, 3 times the cycles and
+/// By hand: 19 cycles and 16 bytes. Faun: 51 and 48, 3 times the cycles and
 /// 3 times the bytes. The main cost: as rung 2, for four elements; one word
 /// is read into a pair and the other added to it where it lies, `adc
 /// (pointer),y`, before the buffer is released, so only the sum is kept
@@ -128,14 +128,14 @@ main!(host) -> (
 ",
         &[0x34, 0x12, 0xF0, 0xED],
         36,
-        63,
-        55,
+        51,
+        48,
     );
 }
 
 /// Rung 4: compare and branch, the larger of two bytes.
 ///
-/// By hand: 10 cycles and 11 bytes. Faun: 39 and 47, 4 times the cycles and
+/// By hand: 10 cycles and 11 bytes. Faun: 39 and 46, 4 times the cycles and
 /// 4 times the bytes. The main cost: as rung 2; the comparison itself is a
 /// few cycles.
 #[test]
@@ -153,7 +153,7 @@ main!(host) -> (
         &[7, 9],
         9,
         39,
-        47,
+        46,
     );
 }
 
@@ -212,7 +212,7 @@ main!(host) -> (
 
 /// Rung 7: reverse 100 bytes and write them out.
 ///
-/// By hand: 1618 cycles and 26 bytes. Faun: 3762 and 1210, 2 times the
+/// By hand: 1618 cycles and 26 bytes. Faun: 3764 and 1211, 2 times the
 /// cycles and 47 times the bytes. The main cost: the list is read into a
 /// buffer, turned round where it lies at 57 cycles a pair against the hand
 /// version's 32, and written through the stream routines. The pair's
@@ -236,8 +236,8 @@ main!(host) -> (
 ",
         &sequence(100),
         &reversed(sequence(100)),
-        3_762,
-        1_210,
+        3_764,
+        1_211,
     );
 }
 
@@ -268,7 +268,7 @@ main!(host) -> (
 
 /// Rung 9: multiply two bytes to a 16-bit product.
 ///
-/// By hand: 109 cycles and 73 bytes. Faun: 204 and 71, 2 times the cycles
+/// By hand: 109 cycles and 73 bytes. Faun: 203 and 70, 2 times the cycles
 /// and 1 times the bytes. The main cost: the read of rung 2, and the
 /// multiply's loop, where the hand version unrolls the same eight steps
 /// with the high byte in `A`.
@@ -289,14 +289,14 @@ main!(host) -> (
 ",
         &[0xB7, 0x5D],
         57,
-        204,
-        71,
+        203,
+        70,
     );
 }
 
 /// Rung 10: divide a 16-bit word by another.
 ///
-/// By hand: 657 cycles and 51 bytes. Faun: 764 and 147, 1 times the cycles
+/// By hand: 657 cycles and 51 bytes. Faun: 763 and 143, 1 times the cycles
 /// and 3 times the bytes. The main cost: the division loop is close to the
 /// hand version's; the rest is the read of rung 2.
 #[test]
@@ -316,14 +316,14 @@ main!(host) -> (
 ",
         &[0xFF, 0xFF, 0x34, 0x12],
         14,
-        764,
-        147,
+        763,
+        143,
     );
 }
 
 /// Rung 11: decode a byte to a tag and match on it.
 ///
-/// By hand: 18 cycles and 34 bytes. Faun: 60 and 83, 3 times the cycles and
+/// By hand: 18 cycles and 34 bytes. Faun: 60 and 81, 3 times the cycles and
 /// 2 times the bytes. The main cost: as rung 2; the match itself is a few
 /// compares.
 #[test]
@@ -355,13 +355,13 @@ main!(host) -> (
         &[3, 30, 12],
         30,
         60,
-        83,
+        81,
     );
 }
 
 /// Rung 12: update a field of a small record.
 ///
-/// By hand: 13 cycles and 12 bytes. Faun: 56 and 53, 4 times the cycles and
+/// By hand: 13 cycles and 12 bytes. Faun: 50 and 47, 4 times the cycles and
 /// 4 times the bytes. The main cost: as rung 2, for four elements; the
 /// difference and one field of the sum are taken where they lie, `sbc
 /// (pointer),y` and `eor (pointer),y`, before the record is released.
@@ -387,14 +387,14 @@ main!(host) -> (
 ",
         &[10, 20, 100, 30],
         88,
-        56,
-        53,
+        50,
+        47,
     );
 }
 
 /// Rung 13: functions of two and four arguments, each called twice.
 ///
-/// By hand: 73 cycles and 62 bytes. Faun: 162 and 164, 2 times the cycles
+/// By hand: 73 cycles and 62 bytes. Faun: 159 and 159, 2 times the cycles
 /// and 3 times the bytes. The main cost: every call is inlined, as by hand;
 /// the cost is the read of rung 2, for six elements.
 #[test]
@@ -417,8 +417,8 @@ main!(host) -> (
 ",
         &[1, 50, 40, 20, 3, 90],
         176,
-        162,
-        164,
+        159,
+        159,
     );
 }
 
@@ -453,7 +453,7 @@ main!(host) -> (
 
 /// Rung 15: count the bytes above the first with a lambda that captures it.
 ///
-/// By hand: 1249 cycles and 24 bytes. Faun: 2404 and 126, 2 times the
+/// By hand: 1249 cycles and 24 bytes. Faun: 2396 and 126, 2 times the
 /// cycles and 5 times the bytes. The main cost: 24 cycles a byte against
 /// 12.5: the lambda is inlined, `byte > limit` is one comparison, and the
 /// turns left are kept in `X` and the index in `Y`, but the list is reached
@@ -474,7 +474,7 @@ main!(host) -> (
 ",
         &above(99),
         47,
-        2_404,
+        2_396,
         126,
     );
 }
@@ -515,7 +515,7 @@ main!(host) -> (
 
 /// A lookup in a constant table of 16 bytes.
 ///
-/// By hand: 10 cycles and 27 bytes. Faun: 73 and 89, 7 times the cycles and
+/// By hand: 10 cycles and 27 bytes. Faun: 74 and 89, 7 times the cycles and
 /// 3 times the bytes. The main cost: as rung 2; the table itself is read
 /// `table,x` by hand.
 #[test]
@@ -535,14 +535,14 @@ main!(host) -> (
 ",
         &[21],
         117,
-        73,
+        74,
         89,
     );
 }
 
 /// Counts of 100 bytes' low three bits in an eight-element list, mixed into one byte.
 ///
-/// By hand: 2471 cycles and 48 bytes. Faun: 7047 and 767, 3 times the
+/// By hand: 2471 cycles and 48 bytes. Faun: 7050 and 766, 3 times the
 /// cycles and 16 times the bytes. The main cost: as rung 6 for the walk,
 /// and each update of the counts reaches the list through a pointer and a
 /// 16-bit index where the hand version increments `counts,x`.
@@ -563,14 +563,14 @@ main!(host) -> (
 ",
         &sequence(100),
         152,
-        7_047,
-        767,
+        7_050,
+        766,
     );
 }
 
 /// The tile at a position in a constant 8 by 8 map.
 ///
-/// By hand: 27 cycles and 86 bytes. Faun: 104 and 158, 4 times the cycles
+/// By hand: 27 cycles and 86 bytes. Faun: 104 and 157, 4 times the cycles
 /// and 2 times the bytes. The main cost: as rung 2; the hand version shifts
 /// the row into the index and reads `map,x`.
 #[test]
@@ -600,7 +600,7 @@ main!(host) -> (
         &[5, 4],
         5,
         104,
-        158,
+        157,
     );
 }
 

@@ -960,6 +960,93 @@ fn narrows_a_count_a_failed_comparison_bounds() {
     assert_eq!(shared::status(&clamped(300)), 0);
 }
 
+/// Two reads through one pointer, each read once by the same operation:
+/// the first into `A`, the operation on the second where it lies.
+fn both_read(op: Binary, width: Width, table: &[u8]) -> Program {
+    both_read_at(op, width, table, 0)
+}
+
+/// As [`both_read`], `past` bytes into the table.
+fn both_read_at(op: Binary, width: Width, table: &[u8], past: i32) -> Program {
+    let (mut program, main) = Program::new("main");
+    let table = program.intern(table);
+    let start = program.declare("start", &[], &[Class::Address]);
+    program.define(start, |b, _| {
+        let at = b.address_of(table);
+        b.ret(&[at]);
+    });
+    program.define(main, |b, _| {
+        let at = b.call_one(start, &[]);
+        let (class, second) = match width {
+            Width::Byte => (Class::fixed(8), Offset::Bytes(past + 1)),
+            _ => (Class::fixed(16), Offset::Bytes(past + 2)),
+        };
+        let first = b.load_as(width, at, Offset::Bytes(past), class);
+        let second = b.load_as(width, at, second, class);
+        let combined = b.binary_at(Class::Word, op, first, second);
+        let high = b.shift(Class::Word, Direction::Down, combined, 8);
+        let high = b.convert(Class::fixed(8), high);
+        let low = b.convert(Class::fixed(8), combined);
+        let folded = b.binary_at(Class::fixed(8), Binary::Xor, low, high);
+        b.ret(&[folded]);
+    });
+    program
+}
+
+/// Whether `code` reads a byte through a pointer into `A` and applies
+/// `applied`, another read through the same pointer, a few bytes on.
+fn applies_where_both_lie(code: &[u8], applied: u8) -> bool {
+    code.windows(7).any(|bytes| {
+        bytes[0] == 0xB1
+            && bytes[2..]
+                .windows(2)
+                .any(|pair| pair == [applied, bytes[1]])
+    })
+}
+
+#[test]
+fn combines_two_reads_where_both_lie() {
+    // 0x1234 + 0xEDF0 = 0x0024, whose bytes give 0x24.
+    let sum = both_read(Binary::Add, Width::Bits16, &[0x34, 0x12, 0xF0, 0xED]);
+    assert!(
+        applies_where_both_lie(&code(&sum), 0x71),
+        "the sum reads both words where they lie"
+    );
+    assert_eq!(shared::status(&sum), 0x24);
+    let xor = both_read(Binary::Xor, Width::Byte, &[0x0A, 0x14]);
+    assert!(
+        applies_where_both_lie(&code(&xor), 0x51),
+        "the exclusive or reads both bytes where they lie"
+    );
+    assert_eq!(shared::status(&xor), 0x0A ^ 0x14);
+    let or = both_read(Binary::Or, Width::Byte, &[0x0F, 0xF0]);
+    assert_eq!(shared::status(&or), 0xFF);
+    // Past the first page `Y` cannot reach either read, and reaching them
+    // passes through `A`.
+    let mut far = vec![0; 256];
+    far.extend([0x34, 0x12, 0xF0, 0xED]);
+    let far = both_read_at(Binary::Add, Width::Bits16, &far, 256);
+    assert_eq!(shared::status(&far), 0x24);
+}
+
+/// `Y` holding a number one below or above the next index is stepped to
+/// it, `iny` or `dey`, a byte shorter than loading it.
+#[test]
+fn steps_y_to_a_neighbouring_index() {
+    let xor = both_read(Binary::Xor, Width::Byte, &[0x0A, 0x14]);
+    let code = code(&xor);
+    assert!(
+        code.windows(4)
+            .any(|bytes| bytes[0] == 0xB1 && bytes[2] == 0xC8 && bytes[3] == 0x51),
+        "the second byte is reached with iny"
+    );
+    assert!(
+        !code.windows(2).any(|bytes| bytes == [0xA0, 0x01]),
+        "Y is not loaded with the index one past the one it holds"
+    );
+    assert_eq!(shared::status(&xor), 0x0A ^ 0x14);
+}
+
 /// A sum that adds 256 to a byte is that byte in its low eight bits, and no
 /// instruction is written for it, so a byte it reads must still be loaded.
 #[test]
@@ -1395,13 +1482,14 @@ fn loads_y_before_a_loop_that_reads_one_distance_past_a_pointer() {
     assert_eq!(shared::status(&program), 21);
 }
 
-/// Bytes at two distances past the pointer each need `Y` loaded each turn,
-/// so neither is loaded before the loop.
+/// Bytes at two distances past the pointer each need `Y` set each turn, so
+/// neither is loaded before the loop: one is loaded, and two is a step past.
 #[test]
 fn loads_y_each_turn_for_reads_at_two_distances() {
     let program = walked(&[1, 2], true);
     assert_eq!(turns_loading_y(&program, 1), 1);
-    assert_eq!(turns_loading_y(&program, 2), 1);
+    assert_eq!(turns_loading_y(&program, 2), 0);
+    assert!(loop_code(&program).contains(&0xC8), "iny steps one to two");
     assert_eq!(shared::status(&program), 21 + 27);
 }
 
