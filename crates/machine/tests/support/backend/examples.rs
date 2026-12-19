@@ -789,7 +789,7 @@ fn preserves_distinct_generated_callbacks() {
                   both(_, Err(error), _) -> Err(error)
 
                   built : Nat -> Result({a: Nat, b: Nat, c: Bool}, [Malformed])
-                  built(n) -> both({a: Ok([n, 2].map(|x| x + n).sum()), b: Ok(n + 3), c: Ok(True)})
+                  built(n) -> both <- {a: Ok([n, 2].map(|x| x + n).sum()), b: Ok(n + 3), c: Ok(True)}
 
                   show(x) -> "${x}"
 

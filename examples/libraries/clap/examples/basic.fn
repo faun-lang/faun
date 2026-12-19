@@ -32,7 +32,7 @@ parse_args : List(Str) -> Result({verbose: Bool, count: Nat, output: Str,
   mode: Mode, rest: List(Str)}, ArgError)
 parse_args(argv) -> (
   args = Args.of(argv)
-  args.finish(Match.sequence({
+  args.finish(Match.sequence <- {
     verbose: args.opt("verbose").short("v")
       .help("Enable verbose output").flag().default(False),
     count: args.opt("count").short("n")
@@ -43,7 +43,7 @@ parse_args(argv) -> (
       .help("Execution mode: fast or slow")
       .parse(Mode.from_str).default(Fast),
     rest: args.rest().min(1)
-  }))
+  })
 )
 
 # `arg` makes absence fail the outer parse.
@@ -51,12 +51,12 @@ required_args : List(Str) -> Result({count: Nat, output: Str, mode: Mode,
   rest: List(Str)}, ArgError)
 required_args(argv) -> (
   args = Args.of(argv)
-  args.finish(Match.sequence({
+  args.finish(Match.sequence <- {
     count: args.opt("count").nat().arg(),
     output: args.opt("output").str().arg(),
     mode: args.opt("mode").parse(Mode.from_str).arg(),
     rest: args.rest()
-  }))
+  })
 )
 
 # `opt` preserves absence as the named `Missing` error. `auto` derives the
@@ -66,13 +66,13 @@ optional_args : List(Str) -> Result({verbose: Result(Bool, [Missing]),
   mode: Result(Mode, [Missing]), rest: List(Str)}, ArgError)
 optional_args(argv) -> (
   args = Args.of(argv)
-  args.finish(Match.sequence({
+  args.finish(Match.sequence <- {
     verbose: args.opt("verbose").auto().flag().opt(),
     count: args.opt("count").auto().nat().opt(),
     output: args.opt("output").auto().str().opt(),
     mode: args.opt("mode").auto().parse(Mode.from_str).opt(),
     rest: args.rest()
-  }))
+  })
 )
 
 app : {args: List(Str)} -> Result(Str, Str)
@@ -99,11 +99,11 @@ expect parse_args(["-o", "out.c", "input.ori", "-v", "-n", "3"]) == Ok({
 # far better assembled than inlined.
 help_text : Str
 help_text = "Options:\n"
+  .concat("  -v, --[no-]verbose  [default: False]  Enable verbose output\n")
   .concat("  -n, --count <NAT>  [default: 1]  Number of times to run\n")
+  .concat("  -o, --output <STR>  [default: <stdout>]  Output destination\n")
   .concat("  -m, --mode <MODE>  [default: Fast]")
   .concat("  Execution mode: fast or slow\n")
-  .concat("  -o, --output <STR>  [default: <stdout>]  Output destination\n")
-  .concat("  -v, --[no-]verbose  [default: False]  Enable verbose output\n")
   .concat("  -h, --help  Print help\n\nArguments:\n")
   .concat("  <REST>...  At least 1 required\n")
 

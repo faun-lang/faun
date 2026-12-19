@@ -36,10 +36,9 @@ Match(a) : [
   Failed(Str),
   Documented(Match(a), HelpItem)
 ].(
-  # This signature is the record-builder shape. A call such as
-  # `Match.sequence({verbose: ... count: ...})` pairs the record's fields in
-  # name order, so help lists the options by field name. Documentation wrappers
-  # preserve every declaration even when ordinary parsing has failed.
+  # A builder, `Match.sequence <- {verbose: …, count: …}`, pairs its fields in
+  # the order written, so help lists the options in that order. Documentation
+  # wrappers preserve every declaration even when ordinary parsing has failed.
   sequence : (Match(a), Match(b), (a, b) -> c) -> Match(c)
   sequence(Documented(inner, item), right, combine) ->
     Documented(sequence(inner, right, combine), item)
