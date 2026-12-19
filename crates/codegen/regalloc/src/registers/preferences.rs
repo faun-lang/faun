@@ -186,10 +186,11 @@ pub(super) fn preferred_sets<R: Register>(code: &Code<R>) -> Vec<RegSet> {
     homes
 }
 
+/// A value read once, by an instruction that writes its result over it, or
+/// passed to a block, takes the bank the result or parameter has where both
+/// allow it: a load that only feeds a float parameter then loads straight
+/// into a vector register rather than through an integer one.
 fn narrow_ties<R: Register>(code: &Code<R>, ties: &mut Vec<Link>, homes: &mut [RegSet]) {
-    if ties.is_empty() {
-        return;
-    }
     let mut reads = vec![0u8; code.values];
     for &value in &code.operands {
         reads[value.index()] = reads[value.index()].saturating_add(1);
@@ -200,6 +201,14 @@ fn narrow_ties<R: Register>(code: &Code<R>, ties: &mut Vec<Link>, homes: &mut [R
         }
     }
     ties.retain(|link| reads[link.input.index()] == 1);
+    for block in &code.blocks {
+        for (target, args) in edges(block.terminator) {
+            let params = &code.block_params[code.blocks[target].params.range()];
+            for (&input, &result) in code.operands[args.range()].iter().zip(params) {
+                ties.push(Link { input, result });
+            }
+        }
+    }
     propagate(ties, |input, result| {
         let common = homes[input].0 & homes[result].0;
         if common != 0 && common != homes[input].0 {
