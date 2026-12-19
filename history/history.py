@@ -4,9 +4,10 @@
     history.py          count the newest commit on main
     history.py COMMIT   count that commit
 
-Each compiler builds the programs of faun-lang/benchmarks' everyday suite and
-benchmarks game, and runs each at its `quick` size under Valgrind, which
-counts the same instructions on any machine however busy it is. So this can
+Each compiler builds the programs of faun-lang/benchmarks whose origin is
+its everyday programs or the benchmarks game, and runs each at its `quick`
+size under Valgrind, which counts the same instructions on any machine
+however busy it is. So this can
 run in CI, where a time would mean nothing. Memory does depend on the kind of
 machine, which is kept with it. The site's history page says what is counted.
 
@@ -40,19 +41,17 @@ from bench import (  # noqa: E402
     BUILD,
     FASTA,
     LANGUAGES,
-    LIBRARY,
     PROGRAMS,
-    ROOT,
     folder_of,
     invocation,
     measured,
-    suite_of,
+    origin_of,
 )
 from inputs import GENERATORS  # noqa: E402
 
 HISTORY = FAUN / "target/counts"
-# The suites counted.
-SUITES = ("everyday", "benchmarks-game")
+# The origins whose programs are counted.
+ORIGINS = ("everyday", "benchmarks-game")
 LANGUAGE = LANGUAGES["faun"]
 TIMEOUT = 1800
 
@@ -125,10 +124,8 @@ def count(program, faun):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="history-") as directory:
-        # The repo's layout, so a program finds the shared library.
-        folder = Path(directory) / folder_of(program).relative_to(ROOT)
+        folder = Path(directory) / program
         copy(folder_of(program), folder)
-        copy(LIBRARY, Path(directory) / LIBRARY.name)
         build = [part.replace("{output}", str(output)) for part in LANGUAGE["build"]]
         # An absolute path, since Valgrind runs a program and not a name.
         build[0] = str(faun)
@@ -224,7 +221,7 @@ def record(commit):
     os.environ["PATH"] = f"{faun.parent}:{os.environ['PATH']}"
     programs, failed = {}, {}
     for program, spec in PROGRAMS.items():
-        if suite_of(program) not in SUITES:
+        if origin_of(program) not in ORIGINS:
             continue
         # One with no size does so little that the machine shows in its counts.
         if "quick" not in spec:
@@ -255,6 +252,13 @@ def record(commit):
 def entries():
     """Every compiler counted, the oldest first."""
     found = [json.loads(path.read_text()) for path in HISTORY.glob("*.json")]
+    for entry in found:
+        # Counts from before each program had a folder of its own in the
+        # benchmarks name it `suite/program`.
+        for kind in ("programs", "failed"):
+            entry[kind] = {
+                name.rpartition("/")[2]: value for name, value in entry[kind].items()
+            }
     return sorted(found, key=lambda entry: entry["date"])
 
 

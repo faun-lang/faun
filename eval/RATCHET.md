@@ -16,7 +16,7 @@ On x86-64 Linux, use the compiler under study and a checkout of the
 [benchmarks](#programs-from-faun-langbenchmarks) beside this one.
 
 ```sh
-p="../benchmarks/suites/plain-vs-expert/sum/main.fn"
+p="../benchmarks/programs/sum/main.fn"
 faun census --code -o code.json "$p" -- 1000000
 faun census -o heap.json "$p" -- 1000000
 faun emit barb "$p"
@@ -102,12 +102,12 @@ done
 diff -u "$runs/$before/report.md" "$runs/$after/report.md"
 ```
 
-Use `goose/sum faun` for one program or `faun` for all suites. For a local
+Use `sum faun` for one program or `faun` for all programs. For a local
 checkout use `path:/absolute/path/to/faun` as the override and record its
 revision separately. Check the selection with `python3 bench.py check
 goose faun` in the same shell. A run checks `expected.out` at check size
 and measures at full size. Compare full outputs across compilers too,
-especially when only one language runs. Use each suite's `suite.toml`
+especially when only one language runs. Use each program's `program.toml`
 for sizes, arguments and input files when inspecting individual programs.
 
 Keep both JSON files. Report each separately because passing both to
