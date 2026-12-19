@@ -296,8 +296,8 @@ F64 : U64.(
   # writes the one closest to the number. The text is a float numeral, with a
   # point, or `NaN`, `Infinity` or `-Infinity`. A number from `0.0001` up to
   # `1.0e16` is written plainly, and any other in the exponent form, such as
-  # `1.5e21` and `1.0e-7`. `from_str` reads the text back as the number. See
-  # also `to_fixed`, `to_exponent` and `to_precision`.
+  # `1.5e21` and `1.0e-7`. `from_str` undoes it. See also `to_fixed`,
+  # `to_exponent` and `to_precision`.
   inspect : F64 -> Str
   inspect(x) -> Str.from_ascii(text(binary64, unpack64(x))).ok_or("")
   expect 1.5.inspect() == "1.5"
@@ -347,10 +347,9 @@ F64 : U64.(
   # Parses decimal text, rounding to the nearest `F64` with ties to even, or
   # returns `Err(Malformed)` when the text is not a number.
   #
-  # It reads every text `inspect` writes, as the number it was written from, and
-  # also `E`, a `+` in the exponent, no point, and digits on one side of the
-  # point only. A number too large for the format reads as an infinity. No space
-  # is read.
+  # It undoes `inspect`, and also accepts `E`, a `+` in the exponent, no point,
+  # and digits on one side of the point only. A number too large for the format
+  # reads as an infinity. No space is read.
   from_str : Str -> Result(F64, [Malformed])
   from_str("NaN") -> Ok(nan)
   from_str("Infinity") -> Ok(infinity)
@@ -363,6 +362,12 @@ F64 : U64.(
   expect F64.from_str("1e3") == Ok(1000.0)
   expect F64.from_str("-Infinity") == Ok(F64.infinity.neg())
   expect F64.from_str(" 1.0") == Err(Malformed)
+  expect F64.from_str(F64.inspect(-0.0)).map_ok(.to_bits()) == Ok(F64.to_bits(-0.0))
+  expect F64.from_str(F64.inspect(0.1)).map_ok(.to_bits()) == Ok(F64.to_bits(0.1))
+  expect F64.from_str(F64.inspect(F64.epsilon)).map_ok(.to_bits()) == Ok(F64.to_bits(F64.epsilon))
+  expect F64.from_str(F64.inspect(F64.smallest_subnormal)).map_ok(.to_bits()) == Ok(F64.to_bits(F64.smallest_subnormal))
+  expect F64.from_str(F64.inspect(F64.largest)).map_ok(.to_bits()) == Ok(F64.to_bits(F64.largest))
+  expect F64.from_str(F64.nan.inspect()).map_ok(.is_nan()) == Ok(True)
 
   # Adds the two numbers, rounding to nearest, ties to even.
   #

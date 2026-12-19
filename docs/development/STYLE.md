@@ -153,6 +153,20 @@ choosing a particular way to lose information:
   `message` for an error described in words, or `to_text` where no
   standard names it.
 
+### Parsing a number
+
+Parsing undoes `inspect`. For every value `v` of a number type `T`,
+`T.from_str(v.inspect())` is `Ok(v)`, and `T.from_utf8` parses the same
+text given as bytes. An integer may also have leading zeros, and `-0` is
+the `Int` zero. Digits above a word's largest value are `Err(TooBig)`.
+Anything else, such as hex, a plus sign or spaces, is `Err(Malformed)`.
+
+The floats have `from_str` and no `from_utf8`. Their round trip keeps
+every bit, the sign of zero included, and `NaN` parses as the NaN, which
+equals nothing, itself included. A float's `from_str` also accepts the
+other common spellings of a decimal number: `E`, a `+` in the exponent,
+no point, and digits on one side of the point only.
+
 ### A conversion is an interface
 
 A generic function requires a conversion by name, in a `where` clause such
