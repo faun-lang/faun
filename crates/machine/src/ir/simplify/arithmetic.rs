@@ -436,6 +436,77 @@ impl Simplify<'_> {
         true
     }
 
+    /// `(x + c) - k`, where the sum and the difference are exact, is `x`
+    /// moved by the constants' difference, and so is a monus, which keeps
+    /// its floor where `k` is the larger: `x` less what `k` exceeds `c` by
+    /// reaches zero exactly where the original does. A window `d` rows down
+    /// from `y - 3` reads `y + d - 3`, which is `y` itself at its centre.
+    pub(super) fn offset_difference(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        op: Binary,
+        sum: ValueId,
+        taken: ValueId,
+        result: ValueId,
+    ) -> bool {
+        let exact = |class: Class| matches!(class, Class::Bounded(_)) && !class.wraps();
+        let source = rebuild.source();
+        let class = source.class(result);
+        let Some(k) = self.number(taken) else {
+            return false;
+        };
+        let Some((
+            Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            },
+            added,
+        )) = self.wrote.typed(sum)
+        else {
+            return false;
+        };
+        let (x, c) = match (self.number(left), self.number(right)) {
+            (None, Some(c)) => (left, c),
+            (Some(c), None) => (right, c),
+            _ => return false,
+        };
+        if !exact(added) || !exact(class) {
+            return false;
+        }
+        // A sum or difference reads its operands at its own class, which a
+        // monus need not.
+        let high = |class: Class| class.facts().and_then(|facts| facts.high);
+        let read = high(source.class(x))
+            .zip(high(class))
+            .is_some_and(|(x, most)| x <= most);
+        let constant = |b: &mut Builder, n: u64| {
+            b.constant(
+                Class::Bounded(Bounds {
+                    low: n,
+                    high: Some(n),
+                }),
+                n,
+            )
+        };
+        let x = rebuild.value(x);
+        let moved = match c.cmp(&k) {
+            std::cmp::Ordering::Equal => b.convert(class, x),
+            std::cmp::Ordering::Greater if read => {
+                let by = constant(b, c - k);
+                b.binary_at(class, Binary::Add, x, by)
+            }
+            std::cmp::Ordering::Less if read || op == Binary::Monus => {
+                let by = constant(b, k - c);
+                b.binary_at(class, op, x, by)
+            }
+            _ => return false,
+        };
+        rebuild.stands_for(result, moved);
+        true
+    }
+
     /// `x - c == k` is `x == c + k`. Lowering writes a difference only where
     /// it does not wrap, so taking `c` off is undone by adding it back, and
     /// a run of differences, each taking a constant off the last, is undone
