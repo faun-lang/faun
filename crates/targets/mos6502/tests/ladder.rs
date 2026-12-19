@@ -159,8 +159,8 @@ main!(host) -> (
 
 /// Rung 5: a counted loop over ten bytes, `List.range(10).fold` with `get`.
 ///
-/// By hand: 114 cycles and 14 bytes. Faun: 508 and 109, 4 times the cycles
-/// and 8 times the bytes. The main cost: each element is checked against
+/// By hand: 114 cycles and 14 bytes. Faun: 473 and 104, 4 times the cycles
+/// and 7 times the bytes. The main cost: each element is checked against
 /// the length read and loaded through a pointer, the loaded byte is also
 /// stored where nothing reads it, and the sum lives in memory, where the
 /// hand version adds `buffer,x` into `A`.
@@ -178,16 +178,16 @@ main!(host) -> (
 ",
         &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         55,
-        508,
-        109,
+        473,
+        104,
     );
 }
 
 /// Rung 6: sum a list of 100 bytes.
 ///
-/// By hand: 1104 cycles and 15 bytes. Faun: 3141 and 68, 3 times the cycles
-/// and 5 times the bytes. The main cost: 33 cycles a byte against 11: the
-/// count is a byte, since it counts down from the read's length, but a
+/// By hand: 1104 cycles and 15 bytes. Faun: 2735 and 65, 2 times the cycles
+/// and 4 times the bytes. The main cost: 29 cycles a byte against 11: the
+/// count is a byte in `X`, since it counts down from the read's length, but a
 /// 16-bit pointer is stepped per element and loaded through past the list's
 /// header.
 #[test]
@@ -204,8 +204,8 @@ main!(host) -> (
 ",
         &sequence(100),
         186,
-        3_141,
-        68,
+        2_735,
+        65,
     );
 }
 
@@ -242,8 +242,8 @@ main!(host) -> (
 
 /// Rung 8: the length of a string ended by a zero byte, 100 bytes long.
 ///
-/// By hand: 920 cycles and 18 bytes. Faun: 3389 and 101, 4 times the cycles
-/// and 6 times the bytes. The main cost: 35 cycles a byte against 9, as
+/// By hand: 920 cycles and 18 bytes. Faun: 2982 and 98, 3 times the cycles
+/// and 5 times the bytes. The main cost: 31 cycles a byte against 9, as
 /// rung 6; the hand version stores a zero after the input and scans
 /// `buffer,x`.
 #[test]
@@ -260,8 +260,8 @@ main!(host) -> (
 ",
         &terminated(100),
         100,
-        3_389,
-        101,
+        2_982,
+        98,
     );
 }
 
@@ -452,8 +452,8 @@ main!(host) -> (
 
 /// Rung 15: count the bytes above the first with a lambda that captures it.
 ///
-/// By hand: 1249 cycles and 24 bytes. Faun: 3410 and 134, 3 times the
-/// cycles and 6 times the bytes. The main cost: 34 cycles a byte against
+/// By hand: 1249 cycles and 24 bytes. Faun: 3009 and 131, 2 times the
+/// cycles and 5 times the bytes. The main cost: 30 cycles a byte against
 /// 12.5: the lambda is inlined, `byte > limit` is one comparison, and the
 /// loop is rung 6's.
 #[test]
@@ -470,15 +470,15 @@ main!(host) -> (
 ",
         &above(99),
         47,
-        3_410,
-        134,
+        3_009,
+        131,
     );
 }
 
 /// Rung 16: Fletcher-16 over 100 bytes.
 ///
-/// By hand: 2440 cycles and 53 bytes. Faun: 9968 and 149, 4 times the
-/// cycles and 3 times the bytes. The main cost: 107 cycles a byte against
+/// By hand: 2440 cycles and 53 bytes. Faun: 9564 and 146, 4 times the
+/// cycles and 3 times the bytes. The main cost: 103 cycles a byte against
 /// 24: each `% 255` is now one compare and subtract, as by hand, but the
 /// sums are 16-bit, and the walk is rung 6's.
 #[test]
@@ -504,8 +504,8 @@ main!(host) -> (
 ",
         &sequence(100),
         51,
-        9_968,
-        149,
+        9_564,
+        146,
     );
 }
 
@@ -538,7 +538,7 @@ main!(host) -> (
 
 /// Counts of 100 bytes' low three bits in an eight-element list, mixed into one byte.
 ///
-/// By hand: 2471 cycles and 48 bytes. Faun: 7350 and 770, 3 times the
+/// By hand: 2471 cycles and 48 bytes. Faun: 7047 and 767, 3 times the
 /// cycles and 16 times the bytes. The main cost: as rung 6 for the walk,
 /// and each update of the counts reaches the list through a pointer and a
 /// 16-bit index where the hand version increments `counts,x`.
@@ -559,8 +559,8 @@ main!(host) -> (
 ",
         &sequence(100),
         152,
-        7_350,
-        770,
+        7_047,
+        767,
     );
 }
 

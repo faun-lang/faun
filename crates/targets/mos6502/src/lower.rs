@@ -410,6 +410,9 @@ struct OpenLoop {
     /// The number `Y` holds at the head, loaded before the loop, where
     /// every byte the body reaches through a pointer is that far past it.
     y: Option<u8>,
+    /// The place of the count `X` holds through the loop, where it holds
+    /// one.
+    x: Option<u8>,
     results: Vec<ValueId>,
     end: super::asm::Label,
 }
@@ -4299,7 +4302,7 @@ impl Lowering<'_> {
         let steps: Vec<(&Op, &[ValueId])> = program.walk(body).collect();
         let top = self.asm.label();
         self.asm.jmp(question);
-        self.asm.bind_reentered(top);
+        self.asm.bind_reentered_holding(top, None);
         self.ifs.push(OpenIf {
             results: Vec::new(),
             end: None,
@@ -4336,15 +4339,10 @@ impl Lowering<'_> {
         let params = program.values(program.region(body).params);
         let kept = self.keep_slots(body);
         self.base_pairs(body);
-        self.transfer(initial, params);
-        self.clear_narrowed_highs(params);
+        let x = self.enter(initial, body, params);
         let order = self.order(body, params);
         let test = self.find_loop_test(body, &order);
-        let y = if test.is_none() {
-            self.held_y(body)
-        } else {
-            None
-        };
+        let y = test.is_none().then(|| self.held_y(body)).flatten();
         if let Some(at) = y {
             self.asm.ldy_imm(at);
         }
@@ -4352,6 +4350,7 @@ impl Lowering<'_> {
             params: params.to_vec(),
             head,
             y,
+            x,
             results: results.to_vec(),
             end,
         };
@@ -4365,11 +4364,40 @@ impl Lowering<'_> {
         }
         self.loops.pop();
         self.asm.bind(end);
+        if x.is_some() {
+            self.asm.drop_x();
+        }
         for KeptSlot { slot, values, .. } in kept {
             for value in values {
                 self.source[value.index()] = Source::Slot(slot);
             }
         }
+    }
+
+    /// The loop's parameters take their first values, but for a count kept
+    /// in `X`, which `X` loads: the place of that count, if any.
+    fn enter(&mut self, initial: &[ValueId], body: RegionId, params: &[ValueId]) -> Option<u8> {
+        let counted = self.counted_in_x(body, params);
+        let entered = counted.and_then(|(index, at)| {
+            let from = self.entry_for_x(initial, params, index)?;
+            self.asm.own_x_from(at, from);
+            Some(index)
+        });
+        let rest = |values: &[ValueId]| -> Vec<ValueId> {
+            values
+                .iter()
+                .enumerate()
+                .filter(|&(index, _)| Some(index) != entered)
+                .map(|(_, &value)| value)
+                .collect()
+        };
+        self.transfer(&rest(initial), &rest(params));
+        self.clear_narrowed_highs(params);
+        let (_, at) = counted?;
+        if entered.is_none() {
+            self.asm.own_x(at);
+        }
+        Some(at)
     }
 
     /// A narrowed count has its next value computed in both bytes of its
@@ -4383,6 +4411,190 @@ impl Lowering<'_> {
                 self.asm.copy_byte(ByteOperand::Imm(0), home + 1);
             }
         }
+    }
+
+    /// The place of a count the loop can keep in `X`: a byte parameter of
+    /// a loop with no loop, call or routine of its own that writes `X`,
+    /// read in the loop only by a step of one in its own place, by
+    /// comparisons a branch reads, and by what the loop continues or breaks
+    /// with, as the same parameter.
+    fn counted_in_x(&self, body: RegionId, params: &[ValueId]) -> Option<(usize, u8)> {
+        params.iter().enumerate().find_map(|(at, &param)| {
+            let Source::Home(home) = self.source[param.index()] else {
+                return None;
+            };
+            let byte = !self.is_wide(param)
+                && !self.narrowed_counts[param.index()]
+                && bits(self.program.class(param)) > 0;
+            (byte && self.counts_in_x(body, home, at)).then_some((at, home))
+        })
+    }
+
+    /// What `X` loads the count from as the loop is entered, in place of
+    /// storing it: a constant, or a byte that no other parameter is moved
+    /// to or from. A count already in its place is loaded from there.
+    fn entry_for_x(
+        &self,
+        initial: &[ValueId],
+        params: &[ValueId],
+        index: usize,
+    ) -> Option<ByteOperand> {
+        let source = initial[index];
+        if self.is_wide(source)
+            || self.deferred[source.index()].is_some()
+            || self.same_place(source, params[index])
+        {
+            return None;
+        }
+        let Source::Home(count) = self.source[params[index].index()] else {
+            return None;
+        };
+        let covers = |value: ValueId, byte: u8| {
+            let wide = self.is_wide(value) || self.narrowed_counts[value.index()];
+            matches!(self.source[value.index()], Source::Home(home)
+                if home == byte || (wide && home.wrapping_add(1) == byte))
+        };
+        let moved = |byte: u8| {
+            initial
+                .iter()
+                .zip(params)
+                .enumerate()
+                .any(|(at, (&from, &to))| at != index && (covers(from, byte) || covers(to, byte)))
+        };
+        if moved(count) {
+            return None;
+        }
+        match self.source[source.index()] {
+            Source::Const(value) => u8::try_from(value).ok().map(ByteOperand::Imm),
+            Source::Home(home) => (!moved(home)).then_some(ByteOperand::Zero(home)),
+            Source::Addr(_) | Source::Slot(_) => None,
+        }
+    }
+
+    /// Whether `region` leaves `X` alone and reads what lives at `home`, the
+    /// `at`th parameter's place, only as [`Self::counted_in_x`] says.
+    fn counts_in_x(&self, region: RegionId, home: u8, at: usize) -> bool {
+        let program = self.program;
+        program.walk(region).all(|(op, results)| {
+            self.plain(op, results, home) && self.keeps_x(region, op, results, home, at)
+        }) && self.leaves_x(region, home, at)
+    }
+
+    /// Whether `value` lives at `home`.
+    fn lives_at(&self, value: ValueId, home: u8) -> bool {
+        matches!(self.source[value.index()], Source::Home(place) if place == home)
+    }
+
+    /// Whether `op` and its results are held in pairs, not as naturals,
+    /// which routines work on, or in the frame, and any at `home` is one
+    /// byte there, not a pair beside or over it.
+    fn plain(&self, op: &Op, results: &[ValueId], home: u8) -> bool {
+        let program = self.program;
+        results
+            .iter()
+            .copied()
+            .chain(program.operands(op))
+            .all(|value| {
+                let pair = self.is_wide(value) || self.narrowed_counts[value.index()];
+                let over = match self.source[value.index()] {
+                    Source::Home(place) => pair && (place == home || place.wrapping_add(1) == home),
+                    _ => false,
+                };
+                program.class(value) != Class::Natural
+                    && !over
+                    && !(self.framed[value.index()]
+                        && matches!(self.source[value.index()], Source::Slot(_)))
+            })
+    }
+
+    /// Whether `op` leaves `X` alone and reads the count at `home` only as a
+    /// step in its place or as the left of a comparison a branch reads.
+    fn keeps_x(&self, region: RegionId, op: &Op, results: &[ValueId], home: u8, at: usize) -> bool {
+        let program = self.program;
+        let counted = |value: ValueId| self.lives_at(value, home);
+        let reads = program.operands(op).any(counted);
+        let writes = results.iter().copied().any(counted);
+        match *op {
+            Op::If {
+                then_region,
+                else_region,
+                condition,
+            } => {
+                !counted(condition)
+                    && !writes
+                    && self.counts_in_x(then_region, home, at)
+                    && self.counts_in_x(else_region, home, at)
+            }
+            // A step in the count's own place, `inx` or `dex`.
+            Op::Binary {
+                op: Binary::Add | Binary::Sub,
+                left,
+                right,
+            } if counted(left) => {
+                self.constant(right) == Some(1) && results.iter().copied().all(counted)
+            }
+            Op::Compare { left, right, .. } => {
+                !counted(right) && !writes && (!counted(left) || self.branched_on(region, results))
+            }
+            Op::Binary { op, left, right } => {
+                !reads && !writes && self.leaves_x_to(op, left, right)
+            }
+            Op::Constant { .. }
+            | Op::AddressOf(_)
+            | Op::Convert { .. }
+            | Op::Select { .. }
+            | Op::Shift { .. }
+            | Op::Load { .. }
+            | Op::Store { .. } => !reads && !writes,
+            _ => false,
+        }
+    }
+
+    /// Whether `op` is worked out without `X`: no product or quotient, and
+    /// no operand joined from two bytes.
+    fn leaves_x_to(&self, op: Binary, left: ValueId, right: ValueId) -> bool {
+        !matches!(
+            op,
+            Binary::Mul | Binary::MulHigh | Binary::Div | Binary::Mod
+        ) && ![left, right]
+            .iter()
+            .any(|value| matches!(self.deferred[value.index()], Some(Deferred::Joined(_))))
+    }
+
+    /// Whether `region` continues with the count at `home` only as the
+    /// `at`th parameter, yields it nowhere and returns from no loop.
+    fn leaves_x(&self, region: RegionId, home: u8, at: usize) -> bool {
+        let program = self.program;
+        program.region(region).terminator.is_none_or(|terminator| {
+            let values = program.values(terminator.values);
+            match terminator.exit {
+                Exit::Continue => values
+                    .iter()
+                    .enumerate()
+                    .all(|(index, &value)| self.lives_at(value, home) == (index == at)),
+                Exit::Break => true,
+                Exit::Yield => !values.iter().any(|&value| self.lives_at(value, home)),
+                Exit::Return | Exit::TailCall(_) => false,
+            }
+        })
+    }
+
+    /// Whether the comparison's one result is read only once, as a branch's
+    /// condition in `region`, so it is read as flags and never held.
+    fn branched_on(&self, region: RegionId, results: &[ValueId]) -> bool {
+        let program = self.program;
+        let [result] = results else {
+            return false;
+        };
+        let conditions = program
+            .walk(region)
+            .filter(|(op, _)| matches!(op, Op::If { condition, .. } if condition == result))
+            .count();
+        let reads = program
+            .walk(region)
+            .filter(|(op, _)| program.operands(op).any(|value| value == *result))
+            .count();
+        conditions == 1 && reads == 1 && !program.outgoing(region).contains(result)
     }
 
     /// `Y` back at the number the innermost loop's head holds it at, where
@@ -4856,6 +5068,7 @@ impl Lowering<'_> {
             return false;
         }
         match (width, op) {
+            (Width::Byte, _) if self.asm.owns_x(dest) => self.asm.step_x(op == Binary::Add),
             (Width::Word, _) if operand_width == Width::Word => self.step(op, dest),
             (Width::Byte, Binary::Add) => self.asm.inc_zp(dest),
             (Width::Byte, _) => self.asm.dec_zp(dest),
@@ -6054,14 +6267,25 @@ impl Lowering<'_> {
                 self.transfer(values, &params);
                 self.asm.jmp(head);
             }
-            Exit::Break => {
-                let frame = self.loops.last().expect("a break inside a loop");
-                let (results, end) = (frame.results.clone(), frame.end);
-                self.transfer(values, &results);
-                self.asm.jmp(end);
-            }
+            Exit::Break => self.break_out(values),
             Exit::Return => self.return_values(values),
             Exit::TailCall(function) => self.tail_call(function, values),
+        }
+    }
+
+    fn break_out(&mut self, values: &[ValueId]) {
+        let frame = self.loops.last().expect("a break inside a loop");
+        let (results, end, x) = (frame.results.clone(), frame.end, frame.x);
+        // A count `X` holds that the loop's results read is stored back
+        // first, and `X` holds it again for the code after.
+        let read = x.filter(|&at| values.iter().any(|&value| self.lives_at(value, at)));
+        if read.is_some() {
+            self.asm.give_back_x();
+        }
+        self.transfer(values, &results);
+        self.asm.jmp(end);
+        if let Some(at) = read {
+            self.asm.retake_x(at);
         }
     }
 
