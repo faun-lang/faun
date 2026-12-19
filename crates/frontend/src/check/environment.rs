@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use super::Ty;
 use super::View;
 use super::render::TypeNames;
-use super::unify::{Scheme, Variance, free_variables};
+use super::unify::{Scheme, free_variables};
 use super::{
     Bound, Checker, Environment, FUNCTION_USE_NOTE, FieldImpl, InferenceWork, MethodImpl,
     MethodSource, Reach, UnsignedMethod, Untyped, first_order, has_hole, passable,
@@ -203,7 +203,7 @@ impl<'a> Checker<'a> {
         }
         let mut variables = HashMap::default();
         let ty = self.signed_type(signature, &mut variables);
-        let ty = self.open_result_rows(ty, Variance::Covariant);
+        let ty = self.open_result_rows(ty, true);
         let bounds = self.written_bounds(module, signature, &mut variables)?;
         let mut quantified = free_variables(ty);
         for bound in &bounds {
@@ -385,36 +385,32 @@ impl<'a> Checker<'a> {
         Ok(bounds.into_iter().flatten().collect())
     }
 
-    /// Open nonempty result rows so callers can combine them with their own
-    /// tags. A signature's rigid tail still restricts its body to the written
-    /// tags. Parameter rows describe what the function handles and stay closed.
-    fn open_result_rows(&mut self, ty: Ty, variance: Variance) -> Ty {
-        let all = |this: &mut Self, types: &[Ty], variance| -> Vec<Ty> {
+    /// Open nonempty rows the definition gives so callers can combine them
+    /// with their own tags: its result's, which the body answers closed and
+    /// specialization gives in the caller's rows, and a callback parameter's.
+    /// Parameter rows describe what the function handles and stay closed.
+    fn open_result_rows(&mut self, ty: Ty, given: bool) -> Ty {
+        let all = |this: &mut Self, types: &[Ty], given| -> Vec<Ty> {
             types
                 .iter()
-                .map(|ty| this.open_result_rows(*ty, variance))
+                .map(|ty| this.open_result_rows(*ty, given))
                 .collect()
         };
         match ty.view() {
             View::Var(_) | View::Rigid(_) => ty,
-            View::Named(name, arguments) => Ty::named(name, all(self, arguments, variance)),
-            View::Function(parameters, result) => {
-                let parameters = all(self, parameters, variance.reversed());
-                Ty::function(
-                    parameters,
-                    ty.arrow(),
-                    self.open_result_rows(result, variance),
-                )
-            }
+            View::Named(name, arguments) => Ty::named(name, all(self, arguments, given)),
+            View::Function(parameters, result) => Ty::function(
+                all(self, parameters, !given),
+                ty.arrow(),
+                self.open_result_rows(result, given),
+            ),
             View::Variants(tags, tail) => {
                 let tags: Vec<_> = tags
                     .iter()
-                    .map(|(name, fields)| (*name, all(self, fields, variance)))
+                    .map(|(name, fields)| (*name, all(self, fields, given)))
                     .collect();
                 let tail = match tail {
-                    None if variance == Variance::Covariant && !tags.is_empty() => {
-                        Some(self.env.infer.fresh())
-                    }
+                    None if given && !tags.is_empty() => Some(self.env.infer.fresh()),
                     other => other,
                 };
                 Ty::variants(tags, tail)
@@ -422,11 +418,11 @@ impl<'a> Checker<'a> {
             View::Record(fields, tail) => Ty::record(
                 fields
                     .iter()
-                    .map(|(name, ty)| (*name, self.open_result_rows(*ty, variance)))
+                    .map(|(name, ty)| (*name, self.open_result_rows(*ty, given)))
                     .collect(),
                 tail,
             ),
-            View::Tuple(members) => Ty::tuple(all(self, members, variance)),
+            View::Tuple(members) => Ty::tuple(all(self, members, given)),
         }
     }
 
