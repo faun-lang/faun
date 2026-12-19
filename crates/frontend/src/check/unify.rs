@@ -797,6 +797,16 @@ impl Infer {
         }
     }
 
+    fn new_rigid(&mut self) -> u32 {
+        let rigid = self.next_rigid;
+        self.next_rigid = self
+            .next_rigid
+            .checked_add(1)
+            .filter(|next| *next < IMPLIED)
+            .expect("fewer than 2^31 rigid type variables");
+        rigid
+    }
+
     /// Mark the rigid tail in an output position as implicit so diagnostics can
     /// omit it.
     pub(super) fn skolemize(&mut self, scheme: &Scheme) -> Instantiation {
@@ -806,12 +816,7 @@ impl Infer {
             .variables
             .iter()
             .map(|variable| {
-                let rigid = self.next_rigid;
-                self.next_rigid = self
-                    .next_rigid
-                    .checked_add(1)
-                    .filter(|next| *next < IMPLIED)
-                    .expect("fewer than 2^31 rigid type variables");
+                let rigid = self.new_rigid();
                 let marked = if implied.contains(variable) {
                     rigid | IMPLIED
                 } else {
