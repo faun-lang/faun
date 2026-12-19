@@ -353,9 +353,12 @@ program that writes.
   handle it for the common case: a runner whose output meets `BrokenPipe`
   finishes quietly with status one.
 
-The cost is that a program that discards its write results keeps running
-after its reader is gone, until its loop ends. A warning for a discarded
-write `Result` would catch it.
+Printing is the one exception, made on purpose: `print!`, `println!` and
+`print_lines!` return nothing, and a print whose output cannot be written
+ends the program with status 1 through `exit!`, on every target alike
+([effects](../forms/effects.md#why-does-a-failed-print-end-the-program)).
+So a printing loop stops when its reader is gone. A program that writes
+with `write_all!` and drops its `Result` gets a warning.
 
 ### Why is a reader a value?
 

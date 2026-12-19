@@ -1,31 +1,31 @@
 warning: this `dbg` writes nothing without `--debug`
- --> a_result_on_a_line_of_its_own.fn:8:3
+ --> a_result_on_a_line_of_its_own.fn:9:3
   |
-8 |   dbg(bytes.get(0))
+9 |   dbg(bytes.get(0))
   |   ^^^
   |
   = help: remove it, or pass `--debug`
 
 warning: this `Result` is ignored
- --> a_result_on_a_line_of_its_own.fn:9:3
-  |
-9 |   host.stdout.write_all!(bytes)
-  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  |
-  = help: pass its error on with `?`, or discard it: `_ = …`
+  --> a_result_on_a_line_of_its_own.fn:10:3
+   |
+10 |   host.stdout.write_all!(bytes)
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: pass its error on with `?`, or discard it: `_ = …`
 
 warning: this `Result` is ignored
-  --> a_result_on_a_line_of_its_own.fn:13:5
+  --> a_result_on_a_line_of_its_own.fn:14:5
    |
-13 |     host.stderr.write_all!(bytes)
+14 |     host.stderr.write_all!(bytes)
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: pass its error on with `?`, or discard it: `_ = …`
 
 warning: this `Result` is ignored
-  --> a_result_on_a_line_of_its_own.fn:21:3
+  --> a_result_on_a_line_of_its_own.fn:22:3
    |
-21 |   report!(host, [])
+22 |   report!(host, [])
    |   ^^^^^^^^^^^^^^^^^
    |
    = help: pass its error on with `?`, or discard it: `_ = …`

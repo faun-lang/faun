@@ -268,34 +268,50 @@ The status is a `U8` because a byte is all that every target keeps: Linux
 reports only the low eight bits. A status computed from a `Nat` says how it
 is reduced, `U8.wrap(n)`.
 
+### Why does a failed print end the program?
+
+`print!`, `println!` and `print_lines!` return `{}`. A print that cannot be
+written ends the program at once with status 1, and writes nothing about
+it.
+
+- **A print that returned a `Result` would cost every program,** hello
+  world first. `main!` returns `[]` and cannot pass the failure on with
+  `?`. A debugging print would need `_ =`, or a `?` that puts `WriteError`
+  in its function's error row and in every caller's above it, as a checked
+  exception does.
+- **Status 1 is what the runners finish with** when their output cannot be
+  written, so a failed standard output has one behaviour.
+- **A reader that leaves on purpose,** as `| head` does, is not answered
+  with a message on standard error.
+- **Printing is a method of `Host`, beside `exit!`,** since it may end the
+  whole program, while reading is a method of `Stdin`.
+
+The failure is still seen, by whoever runs the program, through its
+status. A program that must see it itself, to stop a loop cleanly on
+`Err(BrokenPipe)` or to finish with a status of its own, writes with
+`host.stdout.write_all!`, which returns the `Result`. Every write to a
+stream, a file or a socket returns one.
+
+The cost is control that leaves from inside a print, though only from
+these three, whose type says they return nothing, and on every target
+alike, through `exit!`. A file left open is not closed, so its close error
+is lost. Status 1 can also collide with a program's own meaning for it,
+such as "no match".
+
 ### Why not reject an effect's result dropped on a line of its own?
 
 An effect alone on a line discards its result, so
 `host.stdin.read_to_end!()` there drops a `Result`, and a failed read is
-not seen. Requiring `_ = call!(…)` wherever a result other than `{}` or
-`[]` is dropped was tried on 2026-10-04 and rejected: it would cost every
-program that prints, and catch little.
+not seen. Since printing returns `{}`, every `Result` dropped this way is a
+real read, write or close.
 
-- **Printing returns a `Result`,** since a write can fail, so every print on
-  a line of its own would need `_ =`, hello world first. `main!` returns
-  `[]` and cannot pass the failure on with `?`. A marker on every print
-  stops marking anything: a `_ =` before a write to a file that matters
-  would look like all the others.
-- **A debugging print** would need `_ =`, or a `?` its function's error
-  type may not contain.
-- **A print added to a function with a closed error row** and passed on
-  with `?` puts `WriteError` in that row and in every caller's above it, as
-  a checked exception does.
+It gets a [warning](../../compiler/lints.md), not an error. A warning is a
+fact that is fine for the next five minutes, and a `Result` dropped while
+debugging is one. `--deny-warnings` fails a build of finished code on it.
+`_ = call!(…)` says that dropping it was meant.
 
-Printing could return `{}`, with the host ending the program on a failed
-write as Python does on a broken pipe. Printing would then be the one
-effect whose failure no program can see, and a program that writes a report
-it must not lose could not know that it was lost.
-
-A dropped `Result` gets a [warning](../../compiler/lints.md) instead, except from
-printing, for the reasons above.
-
-The cost is that a failed print is silent where nothing checks it.
+The only exemption is `dbg`, which returns its argument and may stand on a
+line of its own.
 
 ## History
 
@@ -323,6 +339,10 @@ The cost is that a failed print is silent where nothing checks it.
   same places. A record update came to evaluate its replacements before
   the record, in the order written, where a `?` in the record had returned
   before one in a replacement.
+- **2026-12-19:** `print!`, `println!` and `print_lines!` came to return
+  `{}`, ending the program with status 1 when their output cannot be
+  written. Before, they returned a `Result`, which a dropped-`Result`
+  warning let pass, as it let pass any method named like one of them.
 
 ## Related
 

@@ -1,0 +1,16 @@
+warning: this `Result` is ignored
+  --> a_result_from_a_type_s_own_println_is_ignored.fn:12:3
+   |
+12 |   out.println!(text)
+   |   ^^^^^^^^^^^^^^^^^^
+   |
+   = help: pass its error on with `?`, or discard it: `_ = …`
+
+warning: this `Result` is ignored
+  --> a_result_from_a_type_s_own_println_is_ignored.fn:19:3
+   |
+19 |   shout.println!("hello")
+   |   ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: pass its error on with `?`, or discard it: `_ = …`
+

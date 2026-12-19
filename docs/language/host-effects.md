@@ -79,8 +79,8 @@ capability unforgeable. So authority needs no feature of its own, and a
 target can pass its `main!` something different without a change to the
 compiler.
 
-The compiler does know `dbg`, which writes although it is pure, and the
-printing methods, whose results a program may ignore without a warning.
+The compiler does know `dbg`, which writes although it is pure, and whose
+result a program may leave on a line of its own without a warning.
 
 ### Why is reading the command line an effect?
 
@@ -155,6 +155,10 @@ cost is that every library needs a wrapper before a program can use it.
   and the `args` and `argument_count` fields went: a field holds only a
   capability, and whatever comes from the system comes through an effect.
   A program counts its arguments with `host.args!()` and `len()`.
+- **2026-12-19:** `print!`, `println!` and `print_lines!` came to return
+  `{}`, ending the program with status 1 when their output cannot be
+  written, and the compiler stopped knowing them. Before, they returned a
+  `Result` that a program could drop without a warning.
 
 ## Related
 
