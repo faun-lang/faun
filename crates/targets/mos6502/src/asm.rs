@@ -89,6 +89,7 @@ pub(crate) enum Mnemonic {
     Sbc,
     Cmp,
     Cpx,
+    Cpy,
     Inc,
     Dec,
     Rts,
@@ -393,6 +394,8 @@ const fn opcode(mnemonic: Mnemonic, operand: Operand) -> u8 {
         (M::Stx, O::Zero(_)) => 0x86,
         (M::Ldy, O::Imm(_)) => 0xA0,
         (M::Ldy, O::Zero(_)) => 0xA4,
+        (M::Cpy, O::Imm(_)) => 0xC0,
+        (M::Cpy, O::Zero(_)) => 0xC4,
         (M::Sty, O::Zero(_)) => 0x84,
         (M::Iny, O::Implied) => 0xC8,
         (M::Dey, O::Implied) => 0x88,
@@ -699,6 +702,11 @@ impl Assembler {
         }
         self.owned_y = Some((at, named));
         self.record_y(named, 0);
+    }
+
+    /// Whether `Y` holds `byte` in its place.
+    pub(crate) const fn is_in_y(&self, byte: ByteOperand) -> bool {
+        matches!(byte, ByteOperand::Zero(at) if self.owns_y(at))
     }
 
     /// Whether `Y` holds the byte at `at` in its place.
@@ -1027,6 +1035,7 @@ impl Assembler {
             },
             M::Cmp => self.after_compare(before.acc, operand),
             M::Cpx => self.after_compare(before.x, operand),
+            M::Cpy => self.after_compare(Register::NOTHING, operand),
             M::And | M::Ora | M::Eor => self.after_logic(mnemonic, operand),
             M::Adc | M::Sbc => self.after_arithmetic(mnemonic, operand),
             M::Asl | M::Rol | M::Lsr | M::Ror => self.after_shift(mnemonic, operand),
@@ -1860,6 +1869,14 @@ impl Assembler {
 
     pub(crate) fn cpx_zp(&mut self, at: u8) {
         self.op(Mnemonic::Cpx, Operand::Zero(at));
+    }
+
+    pub(crate) fn cpy_imm(&mut self, value: u8) {
+        self.op(Mnemonic::Cpy, Operand::Imm(value));
+    }
+
+    pub(crate) fn cpy_zp(&mut self, at: u8) {
+        self.op(Mnemonic::Cpy, Operand::Zero(at));
     }
 
     pub(crate) fn inc_zp(&mut self, at: u8) {
