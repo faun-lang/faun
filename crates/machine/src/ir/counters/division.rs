@@ -43,8 +43,16 @@ pub(in crate::ir) fn plan(source: &Program) -> Option<impl Pass> {
     if plans.is_empty() {
         return None;
     }
+    let also = plans
+        .values()
+        .flat_map(|plan| {
+            let inner = plan.inner.iter().flat_map(|inner| inner.also.iter());
+            plan.also.iter().chain(inner).copied()
+        })
+        .collect();
     Some(Carry {
         plans,
+        also,
         active: None,
     })
 }
@@ -53,8 +61,19 @@ struct Plan {
     run: Option<runs::Run>,
     start: Option<usize>,
     outputs: [ValueId; 2],
+    /// Further remainders (0) and quotients (1) of the counter by the
+    /// divisor, anywhere in the round outside nested loops.
+    also: Vec<(ValueId, usize)>,
     divisor: Invariant,
+    /// The carried quotient divided in turn, whose remainder (2) and
+    /// quotient (3) step only where the first remainder starts again.
+    inner: Option<Inner>,
     class: Class,
+}
+
+struct Inner {
+    divisor: Invariant,
+    also: Vec<(ValueId, usize)>,
 }
 
 fn find(reading: &Reading<'_>) -> Option<Plan> {
@@ -63,12 +82,7 @@ fn find(reading: &Reading<'_>) -> Option<Plan> {
     }
     let source = reading.source;
     let region = backedge(source, reading.body)?;
-    if !source.walk(region).any(|(op, results)| match *op {
-        Op::If { then_region, .. } if results.len() == 2 => {
-            source.walk(then_region).any(|(op, _)| divides(op))
-        }
-        _ => divides(op),
-    }) {
+    if !divides_outside_loops(source, region) {
         return None;
     }
     let params = source.values(source.region(reading.body).params);
@@ -92,11 +106,31 @@ fn find(reading: &Reading<'_>) -> Option<Plan> {
                 }
                 plan.start = Some(at);
             }
-            plan.run = runs::find(&invariant, &plan, region, counter);
+            if plan.also.is_empty() {
+                plan.run = runs::find(&invariant, &plan, region, counter);
+            }
+            if plan.start.is_none() && plan.run.is_none() {
+                plan.inner = inner(&invariant, region, &plan);
+            }
             return Some(plan);
         }
     }
     None
+}
+
+/// Whether the round, in any branch but not in a loop within it, takes
+/// a quotient.
+fn divides_outside_loops(source: &Program, region: RegionId) -> bool {
+    source.walk(region).any(|(op, _)| match *op {
+        Op::If {
+            then_region,
+            else_region,
+            ..
+        } => {
+            divides_outside_loops(source, then_region) || divides_outside_loops(source, else_region)
+        }
+        _ => divides(op),
+    })
 }
 
 const fn divides(op: &Op) -> bool {
@@ -137,7 +171,9 @@ fn candidate(read: &ReadInvariant<'_, '_>, region: RegionId, counter: ValueId) -
                 run: None,
                 start: None,
                 outputs,
+                also: Vec::new(),
                 divisor,
+                inner: None,
                 class,
             });
         }
@@ -154,12 +190,122 @@ fn candidate(read: &ReadInvariant<'_, '_>, region: RegionId, counter: ValueId) -
                 run: None,
                 start: None,
                 outputs: [remainder, quotient],
+                also: Vec::new(),
                 divisor,
+                inner: None,
                 class,
             });
         }
     }
-    None
+    scattered(read, region, counter, class)
+}
+
+/// A remainder or quotient by a divisor not known before the program runs,
+/// which the round always takes, carried with every other remainder and
+/// quotient by the same divisor, however deep in a branch. One division a
+/// round pays for carrying both.
+fn scattered(
+    read: &ReadInvariant<'_, '_>,
+    region: RegionId,
+    counter: ValueId,
+    class: Class,
+) -> Option<Plan> {
+    let source = read.reading.source;
+    let always: Vec<_> = source
+        .walk(region)
+        .filter_map(|(_, values)| match *values {
+            [value] => Some((value, part(read.reading, value, counter)?)),
+            _ => None,
+        })
+        .collect();
+    let mut parts = Vec::new();
+    outside_loops(read.reading, region, counter, &mut parts);
+    always.iter().find_map(|(_, Part { divisor, .. })| {
+        // A constant divisor is a shift or a product already.
+        let invariant = read
+            .value(*divisor, 6)
+            .filter(|invariant| !matches!(invariant, Invariant::Constant(..)))?;
+        let also = parts
+            .iter()
+            .filter(|(_, part)| part.divisor == *divisor)
+            .map(|(value, part)| (*value, usize::from(part.quotient)))
+            .collect();
+        Some(Plan {
+            run: None,
+            start: None,
+            outputs: [counter; 2],
+            also,
+            divisor: invariant,
+            inner: None,
+            class,
+        })
+    })
+}
+
+/// The remainders and quotients of the carried quotient by one divisor
+/// not known before the program runs, read through conversions that only
+/// say it fits.
+fn inner(read: &ReadInvariant<'_, '_>, region: RegionId, plan: &Plan) -> Option<Inner> {
+    let r = read.reading;
+    let quotients: HashSet<ValueId> = plan
+        .also
+        .iter()
+        .filter(|(_, at)| *at == 1)
+        .map(|(value, _)| *value)
+        .chain((plan.outputs[0] != plan.outputs[1]).then_some(plan.outputs[1]))
+        .collect();
+    if quotients.is_empty() {
+        return None;
+    }
+    let mut readings: Vec<ValueId> = quotients.iter().copied().collect();
+    for (&op, values) in r.source.walk_within(region) {
+        if let (Op::Convert { value }, [converted]) = (op, values)
+            && quotients.contains(&value)
+        {
+            readings.push(*converted);
+        }
+    }
+    let mut parts = Vec::new();
+    for &quotient in &readings {
+        outside_loops(r, region, quotient, &mut parts);
+    }
+    let (_, first) = parts.first()?;
+    let divisor = read
+        .value(first.divisor, 6)
+        .filter(|invariant| !matches!(invariant, Invariant::Constant(..)))?;
+    let also = parts
+        .iter()
+        .filter(|(_, part)| part.divisor == first.divisor)
+        .map(|(value, part)| (*value, 2 + usize::from(part.quotient)))
+        .collect();
+    Some(Inner { divisor, also })
+}
+
+/// Each remainder and quotient of `counter` in `region` and the branches
+/// within it, but not in a loop within it, whose rounds the carried
+/// state does not follow.
+fn outside_loops(
+    r: &Reading<'_>,
+    region: RegionId,
+    counter: ValueId,
+    parts: &mut Vec<(ValueId, Part)>,
+) {
+    for (&op, values) in r.source.walk(region) {
+        if let Op::If {
+            then_region,
+            else_region,
+            ..
+        } = op
+        {
+            outside_loops(r, then_region, counter, parts);
+            outside_loops(r, else_region, counter, parts);
+        }
+        if let [value] = *values
+            && let Some(part) = part(r, value, counter)
+        {
+            parts.push((value, part));
+        }
+    }
 }
 
 fn guarded(
@@ -312,6 +458,9 @@ fn full(class: Class) -> bool {
 enum Invariant {
     Outside(ValueId),
     Constant(Class, u64),
+    /// A sum or product of invariants, which cannot trap and is worked
+    /// out once before the loop.
+    Binary(Class, Binary, Box<[Self; 2]>),
     Convert(Class, Box<Self>),
     Compare(Relation, Box<[Self; 2]>),
     Branch {
@@ -339,6 +488,15 @@ impl ReadInvariant<'_, '_> {
             Op::Convert { value } if full(class) => {
                 Some(Invariant::Convert(class, Box::new(read(value)?)))
             }
+            Op::Binary {
+                op: op @ (Binary::Add | Binary::Mul),
+                left,
+                right,
+            } if class.fits(Class::Word, self.reading.source.word()) => Some(Invariant::Binary(
+                class,
+                op,
+                Box::new([read(left)?, read(right)?]),
+            )),
             Op::Compare {
                 relation: relation @ (Relation::Equal | Relation::Less),
                 left,
@@ -351,21 +509,30 @@ impl ReadInvariant<'_, '_> {
                 condition,
                 then_region,
                 else_region,
-            } => {
-                let [then] = *self.reading.source.yielded(then_region)? else {
-                    return None;
-                };
-                let [otherwise] = *self.reading.source.yielded(else_region)? else {
-                    return None;
-                };
-                Some(Invariant::Branch {
-                    class,
-                    condition: Box::new(read(condition)?),
-                    sides: Box::new([read(then)?, read(otherwise)?]),
-                })
-            }
+            } => self.branch(class, condition, [then_region, else_region], depth),
             _ => None,
         }
+    }
+
+    fn branch(
+        &self,
+        class: Class,
+        condition: ValueId,
+        arms: [RegionId; 2],
+        depth: u8,
+    ) -> Option<Invariant> {
+        let [then] = *self.reading.source.yielded(arms[0])? else {
+            return None;
+        };
+        let [otherwise] = *self.reading.source.yielded(arms[1])? else {
+            return None;
+        };
+        let read = |v| self.value(v, depth);
+        Some(Invariant::Branch {
+            class,
+            condition: Box::new(read(condition)?),
+            sides: Box::new([read(then)?, read(otherwise)?]),
+        })
     }
 }
 
@@ -377,6 +544,11 @@ impl Invariant {
             Self::Convert(class, value) => {
                 let value = value.emit(rebuild, b);
                 b.convert(*class, value)
+            }
+            Self::Binary(class, op, operands) => {
+                let left = operands[0].emit(rebuild, b);
+                let right = operands[1].emit(rebuild, b);
+                b.binary_at(*class, *op, left, right)
             }
             Self::Compare(relation, operands) => {
                 let left = operands[0].emit(rebuild, b);
@@ -408,6 +580,8 @@ impl Invariant {
 
 struct Carry {
     plans: HashMap<RegionId, Plan>,
+    /// Which state each further remainder and quotient reads.
+    also: HashMap<ValueId, usize>,
     active: Option<Round>,
 }
 
@@ -417,6 +591,8 @@ struct Round {
     outputs: [ValueId; 2],
     state: [ValueId; 2],
     divisor: ValueId,
+    /// The inner remainder and quotient, and their divisor.
+    inner: Option<([ValueId; 2], ValueId)>,
 }
 
 impl Pass for Carry {
@@ -432,13 +608,26 @@ impl Pass for Carry {
         {
             return true;
         }
-        if !results.iter().any(|v| round.outputs.contains(v)) {
+        let slot = |value: &ValueId| {
+            self.also
+                .get(value)
+                .copied()
+                .or_else(|| round.outputs.iter().rposition(|output| output == value))
+        };
+        if !results.iter().any(|v| slot(v).is_some()) {
             return false;
         }
-        for &value in results {
-            let at = usize::from(value == round.outputs[1]);
+        for value in results {
+            let Some(at) = slot(value) else {
+                continue;
+            };
+            let value = *value;
             let class = rebuild.source().class(value);
-            let state = round.state[at];
+            let state = match (at, round.inner) {
+                (0 | 1, _) => round.state[at],
+                (_, Some((inner, _))) => inner[at - 2],
+                (_, None) => unreachable!("an inner part without inner state"),
+            };
             let state = if b.class(state) == class {
                 state
             } else {
@@ -476,16 +665,24 @@ impl Carry {
             return true;
         };
         let divisor = plan.divisor.emit(rebuild, b);
+        let inner = plan
+            .inner
+            .as_ref()
+            .map(|inner| inner.divisor.emit(rebuild, b));
         let mut start = started(rebuild, b, initial, body);
         let count = start.len();
         let coordinates = plan.coordinates(b, &start, divisor);
         start.extend(coordinates);
+        if inner.is_some() {
+            start.extend([b.constant(plan.class, 0); 2]);
+        }
         let fresh = b.loop_(&start, &rebuild.classes(results), |b, values| {
             self.active = Some(Round {
                 run: plan.run,
                 outputs: plan.outputs,
                 state: [values[count], values[count + 1]],
                 divisor,
+                inner: inner.map(|inner| ([values[count + 2], values[count + 3]], inner)),
             });
             rebuild.region(b, body, &values[..count], self);
         });
@@ -521,20 +718,46 @@ impl Round {
     fn advance(self, b: &mut Builder) -> Vec<ValueId> {
         let [remainder, quotient] = self.state;
         let class = b.class(remainder);
-        let one = b.constant(class, 1);
-        let next = b.binary_at(class, Binary::Add, remainder, one);
-        // The exact counter cannot wrap. A zero divisor therefore never
-        // resets the remainder and the quotient stays zero.
-        let reset = b.compare(Relation::Equal, next, self.divisor);
+        let inner = self.inner;
+        let carried = 2 + 2 * usize::from(inner.is_some());
+        let (next, reset) = step(b, remainder, self.divisor);
         b.if_(
             reset,
-            &[class; 2],
+            &vec![class; carried],
             |b| {
                 let zero = b.constant(class, 0);
+                let one = b.constant(class, 1);
                 let next = b.binary_at(class, Binary::Add, quotient, one);
-                b.yield_(&[zero, next]);
+                let mut values = vec![zero, next];
+                if let Some(([remainder, quotient], divisor)) = inner {
+                    let (next, reset) = step(b, remainder, divisor);
+                    values.extend(b.if_(
+                        reset,
+                        &[class; 2],
+                        |b| {
+                            let next = b.binary_at(class, Binary::Add, quotient, one);
+                            b.yield_(&[zero, next]);
+                        },
+                        |b| b.yield_(&[next, quotient]),
+                    ));
+                }
+                b.yield_(&values);
             },
-            |b| b.yield_(&[next, quotient]),
+            |b| {
+                let mut values = vec![next, quotient];
+                values.extend(inner.iter().flat_map(|(state, _)| *state));
+                b.yield_(&values);
+            },
         )
     }
+}
+
+/// The remainder one more, and whether it has reached the divisor. A
+/// counter that cannot wrap never reaches a zero divisor, so the quotient
+/// by zero stays zero.
+fn step(b: &mut Builder, remainder: ValueId, divisor: ValueId) -> (ValueId, ValueId) {
+    let class = b.class(remainder);
+    let one = b.constant(class, 1);
+    let next = b.binary_at(class, Binary::Add, remainder, one);
+    (next, b.compare(Relation::Equal, next, divisor))
 }
