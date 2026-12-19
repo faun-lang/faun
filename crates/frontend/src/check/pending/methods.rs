@@ -319,12 +319,13 @@ impl Checker<'_> {
                 .note(format!("`Int` has a method `{name}`"))
                 .help(help);
         }
-        error.did_you_mean(self.similar_member(pending, receiver))
+        error.did_you_mean(self.similar_member(pending, receiver).as_deref())
     }
 
     /// Suggest only for a member the program writes, which an operator's or a
-    /// bound's is not.
-    fn similar_member(&self, pending: &PendingMethod, receiver: &Ty) -> Option<&str> {
+    /// bound's is not. Where a field read names a method that takes only the
+    /// receiver, the suggestion is the call.
+    fn similar_member(&self, pending: &PendingMethod, receiver: &Ty) -> Option<String> {
         if !names_member(pending)
             || pending.required_by.is_some()
             || pending.parent_requirement.is_some()
@@ -349,8 +350,19 @@ impl Checker<'_> {
             }
             _ => return None,
         };
-        let members = members.into_iter().map(|member| self.symbols.text(member));
-        closest(self.symbols.text(pending.name), members)
+        let texts = members.iter().map(|member| self.symbols.text(*member));
+        let similar = closest(self.symbols.text(pending.name), texts)?;
+        let member = *members
+            .iter()
+            .find(|member| self.symbols.text(**member) == similar)?;
+        let is_call = pending.reach == Reach::Bare
+            && self.declared_field_of(member, *receiver).is_none()
+            && self.is_getter(member, *receiver);
+        Some(if is_call {
+            format!("{similar}()")
+        } else {
+            similar.to_owned()
+        })
     }
 
     /// Say where a member comes from that the marked code does not write.
@@ -785,12 +797,18 @@ impl Checker<'_> {
     /// Whether `receiver`'s type has a method of the pending name that takes
     /// only the receiver, which `p.name()` would call.
     fn has_getter(&self, pending: &PendingMethod, receiver: Ty) -> bool {
+        self.is_getter(pending.name, receiver)
+    }
+
+    /// Whether the receiver's type has a method of the name that takes only
+    /// the receiver.
+    fn is_getter(&self, name: Symbol, receiver: Ty) -> bool {
         let View::Named(owner, _) = self.env.infer.resolve(receiver).view() else {
             return false;
         };
         self.env
             .methods
-            .get(&pending.name)
+            .get(&name)
             .into_iter()
             .flatten()
             .any(|method| {
@@ -817,10 +835,14 @@ impl Checker<'_> {
         if pending.reach != Reach::Bare || !pending.arguments.is_empty() {
             return None;
         }
-        let View::Named(owner, _) = self.env.infer.resolve(pending.receiver).view() else {
+        self.declared_field_of(pending.name, pending.receiver)
+    }
+
+    fn declared_field_of(&self, name: Symbol, receiver: Ty) -> Option<Scheme> {
+        let View::Named(owner, _) = self.env.infer.resolve(receiver).view() else {
             return None;
         };
-        let fields = self.env.fields.get(&pending.name)?;
+        let fields = self.env.fields.get(&name)?;
         let field = fields.iter().find(|field| field.owner == owner)?;
         Some(field.scheme.clone())
     }
