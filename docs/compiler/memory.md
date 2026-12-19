@@ -408,6 +408,13 @@ packs its small numbers into shared bytes. A deflate block's symbols,
 `[Literal(U8), Match(Nat, Nat)]`, lie four bytes apart and not six. A
 cell, and a table laid out in the image, are not packed.
 
+A branch answering such an element's fields, such as `get` answering the
+element or a record of constants, answers the word they lie in, a constant
+word where it answered constants. Each field is taken out of the word where
+it is first read after the branch, within the arm of a later branch that
+reads it there. So one register holds the record until each field is
+needed, where twelve fields taken out at once were each kept in the frame.
+
 ### Why does an allocation search from the last one?
 
 Both kinds of heap search for a free block starting from the last

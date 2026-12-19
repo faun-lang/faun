@@ -635,7 +635,7 @@ impl<'a> Rebuild<'a> {
     }
 
     /// How a region leaves, with what it carries renamed.
-    fn exit(&self, b: &mut Builder, terminator: Terminator) {
+    pub(super) fn exit(&self, b: &mut Builder, terminator: Terminator) {
         b.leave(terminator.exit, &self.args(terminator.values));
     }
 }
