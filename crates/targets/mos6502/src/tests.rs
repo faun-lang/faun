@@ -390,7 +390,9 @@ fn rotates_values_across_loop_edge() {
 
 /// A count down from 200 beside a count of its odd steps, which two
 /// `continue`s carry on: one the count plus one, the other the count
-/// itself. Both counts stay in their own places and step there.
+/// itself. The count down is read by more than a test, so it stays in its
+/// place and steps there; the count of odd steps is broken out with, read
+/// after the loop, and is kept in `X`.
 fn counted_odd() -> Program {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
@@ -432,13 +434,12 @@ fn counted_odd() -> Program {
 fn steps_counts_two_continues_carry_in_place() {
     let program = counted_odd();
     let image = code(&program);
-    // dec zp; inc zp
-    for (opcode, step) in [(0xC6, "the count down"), (0xE6, "the count of odd steps")] {
-        assert!(
-            image.windows(2).any(|bytes| bytes[0] == opcode),
-            "{step} steps in its place"
-        );
-    }
+    // dec zp; inx, then jmp back to the head
+    assert!(image.contains(&0xC6), "the count down steps in its place");
+    assert!(
+        image.windows(2).any(|bytes| bytes == [0xE8, 0x4C]),
+        "the count of odd steps steps in X"
+    );
     assert_eq!(shared::status(&program), 100);
 }
 
@@ -1312,18 +1313,27 @@ fn walk_turn(b: &mut Builder, [pointer, left, sum]: [ValueId; 3], distances: &[i
     b.continue_(&[next, less, more]);
 }
 
-/// How many times `ldy #number` is written inside the loop: between the
-/// head a backward branch returns to and that branch.
-fn turns_loading_y(program: &Program, number: u8) -> usize {
+/// The code of the last loop: from the head a backward branch returns to
+/// up to that branch. A branch's offset can look like a branch itself, so
+/// only one landing inside the image counts.
+fn loop_code(program: &Program) -> Vec<u8> {
     let image = code(program);
-    let back = image
+    let (head, back) = image
         .windows(2)
         .enumerate()
         .rev()
-        .find(|(_, bytes)| bytes[0] & 0x1F == 0x10 && bytes[1] >= 0x80)
-        .map(|(at, bytes)| (at + 2 - (0x100 - usize::from(bytes[1])), at))
+        .filter(|(_, bytes)| bytes[0] & 0x1F == 0x10 && bytes[1] >= 0x80)
+        .find_map(|(at, bytes)| {
+            let head = (at + 2).checked_sub(0x100 - usize::from(bytes[1]))?;
+            Some((head, at))
+        })
         .expect("a loop's branch back to its head");
-    image[back.0..back.1]
+    image[head..back].to_vec()
+}
+
+/// How many times `ldy #number` is written inside the loop.
+fn turns_loading_y(program: &Program, number: u8) -> usize {
+    loop_code(program)
         .windows(2)
         .filter(|bytes| *bytes == [0xA0, number])
         .count()
@@ -1355,4 +1365,133 @@ fn loads_y_each_turn_in_a_loop_entered_at_its_test() {
     let program = walked(&[1], false);
     assert_eq!(turns_loading_y(&program, 1), 1);
     assert_eq!(shared::status(&program), 21);
+}
+
+/// A count down only tested and stepped is kept in `X` through the loop:
+/// `dex` steps it, and nothing loads or steps it in its place.
+#[test]
+fn keeps_a_count_down_in_x() {
+    let program = walked(&[1], true);
+    let turn = loop_code(&program);
+    assert!(turn.contains(&0xCA), "dex steps the count");
+    // ldx #, ldx zp, dec zp
+    for opcode in [0xA2, 0xA6, 0xC6] {
+        assert!(!turn.contains(&opcode), "{opcode:#04x} in the loop");
+    }
+    assert_eq!(shared::status(&program), 21);
+}
+
+/// The sum of `turns` down to one: the count is added to the sum, so it
+/// stays in its place.
+fn summed_counts(turns: u64) -> Program {
+    let (mut program, main) = Program::new("main");
+    program.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let start = [b.constant(byte, turns), b.constant(byte, 0)];
+        let sum = b.loop_(&start, &[byte], |b, values| {
+            let &[left, sum] = values else {
+                unreachable!("the loop must carry two values")
+            };
+            let zero = b.constant(byte, 0);
+            let done = b.compare(Relation::Equal, left, zero);
+            let total = b.if_(
+                done,
+                &[byte],
+                |b| b.yield_(&[sum]),
+                |b| {
+                    let one = b.constant(byte, 1);
+                    let more = b.binary_at(byte, Binary::Add, sum, left);
+                    let less = b.binary_at(byte, Binary::Sub, left, one);
+                    b.continue_(&[less, more]);
+                },
+            );
+            b.break_(&total);
+        });
+        b.ret(&sum);
+    });
+    program
+}
+
+#[test]
+fn keeps_a_count_read_by_a_sum_in_its_place() {
+    let program = summed_counts(10);
+    let turn = loop_code(&program);
+    // dex, inx, dec zp
+    assert!(
+        !turn.contains(&0xCA) && !turn.contains(&0xE8),
+        "nothing steps X"
+    );
+    assert!(turn.contains(&0xC6), "the count steps in its place");
+    assert_eq!(shared::status(&program), 55);
+}
+
+/// How many bytes of the table are left once `target` is found, from the
+/// one found on, or 255 where none is `target`: the loop breaks out with
+/// its count before the count runs out.
+fn searched(target: u64) -> Program {
+    let (mut program, main) = Program::new("main");
+    let table = program.intern(&[9, 1, 2, 3, 4, 5, 6, 7]);
+    let start = program.declare("start", &[], &[Class::Address]);
+    program.define(start, |b, _| {
+        let at = b.address_of(table);
+        b.ret(&[at]);
+    });
+    program.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let at = b.call(start, &[])[0];
+        let pointer = b.convert(Class::Word, at);
+        let initial = [pointer, b.constant(byte, 8)];
+        let left = b.loop_(&initial, &[byte], |b, values| {
+            let &[pointer, left] = values else {
+                unreachable!("the loop must carry two values")
+            };
+            let zero = b.constant(byte, 0);
+            let done = b.compare(Relation::Equal, left, zero);
+            b.if_(
+                done,
+                &[],
+                |b| {
+                    let none = b.constant(byte, 0xFF);
+                    b.break_(&[none]);
+                },
+                |b| search_turn(b, [pointer, left], target),
+            );
+        });
+        b.ret(&left);
+    });
+    program
+}
+
+/// One turn of [`searched`]: out with the count where the byte the pointer
+/// reaches is `target`, and on a byte otherwise.
+fn search_turn(b: &mut Builder, [pointer, left]: [ValueId; 2], target: u64) {
+    let byte = Class::fixed(8);
+    let address = b.convert(Class::Address, pointer);
+    let read = b.load_as(Width::Byte, address, Offset::Bytes(0), byte);
+    let wanted = b.constant(byte, target);
+    let found = b.compare(Relation::Equal, read, wanted);
+    b.if_(
+        found,
+        &[],
+        |b| b.break_(&[left]),
+        |b| {
+            let one = b.constant(byte, 1);
+            let less = b.binary_at(byte, Binary::Sub, left, one);
+            let step = b.constant(Class::Word, 1);
+            let next = b.binary_at(Class::Word, Binary::Add, pointer, step);
+            b.continue_(&[next, less]);
+        },
+    );
+}
+
+/// A break with the count stores it from `X` first, so what follows the
+/// loop reads it in its place.
+#[test]
+fn breaks_out_with_a_count_kept_in_x() {
+    let found = searched(3);
+    assert!(code(&found).contains(&0xCA), "dex steps the count");
+    // stx zp
+    assert!(code(&found).contains(&0x86), "stx gives the count back");
+    assert_eq!(shared::status(&found), 5);
+    assert_eq!(shared::status(&searched(0x42)), 0xFF);
 }
