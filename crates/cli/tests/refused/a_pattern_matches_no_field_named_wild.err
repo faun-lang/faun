@@ -1,0 +1,7 @@
+error: this pattern cannot match a field named `_`
+ --> a_pattern_matches_no_field_named_wild.fn:2:8
+  |
+2 | first({_: y, x}) -> x + y
+  |        ^
+  |
+  = help: name the field, or match the fields not named with `*`

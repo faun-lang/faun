@@ -497,3 +497,29 @@ f(w, h) -> Result.map2 <- {width: w, height}
           (identifier))
         (field
           (identifier))))))
+
+========================================
+A builder's field named `_` has a value
+========================================
+
+date = P.map2 <- {month: number, _: slash, day: number}
+
+---
+
+(source_file
+  (value
+    (identifier)
+    (build_expression
+      (field_expression
+        (type_identifier)
+        (identifier))
+      (record
+        (field
+          (identifier)
+          (identifier))
+        (field
+          (wildcard)
+          (identifier))
+        (field
+          (identifier)
+          (identifier))))))

@@ -1,0 +1,7 @@
+error: expected `:`, found `,`
+ --> a_builder_s_wild_field_has_a_value.fn:2:29
+  |
+2 | dims(w) -> Result.map2 <- {_, width: Nat.from_str(w)}
+  |                             ^
+  |
+  = help: write the value of a builder's `_` field after `:`: `_: …`

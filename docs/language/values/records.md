@@ -105,6 +105,11 @@ of a record of two numbers, or the first `Err`.
   combined with the second, then the record so far with each field after.
   So of two `Err`s the one returned is the first written, and a command
   line's help lists its options in the order written.
+- **A field named `_` is combined and left out.** Its value is passed to
+  the function in its place, and the record has no field for it, so a
+  builder that reads a separator or logs a step need not name it:
+  `Logged.map2 <- {_: begin, a: first, _: end}` builds `{a}`. Only a
+  builder's record has a field named `_`, and a builder may have several.
 - **A builder is written in place.** Its record is written after `<-`, with
   two fields or more and no base, and its function is a name or a path
   such as `Result.map2`. A record held by a name is not a builder's.
@@ -206,6 +211,16 @@ chose nothing: a log built from `open`, `write` and `close` read `close`,
 cost is that a builder cannot take a record built elsewhere: its fields
 are written out where it is built, and reordering them may change what it
 returns, as reordering a block's lines may.
+
+### Why may a builder's field be named `_`?
+
+A builder for a parser or a log combines steps whose values nothing reads:
+a separator, a keyword, a line logged before the work. Naming each would
+put a field in the record that every reader of it must skip, and attaching
+each to a neighbouring field with a combinator such as `then` hides it in
+that field's value. `_` keeps one line for each step, in the order the
+steps run. The cost is a field name with a meaning only in a builder,
+rejected in any other record and in a pattern.
 
 ### Why not let a declared type pass where a record is written?
 
@@ -329,6 +344,8 @@ could be added later if getters pile up.
   Before, a call of one record to a function whose written signature had
   the shape of a pairing was a builder, of any record, combined in name
   order.
+- **2026-12-19:** a builder's record came to take fields named `_`, which
+  are combined and left out.
 
 ## Related
 

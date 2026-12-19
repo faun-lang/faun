@@ -201,6 +201,37 @@ fn builder_calls_any_function_its_calls_fit() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
+/// A builder passes a field named `_` to its function in its place, and
+/// leaves it out of the record.
+#[test]
+fn builder_leaves_out_fields_named_wild() {
+    let package = Package::new(
+        "builder-wild",
+        "Logged(a) : [Logged(a, List(Str))].(
+           map2 : (Logged(a), Logged(b), (a, b) -> c) -> Logged(c)
+           map2(Logged(x, xs), Logged(y, ys), f) -> Logged(f(x, y), xs.concat(ys))
+         )
+
+         step : (Str, a) -> Logged(a)
+         step(name, n) -> Logged(n, [name])
+
+         entries : Logged(a) -> List(Str)
+         entries(Logged(_, logged)) -> logged
+
+         value : Logged(a) -> a
+         value(Logged(built, _)) -> built
+
+         framed = Logged.map2 <- {_: step(\"begin\", {}), a: step(\"a\", 1), _: step(\"middle\", True), b: step(\"b\", 2)}
+         unframed = Logged.map2 <- {a: step(\"a\", 1), _: step(\"x\", 0), _: step(\"y\", 0)}
+
+         expect entries(framed) == [\"begin\", \"a\", \"middle\", \"b\"]
+         expect value(framed) == {a: 1, b: 2}
+         expect entries(unframed) == [\"a\", \"x\", \"y\"]
+         expect value(unframed) == {a: 1}",
+    );
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(4));
+}
+
 /// Generated expressions must not need spare bytes in their source span.
 #[test]
 fn record_builders_ignore_whitespace() {

@@ -176,6 +176,7 @@ impl ClauseResolver<'_> {
                     .transpose()?,
             ),
             s::ExprKind::Record(fields) => {
+                self.reject_wild_fields(&tree[fields])?;
                 let fields = tree[fields]
                     .iter()
                     .map(|field| match tree[field.path] {
@@ -190,6 +191,7 @@ impl ClauseResolver<'_> {
                 h::ExprKind::Record(self.record_fields(&fields)?)
             }
             s::ExprKind::Update(fields, base) => {
+                self.reject_wild_fields(&tree[fields])?;
                 if tree[fields].iter().all(|field| field.path.len() == 1) {
                     let fields: Vec<_> = tree[fields]
                         .iter()
@@ -755,6 +757,18 @@ impl ClauseResolver<'_> {
             _ => unreachable!("a path update's base is a local or a field of one"),
         };
         self.sites.expr(base.span, kind)
+    }
+
+    /// Only a builder's record keeps a field named `_`, which it passes to
+    /// its function and leaves out.
+    fn reject_wild_fields(&self, fields: &[s::Field]) -> Result<(), PassError> {
+        let wild = fields
+            .iter()
+            .map(|field| self.tree.get(field.path, 0))
+            .find(|name| name.text(self.source) == "_");
+        wild.map_or(Ok(()), |name| {
+            Err(error(self.module, name.0, ResolveError::WildField))
+        })
     }
 
     pub(super) fn record_fields(

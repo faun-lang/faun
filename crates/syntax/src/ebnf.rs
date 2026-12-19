@@ -566,7 +566,7 @@ const ACCEPTED: &[&str] = &[
     "expect 'a'..'z' == \"s${x}t\"\n",
     "f(x) -> [(x), (x, y), _, 1.5, -2, *xs]\n",
     "f(x) -> x\n  .map(g)\n  .filter(h) +\n  1\n",
-    "f(x) -> Result.map2 <- {a: x, b}\ng(x) -> h(map2 <-\n  {a: x.y, b: (c <- {d, e})})\n",
+    "f(x) -> Result.map2 <- {_: x, a: y, b}\ng(x) -> h(map2 <-\n  {a: x.y, b: (c <- {d, e})})\n",
     "f([x, *r], {a, *}) if x.p(|y| y) ^ !a then\n  r\nf(_, _) if\n  (a, b) == c then 0\n",
     "T : [A, B].(\n  f(A) if g then 1\n  f(_) -> 0\n)\n",
     "",
@@ -605,6 +605,8 @@ const REJECTED: &[&str] = &[
     "Name = 1 + 2\n",
     "f(x) -> x .y\n",
     "f(x) -> g <- x\n",
+    "f(x) -> g <- {_, a}\n",
+    "f(x) -> g <- {_.a: x, b}\n",
     "f(x) -> 1 + g <- {a, b}\n",
     "f(x) -> g <- {a, b} == c\n",
     "f(x) -> x?? .y\n",
@@ -802,6 +804,7 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::ValueAsPattern, "f([*x, 0, *y]) -> x\n"),
     (LateCheck::PatternAsValue, "f(x) -> {a: 1, *}\n"),
     (LateCheck::ValueAsPattern, "f(x + 1) -> x\n"),
+    (LateCheck::ValueAsPattern, "f({_: x}) -> x\n"),
     (LateCheck::ValueAsPattern, "f(x) -> x is 1.5\n"),
     (
         LateCheck::ValueAsPattern,
@@ -993,7 +996,7 @@ fn grammar_is_no_larger_than_pinned() {
     let alternatives = productions + count("|");
     assert!(productions <= 60, "{productions} productions: {INVARIANT}");
     assert!(
-        alternatives <= 140,
+        alternatives <= 141,
         "{alternatives} alternatives: {INVARIANT}"
     );
 }
