@@ -458,15 +458,20 @@ impl Specializer<'_> {
                     .iter()
                     .map(|e| self.expr(module, e, substitution))
                     .collect::<Result<_, _>>()?;
-                let head = self.expr(module, head, substitution)?;
-                match head.kind {
-                    ExprKind::Function(key, _) => ExprKind::DirectCall(key, arguments),
-                    ExprKind::ConstructorFunction(name, _) => ExprKind::Construct(name, arguments),
-                    // Allow an empty call on a nullary constructor.
-                    ExprKind::Construct(name, fields) if fields.is_empty() => {
-                        ExprKind::Construct(name, arguments)
+                if let t::ExprKind::Function(name) = head.kind {
+                    self.direct_call(module, head.span, name, arguments, ty)?
+                } else {
+                    let head = self.expr(module, head, substitution)?;
+                    match head.kind {
+                        ExprKind::ConstructorFunction(name, _) => {
+                            ExprKind::Construct(name, arguments)
+                        }
+                        // Allow an empty call on a nullary constructor.
+                        ExprKind::Construct(name, fields) if fields.is_empty() => {
+                            ExprKind::Construct(name, arguments)
+                        }
+                        _ => ExprKind::Invoke(Box::new(head), arguments, Callable),
                     }
-                    _ => ExprKind::Invoke(Box::new(head), arguments, Callable),
                 }
             }
             // Bare access through a bound can resolve to a record field.
