@@ -458,7 +458,8 @@ impl From<ResolveError> for Unplaced {
                 "a builder needs two fields or more, and this record has {}",
                 if count == 0 { "none" } else { "one" }
             ))
-            .help("add a field, or call the function on the values themselves"),
+            .note("a builder calls its function once for each field after the first")
+            .help("add a field, or build the record from the one value without a builder"),
 
             E::ResultRest => Self::from("this result row cannot end in `*`")
                 .note("`*` stands for tags the caller chooses, and a definition returns only the tags it names")
