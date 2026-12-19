@@ -528,6 +528,9 @@ impl<'a> Checker<'a> {
 /// `ty` with each row its result gives a caller closed, as written.
 fn closed_result(ty: Ty) -> Ty {
     fn close(ty: Ty) -> Ty {
+        if !ty.has_variables() {
+            return ty;
+        }
         let all = |types: &[Ty]| -> Vec<Ty> { types.iter().map(|ty| close(*ty)).collect() };
         match ty.view() {
             View::Var(_) | View::Rigid(_) | View::Function(..) => ty,
