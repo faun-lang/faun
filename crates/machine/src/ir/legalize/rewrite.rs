@@ -97,6 +97,9 @@ pub(super) struct Pass<'a> {
     pub(super) library: Library,
     pub(super) uses: std::cell::OnceCell<Vec<usize>>,
     pub(super) immortal: std::cell::OnceCell<Vec<bool>>,
+    /// The values whose claim a replacement keeps from the element it
+    /// replaces, so no claim is taken for them.
+    pub(super) kept_claims: std::cell::OnceCell<std::collections::HashSet<ValueId>>,
     pub(super) digits: Option<crate::ir::fronts::DecimalAppends>,
     pub(super) take_sum: Option<FunctionId>,
     pub(super) cells: Option<CellLibrary>,
@@ -954,6 +957,14 @@ impl Pass<'_> {
         let [owned, front, element] = if self.unique.replaced.contains_key(&result) {
             self.record(Storage::ReplaceUnique);
             sequences.replace_unique(b, typed, sequence, index)
+        } else if let Some(leaves) = self.keeping(result) {
+            self.record(Storage::Replace);
+            let at: Vec<_> = leaves.iter().map(|&(leaf, _)| leaf).collect();
+            let reclaim = |b: &mut Builder, leaf: usize| {
+                let (_, value) = leaves[at.iter().position(|&at| at == leaf).expect("kept")];
+                self.retained(b, self.source.class(value), value);
+            };
+            sequences.replace_keeping(b, typed, sequence, index, &at, reclaim)
         } else {
             self.record(Storage::Replace);
             sequences.replace(b, typed, sequence, index)
@@ -965,6 +976,45 @@ impl Pass<'_> {
         }
         self.store_kept(b, element, shape, kept, &claimed);
         [owned, front]
+    }
+
+    /// The leaves of replacement `result` that keep the claim the element
+    /// it replaces held, each with the value read from it, where the
+    /// replacement is written so.
+    fn keeping(&self, result: ValueId) -> Option<&[(usize, ValueId)]> {
+        let kept = self.unique.kept_claims.get(&result)?;
+        let leaves: Vec<_> = kept.leaves.iter().map(|&(leaf, _)| leaf).collect();
+        let keeps = !self.unique.replaced.contains_key(&result)
+            && kept
+                .leaves
+                .iter()
+                .all(|&(_, value)| !self.byte_borrows.contains(value))
+            && self
+                .sequences
+                .as_ref()?
+                .keeps_claims(self.element(kept.buffer, kept.shape), &leaves);
+        keeps.then_some(kept.leaves.as_slice())
+    }
+
+    /// Take another claim to `value`, unless a replacement keeps the one
+    /// the element it was read from held.
+    fn claimed(&self, b: &mut Builder, value: ValueId) {
+        if !self.claim_kept(value) {
+            self.retained(b, self.source.class(value), value);
+        }
+    }
+
+    /// Whether a replacement keeps the claim an element held to `value`.
+    fn claim_kept(&self, value: ValueId) -> bool {
+        self.kept_claims
+            .get_or_init(|| {
+                let replacements = self.unique.kept_claims.keys();
+                replacements
+                    .filter_map(|&result| self.keeping(result))
+                    .flat_map(|leaves| leaves.iter().map(|&(_, value)| value))
+                    .collect()
+            })
+            .contains(&value)
     }
 
     /// The leaves of a replaced element but those `kept`, read from it
@@ -2182,7 +2232,7 @@ impl Pass<'_> {
             // What it holds is released after it, as after any last use.
             Op::Keep { .. } => return Vec::new(),
             Op::Claim { value } => {
-                self.retained(b, self.source.class(value), value);
+                self.claimed(b, value);
                 return Vec::new();
             }
             Op::Release { value } => {

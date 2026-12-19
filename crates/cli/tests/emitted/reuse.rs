@@ -774,3 +774,64 @@ fn overlapping_reads_load_one_byte_per_step_even_with_a_gap() {
     let byte = Pattern::Load(faun_machine::ir::Width::Byte);
     assert_eq!(walk.count_in_loops(byte), 1, "{walk:?}");
 }
+
+/// Records holding three counted fields, `Task`, and `tick`, which counts
+/// a step in one of two each round, leaving its other fields as they were.
+const TASKS: &str = "
+    Task = {name: Str, notes: List(U8), tags: List(Nat), count: U64}
+
+    tick : (List(Task), Nat) -> List(Task)
+    tick(tasks, 0) -> tasks
+    tick(tasks, left) -> tick(tasks.update(left % 2, |t| {count: t.count + 1, *t}), left - 1)
+
+    weigh : List(Task) -> Nat
+    weigh(tasks) -> tasks.fold(0, |sum, t|
+      sum + t.count.to_nat() * 100 + t.name.len() + t.notes.len() * 10 + t.tags.len()
+    )
+";
+
+/// An element updated in a list nothing else holds keeps what its other
+/// counted fields held: no claim is taken to them when they are read, and
+/// none given up when it is written over, so no routine is called to give
+/// the element up.
+#[test]
+fn updated_element_keeps_its_fields_claims() {
+    let cost = StepCost::of(&format!(
+        "{TASKS}
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          tasks = [
+            {{name: \"first\", notes: [1, 2], tags: [3], count: 0}},
+            {{name: \"second\", notes: [4], tags: [5, 6], count: 0}},
+          ]
+          weigh(tick(tasks, input.stdin.len())).inspect()
+        )
+        "
+    ));
+    assert_eq!(cost.printed(), "20044");
+    assert_eq!(cost.calls_to("seq.own"), 0, "{cost:?}");
+}
+
+/// A list another value still holds is copied, and the copy takes its own
+/// claim to each field the element kept: the list read after is whole.
+#[test]
+fn updated_element_of_a_shared_list_claims_its_fields_in_the_copy() {
+    let cost = StepCost::of(&format!(
+        "{TASKS}
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          tasks = [
+            {{name: \"first\", notes: [1, 2], tags: [3], count: 0}},
+            {{name: \"second\", notes: [4], tags: [5, 6], count: 0}},
+          ]
+          rounds = input.stdin.len()
+          kept = List.range(rounds).fold(tasks, |kept, _| (
+            ticked = tick(kept, 1)
+            if weigh(ticked) > weigh(kept) then kept else ticked
+          ))
+          \"${{weigh(tick(kept, rounds))}} ${{weigh(kept)}}\"
+        )
+        "
+    ));
+    assert_eq!(cost.printed(), "20044 44");
+}
