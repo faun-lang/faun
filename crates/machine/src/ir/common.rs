@@ -7,10 +7,12 @@
 //! A calculation is shared with an equal one before it with no branch or
 //! loop between them. One that costs more than a register is also shared
 //! past those, and with an equal one in a region around its own, which has
-//! always run by then. What an arm or a loop body calculated is forgotten
-//! where it ends.
+//! always run by then. A cheap one is shared with an equal one in a region
+//! around its own only where its region reads that one anyway, so the
+//! register is held there already. What an arm or a loop body calculated
+//! is forgotten where it ends.
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use barb::float::Float;
 
@@ -41,6 +43,8 @@ pub(super) fn common(mut program: Program) -> Program {
         constants: HashMap::default(),
         naturals: HashMap::default(),
         nearby: HashMap::default(),
+        enclosing: Vec::new(),
+        reads: Vec::new(),
         last: None,
         lasting: HashMap::default(),
         added: Vec::new(),
@@ -95,6 +99,12 @@ struct Common {
     /// What the region being rewritten has calculated since it was last
     /// entered.
     nearby: HashMap<Key, ValueId>,
+    /// What each region around it had calculated where it was entered, since
+    /// that region was last entered.
+    enclosing: Vec<HashMap<Key, ValueId>>,
+    /// What the ops of the region being rewritten, and of each around it,
+    /// read: the innermost last.
+    reads: Vec<HashSet<ValueId>>,
     /// What it and the regions around it have calculated that costs more
     /// than a register.
     lasting: HashMap<Key, ValueId>,
@@ -126,6 +136,7 @@ pub(super) const fn keeps_memory(op: Op) -> bool {
 impl Common {
     fn region(&mut self, source: &Program, id: RegionId) {
         self.loads.clear();
+        self.reads.push(Self::reads(source, id));
         for (&op, results) in source.walk(id) {
             if !keeps_memory(op) {
                 self.loads.clear();
@@ -135,15 +146,8 @@ impl Common {
                     then_region,
                     else_region,
                     ..
-                } => {
-                    self.region(source, then_region);
-                    self.region(source, else_region);
-                    self.loads.clear();
-                }
-                Op::Loop { body, .. } => {
-                    self.region(source, body);
-                    self.loads.clear();
-                }
+                } => self.inside(source, id, &[then_region, else_region]),
+                Op::Loop { body, .. } => self.inside(source, id, &[body]),
                 Op::Load {
                     width,
                     address,
@@ -162,6 +166,58 @@ impl Common {
             let (_, key) = self.added.pop().expect("entry in this region");
             self.lasting.remove(&key);
         }
+        self.reads.pop();
+    }
+
+    /// Walk the regions of a branch or loop in `region`.
+    fn inside(&mut self, source: &Program, region: RegionId, inner: &[RegionId]) {
+        self.enter(region);
+        for &inner in inner {
+            self.region(source, inner);
+        }
+        self.leave(region);
+        self.loads.clear();
+    }
+
+    /// What the ops of `region` read, not counting the regions inside it.
+    fn reads(source: &Program, region: RegionId) -> HashSet<ValueId> {
+        source
+            .walk(region)
+            .flat_map(|(op, _)| source.operands(op))
+            .collect()
+    }
+
+    /// Keep what `region` has calculated nearby for the regions inside the
+    /// branch or loop it reaches. The table is moved rather than copied, so
+    /// a long region of branches stays linear.
+    fn enter(&mut self, region: RegionId) {
+        let nearby = if self.last == Some(region) {
+            std::mem::take(&mut self.nearby)
+        } else {
+            HashMap::default()
+        };
+        self.enclosing.push(nearby);
+    }
+
+    /// Give `region` its table back where nothing inside calculated since.
+    fn leave(&mut self, region: RegionId) {
+        let nearby = self.enclosing.pop().expect("a region entered");
+        if self.last == Some(region) {
+            self.nearby = nearby;
+        }
+    }
+
+    /// An equal calculation in a region around `region` that `region` reads.
+    fn enclosing(&self, key: &Key) -> Option<ValueId> {
+        self.enclosing
+            .iter()
+            .rev()
+            .filter_map(|table| table.get(key).copied())
+            .find(|previous| {
+                self.reads
+                    .last()
+                    .is_some_and(|read| read.contains(previous))
+            })
     }
 
     /// Share what `result` reads with an equal load before it.
@@ -260,7 +316,12 @@ impl Common {
         };
         let key = (class, expression);
         let reach = Reach::of(source, op);
-        if let Some(&previous) = self.table(reach).get(&key) {
+        let found = self.table(reach).get(&key).copied().or_else(|| {
+            (reach == Reach::Nearby)
+                .then(|| self.enclosing(&key))
+                .flatten()
+        });
+        if let Some(previous) = found {
             self.canonical[result.index()] = self.canonical[previous.index()];
             self.replacements.record(result, previous);
         } else {
