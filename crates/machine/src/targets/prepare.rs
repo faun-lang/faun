@@ -172,10 +172,9 @@ fn optimize(
         target.budget().transfers(),
         watch,
     );
-    // A machine with a 16-bit word, the 6502, joins two bytes only by
-    // moving them, and reads a word at any byte.
-    let merged = if target.word() == 16 {
-        crate::ir::join_loads(&merged).unwrap_or(merged)
+    let widest = target.tuning().joined_reads;
+    let merged = if widest >= 16 {
+        crate::ir::join_loads(&merged, widest).unwrap_or(merged)
     } else {
         merged
     };
