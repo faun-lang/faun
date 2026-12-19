@@ -71,6 +71,14 @@ pub(crate) fn optimize_lowering(
     watch("echoes", &shared);
     let pruned = prune(&shared);
     watch("prune", &pruned);
+    let pruned = branches(pruned, word, &mut *watch);
+    report_unused(&pruned);
+    pruned
+}
+
+/// Each branch answered where an earlier one decided it, and what a branch
+/// finds read as narrow as it proves.
+fn branches(pruned: Program, word: Option<u16>, watch: Watch<'_>) -> Program {
     // A branch on what one before it answered is taken in its arms, which
     // leaves the answers unread. Taking one can put another right after
     // what decides it, so this is done again, a few times at most.
@@ -98,7 +106,6 @@ pub(crate) fn optimize_lowering(
     let pruned =
         super::select_compare::select_compares(&pruned).map_or(pruned, |folded| prune(&folded));
     watch("select-compares", &pruned);
-    report_unused(&pruned);
     pruned
 }
 
