@@ -579,6 +579,18 @@ impl Assembler {
         self.place(label);
     }
 
+    /// As [`Self::bind_reentered`], for a head every edge into which leaves
+    /// `Y` holding the number `y`, where there is one.
+    pub(crate) fn bind_reentered_holding(&mut self, label: Label, y: Option<u8>) {
+        self.arriving[label.index()] = None;
+        self.state = MachineState::UNKNOWN;
+        self.state.y = y.map(|past| YIndex {
+            named: NUMBER,
+            past,
+        });
+        self.place(label);
+    }
+
     /// Rewriting `bcs` over a `jmp` to a loop's head as `bcc` to the head
     /// saves three bytes and three cycles per iteration.
     fn branch_over_jump(&mut self, label: Label) {
