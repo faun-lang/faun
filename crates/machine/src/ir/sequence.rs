@@ -255,6 +255,20 @@ impl<'a> Element<'a> {
             .filter(|(_, last)| !last.internal)
     }
 
+    /// The same, each with its index among the element's leaves.
+    pub(super) fn claims_at(self) -> impl Iterator<Item = (usize, ((u64, u64), Last))> + 'a {
+        let leaves = self.packed.leaves.iter().enumerate();
+        leaves
+            .filter(|(_, leaf)| leaf.kind != super::packing::SCALAR)
+            .map(|(at, _)| at)
+            .zip(self.claims_all())
+            .filter(|(_, (_, last))| !last.internal)
+    }
+
+    fn claims_all(self) -> impl Iterator<Item = ((u64, u64), Last)> + 'a {
+        self.packed.managed().zip(self.held.leaves.iter().copied())
+    }
+
     /// What taking a claim to what an element holds depends on: how it is
     /// laid out, and the code the address of each cell it holds has.
     fn taken(self) -> (u64, Vec<(u64, u64)>, Vec<Option<u64>>) {
@@ -392,17 +406,95 @@ impl Library {
                 },
             )[0]
         };
-        let zero = number(b, 0);
-        let front = self.started(
+        self.replaced_at(
             b,
             element,
             BufferSlice::new(buffer, start, len),
             owned,
-            zero,
-        );
+            index,
+        )
+    }
+
+    /// Where the sequence starts in `owned`, the buffer written, and where
+    /// its element `index` lies.
+    fn replaced_at(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        sequence: BufferSlice,
+        owned: ValueId,
+        index: ValueId,
+    ) -> [ValueId; 3] {
+        let zero = number(b, 0);
+        let front = self.started(b, element, sequence, owned, zero);
         let at = b.binary(Binary::Add, front, index);
         let written = element.address(b, owned, at, self.word_bits);
         [owned, front, written]
+    }
+
+    /// Whether [`Library::replace_keeping`] can write a replacement of
+    /// `element` whose leaves `kept` keep the claim the element held:
+    /// where the others are few enough to give up here.
+    pub(super) fn keeps_claims(&self, element: Element<'_>, kept: &[usize]) -> bool {
+        let others = element.claims_at().filter(|(leaf, _)| !kept.contains(leaf));
+        self.giving == SmallPaths::Inline
+            && !kept.is_empty()
+            && kept
+                .iter()
+                .all(|leaf| element.claims_at().any(|(at, _)| at == *leaf))
+            && others.count() <= INLINE_GIVING
+    }
+
+    /// As [`Library::replace`], where the new element's leaves `kept` are
+    /// what the element replaced held there, and no claim was taken for
+    /// them: in a buffer nothing else holds, the claim the old element
+    /// held is the new one's, so only its other leaves are given up. A
+    /// shared buffer is copied by the routine, which gives up the copy's
+    /// claims to every leaf, and `reclaim` takes back each kept one's.
+    pub(super) fn replace_keeping(
+        &self,
+        b: &mut Builder<'_>,
+        element: Element<'_>,
+        BufferSlice { buffer, start, len }: BufferSlice,
+        index: ValueId,
+        kept: &[usize],
+        reclaim: impl Fn(&mut Builder<'_>, usize),
+    ) -> [ValueId; 3] {
+        let own = self.routines[&(Growth::Replace, key(element))];
+        let refs = b.load(Width::Word, buffer, Offset::Words(1));
+        let one = number(b, 1);
+        let alone = b.compare(Relation::Equal, refs, one);
+        let owned = b.if_(
+            alone,
+            &[A],
+            |b| {
+                let at = b.binary(Binary::Add, start, index);
+                let place = element.address(b, buffer, at, self.word_bits);
+                for (_, ((offset, kind), last)) in
+                    element.claims_at().filter(|(leaf, _)| !kept.contains(leaf))
+                {
+                    let bytes = number(b, offset);
+                    let leaf = byte_offset(b, place, bytes);
+                    let known = b.load(Width::Word, leaf, Offset::Words(0));
+                    self.claims.release_replaced(b, kind, known, last);
+                }
+                b.yield_(&[buffer]);
+            },
+            |b| {
+                let fresh = b.call_one(own, &[buffer, start, len, index]);
+                for &leaf in kept {
+                    reclaim(b, leaf);
+                }
+                b.yield_(&[fresh]);
+            },
+        )[0];
+        self.replaced_at(
+            b,
+            element,
+            BufferSlice::new(buffer, start, len),
+            owned,
+            index,
+        )
     }
 
     /// The buffer to write element `index` of the sequence in, whose

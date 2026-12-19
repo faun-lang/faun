@@ -184,6 +184,11 @@ Four more rules make a count of one more common:
   already there, in place or in the copy a shared list gets. A word of only
   such fields is not written, and in a word of fields packed together the
   others are written over it, as `update` does to one field of a record.
+  A counted field read so and read by nothing else keeps the claim the
+  element held: none is taken where it is read, and in an unshared list
+  none is given up where it is written. A shared list is copied, and the
+  copy takes its own claim. This applies where counts are written inline
+  and the element's other counted fields are few enough to give up there.
 - **A cell is built in the block of a cell of the same size that was just
   given up,** as each node on the path down a tree is when a key is
   inserted. Only its changed fields are written. A parameter
