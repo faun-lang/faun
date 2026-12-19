@@ -373,28 +373,48 @@ const RUNNING: &[Program] = &[
         expected: 203,
     },
     Program {
-        name: "a result's alias with `*` is the row without it, closed for the body and joined by callers",
+        name: "an alias with `*` names a parameter's row, which takes tags a caller adds",
         source: "Size = [Small, Big(Nat), *]
 
-         starred : Nat -> Size
-         starred(n) -> if n < 10 then Small else Big(n)
-
-         plain : Nat -> [Small, Big(Nat)]
-         plain(n) -> if n < 10 then Small else Big(n)
-
-         pick : (Bool, Nat) -> [Small, Big(Nat), Neither]
-         pick(True, n) -> starred(n)
-         pick(False, 0) -> Neither
-         pick(False, n) -> plain(n)
-
-         code : [Small, Big(Nat), Neither] -> Nat
+         code : Size -> Nat
          code(Small) -> 1
          code(Big(n)) -> n
-         code(Neither) -> 7
+         code(_) -> 7
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(code(pick(True, 3)) + code(pick(True, 20)) + code(pick(False, 0)) * 10 + code(pick(False, 30))))",
-        expected: 121,
+         main!(host) -> host.exit!(U8.wrap(code(Small) + code(Big(20)) + code(Neither) * 10))",
+        expected: 91,
+    },
+    Program {
+        name: "a result written `_` returns the row with `*` it was passed, with the caller's tags",
+        source: "kept : ([A, *], Nat) -> _
+         kept(x, _) -> x
+
+         code : [A, B, C] -> Nat
+         code(A) -> 1
+         code(B) -> 2
+         code(C) -> 3
+
+         main! : Host => []
+         main!(host) -> host.exit!(U8.wrap(code(kept(C, 0)) + code(kept(A, 0)) * 10))",
+        expected: 13,
+    },
+    Program {
+        name: "a `where` bound's result may write `*`, which the caller's method fills with its own tags",
+        source: "T : [T(Nat)].(
+           size : T -> [Small, Big]
+           size(T(n)) -> if n < 10 then Small else Big
+         )
+
+         small : a -> Nat where a.size : a -> [Small, *]
+         small(x) -> x.size() is (
+           Small then 1
+           _ then 0
+         )
+
+         main! : Host => []
+         main!(host) -> host.exit!(U8.wrap(small(T(3)) * 10 + small(T(30))))",
+        expected: 10,
     },
     Program {
         name: "a row with `*` inside other types, through an alias, and in a callback's answer, is each use's own",

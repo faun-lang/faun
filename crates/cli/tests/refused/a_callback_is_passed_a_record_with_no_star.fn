@@ -1,0 +1,2 @@
+apply : ({x: Nat, *} -> Nat) -> Nat
+apply(f) -> f({x: 1})

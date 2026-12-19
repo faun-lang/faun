@@ -1,12 +1,11 @@
-error: mismatched types
- --> each_star_a_signature_writes_is_a_rest_of_its_own.fn:4:18
+error: these `if` branches have incompatible types
+ --> each_star_a_signature_writes_is_a_rest_of_its_own.fn:4:46
   |
-3 | ranked : List({x: Nat, *}) -> List({x: Nat, *})
-  |                               ----------------- expected because of this return type
-4 | ranked(items) -> items.sort_on(|r| r.x)
-  |                  ^^^^^^^^^^^^^^^^^^^^^^ expected one type, found another
+4 | longer(a, b, first) -> (if first then a else b).len()
+  |                                       -      ^ expected one type, found another
+  |                                       |
+  |                                       expected because of this
   |
   = note: expected `List({x: Nat, *1})`
              found `List({x: Nat, *2})`
   = note: each `*` in a signature stands for a different rest, which the caller chooses
-  = help: write `_` as the return type to let the compiler infer the record's rest
