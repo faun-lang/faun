@@ -568,6 +568,10 @@ pub(super) struct CheckedWords {
     pub(super) limits: BTreeMap<ValueId, u64>,
     pub(super) unbox: BTreeSet<ValueId>,
     pub(super) immediate_arms: BTreeMap<RegionId, ValueId>,
+    /// Each natural a branch found below a number less than half a word,
+    /// with the arm that found it and each region inside that arm: there
+    /// it is never an object, so a claim of it is nothing.
+    small_within: BTreeSet<(RegionId, ValueId)>,
 }
 
 impl CheckedWords {
@@ -606,6 +610,7 @@ impl CheckedWords {
                 plan.immediate_arms.insert(then_region, source);
             }
         }
+        plan.small_within = small_within(p, &guards, bits);
         plan
     }
 
@@ -624,8 +629,68 @@ impl CheckedWords {
 
     pub(super) fn is_immediate_claim(&self, region: RegionId, op: Op) -> bool {
         matches!(op, Op::Claim { value } | Op::Release { value }
-            if self.immediate_arms.get(&region) == Some(&value))
+            if self.immediate_arms.get(&region) == Some(&value)
+                || self.small_within.contains(&(region, value)))
     }
+}
+
+/// Each natural that a branch found less than a number below half a word,
+/// a constant or a conversion of a class that holds no more, paired with
+/// the arm where it was found so and with each region inside that arm.
+fn small_within(p: &Program, guards: &Guards, bits: u16) -> BTreeSet<(RegionId, ValueId)> {
+    let half = super::natural::half(bits);
+    let mut bounded = vec![false; p.values_count()];
+    let mut found = BTreeSet::new();
+    for function in p.functions() {
+        let Some(body) = function.body() else {
+            continue;
+        };
+        for (op, results) in p.walk_within(body) {
+            match *op {
+                Op::Convert { value } if p.class(results[0]) == Class::Natural => {
+                    bounded[results[0].index()] = p
+                        .class(value)
+                        .facts()
+                        .and_then(|facts| facts.high)
+                        .is_some_and(|high| high <= half);
+                }
+                Op::If {
+                    condition,
+                    then_region,
+                    ..
+                } => {
+                    let Some(Comparison {
+                        relation: Relation::Less,
+                        left,
+                        right,
+                    }) = guards.comparisons[condition.index()]
+                    else {
+                        continue;
+                    };
+                    let small = bounded[right.index()]
+                        || guards.constants[right.index()].is_some_and(|limit| limit <= half);
+                    if small && p.class(left) == Class::Natural {
+                        found.extend(regions_within(p, then_region).map(|region| (region, left)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// `region` and every region inside it.
+fn regions_within(p: &Program, region: RegionId) -> impl Iterator<Item = RegionId> + '_ {
+    std::iter::once(region).chain(p.walk_within(region).flat_map(|(op, _)| match *op {
+        Op::If {
+            then_region,
+            else_region,
+            ..
+        } => vec![then_region, else_region],
+        Op::Loop { body, .. } => vec![body],
+        _ => Vec::new(),
+    }))
 }
 
 /// Only inspect straight-line scalar computations and inert scalar calls.
