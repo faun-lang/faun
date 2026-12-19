@@ -2615,6 +2615,44 @@ fn releases_before_a_product() {
     assert!(super::late_releases(&read_then_released(Binary::Mul)).is_none());
 }
 
+/// `(x + c) - k` moves `x` once by the constants' difference, or not at all
+/// where they are equal; a monus keeps its floor. The difference may need
+/// more bits than the result. A sum that may wrap keeps both steps, and so
+/// does one whose addend its result cannot read.
+#[test]
+fn moves_an_offset_sum_once() {
+    let program = |op, x, c, k, sum: Class, result: Class| {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let x = unknown(b, Class::fixed(8), x);
+            let c = b.constant(Class::fixed(8), c);
+            let added = b.binary_at(sum, Binary::Add, x, c);
+            let k = b.constant(Class::fixed(8), k);
+            let moved = b.binary_at(result, op, added, k);
+            let answer = b.convert(Class::Word, moved);
+            b.ret(&[answer]);
+        });
+        p
+    };
+    let binaries = |p: &Program| count(p, |op| matches!(*op, Op::Binary { .. }));
+    for (op, x, c, k, result, left) in [
+        (Binary::Sub, 7, 3, 3, WIDE, 0),
+        (Binary::Sub, 7, 4, 3, WIDE, 1),
+        (Binary::Sub, 7, 2, 3, WIDE, 1),
+        (Binary::Monus, 7, 3, 3, WIDE, 0),
+        (Binary::Monus, 7, 5, 3, WIDE, 1),
+        (Binary::Monus, 1, 1, 3, WIDE, 1),
+        (Binary::Monus, 7, 1, 3, WIDE, 1),
+        (Binary::Monus, 20, 9, 26, Class::fixed(3), 1),
+        (Binary::Monus, 30, 30, 2, Class::fixed(6), 2),
+    ] {
+        let held = settled(&program(op, x, c, k, WIDE, result));
+        assert_eq!(binaries(&held), left, "{op:?} of {x} + {c} and {k}");
+    }
+    let wraps = settled(&program(Binary::Monus, 7, 3, 3, Class::fixed(64), WIDE));
+    assert_eq!(binaries(&wraps), 2);
+}
+
 /// A release waits past a difference that cannot fall below zero, and over
 /// a conversion that reads nothing from the memory, to the last
 /// instruction that reads what was read from it for the last time.

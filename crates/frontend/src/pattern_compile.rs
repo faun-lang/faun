@@ -590,6 +590,9 @@ impl Compiler<'_> {
         Ok(Unpack::Fields { owner: ty, fields })
     }
 
+    /// Test the first row's first refutable column. A constructor's fields
+    /// take its column's place, so a list's head is tested before the next
+    /// cell is matched, and a failed head demands no more of the list.
     fn plan(
         &self,
         rows: &[Row],

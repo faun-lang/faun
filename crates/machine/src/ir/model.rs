@@ -642,6 +642,12 @@ pub enum Op {
         count: barb::BitCount,
         value: ValueId,
     },
+    /// The integer part, rounded toward zero, of the nonnegative pattern
+    /// `value` of `format`, which is below 2^63 and so fits a signed word.
+    Truncate {
+        format: barb::float::Format,
+        value: ValueId,
+    },
     If {
         condition: ValueId,
         then_region: RegionId,

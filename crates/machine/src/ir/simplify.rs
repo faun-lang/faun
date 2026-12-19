@@ -316,7 +316,15 @@ impl rewrite::Pass for Simplify<'_> {
                 op: Binary::Monus,
                 left,
                 right,
-            } => self.complemented(rebuild, b, left, right, results[0]),
+            } => {
+                self.complemented(rebuild, b, left, right, results[0])
+                    || self.offset_difference(rebuild, b, Binary::Monus, left, right, results[0])
+            }
+            Op::Binary {
+                op: Binary::Sub,
+                left,
+                right,
+            } => self.offset_difference(rebuild, b, Binary::Sub, left, right, results[0]),
             Op::Binary {
                 op: Binary::Mul,
                 left,

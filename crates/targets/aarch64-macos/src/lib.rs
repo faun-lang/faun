@@ -61,6 +61,7 @@ impl Target for Aarch64Macos {
                 .with(barb::Count::TrailingZeros)
                 .with(barb::Count::LeadingZeros),
             blocks: faun_machine::ir::block::Native::Nothing,
+            truncates: false,
         }
     }
 

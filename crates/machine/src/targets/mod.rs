@@ -60,6 +60,9 @@ pub struct Instructions {
     pub fused: crate::platform::Fused,
     pub counts: barb::Counts,
     pub blocks: crate::ir::block::Native,
+    /// Whether it converts a float below 2^63 to a word, rounded toward
+    /// zero, where `floats` is set and the word has 64 bits.
+    pub truncates: bool,
 }
 
 impl Default for Instructions {
@@ -73,6 +76,7 @@ impl Default for Instructions {
             fused: crate::platform::Fused::Software,
             counts: barb::Counts::NONE,
             blocks: crate::ir::block::Native::Nothing,
+            truncates: false,
         }
     }
 }
@@ -159,7 +163,10 @@ pub trait Target: fmt::Debug {
             .with_address(self.address())
             .with_counts(instructions.counts);
         if instructions.floats {
-            routines.with_floats().with_fused(instructions.fused)
+            routines
+                .with_floats()
+                .with_fused(instructions.fused)
+                .with_truncation(instructions.truncates && self.word() == 64)
         } else {
             routines
         }
@@ -345,33 +352,8 @@ fn accepts_op(
     op: &Op,
     results: &[ValueId],
 ) -> Result<(), String> {
-    if let Op::Binary {
-        op: crate::ir::Binary::ShiftUp | crate::ir::Binary::ShiftDown,
-        ..
-    } = *op
-        && instructions.shifts == RegisterShifts::Unavailable
-    {
-        return Err(format!("{name} shifts by a known distance only"));
-    }
-    if let Op::Select { .. } = *op
-        && !instructions.select
-    {
-        return Err(format!(
-            "{name} chooses by a branch, which preparation writes for a select"
-        ));
-    }
-    if let Op::Count { count, .. } = *op
-        && (!instructions.counts.has(count.count) || count.bits > word)
-    {
-        return Err(format!("{name} works out no {count} itself"));
-    }
-    if let Op::Compare {
-        relation: crate::ir::Relation::FloatNotAbove(_),
-        ..
-    } = *op
-        && !instructions.floats
-    {
-        return Err(format!("{name} compares no float itself"));
+    if let Some(missing) = missing_instruction(name, word, instructions, op) {
+        return Err(missing);
     }
     if let Op::Constant { value } = *op {
         let bits = program.class(results[0]).bits(word);
@@ -382,6 +364,38 @@ fn accepts_op(
         }
     }
     Ok(())
+}
+
+/// Why a target called `name` cannot run `op`, when it lacks an
+/// instruction that `op` needs.
+fn missing_instruction(
+    name: &str,
+    word: u16,
+    instructions: Instructions,
+    op: &Op,
+) -> Option<String> {
+    match *op {
+        Op::Binary {
+            op: crate::ir::Binary::ShiftUp | crate::ir::Binary::ShiftDown,
+            ..
+        } if instructions.shifts == RegisterShifts::Unavailable => {
+            Some(format!("{name} shifts by a known distance only"))
+        }
+        Op::Select { .. } if !instructions.select => Some(format!(
+            "{name} chooses by a branch, which preparation writes for a select"
+        )),
+        Op::Count { count, .. } if !instructions.counts.has(count.count) || count.bits > word => {
+            Some(format!("{name} works out no {count} itself"))
+        }
+        Op::Truncate { .. } if !instructions.truncates => {
+            Some(format!("{name} truncates no float itself"))
+        }
+        Op::Compare {
+            relation: crate::ir::Relation::FloatNotAbove(_),
+            ..
+        } if !instructions.floats => Some(format!("{name} compares no float itself")),
+        _ => None,
+    }
 }
 
 fn supports_external<T: Target + ?Sized>(target: &T, symbol_name: &str) -> bool {
