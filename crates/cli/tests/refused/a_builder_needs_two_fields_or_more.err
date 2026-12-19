@@ -4,4 +4,5 @@ error: a builder needs two fields or more, and this record has one
 2 | dims(w) -> Result.map2 <- {width: Nat.from_str(w)}
   |                           ^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = help: add a field, or call the function on the values themselves
+  = note: a builder calls its function once for each field after the first
+  = help: add a field, or build the record from the one value without a builder
