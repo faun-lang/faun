@@ -1029,6 +1029,24 @@ fn combines_two_reads_where_both_lie() {
     assert_eq!(shared::status(&far), 0x24);
 }
 
+/// `Y` holding a number one below or above the next index is stepped to
+/// it, `iny` or `dey`, a byte shorter than loading it.
+#[test]
+fn steps_y_to_a_neighbouring_index() {
+    let xor = both_read(Binary::Xor, Width::Byte, &[0x0A, 0x14]);
+    let code = code(&xor);
+    assert!(
+        code.windows(4)
+            .any(|bytes| bytes[0] == 0xB1 && bytes[2] == 0xC8 && bytes[3] == 0x51),
+        "the second byte is reached with iny"
+    );
+    assert!(
+        !code.windows(2).any(|bytes| bytes == [0xA0, 0x01]),
+        "Y is not loaded with the index one past the one it holds"
+    );
+    assert_eq!(shared::status(&xor), 0x0A ^ 0x14);
+}
+
 /// A sum that adds 256 to a byte is that byte in its low eight bits, and no
 /// instruction is written for it, so a byte it reads must still be loaded.
 #[test]
@@ -1464,13 +1482,14 @@ fn loads_y_before_a_loop_that_reads_one_distance_past_a_pointer() {
     assert_eq!(shared::status(&program), 21);
 }
 
-/// Bytes at two distances past the pointer each need `Y` loaded each turn,
-/// so neither is loaded before the loop.
+/// Bytes at two distances past the pointer each need `Y` set each turn, so
+/// neither is loaded before the loop: one is loaded, and two is a step past.
 #[test]
 fn loads_y_each_turn_for_reads_at_two_distances() {
     let program = walked(&[1, 2], true);
     assert_eq!(turns_loading_y(&program, 1), 1);
-    assert_eq!(turns_loading_y(&program, 2), 1);
+    assert_eq!(turns_loading_y(&program, 2), 0);
+    assert!(loop_code(&program).contains(&0xC8), "iny steps one to two");
     assert_eq!(shared::status(&program), 21 + 27);
 }
 
