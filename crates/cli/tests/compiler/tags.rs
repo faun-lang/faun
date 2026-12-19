@@ -9,6 +9,7 @@
 //! `refused/`.
 
 use crate::support::Package;
+use faun_x86_64_linux::X86_64_LINUX;
 
 struct Program {
     name: &'static str,
@@ -588,4 +589,69 @@ fn programs_return_expected() {
         let package = Package::new(name, source);
         assert_eq!(package.run(), *expected, "{name}");
     }
+}
+
+/// How many functions named `name` the program lowers to, before Barb
+/// optimizes it.
+fn lowered(source: &str, name: &str) -> usize {
+    let package = Package::new("lowered", source);
+    let barb = crate::support::lower_to_barb(&package.entry(), &X86_64_LINUX).unwrap();
+    barb.functions()
+        .iter()
+        .filter(|function| barb.name(function.name) == name)
+        .count()
+}
+
+/// A signed definition's body answers the rows it writes, and its caller
+/// wants them with its own tags. A call, a tag or a branch the definition
+/// answers is built in the caller's row, so nothing is rebuilt on the way
+/// out; a value the body holds is.
+#[test]
+fn a_returned_value_is_built_in_its_caller_s_row() {
+    let built = "
+        stop : Nat -> Result(Nat, [Stop])
+        stop(0) -> Err(Stop)
+        stop(n) -> Ok(n)
+
+        count : Nat -> Result(Nat, [Stop, Low])
+        count(0) -> Err(Low)
+        count(n) -> (
+          m = stop(n - 1)?
+          if m > 3 then count(m - 1) else stop(m)
+        )
+
+        wider : Nat -> Result(Nat, [Stop, Low, High])
+        wider(n) -> if n > 9 then Err(High) else count(n)
+
+        main! : Host => []
+        main!(host) -> host.exit!(U8.wrap(wider(host.args!().len()) is (
+          Ok(n) then n
+          Err(High) then 1
+          Err(_) then 2
+        )))";
+    assert_eq!(lowered(built, "widen"), 0);
+    let held = "
+        stop : Nat -> [Stop, Go]
+        stop(0) -> Stop
+        stop(_) -> Go
+
+        held : Nat -> [Stop, Go]
+        held(n) -> (
+          value = stop(n)
+          value is (
+            Stop then Stop
+            Go then value
+          )
+        )
+
+        wider : Nat -> [Stop, Go, Other]
+        wider(n) -> if n > 9 then Other else held(n)
+
+        main! : Host => []
+        main!(host) -> host.exit!(wider(host.args!().len()) is (
+          Stop then 1
+          Go then 2
+          Other then 3
+        ))";
+    assert_eq!(lowered(held, "widen"), 1);
 }
