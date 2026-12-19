@@ -122,6 +122,7 @@ mod tail;
 mod thread;
 mod types;
 mod uniqueness;
+mod unpack;
 mod validate;
 mod word_comparisons;
 pub mod word_rotates;
@@ -249,6 +250,8 @@ mod test_support;
 mod tests;
 #[cfg(test)]
 mod types_tests;
+#[cfg(test)]
+mod unpack_tests;
 #[cfg(test)]
 mod validation_tests;
 #[cfg(test)]
