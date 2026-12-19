@@ -35,7 +35,7 @@ const SYMBOLS: &str = r#"
       changed = [Literal(9)].concat(symbols).set(3, Match(258, 32768))
       pairs = List.range(n).map(|i| (i * 7 % 4, i * 37 % 300)).sort()
       same = symbols == gather(n, 1, []) & symbols.reverse().reverse() == symbols & symbols != changed
-      printed = host.println!("${weight(symbols)} ${weight(changed)} ${weight(symbols.concat(changed))} ${same} ${symbols.take(3)} ${changed.drop(2).take(2)} ${pairs.take(4)} ${pairs.drop(n - 2)}")
+      host.println!("${weight(symbols)} ${weight(changed)} ${weight(symbols.concat(changed))} ${same} ${symbols.take(3)} ${changed.drop(2).take(2)} ${pairs.take(4)} ${pairs.drop(n - 2)}")
       host.exit!(0)
     )
 "#;
@@ -78,7 +78,7 @@ fn write_gathering_program(
 
     main!(host) -> (
       symbols = gather(1000000, 1, [])
-      printed = host.println!("${{symbols.fold(0, |total, symbol| {weighed})}}")
+      host.println!("${{symbols.fold(0, |total, symbol| {weighed})}}")
       waited = host.stdin.read!(1)
       host.exit!(if symbols.len() == 1000000 & symbols.get(999999).is_ok() then 0 else 1)
     )
@@ -186,7 +186,7 @@ const APART: &str = r#"
       n = 40 + args.len()
       a = small(n)
       b = large(n)
-      printed = host.println!("${a.fold(0, |s, x| s + x)} ${a.get(n / 2)} ${b.fold(0, |s, x| s + x)} ${b.get(n / 2)}")
+      host.println!("${a.fold(0, |s, x| s + x)} ${a.get(n / 2)} ${b.fold(0, |s, x| s + x)} ${b.get(n / 2)}")
       host.exit!(0)
     )
 "#;
@@ -205,7 +205,7 @@ const PAIRS_APART: &str = r#"
       (c, d) = List.range(n).fold((2, 1), |(c, d), i| (c * 3 + d, d * 2 + i))
       e = small(n)
       f = large(n)
-      printed = host.println!("${a} ${b} ${c % 1000} ${d % 1000} ${e.fold(0, |s, x| s + x)} ${e.get(n / 2).ok_or(16)} ${f.fold(0, |s, x| s + x) % 1000}")
+      host.println!("${a} ${b} ${c % 1000} ${d % 1000} ${e.fold(0, |s, x| s + x)} ${e.get(n / 2).ok_or(16)} ${f.fold(0, |s, x| s + x) % 1000}")
       host.exit!(0)
     )
 "#;
@@ -271,7 +271,7 @@ const PAIR_AFTER_NEVER: &str = r#"
       e = small(n)
       f = large(n)
       (a, b) = ends(e)
-      printed = host.println!("${a} ${b} ${e.len()} ${f.fold(0, |s, x| s + x) % 1000}")
+      host.println!("${a} ${b} ${e.len()} ${f.fold(0, |s, x| s + x) % 1000}")
       host.exit!(0)
     )
 "#;

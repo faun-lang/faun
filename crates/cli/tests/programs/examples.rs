@@ -122,7 +122,7 @@ fn helper_takes_stream_or_fake() {
            write_all!(Marked(_, room), bytes) if bytes.len() > room then Err(Full)
            write_all!(Marked(host, _), bytes) -> (
              text = Str.from_utf8(bytes).ok_or(\"\")
-             printed = host.print!(\"<${text}>\")
+             host.print!(\"<${text}>\")
              Ok(bytes.len())
            )
          )
@@ -1012,7 +1012,7 @@ fn entropy_draws_exact_count() {
            a = host.entropy.bytes!(32)
            b = host.entropy.bytes!(32)
            big = host.entropy.bytes!(100000)
-           printed = host.println!(\"${a}\")
+           host.println!(\"${a}\")
            host.exit!(checked(none, a, b, big))
          )
 
@@ -1095,7 +1095,7 @@ fn monotonic_clock_never_decreases() {
            third = host.monotonic.now!()
            ordered = first <= second & second <= third
            measured = second.since(first) >= Duration.zero & first.since(third) <= Duration.zero
-           printed = host.println!(third.since(first).to_text())
+           host.println!(third.since(first).to_text())
            host.exit!((ordered & measured).select(0, 1))
          )",
     );
@@ -1132,7 +1132,7 @@ fn wall_clock_returns_time() {
          main! : Host => []
          main!(host) -> (
            now = host.wall_clock.now!()
-           printed = host.println!(\"${now.to_unix_nanos() / 1000000000} ${now.to_rfc3339()}\")
+           host.println!(\"${now.to_unix_nanos() / 1000000000} ${now.to_rfc3339()}\")
            host.exit!(0)
          )",
     );
