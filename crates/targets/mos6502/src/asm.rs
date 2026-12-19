@@ -512,6 +512,10 @@ pub(crate) struct Assembler {
     /// Labels starting code or data that nothing falls into, which may go
     /// anywhere in the image.
     movable: Vec<Label>,
+    /// The zero-page byte whose value `X` holds in its place, where a loop
+    /// keeps its count in `X`: the byte itself is stale until `X` is stored
+    /// back, so nothing may read or write it, nor write `X`, meanwhile.
+    owned_x: Option<u8>,
 }
 
 impl Assembler {
@@ -566,7 +570,7 @@ impl Assembler {
             (Some(arriving), false) => arriving.join(self.state),
             (Some(arriving), true) => arriving,
             (None, false) => self.state,
-            (None, true) => MachineState::UNKNOWN,
+            (None, true) => self.unknown(),
         };
         self.place(label);
     }
@@ -583,12 +587,91 @@ impl Assembler {
     /// `Y` holding the number `y`, where there is one.
     pub(crate) fn bind_reentered_holding(&mut self, label: Label, y: Option<u8>) {
         self.arriving[label.index()] = None;
-        self.state = MachineState::UNKNOWN;
+        self.state = self.unknown();
         self.state.y = y.map(|past| YIndex {
             named: NUMBER,
             past,
         });
         self.place(label);
+    }
+
+    /// Nothing known, except that a byte `X` holds in its place's stead is
+    /// still there: every edge inside the loop that owns it leaves it so.
+    const fn unknown(&self) -> MachineState {
+        let mut state = MachineState::UNKNOWN;
+        if let Some(at) = self.owned_x {
+            state.x = Register {
+                number: None,
+                place: Some(at),
+            };
+        }
+        state
+    }
+
+    /// `X` takes over the byte at `at`, loaded from it, until
+    /// [`Self::give_back_x`]: see `owned_x`.
+    pub(crate) fn own_x(&mut self, at: u8) {
+        assert!(self.owned_x.is_none(), "X holds one byte at a time");
+        if !self.state.x.contains(ByteOperand::Zero(at)) {
+            self.ldx_zp(at);
+        }
+        self.owned_x = Some(at);
+    }
+
+    /// `X` takes over the byte at `at`, loaded from `from` in place of
+    /// the byte, which is never stored there.
+    pub(crate) fn own_x_from(&mut self, at: u8, from: ByteOperand) {
+        assert!(self.owned_x.is_none(), "X holds one byte at a time");
+        match from {
+            ByteOperand::Imm(value) => self.ldx_imm(value),
+            ByteOperand::Zero(byte) => self.ldx_zp(byte),
+        }
+        self.owned_x = Some(at);
+        self.state.x.place = Some(at);
+    }
+
+    /// Whether `X` holds the byte at `at` in its place.
+    pub(crate) const fn owns_x(&self, at: u8) -> bool {
+        matches!(self.owned_x, Some(owned) if owned == at)
+    }
+
+    /// The byte `X` holds one more or one less, in `X`.
+    pub(crate) fn step_x(&mut self, up: bool) {
+        let at = self.owned_x.expect("a byte X holds");
+        self.owned_x = None;
+        self.op(
+            if up { Mnemonic::Inx } else { Mnemonic::Dex },
+            Operand::Implied,
+        );
+        self.owned_x = Some(at);
+        self.state.x.place = Some(at);
+    }
+
+    /// The byte `X` holds stored back in its place, which may then be read
+    /// and written again.
+    pub(crate) fn give_back_x(&mut self) {
+        let at = self.owned_x.take().expect("a byte X holds");
+        self.stx_zp(at);
+    }
+
+    /// `X` takes over its byte again after [`Self::give_back_x`], holding
+    /// it still.
+    pub(crate) fn retake_x(&mut self, at: u8) {
+        assert!(
+            self.unreached || self.state.x.contains(ByteOperand::Zero(at)),
+            "X still holds the byte it takes over again"
+        );
+        self.owned_x = Some(at);
+    }
+
+    /// The byte `X` holds once its loop is left, whose place is no longer
+    /// read: `X` gives it up without storing it, and the place may differ.
+    pub(crate) fn drop_x(&mut self) {
+        if let Some(at) = self.owned_x.take()
+            && self.state.x.place == Some(at)
+        {
+            self.state.x.place = None;
+        }
     }
 
     /// Rewriting `bcs` over a `jmp` to a loop's head as `bcc` to the head
@@ -676,9 +759,11 @@ impl Assembler {
                 self.stores[usize::from(byte)] -= 1;
             }
         }
-        // No register equals the byte any longer.
-        for register in [&mut self.state.acc, &mut self.state.x] {
-            if register.place == Some(at) {
+        // No register equals the byte any longer, except `X` holding it
+        // in its place's stead.
+        let forgets_x = self.owned_x != Some(at);
+        for (register, forgets) in [(&mut self.state.acc, true), (&mut self.state.x, forgets_x)] {
+            if forgets && register.place == Some(at) {
                 register.place = None;
             }
         }
@@ -1795,6 +1880,24 @@ impl Assembler {
         if self.unreached {
             return;
         }
+        if let Some(at) = self.owned_x {
+            let touches = match operand {
+                Operand::Zero(byte) => byte == at,
+                Operand::Indirect(pair) => pair == at || pair.wrapping_add(1) == at,
+                Operand::Implied | Operand::Imm(_) | Operand::Abs(_) => false,
+            };
+            assert!(
+                !touches,
+                "the byte X holds is read or written in its place: {mnemonic:?}"
+            );
+            assert!(
+                !matches!(
+                    mnemonic,
+                    Mnemonic::Ldx | Mnemonic::Inx | Mnemonic::Dex | Mnemonic::Tsx | Mnemonic::Jsr
+                ),
+                "X is written while it holds a byte: {mnemonic:?}"
+            );
+        }
         self.follow_stores(mnemonic, operand);
         self.state = self.after(mnemonic, operand);
         self.unreached |= matches!(mnemonic, Mnemonic::Jmp | Mnemonic::Rts);
@@ -1807,6 +1910,10 @@ impl Assembler {
         if self.unreached {
             return;
         }
+        assert!(
+            mnemonic != Mnemonic::Jsr || self.owned_x.is_none(),
+            "a routine is called while X holds a byte"
+        );
         self.record_edge(to, self.state);
         self.state = MachineState::UNKNOWN;
         self.unreached |= mnemonic == Mnemonic::Jmp;
@@ -2253,6 +2360,37 @@ mod tests {
         // Nothing reaches this, so nothing is known here.
         asm.bind(unreached);
         assert!(asm.needs_load(ByteOperand::Zero(0x20)));
+    }
+
+    #[test]
+    #[should_panic(expected = "the byte X holds is read or written in its place")]
+    fn panics_on_reading_the_place_of_the_byte_x_holds() {
+        let mut asm = Assembler::new(0x200);
+        asm.own_x(0x20);
+        asm.lda_zp(0x20);
+    }
+
+    #[test]
+    #[should_panic(expected = "X is written while it holds a byte")]
+    fn panics_on_loading_x_while_it_holds_a_byte() {
+        let mut asm = Assembler::new(0x200);
+        asm.own_x_from(0x20, ByteOperand::Imm(6));
+        asm.ldx_imm(1);
+    }
+
+    #[test]
+    fn a_byte_x_holds_is_known_at_a_label_nothing_reaches() {
+        let mut asm = Assembler::new(0x200);
+        let after = asm.label();
+        asm.own_x(0x20);
+        asm.rts();
+        asm.bind(after);
+        assert!(asm.is_in_x(ByteOperand::Zero(0x20)));
+        asm.give_back_x();
+        assert!(asm.is_in_x(ByteOperand::Zero(0x20)));
+        asm.retake_x(0x20);
+        asm.drop_x();
+        assert!(!asm.is_in_x(ByteOperand::Zero(0x20)));
     }
 
     #[test]
