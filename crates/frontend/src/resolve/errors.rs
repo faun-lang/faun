@@ -128,6 +128,7 @@ pub(super) enum ResolveError {
     },
     BuilderFunction,
     BuilderBase,
+    WildField,
     BuilderFields {
         count: usize,
     },
@@ -447,6 +448,9 @@ impl From<ResolveError> for Unplaced {
             E::BuilderFunction => Self::from("a builder calls a function, and this names none")
                 .note("`f <- {a: x, b: y}` calls `f` once for each field after the first")
                 .help("name the function before `<-`, as in `Result.map2 <- {a: x, b: y}`"),
+            E::WildField => Self::from("only a builder's record has a field named `_`")
+                .note("`f <- {_: x, a: y}` passes `x` to `f` and leaves it out of the record")
+                .help("name the field, or remove it"),
             E::BuilderBase => Self::from("a builder's record cannot have a base")
                 .note("a builder builds its record from its fields alone")
                 .help("remove the `*` and its base"),

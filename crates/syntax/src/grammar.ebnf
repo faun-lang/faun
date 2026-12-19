@@ -196,10 +196,13 @@ leave             = "return" plain ;
    match the list's end, `[*front, last]`, and a second is refused later. *)
 elements          = ( expr | rest ) [ "," [ elements ] ] ;
 (* A field may be a path, given its value, `{a.b: e, *base}`, replacing a
-   field of a field; a path in a record with no base is refused later. *)
+   field of a field; a path in a record with no base is refused later. A
+   field named `_` is a builder's, evaluated and left out of its record;
+   one anywhere else is refused later. *)
 fields            = field [ "," [ fields ] ]
                   | rest [ "," ] ;
-field             = NAME ( "." NAME { "." NAME } ":" expr | [ ":" expr ] ) ;
+field             = NAME ( "." NAME { "." NAME } ":" expr | [ ":" expr ] )
+                  | "_" ":" expr ;
 rest              = "*" [ expr ] ;
 
 (* A range's end may be negated, or `_` to leave that side open. Its start

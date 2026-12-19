@@ -9,7 +9,8 @@
 //! ```
 //!
 //! The calls are checked as any others, so any function that the calls fit
-//! builds records.
+//! builds records. A field named `_` is passed to the function, and the
+//! lambdas leave it out of the record.
 
 use super::{ClauseResolver, PassError, ResolveError, Symbol, error, h, repeated, s};
 
@@ -48,9 +49,9 @@ impl ClauseResolver<'_> {
                 },
             ));
         }
-        let mut names: Vec<Symbol> = Vec::with_capacity(fields.len());
+        let wild = self.symbols.intern("_");
+        let mut built = Vec::with_capacity(fields.len());
         let mut bindings = Vec::with_capacity(fields.len());
-        let mut values = Vec::with_capacity(fields.len());
         for field in fields {
             let [written] = tree[field.path] else {
                 return Err(error(
@@ -60,52 +61,65 @@ impl ClauseResolver<'_> {
                 ));
             };
             let name = self.symbols.intern(written.text(self.source));
-            if names.contains(&name) {
+            if name != wild && built.iter().any(|field: &Built| field.name == name) {
                 return Err(repeated(self.module, written.0, written.text(self.source)));
             }
-            names.push(name);
             let value = self.expr(field.value)?;
             let local = self.fresh_local();
-            values.push((local, value.span));
+            built.push(Built {
+                name,
+                kept: name != wild,
+                local,
+                span: value.span,
+            });
             bindings.push(h::Binding {
                 pattern: h::Pattern::Bind(local),
                 pattern_span: written.0,
                 value,
             });
         }
-        let (first, first_span) = values[0];
-        let mut so_far = self.sites.expr(first_span, h::ExprKind::Local(first));
-        self.sites.build_field(so_far.site, names[0]);
-        for added in 1..names.len() {
-            let (value, value_span) = values[added];
-            let earlier: Vec<_> = names[..added]
+        let mut so_far = self
+            .sites
+            .expr(built[0].span, h::ExprKind::Local(built[0].local));
+        self.sites.build_field(so_far.site, built[0].name);
+        for added in 1..built.len() {
+            let earlier: Vec<_> = built[..added]
                 .iter()
-                .map(|&name| (name, self.fresh_local()))
+                .filter(|field| field.kept)
+                .map(|field| (field.name, self.fresh_local()))
                 .collect();
-            let next = self.fresh_local();
-            let built_so_far = match earlier.as_slice() {
-                [(_, local)] => h::Pattern::Bind(*local),
-                _ => h::Pattern::Record(
+            let built_so_far = if added == 1 {
+                earlier
+                    .first()
+                    .map_or(h::Pattern::Wild, |&(_, local)| h::Pattern::Bind(local))
+            } else {
+                h::Pattern::Record(
                     earlier
                         .iter()
                         .map(|&(name, local)| (name, h::Pattern::Bind(local)))
                         .collect(),
                     false,
-                ),
+                )
             };
+            let next = built[added]
+                .kept
+                .then(|| (built[added].name, self.fresh_local()));
             let fields = earlier
                 .iter()
                 .copied()
-                .chain([(names[added], next)])
+                .chain(next)
                 .map(|(name, local)| (name, self.sites.expr(span, h::ExprKind::Local(local))))
                 .collect();
             let record = self.sites.expr(span, h::ExprKind::Record(fields));
+            let added_value = next.map_or(h::Pattern::Wild, |(_, local)| h::Pattern::Bind(local));
             let combine = self.sites.expr(
                 span,
-                h::ExprKind::Lambda(vec![built_so_far, h::Pattern::Bind(next)], Box::new(record)),
+                h::ExprKind::Lambda(vec![built_so_far, added_value], Box::new(record)),
             );
-            let field = self.sites.expr(value_span, h::ExprKind::Local(value));
-            self.sites.build_field(field.site, names[added]);
+            let field = self
+                .sites
+                .expr(built[added].span, h::ExprKind::Local(built[added].local));
+            self.sites.build_field(field.site, built[added].name);
             let callee = self.expr(function)?;
             so_far = self.sites.expr(
                 span,
@@ -118,6 +132,16 @@ impl ClauseResolver<'_> {
             result: so_far,
         })))
     }
+}
+
+/// A builder's field, bound to `local` before the first call.
+struct Built {
+    name: Symbol,
+    /// A field named `_` is passed to the function and left out of the
+    /// record.
+    kept: bool,
+    local: h::LocalId,
+    span: s::Span,
 }
 
 /// Whether `function` is a name or a path to one, which the calls may

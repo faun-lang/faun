@@ -2077,7 +2077,7 @@ impl Parser<'_> {
         let mark = self.stacks.fields.len();
         let Listed { trailing, .. } = self.listed(
             Empty::Allowed,
-            |kind| kind == Kind::Ident,
+            |kind| matches!(kind, Kind::Ident | Kind::Wild),
             "a name",
             Self::field,
         )?;
@@ -2102,10 +2102,23 @@ impl Parser<'_> {
     /// A name alone is its own value.
     ///
     /// A path such as `a.b` names a field of a field, which only an update
-    /// replaces.
+    /// replaces, and `_: value` is a field only a builder's record keeps.
     fn field(&mut self) -> Parsed<()> {
         let field = self.bump();
         let names = self.stacks.names.len();
+        if field.kind == Kind::Wild {
+            self.stacks.names.push(name(field));
+            let path = finish(&mut self.tree, &mut self.stacks.names, names);
+            if self.eat(Kind::Colon).is_none() {
+                self.note("`:`");
+                return Err(self
+                    .fail()
+                    .help("write the value of a builder's `_` field after `:`: `_: …`"));
+            }
+            let value = self.expr()?;
+            self.stacks.fields.push(Field { path, value });
+            return Ok(());
+        }
         self.stacks.names.push(name(field));
         while self.eat(Kind::Dot).is_some() {
             let next = name(self.expect(Kind::Ident, "a field's name")?);

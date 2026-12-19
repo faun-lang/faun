@@ -1023,6 +1023,17 @@ fn record(
     if let Some(field) = tree[fields].iter().find(|field| field.path.len() != 1) {
         return Err(nested_path(&tree[field.path], source));
     }
+    if let Some(field) = tree[fields]
+        .iter()
+        .find(|field| tree.get(field.path, 0).text(source) == "_")
+    {
+        return Err(SyntaxError::late(
+            LateCheck::ValueAsPattern,
+            tree.get(field.path, 0).0,
+            "this pattern cannot match a field named `_`",
+        )
+        .help("name the field, or match the fields not named with `*`"));
+    }
     let pattern_fields = tree.reserve(fields.len());
     for at in 0..fields.len() {
         let field = tree.get(fields, at);
