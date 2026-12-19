@@ -85,7 +85,9 @@ fn fit<T: Target + ?Sized>(
     let (word, widest) = (target.word(), target.widest());
     let program = crate::ir::expand_shifts(program, word, widest, target.instructions().shifts);
     watch("shifts", &program);
-    let program = crate::ir::split_owned(program, word, widest);
+    // Converting a small natural by its low word saves time and costs code.
+    let quick = target.code_space() == CodeSpace::Ample;
+    let program = crate::ir::split_owned(program, word, widest, quick);
     watch("split", &program);
     crate::ir::validate_between_passes(&program)
         .map_err(|error| format!("after splitting: {error}"))?;
