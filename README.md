@@ -154,5 +154,3 @@ The Arduino, 6502 and NES targets test how far the abstractions generalize. They
 
 - Tooling: language server, formatter, linter, debugger
 - A better graphics API
-
-This README is 100% human authored.
