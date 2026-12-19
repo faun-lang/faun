@@ -76,6 +76,11 @@ struct Reached {
     least: u8,
 }
 
+/// The name `Y` holds `index` under, shifted up `scale` places.
+fn y_name(index: ValueId, scale: u16) -> u32 {
+    u32::try_from(index.index()).expect("fewer values") << 3 | u32::from(scale)
+}
+
 fn pair_at(at: usize) -> u8 {
     HOMES + 2 * u8::try_from(at).expect("fewer pairs than a byte counts")
 }
@@ -413,6 +418,9 @@ struct OpenLoop {
     /// The place of the count `X` holds through the loop, where it holds
     /// one.
     x: Option<u8>,
+    /// The place of the index `Y` holds through the loop, and the name it
+    /// holds it under, where it holds one.
+    index: Option<(u8, u32)>,
     results: Vec<ValueId>,
     end: super::asm::Label,
 }
@@ -4339,18 +4347,18 @@ impl Lowering<'_> {
         let params = program.values(program.region(body).params);
         let kept = self.keep_slots(body);
         self.base_pairs(body);
-        let x = self.enter(initial, body, params);
+        let (x, index) = self.enter(initial, body, params);
         let order = self.order(body, params);
         let test = self.find_loop_test(body, &order);
-        let y = test.is_none().then(|| self.held_y(body)).flatten();
-        if let Some(at) = y {
-            self.asm.ldy_imm(at);
-        }
+        // A loop with an index in `Y` reads every byte through it, and one
+        // holding a number in `Y` reads none so, so at most one applies.
+        let y = self.hold_number(body, test.is_none() && index.is_none());
         let open = OpenLoop {
             params: params.to_vec(),
             head,
             y,
             x,
+            index,
             results: results.to_vec(),
             end,
         };
@@ -4367,6 +4375,9 @@ impl Lowering<'_> {
         if x.is_some() {
             self.asm.drop_x();
         }
+        if index.is_some() {
+            self.asm.drop_y();
+        }
         for KeptSlot { slot, values, .. } in kept {
             for value in values {
                 self.source[value.index()] = Source::Slot(slot);
@@ -4375,29 +4386,47 @@ impl Lowering<'_> {
     }
 
     /// The loop's parameters take their first values, but for a count kept
-    /// in `X`, which `X` loads: the place of that count, if any.
-    fn enter(&mut self, initial: &[ValueId], body: RegionId, params: &[ValueId]) -> Option<u8> {
+    /// in `X` and an index kept in `Y`, which the registers load: the place
+    /// of that count, and the place and name of that index, if any.
+    fn enter(
+        &mut self,
+        initial: &[ValueId],
+        body: RegionId,
+        params: &[ValueId],
+    ) -> (Option<u8>, Option<(u8, u32)>) {
         let counted = self.counted_in_x(body, params);
+        let indexed = self.indexed_in_y(body, params, counted.map(|(index, _)| index));
         let entered = counted.and_then(|(index, at)| {
             let from = self.entry_for_x(initial, params, index)?;
             self.asm.own_x_from(at, from);
             Some(index)
         });
+        // `Y` is loaded after the other parameters take their values, which
+        // may pass through it; what it loads from is none of theirs.
+        let indexed =
+            indexed.map(|(index, at)| (index, at, self.entry_for_x(initial, params, index)));
+        let skipped = indexed.and_then(|(index, _, from)| from.map(|_| index));
         let rest = |values: &[ValueId]| -> Vec<ValueId> {
             values
                 .iter()
                 .enumerate()
-                .filter(|&(index, _)| Some(index) != entered)
+                .filter(|&(index, _)| Some(index) != entered && Some(index) != skipped)
                 .map(|(_, &value)| value)
                 .collect()
         };
         self.transfer(&rest(initial), &rest(params));
         self.clear_narrowed_highs(params);
-        let (_, at) = counted?;
-        if entered.is_none() {
+        if let Some((_, at)) = counted
+            && entered.is_none()
+        {
             self.asm.own_x(at);
         }
-        Some(at)
+        let index = indexed.map(|(index, at, from)| {
+            let named = y_name(params[index], 0);
+            self.asm.own_y(at, named, from);
+            (at, named)
+        });
+        (counted.map(|(_, at)| at), index)
     }
 
     /// A narrowed count has its next value computed in both bytes of its
@@ -4597,6 +4626,167 @@ impl Lowering<'_> {
         conditions == 1 && reads == 1 && !program.outgoing(region).contains(result)
     }
 
+    /// The place of an index the loop can keep in `Y`: a byte parameter,
+    /// other than the count `X` keeps, of a loop with no loop, call or
+    /// routine of its own that sets `Y`, read in the loop only as the `,y`
+    /// index of byte loads through a pointer, none past where `Y` stands,
+    /// and by a step of one up in its own place, which the loop continues
+    /// with as the same parameter. Every byte the loop reads through a
+    /// pointer is one of those loads, or one an operation reads where it
+    /// lies through the same index, and it stores none.
+    fn indexed_in_y(
+        &self,
+        body: RegionId,
+        params: &[ValueId],
+        counted: Option<usize>,
+    ) -> Option<(usize, u8)> {
+        // A parameter in the frame is moved to on each turn through `Y`.
+        let paired = params.iter().all(|&param| {
+            !(self.framed[param.index()] && matches!(self.source[param.index()], Source::Slot(_)))
+        });
+        params.iter().enumerate().find_map(|(at, &param)| {
+            let Source::Home(home) = self.source[param.index()] else {
+                return None;
+            };
+            let byte = Some(at) != counted
+                && paired
+                && !self.is_wide(param)
+                && !self.narrowed_counts[param.index()]
+                && bits(self.program.class(param)) > 0;
+            let mut loads = 0;
+            (byte && self.indexes_y(body, param, home, at, &mut loads) && loads > 0)
+                .then_some((at, home))
+        })
+    }
+
+    /// Whether `region` leaves `Y` to the index `param`, at `home`, and
+    /// reads it only as [`Self::indexed_in_y`] says, counting its loads.
+    fn indexes_y(
+        &self,
+        region: RegionId,
+        param: ValueId,
+        home: u8,
+        at: usize,
+        loads: &mut usize,
+    ) -> bool {
+        let program = self.program;
+        program.walk(region).all(|(op, results)| {
+            self.plain(op, results, home) && self.keeps_index(op, results, param, home, at, loads)
+        }) && self.leaves_x(region, home, at)
+    }
+
+    /// Whether `op` leaves `Y` to the index `param`, at `home`, and reads
+    /// it only to reach a byte, or steps it in its place.
+    fn keeps_index(
+        &self,
+        op: &Op,
+        results: &[ValueId],
+        param: ValueId,
+        home: u8,
+        at: usize,
+        loads: &mut usize,
+    ) -> bool {
+        let program = self.program;
+        let indexed = |value: ValueId| self.lives_at(value, home);
+        let reads = program.operands(op).any(indexed);
+        let writes = results.iter().copied().any(indexed);
+        // A value that only forms an address reached through `Y` is never
+        // built, and is where the index is read.
+        if !results.is_empty() && results.iter().all(|value| self.unbuilt[value.index()]) {
+            return !writes;
+        }
+        match *op {
+            Op::If {
+                then_region,
+                else_region,
+                condition,
+            } => {
+                !indexed(condition)
+                    && !writes
+                    && self.indexes_y(then_region, param, home, at, loads)
+                    && self.indexes_y(else_region, param, home, at, loads)
+            }
+            Op::Binary {
+                op: Binary::Add,
+                left,
+                right,
+            } if indexed(left) => self.steps_index(right, results, home),
+            Op::Convert { value } if reads || writes => self.narrows_index(value, results, home),
+            Op::Load {
+                width: Width::Byte,
+                address,
+                offset,
+            } => {
+                *loads += 1;
+                !writes && self.reaches_through(param, address, offset)
+            }
+            _ => !reads && !writes && Self::leaves_y_alone(op),
+        }
+    }
+
+    /// Whether `op` is worked out without `Y`: no product or quotient,
+    /// which a routine works out, and no read or write through a pointer.
+    const fn leaves_y_alone(op: &Op) -> bool {
+        match *op {
+            Op::Binary { op, .. } => !matches!(
+                op,
+                Binary::Mul | Binary::MulHigh | Binary::Div | Binary::Mod
+            ),
+            Op::Constant { .. }
+            | Op::AddressOf(_)
+            | Op::Compare { .. }
+            | Op::Convert { .. }
+            | Op::Select { .. }
+            | Op::Shift { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the index at `home` is stepped up by `right` in its own
+    /// place, by one, which `iny` writes.
+    fn steps_index(&self, right: ValueId, results: &[ValueId], home: u8) -> bool {
+        self.constant(right) == Some(1)
+            && results.iter().all(|&result| {
+                self.lives_at(result, home)
+                    && self.needed(result) <= 8
+                    && self.deferred[result.index()].is_none()
+            })
+    }
+
+    /// Whether the stepped index `value` is narrowed in its place at
+    /// `home`, which writes nothing.
+    fn narrows_index(&self, value: ValueId, results: &[ValueId], home: u8) -> bool {
+        let [result] = results else {
+            return false;
+        };
+        let kept = bits(self.program.class(*result));
+        self.lives_at(value, home)
+            && self.lives_at(*result, home)
+            && !self.is_wide(*result)
+            && (self.alias[result.index()] == Some(value)
+                || (kept <= 8 && kept >= self.stored(value)))
+    }
+
+    /// Whether a byte at `offset` past `address` is reached through `Y`
+    /// holding the index `param` as it stands.
+    fn reaches_through(&self, param: ValueId, address: ValueId, offset: Offset) -> bool {
+        let [past, pages] = displacement(offset).to_le_bytes();
+        pages == 0
+            && self.reached[address.index()].is_some_and(|reached| {
+                reached.index == param && reached.scale == 0 && reached.least == past
+            })
+    }
+
+    /// The number `Y` holds through the loop, loaded before it, where it is
+    /// `asked` to hold one and can.
+    fn hold_number(&mut self, body: RegionId, asked: bool) -> Option<u8> {
+        let y = asked.then(|| self.held_y(body)).flatten();
+        if let Some(at) = y {
+            self.asm.ldy_imm(at);
+        }
+        y
+    }
+
     /// `Y` back at the number the innermost loop's head holds it at, where
     /// it holds one, before an edge back to the head.
     fn hold_y(&mut self) {
@@ -4782,8 +4972,7 @@ impl Lowering<'_> {
         );
         // `Y` may still contain the index from the last byte reached with
         // it, and then only steps to this one.
-        let named = u32::try_from(reached.index.index()).expect("fewer values") << 3
-            | u32::from(reached.scale);
+        let named = y_name(reached.index, reached.scale);
         let past = at - reached.least;
         // Loading afresh costs a read of the byte, its shifts, and the steps
         // from there. Stepping back from where `Y` was left costs two cycles
@@ -5044,6 +5233,12 @@ impl Lowering<'_> {
         self.commit(result, dest);
     }
 
+    /// Whether `operand` is a byte `X` or `Y` holds in its place, which only
+    /// a step in that register may read.
+    const fn held_in_register(&self, operand: Operand) -> bool {
+        matches!(operand, Operand::Zp { at, .. } if self.asm.owns_x(at) || self.asm.owns_y(at))
+    }
+
     /// A pair is stepped only when both its bytes belong to the value,
     /// because a byte in a pair says nothing of the byte above it.
     fn stepped(
@@ -5069,6 +5264,7 @@ impl Lowering<'_> {
         }
         match (width, op) {
             (Width::Byte, _) if self.asm.owns_x(dest) => self.asm.step_x(op == Binary::Add),
+            (Width::Byte, Binary::Add) if self.asm.owns_y(dest) => self.asm.step_y(),
             (Width::Word, _) if operand_width == Width::Word => self.step(op, dest),
             (Width::Byte, Binary::Add) => self.asm.inc_zp(dest),
             (Width::Byte, _) => self.asm.dec_zp(dest),
@@ -5141,6 +5337,7 @@ impl Lowering<'_> {
             && width == Width::Byte
             && self.asm.needs_load(left.byte(0))
             && !self.asm.needs_load(right.byte(0))
+            && !self.held_in_register(left)
         {
             (left, right) = (right, left);
         }
@@ -6275,17 +6472,29 @@ impl Lowering<'_> {
 
     fn break_out(&mut self, values: &[ValueId]) {
         let frame = self.loops.last().expect("a break inside a loop");
-        let (results, end, x) = (frame.results.clone(), frame.end, frame.x);
-        // A count `X` holds that the loop's results read is stored back
-        // first, and `X` holds it again for the code after.
-        let read = x.filter(|&at| values.iter().any(|&value| self.lives_at(value, at)));
-        if read.is_some() {
+        let (results, end, x, index) = (frame.results.clone(), frame.end, frame.x, frame.index);
+        // A count `X` holds, or an index `Y` holds, that the loop's results
+        // read is stored back first, and held again for the code after. An
+        // index nothing after reads is given up unstored, so `Y` is free to
+        // move the results.
+        let read = |at: u8| values.iter().any(|&value| self.lives_at(value, at));
+        let read_x = x.filter(|&at| read(at));
+        let read_y = index.is_some_and(|(at, _)| read(at));
+        if read_x.is_some() {
             self.asm.give_back_x();
+        }
+        if read_y {
+            self.asm.give_back_y();
+        } else if index.is_some() {
+            self.asm.drop_y();
         }
         self.transfer(values, &results);
         self.asm.jmp(end);
-        if let Some(at) = read {
+        if let Some(at) = read_x {
             self.asm.retake_x(at);
+        }
+        if let Some((at, named)) = index {
+            self.asm.retake_y(at, named);
         }
     }
 
