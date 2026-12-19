@@ -1,4 +1,4 @@
-error: this numeral needs a decimal point to be an `F64`
+error: this numeral needs a decimal point or an exponent to be an `F64`
  --> a_float_is_written_with_a_decimal_point.fn:2:5
   |
 2 | a = 3
@@ -6,7 +6,7 @@ error: this numeral needs a decimal point to be an `F64`
   |
   = help: write a decimal point: `3.0`
 
-error: this numeral needs a decimal point to be an `F32`
+error: this numeral needs a decimal point or an exponent to be an `F32`
  --> a_float_is_written_with_a_decimal_point.fn:4:5
   |
 4 | b = -20
@@ -22,10 +22,30 @@ error: this numeral cannot be a `Str`
 6 | c = 1.5
   |     ^^^
   |
-  = note: a numeral with a decimal point is an `F32` or an `F64`
+  = note: a numeral with a decimal point or an exponent is an `F32` or an `F64`
 
 error: this character cannot be an `F64`
  --> a_float_is_written_with_a_decimal_point.fn:8:5
   |
 8 | d = 'x'
   |     ^^^
+
+error: this numeral cannot be a `Str`
+  --> a_float_is_written_with_a_decimal_point.fn:10:5
+   |
+9  | e : Str
+   |     --- expected because of this type
+10 | e = 1e5
+   |     ^^^
+   |
+   = note: a numeral with a decimal point or an exponent is an `F32` or an `F64`
+
+error: this numeral cannot be a `Nat`
+  --> a_float_is_written_with_a_decimal_point.fn:12:5
+   |
+11 | f : Nat
+   |     --- expected because of this type
+12 | f = 2e3
+   |     ^^^
+   |
+   = note: a numeral with a decimal point or an exponent is an `F32` or an `F64`

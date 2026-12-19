@@ -6,3 +6,7 @@ c : Str
 c = 1.5
 d : F64
 d = 'x'
+e : Str
+e = 1e5
+f : Nat
+f = 2e3

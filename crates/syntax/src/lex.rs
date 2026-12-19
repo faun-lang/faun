@@ -659,17 +659,18 @@ impl Lexer<'_> {
             {
                 self.at += 1;
                 self.eat_digits();
-                if matches!(self.bytes.get(self.at), Some(b'e' | b'E')) {
+                kind = Kind::Decimal;
+            }
+            // An exponent makes a decimal, point or no point: `1e-4`.
+            if matches!(self.bytes.get(self.at), Some(b'e' | b'E')) {
+                self.at += 1;
+                if matches!(self.bytes.get(self.at), Some(b'+' | b'-')) {
                     self.at += 1;
-                    if matches!(self.bytes.get(self.at), Some(b'+' | b'-')) {
-                        self.at += 1;
-                    }
-                    if self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
-                        self.eat_digits();
-                    } else {
-                        return Kind::MissingExponentDigits;
-                    }
                 }
+                if !self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
+                    return Kind::MissingExponentDigits;
+                }
+                self.eat_digits();
                 kind = Kind::Decimal;
             }
         }
@@ -978,6 +979,14 @@ mod tests {
             [Kind::Number, Kind::Dot, Kind::Ident]
         );
         assert_eq!(kinds("1.5e3")[0], Kind::Decimal);
+        assert_eq!(kinds("1e-4")[..2], [Kind::Decimal, Kind::Eof]);
+        assert_eq!(kinds("2E10")[..2], [Kind::Decimal, Kind::Eof]);
+        assert_eq!(kinds("1e")[0], Kind::MissingExponentDigits);
+        assert_eq!(kinds("1e+")[0], Kind::MissingExponentDigits);
+        assert_eq!(kinds("1ex")[0], Kind::MissingExponentDigits);
+        assert_eq!(kinds("1.e5")[..3], [Kind::Number, Kind::Dot, Kind::Ident]);
+        assert_eq!(kinds("x.e5")[..3], [Kind::Ident, Kind::Dot, Kind::Ident]);
+        assert_eq!(kinds("0x1e5")[..2], [Kind::Number, Kind::Eof]);
         assert_eq!(kinds("0xffTrue")[0], Kind::Error);
         assert_eq!(kinds("0x")[0], Kind::Error);
     }
