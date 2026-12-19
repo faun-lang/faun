@@ -1,0 +1,2 @@
+count : List(Nat) -> Nat
+count(numbers) -> numbers.lenn

@@ -1,0 +1,7 @@
+error: `List(Nat)` has no field `lenn`
+ --> a_misspelled_field_suggests_a_method_s_call.fn:2:19
+  |
+2 | count(numbers) -> numbers.lenn
+  |                   ^^^^^^^^^^^^
+  |
+  = help: did you mean `len()`?
