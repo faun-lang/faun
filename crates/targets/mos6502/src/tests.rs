@@ -1248,3 +1248,111 @@ fn fixes_frames_that_never_recur() {
     // 3 + 2 + 1, times 1 + 2 + 3 + 4.
     assert_eq!(run_reporting(&program).status, Some(60));
 }
+
+/// A loop summing the bytes six turns read at each of `distances` past a
+/// pointer that steps a byte a turn.
+fn walked(distances: &[i32], yielded: bool) -> Program {
+    let (mut program, main) = Program::new("main");
+    let table = program.intern(&[9, 1, 2, 3, 4, 5, 6, 7]);
+    let start = program.declare("start", &[], &[Class::Address]);
+    program.define(start, |b, _| {
+        let at = b.address_of(table);
+        b.ret(&[at]);
+    });
+    program.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let at = b.call(start, &[])[0];
+        let pointer = b.convert(Class::Word, at);
+        let initial = [pointer, b.constant(byte, 6), b.constant(Class::Word, 0)];
+        let sum = b.loop_(&initial, &[Class::Word], |b, values| {
+            let &[pointer, left, sum] = values else {
+                unreachable!("the loop must carry three values")
+            };
+            let zero = b.constant(byte, 0);
+            let done = b.compare(Relation::Equal, left, zero);
+            // Yielded out of the test, as a fold's sum is, the loop is
+            // tested at its head; broken out of, it is entered at the test.
+            if yielded {
+                let total = b.if_(
+                    done,
+                    &[Class::Word],
+                    |b| b.yield_(&[sum]),
+                    |b| walk_turn(b, [pointer, left, sum], distances),
+                );
+                b.break_(&total);
+            } else {
+                b.if_(
+                    done,
+                    &[],
+                    |b| b.break_(&[sum]),
+                    |b| walk_turn(b, [pointer, left, sum], distances),
+                );
+            }
+        });
+        let low = b.convert(Class::fixed(8), sum[0]);
+        b.ret(&[low]);
+    });
+    program
+}
+
+/// One turn of [`walked`]: the bytes at `distances` added to the sum, a
+/// turn fewer left, and the pointer a byte on.
+fn walk_turn(b: &mut Builder, [pointer, left, sum]: [ValueId; 3], distances: &[i32]) {
+    let byte = Class::fixed(8);
+    let address = b.convert(Class::Address, pointer);
+    let mut more = sum;
+    for &distance in distances {
+        let read = b.load_as(Width::Byte, address, Offset::Bytes(distance), byte);
+        more = b.binary_at(Class::Word, Binary::Add, more, read);
+    }
+    let one = b.constant(byte, 1);
+    let less = b.binary_at(byte, Binary::Sub, left, one);
+    let step = b.constant(Class::Word, 1);
+    let next = b.binary_at(Class::Word, Binary::Add, pointer, step);
+    b.continue_(&[next, less, more]);
+}
+
+/// How many times `ldy #number` is written inside the loop: between the
+/// head a backward branch returns to and that branch.
+fn turns_loading_y(program: &Program, number: u8) -> usize {
+    let image = code(program);
+    let back = image
+        .windows(2)
+        .enumerate()
+        .rev()
+        .find(|(_, bytes)| bytes[0] & 0x1F == 0x10 && bytes[1] >= 0x80)
+        .map(|(at, bytes)| (at + 2 - (0x100 - usize::from(bytes[1])), at))
+        .expect("a loop's branch back to its head");
+    image[back.0..back.1]
+        .windows(2)
+        .filter(|bytes| *bytes == [0xA0, number])
+        .count()
+}
+
+/// Every byte the loop reads is one past its pointer, so `Y` is loaded with
+/// one before the loop and holds it through every turn.
+#[test]
+fn loads_y_before_a_loop_that_reads_one_distance_past_a_pointer() {
+    let program = walked(&[1], true);
+    assert_eq!(turns_loading_y(&program, 1), 0, "ldy #1 is before the loop");
+    assert_eq!(shared::status(&program), 21);
+}
+
+/// Bytes at two distances past the pointer each need `Y` loaded each turn,
+/// so neither is loaded before the loop.
+#[test]
+fn loads_y_each_turn_for_reads_at_two_distances() {
+    let program = walked(&[1, 2], true);
+    assert_eq!(turns_loading_y(&program, 1), 1);
+    assert_eq!(turns_loading_y(&program, 2), 1);
+    assert_eq!(shared::status(&program), 21 + 27);
+}
+
+/// A loop entered at its test may run no turns, so `Y` is not loaded before
+/// it, where a loop that runs none would pay for the load.
+#[test]
+fn loads_y_each_turn_in_a_loop_entered_at_its_test() {
+    let program = walked(&[1], false);
+    assert_eq!(turns_loading_y(&program, 1), 1);
+    assert_eq!(shared::status(&program), 21);
+}
