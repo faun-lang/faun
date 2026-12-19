@@ -1495,3 +1495,186 @@ fn breaks_out_with_a_count_kept_in_x() {
     assert_eq!(shared::status(&found), 5);
     assert_eq!(shared::status(&searched(0x42)), 0xFF);
 }
+
+/// What a turn of [`indexed`] does besides adding the byte its index
+/// reaches to the sum.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    Nothing,
+    /// Adds the index itself to the sum.
+    SumsIndex,
+    /// Stores the sum through the index.
+    Stores,
+    /// Adds the byte the pointer itself reaches, which `Y` would reach too.
+    ReadsFixed,
+    /// Multiplies the sum by the turns left.
+    Multiplies,
+    /// Adds a byte a function returns.
+    Calls,
+    /// Breaks out with the sum once the byte read is 4.
+    BreaksWithSum,
+    /// Breaks out with the index once the byte read is 4.
+    BreaksWithIndex,
+}
+
+/// A loop over six bytes of a table, the byte one past the pointer at an
+/// index stepped by one a turn: the sum of the bytes, or what `beside`
+/// makes of it. As in a fold over a list, the count is tested after the
+/// turn steps it, so the index stays an index.
+fn indexed(beside: Beside) -> Program {
+    let (mut program, main) = Program::new("main");
+    let table = program.intern(&[9, 1, 2, 3, 4, 5, 6, 7]);
+    let start = program.declare("start", &[], &[Class::Address]);
+    program.define(start, |b, _| {
+        let at = b.address_of(table);
+        b.ret(&[at]);
+    });
+    let first = program.declare("first", &[], &[Class::fixed(8)]);
+    program.define(first, |b, _| {
+        let at = b.address_of(table);
+        let read = b.load_as(Width::Byte, at, Offset::Bytes(0), Class::fixed(8));
+        b.ret(&[read]);
+    });
+    program.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let pointer = b.call(start, &[])[0];
+        let initial = [
+            b.constant(byte, 0),
+            b.constant(byte, 6),
+            b.constant(byte, 0),
+        ];
+        let sum = b.loop_(&initial, &[byte], |b, values| {
+            let &[index, left, sum] = values else {
+                unreachable!("the loop must carry three values")
+            };
+            index_turn(b, [pointer, index, left, sum], first, beside);
+        });
+        b.ret(&sum);
+    });
+    program
+}
+
+/// One turn of [`indexed`].
+fn index_turn(
+    b: &mut Builder,
+    [pointer, index, left, sum]: [ValueId; 4],
+    first: FunctionId,
+    beside: Beside,
+) {
+    let byte = Class::fixed(8);
+    let base = b.convert(Class::Word, pointer);
+    let reached = b.binary_at(Class::Word, Binary::Add, base, index);
+    let address = b.convert(Class::Address, reached);
+    let read = b.load_as(Width::Byte, address, Offset::Bytes(1), byte);
+    let mut more = b.binary_at(byte, Binary::Add, sum, read);
+    match beside {
+        Beside::SumsIndex => more = b.binary_at(byte, Binary::Add, more, index),
+        Beside::Stores => b.store(Width::Byte, address, Offset::Bytes(1), more),
+        Beside::ReadsFixed => {
+            let fixed = b.load_as(Width::Byte, pointer, Offset::Bytes(0), byte);
+            more = b.binary_at(byte, Binary::Add, more, fixed);
+        }
+        Beside::Multiplies => more = b.binary_at(byte, Binary::Mul, more, left),
+        Beside::Calls => {
+            let fixed = b.call(first, &[])[0];
+            more = b.binary_at(byte, Binary::Add, more, fixed);
+        }
+        Beside::Nothing | Beside::BreaksWithSum | Beside::BreaksWithIndex => {}
+    }
+    if matches!(beside, Beside::BreaksWithSum | Beside::BreaksWithIndex) {
+        let four = b.constant(byte, 4);
+        let found = b.compare(Relation::Equal, read, four);
+        let out = if beside == Beside::BreaksWithSum {
+            more
+        } else {
+            index
+        };
+        b.if_(
+            found,
+            &[],
+            |b| b.break_(&[out]),
+            |b| index_step(b, [index, left, more], beside),
+        );
+    } else {
+        index_step(b, [index, left, more], beside);
+    }
+}
+
+/// The end of a turn of [`indexed`]: out once no turns are left, and on
+/// with the index one on otherwise.
+fn index_step(b: &mut Builder, [index, left, more]: [ValueId; 3], beside: Beside) {
+    let byte = Class::fixed(8);
+    let one = b.constant(byte, 1);
+    let next = b.binary_at(byte, Binary::Add, index, one);
+    let less = b.binary_at(byte, Binary::Sub, left, one);
+    let zero = b.constant(byte, 0);
+    let done = b.compare(Relation::Equal, less, zero);
+    b.if_(
+        done,
+        &[],
+        |b| {
+            let out = if beside == Beside::BreaksWithIndex {
+                b.constant(byte, 0xFF)
+            } else {
+                more
+            };
+            b.break_(&[out]);
+        },
+        |b| b.continue_(&[next, less, more]),
+    );
+}
+
+/// An index read only to reach bytes through a pointer and stepped by one
+/// is kept in `Y` through the loop: `iny` steps it, and nothing loads or
+/// steps it in its place.
+#[test]
+fn keeps_an_index_in_y() {
+    let program = indexed(Beside::Nothing);
+    let turn = loop_code(&program);
+    assert!(turn.contains(&0xC8), "iny steps the index");
+    // ldy zp, ldy #, inc zp
+    for opcode in [0xA4, 0xA0, 0xE6] {
+        assert!(!turn.contains(&opcode), "{opcode:#04x} in the loop");
+    }
+    assert_eq!(shared::status(&program), 21);
+}
+
+/// Each way a loop may read its index or `Y` but to reach a byte through
+/// it keeps the index in its place, stepped there.
+#[test]
+fn keeps_an_index_read_otherwise_in_its_place() {
+    for (beside, status) in [
+        (Beside::SumsIndex, 36),
+        (Beside::Stores, 21),
+        (Beside::ReadsFixed, 75),
+        (Beside::Multiplies, 48),
+        (Beside::Calls, 75),
+    ] {
+        let program = indexed(beside);
+        let turn = loop_code(&program);
+        assert!(!turn.contains(&0xC8), "nothing steps Y");
+        assert!(turn.contains(&0xE6), "the index steps in its place");
+        assert_eq!(shared::status(&program), status);
+    }
+}
+
+/// A break with the sum leaves `Y` holding the index, which nothing reads
+/// after the loop, so it is never stored.
+#[test]
+fn breaks_out_early_beside_an_index_kept_in_y() {
+    let program = indexed(Beside::BreaksWithSum);
+    assert!(loop_code(&program).contains(&0xC8), "iny steps the index");
+    // sty zp
+    assert!(!code(&program).contains(&0x84), "nothing stores Y");
+    assert_eq!(shared::status(&program), 10);
+}
+
+/// A break with the index stores it from `Y` first, so what follows the
+/// loop reads it in its place.
+#[test]
+fn breaks_out_with_an_index_kept_in_y() {
+    let program = indexed(Beside::BreaksWithIndex);
+    assert!(loop_code(&program).contains(&0xC8), "iny steps the index");
+    assert!(code(&program).contains(&0x84), "sty gives the index back");
+    assert_eq!(shared::status(&program), 3);
+}
