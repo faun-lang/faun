@@ -147,3 +147,48 @@ fn drops_a_changing_parameter_only_when_the_body_never_reads_it() {
     assert_eq!(carried(&rewritten), [1]);
     assert_eq!(returned(&rewritten, main), [1u8.into()]);
 }
+
+/// An index counting up to four, and beside it a count going down from
+/// nine that only the exit test reads if `tested`, or else only the step
+/// making its next value.
+fn counted_down(tested: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let nine = b.constant(Class::Word, 9);
+        let result = b.loop_(&[zero, nine], &[Class::Word], |b, now| {
+            let [index, count] = [now[0], now[1]];
+            let four = b.constant(Class::Word, 4);
+            let watched = if tested { count } else { index };
+            let limit = if tested {
+                b.constant(Class::Word, 5)
+            } else {
+                four
+            };
+            let done = b.compare(Relation::Equal, watched, limit);
+            b.exit_if(done, |b| b.break_(&[index]));
+            let one = b.constant(Class::Word, 1);
+            let index = b.binary(Binary::Add, index, one);
+            let count = b.binary(Binary::Sub, count, one);
+            b.continue_(&[index, count]);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn drops_a_count_read_only_by_its_own_step() {
+    let rewritten = steady(&counted_down(false));
+    validate(&rewritten).unwrap();
+    assert_eq!(carried(&rewritten), [1]);
+    assert_eq!(returned(&rewritten, rewritten.entry()), [4u8.into()]);
+}
+
+#[test]
+fn keeps_a_count_the_loop_tests() {
+    let rewritten = steady(&counted_down(true));
+    validate(&rewritten).unwrap();
+    assert_eq!(carried(&rewritten), [2]);
+    assert_eq!(returned(&rewritten, rewritten.entry()), [4u8.into()]);
+}
