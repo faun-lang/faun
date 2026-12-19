@@ -368,53 +368,51 @@ impl<'a> Checker<'a> {
         let scheme = self.env.values[name].clone();
         let module = function.module;
         parameter_counts::check(function, self.symbols)?;
+        let super::unify::Instantiation {
+            ty: opened,
+            replacements: rigid,
+        } = self.env.infer.skolemize(&scheme);
+        // The body answers the closed rows it writes, and specialization
+        // gives each value it returns in the rows its caller chose.
+        let ty = closed_result(opened);
+        let opened = (ty != opened).then_some(opened);
+        // Check each clause with the signature's rigid variables and written
+        // bounds.
+        self.work.current = self
+            .env
+            .bounds
+            .get(name)
+            .map(|bounds| {
+                bounds
+                    .iter()
+                    .map(|bound| bound.substituted(&rigid))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.names.variables = self
+            .env
+            .variable_names
+            .get(name)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|(spelled, variable)| rigid.get(variable).map(|ty| (*spelled, *ty)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.work.signature = function.signature.as_ref();
+        self.work.block = function.owner;
         for clause in &function.clauses {
             let marks = self.marks();
-            let super::unify::Instantiation {
-                ty: opened,
-                replacements: rigid,
-            } = self.env.infer.skolemize(&scheme);
-            // The body answers the closed rows it writes, and specialization
-            // gives each value it returns in the rows its caller chose.
-            let ty = closed_result(opened);
-            self.work.opened = (ty != opened).then_some(opened);
-            // Check the body with the signature's rigid variables and
-            // written bounds.
-            self.work.current = self
-                .env
-                .bounds
-                .get(name)
-                .map(|bounds| {
-                    bounds
-                        .iter()
-                        .map(|bound| bound.substituted(&rigid))
-                        .collect()
-                })
-                .unwrap_or_default();
-            self.names.variables = self
-                .env
-                .variable_names
-                .get(name)
-                .map(|names| {
-                    names
-                        .iter()
-                        .filter_map(|(spelled, variable)| {
-                            rigid.get(variable).map(|ty| (*spelled, *ty))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            self.work.signature = function.signature.as_ref();
-            self.work.block = function.owner;
-            let checked = self.check_clause(module, clause, &ty, None);
-            self.work.signature = None;
-            self.work.block = None;
-            checked?;
+            self.work.opened = opened;
+            self.check_clause(module, clause, &ty, None)?;
             self.finish_pending(marks, Finish::Signed)?;
-            self.work.current.clear();
-            self.names.variables.clear();
             self.work.causes.clear();
         }
+        self.work.signature = None;
+        self.work.block = None;
+        self.work.current.clear();
+        self.names.variables.clear();
         Ok(())
     }
 
