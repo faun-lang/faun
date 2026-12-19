@@ -1830,7 +1830,7 @@ const RUNNING: &[Program] = &[
         name: "nested branches that never answer, and a helper that never answers",
         source: "fail! : (Host, Nat) => []
          fail!(host, status) -> (
-           printed = host.print!(\"failed\")
+           host.print!(\"failed\")
            host.exit!(U8.wrap(status))
          )
 

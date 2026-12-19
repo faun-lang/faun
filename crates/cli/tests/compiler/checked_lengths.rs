@@ -15,7 +15,7 @@ fn checks_fused_range_length_once() {
 
         main!(host) -> (
           args = host.args!()
-          printed = host.println!("${ways(args.len() + 2, 3)}")
+          host.println!("${ways(args.len() + 2, 3)}")
           host.exit!(0)
         )
         "#,
