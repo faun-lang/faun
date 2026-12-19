@@ -441,6 +441,73 @@ fn tied_chain_takes_consumer_bank() {
     }
 }
 
+/// A value either bank can hold, passed to a parameter that float
+/// instructions read, unless an integer instruction reads it too.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one two-block fixture, its jump argument and its location"
+)]
+fn passed_to_a_float_parameter(read_as_integer: bool) -> Option<Location<Reg>> {
+    let mut code = code(2);
+    let both = RegSet(GP.0 | FP.0);
+    inst(
+        &mut code,
+        Some(0),
+        &[],
+        &[spec(both, Constraint::Any)],
+        RegSet::EMPTY,
+    );
+    if read_as_integer {
+        inst(
+            &mut code,
+            None,
+            &[0],
+            &[spec(GP, Constraint::Any)],
+            RegSet::EMPTY,
+        );
+    }
+    let args = Range::of(code.operands.len(), 1);
+    code.operands.push(VReg::at(0));
+    let end = code.order.len();
+    block(
+        &mut code,
+        &[],
+        0,
+        end,
+        Terminator::Jump {
+            target: BlockId::at(1),
+            args,
+        },
+    );
+    inst(
+        &mut code,
+        None,
+        &[1],
+        &[spec(FP, Constraint::Any)],
+        RegSet::EMPTY,
+    );
+    let last = code.order.len();
+    block(&mut code, &[(1, both)], end, last, Terminator::Halt);
+    let Recorded {
+        liveness: live,
+        states,
+        ..
+    } = allocate_recording(&code).unwrap();
+    states.location(&live, live.blocks[0].instructions[0].late, VReg::at(0))
+}
+
+#[test]
+fn an_argument_takes_its_parameter_bank() {
+    assert!(matches!(
+        passed_to_a_float_parameter(false),
+        Some(Location::Register(reg)) if FP.contains(reg)
+    ));
+    assert!(matches!(
+        passed_to_a_float_parameter(true),
+        Some(Location::Register(reg)) if GP.contains(reg)
+    ));
+}
+
 /// The loop needs both general registers, and the floating-point registers
 /// give no room for what it creates. A value not in memory from the head is
 /// moved out of the way and brought back each time the loop repeats.
