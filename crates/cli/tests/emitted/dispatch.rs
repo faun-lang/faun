@@ -220,6 +220,34 @@ fn a_table_selects_between_arms_of_a_byte_predicate() {
     }
 }
 
+/// Within the arm for `'n'` the facts settle the predicate false, so demand
+/// never reaches `far`. The predicate is not looked up in a table, which
+/// would lower both arms, and only its settled arm is lowered.
+#[test]
+fn a_byte_predicate_the_facts_settle_lowers_only_its_arm() {
+    let package = Package::new(
+        "settled",
+        "
+        classify : U8 -> Nat
+        classify(b is 'n') -> if b == '-' | b.is_digit() then far(b.to_nat()) else 0
+        classify(_) -> 1
+
+        far : Nat -> Nat
+        far(n) -> if n == 0 then 0 else far(n / 2) + n % 3
+
+        main!(host) -> (
+          args = host.args!()
+          bytes = args.get(1).ok_or([])
+          host.exit!(U8.wrap(bytes.map(classify).sum()))
+        )
+        ",
+    );
+    for (text, status) in [("n-5x", 3), ("nn", 0), ("7", 1)] {
+        let result = faun(&["run"], &package.entry(), &[text], b"");
+        assert_eq!(result.status, Some(status), "{}", result.stderr);
+    }
+}
+
 #[test]
 fn four_arms_with_a_common_payload_split_in_half() {
     // The marks are reversed so they are built: a fold straight over the map
