@@ -29,6 +29,7 @@ mod settled_bounds;
 mod slot_types;
 mod storage;
 mod tags;
+mod truncated_floats;
 mod unbuilt;
 mod unending_loops;
 mod walked_floats;

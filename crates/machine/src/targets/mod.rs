@@ -60,6 +60,9 @@ pub struct Instructions {
     pub fused: crate::platform::Fused,
     pub counts: barb::Counts,
     pub blocks: crate::ir::block::Native,
+    /// Whether it converts a float below 2^63 to a word, rounded toward
+    /// zero, where `floats` is set and the word has 64 bits.
+    pub truncates: bool,
 }
 
 impl Default for Instructions {
@@ -73,6 +76,7 @@ impl Default for Instructions {
             fused: crate::platform::Fused::Software,
             counts: barb::Counts::NONE,
             blocks: crate::ir::block::Native::Nothing,
+            truncates: false,
         }
     }
 }
@@ -159,7 +163,10 @@ pub trait Target: fmt::Debug {
             .with_address(self.address())
             .with_counts(instructions.counts);
         if instructions.floats {
-            routines.with_floats().with_fused(instructions.fused)
+            routines
+                .with_floats()
+                .with_fused(instructions.fused)
+                .with_truncation(instructions.truncates && self.word() == 64)
         } else {
             routines
         }
@@ -361,6 +368,11 @@ fn accepts_op(
         && (!instructions.counts.has(count.count) || count.bits > word)
     {
         return Err(format!("{name} works out no {count} itself"));
+    }
+    if let Op::Truncate { .. } = *op
+        && !instructions.truncates
+    {
+        return Err(format!("{name} truncates no float itself"));
     }
     if let Op::Compare {
         relation: crate::ir::Relation::FloatNotAbove(_),

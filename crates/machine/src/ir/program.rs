@@ -420,6 +420,7 @@ impl Program {
             | Op::Convert { value }
             | Op::Shift { value, .. }
             | Op::Count { value, .. }
+            | Op::Truncate { value, .. }
             | Op::If {
                 condition: value, ..
             } => (None, std::slice::from_ref(value)),

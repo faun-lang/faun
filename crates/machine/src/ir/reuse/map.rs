@@ -408,7 +408,8 @@ impl<'a> Step<'a> {
             | Op::Shift { .. }
             | Op::Select { .. }
             | Op::Float { .. }
-            | Op::Count { .. } => self
+            | Op::Count { .. }
+            | Op::Truncate { .. } => self
                 .source
                 .operands(&op)
                 .chain(results.iter().copied())
