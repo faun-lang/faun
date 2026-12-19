@@ -5,7 +5,7 @@ use crate::ir::natural::{ReferenceCounts, WordAccess};
 use crate::ir::{Layout, Program, RegisterShifts, Watch};
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 24] = [
+pub const PREPARATION_PASSES: [&str; 25] = [
     "shifts",
     "split",
     "fit",
@@ -24,6 +24,7 @@ pub const PREPARATION_PASSES: [&str; 24] = [
     "unpack-late",
     "joined-loads",
     "late-releases",
+    "together",
     "final-prune",
     "choices",
     "remainders",
@@ -181,6 +182,14 @@ fn optimize(
     watch("joined-loads", &merged);
     let merged = crate::ir::late_releases(&merged).unwrap_or(merged);
     watch("late-releases", &merged);
+    // A loop stepping two counters up together carries one. The 6502's
+    // loads take no index, so it carries addresses instead.
+    let merged = if target.word() >= 32 {
+        crate::ir::counters_together(&merged).unwrap_or(merged)
+    } else {
+        merged
+    };
+    watch("together", &merged);
     let passes = crate::ir::FinalPasses {
         choices: target.tuning().prefer_select && target.instructions().select,
         remainders: target.tuning().reuse_quotient,

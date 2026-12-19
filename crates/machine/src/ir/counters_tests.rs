@@ -1231,3 +1231,124 @@ fn carries_the_address_of_a_narrowed_index() {
         assert_eq!(result.returned().unwrap(), &[14u8.into()]);
     }
 }
+
+/// The byte at `address`, a word, read as a word.
+fn byte_at(b: &mut Builder, address: ValueId) -> ValueId {
+    let address = b.convert(Class::Address, address);
+    let byte = b.load_as(Width::Byte, address, Offset::Bytes(0), Class::fixed(8));
+    b.convert(Class::Word, byte)
+}
+
+/// A walk over two tables at once: the first read at `i` from zero, the
+/// second at `j` and `2 * j` from two, until `j` reaches six. With
+/// `sums_both`, the sum takes in `i` and `j` themselves, which is not a
+/// value from before the loop.
+fn walked_together(sums_both: bool) -> Program {
+    let (mut program, main) = Program::new("main");
+    let first = program.intern(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let second = program.intern(&[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]);
+    program.define(main, |b, _| {
+        let first = b.address_of(first);
+        let first = b.convert(Class::Word, first);
+        let second = b.address_of(second);
+        let second = b.convert(Class::Word, second);
+        let zero = b.constant(Class::Word, 0);
+        let two = b.constant(Class::Word, 2);
+        let result = b.loop_(&[zero, two, zero], &[Class::Word], |b, now| {
+            let (at, other, sum) = (now[0], now[1], now[2]);
+            let six = b.constant(Class::Word, 6);
+            let done = b.compare(Relation::Equal, other, six);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let mut sum = sum;
+            let doubled = b.shift(Class::Word, super::Direction::Up, other, 1);
+            for (table, index) in [(first, at), (second, other), (second, doubled)] {
+                let address = b.binary(Binary::Add, table, index);
+                let byte = byte_at(b, address);
+                sum = b.binary(Binary::Add, sum, byte);
+            }
+            if sums_both {
+                sum = b.binary(Binary::Add, sum, at);
+                sum = b.binary(Binary::Add, sum, other);
+            }
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, at, one);
+            let next_other = b.binary(Binary::Add, other, one);
+            b.continue_(&[next, next_other, sum]);
+        });
+        b.ret(&result);
+    });
+    program
+}
+
+/// `j` is `i + 2` on every round, so the loop carries `i` alone and reads
+/// both tables, and tests where it ends, through it.
+#[test]
+fn walks_two_tables_with_one_counter() {
+    let source = walked_together(false);
+    validate(&source).unwrap();
+    let together = counters::together::together(&source).expect("one counter");
+    validate(&together).unwrap();
+    assert_eq!(carried(&source), [3]);
+    assert_eq!(carried(&together), [2]);
+    assert_eq!(
+        returned(&together, together.entry()),
+        returned(&source, source.entry())
+    );
+    assert_eq!(
+        returned(&source, source.entry()),
+        [(10 + 180 + 320_u32).into()]
+    );
+}
+
+/// Counters the sum takes in are read as themselves, so both stay.
+#[test]
+fn keeps_counters_read_as_themselves() {
+    let source = walked_together(true);
+    assert_eq!(
+        returned(&source, source.entry()),
+        [(510 + 6 + 14_u32).into()]
+    );
+    assert!(counters::together::together(&source).is_none());
+}
+
+/// A counter wider than a 32-bit word, stepped with one the loop reads
+/// tables through, is not one a sum of words can read in that one's place.
+#[test]
+fn keeps_a_counter_a_word_holds_over_a_wider_one() {
+    let (mut program, main) = Program::new("main");
+    let table = program.intern(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    program.define(main, |b, _| {
+        let table = b.address_of(table);
+        let table = b.convert(Class::Word, table);
+        let wide = Class::Bounded(barb::Bounds {
+            low: 0,
+            high: Some(1 << 40),
+        });
+        let start = b.constant(wide, 1 << 33);
+        let zero = b.constant(Class::Word, 0);
+        let result = b.loop_(&[start, zero, zero], &[Class::Word], |b, now| {
+            let (far, at, sum) = (now[0], now[1], now[2]);
+            let four = b.constant(Class::Word, 4);
+            let done = b.compare(Relation::Equal, at, four);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let address = b.binary(Binary::Add, table, at);
+            let byte = byte_at(b, address);
+            let sum = b.binary(Binary::Add, sum, byte);
+            let one = b.constant(wide, 1);
+            let next_far = b.binary_at(wide, Binary::Add, far, one);
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, at, one);
+            b.continue_(&[next_far, next, sum]);
+        });
+        b.ret(&result);
+    });
+    program
+        .bind_word(super::WordWidth::new(32))
+        .expect("an unbound word");
+    validate(&program).unwrap();
+    assert_eq!(returned(&program, program.entry()), [10_u32.into()]);
+    if let Some(together) = counters::together::together(&program) {
+        validate(&together).unwrap();
+        assert_eq!(carried(&together), [3]);
+    }
+}
