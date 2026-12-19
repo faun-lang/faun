@@ -371,9 +371,13 @@ impl<'a> Checker<'a> {
         for clause in &function.clauses {
             let marks = self.marks();
             let super::unify::Instantiation {
-                ty,
+                ty: opened,
                 replacements: rigid,
             } = self.env.infer.skolemize(&scheme);
+            // The body answers the closed rows it writes, and specialization
+            // gives each value it returns in the rows its caller chose.
+            let ty = closed_result(opened);
+            self.work.opened = (ty != opened).then_some(opened);
             // Check the body with the signature's rigid variables and
             // written bounds.
             self.work.current = self
@@ -435,12 +439,6 @@ impl<'a> Checker<'a> {
             .builds
             .iter()
             .map(|(site, build)| (*site, build.resolved(|ty| self.env.infer.resolve(ty))))
-            .collect();
-        self.work.checked.widenings = self
-            .work
-            .widenings
-            .iter()
-            .map(|typed| (typed.site, self.env.infer.resolve(typed.ty)))
             .collect();
         self.work.checked.clauses = self
             .work
@@ -524,5 +522,39 @@ impl<'a> Checker<'a> {
                 .collect(),
             ty: self.env.infer.resolve(scheme.ty),
         }
+    }
+}
+
+/// `ty` with each row its result gives a caller closed, as written.
+fn closed_result(ty: Ty) -> Ty {
+    fn close(ty: Ty) -> Ty {
+        if !ty.has_variables() {
+            return ty;
+        }
+        let all = |types: &[Ty]| -> Vec<Ty> { types.iter().map(|ty| close(*ty)).collect() };
+        match ty.view() {
+            View::Var(_) | View::Rigid(_) | View::Function(..) => ty,
+            View::Named(name, arguments) => Ty::named(name, all(arguments)),
+            View::Variants(tags, tail) => Ty::variants(
+                tags.iter()
+                    .map(|(name, fields)| (*name, all(fields)))
+                    .collect(),
+                tail.filter(|tail| !matches!(tail.view(), View::Rigid(_))),
+            ),
+            View::Record(fields, tail) => Ty::record(
+                fields
+                    .iter()
+                    .map(|(name, ty)| (*name, close(*ty)))
+                    .collect(),
+                tail,
+            ),
+            View::Tuple(members) => Ty::tuple(all(members)),
+        }
+    }
+    match ty.view() {
+        View::Function(parameters, result) => {
+            Ty::function(parameters.to_vec(), ty.arrow(), close(result))
+        }
+        _ => close(ty),
     }
 }

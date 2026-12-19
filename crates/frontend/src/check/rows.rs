@@ -105,7 +105,6 @@ impl Checker<'_> {
                 match tail.map(Ty::view) {
                     Some(View::Rigid(_)) => {}
                     // Unless something else closes it, it is the caller's.
-                    Some(View::Var(rest)) if self.env.infer.is_body_rest(rest) => {}
                     Some(_) if tagged => {
                         let resolved = self.env.infer.resolve(ty);
                         self.env

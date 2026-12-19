@@ -30,7 +30,13 @@ impl Specializer<'_> {
             .as_ref()
             .map(|expression| self.expr(module, expression, substitution))
             .transpose()?;
-        let body = self.body(module, &clause.body, substitution)?;
+        // A body whose value has the clause's own result type needs no
+        // widening to it.
+        let body = if clause.body.result.ty == clause.signature.result {
+            self.body(module, &clause.body, substitution)?
+        } else {
+            self.answered(module, &clause.body, substitution)?
+        };
         let mut rows = t::Pattern::rows(&clause.patterns);
         let last = rows.pop().expect("a clause is at least one row");
         let mut clauses = Vec::with_capacity(rows.len() + 1);
@@ -444,12 +450,9 @@ impl Specializer<'_> {
                     .map(|e| self.expr(module, e, substitution))
                     .collect::<Result<_, _>>()?,
             ),
-            t::ExprKind::Lambda(patterns, body) => ExprKind::Lambda(
-                expression.site,
-                patterns.iter().map(convert_pattern).collect(),
-                Box::new(self.expr(module, body, substitution)?),
-                Callable,
-            ),
+            t::ExprKind::Lambda(patterns, body) => {
+                self.lambda(module, expression.site, patterns, body, substitution, ty)?
+            }
             t::ExprKind::Call(head, arguments) => {
                 let arguments = arguments
                     .iter()
@@ -526,13 +529,6 @@ impl Specializer<'_> {
             t::ExprKind::Project(receiver, field) => {
                 ExprKind::Project(Box::new(self.expr(module, receiver, substitution)?), *field)
             }
-            t::ExprKind::Widen(value) => {
-                let value = self.expr(module, value, substitution)?;
-                if value.ty == ty {
-                    return Ok(value);
-                }
-                ExprKind::Widen(Box::new(value))
-            }
             // Each alternative runs its literal tests even without a written
             // guard.
             t::ExprKind::Is(value, pattern) => {
@@ -559,37 +555,7 @@ impl Specializer<'_> {
                 ExprKind::Is(Box::new(value), rows)
             }
             t::ExprKind::Match(value, arms) => {
-                let value = self.expr(module, value, substitution)?;
-                let mut specialized = Vec::with_capacity(arms.len());
-                for arm in arms {
-                    let guard = arm
-                        .guard
-                        .as_ref()
-                        .map(|guard| self.expr(module, guard, substitution))
-                        .transpose()?;
-                    let mut next = self.test_locals;
-                    let mut rows = Vec::new();
-                    for row in t::Pattern::rows(std::slice::from_ref(&arm.pattern)) {
-                        let mut tests = Vec::new();
-                        let pattern = self.tested(
-                            ModuleSite { module, span },
-                            &row[0],
-                            value.ty,
-                            PatternTests {
-                                next: &mut next,
-                                tests: &mut tests,
-                            },
-                        )?;
-                        rows.push(GuardedPattern {
-                            pattern,
-                            guard: self.joined(module, span, tests, guard.clone()),
-                        });
-                    }
-                    self.test_locals = next;
-                    let body = self.expr(module, &arm.body, substitution)?;
-                    specialized.push(Arm { rows, body });
-                }
-                ExprKind::Match(Box::new(value), specialized)
+                self.matched(module, span, value, arms, substitution, None)?
             }
             t::ExprKind::If(condition, yes, no) => ExprKind::If(
                 Box::new(self.expr(module, condition, substitution)?),
@@ -597,10 +563,10 @@ impl Specializer<'_> {
                 Box::new(self.expr(module, no, substitution)?),
             ),
             t::ExprKind::Try(value) => {
-                ExprKind::Try(Box::new(self.expr(module, value, substitution)?))
+                ExprKind::Try(Box::new(self.tried(module, value, substitution)?))
             }
             t::ExprKind::Return(value) => {
-                ExprKind::Return(Box::new(self.expr(module, value, substitution)?))
+                ExprKind::Return(Box::new(self.returned(module, value, substitution)?))
             }
         };
         Ok(Expr {
@@ -609,5 +575,51 @@ impl Specializer<'_> {
             ty,
             kind,
         })
+    }
+
+    /// A match, each arm's value widened to `target` when there is one.
+    pub(super) fn matched(
+        &mut self,
+        module: ModuleId,
+        span: crate::ast::Span,
+        value: &t::Expr,
+        arms: &[t::Arm],
+        substitution: &HashMap<TypeVariable, Type>,
+        target: Option<Type>,
+    ) -> Result<ExprKind, StepError> {
+        let value = self.expr(module, value, substitution)?;
+        let mut specialized = Vec::with_capacity(arms.len());
+        for arm in arms {
+            let guard = arm
+                .guard
+                .as_ref()
+                .map(|guard| self.expr(module, guard, substitution))
+                .transpose()?;
+            let mut next = self.test_locals;
+            let mut rows = Vec::new();
+            for row in t::Pattern::rows(std::slice::from_ref(&arm.pattern)) {
+                let mut tests = Vec::new();
+                let pattern = self.tested(
+                    ModuleSite { module, span },
+                    &row[0],
+                    value.ty,
+                    PatternTests {
+                        next: &mut next,
+                        tests: &mut tests,
+                    },
+                )?;
+                rows.push(GuardedPattern {
+                    pattern,
+                    guard: self.joined(module, span, tests, guard.clone()),
+                });
+            }
+            self.test_locals = next;
+            let body = match target {
+                Some(target) => self.widened(module, &arm.body, substitution, target)?,
+                None => self.expr(module, &arm.body, substitution)?,
+            };
+            specialized.push(Arm { rows, body });
+        }
+        Ok(ExprKind::Match(Box::new(value), specialized))
     }
 }
