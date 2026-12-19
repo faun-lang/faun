@@ -337,6 +337,9 @@ impl BodyPrinter<'_> {
             if facts.replacement_in_bounds(id) {
                 self.out.push_str("  # index in bounds");
             }
+            if facts.divides_by_more(id) {
+                self.out.push_str("  # divisor above dividend");
+            }
         }
         let Some(floats) = self.floats else {
             return;

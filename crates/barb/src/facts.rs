@@ -225,6 +225,13 @@ impl Facts {
         self.ranges.omitted.get(id.index()) == Some(&Some(super::solve::Check::Subtraction))
     }
 
+    /// Whether every execution divides by more than the dividend, so the
+    /// quotient is zero and the remainder the dividend.
+    #[must_use]
+    pub fn divides_by_more(&self, id: ExprId) -> bool {
+        self.ranges.omitted.get(id.index()) == Some(&Some(super::solve::Check::Division))
+    }
+
     /// Whether every execution replaces an element within the sequence.
     #[must_use]
     pub fn replacement_in_bounds(&self, id: ExprId) -> bool {
