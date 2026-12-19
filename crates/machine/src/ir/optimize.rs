@@ -94,6 +94,10 @@ pub(crate) fn optimize_lowering(
     // A chain of tests of one value is asked as one test.
     let pruned = super::chain::chains(&pruned).map_or(pruned, |chained| prune(&chained));
     watch("chains", &pruned);
+    // A test of a clamp against a number it cannot answer is of the value.
+    let pruned =
+        super::select_compare::select_compares(&pruned).map_or(pruned, |folded| prune(&folded));
+    watch("select-compares", &pruned);
     report_unused(&pruned);
     pruned
 }
