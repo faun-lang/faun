@@ -120,10 +120,9 @@ fn expect_below_definition_is_example() {
     assert_eq!(reported.matches("an example of").count(), 1, "{reported}");
 }
 
-/// Ori's record builders work the same way: the signature decides, not the
-/// name.
+/// A builder calls the function it names, whatever its name.
 #[test]
-fn record_literal_uses_pairing() {
+fn builder_calls_the_function_it_names() {
     let package = Package::new(
         "record-builder",
         "both : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
@@ -132,7 +131,7 @@ fn record_literal_uses_pairing() {
          both(_, Err(error), _) -> Err(error)
 
          dims : (Str, Str, Str) -> Result({width: Nat, height: Nat, depth: Nat}, [Malformed])
-         dims(w, h, d) -> both({width: Nat.from_str(w), height: Nat.from_str(h), depth: Nat.from_str(d)})
+         dims(w, h, d) -> both <- {width: Nat.from_str(w), height: Nat.from_str(h), depth: Nat.from_str(d)}
 
          expect dims(\"3\", \"4\", \"5\") == Ok({width: 3, height: 4, depth: 5})
          expect dims(\"3\", \"x\", \"5\") == Err(Malformed)",
@@ -242,7 +241,7 @@ fn record_builders_ignore_whitespace() {
                  both(_, Err(error), _) -> Err(error)
 
                  built : Result({{a: Nat, b: Bool, c: Nat, d: Nat, e: Nat, f: Nat, g: Nat, h: Nat, i: Nat, j: Nat}}, [Malformed])
-                 built = both({{a: Ok(1), b: Ok(True), c: Ok(3), d: Ok(4), e: Ok(5), f: Ok(6), g: Ok(7), h: Ok(8), i: Ok(9), j: Ok(10){padding}}})
+                 built = both <- {{a: Ok(1), b: Ok(True), c: Ok(3), d: Ok(4), e: Ok(5), f: Ok(6), g: Ok(7), h: Ok(8), i: Ok(9), j: Ok(10){padding}}}
                  expect built == Ok({{a: 1, b: True, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10}})"
             ),
         );
