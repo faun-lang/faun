@@ -72,15 +72,19 @@ fn natural_a_loop_never_changes_is_converted_before_it() {
     );
 }
 
-/// A width that is another natural each time round is converted each time.
+/// A width that is another natural each time round is compared each time
+/// with the most a position can be, and below it is that number: nothing
+/// converts it, before the loop or in it.
 #[test]
-fn natural_a_loop_changes_is_converted_in_it() {
+fn natural_a_loop_changes_is_read_as_a_number_where_small() {
     let emitted = split_by_width_passed("width + 1", "(sum + at % width * 3 + at / width) % 251");
     let cells = emitted.function("cells");
-    assert!(
-        cells.count_in_loops(Pattern::CallPrefix("nat.to_word")) > 0,
+    assert_eq!(
+        cells.count(Pattern::CallPrefix("nat.to_word")),
+        0,
         "{cells:?}"
     );
+    assert_eq!(cells.count(Pattern::CallPrefix("nat.div")), 0, "{cells:?}");
 }
 
 /// `walk` compares `limit`, which nothing bounds, with `compared`.
