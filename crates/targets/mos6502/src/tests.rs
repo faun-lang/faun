@@ -1515,6 +1515,10 @@ enum Beside {
     BreaksWithSum,
     /// Breaks out with the index once the byte read is 4.
     BreaksWithIndex,
+    /// Reads the byte only while the index is below 5, and zero after.
+    Bounded,
+    /// Adds whether the index is below 5, a comparison held as a value.
+    AddsBelow,
 }
 
 /// A loop over six bytes of a table, the byte one past the pointer at an
@@ -1554,6 +1558,29 @@ fn indexed(beside: Beside) -> Program {
     program
 }
 
+/// The byte a turn of [`indexed`] reads through its index: only while the
+/// index is below 5 where `beside` bounds it.
+fn index_read(b: &mut Builder, address: ValueId, index: ValueId, beside: Beside) -> ValueId {
+    let byte = Class::fixed(8);
+    if beside != Beside::Bounded {
+        return b.load_as(Width::Byte, address, Offset::Bytes(1), byte);
+    }
+    let five = b.constant(byte, 5);
+    let below = b.compare(Relation::Less, index, five);
+    b.if_(
+        below,
+        &[byte],
+        |b| {
+            let read = b.load_as(Width::Byte, address, Offset::Bytes(1), byte);
+            b.yield_(&[read]);
+        },
+        |b| {
+            let zero = b.constant(byte, 0);
+            b.yield_(&[zero]);
+        },
+    )[0]
+}
+
 /// One turn of [`indexed`].
 fn index_turn(
     b: &mut Builder,
@@ -1565,7 +1592,7 @@ fn index_turn(
     let base = b.convert(Class::Word, pointer);
     let reached = b.binary_at(Class::Word, Binary::Add, base, index);
     let address = b.convert(Class::Address, reached);
-    let read = b.load_as(Width::Byte, address, Offset::Bytes(1), byte);
+    let read = index_read(b, address, index, beside);
     let mut more = b.binary_at(byte, Binary::Add, sum, read);
     match beside {
         Beside::SumsIndex => more = b.binary_at(byte, Binary::Add, more, index),
@@ -1579,25 +1606,36 @@ fn index_turn(
             let fixed = b.call(first, &[])[0];
             more = b.binary_at(byte, Binary::Add, more, fixed);
         }
-        Beside::Nothing | Beside::BreaksWithSum | Beside::BreaksWithIndex => {}
+        Beside::AddsBelow => {
+            let five = b.constant(byte, 5);
+            let below = b.compare(Relation::Less, index, five);
+            let counted = b.convert(byte, below);
+            more = b.binary_at(byte, Binary::Add, more, counted);
+        }
+        Beside::Nothing | Beside::Bounded | Beside::BreaksWithSum | Beside::BreaksWithIndex => {}
     }
-    if matches!(beside, Beside::BreaksWithSum | Beside::BreaksWithIndex) {
-        let four = b.constant(byte, 4);
-        let found = b.compare(Relation::Equal, read, four);
-        let out = if beside == Beside::BreaksWithSum {
-            more
-        } else {
-            index
-        };
-        b.if_(
-            found,
-            &[],
-            |b| b.break_(&[out]),
-            |b| index_step(b, [index, left, more], beside),
-        );
+    index_out(b, [index, left, more, read], beside);
+}
+
+/// Where a turn of [`indexed`] goes: out once the byte read is 4 where
+/// `beside` breaks out early, and to the step otherwise.
+fn index_out(b: &mut Builder, [index, left, more, read]: [ValueId; 4], beside: Beside) {
+    if !matches!(beside, Beside::BreaksWithSum | Beside::BreaksWithIndex) {
+        return index_step(b, [index, left, more], beside);
+    }
+    let four = b.constant(Class::fixed(8), 4);
+    let found = b.compare(Relation::Equal, read, four);
+    let out = if beside == Beside::BreaksWithSum {
+        more
     } else {
-        index_step(b, [index, left, more], beside);
-    }
+        index
+    };
+    b.if_(
+        found,
+        &[],
+        |b| b.break_(&[out]),
+        |b| index_step(b, [index, left, more], beside),
+    );
 }
 
 /// The end of a turn of [`indexed`]: out once no turns are left, and on
@@ -1649,6 +1687,7 @@ fn keeps_an_index_read_otherwise_in_its_place() {
         (Beside::ReadsFixed, 75),
         (Beside::Multiplies, 48),
         (Beside::Calls, 75),
+        (Beside::AddsBelow, 26),
     ] {
         let program = indexed(beside);
         let turn = loop_code(&program);
@@ -1656,6 +1695,21 @@ fn keeps_an_index_read_otherwise_in_its_place() {
         assert!(turn.contains(&0xE6), "the index steps in its place");
         assert_eq!(shared::status(&program), status);
     }
+}
+
+/// An index compared where only a branch reads the comparison, as a bounds
+/// check does, is compared in `Y`: `cpy` reads it there.
+#[test]
+fn compares_an_index_kept_in_y() {
+    let program = indexed(Beside::Bounded);
+    let turn = loop_code(&program);
+    assert!(turn.contains(&0xC8), "iny steps the index");
+    // cpy #5
+    assert!(
+        turn.windows(2).any(|bytes| bytes == [0xC0, 5]),
+        "cpy compares the index"
+    );
+    assert_eq!(shared::status(&program), 15);
 }
 
 /// A break with the sum leaves `Y` holding the index, which nothing reads
