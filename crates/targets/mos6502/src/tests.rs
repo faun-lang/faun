@@ -913,6 +913,53 @@ fn takes_away_a_byte_where_a_pointer_reaches_it() {
     assert_eq!(shared::status(&program), 200 - 40);
 }
 
+/// A count clamped as `if 4 < n then 0 else n` is at most four where the
+/// comparison fails, so it is narrowed to its range without a mask.
+fn clamped(given: u64) -> Program {
+    let (mut program, main) = Program::new("main");
+    let start = program.declare("start", &[], &[Class::Word]);
+    program.define(start, |b, _| {
+        let given = b.constant(Class::Word, given);
+        b.ret(&[given]);
+    });
+    program.define(main, |b, _| {
+        let n = b.call_one(start, &[]);
+        let four = b.constant(Class::Word, 4);
+        let over = b.compare(Relation::Less, four, n);
+        let count = Class::Bounded(barb::Bounds {
+            low: 0,
+            high: Some(4),
+        });
+        let clamped = b.if_(
+            over,
+            &[count],
+            |b| {
+                let zero = b.constant(count, 0);
+                b.yield_(&[zero]);
+            },
+            |b| {
+                let narrowed = b.convert(count, n);
+                b.yield_(&[narrowed]);
+            },
+        )[0];
+        let doubled = b.binary_at(Class::fixed(8), Binary::Add, clamped, clamped);
+        b.ret(&[doubled]);
+    });
+    program
+}
+
+#[test]
+fn narrows_a_count_a_failed_comparison_bounds() {
+    let program = clamped(3);
+    assert!(
+        !code(&program).windows(2).any(|bytes| bytes == [0x29, 0x07]),
+        "the count needs no mask where `4 < n` fails"
+    );
+    assert_eq!(shared::status(&program), 6);
+    assert_eq!(shared::status(&clamped(4)), 8);
+    assert_eq!(shared::status(&clamped(300)), 0);
+}
+
 /// A sum that adds 256 to a byte is that byte in its low eight bits, and no
 /// instruction is written for it, so a byte it reads must still be loaded.
 #[test]
