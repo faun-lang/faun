@@ -1,0 +1,4 @@
+main!(host) -> (
+  count = host.args.len()
+  host.exit!(count)
+)
