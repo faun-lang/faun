@@ -738,14 +738,31 @@ parse_magnitude : (List(U8), Bool) -> Result(Spelled, [Malformed])
 parse_magnitude(['I', 'n', 'f', 'i', 'n', 'i', 't', 'y'], negative) -> Ok(Infinite(negative))
 parse_magnitude(bytes, negative) -> parse_digits(bytes, negative, 0, 0, False, False)
 
+# `mark` is the count of bytes after the point, or zero before one. Subtracting
+# the bytes after the digits from it counts the digits after the point. The
+# digits stop at `word_digits` so that a short number's digits fit a word.
 parse_digits : (List(U8), Bool, Nat, Nat, Bool, Bool) -> Result(Spelled, [Malformed])
-parse_digits([b, *rest], negative, n, after, _, point) if b.is_digit() then
-  parse_digits(rest, negative, n * 10 + (b.to_nat() - '0'), after + point.to_nat(), True, point)
-parse_digits(['.', *rest], negative, n, after, seen, False) -> parse_digits(rest, negative, n, after, seen, True)
-parse_digits(['e', *rest], negative, n, after, True, _) -> parse_exponent(rest, negative, n, after)
-parse_digits(['E', *rest], negative, n, after, True, _) -> parse_exponent(rest, negative, n, after)
-parse_digits([], negative, n, after, True, _) -> Ok(raised(negative, n, after, 0))
+parse_digits([b, *rest], negative, n, mark, _, point) if n < word_digits & b.is_digit() then
+  parse_digits(rest, negative, n * 10 + (b.to_nat() - '0'), mark, True, point)
+parse_digits(['.', *rest], negative, n, _, seen, False) -> parse_digits(rest, negative, n, rest.len(), seen, True)
+parse_digits(bytes, negative, n, mark, True, point) -> parse_long_digits(bytes, negative, n, mark, point)
 parse_digits(_, _, _, _, _, _) -> Err(Malformed)
+
+# `10^18`, below which one more digit fits 64 bits.
+word_digits : Nat
+word_digits = 1000000000000000000
+
+parse_long_digits : (List(U8), Bool, Nat, Nat, Bool) -> Result(Spelled, [Malformed])
+parse_long_digits([b, *rest], negative, n, mark, point) if b.is_digit() then
+  parse_long_digits(rest, negative, n * 10 + (b.to_nat() - '0'), mark, point)
+parse_long_digits(['.', *rest], negative, n, _, False) -> parse_long_digits(rest, negative, n, rest.len(), True)
+parse_long_digits(bytes, negative, n, mark, _) -> parse_scale(bytes, negative, n, mark - bytes.len())
+
+parse_scale : (List(U8), Bool, Nat, Nat) -> Result(Spelled, [Malformed])
+parse_scale(['e', *rest], negative, n, after) -> parse_exponent(rest, negative, n, after)
+parse_scale(['E', *rest], negative, n, after) -> parse_exponent(rest, negative, n, after)
+parse_scale([], negative, n, after) -> Ok(raised(negative, n, after, 0))
+parse_scale(_, _, _, _) -> Err(Malformed)
 
 parse_exponent : (List(U8), Bool, Nat, Nat) -> Result(Spelled, [Malformed])
 parse_exponent(['-', *rest], negative, n, after) -> parse_exponent_digits(rest, negative, n, after, True, 0, False)
