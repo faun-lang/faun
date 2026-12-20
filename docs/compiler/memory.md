@@ -180,7 +180,10 @@ Four more rules make a count of one more common:
   long as the one it reads, as `map` does, replaces each element where it
   lies. It counts the elements left, and machine IR reads the place it
   writes at from the count of rounds done, so the walk carries one counter
-  and never tests that the place is inside the list.
+  and never tests that the place is inside the list. A walk whose buffer
+  may be shared on entry copies it once there, and only where one of its
+  writes relies on that: a walk that only reads its buffer, as reading a
+  line from the unread input does, keeps the buffer it was passed.
 - **A replaced element is written only where it changes.** A field read
   from the element it replaces, with nothing written to the list since, is
   already there, in place or in the copy a shared list gets. A word of only
