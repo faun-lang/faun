@@ -8,6 +8,7 @@ mod guarded;
 mod interval;
 mod lookup;
 mod prepend;
+mod spans;
 
 mod arithmetic;
 
@@ -34,6 +35,24 @@ const LOW_DEPTH: u8 = 32;
 
 #[must_use]
 pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program {
+    simplified(source, optimization).0
+}
+
+/// Simplify, and again where that wrote a float's order as thresholds on
+/// its pattern: a clamp between two of them bounds what later tests read,
+/// which only a pass reading the thresholds can decide.
+#[must_use]
+pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> Program {
+    let (program, ordered) = simplified(source, optimization);
+    if ordered {
+        simplified(&super::prune(&program), optimization).0
+    } else {
+        program
+    }
+}
+
+/// The program simplified, and whether a float's order was rewritten.
+fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
     let lowered_for = match optimization {
         Optimization::Lowered { word_bits } => Some(word_bits),
         _ => None,
@@ -67,8 +86,10 @@ pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program 
         implied,
         small: vec![None; source.values_count()],
         sums: vec![None; source.values_count()],
+        ordered: false,
     };
-    rewrite::rebuild(source, &mut pass)
+    let program = rewrite::rebuild(source, &mut pass);
+    (program, pass.ordered)
 }
 
 struct Simplify<'a> {
@@ -100,6 +121,8 @@ struct Simplify<'a> {
     small: Vec<Option<ValueId>>,
     /// Each natural this pass wrote as a natural plus a bounded number.
     sums: Vec<Option<arithmetic::NaturalSum>>,
+    /// Whether this pass rewrote a float's order.
+    ordered: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -177,6 +200,7 @@ impl rewrite::Pass for Simplify<'_> {
             } = op
             && let Some(replacement) = self.wrote.float_order(rebuild, b, relation, [left, right])
         {
+            self.ordered = true;
             rebuild.stands_for(results[0], replacement);
             return true;
         }
@@ -185,7 +209,19 @@ impl rewrite::Pass for Simplify<'_> {
             && matches!(op, Op::If { .. })
             && let Some(replacement) = self.wrote.float_choice(rebuild, b, order)
         {
+            self.ordered = true;
             rebuild.stands_for(order, replacement);
+            return true;
+        }
+        if let Op::Compare {
+            relation,
+            left,
+            right,
+        } = op
+            && let Some(result) = self.decided(rebuild.source(), relation, left, right)
+        {
+            self.folded[results[0].index()] = Some(result);
+            rebuild.stands_for(results[0], b.constant(Class::Word, result));
             return true;
         }
         if let Op::Compare { .. } = op
