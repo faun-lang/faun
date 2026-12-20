@@ -420,6 +420,14 @@ chain or because no other join is left. Then every chain is written by it:
 instructions. On wasm32 the frame is in linear memory and each chain pays
 for its own, so there only a chain of eight or more is written so.
 
+The first piece is left to the join where it might grow in place, as a
+text carried round a loop does, appended to in place each time where
+copying it would make the loop quadratic. A literal, a piece needed again
+in the chain, or one borrowed from a holder that outlives it, such as a
+field of an element of a list being walked, is copied either way, so its
+chain is written in one buffer: `save-load`'s lines start with a player's
+name, and run a fifth fewer instructions written so.
+
 ### Why not a standard-library `extend_from`?
 
 Rust's `extend_from_within` appends a run of a vector to itself in place.

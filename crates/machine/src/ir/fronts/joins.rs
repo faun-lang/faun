@@ -1,9 +1,11 @@
 //! Adjacent joins whose intermediate byte slices have no other reader.
 
+use std::cell::OnceCell;
 use std::num::NonZeroU64;
 
 use rustc_hash::FxHashMap as HashMap;
 
+use super::super::ownership::{self, Unclaimed};
 use super::super::rewrite::Rebuild;
 use super::super::{
     Binary, BufferSlice, Builder, Class, Effects, FunctionId, Known, KnownLeaves, Op, Program,
@@ -35,8 +37,16 @@ impl Joins {
         word_bits: u16,
     ) -> Self {
         let mut joins = Self::default();
+        let fixed = Fixed::new(source);
         for (region, _) in source.regions.iter_enumerated() {
-            joins.region(source, uses, region, sequence_limit, word_bits == 64);
+            joins.region(
+                source,
+                uses,
+                &fixed,
+                region,
+                sequence_limit,
+                word_bits == 64,
+            );
         }
         joins.keep_profitable(source, word_bits);
         joins
@@ -247,6 +257,7 @@ impl Joins {
         &mut self,
         source: &Program,
         uses: &[usize],
+        fixed: &Fixed<'_>,
         region: RegionId,
         sequence_limit: Option<u64>,
         decimal_words: bool,
@@ -282,7 +293,7 @@ impl Joins {
                     self.short.insert(part.buffer, short);
                 }
             }
-            if scan.needs_destination(&joined.parts) {
+            if scan.needs_destination(&joined.parts, fixed) {
                 self.record(&scan, end, joined, sequence_limit);
             }
         }
@@ -737,13 +748,15 @@ impl<'a> Scan<'a> {
         sum.then_some(join)
     }
 
-    // A literal or a buffer needed again in this tree cannot grow in
-    // place. Otherwise leave the first operand available to the join,
+    // A literal, a buffer needed again in this tree or one something else
+    // holds cannot grow in place, so it is copied whichever way the chain
+    // is written. Otherwise leave the first operand available to the join,
     // especially when it carries an accumulator around a loop.
-    fn needs_destination(&self, parts: &[BufferSlice]) -> bool {
+    fn needs_destination(&self, parts: &[BufferSlice], fixed: &Fixed<'_>) -> bool {
         let first = parts[0].buffer;
         (matches!(self.wrote.get(&first), Some(Op::Known(_)))
-            || parts[1..].iter().any(|part| part.buffer == first))
+            || parts[1..].iter().any(|part| part.buffer == first)
+            || fixed.holds(first))
             && parts.iter().any(|part| {
                 matches!(self.wrote.get(&part.buffer), Some(Op::Known(_)))
                     && self.number(part.len).is_some_and(|n| n > 0)
@@ -834,6 +847,33 @@ impl<'a> Scan<'a> {
                 sum.checked_add(maximum)
             })
             .and_then(NonZeroU64::new)
+    }
+}
+
+/// Which buffers no join could grow where they lie: those laid out before
+/// the program runs, and those borrowed from a holder that outlives them.
+/// Found for the whole program the first time a chain asks.
+struct Fixed<'a> {
+    source: &'a Program,
+    unclaimed: OnceCell<Unclaimed>,
+}
+
+impl<'a> Fixed<'a> {
+    const fn new(source: &'a Program) -> Self {
+        Self {
+            source,
+            unclaimed: OnceCell::new(),
+        }
+    }
+
+    fn holds(&self, buffer: ValueId) -> bool {
+        let unclaimed = self.unclaimed.get_or_init(|| {
+            let owned = ownership::owned_parameters(self.source);
+            let borrows = ownership::Borrows::of(self.source, &owned);
+            let immortal = super::super::legalize::immortal(self.source);
+            Unclaimed::of(self.source, &owned, &borrows, immortal)
+        });
+        unclaimed.is_borrowed(buffer) || unclaimed.is_immortal(buffer)
     }
 }
 
