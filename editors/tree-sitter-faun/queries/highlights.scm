@@ -201,9 +201,3 @@
     "}"
   ] @punctuation.special)
 
-(width
-  [
-    ":"
-    "<"
-    ">"
-  ] @punctuation.special)

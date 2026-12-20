@@ -489,7 +489,7 @@ expect 0x10 == 16 & 0b101 == 5 & 2.0e3 > 1.5 & 'a' == 97 & '\n' == 10
 Strings and splices
 ========================================
 
-expect "a\t${x:<12}$${y}" == "${f(x).a:>3}"
+expect "a\t${x}$${y}" == "${f(x).a}"
 
 ---
 
@@ -500,9 +500,7 @@ expect "a\t${x:<12}$${y}" == "${f(x).a:>3}"
         (string_content)
         (escape_sequence)
         (interpolation
-          (identifier)
-          (width
-            (number)))
+          (identifier))
         (string_content)
         (interpolation
           (identifier)))
@@ -513,9 +511,7 @@ expect "a\t${x:<12}$${y}" == "${f(x).a:>3}"
               (identifier)
               (arguments
                 (identifier)))
-            (identifier))
-          (width
-            (number)))))))
+            (identifier)))))))
 
 ========================================
 Effects

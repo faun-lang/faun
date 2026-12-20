@@ -156,7 +156,7 @@ atom              = TYPE
                   | "_"
                   | NAME
                   | EFFECT
-                  | STR_START { STR_TEXT | SPLICE_START expr [ width ] SPLICE_END } STR_END
+                  | STR_START { STR_TEXT | SPLICE_START expr SPLICE_END } STR_END
                   | "[" [ elements ] "]"
                   | "{" [ fields ] "}" ;
 exprs             = expr [ "," [ exprs ] ] ;
@@ -210,4 +210,3 @@ rest              = "*" [ expr ] ;
 (* A range's end may be negated, or `_` to leave that side open. Its start
    is negated as an operand is, `-3..5`, and the parser holds the `-` to it. *)
 range-end         = NUMBER | CHAR | "_" | "-" ( NUMBER | CHAR ) ;
-width             = ":" ( "<" | ">" ) NUMBER ;

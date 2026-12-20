@@ -123,7 +123,7 @@ impl ClauseResolver<'_> {
                                 .as_bytes()
                                 .to_vec(),
                         )),
-                        s::StringPart::Splice(spliced, width) => {
+                        s::StringPart::Splice(spliced) => {
                             let value = self.expr(spliced)?;
                             let expression = &tree[spliced];
                             let inspect = self.symbols.intern("inspect");
@@ -137,32 +137,7 @@ impl ClauseResolver<'_> {
                                 ),
                             );
                             self.sites.splice(text.site);
-                            let Some(width) = width else {
-                                return Ok(h::StringPart::Splice(text));
-                            };
-                            // Lower right-aligned splices such as `${value:>7}`
-                            // through `pad_start`.
-                            let pad = self.symbols.intern(match width.align {
-                                s::Align::Left => "pad_end",
-                                s::Align::Right => "pad_start",
-                            });
-                            let columns = self.sites.expr(
-                                width.columns.span,
-                                h::ExprKind::Number(
-                                    literal::magnitude(width.columns, self.source)
-                                        .expect("literals were validated while parsing"),
-                                ),
-                            );
-                            let padded = self.sites.expr(
-                                expression.span,
-                                h::ExprKind::Method(
-                                    Box::new(text),
-                                    pad,
-                                    width.columns.span,
-                                    vec![columns],
-                                ),
-                            );
-                            Ok(h::StringPart::Splice(padded))
+                            Ok(h::StringPart::Splice(text))
                         }
                     })
                     .collect::<Result<_, PassError>>()?,

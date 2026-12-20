@@ -517,12 +517,8 @@ module.exports = grammar({
       token.immediate(prec(1, '${')),
       $._splice_content,
       $._expression,
-      optional($.width),
       '}',
     ),
-
-    // A splice's width: `<` keeps its text left, `>` right.
-    width: $ => seq(':', choice('<', '>'), $.number),
 
     // Tokens.
 

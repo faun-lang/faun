@@ -891,7 +891,7 @@ impl Tree {
             | ExprKind::Range { .. } => Ok(()),
             ExprKind::String(parts) => self[parts].iter().try_for_each(|part| match *part {
                 StringPart::Text(_) => Ok(()),
-                StringPart::Splice(inner, _) => visit(inner),
+                StringPart::Splice(inner) => visit(inner),
             }),
             ExprKind::List(elements, rest) => self[elements]
                 .iter()
@@ -1233,21 +1233,7 @@ pub enum StringPart {
     /// Escapes are not decoded, so parsing a large source does not allocate
     /// a second copy of every string.
     Text(Span),
-    Splice(ExprId, Option<Width>),
-}
-
-/// A splice's `:<12` or `:>7` pads its text with spaces to at least
-/// `columns` characters, on the side opposite `align`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Width {
-    pub align: Align,
-    pub columns: Numeral,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Align {
-    Left,
-    Right,
+    Splice(ExprId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

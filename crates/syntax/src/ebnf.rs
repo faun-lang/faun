@@ -718,16 +718,13 @@ fn grammar_matches_parser_on_commas() {
     clippy::literal_string_with_formatting_args,
     reason = "the strings are Faun's splices, not Rust's"
 )]
-fn grammar_matches_parser_on_splice_widths() {
+fn grammar_matches_parser_on_splices() {
     let grammar = Grammar::read(GRAMMAR);
-    let read = "f(x) -> \"${x:<12}${x + 1:>7}${'a':>0x10}${g(|y| y)}\"\n";
+    let read = "f(x) -> \"${x}${x + 1}${x.inspect().pad_start(7)}${g(|y| y)}\"\n";
     assert!(parse_with_both(&grammar, read, read), "{read} is read");
     for rejected in [
-        "f(x) -> \"${x:12}\"\n",
-        "f(x) -> \"${x:>w}\"\n",
-        "f(x) -> \"${x:>}\"\n",
-        "f(x) -> \"${x:^9}\"\n",
-        "f(x) -> \"${x:>'a'}\"\n",
+        "f(x) -> \"${x:<12}\"\n",
+        "f(x) -> \"${x:>7}\"\n",
         "f(x) -> \"${\"a\"}\"\n",
         "f(x) -> \"${{a: x}}\"\n",
         "f(x) -> \"${x # y}\"\n",
@@ -1001,9 +998,9 @@ fn grammar_is_no_larger_than_pinned() {
     let count = |word: &str| words.iter().filter(|&&found| found == word).count();
     let productions = count(";");
     let alternatives = productions + count("|");
-    assert!(productions <= 60, "{productions} productions: {INVARIANT}");
+    assert!(productions <= 59, "{productions} productions: {INVARIANT}");
     assert!(
-        alternatives <= 150,
+        alternatives <= 148,
         "{alternatives} alternatives: {INVARIANT}"
     );
 }
@@ -1025,7 +1022,7 @@ fn tree_sitter_declares_one_conflict() {
     let rules = tree_sitter_section("rules")
         .filter(|line| line.starts_with("    \"") && line.ends_with(": {"))
         .count();
-    assert!(rules <= 83, "{rules} tree-sitter rules: {INVARIANT}");
+    assert!(rules <= 82, "{rules} tree-sitter rules: {INVARIANT}");
     assert!(rules > 40, "the rules of `grammar.json` are found");
 }
 
