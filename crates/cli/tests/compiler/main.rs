@@ -16,6 +16,7 @@ mod float_magnitudes;
 mod grown_lists;
 mod hoisted;
 mod in_place;
+mod integral_floats;
 mod language;
 mod modular_powers;
 mod narrowed_branches;

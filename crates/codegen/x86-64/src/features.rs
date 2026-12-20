@@ -50,6 +50,11 @@ impl Level {
     }
 
     #[must_use]
+    pub const fn has_sse4_1(self) -> bool {
+        !matches!(self, Self::V1)
+    }
+
+    #[must_use]
     pub const fn has_fma(self) -> bool {
         matches!(self, Self::V3 | Self::V4)
     }
