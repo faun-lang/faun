@@ -557,9 +557,26 @@ fn loop_regions(source: &Program, body: RegionId) -> Vec<RegionId> {
 }
 
 /// Which parameters of a loop some iteration passes on unchanged, by
-/// position. One that every iteration replaces stays out of the block,
-/// where it would be written and read back on each of them.
+/// position: as itself, or as what a branch answers where one of its arms
+/// answers it. One that every iteration replaces stays out of the block,
+/// where it would be written and read back on each of them. One that an
+/// arm passes on stays in it, so that arm writes nothing.
 fn kept_somewhere(source: &Program, regions: &[RegionId], params: &[ValueId]) -> Vec<bool> {
+    let mut answers = HashMap::new();
+    for &region in regions {
+        for (op, results) in source.walk(region) {
+            if let Op::If {
+                then_region,
+                else_region,
+                ..
+            } = *op
+            {
+                for (k, &result) in results.iter().enumerate() {
+                    answers.insert(result, ([then_region, else_region], k));
+                }
+            }
+        }
+    }
     let mut kept = vec![false; params.len()];
     for &region in regions {
         if let Some(Terminator {
@@ -568,11 +585,40 @@ fn kept_somewhere(source: &Program, regions: &[RegionId], params: &[ValueId]) ->
         }) = source.region(region).terminator
         {
             for (at, (&arg, &param)) in source.values(values).iter().zip(params).enumerate() {
-                kept[at] |= arg == param;
+                kept[at] |= passes_on(source, &answers, arg, param, PASSING_DEPTH);
             }
         }
     }
     kept
+}
+
+/// How many branches deep a parameter passed on is followed.
+const PASSING_DEPTH: usize = 4;
+
+/// Whether `value` is `param`, or what a branch answers where an arm of it
+/// answers `param`, through `depth` branches.
+fn passes_on(
+    source: &Program,
+    answers: &HashMap<ValueId, ([RegionId; 2], usize)>,
+    value: ValueId,
+    param: ValueId,
+    depth: usize,
+) -> bool {
+    if value == param {
+        return true;
+    }
+    let Some(&(arms, k)) = answers.get(&value).filter(|_| depth > 0) else {
+        return false;
+    };
+    arms.into_iter().any(|arm| {
+        source.region(arm).terminator.is_some_and(|exit| {
+            exit.exit == Exit::Yield
+                && source
+                    .values(exit.values)
+                    .get(k)
+                    .is_some_and(|&answer| passes_on(source, answers, answer, param, depth - 1))
+        })
+    })
 }
 
 fn calls(source: &Program, body: Option<RegionId>) -> Vec<FunctionId> {
