@@ -276,13 +276,15 @@ probed(index, slots, digest, key) -> (
 
 # A quarter of the index at least is free, so a walk reaches a free place.
 # A place xor the tag is a position plus one exactly where the place names a
-# slot under the same tag, so one less is below the mask only there.
+# slot under the same tag, so one less is below the mask only there. Masked,
+# it converts to a small natural, which the 6502 handles far faster.
 probed_from : (List(U64), U64, U64, U64, List(Slot(k, v)), k) -> Probe where Equatable(k)
 probed_from(index, mask, at, tag, slots, key) -> (
   entry = index.get(at.to_nat()).ok_or(0)
   if entry == 0 return Vacant(at.to_nat())
-  position = (entry ^ tag) - 1
-  if position < mask & holds(slots.get(position.to_nat()).ok_or(Removed), key) return Found(at.to_nat(), position.to_nat())
+  candidate = (entry ^ tag) - 1
+  position = (candidate & mask).to_nat()
+  if candidate < mask & holds(slots.get(position).ok_or(Removed), key) return Found(at.to_nat(), position)
   probed_from(index, mask, (at + 1) & mask, tag, slots, key)
 )
 
