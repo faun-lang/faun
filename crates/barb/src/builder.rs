@@ -43,16 +43,6 @@ impl Builder<'_> {
         builder.scope(arity, build)
     }
 
-    /// Build what source wrote at `line` of `file`: each expression `build`
-    /// emits is at that line, except what it builds at a line of its own.
-    pub fn at<T>(&mut self, file: &str, line: usize, build: impl FnOnce(&mut Self) -> T) -> T {
-        let line = self.program.line(file, line);
-        let outer = self.program.terms.write_at(Some(line));
-        let result = build(self);
-        self.program.terms.resume(outer);
-        result
-    }
-
     /// Save an optional source location for the expression just emitted.
     pub fn note_expression(&mut self, function: FnId, value: Atom, file: &str, line: usize) {
         if self.level.checked_sub(1).map(Local) == Some(value.0)
