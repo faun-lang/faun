@@ -1109,7 +1109,10 @@ impl Fusion<'_> {
         {
             let level = base + at;
             let expr = self.program.expr(binding);
-            let written = scope.bindings.len();
+            let outer = self
+                .program
+                .terms
+                .write_at(self.program.terms.line(binding));
             if let Some((source, reader, taken)) = pending
                 && reader == at
             {
@@ -1124,7 +1127,7 @@ impl Fusion<'_> {
                     &call,
                     taken,
                 );
-                copy::inherit(self.program, scope, written, binding);
+                self.program.terms.resume(outer);
                 locals.atoms.push(result);
                 locals.types.push(self.program.function(callee).result);
                 pending = None;
@@ -1174,6 +1177,7 @@ impl Fusion<'_> {
                     locals
                         .types
                         .push(typed(self.program, binding, &locals.types));
+                    self.program.terms.resume(outer);
                     continue;
                 }
                 let mut rebuilt = Vec::new();
@@ -1218,7 +1222,7 @@ impl Fusion<'_> {
                     ty,
                 }
             };
-            copy::inherit(self.program, scope, written, binding);
+            self.program.terms.resume(outer);
             locals.atoms.push(value.atom);
             locals.types.push(value.ty);
         }
