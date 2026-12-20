@@ -536,18 +536,19 @@ impl Placing<'_> {
             {
                 vec![value]
             }
-            Op::Call { function, args, .. } => source
-                .values(args)
-                .iter()
-                .zip(ownership::taken(&self.owned, function))
-                .filter(|&(_, &owns)| owns)
-                .map(|(&old, _)| old)
-                .collect(),
+            Op::Call { function, args, .. } => self.owned_arguments(function, source.values(args)),
             _ => Vec::new(),
         };
         for old in taken {
             self.take(b, scopes, live, at, old);
         }
+    }
+
+    /// The `args` of a call to `function` that it owns.
+    fn owned_arguments(&self, function: FunctionId, args: &[ValueId]) -> Vec<ValueId> {
+        let owned = ownership::taken(&self.owned, function);
+        let owned = args.iter().zip(owned).filter(|&(_, &owns)| owns);
+        owned.map(|(&old, _)| old).collect()
     }
 
     /// Each arm takes ownership of values whose last use is the branch.
