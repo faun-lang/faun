@@ -1249,23 +1249,35 @@ impl Pass<'_> {
     fn repeat(
         &self,
         b: &mut Builder,
+        result: ValueId,
         count: ValueId,
         fields: &[ValueId],
         zero: bool,
-        (shape, form): (ShapeId, super::ListForm),
+        shape: ShapeId,
     ) -> ValueId {
-        let allocate = self
-            .cells
-            .as_ref()
-            .expect("cell helpers were requested")
-            .allocate;
+        let form = self.list_form(result);
         let packed = self.shapes.packed(shape);
         assert!(
             packed.size == 1 || zero,
             "lowering repeats only an element of one byte, or zero"
         );
         let stride = b.constant(Class::Word, packed.size);
-        let fresh = sequence::allocate(b, allocate, stride, count, self.word_bytes);
+        let fresh = if packed.managed().next().is_some() {
+            // Zeros are naturals holding no claims, so every slot is
+            // counted from the start, as after that many pushes.
+            let element = self.element(result, shape);
+            self.sequences
+                .as_ref()
+                .expect("buffer helpers")
+                .counted_room(b, element, count)
+        } else {
+            let allocate = self
+                .cells
+                .as_ref()
+                .expect("cell helpers were requested")
+                .allocate;
+            sequence::allocate(b, allocate, stride, count, self.word_bytes)
+        };
         let start = b.constant(Class::Word, 0);
         let first = form.read(b, fresh, packed, start, self.shapes.header.word_bits());
         let (bytes, byte) = if packed.size == 1 {
@@ -2246,7 +2258,7 @@ impl Pass<'_> {
                 let zero = operands[1..]
                     .iter()
                     .all(|&field| self.source.constant_value(field) == Some(0));
-                self.repeat(b, count, &fields, zero, (shape, self.list_form(results[0])))
+                self.repeat(b, results[0], count, &fields, zero, shape)
             }
             Op::BufferRoom { count, shape } => self.empty_buffer(b, results[0], count, shape),
             Op::BufferAt {
