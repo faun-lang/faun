@@ -620,6 +620,14 @@ impl Rewrite<'_> {
     }
 
     fn expr(&mut self, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
+        let line = self.program.terms.line(id);
+        let outer = self.program.terms.write_at(line);
+        let value = self.located(id, locals, scope);
+        self.program.terms.resume(outer);
+        value
+    }
+
+    fn located(&mut self, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
         let expr = match self.program.expr(id) {
             Expr::Atom(a) => return locals[a.0.index()],
             value @ Expr::Static(..) => value,

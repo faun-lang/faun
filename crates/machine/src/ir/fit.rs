@@ -140,7 +140,7 @@ fn zero_arguments(source: &Program, budget: Budget) -> Vec<Vec<usize>> {
     }
     let mut called = vec![false; omitted.len()];
     for op in &source.ops {
-        if let Op::Call { function, args } = *op {
+        if let Op::Call { function, args, .. } = *op {
             called[function.index()] = true;
             let values = source.values(args);
             omitted[function.index()]
@@ -247,7 +247,7 @@ impl rewrite::Pass for Fit {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         let limit = self.budget.transfers;
         let fresh = match op {
-            Op::Call { function, args }
+            Op::Call { function, args, .. }
                 if rebuild.source().function(function).external().is_none() =>
             {
                 let args = rebuild.args(args);

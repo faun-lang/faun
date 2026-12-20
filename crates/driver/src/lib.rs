@@ -141,13 +141,52 @@ mod tests {
         let line = sites
             .iter()
             .find_map(|(name, file, line)| {
-                (name == "Regex.derive" && file == "regex.fn").then_some(*line)
+                (name == "Regex.derive" && Path::new(file) == regex().canonicalize().unwrap())
+                    .then_some(*line)
             })
             .unwrap_or_else(|| panic!("no site for Regex.derive in {sites:?}"));
         let source = std::fs::read_to_string(regex()).unwrap();
         let before = usize::try_from(line - 1).unwrap();
         let defined = source.lines().nth(before).unwrap();
         assert!(defined.trim_start().starts_with("derive("), "{defined}");
+    }
+
+    /// The line of each call of `Regex.derive` that source wrote in the
+    /// example.
+    fn derive_lines(platform: &Platform) -> Vec<u32> {
+        let program = faun_frontend::lower_to_barb(&regex(), platform).unwrap();
+        let routines = Routines::builtin();
+        let optimized = faun_machine::optimize(program, &routines);
+        let machine = faun_machine::lower_to_machine_ir(&optimized, &routines).unwrap();
+        let example = regex().canonicalize().unwrap();
+        let bodies = machine.functions().iter().filter_map(ir::Function::body);
+        bodies
+            .flat_map(|body| machine.every(body))
+            .filter_map(|op| match *op {
+                ir::Op::Call { function, at, .. } => {
+                    let site = at.site()?;
+                    let derive = machine.name(machine.function(function).name) == "Regex.derive";
+                    let here = Path::new(machine.name(site.file)) == example;
+                    (derive && here).then_some(site.line)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn machine_calls_keep_the_lines_barb_recorded() {
+        let platform = Platform::new("x86_64-linux");
+        assert_eq!(derive_lines(&platform), []);
+
+        let lines = derive_lines(&platform.with_source_locations());
+        assert!(!lines.is_empty());
+        let source = std::fs::read_to_string(regex()).unwrap();
+        for line in lines {
+            let before = usize::try_from(line - 1).unwrap();
+            let written = source.lines().nth(before).unwrap();
+            assert!(written.contains("derive("), "{line}: {written}");
+        }
     }
 
     #[test]

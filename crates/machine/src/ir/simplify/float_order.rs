@@ -193,7 +193,7 @@ impl Wrote<'_> {
         source: &'a Program,
         value: ValueId,
     ) -> (ValueId, Option<Arguments<'a>>) {
-        if let Some(Op::Call { function, args }) = self.op(value)
+        if let Some(Op::Call { function, args, .. }) = self.op(value)
             && let f = source.function(function)
             && f.contract.effects == Effects::Inert
             && let Some(body) = f.body()

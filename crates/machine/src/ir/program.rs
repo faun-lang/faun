@@ -57,6 +57,9 @@ pub struct Program {
     /// Where the allocator keeps its blocks, for a test to read after a run.
     pub(super) kept_heap: Option<super::natural::KeptHeap>,
     pub(super) census: Option<FunctionId>,
+    /// Where source wrote what is being written now: the line of each call
+    /// written meanwhile.
+    pub(super) writing: Option<super::Site>,
 }
 
 /// What each cell and buffer type holds. Rebuilt programs share the table
@@ -779,8 +782,12 @@ impl Program {
 
     /// Record where source defines `function`.
     pub fn note_site(&mut self, function: FunctionId, file: &str, line: u32) {
+        self.functions[function].site = Some(self.site(file, line));
+    }
+
+    pub(super) fn site(&mut self, file: &str, line: u32) -> super::Site {
         let file = self.symbol(file);
-        self.functions[function].site = Some(super::Site { file, line });
+        super::Site { file, line }
     }
 
     /// Unused calls of this function may be removed.
@@ -962,6 +969,19 @@ impl Program {
     fn mint_value(&mut self, class: Class) -> ValueId {
         self.convertible.push(None);
         self.classes.push(class)
+    }
+
+    /// Write what follows for what source wrote at `line`, or where that is
+    /// unknown, for whatever was being written. Returns what to pass
+    /// [`Self::resume`] afterwards.
+    pub(super) fn write_at(&mut self, line: Option<super::Site>) -> Option<super::Site> {
+        let outer = self.writing;
+        self.writing = line.or(outer);
+        outer
+    }
+
+    pub(super) const fn resume(&mut self, outer: Option<super::Site>) {
+        self.writing = outer;
     }
 
     pub(super) fn mint_one(&mut self, class: Class) -> MintedValue {

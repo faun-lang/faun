@@ -339,7 +339,7 @@ impl Prune {
         op: Op,
         results: &[ValueId],
     ) -> bool {
-        let Op::Call { function, args } = op else {
+        let Op::Call { function, args, .. } = op else {
             return false;
         };
         if self.forward(rebuild, function, args, results).is_some() {

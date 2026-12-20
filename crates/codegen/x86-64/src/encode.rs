@@ -8,12 +8,15 @@ use super::machine::{
     MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection, ShiftDirection, SlotOffset,
     StringMove,
 };
-use super::{Code, Reloc};
+use super::{Call, Code, Reloc};
 use barb::index::Range;
 use faun_machine::targets::code::{self, BranchWidth, Layout};
 
 /// VEX's code for the legacy prefix 0x66.
 const OPERAND_SIZE: u8 = 1;
+
+/// The bytes of a call of a label: an opcode and four of distance.
+const CALL_LEN: usize = 5;
 
 /// Encode instructions starting on a cache line.
 #[must_use]
@@ -36,6 +39,7 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
     let mut positions = Vec::with_capacity(program.instructions().len() + 1);
     let mut branches = Vec::new();
     let mut data_references = Vec::new();
+    let mut written = Vec::new();
 
     for inst in program.instructions() {
         positions.push(asm.here());
@@ -278,9 +282,12 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
                 let rip = asm.lea_rip(dst);
                 data_references.push((rip, data));
             }
-            Inst::Call { target } => {
+            Inst::Call { target, at } => {
                 let hole = asm.call();
                 branches.push((hole, target));
+                if let Some(site) = at.site() {
+                    written.push((positions.len() - 1, site));
+                }
             }
             Inst::CallRegister { target } => asm.call_register(target),
             Inst::Return => asm.fixed(&[0xC3]),
@@ -313,10 +320,22 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
             data,
         })
         .collect();
+    let calls = written
+        .into_iter()
+        .map(|(at, site)| {
+            let from = raw_positions[positions[at]];
+            Call {
+                from,
+                to: from + CALL_LEN,
+                site,
+            }
+        })
+        .collect();
     Code {
         bytes,
         relocs,
         functions,
+        calls,
         data_alignment: program.constants().alignment(),
     }
 }
@@ -1684,6 +1703,26 @@ mod tests {
         let mut instructions = Assembler::default();
         build(&mut instructions);
         encode(&instructions.finish().unwrap()).bytes
+    }
+
+    #[test]
+    fn a_call_source_wrote_is_named_with_its_bytes_and_its_line() {
+        let (mut program, main) = faun_machine::ir::Program::new("main");
+        program.note_site(main, "main.fn", 7);
+        let line = faun_machine::ir::Line::at(program.function(main).site);
+        let mut instructions = Assembler::default();
+        let callee = instructions.label();
+        instructions.call(callee);
+        instructions.call_at(callee, line);
+        instructions.bind(callee);
+        instructions.ret();
+        let code = encode(&instructions.finish().unwrap());
+
+        let [call] = code.calls[..] else {
+            panic!("one call has a line: {:?}", code.calls);
+        };
+        assert_eq!((call.from, call.to, call.site.line), (5, 10, 7));
+        assert_eq!(code.bytes[..11], [0xE8, 5, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xC3]);
     }
 
     #[test]

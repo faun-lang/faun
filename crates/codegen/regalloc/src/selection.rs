@@ -17,7 +17,7 @@ pub use select::{Machine, Selected, Selection, Selector, owner_of, select, sourc
 
 use barb::index::{Pool, Range};
 use faun_machine::ir::natural::Run;
-use faun_machine::ir::{DataId, Direction, FunctionId, Offset, Width};
+use faun_machine::ir::{DataId, Direction, FunctionId, Line, Offset, Width};
 
 use crate::FunctionId as Owner;
 use crate::registers::{BlockId, InstId, OperandSpec, Rounds, Terminator, VReg};
@@ -136,6 +136,8 @@ pub struct Callee {
     /// arguments and the room any function it becomes takes, then its
     /// stack results.
     pub area: u32,
+    /// Where source wrote the call.
+    pub at: Line,
 }
 
 /// What of its caller's frame a call passes.
@@ -151,11 +153,12 @@ impl Callee {
     /// A call of `function` that lends nothing and passes and returns all
     /// it does in registers.
     #[must_use]
-    pub const fn new(function: FunctionId) -> Self {
+    pub fn new(function: FunctionId) -> Self {
         Self {
             function,
             lends: Lends::Nothing,
             area: 0,
+            at: Line::default(),
         }
     }
 }

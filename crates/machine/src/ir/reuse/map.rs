@@ -56,7 +56,7 @@ fn keep_empty_entries(source: &Program, maps: &mut HashMap<FunctionId, Map>) {
         empty.contains(&buffer) && zero.contains(&start) && zero.contains(&len)
     };
     for op in &source.ops {
-        if let Op::Call { function, args } = *op
+        if let Op::Call { function, args, .. } = *op
             && maps.contains_key(&function)
             && !starts_empty(source.values(args))
         {
@@ -123,7 +123,7 @@ impl Map {
                     Op::BufferAppend { shape, .. }
                     | Op::BufferEmpty { shape }
                     | Op::BufferRoom { shape, .. } => shape == self.shape && tree(results[0]),
-                    Op::Call { function, args } => transfers(function, args),
+                    Op::Call { function, args, .. } => transfers(function, args),
                     _ => false,
                 }
             })
@@ -375,7 +375,7 @@ impl<'a> Step<'a> {
                         return None;
                     }
                 }
-                Op::Call { function, args } if id == function && recursive.is_none() => {
+                Op::Call { function, args, .. } if id == function && recursive.is_none() => {
                     recursive = Some(Recursive {
                         args: self.source.values(args),
                         results,

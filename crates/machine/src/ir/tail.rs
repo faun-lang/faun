@@ -186,7 +186,7 @@ impl Finder<'_> {
                     };
                     self.region(body, rounds);
                 }
-                Op::Call { function, args } if last => {
+                Op::Call { function, args, .. } if last => {
                     let returned = match p.function(function).returns {
                         Returns::Never => terminator.is_none(),
                         Returns::Values(_) => ends_with(results),

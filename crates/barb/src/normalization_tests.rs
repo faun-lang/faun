@@ -611,3 +611,120 @@ fn builds_a_bool_whose_arm_would_be_copied() {
     let body = both_hold();
     assert_eq!(body.matches("mul(").count(), 1, "{body}");
 }
+
+/// Where `main` calls `effect` once `helper`, which calls it, is inlined:
+/// `helper` wrote its call at `written`, and `main` calls `helper` at line 9.
+fn inlined_call_line(written: Option<usize>) -> Option<(String, usize)> {
+    let (mut program, nat, _, _) = super::tests::types();
+    let effect = program.declare("effect", &[], nat);
+    let helper = program.declare("helper", &[], nat);
+    program.define(helper, |b, _| {
+        let value = b.call(effect, &[]);
+        if let Some(line) = written {
+            b.note_expression(helper, value, "helper.fn", line);
+        }
+        value
+    });
+    let main = program.declare("main", &[], nat);
+    program.define(main, |b, _| {
+        let value = b.call(helper, &[]);
+        b.note_expression(main, value, "main.fn", 9);
+        value
+    });
+    program.set_entry(main);
+    normalize_with_limits(
+        &mut program,
+        InlineLimits {
+            max_depth: 1,
+            ..Default::default()
+        },
+    );
+    validate(&program).unwrap();
+    let tail = program.function(main).body().unwrap().tail;
+    assert!(matches!(program.expr(tail), Expr::Call(called, _) if called == effect));
+    let (file, line) = program.expression_path(tail)?;
+    Some((file.to_owned(), line))
+}
+
+#[test]
+fn an_inlined_call_keeps_the_line_it_was_written_at() {
+    assert_eq!(
+        inlined_call_line(Some(3)),
+        Some(("helper.fn".to_owned(), 3))
+    );
+}
+
+#[test]
+fn an_inlined_call_written_at_no_line_is_at_its_caller_line() {
+    assert_eq!(inlined_call_line(None), Some(("main.fn".to_owned(), 9)));
+}
+
+/// The line of the one call `main` keeps of two alike, written at the
+/// lines `first` and `second`.
+fn shared_call_line(first: usize, second: usize) -> Option<usize> {
+    let (mut program, nat, _, _) = super::tests::types();
+    let truth = program.declare_type("Bool");
+    program.define_type(
+        truth,
+        &[constructor("False", &[]), constructor("True", &[])],
+    );
+    let yes = program.ctor_at(truth, 1);
+    let both = program.declare_type("Both");
+    program.define_type(both, &[constructor("Both", &[truth, truth])]);
+    let pair = program.ctor_at(both, 0);
+    let ends = program.declare("ends", &[nat], truth);
+    program.define(ends, |b, args| {
+        b.match_(args[0], nat, |b, _, fields| match fields {
+            [] => b.con(yes, &[]),
+            fields => b.call(ends, fields),
+        })
+    });
+    let main = program.declare("main", &[nat], both);
+    program.define(main, |b, args| {
+        let once = b.call(ends, args);
+        b.note_expression(main, once, "main.fn", first);
+        let again = b.call(ends, args);
+        b.note_expression(main, again, "main.fn", second);
+        b.con(pair, &[once, again])
+    });
+    program.set_entry(main);
+    validate(&program).unwrap();
+    super::normalize::simplify(&mut program);
+    validate(&program).unwrap();
+    let body = program.function(main).body().unwrap();
+    let [call] = program.bindings(body.bindings) else {
+        panic!("two calls alike are one");
+    };
+    assert!(matches!(program.expr(*call), Expr::Call(called, _) if called == ends));
+    program.expression_path(*call).map(|(_, line)| line)
+}
+
+/// The second call is never made: the first, at its line, is the one that
+/// runs.
+#[test]
+fn one_call_written_for_two_is_at_the_line_of_the_first() {
+    assert_eq!(shared_call_line(4, 5), Some(4));
+}
+
+/// A definition written whole while an expression is rewritten is no part
+/// of that expression, so that inlined it is at the line of each call.
+#[test]
+fn a_definition_written_while_rewriting_a_line_is_not_at_it() {
+    let (mut program, nat, _, _) = super::tests::types();
+    let effect = program.declare("effect", &[], nat);
+    let main = program.declare("main", &[], nat);
+    program.define(main, |b, _| {
+        let value = b.call(effect, &[]);
+        b.note_expression(main, value, "main.fn", 3);
+        value
+    });
+    let rewritten = program.function(main).body().unwrap().tail;
+    let helper = program.declare("helper", &[], nat);
+    let outer = program.terms.write_at(program.terms.line(rewritten));
+    program.define(helper, |b, _| b.call(effect, &[]));
+    let beside = program.terms.push(Expr::Call(effect, super::Range::EMPTY));
+    program.terms.resume(outer);
+    let written = program.function(helper).body().unwrap().tail;
+    assert_eq!(program.expression_path(written), None);
+    assert_eq!(program.expression_path(beside), Some(("main.fn", 3)));
+}
