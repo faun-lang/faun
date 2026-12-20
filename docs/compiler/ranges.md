@@ -47,6 +47,9 @@ parameters of their own, before ranges are read
   only where `n` is past nought. A remainder of a number below every
   divisor is the number. Contracts on
   external results also give bounds on the fields of the particular call.
+- A walk over a list `w * h` long that divides each position by `w`
+  has a quotient of at most `h` and a remainder below `w`
+  ([why](#why-does-a-lists-length-bound-the-split-of-a-position)).
 - For naturals with `low < high`, the midpoint `(low + high) / 2` is at
   least `low` and below `high`. These are the bounds a binary search needs.
 - The argument reader uses `i < count` to prove `i + 1 <= count`. A subtraction
@@ -273,6 +276,31 @@ taking them costs nothing below Barb. A definition that only passes its
 tuple on is not copied, since no bound comes of it, and neither is one
 whose tuple holds no natural: SHA-256's eight words ran 2.4% slower
 unpacked.
+
+### Why does a list's length bound the split of a position?
+
+An image kept as one list is walked beside its positions, and each
+position is split into a column and a row: `pixels.enumerate()` with
+`(x, y) = (i % n, i / n)`. The position is below the list's length, which
+memory alone bounds, so `x` and `y` were as wide as an address and
+`y / 8 * width` was a natural product. The bilateral grid ran 5.3 times
+C's instructions and runs 3.0.
+
+The walk steps the position up as it steps the list down, so their sum
+never grows. Where every caller passes a list `w * h` long beside `w`,
+with the position starting at `s`, the sum is at most `w * h + s`. Then
+the position divided by `w` is at most `h + s`. Where `w` is zero the
+sum is at most `s`, so a step with more than that left has `w` past
+zero, and its remainder is below `w`. A walk counting down from the
+length, as a map in place does, is bounded the same way.
+
+The length is a product where the list was built so: a walk that appends
+one element for each of `w * h`, which may return the list beside other
+state, or a list as long as another. The extents pass follows that
+through calls and records, and says at each call of such a walk which
+argument is a product and which its factor. The copy of a counted walk
+is called through a definition that chooses it, so the product has to
+cross that call too.
 
 ### Why bound a float by exponent fields?
 

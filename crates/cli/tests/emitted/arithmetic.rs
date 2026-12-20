@@ -1161,6 +1161,74 @@ fn a_countdown_product_bounds_the_quotient_by_its_invariant_factor() {
     }
 }
 
+/// The body of a walk over `cells` beside their positions that splits each
+/// position by `w`: 246 where the quotient may pass 17, and 247 where the
+/// remainder may reach `w`.
+const SPLIT: &str = "|(i, cell)| if i / w <= 17 then (if i % w < w then cell else 247) else 246";
+
+/// How many of each fallback a program keeps.
+fn split_fallbacks(source: &str) -> [usize; 2] {
+    let emitted = Emitted::of(Stage::Target, source);
+    [246, 247].map(|fallback| emitted.count(Pattern::Yield(fallback)))
+}
+
+/// A walk over a list `w * h` long is entered only where `w` is past zero,
+/// and reaches no position whose quotient by `w` is `h` or more. Every
+/// caller must pass such a list.
+#[test]
+fn a_list_as_long_as_a_product_bounds_the_split_of_its_positions() {
+    for (first, second, kept) in [
+        ("w * h", "w * h", 0),
+        ("h * w", "w * h", 0),
+        ("w * h", "(w + 1) * h", 1),
+        ("w * h + 5", "w * h + 5", 1),
+        ("h * 7", "h * 7", 1),
+    ] {
+        let fallbacks = split_fallbacks(&format!(
+            "
+            marks : (List(Nat), Nat) -> List(Nat)
+            marks(cells, w) -> cells.enumerate().map({SPLIT})
+
+            main!(host) -> (
+              args = host.args!()
+              w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+              h = args.len() % 18
+              cells = List.range({first}).map(|i| i % 7)
+              others = List.range({second}).map(|i| i % 5)
+              host.println!(marks(cells, w).inspect())
+              host.println!(marks(others, w).inspect())
+              host.println!(cells.inspect())
+              host.println!(others.inspect())
+              host.exit!(0)
+            )
+            "
+        ));
+        assert_eq!(fallbacks, [kept; 2], "{first}, {second}");
+    }
+}
+
+/// A list returned beside other state is as long as the count it was built
+/// over.
+#[test]
+fn a_list_built_beside_state_keeps_the_product_it_was_counted_over() {
+    for (length, kept) in [("w * h", 0), ("w * h + 5", 1)] {
+        let fallbacks = split_fallbacks(&format!(
+            "
+            main!(host) -> (
+              args = host.args!()
+              w = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3)
+              h = args.len() % 18
+              (_, cells) = List.range({length}).map_accum(1, |state, i| (state * 5 % 7, state + i))
+              host.println!(cells.enumerate().map({SPLIT}).inspect())
+              host.println!(cells.inspect())
+              host.exit!(0)
+            )
+            "
+        ));
+        assert_eq!(fallbacks, [kept; 2], "{length}");
+    }
+}
+
 #[test]
 fn plain_subtraction_needs_ordered_operands_that_fit_the_result() {
     for (guard, operation, high) in [
