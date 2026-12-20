@@ -6,6 +6,7 @@ mod float_order;
 mod float_sign;
 mod guarded;
 mod interval;
+mod lesser;
 mod lookup;
 mod prepend;
 mod spans;
@@ -69,6 +70,7 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
     let implied = guarded::implied(source, &wrote);
     let uses = source.use_counts();
     let spare = spare_differences(source, &wrote, &uses);
+    let lesser = lesser::lesser_differences(source, &wrote);
     let mut pass = Simplify {
         immediate_bits: lowered_for.or(word_bits),
         comparisons: HashMap::default(),
@@ -84,6 +86,7 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
         uses,
         spare,
         implied,
+        lesser,
         small: vec![None; source.values_count()],
         sums: vec![None; source.values_count()],
         ordered: false,
@@ -116,6 +119,9 @@ struct Simplify<'a> {
     /// An enclosing branch can prove a subtraction never saturates. See
     /// [`guarded`].
     implied: guarded::Guarded,
+    /// Each difference that is the lesser of two numbers a branch before
+    /// it answers, by the difference. See [`lesser`].
+    lesser: HashMap<ValueId, ValueId>,
     /// The bounded number each natural is written as a conversion of, where
     /// this pass narrowed it.
     small: Vec<Option<ValueId>>,
@@ -381,7 +387,10 @@ impl rewrite::Pass for Simplify<'_> {
                 op: Binary::Sub,
                 left,
                 right,
-            } => self.offset_difference(rebuild, b, Binary::Sub, left, right, results[0]),
+            } => {
+                self.lesser_difference(rebuild, b, results[0])
+                    || self.offset_difference(rebuild, b, Binary::Sub, left, right, results[0])
+            }
             Op::Binary {
                 op: Binary::Mul,
                 left,
