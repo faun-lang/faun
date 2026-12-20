@@ -734,10 +734,19 @@ pub(super) struct Parameter {
     pub passing: Option<super::contract::Passing>,
 }
 
+/// Where source defines a function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Site {
+    pub file: Symbol,
+    pub line: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     /// Direct machine-IR clients have no Barb proof.
     pub tree_role: Option<barb::TreeRole>,
+    /// Only a function lowered from Barb that recorded source locations has one.
+    pub site: Option<Site>,
     /// Source aliases are resolved before the external declaration is created.
     pub name: Symbol,
     /// Parameters have values only in the root region of a body.

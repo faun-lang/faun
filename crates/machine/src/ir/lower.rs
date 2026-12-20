@@ -132,6 +132,10 @@ fn attach_contracts(
         let Some(id) = callee.lowered_body() else {
             continue;
         };
+        if let Some((file, line)) = program.source_location(source) {
+            let line = u32::try_from(line).expect("a line number in 32 bits");
+            machine.note_site(id, file, line);
+        }
         let function = &mut machine.functions[id];
         function.tree_role = Some(facts.tree_role(source));
         function.contract.numeric = if facts.signed_add(program, source) {

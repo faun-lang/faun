@@ -777,6 +777,12 @@ impl Program {
         self.external_named(name, &params, returns)
     }
 
+    /// Record where source defines `function`.
+    pub fn note_site(&mut self, function: FunctionId, file: &str, line: u32) {
+        let file = self.symbol(file);
+        self.functions[function].site = Some(super::Site { file, line });
+    }
+
     /// Unused calls of this function may be removed.
     pub fn mark_inert(&mut self, function: FunctionId) {
         self.functions[function].contract.effects = Effects::Inert;
@@ -803,6 +809,7 @@ impl Program {
         };
         self.functions.push(Function {
             tree_role: None,
+            site: None,
             name,
             params,
             parameters,
@@ -844,6 +851,7 @@ impl Program {
         let returns = self.sign(returns);
         self.functions.push(Function {
             tree_role: None,
+            site: None,
             name,
             params,
             parameters,
