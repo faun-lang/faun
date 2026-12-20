@@ -8,15 +8,12 @@ use super::machine::{
     MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection, ShiftDirection, SlotOffset,
     StringMove,
 };
-use super::{Call, Code, Reloc};
+use super::{Code, Reloc, Run};
 use barb::index::Range;
 use faun_machine::targets::code::{self, BranchWidth, Layout};
 
 /// VEX's code for the legacy prefix 0x66.
 const OPERAND_SIZE: u8 = 1;
-
-/// The bytes of a call of a label: an opcode and four of distance.
-const CALL_LEN: usize = 5;
 
 /// Encode instructions starting on a cache line.
 #[must_use]
@@ -39,7 +36,6 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
     let mut positions = Vec::with_capacity(program.instructions().len() + 1);
     let mut branches = Vec::new();
     let mut data_references = Vec::new();
-    let mut written = Vec::new();
 
     for inst in program.instructions() {
         positions.push(asm.here());
@@ -282,12 +278,9 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
                 let rip = asm.lea_rip(dst);
                 data_references.push((rip, data));
             }
-            Inst::Call { target, at } => {
+            Inst::Call { target } => {
                 let hole = asm.call();
                 branches.push((hole, target));
-                if let Some(site) = at.site() {
-                    written.push((positions.len() - 1, site));
-                }
             }
             Inst::CallRegister { target } => asm.call_register(target),
             Inst::Return => asm.fixed(&[0xC3]),
@@ -307,7 +300,7 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
         bytes,
         offsets: raw_positions,
     } = asm.finish(base);
-    let functions = program
+    let functions: Vec<_> = program
         .functions()
         .map(|(function, at)| (function, raw_positions[positions[at]]))
         .collect();
@@ -320,24 +313,37 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
             data,
         })
         .collect();
-    let calls = written
-        .into_iter()
-        .map(|(at, site)| {
-            let from = raw_positions[positions[at]];
-            Call {
-                from,
-                to: from + CALL_LEN,
-                site,
-            }
-        })
-        .collect();
+    let runs = runs(program.lines(), &functions, |at| {
+        raw_positions[positions[at]]
+    });
     Code {
         bytes,
         relocs,
         functions,
-        calls,
+        runs,
         data_alignment: program.constants().alignment(),
     }
+}
+
+/// Each run of instructions at one line, where `position` is the first
+/// byte of an instruction. A run ends where a function starts.
+fn runs(
+    lines: &[faun_machine::ir::Line],
+    functions: &[(faun_machine::ir::FunctionId, usize)],
+    position: impl Fn(usize) -> usize,
+) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let Some(site) = line.site() else { continue };
+        let (from, to) = (position(at), position(at + 1));
+        let starts = functions.binary_search_by_key(&from, |&(_, start)| start);
+        match runs.last_mut() {
+            Some(last) if last.to == from && last.site == site && starts.is_err() => last.to = to,
+            _ if from < to => runs.push(Run { from, to, site }),
+            _ => {}
+        }
+    }
+    runs
 }
 
 /// The second opcode byte of a scalar operation, after `0F`.
@@ -1706,23 +1712,27 @@ mod tests {
     }
 
     #[test]
-    fn a_call_source_wrote_is_named_with_its_bytes_and_its_line() {
+    fn instructions_source_wrote_at_one_line_are_one_run_of_bytes() {
+        use faun_machine::ir::Line;
         let (mut program, main) = faun_machine::ir::Program::new("main");
         program.note_site(main, "main.fn", 7);
-        let line = faun_machine::ir::Line::at(program.function(main).site);
+        let line = Line::at(program.function(main).site);
         let mut instructions = Assembler::default();
         let callee = instructions.label();
         instructions.call(callee);
-        instructions.call_at(callee, line);
+        instructions.write_at(line);
+        instructions.xor_self(Reg::Rax);
+        instructions.call(callee);
+        instructions.write_at(Line::default());
         instructions.bind(callee);
         instructions.ret();
         let code = encode(&instructions.finish().unwrap());
 
-        let [call] = code.calls[..] else {
-            panic!("one call has a line: {:?}", code.calls);
+        let [run] = code.runs[..] else {
+            panic!("one run has a line: {:?}", code.runs);
         };
-        assert_eq!((call.from, call.to, call.site.line), (5, 10, 7));
-        assert_eq!(code.bytes[..11], [0xE8, 5, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xC3]);
+        assert_eq!((run.from, run.to, run.site.line), (5, 12, 7));
+        assert_eq!(code.bytes[5..13], [0x31, 0xC0, 0xE8, 0, 0, 0, 0, 0xC3]);
     }
 
     #[test]

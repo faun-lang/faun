@@ -21,14 +21,15 @@ without it writes none of this, and `strip` removes it from an image.
 - **DWARF gives each function that source defines its file and line.** A
   backtrace shows `Regex.derive () at regex.fn:29`, the debugger lists the
   source there, and `break regex.fn:29` stops at the function.
-- **A call instruction is at the line that wrote the call.** A caller's
-  frame shows that line, `break regex.fn:31` stops before each call written
-  there, and `next` runs to the following call. A call the compiler inlined
-  from another function keeps its own line, so one line can stop in several
-  functions.
-- **The rest of a function is at its first clause's line.** Nothing
-  describes a value, or names the function an inlined call came from. A
-  tail call is a jump and has no line.
+- **An instruction is at the line of the expression it was written for.**
+  `break regex.fn:31` stops at the first instruction written for that line,
+  `next` runs to the following line, and a caller's frame shows the line of
+  its call. Code the compiler inlined from another function keeps its own
+  lines, so one line can stop in several functions.
+- **The rest of a function is at its first clause's line.** That is an
+  instruction for an operation that returns no value, such as a store, and
+  a jump, a return and a tail call. Nothing describes a value, or names the
+  function inlined code came from.
 - **A file is written with its directory,** so the debugger opens it from
   anywhere. The standard library's files are in `std/`, which is found only
   from a checkout of this repository.
