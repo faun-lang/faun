@@ -277,6 +277,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     return false;
                 }
             }
+            let least =
+                Bound::from(self.state.values[a].low) + Bound::from(self.state.values[b].low);
+            for (anchor, most) in pair.sums_at_zero(starting) {
+                if least > most && !self.narrow(anchor, Bounds { low: 1, high: None }) {
+                    return false;
+                }
+            }
         }
         true
     }

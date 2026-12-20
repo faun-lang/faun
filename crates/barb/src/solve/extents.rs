@@ -230,8 +230,18 @@ impl Value {
 #[derive(Default)]
 pub(super) struct Extents {
     observed: FxHashMap<(usize, usize), Observation>,
+    factored: FxHashMap<(usize, usize), Vec<Factored>>,
     rectangles: Vec<Option<Rectangle>>,
     coordinates: Vec<bool>,
+}
+
+/// A call passes a product and one of its factors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Factored {
+    pub(super) product: usize,
+    pub(super) factor: usize,
+    /// The other factor, in the caller's scope.
+    pub(super) other: Var,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -276,6 +286,12 @@ impl Extents {
     pub(super) fn row(&self, function: usize, expr: usize) -> Option<Row> {
         self.observed.get(&(function, expr))?.row
     }
+
+    pub(super) fn factored(&self, function: usize, expr: usize) -> &[Factored] {
+        self.factored
+            .get(&(function, expr))
+            .map_or(&[], Vec::as_slice)
+    }
 }
 
 fn reads_grid(evaluation: &Evaluation) -> bool {
@@ -290,11 +306,13 @@ pub(super) fn solve(
 ) -> Extents {
     let count = numeric.functions.len();
     let rectangles = Rectangle::infer(numeric, lengths);
+    let divides_in_step = divides_in_step(numeric, loops);
     let mut flow = Flow {
         rectangles: &rectangles,
         numeric,
         loops,
         lengths,
+        divides_in_step: &divides_in_step,
         entries: vec![None; count],
         returns: vec![None; count],
         queue: VecDeque::new(),
@@ -311,15 +329,47 @@ pub(super) fn solve(
         .iter()
         .map(|f| reads_grid(&f.evaluation))
         .collect();
-    let observed = (0..count)
-        .filter(|&at| coordinates[at])
-        .flat_map(|at| flow.scan(at, true).observed)
-        .collect();
+    let mut observed = FxHashMap::default();
+    let mut factored = FxHashMap::default();
+    for (at, &reads) in coordinates.iter().enumerate() {
+        if reads || flow.enters_dividing_step(at) {
+            let scan = flow.scan(at, true);
+            observed.extend(scan.observed);
+            factored.extend(scan.factored);
+        }
+    }
     Extents {
         observed,
+        factored,
         rectangles,
         coordinates,
     }
+}
+
+/// The definitions that step a pair of parameters and divide: only there
+/// does a product passed beside its factor bound anything.
+fn divides_in_step(numeric: &Numeric, loops: &[Option<super::steps::Loop>]) -> Vec<bool> {
+    numeric
+        .functions
+        .iter()
+        .zip(loops)
+        .map(|(function, stepping)| {
+            let Evaluation::Body(body) = &function.evaluation else {
+                return false;
+            };
+            let mut divides = false;
+            if stepping.as_ref().is_some_and(|s| !s.pairs.is_empty()) {
+                super::visit(body, &mut |term| {
+                    divides |= matches!(&term.kind, Kind::Call(call)
+                    if matches!(
+                        call.recognition.arithmetic.map(|a| a.operation),
+                        Some(Operation::Div | Operation::Mod)
+                    ));
+                });
+            }
+            divides
+        })
+        .collect()
 }
 
 struct Flow<'a> {
@@ -327,6 +377,7 @@ struct Flow<'a> {
     numeric: &'a Numeric,
     loops: &'a [Option<super::steps::Loop>],
     lengths: &'a [Option<Length>],
+    divides_in_step: &'a [bool],
     entries: Vec<Option<Vec<Value>>>,
     returns: Vec<Option<Value>>,
     queue: VecDeque<usize>,
@@ -334,6 +385,18 @@ struct Flow<'a> {
 }
 
 impl Flow<'_> {
+    fn enters_dividing_step(&self, at: usize) -> bool {
+        let Evaluation::Body(body) = &self.numeric.functions[at].evaluation else {
+            return false;
+        };
+        let mut enters = false;
+        super::visit(body, &mut |term| {
+            enters |= matches!(&term.kind, Kind::Call(call)
+                if call.callee != at && self.divides_in_step[call.callee]);
+        });
+        enters
+    }
+
     fn propagate(&mut self, callers: &[Vec<usize>]) {
         while let Some(at) = self.queue.pop_front() {
             self.queued[at] = false;
@@ -424,6 +487,7 @@ fn join(stored: &mut Option<Value>, found: Value) -> bool {
 struct Scan {
     calls: Vec<(usize, Vec<Value>)>,
     observed: FxHashMap<(usize, usize), Observation>,
+    factored: FxHashMap<(usize, usize), Vec<Factored>>,
     result: Option<Value>,
 }
 
@@ -572,7 +636,7 @@ impl Read<'_, '_> {
         if let Some(operation) = call.recognition.sequence {
             return Some(self.sequence(expr, operation, &call.args));
         }
-        self.call_body(call)
+        self.call_body(expr, call)
     }
 
     fn sequence(&mut self, expr: usize, op: SequenceOperation, args: &[Var]) -> Value {
@@ -621,13 +685,21 @@ impl Read<'_, '_> {
         }
     }
 
-    fn call_body(&mut self, call: &Call) -> Option<Value> {
+    fn call_body(&mut self, expr: usize, call: &Call) -> Option<Value> {
         let args: Vec<_> = call.args.iter().map(|&arg| &self.scope[arg]).collect();
         match &self.flow.numeric.functions[call.callee].evaluation {
             Evaluation::Capped(_) => return Some(args[0].clone()),
             Evaluation::Known(bounds) => return (!bounds.is_nothing()).then(Value::default),
             Evaluation::Operation(..) => return Some(Value::default()),
             Evaluation::Body(_) => {}
+        }
+        if self.recording && call.callee != self.at && self.flow.divides_in_step[call.callee] {
+            let factored = self.factored(&args);
+            self.scan
+                .factored
+                .entry((self.at, expr))
+                .and_modify(|stored: &mut Vec<Factored>| stored.retain(|f| factored.contains(f)))
+                .or_insert(factored);
         }
         if !self.recording {
             let mut entry = call_entry(&args, self.flow.loops[call.callee].as_ref());
@@ -657,8 +729,9 @@ impl Read<'_, '_> {
                 ..Value::default()
             });
         }
-        self.flow.returns[call.callee].as_ref().map(|result| {
-            result.map_products(0, &|path| {
+        let mut result = self.flow.returns[call.callee]
+            .as_ref()?
+            .map_products(0, &|path| {
                 let Root::Argument(at) = path.root else {
                     return None;
                 };
@@ -667,8 +740,62 @@ impl Read<'_, '_> {
                     .iter()
                     .fold(args[at].clone(), |value, &slot| value.field(slot));
                 value.origin
-            })
-        })
+            });
+        self.count_built(call.callee, args, &mut result);
+        Some(result)
+    }
+
+    /// A list built from empty, one element for each of a count, is as
+    /// long as the count.
+    fn count_built(&self, callee: usize, args: &[&Value], result: &mut Value) {
+        if let Some(built) = self
+            .flow
+            .numeric
+            .returned_lengths
+            .get(callee)
+            .and_then(crate::returned_lengths::Lengths::counted_field)
+            && args[built.onto].zero
+            && let Some(product) = &args[built.count].product
+        {
+            result.fields.retain(|(slot, _)| *slot != built.slot);
+            result.fields.push((
+                built.slot,
+                Value {
+                    product: Some(product.clone()),
+                    ..Value::default()
+                },
+            ));
+        }
+    }
+
+    /// Each product among `args` that is passed beside one of its factors.
+    fn factored(&self, args: &[&Value]) -> Vec<Factored> {
+        let mut found = Vec::new();
+        for (product, value) in args.iter().enumerate() {
+            let Some(Product { factors: [x, y] }) = &value.product else {
+                continue;
+            };
+            for (passed, other) in [(x, y), (y, x)] {
+                let Some(other) = self
+                    .scope
+                    .iter()
+                    .position(|value| value.origin.as_ref() == Some(other))
+                else {
+                    continue;
+                };
+                for (factor, value) in args.iter().enumerate() {
+                    let factored = Factored {
+                        product,
+                        factor,
+                        other,
+                    };
+                    if value.origin.as_ref() == Some(passed) && !found.contains(&factored) {
+                        found.push(factored);
+                    }
+                }
+            }
+        }
+        found
     }
 
     // Use distinct names when a square grid passes one dimension
