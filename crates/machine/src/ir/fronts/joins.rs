@@ -12,6 +12,10 @@ use super::super::{
 use super::decimal::{self, Decimal};
 use super::signed::Signed;
 
+/// The fewest pieces a chain has that pays for the routine writing them,
+/// beside the join routine, or for a frame in linear memory.
+const PAYING_PIECES: usize = 8;
+
 #[derive(Default)]
 pub(super) struct Joins {
     joined: HashMap<ValueId, Concat>,
@@ -199,10 +203,16 @@ impl Joins {
         if self.joined.is_empty() {
             return;
         }
-        // A short chain does too little to pay for a frame in linear memory
-        // on wasm32, or for a second join routine on other targets.
-        if word_bits == 32 || self.keeps_join(source) {
-            self.joined.retain(|_, concat| concat.runs >= 8);
+        // On wasm32 each chain passes its pieces in a frame in linear
+        // memory, which a short chain does too little to pay for. Elsewhere
+        // the cost is the routine writing the pieces, once in the program:
+        // a short chain does too little to pay for it beside the join
+        // routine, but once a long chain has, every chain is written by it.
+        let pays = |concat: &Concat| concat.runs >= PAYING_PIECES;
+        let written =
+            word_bits != 32 && (self.joined.values().any(pays) || !self.keeps_join(source));
+        if !written {
+            self.joined.retain(|_, concat| pays(concat));
             self.removed.retain(|_, end| self.joined.contains_key(end));
         }
     }

@@ -625,6 +625,28 @@ fn short_chain_keeps_a_join_routine_already_needed_elsewhere() {
     assert_eq!(emitted.count(Pattern::BufferExtend), 5);
 }
 
+/// A long chain pays for the routine writing a chain in one buffer, so a
+/// short one beside it is written by it too.
+#[test]
+fn short_chain_is_written_by_a_routine_a_long_one_needs() {
+    let source = r#"
+        main!(host) -> (
+          args = host.args!()
+          a = Str.from_utf8(args.get(1).ok_or([])).ok_or("")
+          args = host.args!()
+          b = Str.from_utf8(args.get(2).ok_or([])).ok_or("")
+          host.print!(a.concat(b))
+          host.print!("[${a} and ${b}]")
+          host.print!("<${a}, ${b}, ${a}, ${b} and ${a}>")
+          host.exit!(0)
+        )
+        "#;
+    let emitted = Emitted::of(Stage::Claims, source);
+    assert_eq!(emitted.count(Pattern::BufferConcat), 2);
+    let wasm = Emitted::of_target(Stage::Claims, "wasm32-wasi", source);
+    assert_eq!(wasm.count(Pattern::BufferConcat), 1);
+}
+
 #[test]
 fn prefix_with_another_reader_is_kept() {
     let emitted = Emitted::of(
