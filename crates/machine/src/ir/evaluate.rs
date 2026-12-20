@@ -1008,7 +1008,7 @@ impl<H: Host> Machine<'_, H> {
                 self.tasks.push(Task::Loop { body, results });
                 self.region(body, &args)?;
             }
-            Op::Call { function, args } => {
+            Op::Call { function, args, .. } => {
                 // The host reads what it is passed.
                 let external = self
                     .program

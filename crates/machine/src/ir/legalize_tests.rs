@@ -508,6 +508,43 @@ fn keeps_unused_call_given_a_claim() {
     }
 }
 
+/// The cell's allocation and release are calls legalizing writes for
+/// operations that are no call, so no line is theirs.
+#[test]
+fn keeps_the_line_of_a_call_and_writes_its_own_calls_at_none() {
+    let (mut p, main) = test_support::program("main");
+    let word = p.shape(&[Class::Word]);
+    let peek = p.declare("peek", &[Class::Cell(CELLS)], &[Class::Word]);
+    p.define(peek, |b, params| {
+        let field = b.cell_field(Class::Word, word, params[0], 0);
+        b.ret(&[field]);
+    });
+    p.define(main, |b, _| {
+        let seven = b.constant(Class::Word, 7);
+        let cell = b.cell(CELLS, 0, word, &[seven]);
+        let line = b.site("main.fn", 3);
+        let outer = b.write_at(Some(line));
+        let field = b.call_one(peek, &[cell]);
+        b.resume(outer);
+        b.ret(&[field]);
+    });
+    let legalized = legalize(&p, fixed_heap(64, 256)).unwrap();
+    let body = legalized.function(main).body().unwrap();
+    let lines: Vec<_> = legalized
+        .every(body)
+        .filter_map(|op| match *op {
+            Op::Call { function, at, .. } => {
+                Some((function == peek, at.site().map(|site| site.line)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(lines.len() > 1, "{lines:?}");
+    for (written, line) in lines {
+        assert_eq!(line, written.then_some(3));
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FieldUse {
     Read,

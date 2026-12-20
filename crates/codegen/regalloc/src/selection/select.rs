@@ -1291,7 +1291,7 @@ impl<M: Machine> Selector<'_, M> {
                         Immediate::Float(float),
                     );
                 }
-                SourceOp::Call { function, args } => {
+                SourceOp::Call { function, args, .. } => {
                     let args = source.values(args);
                     if let Some(symbol) = source.function(function).external() {
                         let name = source.name(symbol);

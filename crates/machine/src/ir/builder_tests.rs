@@ -1,4 +1,5 @@
-use super::{Class, Op, Program, ValueId, validate};
+use super::rewrite::{Pass, Rebuild, rebuild};
+use super::{Binary, Builder, Class, FunctionId, Line, Op, Program, ValueId, validate};
 
 /// What a value converted to `through` and then to `to` is a conversion of.
 #[derive(Debug, PartialEq, Eq)]
@@ -92,7 +93,7 @@ fn returns_value_already_at_class() {
 }
 
 /// The instruction that wrote what `main` returns, built by `build`.
-fn written(build: impl FnOnce(&mut super::Builder) -> ValueId) -> (Op, Class) {
+fn written(build: impl FnOnce(&mut Builder) -> ValueId) -> (Op, Class) {
     let (mut program, main) = Program::new("main");
     let mut returned = None;
     program.define(main, |b, _| {
@@ -155,7 +156,7 @@ fn known_numbers_stay_local_to_the_open_region() {
     let (mut program, main) = Program::new_with_params("main", &[]);
     program.define(main, |b, _| {
         let outer = b.constant(Class::Word, 1);
-        let arm = |b: &mut super::Builder| {
+        let arm = |b: &mut Builder| {
             assert_eq!(b.known_number(outer), None);
             let local = b.constant(Class::Word, 2);
             assert_eq!(b.known_number(local), Some(2));
@@ -191,4 +192,70 @@ fn definitions_distinguish_parameters_and_results_of_one_instruction() {
     assert_eq!(definitions.result(results[0]), Some((*branch, 0)));
     assert_eq!(definitions.result(results[1]), Some((*branch, 1)));
     assert_eq!(size_of::<Option<super::definitions::InstructionId>>(), 4);
+}
+
+/// Writes each call and each binary operation as a call of the function.
+struct Through(FunctionId);
+
+impl Pass for Through {
+    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+        let operands = match op {
+            Op::Call { args, .. } => rebuild.args(args),
+            Op::Binary { left, right, .. } => vec![rebuild.value(left), rebuild.value(right)],
+            _ => return false,
+        };
+        let fresh = b.call_one(self.0, &operands);
+        rebuild.stand(results, &[fresh]);
+        true
+    }
+}
+
+/// The line of each call in the entry, in order.
+fn call_lines(program: &Program) -> Vec<Option<u32>> {
+    let body = program.function(program.entry()).body().unwrap();
+    let line = |op: &Op| match op {
+        Op::Call { at, .. } => Some(at.site().map(|site| site.line)),
+        _ => None,
+    };
+    program.every(body).filter_map(line).collect()
+}
+
+#[test]
+fn a_call_written_for_a_call_is_at_its_line_and_one_for_another_operation_at_none() {
+    let (mut program, main) = Program::new("main");
+    let opaque = program.declare("opaque", &[Class::Word; 2], &[Class::Word]);
+    let through = program.declare("through", &[Class::Word; 2], &[Class::Word]);
+    for function in [opaque, through] {
+        program.define(function, |b, args| b.ret(&[args[0]]));
+    }
+    program.define(main, |b, _| {
+        let six = b.constant(Class::Word, 6);
+        let line = b.site("main.fn", 7);
+        let outer = b.write_at(Some(line));
+        let called = b.call_one(opaque, &[six, six]);
+        b.resume(outer);
+        let again = b.call_one(opaque, &[called, six]);
+        let product = b.binary(Binary::Mul, again, six);
+        b.ret(&[product]);
+    });
+    validate(&program).unwrap();
+    assert_eq!(call_lines(&program), [Some(7), None]);
+
+    let rebuilt = rebuild(&program, &mut Through(through));
+    validate(&rebuilt).unwrap();
+    assert_eq!(call_lines(&rebuilt), [Some(7), None, None]);
+}
+
+#[test]
+fn calls_alike_but_for_their_lines_are_alike() {
+    let (mut program, main) = Program::new("main");
+    let line = Line::at(Some(program.site("main.fn", 7)));
+    assert_eq!(line.site().map(|site| site.line), Some(7));
+    assert_eq!(Line::default().site(), None);
+    let call = |at| Op::Call {
+        function: main,
+        args: super::Range::EMPTY,
+        at,
+    };
+    assert_eq!(call(line), call(Line::default()));
 }

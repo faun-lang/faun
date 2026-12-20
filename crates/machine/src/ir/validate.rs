@@ -312,7 +312,7 @@ impl References<'_> {
             | Op::Keep { value }
             | Op::Claim { value }
             | Op::Release { value } => self.value(value)?,
-            Op::Call { function, args } => {
+            Op::Call { function, args, .. } => {
                 reference(&p.functions, function, "function")?;
                 self.values(args)?;
             }
@@ -901,7 +901,7 @@ impl Checker<'_> {
 
     fn call(&self, op: Op, results: &[ValueId]) -> Result<(), String> {
         let p = self.program;
-        let Op::Call { function, args } = op else {
+        let Op::Call { function, args, .. } = op else {
             unreachable!("only calls")
         };
         if function == p.entry() {

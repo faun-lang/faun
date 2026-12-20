@@ -71,7 +71,7 @@ fn calls(p: &Program) -> Calls {
     for (caller, f) in p.functions.iter_enumerated() {
         if let Some(body) = f.body() {
             for op in p.every(body) {
-                if let Op::Call { function, args } = *op {
+                if let Op::Call { function, args, .. } = *op {
                     calls.entry(function).or_default().push((caller, args));
                 }
             }
