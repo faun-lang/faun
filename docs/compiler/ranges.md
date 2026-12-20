@@ -40,6 +40,13 @@ parameters of their own, before ranges are read
   counted length, subject to the target's maximum sequence length.
   The result bound follows called definitions and length-preserving
   operations, including into fields that store a built table.
+- A total that each step of a walk adds a term to is at most what it
+  started as and the walk's count times the most a term can be. A walk
+  keeping several totals has each bounded so, by its own terms and
+  whatever the others do: a fold of three sums over 20 million bytes ran
+  680 million instructions with only the first bounded and runs 260
+  million. A total whose terms are another total can pass a word, and
+  one that is doubled is not a sum of terms; both are added exactly.
 - A remainder by a positive divisor is strictly below it. The divisor
   can be a field, such as the positive capacity of a map, or a parameter
   a walk passes on unchanged whose count is nought when it is, as in a

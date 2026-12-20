@@ -264,6 +264,42 @@ fn a_sum_returned_beside_a_list_keeps_its_bound() {
     assert!(emitted.calls("nat.add") > 0);
 }
 
+/// A fold keeping three sums bounds each by its own terms. One whose terms
+/// are another sum, or that is doubled, outgrows a word and is added
+/// exactly.
+#[test]
+fn every_sum_of_a_fold_is_bounded_by_its_own_terms() {
+    let source = r#"
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          sums = input.stdin.fold({red: 0, green: 0, blue: 0}, |{red, green, blue}, byte| (
+            v = byte.to_nat()
+            {red: red + v, green: green + v / 2, blue: blue + v / 4}
+          ))
+          "${sums.red} ${sums.green} ${sums.blue}"
+        )
+        main!(host) -> host.run_stdin!(app)
+    "#;
+    let emitted = Emitted::of(Stage::Target, source);
+    assert_eq!(emitted.calls("nat.add"), 0);
+    let package = support::Package::new("three-sums", source);
+    let run = package.compile().run(&[0, 1, 127, 255]);
+    assert_eq!(run.status, 0);
+    assert_eq!(run.written, "383 190 94\n");
+
+    for (blue, written) in [
+        ("blue + red", "383 190 129\n"),
+        ("blue * 2 + v", "383 190 513\n"),
+    ] {
+        let growing = source.replace("blue + v / 4", blue);
+        let emitted = Emitted::of(Stage::Target, &growing);
+        assert!(emitted.calls("nat.add") > 0, "{blue}");
+        let package = support::Package::new("three-sums-growing", &growing);
+        let run = package.compile().run(&[0, 1, 127, 255]);
+        assert_eq!(run.written, written, "{blue}");
+    }
+}
+
 #[test]
 fn list_sum_with_an_unbounded_initial_value_keeps_exact_addition() {
     let source = BYTE_SUM.replace(

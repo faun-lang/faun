@@ -380,16 +380,24 @@ impl<D: Domain> FunctionWalk<'_, D> {
         if self.context.is_some() {
             return None;
         }
-        let sum = self.entries[self.id].sum.as_ref()?;
-        let reduction = self.numeric.reductions[self.id].as_ref()?;
-        let increment = self.state.values[reduction.increment(statement)?];
+        let sums = &self.entries[self.id].sums;
+        if sums.is_empty() {
+            return None;
+        }
+        let (at, increment) = self.numeric.reductions[self.id]
+            .iter()
+            .enumerate()
+            .find_map(|(at, reduction)| Some((at, reduction.increment(statement)?)))?;
+        let increment = self.state.values[increment];
         if increment.is_nothing() {
             return None;
         }
         // The starting total plus one increment per removed element bounds
         // both the accumulator and this step, which runs on a nonempty arm.
-        self.found.increment = self.found.increment.or(increment);
-        sum.limit(self.found.increment)
+        self.found.increments.resize(sums.len(), Bounds::NOTHING);
+        let found = &mut self.found.increments[at];
+        *found = found.or(increment);
+        sums[at].limit(*found)
     }
 
     fn define(&mut self, level: Var, term: &Term) {
