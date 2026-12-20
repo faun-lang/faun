@@ -27,35 +27,8 @@ impl Unexpected<'_> {
     pub(crate) fn known_mistake(&self) -> Option<SyntaxError> {
         self.unfinished_line()
             .or_else(|| self.foreign())
-            .or_else(|| self.leading_operator())
             .or_else(|| self.misplaced_dot())
             .or_else(|| self.unfinished_decimal())
-    }
-
-    /// An infix operator beginning a line, as other languages break a long
-    /// expression: only one ending the line above carries it on.
-    fn leading_operator(&self) -> Option<SyntaxError> {
-        let token = self.tokens[self.at];
-        let text = token.text(self.source);
-        if !crate::grammar::is_infix(token.kind)
-            || self.kind(-1) != Some(Kind::Newline)
-            || !self.is_first_on_line(token)
-        {
-            return None;
-        }
-        let help = if text == "-" {
-            "end the line above with `-` to subtract, or write `-x` to negate".to_owned()
-        } else {
-            format!("end the line above with `{text}`")
-        };
-        Some(
-            SyntaxError::new(
-                token.span(),
-                format!("this line cannot begin with `{text}`"),
-            )
-            .note("a line continues only past an operator at its end")
-            .help(help),
-        )
     }
 
     /// An operator at a line's end continues it with the next line, which
@@ -80,7 +53,7 @@ impl Unexpected<'_> {
             && self.is_first_on_line(self.tokens[name])
             && self.column(name) <= self.column(self.line);
         let is_unfinished =
-            !last.kind.can_end_line() && !last.kind.is_opening() && last.kind != Kind::Comma;
+            !last.kind.ends_operand() && !last.kind.is_opening() && last.kind != Kind::Comma;
         (begins_definition && is_unfinished).then(|| {
             SyntaxError::new(
                 last.span(),
@@ -111,10 +84,13 @@ impl Unexpected<'_> {
             Kind::RBracket if self.is_unopened() => unopened(token, "]", "["),
             Kind::RBrace if self.is_unopened() => unopened(token, "}", "{"),
             Kind::Eof => self.end_of_file(token),
-            Kind::Newline => SyntaxError::new(
-                token.span(),
-                format!("expected {} before the end of the line", self.expectation()),
-            ),
+            _ if self.ends_line_before(token) => {
+                let end = self.tokens[self.at - 1].end;
+                SyntaxError::new(
+                    Span::new(index(end), index(end)),
+                    format!("expected {} before the end of the line", self.expectation()),
+                )
+            }
             _ => self.other(token),
         }
     }
@@ -184,7 +160,7 @@ impl Unexpected<'_> {
             Some('0'..='9') => unreadable_numeral(token.span(), text),
             Some(';') => {
                 let error = SyntaxError::new(token.span(), "unknown character `;`");
-                if matches!(self.kind(1), Some(Kind::Newline | Kind::Eof)) {
+                if self.ends_line_after(0) {
                     error.help("remove it")
                 } else {
                     error.help("write what follows it on the next line")
@@ -357,7 +333,7 @@ impl Unexpected<'_> {
     }
 
     pub(crate) fn follows_operand(&self) -> bool {
-        self.at > self.line && self.kind(-1).is_some_and(Kind::can_end_line)
+        self.at > self.line && self.kind(-1).is_some_and(Kind::ends_operand)
     }
 
     pub(crate) fn begins_operand(&self, offset: isize) -> bool {
@@ -365,11 +341,22 @@ impl Unexpected<'_> {
     }
 
     pub(crate) fn is_first_on_line(&self, token: Token) -> bool {
-        self.source[..index(token.start)]
-            .chars()
-            .rev()
-            .take_while(|&c| c != '\n')
-            .all(|c| c == ' ' || c == '\t')
+        token.begins_line(self.source)
+    }
+
+    /// Whether the token at `offset` is the last on its line.
+    pub(crate) fn ends_line_after(&self, offset: isize) -> bool {
+        self.token(offset + 1)
+            .is_none_or(|next| next.kind == Kind::Eof || self.is_first_on_line(next))
+    }
+
+    /// Whether `token` begins a line after an operand, where no closing
+    /// bracket carries the line on, so what was expected was missing.
+    fn ends_line_before(&self, token: Token) -> bool {
+        self.at > self.line
+            && self.follows_operand()
+            && !token.kind.is_closing()
+            && self.is_first_on_line(token)
     }
 }
 

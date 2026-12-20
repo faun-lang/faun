@@ -20,8 +20,16 @@ impl Unexpected<'_> {
             .or_else(|| self.operator(0))
     }
 
+    /// A comment's mark before the token, or at its line's start, where
+    /// `--` goes on with the line above.
     fn comment(&self) -> Option<SyntaxError> {
-        [-1, 0].into_iter().find_map(|at| {
+        let first_on_line = (self.line..=self.at)
+            .rev()
+            .find(|&at| self.is_first_on_line(self.tokens[at]))
+            .and_then(|first| isize::try_from(first).ok())
+            .zip(isize::try_from(self.at).ok())
+            .map(|(first, at)| first - at);
+        [-1, 0].into_iter().chain(first_on_line).find_map(|at| {
             let pair = self.pair(at)?;
             let begins = matches!(pair, "//" | "/*" | "--")
                 && (pair != "//" || self.is_first_on_line(self.token(at)?));
@@ -147,7 +155,10 @@ impl Unexpected<'_> {
         let has_colon = || {
             self.tokens[self.at..]
                 .iter()
-                .take_while(|token| !matches!(token.kind, Kind::Newline | Kind::Eof | Kind::Arrow))
+                .take_while(|token| {
+                    !matches!(token.kind, Kind::Eof | Kind::Arrow)
+                        && !self.is_first_on_line(**token)
+                })
                 .any(|token| token.kind == Kind::Colon)
         };
         (after_question && self.begins_operand(0) && has_colon()).then(|| {
@@ -420,7 +431,7 @@ impl Unexpected<'_> {
         let is_call = matches!(self.kind(-1), Some(Kind::Ident | Kind::EffectIdent))
             && self.kind(-2) != Some(Kind::Dot)
             && matches!(self.kind(0), Some(Kind::Ident | Kind::Number))
-            && matches!(self.kind(1), Some(Kind::Newline | Kind::Eof))
+            && self.ends_line_after(0)
             && !self.expects("`,`")
             && self.expects("a new line");
         is_call.then(|| {
@@ -434,6 +445,8 @@ impl Unexpected<'_> {
             return false;
         };
         at == self.line
-            || at > self.line && matches!(self.tokens[at - 1].kind, Kind::Newline | Kind::LParen)
+            || at > self.line
+                && (self.tokens[at - 1].kind == Kind::LParen
+                    || self.is_first_on_line(self.tokens[at]))
     }
 }

@@ -232,7 +232,7 @@ f(x) if x > 0 then (
   log!(x)
   [y, *rest] = x
   {a, b: c, *} = y
-  -a * 2 + c?.d.e(|p, Q(r)| p) | !b
+  (-a) * 2 + c?.d.e(|p, Q(r)| p) | !b
 )
 
 ---
@@ -270,8 +270,9 @@ f(x) if x > 0 then (
         (binary_expression
           (binary_expression
             (binary_expression
-              (unary_expression
-                (identifier))
+              (tuple
+                (unary_expression
+                  (identifier)))
               (number))
             (call_expression
               (field_expression

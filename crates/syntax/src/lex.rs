@@ -2,11 +2,10 @@
 //!
 //! Elements are separated by commas, and space only separates words: no
 //! token's kind depends on the space around it. The grammar never sees a
-//! space, and a comment, from `#` to the end of the line, counts as space. A line of
-//! items or of a block ends with a [`Kind::Newline`] where a line break
-//! falls between a token that can end a line and one that can begin a line,
-//! outside every bracket but a method block's `(` and a plain `(`.
-//! `Context` lists every decision made here from a token's surroundings,
+//! space, and a comment, from `#` to the end of the line, counts as space.
+//! No token marks a line's end: the parser ends a line where the next token
+//! cannot go on with it, and a line break decides only that a `(` beginning
+//! a line opens no call. `Context` lists every decision made here from a token's surroundings,
 //! so the grammar reads kinds alone.
 
 // Token recognition is clearer as one exhaustive byte match than as
@@ -22,18 +21,12 @@ listed! {
     /// What the lexer decides from a token's surroundings, which the grammar
     /// therefore never states. [`Lexer::holds`] has the condition of each.
     enum Context {
-        /// `(` after an operand opens a call's arguments, or a type's.
+        /// `(` after an operand, on the same line, opens a call's arguments,
+        /// or a type's.
         Call,
         /// `!` touching a lowercase name is part of the name, unless it
         /// begins `!=`.
         EffectMark,
-        /// A line break ends a line between a token that can end one and a
-        /// token that can begin one, outside a splice and every bracket but
-        /// a method block's `(` and a plain `(`.
-        LineEnd,
-        /// A line beginning `if` continues the line before where items are
-        /// written, or where that line has an `if` with no `else` or `return`.
-        LeadingIf,
         /// Inside a string's `${`, tokens are ordinary up to the next `}`, and
         /// a `"`, a `{` or a `#` is an error, so a string never nests.
         Splice,
@@ -116,8 +109,6 @@ pub enum Kind {
     /// A `"`, a `{`, a `#`, or a character that writes a quote or a brace,
     /// inside a splice: an error.
     Nested,
-    /// The end of a line of items or of a body; see the module header.
-    Newline,
     /// The end of the text; every token stream ends with one.
     Eof,
 }
@@ -134,7 +125,7 @@ impl Kind {
         matches!(self, Self::RParen | Self::RBracket | Self::RBrace)
     }
 
-    pub(crate) const fn can_end_line(self) -> bool {
+    pub(crate) const fn ends_operand(self) -> bool {
         matches!(
             self,
             Self::Ident
@@ -152,29 +143,6 @@ impl Kind {
                 | Self::Error
                 | Self::MissingExponentDigits
                 | Self::Nested
-        )
-    }
-
-    /// A line beginning with one of these continues the one before, because
-    /// no line begins with it, and a closing bracket ends the line inside it,
-    /// so a block's `)` may sit on its own line. An infix operator is not
-    /// one: a line continues only past an operator at its end, so `-b` or
-    /// `|x| …` beginning a line begins an expression.
-    const fn can_continue_line(self) -> bool {
-        matches!(
-            self,
-            Self::RParen
-                | Self::RBracket
-                | Self::RBrace
-                | Self::Dot
-                | Self::Question
-                | Self::Colon
-                | Self::Arrow
-                | Self::FatArrow
-                | Self::Eq
-                | Self::KwWhere
-                | Self::KwThen
-                | Self::KwElse
         )
     }
 }
@@ -203,24 +171,15 @@ impl Token {
     pub fn text(self, src: &str) -> &str {
         self.span().text(src)
     }
-}
 
-/// Lines end inside a method block, which contains items as the top level
-/// does, and inside a plain `(`, which may contain a block's lines, but not
-/// inside any other bracket.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Bracket {
-    Items,
-    Lines(Choice),
-    Joined,
-}
-
-/// Whether the line being read has an `if` with neither an `else` nor a
-/// `return` after it yet.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Choice {
-    Unfinished,
-    Finished,
+    /// Whether only space stands before this token on its line.
+    pub(crate) fn begins_line(self, src: &str) -> bool {
+        src[..usize::try_from(self.start).expect("u32 fits usize")]
+            .bytes()
+            .rev()
+            .take_while(|&byte| byte != b'\n')
+            .all(|byte| matches!(byte, b' ' | b'\t' | b'\r'))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,7 +209,6 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SourceTooLarge> {
         // A token is two bytes or more in all but the densest text.
         out: Vec::with_capacity(src.len() / 2 + 1),
         in_splice: false,
-        brackets: Vec::new(),
         newline_before: false,
         last: None,
     }
@@ -263,9 +221,7 @@ struct Lexer<'a> {
     at: usize,
     out: Vec<Token>,
     in_splice: bool,
-    brackets: Vec<Bracket>,
     newline_before: bool,
-    /// This includes a pushed `Newline`.
     last: Option<Kind>,
 }
 
@@ -306,11 +262,6 @@ impl Lexer<'_> {
                 b'a'..=b'z' | b'_' => {
                     let kind = self.word();
                     self.plain(kind, start);
-                    match kind {
-                        Kind::KwIf => self.set_choice(Choice::Unfinished),
-                        Kind::KwElse | Kind::KwReturn => self.set_choice(Choice::Finished),
-                        _ => {}
-                    }
                 }
                 b'A'..=b'Z' => {
                     self.at += 1;
@@ -319,7 +270,7 @@ impl Lexer<'_> {
                 }
                 b'}' => {
                     self.at += 1;
-                    if self.holds(Context::Splice, Kind::RBrace) {
+                    if self.holds(Context::Splice) {
                         self.push(Kind::SpliceEnd, start);
                         self.in_splice = false;
                         self.string();
@@ -336,42 +287,16 @@ impl Lexer<'_> {
         }
     }
 
-    /// Only for a token that is no bracket and whose kind does not depend on
-    /// what it touches.
+    /// Only for a token whose kind does not depend on what is before it.
     fn plain(&mut self, kind: Kind, start: usize) {
-        self.break_line(kind);
         self.put(kind, start);
     }
 
-    /// Each caller names its kind, so inlining drops the work that does not
-    /// concern that kind.
-    #[expect(
-        clippy::inline_always,
-        reason = "inlined where its kind is known, it is only that kind's work"
-    )]
-    #[inline(always)]
     fn push(&mut self, kind: Kind, start: usize) {
-        self.break_line(kind);
         let kind = match kind {
-            Kind::LParen if self.holds(Context::Call, kind) => Kind::CallParen,
+            Kind::LParen if self.holds(Context::Call) => Kind::CallParen,
             kind => kind,
         };
-        match kind {
-            // No line ends in a splice, so its brackets are not kept, and
-            // one left open by an error cannot join the lines after it.
-            _ if self.in_splice => {}
-            // A plain `(` may contain a block's lines, where a call's cannot,
-            // and a method block's, after its `.`, items.
-            Kind::LParen if self.last == Some(Kind::Dot) => self.brackets.push(Bracket::Items),
-            Kind::LParen => self.brackets.push(Bracket::Lines(Choice::Finished)),
-            Kind::CallParen | Kind::LBracket | Kind::LBrace => {
-                self.brackets.push(Bracket::Joined);
-            }
-            Kind::RParen | Kind::RBracket | Kind::RBrace => {
-                self.brackets.pop();
-            }
-            _ => {}
-        }
         self.put(kind, start);
     }
 
@@ -388,28 +313,6 @@ impl Lexer<'_> {
         }
     }
 
-    fn set_choice(&mut self, choice: Choice) {
-        if self.in_splice {
-            return;
-        }
-        if let Some(Bracket::Lines(current)) = self.brackets.last_mut() {
-            *current = choice;
-        }
-    }
-
-    fn break_line(&mut self, kind: Kind) {
-        if self.newline_before && self.is_line_end_before(kind) {
-            let at = self.out.last().expect("a token before a line break").end;
-            self.out.push(Token {
-                kind: Kind::Newline,
-                start: at,
-                end: at,
-            });
-            self.last = Some(Kind::Newline);
-            self.set_choice(Choice::Finished);
-        }
-    }
-
     fn put(&mut self, kind: Kind, start: usize) {
         self.out.push(Token {
             kind,
@@ -423,33 +326,14 @@ impl Lexer<'_> {
     /// Whether `rule` holds for the token of `kind` being read. Every decision
     /// made from what surrounds a token is an arm here.
     #[inline]
-    fn holds(&self, rule: Context, kind: Kind) -> bool {
-        let operand = || self.last.is_some_and(Kind::can_end_line);
-        let bracket = self.brackets.last().copied();
-        let items = bracket.is_none_or(|bracket| bracket == Bracket::Items);
+    fn holds(&self, rule: Context) -> bool {
         match rule {
-            Context::Call => operand(),
+            Context::Call => !self.newline_before && self.last.is_some_and(Kind::ends_operand),
             Context::EffectMark => {
                 self.bytes.get(self.at) == Some(&b'!') && self.bytes.get(self.at + 1) != Some(&b'=')
             }
-            Context::LineEnd => {
-                !self.in_splice
-                    && (items || matches!(bracket, Some(Bracket::Lines(_))))
-                    && kind != Kind::Eof
-                    && operand()
-                    && !kind.can_continue_line()
-            }
-            Context::LeadingIf => items || bracket == Some(Bracket::Lines(Choice::Unfinished)),
             Context::Splice => self.in_splice,
         }
-    }
-
-    /// A line beginning `if` continues a guard or an unfinished choice, so
-    /// the parser never looks past a line end to find a choice's next
-    /// condition. An `if … return …` line is whole.
-    fn is_line_end_before(&self, kind: Kind) -> bool {
-        self.holds(Context::LineEnd, kind)
-            && !(kind == Kind::KwIf && self.holds(Context::LeadingIf, kind))
     }
 
     fn skip_space(&mut self) {
@@ -650,7 +534,7 @@ impl Lexer<'_> {
         if kind != Kind::Ident {
             return kind;
         }
-        if self.holds(Context::EffectMark, kind) {
+        if self.holds(Context::EffectMark) {
             self.at += 1;
             return Kind::EffectIdent;
         }
@@ -771,16 +655,12 @@ mod tests {
     }
 
     #[test]
-    fn context_rules_are_the_listed_five() {
+    fn context_rules_are_the_listed_three() {
         let names: Vec<String> = Context::ALL
             .iter()
             .map(|rule| format!("{rule:?}"))
             .collect();
-        assert_eq!(
-            names,
-            ["Call", "EffectMark", "LineEnd", "LeadingIf", "Splice"],
-            "{INVARIANT}"
-        );
+        assert_eq!(names, ["Call", "EffectMark", "Splice"], "{INVARIANT}");
     }
 
     #[test]
@@ -826,7 +706,7 @@ mod tests {
         assert_eq!(kinds(r#""${'#'}""#)[2], Kind::Char);
         assert_eq!(
             kinds("\"<${f(\"<${n}>\")}>\"\ng")[5..],
-            [Kind::Nested, Kind::Newline, Kind::Ident, Kind::Eof]
+            [Kind::Nested, Kind::Ident, Kind::Eof]
         );
         assert_eq!(
             kinds("(\"${f({a})}\"\ng)")[7..],
@@ -834,7 +714,6 @@ mod tests {
                 Kind::SpliceEnd,
                 Kind::StrText,
                 Kind::StrEnd,
-                Kind::Newline,
                 Kind::Ident,
                 Kind::RParen,
                 Kind::Eof
@@ -901,93 +780,24 @@ mod tests {
     }
 
     #[test]
-    fn line_beginning_if_continues_unfinished_choice() {
-        let newlines = |source: &str| {
-            kinds(source)
-                .iter()
-                .filter(|&&kind| kind == Kind::Newline)
-                .count()
-        };
-        let cases = [
-            ("f(n)\nif a then b\nif c then d", 0),
-            ("(x = if a then b\nif c then d\nelse e\nx)", 1),
-            ("(if a return b\nif c return d\ne)", 2),
-            ("(p if a then b\nif c then d\nq then e)", 1),
-            ("(if a then b else c\nif d return e\nf)", 2),
-            ("(x = a\nif c return d\nx)", 2),
-            ("(p then a\nif c then d)", 1),
-            ("(if a then (b\nif c return d\ne)\nif f then g\nelse h)", 2),
-            (
-                "(if a then \"${if b then c else d}\"\nif e then f\nelse g)",
-                0,
-            ),
-        ];
-        for (source, expected) in cases {
-            assert_eq!(newlines(source), expected, "{source}");
-        }
-    }
-
-    #[test]
-    fn lexes_newline_between_line_end_and_start() {
-        use Kind::{Arrow, CallParen, Dot, Ident, LParen, Minus, Newline, RParen, TypeIdent};
-        assert_eq!(kinds("a\nb"), [Ident, Newline, Ident, Kind::Eof]);
-        assert_eq!(kinds("a # note\n\n\nb")[..3], [Ident, Newline, Ident]);
+    fn no_token_marks_a_line_end() {
+        use Kind::{Arrow, CallParen, Dot, Ident, LParen, Minus, RParen, TypeIdent};
+        assert_eq!(kinds("a\nb"), [Ident, Ident, Kind::Eof]);
         assert_eq!(kinds("a ->\nb"), [Ident, Arrow, Ident, Kind::Eof]);
         assert_eq!(kinds("a\n  .b"), [Ident, Dot, Ident, Kind::Eof]);
-        assert_eq!(kinds("a -\nb"), [Ident, Minus, Ident, Kind::Eof]);
-        assert_eq!(kinds("a\n-b"), [Ident, Newline, Minus, Ident, Kind::Eof]);
-        assert_eq!(kinds("a\n- b"), [Ident, Newline, Minus, Ident, Kind::Eof]);
-        assert_eq!(kinds("a ==\nb"), [Ident, Kind::EqEq, Ident, Kind::Eof]);
-        assert_eq!(kinds("a\n== b")[..3], [Ident, Newline, Kind::EqEq]);
-        assert_eq!(
-            kinds("f(a,\nb)"),
-            [
-                Ident,
-                CallParen,
-                Ident,
-                Kind::Comma,
-                Ident,
-                RParen,
-                Kind::Eof
-            ]
-        );
-        assert_eq!(
-            kinds("[a\nb]"),
-            [Kind::LBracket, Ident, Ident, Kind::RBracket, Kind::Eof]
-        );
-        assert_eq!(
-            kinds("(a,\nb\n)"),
-            [LParen, Ident, Kind::Comma, Ident, RParen, Kind::Eof]
-        );
-        assert_eq!(
-            kinds("(a = b\nc\n)"),
-            [
-                LParen,
-                Ident,
-                Kind::Eq,
-                Ident,
-                Newline,
-                Ident,
-                RParen,
-                Kind::Eof
-            ]
-        );
+        assert_eq!(kinds("a\n-b"), [Ident, Minus, Ident, Kind::Eof]);
         assert_eq!(
             kinds("T.(a\nb\n)"),
-            [
-                TypeIdent,
-                Dot,
-                LParen,
-                Ident,
-                Newline,
-                Ident,
-                RParen,
-                Kind::Eof
-            ]
+            [TypeIdent, Dot, LParen, Ident, Ident, RParen, Kind::Eof]
         );
-        assert_eq!(kinds("\"${a\nb}\"")[2..4], [Ident, Ident]);
-        assert_eq!(kinds("\"${a\n}\"")[2..4], [Ident, Kind::SpliceEnd]);
         assert_eq!(kinds("a\n"), [Ident, Kind::Eof]);
+        // A `(` beginning a line opens no call, after a comment too.
+        assert_eq!(kinds("f(a)")[1], CallParen);
+        assert_eq!(kinds("f\n(a)")[1], LParen);
+        assert_eq!(kinds("f # note\n\n  (a)")[1], LParen);
+        assert_eq!(kinds("[f\n(a)]")[2], LParen);
+        assert_eq!(kinds("f(\n(a))")[2], LParen);
+        assert_eq!(kinds("\"${f\n(a)}\"")[3], LParen);
     }
 
     #[test]
@@ -1003,7 +813,7 @@ mod tests {
             ("!ready", 0, Bang),
             ("! ready", 0, Bang),
             ("a -\n  b", 1, Minus),
-            ("a\n  - b", 2, Minus),
+            ("a\n  - b", 1, Minus),
             ("a * b", 1, Star),
             ("[a, *rest]", 3, Star),
             ("[a, * rest]", 3, Star),
