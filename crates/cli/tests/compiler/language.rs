@@ -318,10 +318,10 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a numeral at a signature's variable is what the type handed answers, as one inferred is",
-        source: "bumped : a -> a where a.add : (a, a) -> a, a.from_nat : Nat -> Result(a, e)
+        source: "bumped : a -> a where a.add : (a, a) -> a & a.from_nat : Nat -> Result(a, e)
          bumped(x) -> x + 3
          
-         lowered : a -> a where a.add : (a, a) -> a, a.from_nat : Nat -> Result(a, e), a.neg : a -> a
+         lowered : a -> a where a.add : (a, a) -> a & a.from_nat : Nat -> Result(a, e) & a.neg : a -> a
          lowered(x) -> x + -3
          
          main! : Host => []
@@ -1198,7 +1198,7 @@ const RUNNING: &[Program] = &[
         name: "a numeral negated through a name or a sum defaults to an Int",
         source: "below(k) -> (
            x = 5
-           -x
+           (-x)
          )
          sum(k) -> -(2 + 3)
 
@@ -1336,7 +1336,7 @@ const RUNNING: &[Program] = &[
         source: "double(x) -> x.mul(2)
 
          total : List(a) -> a where
-           a.zero : a,
+           a.zero : a &
            a.add : (a, a) -> a
          total(values) -> values.fold(a.zero, |sum, value| sum.add(value))
 
@@ -1397,7 +1397,7 @@ const RUNNING: &[Program] = &[
            cmp : (Slot(k), Slot(k)) -> Order where k.cmp : (k, k) -> Order
            inspect : Slot(k) -> Str where k.inspect : k -> Str
            hash_into : (Slot(k), h) -> h where
-             Hasher(h),
+             Hasher(h) &
              k.hash_into : (k, h) -> h
          )
 
@@ -1472,14 +1472,14 @@ const RUNNING: &[Program] = &[
         source: "import sealed {Sized}
 
          Additive(a) = where
-           a.zero : a,
+           a.zero : a &
            a.add : (a, a) -> a
 
          Summable(a) = where
-           Additive(a),
+           Additive(a) &
            a.inspect : a -> Str
 
-         total : List(a) -> a where Summable(a), Additive(a)
+         total : List(a) -> a where Summable(a) & Additive(a)
          total(values) -> values.fold(a.zero, |sum, value| sum + value)
 
          Tally(r) = where
@@ -1508,7 +1508,7 @@ const RUNNING: &[Program] = &[
          )
 
          row : r -> Nat where
-           r.fold : (r, Nat, (Nat, x) -> Nat) -> Nat,
+           r.fold : (r, Nat, (Nat, x) -> Nat) -> Nat &
            x.name : x -> Str
          row(items) -> items.fold(0, |total, item| total + item.name().len())
 
@@ -1517,11 +1517,11 @@ const RUNNING: &[Program] = &[
         expected: 5,
     },
     Program {
-        name: "a line ending with an infix operator goes on with the next, and one beginning `-` negates",
+        name: "a line ending with an infix operator goes on with the next, and one beginning `(-` negates",
         source: "negated : Int -> Int
          negated(m) -> (
            k = m
-           -k
+           (-k)
          )
 
          main! : Host => []

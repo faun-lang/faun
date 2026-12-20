@@ -140,7 +140,7 @@ send_on!(stream, bytes, from, Ok(went)) -> send_everything!(stream, bytes, from 
 # Print what an app returned and a line's end on `output`: the status to finish
 # with, zero where it was written.
 finish! : (o, a) => U8 where
-  o.write_all! : (o, List(U8)) => Result(Nat, WriteError),
+  o.write_all! : (o, List(U8)) => Result(Nat, WriteError) &
   Printable(a)
 finish!(output, value) -> (
   if output.write_all!("${value}\n".to_utf8()).is_ok() then 0 else 1
@@ -150,8 +150,8 @@ finish!(output, value) -> (
 # Input that could not be read is reported on `errors`, and the app is not run:
 # one, or two where even that could not be written.
 serve_stdin! : (o, w, Result(List(U8), ReadError), List(List(U8)), {args: List(List(U8)), stdin: List(U8)} -> a) => U8 where
-  o.write_all! : (o, List(U8)) => Result(Nat, WriteError),
-  w.write_all! : (w, List(U8)) => Result(Nat, WriteError),
+  o.write_all! : (o, List(U8)) => Result(Nat, WriteError) &
+  w.write_all! : (w, List(U8)) => Result(Nat, WriteError) &
   Printable(a)
 serve_stdin!(output, _, Ok(input), args, app) -> finish!(output, app({args: args, stdin: input}))
 serve_stdin!(_, errors, Err(error), _, _) -> (

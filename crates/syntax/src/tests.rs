@@ -90,7 +90,7 @@ fn keeps_parentheses_and_sections_as_nodes() {
 
 #[test]
 fn keeps_expect_in_method_block() {
-    let source = "Box : [Box(Nat)].(\n  get : Box -> Nat\n  get(Box(n)) -> n\n  expect Box(1).get() == 1\n)\n";
+    let source = "Box : [Box(Nat)].(\n  get : Box -> Nat\n  get(Box(n)) -> n\n  expect Box(1).get() == 1\n\n  expect Box(2).get() == 2\n)\n";
     let module = parse(source).unwrap_or_else(|errors| panic!("{errors:?}"));
     assert_eq!(module.items.len(), 1, "no example is moved out");
     let Item::Data(data) = &module.items[0] else {
@@ -101,6 +101,7 @@ fn keeps_expect_in_method_block() {
         [
             MethodItem::Signature(_),
             MethodItem::Clause(_),
+            MethodItem::Expect(_),
             MethodItem::Expect(_)
         ]
     ));

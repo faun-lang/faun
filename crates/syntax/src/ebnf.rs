@@ -48,6 +48,9 @@ enum Node {
     Repeated(Box<Self>),
     /// Indexes [`Grammar::terminals`].
     Token(usize),
+    /// `BREAK`: the next token begins a line. It reads no token, so the
+    /// LL(1) analysis sees nothing.
+    Break,
     Rule(usize),
 }
 
@@ -66,7 +69,6 @@ struct Grammar {
 )]
 fn terminal(spelling: &str) -> Kind {
     match spelling {
-        "NEWLINE" => Kind::Newline,
         "EOF" => Kind::Eof,
         "NAME" => Kind::Ident,
         "EFFECT" => Kind::EffectIdent,
@@ -97,9 +99,6 @@ fn terminal(spelling: &str) -> Kind {
         "\"]\"" => Kind::RBracket,
         "\"{\"" => Kind::LBrace,
         "\"}\"" => Kind::RBrace,
-        "\".(\"" => Kind::DotParen,
-        "\".*\"" => Kind::DotStar,
-        "\"..\"" => Kind::DotDot,
         "\".\"" => Kind::Dot,
         "\":\"" => Kind::Colon,
         "\"->\"" => Kind::Arrow,
@@ -227,7 +226,7 @@ impl Grammar {
         match node {
             Node::Sequence(items) => items.iter().all(|item| self.nullable(item)),
             Node::Choice(branches) => branches.iter().any(|branch| self.nullable(branch)),
-            Node::Optional(_) | Node::Repeated(_) => true,
+            Node::Optional(_) | Node::Repeated(_) | Node::Break => true,
             Node::Token(_) => false,
             Node::Rule(rule) => self.nullable[*rule],
         }
@@ -250,6 +249,7 @@ impl Grammar {
             }),
             Node::Optional(inner) | Node::Repeated(inner) => self.first(inner),
             Node::Token(terminal) => Kinds::one(*terminal),
+            Node::Break => Kinds::default(),
             Node::Rule(rule) => self.first[*rule],
         }
     }
@@ -276,7 +276,7 @@ impl Grammar {
             }
             Node::Optional(inner) => self.visit(inner, after, seen),
             Node::Repeated(inner) => self.visit(inner, after.with(self.first(inner)), seen),
-            Node::Token(_) | Node::Rule(_) => {}
+            Node::Token(_) | Node::Rule(_) | Node::Break => {}
         }
     }
 
@@ -323,9 +323,9 @@ impl Grammar {
         conflicts
     }
 
-    fn reads(&self, tokens: &[Token]) -> Result<(), usize> {
+    fn reads(&self, tokens: &[Token], source: &str) -> Result<(), usize> {
         let mut at = 0;
-        self.read_node(&self.rules[0], tokens, &mut at)?;
+        self.read_node(&self.rules[0], tokens, source, &mut at)?;
         if at == tokens.len() { Ok(()) } else { Err(at) }
     }
 
@@ -334,29 +334,35 @@ impl Grammar {
         self.terminals.iter().position(|terminal| *terminal == kind)
     }
 
-    fn read_node(&self, node: &Node, tokens: &[Token], at: &mut usize) -> Result<(), usize> {
+    fn read_node(
+        &self,
+        node: &Node,
+        tokens: &[Token],
+        source: &str,
+        at: &mut usize,
+    ) -> Result<(), usize> {
         let next = self.terminal_at(tokens, *at);
         match node {
             Node::Sequence(items) => items
                 .iter()
-                .try_for_each(|item| self.read_node(item, tokens, at)),
+                .try_for_each(|item| self.read_node(item, tokens, source, at)),
             Node::Choice(branches) => {
                 let branch = branches
                     .iter()
                     .find(|branch| self.first(branch).has(next))
                     .or_else(|| branches.iter().find(|branch| self.nullable(branch)))
                     .ok_or(*at)?;
-                self.read_node(branch, tokens, at)
+                self.read_node(branch, tokens, source, at)
             }
             Node::Optional(inner) => {
                 if self.first(inner).has(next) {
-                    self.read_node(inner, tokens, at)?;
+                    self.read_node(inner, tokens, source, at)?;
                 }
                 Ok(())
             }
             Node::Repeated(inner) => {
                 while self.first(inner).has(self.terminal_at(tokens, *at)) {
-                    self.read_node(inner, tokens, at)?;
+                    self.read_node(inner, tokens, source, at)?;
                 }
                 Ok(())
             }
@@ -368,7 +374,11 @@ impl Grammar {
                     Err(*at)
                 }
             }
-            Node::Rule(rule) => self.read_node(&self.rules[*rule], tokens, at),
+            Node::Rule(rule) => self.read_node(&self.rules[*rule], tokens, source, at),
+            Node::Break => match tokens.get(*at) {
+                Some(token) if !token.begins_line(source) => Err(*at),
+                _ => Ok(()),
+            },
         }
     }
 
@@ -450,6 +460,7 @@ impl Reader<'_> {
             "[" => Node::Optional(Box::new(closed(self, "]"))),
             "{" => Node::Repeated(Box::new(closed(self, "}"))),
             "(" => closed(self, ")"),
+            "BREAK" => Node::Break,
             name if name.starts_with(|c: char| c.is_ascii_lowercase()) => Node::Rule(
                 *self
                     .index
@@ -510,7 +521,7 @@ pub(crate) fn repository_sources() -> impl Iterator<Item = (String, String)> {
 
 fn parse_with_both(grammar: &Grammar, label: &str, source: &str) -> bool {
     let tokens = lex::lex(source).expect("a small source");
-    let grammar_reads = grammar.reads(&tokens);
+    let grammar_reads = grammar.reads(&tokens, source);
     let parser_reads = super::grammar::parse(&tokens, source).errors.is_empty();
     assert_eq!(
         grammar_reads.is_ok(),
@@ -553,10 +564,11 @@ fn grammar_matches_parser_on_repository_programs() {
 
 /// Programs both accept, one probing each rule.
 const ACCEPTED: &[&str] = &[
+    "f(x) -> x .y ? . z\nf(a, b) -> [a ==b, *a *b, - a, ! b]\nf(xs) -> xs.map(. a) == xs.map (.a)\n",
     "import std.host {Host, List.*, x: y}\nexport {f, Host.*}\npackage {faun: \"0.1\", uses: {md5: \"../md5\"}, test_uses: {}}\n",
-    "f : (List(a), a -> b) -> {x: a, *} where Show(a), Eq(a), a.show : a -> Str\n",
-    "sum : List(a) -> a where\n  a.zero : a,\n  a.add : (a, a) -> a\n",
-    "f : a -> a where a.zero : a, Show(a), a.add : (a, a) -> a\n",
+    "f : (List(a), a -> b) -> {x: a, *} where Show(a) & Eq(a) & a.show : a -> Str\n",
+    "sum : List(a) -> a where\n  a.zero : a &\n  a.add : (a, a) -> a\n",
+    "f : a -> a where a.zero : a & Show(a) & a.add : (a, a) -> a\n",
     "Maybe(a) : [None, Some(a)].(\n  map : (Maybe(a), a -> b) -> Maybe(b)\n  map(None, _) -> None\n  map(Some(x), f) -> Some(f(x))\n)\n",
     "Name = ((a, b) -> c)\nNum(a) = where a.add : (a, a) -> a\n",
     "f(x) if x > 0 then (\n  log!(x)\n  [y, *rest] = x\n  {a, b: c, *} = y\n  -a * 2 + c?.d.e(|p, Q(r)| p) | !b\n)\n",
@@ -565,6 +577,7 @@ const ACCEPTED: &[&str] = &[
     "expect 'a'..'z' == \"s${x}t\"\n",
     "f(x) -> [(x), (x, y), _, 1.5, -2, *xs]\n",
     "f(x) -> x\n  .map(g)\n  .filter(h) +\n  1\n",
+    "f(x) -> Result.map2.{_: x, a: y, b}\ng(x) -> h(map2.{a: x.y, b: c.{d, e}} == k, 1 + g.{a, b})\n",
     "f([x, *r], {a, *}) if x.p(|y| y) ^ !a then\n  r\nf(_, _) if\n  (a, b) == c then 0\n",
     "T : [A, B].(\n  f(A) if g then 1\n  f(_) -> 0\n)\n",
     "",
@@ -601,8 +614,9 @@ const REJECTED: &[&str] = &[
     "f : a -> a where a.zero : a b.one : b\n",
     "main! : Host => [] main!(host) -> 0\n",
     "Name = 1 + 2\n",
-    "f(x) -> x .y\n",
-    "f(x) -> x?? .y\n",
+    "f(x) -> g.{_, a}\n",
+    "f(x) -> g.{_.a: x, b}\n",
+    "f(x) -> g.\n",
     "f(c) -> {a.: 1, *c}\n",
     "f(x) -> [a\"b\"]\n",
     "f(x) -> [a b]\n",
@@ -617,6 +631,8 @@ const REJECTED: &[&str] = &[
     "f(x) ->\n  y = x\n  y\n",
     "f(x) -> (\n  y = x\n  y\ng(x) -> x\n",
     "f : a -> a where\n  a.zero : a,\nf(x) -> x\n",
+    "f : a -> a where a.zero : a, Show(a)\n",
+    "f : a -> a where\n  a.zero : a &\nf(x) -> x\n",
     "Pair(a, b) = Pair(1, 2)\n",
     "f(x) -> if x then 1\n",
     "f(x) if x -> 1\n",
@@ -647,8 +663,6 @@ const REJECTED: &[&str] = &[
     "f(x) -> (\n  y = x\n  expect y else return 0\n  y\n)\n",
     "f(x) -> x is Some(==)\n",
     "f(x) -> x is Some(==Y)\n",
-    "f(a, b) -> a ==b\n",
-    "f(x) -> x is [== b]\n",
     "f(x) -> (\n  if x then 1\n  2\n)\n",
     "f(x) -> (\n  if x then True else False else return 0\n  1\n)\n",
     "f(x) -> (\n  w = if x then 1 else 2 else return 0\n  w\n)\n",
@@ -658,17 +672,6 @@ const REJECTED: &[&str] = &[
     "f(x) -> x is (\n  A then 1\n  B then\n)\n",
     "f(x) -> x is (\n  A -> 1\n)\n",
     "f(x) -> x is (\n  A return\n)\n",
-    "f(a, b, c) -> a ^ b & c\n",
-    "f(a, b, c) -> a | b ^ c\n",
-    "f(a, b, c) -> a & b ^ c\n",
-    "f(a, b, c) -> a ^ b == c |\n  c\n",
-    "f(x, y) -> x << 3 | y\n",
-    "f(x, y) -> x | y << 3\n",
-    "f(x, y) -> x + 1 << 3\n",
-    "f(x, y) -> x >> 1 * y\n",
-    "f(x, y) -> x << 1 << y\n",
-    "f(x, y) -> x == y >> 1 + 1\n",
-    "f(x, y) -> x ^ y << 1 & y\n",
 ];
 
 #[test]
@@ -696,7 +699,6 @@ fn grammar_matches_parser_on_commas() {
     assert!(parse_with_both(&grammar, read, read), "{read} is read");
     for rejected in [
         "f(x) -> [*r a]\n",
-        "f(x) -> [*r *s]\n",
         "f(x) -> {*r, a}\n",
         "f(x) -> {a: 1 b}\n",
         "f(x) -> (,)\n",
@@ -716,16 +718,13 @@ fn grammar_matches_parser_on_commas() {
     clippy::literal_string_with_formatting_args,
     reason = "the strings are Faun's splices, not Rust's"
 )]
-fn grammar_matches_parser_on_splice_widths() {
+fn grammar_matches_parser_on_splices() {
     let grammar = Grammar::read(GRAMMAR);
-    let read = "f(x) -> \"${x:<12}${x + 1:>7}${'a':>0x10}${g(|y| y)}\"\n";
+    let read = "f(x) -> \"${x}${x + 1}${x.inspect().pad_start(7)}${g(|y| y)}\"\n";
     assert!(parse_with_both(&grammar, read, read), "{read} is read");
     for rejected in [
-        "f(x) -> \"${x:12}\"\n",
-        "f(x) -> \"${x:>w}\"\n",
-        "f(x) -> \"${x:>}\"\n",
-        "f(x) -> \"${x:^9}\"\n",
-        "f(x) -> \"${x:>'a'}\"\n",
+        "f(x) -> \"${x:<12}\"\n",
+        "f(x) -> \"${x:>7}\"\n",
         "f(x) -> \"${\"a\"}\"\n",
         "f(x) -> \"${{a: x}}\"\n",
         "f(x) -> \"${x # y}\"\n",
@@ -767,7 +766,6 @@ fn grammar_matches_parser_on_sections() {
         "f(xs) -> xs.filter(.a is Ok(_))\n",
         "f(xs) -> .a\n",
         "f(xs) -> [.a]\n",
-        "f(xs) -> xs.map(. a)\n",
         "f(xs) -> xs.map(.)\n",
     ] {
         assert!(
@@ -797,6 +795,7 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::ValueAsPattern, "f([*x, 0, *y]) -> x\n"),
     (LateCheck::PatternAsValue, "f(x) -> {a: 1, *}\n"),
     (LateCheck::ValueAsPattern, "f(x + 1) -> x\n"),
+    (LateCheck::ValueAsPattern, "f({_: x}) -> x\n"),
     (LateCheck::ValueAsPattern, "f(x) -> x is 1.5\n"),
     (
         LateCheck::ValueAsPattern,
@@ -810,10 +809,21 @@ const LATE: &[(LateCheck, &str)] = &[
         LateCheck::LineAsMember,
         "f(x) -> x is (if a return 1 then 2)\n",
     ),
-    (LateCheck::TestOfTest, "f(x) -> x is A is B\n"),
-    (LateCheck::TestOfTest, "f(x) -> x is A == y\n"),
-    (LateCheck::TestOfTest, "f(x, y) -> x == y == True\n"),
-    (LateCheck::TestOfTest, "f(x, y, z) -> x < y <= z\n"),
+    (LateCheck::Unordered, "f(x) -> x is A is B\n"),
+    (LateCheck::Unordered, "f(x) -> x is A == y\n"),
+    (LateCheck::Unordered, "f(x, y) -> x == y == True\n"),
+    (LateCheck::Unordered, "f(x, y, z) -> x < y <= z\n"),
+    (LateCheck::Unordered, "f(a, b, c) -> a ^ b & c\n"),
+    (LateCheck::Unordered, "f(a, b, c) -> a | b ^ c\n"),
+    (LateCheck::Unordered, "f(a, b, c) -> a & b ^ c\n"),
+    (LateCheck::Unordered, "f(a, b, c) -> a ^ b == c |\n  c\n"),
+    (LateCheck::Unordered, "f(x, y) -> x << 3 | y\n"),
+    (LateCheck::Unordered, "f(x, y) -> x | y << 3\n"),
+    (LateCheck::Unordered, "f(x, y) -> x + 1 << 3\n"),
+    (LateCheck::Unordered, "f(x, y) -> x >> 1 * y\n"),
+    (LateCheck::Unordered, "f(x, y) -> x << 1 << y\n"),
+    (LateCheck::Unordered, "f(x, y) -> x == y >> 1 + 1\n"),
+    (LateCheck::Unordered, "f(x, y) -> x ^ y << 1 & y\n"),
     (LateCheck::OneMemberTuple, "f(x) -> (x,)\n"),
     (LateCheck::OneMemberTuple, "f : (Nat,)\n"),
     (LateCheck::DiscardedValue, "f(x) -> (\n  x + 1\n  x\n)\n"),
@@ -842,7 +852,6 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::TypeHead, "T : [A, *]\n"),
     (LateCheck::TypeHead, "T = where Eq(a)\n"),
     (LateCheck::MethodBlockLine, "T : Nat.(\n  import a\n)\n"),
-    (LateCheck::MethodBlockLine, "T : Nat.(\n  expect 1\n)\n"),
     (LateCheck::Literal, "f(x) -> \"\\q\"\n"),
     (LateCheck::Literal, "f(x) -> '\\u{110000}'\n"),
     (LateCheck::Literal, "f(x) -> 1.5e99999\n"),
@@ -870,7 +879,7 @@ fn late_checks_are_the_listed_sixteen() {
             "UselessRange",
             "ArmsWithoutIs",
             "LineAsMember",
-            "TestOfTest",
+            "Unordered",
             "OneMemberTuple",
             "DiscardedValue",
             "UngroupedAlternative",
@@ -897,7 +906,10 @@ fn each_late_check_rejects_what_the_grammar_reads() {
     }
     for &(check, source) in LATE {
         let tokens = lex::lex(source).expect("a small source");
-        assert!(grammar.reads(&tokens).is_ok(), "the grammar reads {source}");
+        assert!(
+            grammar.reads(&tokens, source).is_ok(),
+            "the grammar reads {source}"
+        );
         let error = first_error(source).unwrap_or_else(|| panic!("{source} is rejected"));
         assert_eq!(error.late, Some(check), "{source}: {}", error.message);
     }
@@ -918,7 +930,7 @@ fn only_late_checks_reject_what_the_grammar_reads() {
         };
         let tokens = lex::lex(&source).expect("a small source");
         assert!(
-            grammar.reads(&tokens).is_err() || error.late.is_some(),
+            grammar.reads(&tokens, &source).is_err() || error.late.is_some(),
             "{}: {source}",
             error.message
         );
@@ -967,7 +979,7 @@ fn operators_and_their_levels_are_counted() {
     let punctuation = spellings
         .iter()
         .filter(|spelling| !spelling.starts_with(|c: char| c.is_ascii_lowercase() || c == '_'));
-    assert_eq!(punctuation.count(), 33, "{INVARIANT}");
+    assert_eq!(punctuation.count(), 30, "{INVARIANT}");
     let mut levels: Vec<u8> = spellings
         .iter()
         .filter_map(|spelling| super::grammar::precedence(terminal(&format!("\"{spelling}\""))))
@@ -986,9 +998,9 @@ fn grammar_is_no_larger_than_pinned() {
     let count = |word: &str| words.iter().filter(|&&found| found == word).count();
     let productions = count(";");
     let alternatives = productions + count("|");
-    assert!(productions <= 60, "{productions} productions: {INVARIANT}");
+    assert!(productions <= 59, "{productions} productions: {INVARIANT}");
     assert!(
-        alternatives <= 139,
+        alternatives <= 148,
         "{alternatives} alternatives: {INVARIANT}"
     );
 }
@@ -1018,7 +1030,8 @@ fn tree_sitter_declares_one_conflict() {
 /// lexer can read a `(`, `-` or `*` by whether an operand ends before it.
 #[test]
 fn operands_stand_side_by_side_only_in_an_import() {
-    let grammar = Grammar::read(GRAMMAR);
+    // Lines meet at a line break, which the end of the text stands for.
+    let grammar = Grammar::read(&GRAMMAR.replace("BREAK", "EOF"));
     let begins_operand = |kind: Kind| {
         super::grammar::can_begin_expr(kind)
             && !matches!(kind, Kind::Minus | Kind::Bang | Kind::EqEq | Kind::KwIf)
@@ -1030,7 +1043,7 @@ fn operands_stand_side_by_side_only_in_an_import() {
                 return;
             };
             let ends = grammar.terminals[*terminal];
-            if !ends.can_end_line() {
+            if !ends.ends_operand() {
                 return;
             }
             for (next, &begins) in grammar.terminals.iter().enumerate() {

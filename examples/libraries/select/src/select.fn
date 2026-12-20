@@ -11,7 +11,7 @@ export {select, median, smallest, radix_sort, merge, dedup, inversions, is_sorte
 # Returns the element at zero-based rank `k` in sorted order.
 # Returns `Err(OutOfBounds)` if `k` is outside the list.
 # Quickselect partitions the input without sorting the whole list.
-select : (List(a), Nat) -> Result(a, [OutOfBounds]) where Ordered(a), Equatable(a)
+select : (List(a), Nat) -> Result(a, [OutOfBounds]) where Ordered(a) & Equatable(a)
 select(values, k) -> (
   pivot = values.get(values.len() / 2)?
   (below, rest) = values.partition(|value| value < pivot)
@@ -23,12 +23,12 @@ select(values, k) -> (
 
 # Returns the middle element, or the lower middle for an even length.
 # Returns `Err(Empty)` if the list has no elements.
-median : List(a) -> Result(a, [Empty]) where Ordered(a), Equatable(a)
+median : List(a) -> Result(a, [Empty]) where Ordered(a) & Equatable(a)
 median(values) -> select(values, (values.len() - 1) / 2).err_as(Empty)
 
 # The `k` smallest elements in order, all of them where there are fewer:
 # selection parts off the front, and only the front is sorted.
-smallest : (List(a), Nat) -> List(a) where Ordered(a), Equatable(a)
+smallest : (List(a), Nat) -> List(a) where Ordered(a) & Equatable(a)
 smallest(values, k) -> (
   if k >= values.len() return values.sort()
   select(values, k) is Ok(bound) else return []

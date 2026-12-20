@@ -11,7 +11,7 @@ Money : Nat.(
   cents(Money(n)) -> n
 )
 
-bumped : a -> a where a.add : (a, a) -> a, a.from_nat : Nat -> Result(a, e)
+bumped : a -> a where a.add : (a, a) -> a & a.from_nat : Nat -> Result(a, e)
 bumped(x) -> x + 3
 
 main! : Host => []

@@ -1,0 +1,2 @@
+dims : (Str, {width: Result(Nat, [Malformed]), height: Result(Nat, [Malformed])}) -> Result({width: Nat, height: Nat}, [Malformed])
+dims(w, sides) -> Result.map2.{width: Nat.from_str(w), *sides}

@@ -100,7 +100,11 @@ line(score) -> row(score.name, score.wins, score.draws, score.losses)
 
 # One line of the table, the heading's or a bot's: the name left-aligned,
 # then three counts right-aligned.
-row(name, wins, draws, losses) -> "${name:<12}${wins:>7}${draws:>7}${losses:>7}\n"
+row(name, wins, draws, losses) -> "${left(name)}${right(wins)}${right(draws)}${right(losses)}\n"
+
+# A value's text, as a splice writes it, padded to a column.
+left(value) -> "${value}".pad_end(12)
+right(value) -> "${value}".pad_start(7)
 
 # The table on standard output, or the usage on standard error and status
 # two. A write that fails leaves nothing more to say.
