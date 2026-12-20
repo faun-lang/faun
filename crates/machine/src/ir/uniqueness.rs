@@ -579,9 +579,7 @@ impl<'a> Walk<'a> {
         found: &mut Unique,
     ) {
         for (at, instruction) in self.ops.iter().enumerate() {
-            let Instruction {
-                op, results, site, ..
-            } = instruction;
+            let Instruction { op, results, .. } = instruction;
             let (Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }) =
                 *op
             else {
@@ -607,7 +605,7 @@ impl<'a> Walk<'a> {
                     found.kept_claims.insert(results[0], kept);
                 }
             }
-            if plain(shape) && self.fresh(buffer, carried, known) && self.moved(buffer, *site) {
+            if self.in_place(instruction, plain, carried, known).is_some() {
                 if matches!(op, Op::BufferAppend { .. }) {
                     found.appended.insert(results[0]);
                 } else {
@@ -616,6 +614,26 @@ impl<'a> Walk<'a> {
                 }
             }
         }
+    }
+
+    /// The buffer of `instruction`, where that is a replacement or an
+    /// append written with no count test: its elements plain, and its
+    /// buffer one nothing else holds that it is the last to use.
+    fn in_place(
+        &self,
+        instruction: &Instruction,
+        plain: &dyn Fn(ShapeId) -> bool,
+        carried: &Carried,
+        known: &mut Fresh,
+    ) -> Option<ValueId> {
+        let (Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }) =
+            instruction.op
+        else {
+            return None;
+        };
+        let buffer = self.source.values(operands)[0];
+        let alone = self.fresh(buffer, carried, known) && self.moved(buffer, instruction.site);
+        (plain(shape) && alone).then_some(buffer)
     }
 
     fn unchanged_fields(&self, at: usize, operands: Range, shape: ShapeId) -> Vec<usize> {
