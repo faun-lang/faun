@@ -18,6 +18,9 @@ float's type, and `F64.product_error`, by a fingerprint of their code, checked a
 `just bless` writes. `round_of_nat` below `2^64` (`2^32` for `F32`) is written
 with them, so it needs no entry. x86-64, AArch64 and wasm32 emit the machine's instruction for a
 recognized call, and constant folding uses the compiler's host arithmetic.
+`round_even`, `floor`, `ceil` and `trunc` are recognized the same way. Only
+x86-64 from x86-64-v2 emits an instruction for them so far, `roundsd` or
+`roundss`, which SSE4.1 adds; every other target runs their definitions.
 ARMv6-M and the 6502 run the definitions, as does every unrecognized
 operation: `of_decimal`, the other conversions and the text. Each of those
 costs thousands of instructions. No conversion between `F32` and `F64` is
@@ -82,7 +85,7 @@ instruction is a checked optimization, not the semantics.
 Barb recognizes `Nat`'s addition by checking its equations by induction,
 but no such check shows that a file of unpacking and rounding is IEEE 754
 addition. So Barb recognizes the standard's routines by their exact code,
-for six operations at two types and `product_error` at `F64`. The
+for ten operations at two types and `product_error` at `F64`. The
 frontend once named the first five by hand. Matching the code means a frontend bug cannot make Barb treat
 anything else as a float operation.
 

@@ -375,8 +375,8 @@ Floats are recognized by their code instead. `F32` and `F64` are IEEE 754
 formats written in Faun over `U32` and `U64` patterns, and no equation says
 that a definition is IEEE 754's addition: recognizing correct rounding from
 a body is beyond any recognizer. So Barb knows the standard's `add`, `sub`,
-`mul`, `div`, `sqrt` and `fma` at each float's own type, and
-`F64.product_error`, by fingerprint, a hash of
+`mul`, `div`, `sqrt`, `fma` and the four roundings to an integer at each
+float's own type, and `F64.product_error`, by fingerprint, a hash of
 their code and all the code they reach after canonicalizing. Nothing is
 taken from a name, and the frontend says nothing. The definitions stay and
 run wherever nothing faster does, on a target without float instructions

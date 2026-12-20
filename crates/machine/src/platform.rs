@@ -225,6 +225,7 @@ impl WideFloat {
             Self::Operation(Operation::Fma) => "f64.fma",
             Self::Operation(Operation::ProductError) => "f64.product_error",
             Self::Operation(Operation::MulSub) => "f64.mul_sub",
+            Self::Operation(Operation::Integral(_)) => "f64.integral",
             Self::NotAbove => "f64.not_above",
         }
     }
@@ -259,6 +260,7 @@ pub struct Routines {
     fused: Fused,
     counts: barb::Counts,
     truncates: bool,
+    integral: bool,
 }
 
 /// Tests without a target use 64-bit words.
@@ -274,6 +276,7 @@ impl Default for Routines {
             fused: Fused::Software,
             counts: barb::Counts::NONE,
             truncates: false,
+            integral: false,
         }
     }
 }
@@ -313,6 +316,7 @@ impl Routines {
             fused: Fused::Software,
             counts: barb::Counts::NONE,
             truncates: false,
+            integral: false,
         }
     }
 
@@ -375,6 +379,19 @@ impl Routines {
     #[must_use]
     pub const fn truncates(&self) -> bool {
         self.truncates
+    }
+
+    /// Whether a recognized rounding to an integer value is an
+    /// instruction, and its definition runs elsewhere.
+    #[must_use]
+    pub const fn with_integral(mut self, integral: bool) -> Self {
+        self.integral = integral;
+        self
+    }
+
+    #[must_use]
+    pub const fn integral(&self) -> bool {
+        self.integral
     }
 
     #[must_use]
