@@ -988,7 +988,7 @@ impl<'a> Lowering<'a> {
                     .get(callee.function.index())
                     .and_then(|label| *label)
                     .ok_or_else(|| format!("x86 call has no body for {callee:?}"))?;
-                self.out.asm.call(target);
+                self.out.asm.call_at(target, callee.at);
                 self.lends_frame = callee.lends == Lends::Frame;
                 self.out.forget_all();
             }
