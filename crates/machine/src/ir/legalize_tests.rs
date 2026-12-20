@@ -2675,3 +2675,60 @@ fn keeps_claims_of_fields_read_after_they_are_written_back() {
     assert_eq!(returned, [BigUint::from(1063u16)]);
     assert_eq!((own, gives), (0, 1));
 }
+
+/// A natural too large to be immediate: twice the largest word and `n`.
+fn large(b: &mut Builder, n: u64) -> ValueId {
+    let max = b.constant(Class::Natural, u64::MAX);
+    let n = b.constant(Class::Natural, n);
+    let sum = b.binary(Binary::Add, max, max);
+    b.binary(Binary::Add, sum, n)
+}
+
+/// How often a routine is called to give up an element of one natural
+/// written back as read and `others` more written afresh, in a buffer
+/// nothing else holds.
+fn gives_up_beside_a_kept_claim(others: u64) -> u64 {
+    let (mut source, main) = test_support::program("main");
+    let list = Class::Buffer(BUFFERS);
+    let classes: Vec<_> = (0..=others).map(|_| Class::Natural).collect();
+    let renew = source.declare("renew", &[list, Class::Word], &[list, Class::Word]);
+    source.define(renew, |b, args| {
+        let shape = b.shape(&classes);
+        let (zero, one) = (b.constant(Class::Word, 0), b.constant(Class::Word, 1));
+        let at = BufferPosition::new(args[0], args[1]);
+        let mut fields = vec![b.buffer_field(Class::Natural, shape, at, 0)];
+        fields.extend((0..others).map(|n| large(b, 10 + n)));
+        let sequence = BufferSlice::new(args[0], args[1], one);
+        let written = b.buffer_replace(sequence, zero, shape, &fields);
+        b.ret(&written);
+    });
+    source.define(main, |b, _| {
+        let shape = b.shape(&classes);
+        let fields: Vec<_> = (0..=others).map(|n| large(b, n)).collect();
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let zero = b.constant(Class::Word, 0);
+        let pushed = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &fields);
+        let renewed = b.call(renew, &pushed);
+        let at = BufferPosition::new(renewed[0], renewed[1]);
+        let first = b.buffer_field(Class::Natural, shape, at, 0);
+        let same = b.compare(Relation::Equal, first, fields[0]);
+        b.ret(&[same]);
+    });
+    let config = Config {
+        reference_counts: ReferenceCounts::Inline,
+        ..fixed_heap(64, 2048)
+    };
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    no_live_objects(&legalized, &evaluation, config);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(1u8)]);
+    calls_to(&legalized, &evaluation, "seq.own")
+}
+
+/// Beside a claim it keeps, a replacement gives up three others where it
+/// stands, and leaves a fourth to the routine.
+#[test]
+fn gives_up_three_claims_in_line_beside_one_kept() {
+    assert_eq!(gives_up_beside_a_kept_claim(3), 0);
+    assert_eq!(gives_up_beside_a_kept_claim(4), 1);
+}
