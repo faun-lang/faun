@@ -399,7 +399,7 @@ fn execute_among(program: &Program, files: &Directory) -> (i32, Directory) {
 }
 
 /// A directory of its own, made, named for this process and the moment.
-fn scratch(prefix: &str) -> PathBuf {
+pub(super) fn scratch(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "{prefix}-{}-{}",
         std::process::id(),

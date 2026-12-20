@@ -317,6 +317,7 @@ fn reckons(source: &Program, op: &Op) -> bool {
     match *op {
         Op::BufferField { .. }
         | Op::Float { .. }
+        | Op::Truncate { .. }
         | Op::Constant { .. }
         | Op::Binary { .. }
         | Op::Compare { .. }

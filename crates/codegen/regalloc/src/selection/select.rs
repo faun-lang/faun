@@ -1275,6 +1275,13 @@ impl<M: Machine> Selector<'_, M> {
                     &[value],
                     Immediate::Count(count),
                 ),
+                SourceOp::Truncate { format, value } => self.emit(
+                    block,
+                    Opcode::Truncate,
+                    results.first().copied(),
+                    &[value],
+                    Immediate::Bits(format.bits()),
+                ),
                 SourceOp::Float { float, operands } => {
                     let operands = source.values(operands).to_vec();
                     self.emit(

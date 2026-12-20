@@ -5,7 +5,7 @@ use crate::ir::natural::{ReferenceCounts, WordAccess};
 use crate::ir::{Layout, Program, RegisterShifts, Watch};
 
 /// The passes [`Target::prepare`] runs, in order.
-pub const PREPARATION_PASSES: [&str; 24] = [
+pub const PREPARATION_PASSES: [&str; 25] = [
     "shifts",
     "split",
     "fit",
@@ -24,6 +24,7 @@ pub const PREPARATION_PASSES: [&str; 24] = [
     "unpack-late",
     "joined-loads",
     "late-releases",
+    "together",
     "final-prune",
     "choices",
     "remainders",
@@ -84,7 +85,9 @@ fn fit<T: Target + ?Sized>(
     let (word, widest) = (target.word(), target.widest());
     let program = crate::ir::expand_shifts(program, word, widest, target.instructions().shifts);
     watch("shifts", &program);
-    let program = crate::ir::split_owned(program, word, widest);
+    // Converting a small natural by its low word saves time and costs code.
+    let quick = target.code_space() == CodeSpace::Ample;
+    let program = crate::ir::split_owned(program, word, widest, quick);
     watch("split", &program);
     crate::ir::validate_between_passes(&program)
         .map_err(|error| format!("after splitting: {error}"))?;
@@ -172,16 +175,23 @@ fn optimize(
         target.budget().transfers(),
         watch,
     );
-    // A machine with a 16-bit word, the 6502, joins two bytes only by
-    // moving them, and reads a word at any byte.
-    let merged = if target.word() == 16 {
-        crate::ir::join_loads(&merged).unwrap_or(merged)
+    let widest = target.tuning().joined_reads;
+    let merged = if widest >= 16 {
+        crate::ir::join_loads(&merged, widest).unwrap_or(merged)
     } else {
         merged
     };
     watch("joined-loads", &merged);
     let merged = crate::ir::late_releases(&merged).unwrap_or(merged);
     watch("late-releases", &merged);
+    // A loop stepping two counters up together carries one. The 6502's
+    // loads take no index, so it carries addresses instead.
+    let merged = if target.word() >= 32 {
+        crate::ir::counters_together(&merged).unwrap_or(merged)
+    } else {
+        merged
+    };
+    watch("together", &merged);
     let passes = crate::ir::FinalPasses {
         choices: target.tuning().prefer_select && target.instructions().select,
         remainders: target.tuning().reuse_quotient,

@@ -1,0 +1,23 @@
+# A tree whose weights grow by their own integer part, mapped in place: the
+# step converts with an instruction where it can, and calls the definition
+# in a branch where it cannot.
+Node : {weight: F32, children: List(Node)}
+
+leaf : F32 -> Node
+leaf(weight) -> Node({weight, children: []})
+
+grown : Node -> Node
+grown(Node({weight, children})) -> Node({
+  weight: weight + F32.round_of_nat(weight.integer_part().ok_or(0).abs()),
+  children: children.map(grown),
+})
+
+total : Node -> F32
+total(Node({weight, children})) -> children.map(total).fold(weight, |a, b| a + b)
+
+main!(host) -> (
+  n = F32.round_of_nat(host.args!().len())
+  tree = Node({weight: n, children: [leaf(n * 2.5), Node({weight: n, children: [leaf(n)]})]})
+  host.println!(total(grown(grown(tree))).inspect())
+  host.exit!(0)
+)

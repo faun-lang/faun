@@ -2,6 +2,7 @@ use barb::{CtorId, Expr, ExprId, FnId, Range};
 
 use super::{
     Binary, BufferPosition, BufferSlice, Class, Fact, Locals, LoweredValue, Lowering, Relation,
+    ValueId,
 };
 use crate::ir::{
     Builder,
@@ -37,39 +38,45 @@ impl Lowering<'_> {
         id: FnId,
         locals: &mut [Option<LoweredValue>],
     ) {
-        let [Some(seq), Some(LoweredValue::One(count))] = locals else {
+        let Some(&ty) = self.barb.params(id).first() else {
             return;
         };
-        let ty = self.barb.params(id)[0];
-        if self.word_bytes < 4
-            || !self.is_byte_sequence(ty)
-            || !b.class(*count).fits(Class::Word, b.word())
-        {
+        if self.word_bytes < 4 || !self.is_byte_sequence(ty) {
             return;
         }
-        let Some(byte) = self.facts.counted_search(self.barb, id) else {
+        let Some(search) = self.facts.search(self.barb, id) else {
             return;
         };
-        let run = b.list_slice(seq.values());
+        let count = match search.counter.and_then(|at| locals[at].as_ref()) {
+            None => None,
+            Some(&LoweredValue::One(count)) if b.class(count).fits(Class::Word, b.word()) => {
+                Some(count)
+            }
+            Some(_) => return,
+        };
+        let Some(seq) = &locals[0] else {
+            return;
+        };
+        let (run, leaves) = (b.list_slice(seq.values()), seq.leaves());
         let shape = self.sequence_shape(b, ty);
         let at = b.buffer_at(BufferPosition::new(run.buffer, run.start), shape);
-        let key = b.constant(Class::fixed(8), u64::from(byte));
+        let key = b.constant(Class::fixed(8), u64::from(search.byte));
         let skip = b
             .block(
                 Block::new(BlockKind::Find(Match::Equal)),
                 &[at, run.len, key],
             )
             .expect("a search returns an index");
-        let value = b.convert(Class::Word, *count);
-        let total = b.binary(Binary::Add, value, skip);
-        *count = b.convert(b.class(*count), total);
+        if let (Some(at), Some(count)) = (search.counter, count) {
+            locals[at] = Some(LoweredValue::One(counted(b, count, skip)));
+        }
         let start = b.binary_at(Class::Word, Binary::Add, run.start, skip);
         let len = b.binary_at(Class::Word, Binary::Sub, run.len, skip);
-        *seq = LoweredValue::list(
-            seq.leaves(),
+        locals[0] = Some(LoweredValue::list(
+            leaves,
             b.list_form(run.buffer),
             BufferSlice { start, len, ..run },
-        );
+        ));
     }
 
     pub(super) fn byte_limit_test(
@@ -137,4 +144,12 @@ impl Lowering<'_> {
             matches!(statics[arg.0.index()], Some(Fact::Ascii)),
         )
     }
+}
+
+/// The search counter `count` advanced by the `skip` bytes passed over, in
+/// the counter's own class.
+fn counted(b: &mut Builder, count: ValueId, skip: ValueId) -> ValueId {
+    let value = b.convert(Class::Word, count);
+    let total = b.binary(Binary::Add, value, skip);
+    b.convert(b.class(count), total)
 }

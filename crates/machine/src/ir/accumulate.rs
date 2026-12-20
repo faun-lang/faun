@@ -571,6 +571,7 @@ const fn pure(op: &Op) -> bool {
             | Op::Convert { .. }
             | Op::Float { .. }
             | Op::Count { .. }
+            | Op::Truncate { .. }
     )
 }
 

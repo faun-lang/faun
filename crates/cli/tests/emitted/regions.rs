@@ -166,8 +166,10 @@ fn tree_whose_subtree_is_kept_is_built_in_cells() {
     assert_eq!(cost.printed(), "34000");
 }
 
+/// The list of trees is read and dropped within the step, once the loop
+/// takes the step in, before the step's region is reset.
 #[test]
-fn tree_stored_in_a_list_is_built_in_cells() {
+fn tree_stored_in_a_list_read_within_the_step_is_built_in_a_region() {
     let cost = tree_program(
         "
         step : U8 -> U32
@@ -177,13 +179,15 @@ fn tree_stored_in_a_list_is_built_in_cells() {
         )
         ",
     );
-    assert_in_cells(&cost);
+    assert_in_a_region(&cost);
     assert_eq!(cost.printed(), "65000");
 }
 
 /// `grown` builds a tree that shares every node of the one it is given.
+/// Both are read within the step, once the loop takes the step in, before
+/// the step's region is reset.
 #[test]
-fn tree_updated_while_it_is_read_is_built_in_cells() {
+fn tree_updated_while_it_is_read_within_the_step_is_built_in_a_region() {
     let cost = tree_program(
         "
         grown : (Tree, U32) -> Tree
@@ -197,7 +201,7 @@ fn tree_updated_while_it_is_read_is_built_in_cells() {
         )
         ",
     );
-    assert_in_cells(&cost);
+    assert_in_a_region(&cost);
     assert_eq!(cost.printed(), "49000");
 }
 

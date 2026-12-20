@@ -30,6 +30,7 @@ mod slot_types;
 mod smaller_dividends;
 mod storage;
 mod tags;
+mod truncated_floats;
 mod unbuilt;
 mod unending_loops;
 mod walked_floats;

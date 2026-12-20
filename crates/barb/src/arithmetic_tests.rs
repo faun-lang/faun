@@ -614,6 +614,45 @@ fn reduces_only_congruent_operations() {
     }
 }
 
+/// A constant added and then taken away is one offset: what is added
+/// beyond what is taken, or what is taken beyond what was added.
+#[test]
+fn offsets_a_sum_by_a_constant_difference() {
+    let observed = reduced(|b, t| {
+        let sum = b.call(t.add, &[t.n, t.sixteen]);
+        b.call(t.sub, &[sum, t.four])
+    });
+    assert!(!observed.contains("sub("), "{observed}");
+    assert!(observed.contains("12"), "{observed}");
+
+    let observed = reduced(|b, t| {
+        let sum = b.call(t.add, &[t.n, t.four]);
+        b.call(t.sub, &[sum, t.sixteen])
+    });
+    assert!(!observed.contains("add("), "{observed}");
+    assert!(observed.contains("12"), "{observed}");
+
+    let observed = reduced(|b, t| {
+        let sum = b.call(t.add, &[t.four, t.n]);
+        b.call(t.sub, &[sum, t.four])
+    });
+    assert!(
+        !observed.contains("add(") && !observed.contains("sub("),
+        "{observed}"
+    );
+}
+
+/// Taking away first stops at zero, so adding after is no offset.
+#[test]
+fn keeps_a_difference_added_to() {
+    let observed = reduced(|b, t| {
+        let less = b.call(t.sub, &[t.n, t.four]);
+        b.call(t.add, &[less, t.sixteen])
+    });
+    assert!(observed.contains("sub("), "{observed}");
+    assert!(observed.contains("add("), "{observed}");
+}
+
 /// What `main!` evaluates of the count it was passed, and the arithmetic
 /// it may use: the count `n`, the constants it names, and the operations.
 struct Terms {

@@ -1,9 +1,9 @@
 //! A function taking more words than a call passes in registers takes them
 //! in a block of its caller's frame, and answers in the same block.
 
-use faun_machine::ir::Class;
+use faun_machine::ir::{Class, Width};
 
-use crate::support::emitted::{Emitted, Stage};
+use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, Ran, faun};
 
 /// A record of thirteen words threaded through a recursion that changes
@@ -93,5 +93,86 @@ fn a_record_passed_in_a_block_prints_alike_on_every_target() {
                 "{target} {args:?}: {stderr}"
             );
         }
+    }
+}
+
+/// Eight words turned over by a fold, as a hash's rounds turn its state,
+/// in a function called twice that takes them in a block.
+const ROUNDS: &str = r#"
+Words = {a: U32, b: U32, c: U32, d: U32, e: U32, f: U32, g: U32, h: U32}
+
+step : (Words, U32, U32) -> Words
+step({a, b, c, d, e, f, g, h}, k, w) -> {a: h + (e ^ k) + w, b: a, c: b, d: c, e: d + k, f: e, g: f, h: g}
+
+stir : (Words, List(U32), List(U32)) -> Words
+stir(words, keys, values) -> keys.zip(values).fold(words, |words, (k, w)| step(words, k, w))
+
+main!(host) -> (
+  n = host.args!().len()
+  keys = List.range(16 + n).map(U32.wrap)
+  start = {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: U32.wrap(n)}
+  {a, b, c, d, e, f, g, h} = n.times(start, |words| stir(stir(words, keys, keys.reverse()), keys.reverse(), keys))
+  host.println!("${a} ${b} ${c} ${d} ${e} ${f} ${g} ${h}")
+  host.exit!(0)
+)
+"#;
+
+/// Reads of the block's words on each turn of the fold.
+fn block_reads_in_the_fold(source: &str) -> usize {
+    Emitted::of_target(Stage::Target, "x86_64-linux", source)
+        .function("List.map2.forward+List.fold")
+        .count_in_loops(Pattern::Load(Width::Word))
+}
+
+#[test]
+fn a_loop_keeps_in_registers_what_each_turn_replaces() {
+    assert_eq!(block_reads_in_the_fold(ROUNDS), 0);
+}
+
+#[test]
+fn a_loop_keeps_in_the_block_what_a_turn_passes_on() {
+    // `h` comes back as it went, so it stays in its word of the block.
+    let kept = ROUNDS.replace("h: g}", "h: h}");
+    assert_eq!(block_reads_in_the_fold(&kept), 1);
+}
+
+/// The fold steps the words only where the key is odd, and passes them on
+/// as they were where it is even.
+fn skipping(source: &str) -> String {
+    source.replace(
+        "|words, (k, w)| step(words, k, w)",
+        "|words, (k, w)| if k % 2 == 0 then words else step(words, k, w)",
+    )
+}
+
+#[test]
+fn a_loop_keeps_in_the_block_what_a_branch_passes_on() {
+    // Where the key is even, every word comes back as it went, so all stay
+    // in the block and that arm writes none of them.
+    assert!(block_reads_in_the_fold(&skipping(ROUNDS)) > 0);
+}
+
+#[test]
+fn turned_words_print_alike_on_every_target() {
+    let package = Package::new("rounds", ROUNDS);
+    for target in MACHINES {
+        let Ran {
+            status,
+            stdout,
+            stderr,
+        } = faun(
+            &["run", "--target", target],
+            &package.entry(),
+            &["a", "b"],
+            b"",
+        );
+        assert_eq!(
+            (status, stdout.trim()),
+            (
+                Some(0),
+                "8401271 7599758 6945585 5999238 5593385 4917828 4371827 4059923"
+            ),
+            "{target}: {stderr}"
+        );
     }
 }

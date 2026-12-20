@@ -1,0 +1,219 @@
+//! A natural a branch found below a small number, read as that number in
+//! the arm the branch took.
+//!
+//! A natural is a number or an object, so each conversion of one to a word
+//! asks which, and each comparison of two asks of both. Under `at < len`,
+//! where `len` is a number below half a word, `at` is below it too, so it
+//! is a number there and never an object:
+//!
+//! ```text
+//! if at < len then             if at < len then
+//!   x = convert at to word        small = convert at to 0..len-1, fitted
+//!   y = at + 1                    x = convert small to word
+//!                                 y = (convert small to natural) + 1
+//! ```
+//!
+//! In that arm `at` is read as the number the branch proved it is, which a
+//! target holds unboxed: converting it to a word takes nothing off, and
+//! converting it back to a natural only tags it. A conversion there of the
+//! natural to a range as wide as the number is of the number, and a
+//! comparison of two naturals that are both numbers converted is of the
+//! numbers.
+//!
+//! Only `less than` holding says the value is small; failing, it says the
+//! value is at least the bound, which may be an object.
+
+use rustc_hash::FxHashMap as HashMap;
+
+use super::definitions::Definitions;
+use super::rewrite::{self, Pass, Rebuild};
+use super::{Builder, Class, Op, Program, RegionId, Relation, ValueId};
+
+/// `source` with each natural read as a number in the arms of the branches
+/// that proved it below half a word, for a target whose word is
+/// `word_bits` wide, if any such arm reads one.
+#[must_use]
+pub(super) fn guarded_naturals(source: &Program, word_bits: u16) -> Option<Program> {
+    let definitions = source.definitions();
+    let mut guards = HashMap::default();
+    for (op, _) in source.regions.ids().flat_map(|region| source.walk(region)) {
+        if let Op::If {
+            condition,
+            then_region,
+            ..
+        } = *op
+            && let Some(guard) = guard(source, &definitions, condition, word_bits)
+            && reads(source, then_region, guard.value)
+        {
+            guards.insert(then_region, guard);
+        }
+    }
+    (!guards.is_empty()).then(|| rewrite::rebuild(source, &mut Narrow { guards }))
+}
+
+/// A natural an arm finds below a number, and the class of what it can be
+/// there.
+#[derive(Clone, Copy)]
+struct Guard {
+    value: ValueId,
+    class: Class,
+}
+
+/// What `condition` proves where it holds: that a natural is less than a
+/// constant or than a number whose class is bounded, below half a word.
+fn guard(
+    source: &Program,
+    definitions: &Definitions<'_>,
+    condition: ValueId,
+    word_bits: u16,
+) -> Option<Guard> {
+    let Some(Op::Compare {
+        relation: Relation::Less,
+        left,
+        right,
+    }) = definitions.op(condition)
+    else {
+        return None;
+    };
+    if source.class(left) != Class::Natural {
+        return None;
+    }
+    let bound = match definitions.op(right)? {
+        Op::Constant { value } => value,
+        Op::Convert { value } => source.class(value).facts()?.high?,
+        _ => return None,
+    };
+    let most = bound.checked_sub(1)?;
+    (most < super::natural::half(word_bits)).then_some(Guard {
+        value: left,
+        class: Class::Bounded(barb::Bounds {
+            low: 0,
+            high: Some(most),
+        }),
+    })
+}
+
+/// Whether anything in `region`, or in a region inside it, reads `value`.
+fn reads(source: &Program, region: RegionId, value: ValueId) -> bool {
+    let terminator = source.region(region).terminator;
+    terminator.is_some_and(|terminator| source.values(terminator.values).contains(&value))
+        || source.walk(region).any(|(op, _)| {
+            source.operands(op).any(|operand| operand == value)
+                || match *op {
+                    Op::If {
+                        then_region,
+                        else_region,
+                        ..
+                    } => reads(source, then_region, value) || reads(source, else_region, value),
+                    Op::Loop { body, .. } => reads(source, body, value),
+                    _ => false,
+                }
+        })
+}
+
+struct Narrow {
+    /// The natural each arm finds small, by the arm.
+    guards: HashMap<RegionId, Guard>,
+}
+
+impl Pass for Narrow {
+    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+        match op {
+            Op::If {
+                condition,
+                then_region,
+                else_region,
+            } if self.guards.contains_key(&then_region) => {
+                let fresh = self.branch(rebuild, b, condition, [then_region, else_region], results);
+                rebuild.stand(results, &fresh);
+                true
+            }
+            Op::Convert { value } => {
+                let class = rebuild.source().class(results[0]);
+                let Some(number) = bounded(b, rebuild.value(value))
+                    .filter(|&number| b.class(number).fits(class, b.word()))
+                else {
+                    return false;
+                };
+                let converted = b.convert(class, number);
+                rebuild.stands_for(results[0], converted);
+                true
+            }
+            Op::Compare {
+                relation: relation @ (Relation::Less | Relation::Equal),
+                left,
+                right,
+            } => {
+                let (Some(left), Some(right)) = (
+                    number(b, rebuild.value(left)),
+                    number(b, rebuild.value(right)),
+                ) else {
+                    return false;
+                };
+                let compared = b.compare(relation, left, right);
+                rebuild.stands_for(results[0], compared);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Narrow {
+    /// The branch, with its guarded natural read as a number in the arm
+    /// that proved it one.
+    fn branch(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        condition: ValueId,
+        [then_region, else_region]: [RegionId; 2],
+        results: &[ValueId],
+    ) -> Vec<ValueId> {
+        let Guard { value, class } = self.guards[&then_region];
+        let pass = std::cell::RefCell::new(self);
+        b.if_(
+            rebuild.value(condition),
+            &rebuild.classes(results),
+            |b| {
+                let was = rebuild.standing(value);
+                let current = rebuild.value(value);
+                // A natural an arm around this one already found small is
+                // that number, narrowed further.
+                let number = b
+                    .converted_from(current)
+                    .filter(|&number| matches!(b.class(number), Class::Word | Class::Bounded(_)));
+                let small = b.fit_word(class, number.unwrap_or(current));
+                let natural = b.convert(Class::Natural, small);
+                rebuild.restand(value, Some(natural));
+                rebuild.region(b, then_region, &[], &mut **pass.borrow_mut());
+                rebuild.restand(value, was);
+            },
+            |b| rebuild.region(b, else_region, &[], &mut **pass.borrow_mut()),
+        )
+    }
+}
+
+/// The bounded number a natural was converted from, if it was.
+fn bounded(b: &Builder, value: ValueId) -> Option<ValueId> {
+    if b.class(value) != Class::Natural {
+        return None;
+    }
+    b.converted_from(value)
+        .filter(|&number| matches!(b.class(number), Class::Bounded(_)))
+}
+
+/// The word a natural is, where it is a constant or a number converted
+/// that a word holds.
+fn number(b: &mut Builder, value: ValueId) -> Option<ValueId> {
+    if b.class(value) != Class::Natural {
+        return None;
+    }
+    if let Some(constant) = b.constant_through(value) {
+        return Some(b.constant(Class::Word, constant));
+    }
+    let original = b.converted_from(value)?;
+    let class = b.class(original);
+    (matches!(class, Class::Word | Class::Bounded(_)) && class.fits(Class::Word, b.word()))
+        .then(|| b.convert(Class::Word, original))
+}

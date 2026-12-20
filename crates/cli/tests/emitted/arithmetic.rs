@@ -72,15 +72,19 @@ fn natural_a_loop_never_changes_is_converted_before_it() {
     );
 }
 
-/// A width that is another natural each time round is converted each time.
+/// A width that is another natural each time round is compared each time
+/// with the most a position can be, and below it is that number: nothing
+/// converts it, before the loop or in it.
 #[test]
-fn natural_a_loop_changes_is_converted_in_it() {
+fn natural_a_loop_changes_is_read_as_a_number_where_small() {
     let emitted = split_by_width_passed("width + 1", "(sum + at % width * 3 + at / width) % 251");
     let cells = emitted.function("cells");
-    assert!(
-        cells.count_in_loops(Pattern::CallPrefix("nat.to_word")) > 0,
+    assert_eq!(
+        cells.count(Pattern::CallPrefix("nat.to_word")),
+        0,
         "{cells:?}"
     );
+    assert_eq!(cells.count(Pattern::CallPrefix("nat.div")), 0, "{cells:?}");
 }
 
 /// `walk` compares `limit`, which nothing bounds, with `compared`.
@@ -933,10 +937,13 @@ fn a_bounded_quotient_has_a_word_path_and_a_wide_product_fallback() {
     assert_eq!(main.count(Pattern::CallPrefix("nat.mul")), 1, "{main:?}");
 }
 
+/// Enough sums that inlining keeps the adder out of line, so its
+/// caller-independent proof is exercised.
+const SUMS: usize = 16;
+
 #[test]
 fn signed_addition_needs_both_mixed_sign_equations() {
-    // Keep the adder out of line so its caller-independent proof is exercised.
-    let prints = "host.println!(plus(a, b).inspect())\n".repeat(12);
+    let prints = "host.println!(plus(a, b).inspect())\n".repeat(SUMS);
     let source = format!(
         r"
         import std {{Pos, NegSucc, Succ}}
@@ -985,7 +992,7 @@ fn check_signed_sums(source: &str) {
         let args: [&str; 2] = [&a.to_string(), &b.to_string()];
         let run = support::faun(&["run"], &program.entry(), &args, b"");
         assert_eq!(run.status, Some(0), "{}", run.stderr);
-        assert_eq!(run.stdout, format!("{}\n", a + b).repeat(12));
+        assert_eq!(run.stdout, format!("{}\n", a + b).repeat(SUMS));
     }
 }
 
