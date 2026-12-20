@@ -397,6 +397,10 @@
             "named": true
           },
           {
+            "type": "build_expression",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -410,10 +414,6 @@
           },
           {
             "type": "effect_identifier",
-            "named": true
-          },
-          {
-            "type": "equal_pattern",
             "named": true
           },
           {
@@ -461,10 +461,6 @@
             "named": true
           },
           {
-            "type": "unary_expression",
-            "named": true
-          },
-          {
             "type": "wildcard",
             "named": true
           }
@@ -506,6 +502,10 @@
           },
           {
             "type": "block",
+            "named": true
+          },
+          {
+            "type": "build_expression",
             "named": true
           },
           {
@@ -893,6 +893,10 @@
             "named": true
           },
           {
+            "type": "build_expression",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -1249,6 +1253,10 @@
             "named": true
           },
           {
+            "type": "build_expression",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -1374,6 +1382,10 @@
         },
         {
           "type": "block",
+          "named": true
+        },
+        {
+          "type": "build_expression",
           "named": true
         },
         {
@@ -1630,11 +1642,75 @@
         "required": true,
         "types": [
           {
+            "type": "arms",
+            "named": true
+          },
+          {
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "build_expression",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
             "type": "char",
             "named": true
           },
           {
+            "type": "decimal",
+            "named": true
+          },
+          {
+            "type": "effect_identifier",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "list",
+            "named": true
+          },
+          {
             "type": "number",
+            "named": true
+          },
+          {
+            "type": "range",
+            "named": true
+          },
+          {
+            "type": "record",
+            "named": true
+          },
+          {
+            "type": "section_receiver",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "try_expression",
+            "named": true
+          },
+          {
+            "type": "tuple",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
             "named": true
           },
           {
@@ -1878,6 +1954,10 @@
           "named": true
         },
         {
+          "type": "build_expression",
+          "named": true
+        },
+        {
           "type": "call_expression",
           "named": true
         },
@@ -2058,6 +2138,10 @@
           },
           {
             "type": "block",
+            "named": true
+          },
+          {
+            "type": "build_expression",
             "named": true
           },
           {
@@ -2293,18 +2377,6 @@
     "named": false
   },
   {
-    "type": ".(",
-    "named": false
-  },
-  {
-    "type": ".*",
-    "named": false
-  },
-  {
-    "type": "..",
-    "named": false
-  },
-  {
     "type": "/",
     "named": false
   },
@@ -2314,10 +2386,6 @@
   },
   {
     "type": "<",
-    "named": false
-  },
-  {
-    "type": "<-",
     "named": false
   },
   {

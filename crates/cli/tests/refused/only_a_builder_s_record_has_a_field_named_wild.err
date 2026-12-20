@@ -4,5 +4,5 @@ error: only a builder's record has a field named `_`
 2 | origin = {_: 0, x: 0}
   |           ^
   |
-  = note: `f <- {_: x, a: y}` passes `x` to `f` and leaves it out of the record
+  = note: `f.{_: x, a: y}` passes `x` to `f` and leaves it out of the record
   = help: name the field, or remove it

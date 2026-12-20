@@ -36,9 +36,7 @@ types, tag rows, and the names of `import`, `export` and `package`.
 Space never chooses between two readings. A prefix `-` or `!` and a rest's
 `*` touch what they take, and an infix `-` or `*` is spaced or touching on
 both sides alike, so `[a -b]`, `x -3` and `a *b` are rejected and not read
-one way. `<-` is one token, a
-[record builder](../values/records.md#record-builders)'s, so `a<-1` is not
-`a < -1`.
+one way.
 
 A line goes on past an infix operator at its end, and never past one
 beginning the next line. So a long condition breaks after its `&`:

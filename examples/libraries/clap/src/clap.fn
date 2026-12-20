@@ -36,7 +36,7 @@ Match(a) : [
   Failed(Str),
   Documented(Match(a), HelpItem)
 ].(
-  # A builder, `Match.sequence <- {verbose: …, count: …}`, pairs its fields in
+  # A builder, `Match.sequence.{verbose: …, count: …}`, pairs its fields in
   # the order written, so help lists the options in that order. Documentation
   # wrappers preserve every declaration even when ordinary parsing has failed.
   sequence : (Match(a), Match(b), (a, b) -> c) -> Match(c)

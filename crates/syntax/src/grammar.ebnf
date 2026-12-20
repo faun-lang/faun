@@ -12,7 +12,7 @@
                  neither `else` nor `return` yet, as its next condition; any
                  other line of a block beginning `if` begins an `if`
      CALL_PAREN  `(` straight after an operand: a call's, or a type's
-   and `.`, `..`, `.*` and `?` are written against what they join. A prefix
+   and `.` and `?` are written against what they join. A prefix
    `-` or `!`, a rest's `*`, or a pattern's `==`, touches what it takes, and
    an infix `-`, `*` or `==` has its value before it, spaced or touching on
    both sides alike: `x -3`, `! x`, `[a, * rest]`, `a *b` and `a ==b` are
@@ -66,15 +66,16 @@ directive         = "package" "{" [ header-fields ] "}"
 header-fields     = NAME ":" ( text | "{" [ dependencies ] "}" ) [ "," [ header-fields ] ] ;
 dependencies      = NAME ":" text [ "," [ dependencies ] ] ;
 text              = STR_START { STR_TEXT } STR_END ;
-exposures         = any-name [ ".*" ] [ ":" any-name ] [ "," [ exposures ] ] ;
-exported          = any-name [ ".*" ] [ "," [ exported ] ] ;
+(* A type's name with `.*` names every constructor too. *)
+exposures         = any-name [ "." "*" ] [ ":" any-name ] [ "," [ exposures ] ] ;
+exported          = any-name [ "." "*" ] [ "," [ exported ] ] ;
 any-name          = NAME | EFFECT | TYPE ;
 
 (* A signature, a data declaration, or a `where` list's constraint. A
    function type's parameters are the parenthesized types before its arrow,
    or the one type there: `(Nat, Nat) -> Nat`, `Nat -> Nat`. *)
 typed             = type [ constraints ] [ methods ] ;
-methods           = ".(" [ line ] { NEWLINE [ line ] } ")" ;
+methods           = "." "(" [ line ] { NEWLINE [ line ] } ")" ;
 
 (* Constraints are parted by commas, and the last takes none: a comma never
    ends a line, so a list of one to a line is one line. *)
@@ -111,10 +112,7 @@ field-types       = NAME ":" type [ "," [ field-types ] ]
    and is no operand: `1 + (if c then a else b)`. *)
 expr              = guards otherwise
                   | plain ;
-(* A record builder, `f <- {a: x, b: y}`, pairs its record's fields with
-   the function before `<-`; a record with a base is refused later. *)
-plain             = operand ( "<-" "{" [ fields ] "}"
-                            | shift operand [ comparisons [ combined ] ]
+plain             = operand ( shift operand [ comparisons [ combined ] ]
                             | { arithmetic operand } [ comparisons ] [ combined ] ) ;
 combined          = and-tail [ or-tail ] | or-tail | xor-tail ;
 (* What `&`, `|` and `^` join: a shift only within a comparison. *)
@@ -133,9 +131,14 @@ operand           = prefix operand
                   | "==" NAME
                   | primary { postfix } ;
 prefix            = "-" | "!" ;
+(* After a `.`, the next token says what follows: a member; a record
+   builder's record, `f.{a: x, b: y}`, whose fields the function before it
+   pairs, and which may have no base; or a range's second `.` and end,
+   whose start the parser refuses unless it is a whole number, a character
+   or `_` alone. *)
 postfix           = call
                   | "?"
-                  | "." ( NAME | EFFECT | TYPE ) ;
+                  | "." ( NAME | EFFECT | TYPE | "{" [ fields ] "}" | "." range-end ) ;
 call              = CALL_PAREN [ arguments ] ")" ;
 arguments         = argument [ "," [ arguments ] ] ;
 argument          = lambda
@@ -152,9 +155,10 @@ operands          = operand [ "is" operand ] [ "," [ operands ] ] ;
 lambda            = "|" operands "|" expr ;
 
 primary           = TYPE
-                  | ( NUMBER | CHAR ) [ ".." range-end ]
+                  | NUMBER
+                  | CHAR
                   | DECIMAL
-                  | "_" [ ".." range-end ]
+                  | "_"
                   | NAME
                   | EFFECT
                   | STR_START { STR_TEXT | SPLICE_START expr [ width ] SPLICE_END } STR_END

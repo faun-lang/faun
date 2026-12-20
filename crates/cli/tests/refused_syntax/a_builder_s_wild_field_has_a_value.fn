@@ -1,2 +1,2 @@
 dims : Str -> Result({width: Nat}, [Malformed])
-dims(w) -> Result.map2 <- {_, width: Nat.from_str(w)}
+dims(w) -> Result.map2.{_, width: Nat.from_str(w)}

@@ -260,7 +260,7 @@ impl Unexpected<'_> {
                 return self.misplaced_section();
             }
         }
-        let message = if matches!(text, "." | "..") {
+        let message = if text == "." {
             format!("this `{text}` cannot have a space beside it")
         } else {
             format!("this `{text}` cannot have a space before it")

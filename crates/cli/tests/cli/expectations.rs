@@ -131,7 +131,7 @@ fn builder_calls_the_function_it_names() {
          both(_, Err(error), _) -> Err(error)
 
          dims : (Str, Str, Str) -> Result({width: Nat, height: Nat, depth: Nat}, [Malformed])
-         dims(w, h, d) -> both <- {width: Nat.from_str(w), height: Nat.from_str(h), depth: Nat.from_str(d)}
+         dims(w, h, d) -> both.{width: Nat.from_str(w), height: Nat.from_str(h), depth: Nat.from_str(d)}
 
          expect dims(\"3\", \"4\", \"5\") == Ok({width: 3, height: 4, depth: 5})
          expect dims(\"3\", \"x\", \"5\") == Err(Malformed)",
@@ -159,8 +159,8 @@ fn builder_combines_fields_in_written_order() {
          value : Logged(a) -> a
          value(Logged(built, _)) -> built
 
-         run = Logged.map2 <- {open: step(\"open\", 1), write: step(\"write\", 2), close: step(\"close\", 3)}
-         first = Result.map2 <- {zeta: Err(Z), alpha: Err(A)}
+         run = Logged.map2.{open: step(\"open\", 1), write: step(\"write\", 2), close: step(\"close\", 3)}
+         first = Result.map2.{zeta: Err(Z), alpha: Err(A)}
 
          expect entries(run) == [\"open\", \"write\", \"close\"]
          expect value(run) == {open: 1, write: 2, close: 3}
@@ -192,10 +192,10 @@ fn builder_calls_any_function_its_calls_fit() {
          )
 
          either : Either(Str, {a: Nat, b: Bool})
-         either = Either.both <- {a: Right(1), b: Right(True)}
+         either = Either.both.{a: Right(1), b: Right(True)}
 
-         expect (both <- {a: Ok(1), b: Ok(2), c: Ok(3)}) == Ok({a: 1, b: 2, c: 3})
-         expect (unsigned <- {a: Ok(1), b: Err(Bad)}) == Err(Bad)
+         expect both.{a: Ok(1), b: Ok(2), c: Ok(3)} == Ok({a: 1, b: 2, c: 3})
+         expect unsigned.{a: Ok(1), b: Err(Bad)} == Err(Bad)
          expect either == Right({a: 1, b: True})",
     );
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
@@ -221,8 +221,8 @@ fn builder_leaves_out_fields_named_wild() {
          value : Logged(a) -> a
          value(Logged(built, _)) -> built
 
-         framed = Logged.map2 <- {_: step(\"begin\", {}), a: step(\"a\", 1), _: step(\"middle\", True), b: step(\"b\", 2)}
-         unframed = Logged.map2 <- {a: step(\"a\", 1), _: step(\"x\", 0), _: step(\"y\", 0)}
+         framed = Logged.map2.{_: step(\"begin\", {}), a: step(\"a\", 1), _: step(\"middle\", True), b: step(\"b\", 2)}
+         unframed = Logged.map2.{a: step(\"a\", 1), _: step(\"x\", 0), _: step(\"y\", 0)}
 
          expect entries(framed) == [\"begin\", \"a\", \"middle\", \"b\"]
          expect value(framed) == {a: 1, b: 2}
@@ -245,7 +245,7 @@ fn record_builders_ignore_whitespace() {
                  both(_, Err(error), _) -> Err(error)
 
                  built : Result({{a: Nat, b: Bool, c: Nat, d: Nat, e: Nat, f: Nat, g: Nat, h: Nat, i: Nat, j: Nat}}, [Malformed])
-                 built = both <- {{a: Ok(1), b: Ok(True), c: Ok(3), d: Ok(4), e: Ok(5), f: Ok(6), g: Ok(7), h: Ok(8), i: Ok(9), j: Ok(10){padding}}}
+                 built = both.{{a: Ok(1), b: Ok(True), c: Ok(3), d: Ok(4), e: Ok(5), f: Ok(6), g: Ok(7), h: Ok(8), i: Ok(9), j: Ok(10){padding}}}
                  expect built == Ok({{a: 1, b: True, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10}})"
             ),
         );

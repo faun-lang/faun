@@ -90,12 +90,12 @@ a record may derive `equals`, `inspect` and `hash_into`. It cannot derive
 
 ## Record builders
 
-`f <- {a: x, b: y}` builds a record a field at a time with `f`, a function
+`f.{a: x, b: y}` builds a record a field at a time with `f`, a function
 that combines two values with a function, as `Result.map2` does.
-`Result.map2 <- {width: Nat.from_str(w), height: Nat.from_str(h)}` is `Ok`
+`Result.map2.{width: Nat.from_str(w), height: Nat.from_str(h)}` is `Ok`
 of a record of two numbers, or the first `Err`.
 
-- **A builder is calls of its function.** `f <- {a: x, b: y, c: z}` is
+- **A builder is calls of its function.** `f.{a: x, b: y, c: z}` is
   `f(f(x, y, |a, b| {a, b}), z, |{a, b}, c| {a, b, c})`, with each field
   evaluated once, in the order written, before the first call. Any
   function those calls fit builds records, whatever its name:
@@ -108,11 +108,12 @@ of a record of two numbers, or the first `Err`.
 - **A field named `_` is combined and left out.** Its value is passed to
   the function in its place, and the record has no field for it, so a
   builder that reads a separator or logs a step need not name it:
-  `Logged.map2 <- {_: begin, a: first, _: end}` builds `{a}`. Only a
+  `Logged.map2.{_: begin, a: first, _: end}` builds `{a}`. Only a
   builder's record has a field named `_`, and a builder may have several.
-- **A builder is written in place.** Its record is written after `<-`, with
-  two fields or more and no base, and its function is a name or a path
-  such as `Result.map2`. A record held by a name is not a builder's.
+- **A builder is written in place.** Its record is written in braces after
+  its function's `.`, with two fields or more and no base, and its function
+  is a name or a path such as `Result.map2`. `f.name` reads a field, so a
+  record held by a name is not a builder's.
 - **A field of the wrong shape is reported as the field's,** as in
   `` field `height` is a `Nat`, not a `Result(_, e)` ``.
 
@@ -188,14 +189,20 @@ and lets a reader see what builds the record. Nothing is reserved: a
 builder is calls, and any function those calls fit builds, as any type
 with `add` takes `+`.
 
-`<-` marks the builder where it is written. A builder was once a call of
+`.{` marks the builder where it is written. A builder was once a call of
 one record to a function whose written signature had the shape `(F(a, e),
 F(b, e), (a, b) -> c) -> F(c, e)`. That rule read the signature as it was
 spelled, so a signature written through an alias, or one whose type varied
 in a parameter other than its first, built nothing, a function without a
 signature never built, and a call that left out two arguments was reported
 as a builder. A reader could tell a builder from a call only by knowing the
-signature. The cost of `<-` is one more token.
+signature. The mark costs one token.
+
+The mark is a `.` before the record, as a member's and a method block's
+are, rather than an operator of its own. From 12-19 to 12-20 it was `f <-
+{…}`, and `<-` was one token, so `a<-1` was not `a < -1` and the meaning of
+two characters turned on the space between them. A `.` followed by `{`
+reads only one way, whatever the space.
 
 ### Why is a builder's record written in place, and combined in order?
 
@@ -346,6 +353,8 @@ could be added later if getters pile up.
   order.
 - **2026-12-19:** a builder's record came to take fields named `_`, which
   are combined and left out.
+- **2026-12-20:** a builder came to be written `f.{…}`, so that `a<-1`
+  reads as `a < -1`.
 
 ## Related
 

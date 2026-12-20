@@ -5,7 +5,7 @@
 //! comment, from `#` to the end of the line, counts as space. A line of
 //! items or of a block ends with a [`Kind::Newline`] where a line break
 //! falls between a token that can end a line and one that can begin a line,
-//! outside every bracket but a method block's `.(` and a plain `(`.
+//! outside every bracket but a method block's `(` and a plain `(`.
 //! Adjacency is decided here, so the grammar reads kinds alone, and space
 //! never chooses between two readings: each spelling has one, or none.
 //! `Context` lists every such decision.
@@ -27,7 +27,7 @@ listed! {
         Call,
         /// `.` touching a member after a call's `(` or a `,` begins a section.
         Section,
-        /// `.`, `..`, `.*` and `?` touch what they join.
+        /// `.` and `?` touch what they join.
         Joined,
         /// A prefix `-` or `!`, a rest's `*` and a pattern's `==` touch what
         /// they take, and an infix one is spaced alike on both sides.
@@ -37,7 +37,7 @@ listed! {
         EffectMark,
         /// A line break ends a line between a token that can end one and a
         /// token that can begin one, outside a splice and every bracket but
-        /// `.(` and a plain `(`.
+        /// a method block's `(` and a plain `(`.
         LineEnd,
         /// A line beginning `if` continues the line before where items are
         /// written, or where that line has an `if` with no `else` or `return`.
@@ -78,17 +78,12 @@ pub enum Kind {
     RBracket,
     LBrace,
     RBrace,
-    /// `.(`, opening a method block.
-    DotParen,
-    /// `.*`, every constructor of a type.
-    DotStar,
-    DotDot,
+    /// `.`: a member, a section, a builder's record, a range, a method
+    /// block or every constructor, which the token after it tells apart.
     Dot,
     Colon,
     Arrow,
     FatArrow,
-    /// `<-`, between a record builder's function and its record.
-    LeftArrow,
     Eq,
     EqEq,
     Ne,
@@ -126,7 +121,7 @@ pub enum Kind {
     Error,
     /// A decimal's exponent marker and optional sign without digits.
     MissingExponentDigits,
-    /// `.`, `..`, `.*` or `?` with space where it joins: an error.
+    /// `.` or `?` with space where it joins: an error.
     Detached,
     /// A prefix `-`, `!` or rest's `*` apart from its operand, or a `-` or
     /// `*` that touches what follows it but is apart from the value before
@@ -145,7 +140,7 @@ impl Kind {
     pub(crate) const fn is_opening(self) -> bool {
         matches!(
             self,
-            Self::LParen | Self::CallParen | Self::LBracket | Self::LBrace | Self::DotParen
+            Self::LParen | Self::CallParen | Self::LBracket | Self::LBrace
         )
     }
 
@@ -167,7 +162,6 @@ impl Kind {
                 | Self::RParen
                 | Self::RBracket
                 | Self::RBrace
-                | Self::DotStar
                 | Self::Question
                 | Self::Error
                 | Self::MissingExponentDigits
@@ -187,9 +181,6 @@ impl Kind {
                 | Self::RBracket
                 | Self::RBrace
                 | Self::Dot
-                | Self::DotParen
-                | Self::DotStar
-                | Self::DotDot
                 | Self::Question
                 | Self::Colon
                 | Self::Arrow
@@ -380,8 +371,6 @@ impl Lexer<'_> {
         let kind = match kind {
             Kind::LParen
             | Kind::Dot
-            | Kind::DotDot
-            | Kind::DotStar
             | Kind::Question
             | Kind::Minus
             | Kind::Star
@@ -393,8 +382,9 @@ impl Lexer<'_> {
             // No line ends in a splice, so its brackets are not kept, and
             // one left open by an error cannot join the lines after it.
             _ if self.in_splice => {}
-            // A plain `(` may contain a block's lines, where a call's cannot.
-            Kind::DotParen => self.brackets.push(Bracket::Items),
+            // A plain `(` may contain a block's lines, where a call's cannot,
+            // and a method block's, after its `.`, items.
+            Kind::LParen if self.last == Some(Kind::Dot) => self.brackets.push(Bracket::Items),
             Kind::LParen => self.brackets.push(Bracket::Lines(Choice::Finished)),
             Kind::CallParen | Kind::LBracket | Kind::LBrace => {
                 self.brackets.push(Bracket::Joined);
@@ -457,11 +447,7 @@ impl Lexer<'_> {
         match kind {
             Kind::LParen if self.holds(Context::Call, kind) => Kind::CallParen,
             Kind::Dot if self.holds(Context::Section, kind) => Kind::Dot,
-            Kind::Dot | Kind::DotDot | Kind::DotStar | Kind::Question
-                if !self.holds(Context::Joined, kind) =>
-            {
-                Kind::Detached
-            }
+            Kind::Dot | Kind::Question if !self.holds(Context::Joined, kind) => Kind::Detached,
             Kind::Minus | Kind::Bang | Kind::Star | Kind::EqEq
                 if !self.holds(Context::Spacing, kind) =>
             {
@@ -486,7 +472,6 @@ impl Lexer<'_> {
             }
             Context::Joined => match kind {
                 Kind::Dot => !(before && !self.newline_before || self.space_after()),
-                Kind::DotDot => !(before || self.space_after()),
                 _ => !before,
             },
             Context::Spacing => {
@@ -744,16 +729,12 @@ impl Lexer<'_> {
         match self.bytes[self.at] {
             b'-' if next == Some(b'>') => two(self, Kind::Arrow),
             b'-' => one(self, Kind::Minus),
-            b'.' if next == Some(b'.') => two(self, Kind::DotDot),
-            b'.' if next == Some(b'(') => two(self, Kind::DotParen),
-            b'.' if next == Some(b'*') => two(self, Kind::DotStar),
             b'.' => one(self, Kind::Dot),
             b'=' if next == Some(b'=') => two(self, Kind::EqEq),
             b'=' if next == Some(b'>') => two(self, Kind::FatArrow),
             b'=' => one(self, Kind::Eq),
             b'!' if next == Some(b'=') => two(self, Kind::Ne),
             b'!' => one(self, Kind::Bang),
-            b'<' if next == Some(b'-') => two(self, Kind::LeftArrow),
             b'<' if next == Some(b'=') => two(self, Kind::Le),
             b'<' if next == Some(b'<') => two(self, Kind::Shl),
             b'<' => one(self, Kind::Lt),
@@ -973,8 +954,8 @@ mod tests {
     #[test]
     fn lexes_dot_after_integer_separately() {
         assert_eq!(
-            kinds("1..3")[..3],
-            [Kind::Number, Kind::DotDot, Kind::Number]
+            kinds("1..3")[..4],
+            [Kind::Number, Kind::Dot, Kind::Dot, Kind::Number]
         );
         assert_eq!(
             kinds("2.pow(k)")[..3],
@@ -990,7 +971,7 @@ mod tests {
         assert_eq!(kinds(r"'\u{e9}'"), [Kind::Char, Kind::Eof]);
         assert_eq!(
             kinds(r"'\u{80}'..'\u{ff}'"),
-            [Kind::Char, Kind::DotDot, Kind::Char, Kind::Eof]
+            [Kind::Char, Kind::Dot, Kind::Dot, Kind::Char, Kind::Eof]
         );
         assert_eq!(kinds(r"'\n'"), [Kind::Char, Kind::Eof]);
         assert_eq!(kinds(r"'\u{}'")[0], Kind::Error);
@@ -1025,9 +1006,7 @@ mod tests {
 
     #[test]
     fn lexes_newline_between_line_end_and_start() {
-        use Kind::{
-            Arrow, CallParen, Dot, DotParen, Ident, LParen, Minus, Newline, RParen, TypeIdent,
-        };
+        use Kind::{Arrow, CallParen, Dot, Ident, LParen, Minus, Newline, RParen, TypeIdent};
         assert_eq!(kinds("a\nb"), [Ident, Newline, Ident, Kind::Eof]);
         assert_eq!(kinds("a # note\n\n\nb")[..3], [Ident, Newline, Ident]);
         assert_eq!(kinds("a ->\nb"), [Ident, Arrow, Ident, Kind::Eof]);
@@ -1077,7 +1056,8 @@ mod tests {
             kinds("T.(a\nb\n)"),
             [
                 TypeIdent,
-                DotParen,
+                Dot,
+                LParen,
                 Ident,
                 Newline,
                 Ident,
@@ -1135,7 +1115,7 @@ mod tests {
 
     #[test]
     fn shifts_are_two_angles_touching() {
-        use Kind::{Arrow, Ge, Gt, Ident, Le, LeftArrow, Lt, Minus, Number, Shl, Shr};
+        use Kind::{Arrow, Ge, Gt, Ident, Le, Lt, Minus, Number, Shl, Shr};
         for (source, expected) in [
             ("a << b", &[Ident, Shl, Ident][..]),
             ("a>>b", &[Ident, Shr, Ident]),
@@ -1145,7 +1125,7 @@ mod tests {
             ("a <= b", &[Ident, Le, Ident]),
             ("a >= b", &[Ident, Ge, Ident]),
             ("a < b", &[Ident, Lt, Ident]),
-            ("a<-1", &[Ident, LeftArrow, Number]),
+            ("a<-1", &[Ident, Lt, Minus, Number]),
             ("a < -1", &[Ident, Lt, Minus, Number]),
             ("a -> b", &[Ident, Arrow, Ident]),
             ("a ->> b", &[Ident, Arrow, Gt, Ident]),

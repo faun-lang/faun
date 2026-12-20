@@ -1,7 +1,7 @@
 error: field `height` is a `Nat`, not a `Result(_, [Malformed, *])`
- --> a_builder_s_field_is_of_the_shape_it_pairs.fn:2:63
+ --> a_builder_s_field_is_of_the_shape_it_pairs.fn:2:60
   |
-2 | dims(w, h) -> Result.map2 <- {width: Nat.from_str(w), height: h}
-  |                                                               ^ expected `Result(_, [Malformed, *])`
+2 | dims(w, h) -> Result.map2.{width: Nat.from_str(w), height: h}
+  |                                                            ^ expected `Result(_, [Malformed, *])`
   |
   = note: `Result.map2` is passed each field, so each must be a `Result(_, [Malformed, *])`

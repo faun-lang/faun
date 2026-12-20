@@ -386,7 +386,7 @@ impl Unexpected<'_> {
             Kind::Number | Kind::Decimal if self.kind(-1) == Some(Kind::Dot) => {
                 Some("destructure a tuple with a pattern: `(first, _) = …`".to_owned())
             }
-            Kind::DotDot if self.expects("`*`") => {
+            Kind::Dot if self.kind(1) == Some(Kind::Dot) && self.expects("`*`") => {
                 let copied = if open_kind == Some(Kind::LBrace) {
                     "{x: 1, *record}"
                 } else {

@@ -1,6 +1,6 @@
 //! Report a record builder's calls that do not fit its function.
 //!
-//! Resolution expands `f <- {a: x, b: y}` into calls of `f`, which are
+//! Resolution expands `f.{a: x, b: y}` into calls of `f`, which are
 //! checked as any others. A field that does not fit, or a function that does
 //! not take three arguments, is reported here as the builder's.
 
@@ -55,7 +55,7 @@ impl Checker<'_> {
         );
         PassError::at(module, head.span, message)
             .note("a builder passes its function two values and a function that combines them, as `Result.map2(a, b, |x, y| …)`")
-            .help("name a function of three parameters before `<-`, such as `Result.map2`")
+            .help("name a function of three parameters before `.{`, such as `Result.map2`")
     }
 
     /// The shape a builder's function takes, as `Result(_, e)`: what varies

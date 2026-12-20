@@ -1,8 +1,8 @@
 error: a builder needs two fields or more, and this record has one
- --> a_builder_needs_two_fields_or_more.fn:2:27
+ --> a_builder_needs_two_fields_or_more.fn:2:24
   |
-2 | dims(w) -> Result.map2 <- {width: Nat.from_str(w)}
-  |                           ^^^^^^^^^^^^^^^^^^^^^^^^
+2 | dims(w) -> Result.map2.{width: Nat.from_str(w)}
+  |                        ^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: a builder calls its function once for each field after the first
   = help: add a field, or build the record from the one value without a builder
