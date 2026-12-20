@@ -16,7 +16,7 @@ use crate::selected::{
 use crate::system::{FMA, Raw, System};
 use crate::{Options, ProgramUses};
 use faun_machine::ir::byte_lanes::{Chunk, Step};
-use faun_machine::ir::{Direction, Offset, Width};
+use faun_machine::ir::{Direction, Line, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::{Lends, Machine as _};
@@ -225,12 +225,15 @@ impl<'a> Lowering<'a> {
             }
             self.emit_stores(layout.entry);
             for points in &layout.instructions {
+                let line = self.selected.instructions[points.instruction].at;
+                self.out.asm.write_at(line);
                 self.emit_plan(&self.code.setup_moves(points)?, points.early);
                 self.emit_plan(&self.code.late_moves(points, Side::Before)?, points.late);
                 self.emit_instruction(points)?;
                 self.emit_plan(&self.code.late_moves(points, Side::After)?, points.late);
                 self.emit_stores(points.late);
             }
+            self.out.asm.write_at(Line::default());
             self.emit_plan(&self.code.moves_at(layout.terminator)?, layout.terminator);
             self.emit_terminator(layout, block.terminator, next, entry)?;
         }
@@ -988,7 +991,7 @@ impl<'a> Lowering<'a> {
                     .get(callee.function.index())
                     .and_then(|label| *label)
                     .ok_or_else(|| format!("x86 call has no body for {callee:?}"))?;
-                self.out.asm.call_at(target, callee.at);
+                self.out.asm.call(target);
                 self.lends_frame = callee.lends == Lends::Frame;
                 self.out.forget_all();
             }

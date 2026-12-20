@@ -32,6 +32,7 @@ pub(super) fn select_bits(draft: &mut Draft<Extra, Reg>) {
                 result: Some(constant),
                 operands: Range::EMPTY,
                 immediate: Immediate::Integer(mask),
+                at: faun_machine::ir::Line::default(),
             });
             let instructions = &mut draft.blocks[block].instructions;
             let at = instructions

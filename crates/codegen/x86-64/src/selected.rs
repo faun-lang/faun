@@ -772,6 +772,7 @@ mod tests {
             result: Some(VReg::at(1)),
             operands: Range::EMPTY,
             immediate,
+            at: faun_machine::ir::Line::default(),
         };
         for immediate in [Immediate::None, Immediate::Bits(64)] {
             assert_eq!(convert(immediate).allowed(Role::Def, 0), SCALARS);
@@ -1091,6 +1092,7 @@ mod tests {
             result: Some(VReg::at(2)),
             operands: Range::of(0, 2),
             immediate: Immediate::Function(Callee::new(FunctionId::at(0))),
+            at: faun_machine::ir::Line::default(),
         };
         assert_eq!(
             inst.operand_spec(0).unwrap().constraint,
@@ -1131,6 +1133,7 @@ mod tests {
             result: Some(VReg::at(2)),
             operands: Range::of(0, 2),
             immediate: Immediate::Bits(64),
+            at: faun_machine::ir::Line::default(),
         };
         assert_eq!(inst.operand_spec(0).unwrap().constraint, Constraint::Any);
         assert_eq!(

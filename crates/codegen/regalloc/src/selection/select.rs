@@ -7,7 +7,7 @@
 use barb::index::{Pool, Range};
 use faun_machine::ir::natural::Run;
 use faun_machine::ir::{
-    Binary, Class, Direction, Exit, FrameLayout, FunctionId, Offset, Op as SourceOp, Program,
+    Binary, Class, Direction, Exit, FrameLayout, FunctionId, Line, Offset, Op as SourceOp, Program,
     RegionId, Relation, Slot, Terminator as SourceTerminator, ValueId, word_rotates as rotates,
 };
 
@@ -673,13 +673,7 @@ impl<'a, M: Machine> Selector<'a, M> {
         Ok(Self {
             source,
             machine,
-            draft: Draft {
-                widths,
-                operands: Vec::new(),
-                instructions: Pool::default(),
-                blocks: Pool::default(),
-                functions: Vec::new(),
-            },
+            draft: Draft::new(widths),
             preheaders: Vec::new(),
             indexed,
             whole: faun_machine::ir::conversions_taking_nothing(source),
@@ -875,6 +869,7 @@ impl<M: Machine> Selector<'_, M> {
             result,
             operands,
             immediate,
+            at: self.draft.writing,
         });
         self.draft.blocks[block].instructions.push(id);
         if let Some(result) = result {
@@ -984,6 +979,7 @@ impl<M: Machine> Selector<'_, M> {
                     result: Some(copy),
                     operands,
                     immediate: Immediate::None,
+                    at: Line::default(),
                 });
                 self.draft.blocks[block].instructions.push(id);
                 read = copy;
@@ -998,11 +994,25 @@ impl<M: Machine> Selector<'_, M> {
         append(&mut self.draft.operands, &values)
     }
 
+    /// Select a region. What is selected after it is at no line until the
+    /// next operation.
+    fn region(
+        &mut self,
+        owner: Owner,
+        region: RegionId,
+        block: BlockId,
+        flow: Flow,
+    ) -> Result<(), String> {
+        let selected = self.operations(owner, region, block, flow);
+        self.draft.writing = Line::default();
+        selected
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one selection arm per machine-IR operation"
     )]
-    fn region(
+    fn operations(
         &mut self,
         owner: Owner,
         region: RegionId,
@@ -1024,6 +1034,7 @@ impl<M: Machine> Selector<'_, M> {
             }
         }
         for (op, results) in operations {
+            self.draft.writing = Line::at(source.written_at(*op, results));
             if let [result] = *results {
                 if self.rotates.omitted.contains(&result) || self.indexed.absorbed.contains(&result)
                 {
@@ -1291,7 +1302,7 @@ impl<M: Machine> Selector<'_, M> {
                         Immediate::Float(float),
                     );
                 }
-                SourceOp::Call { function, args, at } => {
+                SourceOp::Call { function, args, .. } => {
                     let args = source.values(args);
                     if let Some(symbol) = source.function(function).external() {
                         let name = source.name(symbol);
@@ -1336,7 +1347,6 @@ impl<M: Machine> Selector<'_, M> {
                                 function,
                                 lends,
                                 area,
-                                at,
                             }),
                         );
                         let register_results = results.len().min(M::RESULT_REGISTERS.len());
@@ -1433,6 +1443,7 @@ impl<M: Machine> Selector<'_, M> {
                 }
             }
         }
+        self.draft.writing = Line::default();
         if let Some(terminator) = source.region(region).terminator {
             self.source_terminator(block, terminator, flow)
         } else {

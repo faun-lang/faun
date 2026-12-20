@@ -84,11 +84,14 @@ program. Other builds record nothing.
   a pass writes is at the line of the expression it replaces, so inlined
   code keeps the callee's lines, and a call written at no line is at its
   caller's. A function a pass writes whole starts at none.
-- **Machine IR** keeps the line of each call. A call written in place of
-  another is at that call's line, and a call written for any other
-  operation is at none.
-- **Targets** write the lines. x86-64 Linux writes DWARF rows at each call
-  instruction.
+- **Machine IR** keeps the line of each call and of each value. What a pass
+  writes in place of an operation is at that operation's line. An operation
+  that returns no value has none, and a function a pass writes whole starts
+  at none.
+- **Selection** keeps a line in each instruction, and a target keeps one for
+  each instruction it encodes.
+- **Targets** write the lines. x86-64 Linux writes a DWARF row at each run
+  of instructions written for one line.
 
 A line decides nothing: calls that differ only by line are equal, and an
 image is the same with and without them. A pass that walks bodies itself
