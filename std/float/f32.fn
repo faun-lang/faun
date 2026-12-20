@@ -384,6 +384,8 @@ F32 : U32.(
   expect F32.from_str("+Infinity") == Ok(F32.infinity)
   expect F32.from_str("+-1.5") == Err(Malformed)
   expect F32.from_str("+") == Err(Malformed)
+  expect F32.from_str("1000000000000000000") == Ok(1.0e18)
+  expect F32.from_str("0.100000001490116119384765625") == Ok(0.1)
   expect F32.from_str(F32.inspect(-0.0)).map_ok(.to_bits()) == Ok(F32.to_bits(-0.0))
   expect F32.from_str(F32.inspect(0.1)).map_ok(.to_bits()) == Ok(F32.to_bits(0.1))
   expect F32.from_str(F32.inspect(F32.epsilon)).map_ok(.to_bits()) == Ok(F32.to_bits(F32.epsilon))
