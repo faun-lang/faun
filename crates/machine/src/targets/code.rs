@@ -70,7 +70,6 @@ impl<I> Code<I> {
         self.last_bound.is_some_and(|last| last >= at)
     }
 
-    #[must_use]
     pub fn labels(&self) -> impl ExactSizeIterator<Item = (Label, Option<usize>)> + '_ {
         self.labels
             .iter()

@@ -135,7 +135,7 @@ impl Length {
         (offset == 0).then_some(argument).flatten()
     }
 
-    pub(super) fn related_to(&self) -> Option<(Var, Bound)> {
+    pub(super) const fn related_to(&self) -> Option<(Var, Bound)> {
         let [(param, 1)] = self.terms.as_slice() else {
             return None;
         };

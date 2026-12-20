@@ -1285,7 +1285,12 @@ impl Split {
             } => {
                 let shape = split(b, shape)?.shape;
                 let operands = rebuild.args(operands);
-                let parts: Vec<_> = operands.chunks_exact(3).map(BufferSlice::read).collect();
+                let parts: Vec<_> = operands
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|part| BufferSlice::read(part))
+                    .collect();
                 vec![b.buffer_concat(&parts, shape, format)]
             }
             Op::BufferRepeat { operands, shape } => {

@@ -472,7 +472,12 @@ impl<'a> Rebuild<'a> {
                 format,
             } => {
                 let operands = self.args(operands);
-                let parts: Vec<_> = operands.chunks_exact(3).map(BufferSlice::read).collect();
+                let parts: Vec<_> = operands
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|part| BufferSlice::read(part))
+                    .collect();
                 b.buffer_concat(&parts, shape, format)
             }
             Op::BufferReserve { operands, shape } => {

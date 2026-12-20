@@ -234,8 +234,8 @@ impl WordWidth {
             .and_then(|bounds| bounds.high)
             .or_else(|| b.known_number(modulus).filter(|&value| value > 0))
             .and_then(|high| {
-                let bits = u64::BITS - (high - 1).leading_zeros();
-                let room = (bits * 2).max(u64::BITS - high.leading_zeros());
+                let bits = (high - 1).bit_width();
+                let room = (bits * 2).max(high.bit_width());
                 (room <= 64).then(|| Class::fixed(u16::try_from(room).expect("a word's width")))
             })
             .unwrap_or(Class::Natural);
