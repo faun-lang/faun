@@ -7,7 +7,15 @@
 //! has no site, such as the routines for naturals, has no line. The image is
 //! linked, so every address is final and nothing here is relocated.
 //!
+//! A file is written as its directory and its name, as the frontend read
+//! them, so a debugger opens the file wherever it runs. The unit names no
+//! directory of its own: a relative directory, which only the standard
+//! library's files have, is looked up from where the debugger runs.
+//!
 //! <https://dwarfstd.org/doc/DWARF4.pdf>
+
+use std::ffi::OsStr;
+use std::path::Path;
 
 use faun_machine::targets::bytes::{Bytes, len32};
 
@@ -15,6 +23,7 @@ use faun_machine::targets::bytes::{Bytes, len32};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Defined<'a> {
     pub name: &'a str,
+    /// The file's path.
     pub file: &'a str,
     pub line: u32,
     pub from: u64,
@@ -52,8 +61,8 @@ const FUNCTION: u32 = 2;
 /// Sorted by address, with no two functions sharing code. Nothing is written
 /// for a program in which source defines no function that has code.
 pub(crate) fn describe(functions: &[Defined<'_>]) -> Option<Dwarf> {
-    let first = functions.first()?;
-    let mut files: Vec<&str> = vec![first.file];
+    functions.first()?;
+    let mut files: Vec<&str> = Vec::new();
     for function in functions {
         if !files.contains(&function.file) {
             files.push(function.file);
@@ -151,10 +160,18 @@ fn lines(functions: &[Defined<'_>], files: &[&str]) -> Vec<u8> {
     header.byte(1); // line_range
     header.byte(OPCODE_BASE);
     header.bytes(&STANDARD_OPERANDS);
-    header.byte(0); // No directory: a file is named as the build named it.
+    let directories = directories(files);
+    for directory in &directories {
+        string(&mut header, directory);
+    }
+    header.byte(0);
     for file in files {
-        string(&mut header, file);
-        header.bytes(&[0, 0, 0]); // directory, modification time, length
+        let (directory, name) = split(file);
+        string(&mut header, name);
+        // Directories are numbered from 1, and 0 is where the debugger runs.
+        let number = directories.iter().position(|&known| known == directory);
+        header.uleb(number.map_or(0, |at| len32(at + 1)));
+        header.bytes(&[0, 0]); // modification time, length
     }
     header.byte(0);
     let header = header.finish();
@@ -177,6 +194,26 @@ fn lines(functions: &[Defined<'_>], files: &[&str]) -> Vec<u8> {
         unit.bytes(&[0, 1, LNE_END_SEQUENCE]);
     }
     with_length(unit)
+}
+
+/// A path's directory, which is empty for a bare name, and its name.
+fn split(path: &str) -> (&str, &str) {
+    let whole = Path::new(path);
+    let name = whole.file_name().and_then(OsStr::to_str).unwrap_or(path);
+    let directory = whole.parent().and_then(Path::to_str).unwrap_or("");
+    (directory, name)
+}
+
+/// Each directory a file is in, once, but for the empty one.
+fn directories<'a>(files: &[&'a str]) -> Vec<&'a str> {
+    let mut directories = Vec::new();
+    for file in files {
+        let (directory, _) = split(file);
+        if !directory.is_empty() && !directories.contains(&directory) {
+            directories.push(directory);
+        }
+    }
+    directories
 }
 
 /// Files are numbered from 1.
@@ -212,14 +249,14 @@ mod tests {
 
     const DERIVE: Defined<'static> = Defined {
         name: "Regex.derive",
-        file: "regex.fn",
+        file: "/work/regex.fn",
         line: 29,
         from: 0x200,
         to: 0x260,
     };
     const ALL: Defined<'static> = Defined {
         name: "List.all",
-        file: "list.fn",
+        file: "std/list.fn",
         line: 151,
         from: 0x300,
         to: 0x319,
@@ -240,6 +277,23 @@ mod tests {
         assert_eq!(length(&dwarf.information), dwarf.information.len() - 4);
         assert_eq!(length(&dwarf.lines), dwarf.lines.len() - 4);
         assert_eq!(dwarf.abbreviations.last(), Some(&0));
+    }
+
+    #[test]
+    fn a_file_is_its_name_in_a_numbered_directory() {
+        let bare = Defined {
+            file: "bare.fn",
+            ..ALL
+        };
+        let dwarf = describe(&[DERIVE, ALL, bare]).unwrap();
+        let header = length(&dwarf.lines[6..]);
+        let tables = &dwarf.lines[10 + 6 + STANDARD_OPERANDS.len()..10 + header];
+        let mut expected = b"/work\0std\0\0".to_vec();
+        expected.extend(b"regex.fn\0\x01\0\0");
+        expected.extend(b"list.fn\0\x02\0\0");
+        expected.extend(b"bare.fn\0\0\0\0");
+        expected.push(0);
+        assert_eq!(tables, expected);
     }
 
     #[test]
@@ -264,7 +318,7 @@ mod tests {
         let dwarf = describe(&[DERIVE, ALL]).unwrap();
         let entry = &dwarf.information[11..];
         let mut expected = vec![1];
-        expected.extend(b"faun\0regex.fn\0");
+        expected.extend(b"faun\0/work/regex.fn\0");
         expected.extend(0u32.to_le_bytes());
         expected.extend(0x200u64.to_le_bytes());
         expected.extend(0x119u32.to_le_bytes());

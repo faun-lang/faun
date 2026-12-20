@@ -24,9 +24,9 @@ without it writes none of this, and `strip` removes it from an image.
 - **A function has one line,** its first clause's. Nothing describes a line
   within a function, a value, or a function the compiler inlined into
   another, so a step by line leaves the function.
-- **A file is named without its directory.** Start the debugger where the
-  source is, or name the directory with `directory` in `gdb` and
-  `settings set target.source-map` in `lldb`.
+- **A file is written with its directory,** so the debugger opens it from
+  anywhere. The standard library's files are in `std/`, which is found only
+  from a checkout of this repository.
 - **The debug information changes no instruction.** The frame pointers do:
   a build with symbols is a few bytes longer in each function.
 
