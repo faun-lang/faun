@@ -163,7 +163,7 @@ fn application(checked: WithWarnings<Package>) -> Result<WithWarnings<barb::Prog
             warnings,
         }),
         Package::Library => Err(Diagnostic::new("a library has no `main!` to build")
-            .help("write `main! : Host => []` and a clause `main!(host) -> ...`")),
+            .help("write a clause `main!(host) -> ...`")),
     }
 }
 

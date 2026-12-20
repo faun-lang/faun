@@ -20,6 +20,7 @@ fn library_checks_frontend_only() {
         faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
             .unwrap_err();
     assert!(error.message.contains("no `main!` to build"));
+    assert_eq!(error.help, ["write a clause `main!(host) -> ...`"]);
     let wrong = Package::verbatim(
         "wrong-library",
         "double : Nat -> Nat\ndouble(n) -> n + True\n",
