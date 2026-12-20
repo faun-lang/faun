@@ -26,10 +26,12 @@ without it writes none of this, and `strip` removes it from an image.
   `next` runs to the following line, and a caller's frame shows the line of
   its call. Code the compiler inlined from another function keeps its own
   lines, so one line can stop in several functions.
-- **The rest of a function is at its first clause's line.** That is an
-  instruction for an operation that returns no value, such as a store, and
-  a jump, a return and a tail call. Nothing describes a value, or names the
-  function inlined code came from.
+- **An instruction written for no line is at the line before it.** That is
+  an instruction for an operation that returns no value, such as a store,
+  and a jump, a return and a tail call. One that follows nothing in its
+  block is at the function's first clause's line.
+- **Nothing describes a value,** or names the function inlined code came
+  from.
 - **A file is written with its directory,** so the debugger opens it from
   anywhere. The standard library's files are in `std/`, which is found only
   from a checkout of this repository.

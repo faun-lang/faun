@@ -29,7 +29,7 @@ impl Builder<'_> {
 
     /// Write in place of an operation that source wrote at `line`: what
     /// `write` writes is at that line.
-    pub(super) fn in_place_of<T>(
+    pub fn in_place_of<T>(
         &mut self,
         line: Option<super::Site>,
         write: impl FnOnce(&mut Self) -> T,

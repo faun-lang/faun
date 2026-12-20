@@ -89,7 +89,8 @@ program. Other builds record nothing.
   that returns no value has none, and a function a pass writes whole starts
   at none.
 - **Selection** keeps a line in each instruction, and a target keeps one for
-  each instruction it encodes.
+  each instruction it encodes. An instruction written for no line is at the
+  line of the one before it.
 - **Targets** write the lines. x86-64 Linux writes a DWARF row at each run
   of instructions written for one line.
 
