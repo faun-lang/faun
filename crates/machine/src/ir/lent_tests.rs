@@ -1,13 +1,16 @@
-//! Claims to what a held cell or buffer lends.
+//! Claims to what a held cell or buffer lends, and loops borrowing what
+//! another of their places lends.
 use super::natural::Heap;
 use super::ownership::owned_parameters;
-use super::test_support::{CELLS, program, settled};
+use super::test_support::{BUFFERS, CELLS, program, settled};
 use super::{
-    Binary, Builder, Class, FunctionId, Op, Program, Relation, ValueId, claims::place, validate,
+    Binary, BufferPosition, BufferSlice, Builder, Class, FunctionId, Op, Program, Relation,
+    ValueId, claims::place, validate,
 };
 
 const WORD: Class = Class::Word;
 const CELL: Class = Class::Cell(CELLS);
+const BUFFER: Class = Class::Buffer(BUFFERS);
 
 fn word(b: &mut Builder, value: u64) -> ValueId {
     b.constant(WORD, value)
@@ -235,4 +238,75 @@ fn claims_what_is_read_after_the_cell_built_from_it_is_given_away() {
     });
     assert_eq!(counted(&p, main), ((1, 2), 3));
     assert_eq!(settled(&p, |_| {}), [6u8.into()]);
+}
+
+/// A function following cells through a table: each cell holds the place
+/// in the table of the next, for `steps` steps, and the words add up. With
+/// `kept` each round stores the table in a cell, which takes a claim to it.
+fn following(kept: bool) -> (Program, FunctionId) {
+    let (mut p, main) = program("main");
+    let (one, cells) = (p.shape(&[WORD]), p.shape(&[CELL]));
+    let holding = p.shape(&[BUFFER]);
+    let follow = p.declare("follow", &[CELL, BUFFER, WORD, WORD], &[WORD]);
+    p.define(follow, |b, args| {
+        let zero = word(b, 0);
+        let state = [args[0], args[1], args[3], zero];
+        let total = b.loop_(&state, &[WORD], |b, state| {
+            let zero = word(b, 0);
+            let done = b.compare(Relation::Equal, state[2], zero);
+            b.exit_if(done, |b| b.break_(&[state[3]]));
+            if kept {
+                let _ = b.cell(CELLS, 1, holding, &[state[1]]);
+            }
+            let at = b.cell_field(WORD, one, state[0], 0);
+            let place = b.binary(Binary::Add, args[2], at);
+            let next = b.buffer_field(CELL, cells, BufferPosition::new(state[1], place), 0);
+            let total = b.binary(Binary::Add, state[3], at);
+            let step = word(b, 1);
+            let left = b.binary(Binary::Sub, state[2], step);
+            b.continue_(&[next, state[1], left, total]);
+        });
+        b.ret(&total);
+    });
+    p.define(main, |b, _| {
+        let (zero, step) = (word(b, 0), word(b, 1));
+        let first = b.cell(CELLS, 0, one, &[step]);
+        let second = b.cell(CELLS, 0, one, &[zero]);
+        let start = b.cell(CELLS, 0, one, &[zero]);
+        let empty = b.buffer_empty(BUFFERS, cells);
+        let [table, at] = b.buffer_push(BufferSlice::new(empty, zero, zero), cells, &[second]);
+        // A push goes in front.
+        let [table, at] = b.buffer_push(BufferSlice::new(table, at, step), cells, &[first]);
+        let steps = word(b, 5);
+        let total = b.call(follow, &[start, table, at, steps]);
+        b.ret(&total);
+    });
+    p.walks_borrow = true;
+    (p, follow)
+}
+
+/// A loop going on from a cell of a table it borrows borrows that cell: the
+/// table's holder keeps it for every round, so the walk counts nothing and
+/// borrows both from its caller.
+#[test]
+fn a_loop_borrows_what_a_place_it_borrows_lends_another() {
+    let (p, follow) = following(false);
+    assert_eq!(owned_parameters(&p)[follow.index()][..2], [false, false]);
+    assert_eq!(counted(&p, follow), ((0, 0), 0));
+    assert_eq!(settled(&p, |_| {}), [2u8.into()]);
+}
+
+/// A loop that takes a claim to its table each round does not borrow it,
+/// and nothing then keeps a cell read from it for the next round: the walk
+/// owns the cell it stands on and claims each it goes on to.
+#[test]
+fn a_loop_owns_what_a_place_it_owns_hands_another() {
+    let (p, follow) = following(true);
+    assert_eq!(owned_parameters(&p)[follow.index()][..2], [true, true]);
+    let ((claims, releases), _) = counted(&p, follow);
+    assert!(
+        claims >= 2 && releases >= 2,
+        "{claims} claims, {releases} releases"
+    );
+    assert_eq!(settled(&p, |_| {}), [2u8.into()]);
 }
