@@ -538,7 +538,7 @@ fn followed(program: &Program, layouts: &Layouts, within: &[bool], flow: &mut Fl
         return;
     };
     let Interface { leaves, starts } = flow.interfaces[id.index()].clone();
-    let locals: Vec<Leaves> = starts
+    let mut locals: Vec<Leaves> = starts
         .windows(2)
         .map(|pair| leaves[pair[0]..pair[1]].to_vec())
         .collect();
@@ -550,7 +550,7 @@ fn followed(program: &Program, layouts: &Layouts, within: &[bool], flow: &mut Fl
         flow,
         sites: HashMap::default(),
     };
-    let returned = walker.body(body, locals);
+    let returned = walker.body(body, &mut locals);
     let sites = std::mem::take(&mut walker.sites);
     flow.unite(&returned, &result);
     flow.sites[id.index()] = sites;
@@ -647,12 +647,16 @@ struct Walker<'a> {
 }
 
 impl Walker<'_> {
-    fn body(&mut self, body: Body, mut locals: Vec<Leaves>) -> Leaves {
+    /// Leaves `locals` as it found them.
+    fn body(&mut self, body: Body, locals: &mut Vec<Leaves>) -> Leaves {
+        let outer = locals.len();
         for &binding in self.program.bindings(body.bindings) {
-            let leaves = self.expr(binding, &locals);
+            let leaves = self.expr(binding, locals);
             locals.push(leaves);
         }
-        self.expr(body.tail, &locals)
+        let returned = self.expr(body.tail, locals);
+        locals.truncate(outer);
+        returned
     }
 
     fn fit(&mut self, leaves: &[Node], ty: TypeId) -> Leaves {
@@ -663,7 +667,7 @@ impl Walker<'_> {
         }
     }
 
-    fn expr(&mut self, id: ExprId, locals: &[Leaves]) -> Leaves {
+    fn expr(&mut self, id: ExprId, locals: &mut Vec<Leaves>) -> Leaves {
         match self.program.expr(id) {
             Expr::Atom(atom) => locals[atom.0.index()].clone(),
             Expr::Static(value) => {
@@ -680,7 +684,13 @@ impl Walker<'_> {
         }
     }
 
-    fn matched(&mut self, id: ExprId, on: super::Atom, arms: &[Arm], locals: &[Leaves]) -> Leaves {
+    fn matched(
+        &mut self,
+        id: ExprId,
+        on: super::Atom,
+        arms: &[Arm],
+        locals: &mut Vec<Leaves>,
+    ) -> Leaves {
         let scrutinee = locals[on.0.index()].clone();
         let scrutinee = match arms.first() {
             Some(arm) => self.fit(&scrutinee, self.program.ctor(arm.ctor).owner),
@@ -691,11 +701,13 @@ impl Walker<'_> {
         }
         let mut returned: Option<Leaves> = None;
         for arm in arms {
-            let mut inner = locals.to_vec();
+            let outer = locals.len();
             for at in 0..self.program.fields(arm.ctor).len() {
-                inner.push(self.bound(arm.ctor, at, &scrutinee));
+                let field = self.bound(arm.ctor, at, &scrutinee);
+                locals.push(field);
             }
-            let leaves = self.body(arm.body, inner);
+            let leaves = self.body(arm.body, locals);
+            locals.truncate(outer);
             match &returned {
                 // A diverging arm contributes no list families to the match
                 // result.
