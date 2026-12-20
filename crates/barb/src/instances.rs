@@ -303,7 +303,7 @@ pub(super) fn split(program: &Program, assumed: &Assumed) -> Option<Program> {
     // Track numeric fields only when list analysis already pays for computing
     // widths. If this exceeds the copy budget, specialize lists alone.
     let lists = found(program, Families::Sequences)?;
-    if !several(&lists.flow, &lists.walks) {
+    if !several(&lists, &|ty| lists.layouts.list(ty)) {
         return None;
     }
     let found = found(program, Families::SequencesAndProducts).unwrap_or(lists);
@@ -412,10 +412,13 @@ fn merged(
     apart.then_some(stored)
 }
 
-fn several(flow: &Flow, walks: &Walks) -> bool {
+/// Whether some type that `counts` has values of two families.
+fn several(Analysis { flow, walks, .. }: &Analysis, counts: &dyn Fn(TypeId) -> bool) -> bool {
     let mut seen: HashMap<TypeId, Class> = HashMap::default();
-    let mut differs =
-        |node: Node, class: Class| *seen.entry(flow.types[node]).or_insert(class) != class;
+    let mut differs = |node: Node, class: Class| {
+        let ty = flow.types[node];
+        counts(ty) && *seen.entry(ty).or_insert(class) != class
+    };
     for walked in &walks.walked {
         for site in flow.sites[walked.id.index()].values() {
             let (Site::Value(nodes) | Site::Call(nodes)) = site;
@@ -447,7 +450,7 @@ fn numbers_of(program: &Program, fields: &[Bounds], ty: TypeId) -> Vec<Bounds> {
     let mut numbers = Vec::new();
     for ctor in ctors_of(program, ty) {
         for (place, &field) in program.fields(ctor).iter().enumerate() {
-            if matches!(type_shape(program, field), TypeShape::Natural { .. }) {
+            if natural(program, field) {
                 numbers.push(at(ctor, place));
             }
         }
@@ -476,8 +479,7 @@ fn candidates(program: &Program) -> Vec<bool> {
             else {
                 return false;
             };
-            program.fields(push).len() == 2
-                && matches!(type_shape(program, element), TypeShape::Natural { .. })
+            program.fields(push).len() == 2 && natural(program, element)
         })
         .collect()
 }
@@ -492,9 +494,13 @@ fn has_numeric_fields(program: &Program) -> Vec<bool> {
             program
                 .fields(constructor)
                 .iter()
-                .any(|&field| matches!(type_shape(program, field), TypeShape::Natural { .. }))
+                .any(|&field| natural(program, field))
         })
         .collect()
+}
+
+fn natural(program: &Program, ty: TypeId) -> bool {
+    matches!(type_shape(program, ty), TypeShape::Natural { .. })
 }
 
 fn solve(program: &Program, layouts: &Layouts) -> Flow {
