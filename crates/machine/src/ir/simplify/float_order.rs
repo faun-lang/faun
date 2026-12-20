@@ -627,6 +627,15 @@ impl Patterns {
         )[0]
     }
 
+    /// The pattern of the number at `rank`.
+    const fn pattern(self, rank: u64) -> u64 {
+        if rank < self.sign {
+            self.format.greatest() - rank
+        } else {
+            rank - self.sign
+        }
+    }
+
     fn other_less(
         self,
         b: &mut Builder,
@@ -729,12 +738,7 @@ impl Patterns {
         if !(self.sign - self.infinity - 1..=self.sign + self.infinity).contains(&rank) {
             return b.constant(Class::Word, 0);
         }
-        let raw = if rank < self.sign {
-            self.format.greatest() - rank
-        } else {
-            rank - self.sign
-        };
-        let raw = b.constant(self.class(), raw);
+        let raw = b.constant(self.class(), self.pattern(rank));
         b.compare(Relation::Equal, value, raw)
     }
 
