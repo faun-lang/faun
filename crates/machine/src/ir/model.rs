@@ -737,6 +737,7 @@ pub(super) struct Parameter {
 /// Where source defines a function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Site {
+    /// The file's path, as the frontend read it.
     pub file: Symbol,
     pub line: u32,
 }
