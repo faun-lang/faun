@@ -9,13 +9,14 @@ binds, and blocks. Why there are no loops is in [iteration](../iteration.md).
 
 The [grammar](../../../crates/syntax/src/grammar.ebnf) states the forms.
 
-- **A match that can fail asks; one that cannot defines.** A test asks,
-  value first, and binds what follows its success: `lookup(key) is Some(v)
-  else return …`. A binding defines, names first: `(x, y) = point`. A list
-  of cases, a function's clauses or a test's arms, puts each case's pattern
-  first, and falls through to the next. A binding with an `else` is
-  rejected, and a test that cannot fail is warned of, each with the other
-  form as its help.
+- **A pattern that cannot fail binds with `=`; one that can fail is
+  tested.** `(x, y) = point` defines, with its names on the left.
+  `lookup(key) is Some(v) else return …` asks, with its names on the right,
+  in scope wherever the test is known to hold. A function's clauses and a
+  test's arms are tests too, a list of cases: each case writes its pattern
+  first, and a value it does not match falls through to the next. A binding
+  with an `else` is rejected, and a test that cannot fail is warned of,
+  each with the other form as its help.
 - **Where a pattern stands:** a clause's parameters, a test `value is
   pattern`, an arm of `value is ( … )`, a binding, and a lambda's
   parameters. A binding and a lambda's parameters cannot fail, so their
