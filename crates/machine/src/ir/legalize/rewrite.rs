@@ -1412,7 +1412,7 @@ impl Pass<'_> {
                 self.keep_block(b, (region, at), value, shape, &[]);
                 continue;
             }
-            let fresh = b.in_place_of(*op, |b| self.op(b, *op, results));
+            let fresh = self.in_place(b, *op, results);
             for (&old, new) in results.iter().zip(fresh) {
                 self.mapped(old, new);
             }
@@ -2152,6 +2152,12 @@ impl Pass<'_> {
             }
             _ => b.convert(class, self.value(value)),
         }
+    }
+
+    /// Write an operation for the target, at the line of the operation.
+    fn in_place(&self, b: &mut Builder, op: Op, results: &[ValueId]) -> Vec<ValueId> {
+        let line = self.source.written_at(op, results);
+        b.in_place_of(line, |b| self.op(b, op, results))
     }
 
     #[expect(
