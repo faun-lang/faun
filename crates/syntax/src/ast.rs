@@ -117,6 +117,7 @@ pub struct Expect {
     pub clause: Clause,
     /// Present only when the `expect` is directly beneath a definition's
     /// last line, or beneath another of its examples, with no blank line.
+    /// It names the example and changes nothing else.
     pub example_of: Option<Example>,
 }
 

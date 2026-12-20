@@ -97,6 +97,8 @@ fn expect_below_definition_is_example() {
            get : Box -> Nat
            get(Box(n)) -> n
            expect Box(3).get() == 4
+
+           expect Box(5).get() == 5
          )
          expect Box(1).get() == 1",
     );
@@ -108,7 +110,7 @@ fn expect_below_definition_is_example() {
     let double = Some("double");
     assert_eq!(
         examples,
-        [double, double, None, Some("Box.get"), Some("Box")]
+        [double, double, None, Some("Box.get"), None, Some("Box")]
     );
     let mut faun = std::process::Command::new(env!("CARGO_BIN_EXE_faun"));
     let output = faun.arg("test").arg(package.entry()).output().unwrap();

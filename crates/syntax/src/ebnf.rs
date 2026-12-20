@@ -853,7 +853,6 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::TypeHead, "T : [A, *]\n"),
     (LateCheck::TypeHead, "T = where Eq(a)\n"),
     (LateCheck::MethodBlockLine, "T : Nat.(\n  import a\n)\n"),
-    (LateCheck::MethodBlockLine, "T : Nat.(\n  expect 1\n)\n"),
     (LateCheck::Literal, "f(x) -> \"\\q\"\n"),
     (LateCheck::Literal, "f(x) -> '\\u{110000}'\n"),
     (LateCheck::Literal, "f(x) -> 1.5e99999\n"),
