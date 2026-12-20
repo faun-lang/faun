@@ -2,10 +2,9 @@
  * @file Faun's grammar for tree-sitter, ported from
  * `crates/syntax/src/grammar.ebnf`.
  *
- * The compiler's lexer decides what a line break and adjacency mean; here
+ * The compiler's lexer decides what a line break means; here
  * `src/scanner.c` says where a line ends and whether a name's `!` is its
- * own, and `token.immediate` says what must stand against what it joins. A
- * line is one item whole, as in the EBNF: a body of several lines is a
+ * own. Space means nothing but inside a string. A line is one item whole, as in the EBNF: a body of several lines is a
  * block, `( )`, and a `where` list's constraints are parted by commas.
  */
 
@@ -184,7 +183,7 @@ module.exports = grammar({
     ),
 
     type_parameters: $ => seq(
-      $._call_paren,
+      '(',
       commaSep1(alias($.identifier, $.type_variable)),
       ')',
     ),
@@ -290,7 +289,7 @@ module.exports = grammar({
       field('arguments', $.type_arguments),
     ),
 
-    type_arguments: $ => seq($._call_paren, commaSep1($._type), ')'),
+    type_arguments: $ => seq('(', commaSep1($._type), ')'),
 
     tuple_type: $ => seq('(', commaSep1($._type), ')'),
 
@@ -417,7 +416,7 @@ module.exports = grammar({
     ),
 
     arguments: $ => seq(
-      $._call_paren,
+      '(',
       commaSep(choice($.lambda, $._expression)),
       ')',
     ),
@@ -440,7 +439,7 @@ module.exports = grammar({
       field('field', choice($.identifier, $.effect_identifier, $.type_identifier)),
     ),
 
-    try_expression: $ => seq($._postfix, token.immediate('?')),
+    try_expression: $ => seq($._postfix, '?'),
 
     _primary: $ => choice(
       $.identifier,
@@ -542,9 +541,6 @@ module.exports = grammar({
     width: $ => seq(':', choice('<', '>'), $.number),
 
     // Tokens.
-
-    // `(` straight after an operand: a call's, or a type's.
-    _call_paren: _ => token.immediate('('),
 
     identifier: _ => /[a-z_][a-zA-Z0-9_]*/,
 

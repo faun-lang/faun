@@ -29,14 +29,12 @@ types, tag rows, and the names of `import`, `export` and `package`.
   and a tuple-typed parameter keeps its own parentheses,
   `((Nat, Nat)) -> Nat`.
 - A tuple has at least two members: `(a)` groups, and `(a,)` is an error.
-- A call's `(` touches what it calls: `f (x)` is an error.
 - Method blocks `.( … )`, bindings, method chains, operators and string
   splices take no commas.
 
-Space never chooses between two readings. A prefix `-` or `!` and a rest's
-`*` touch what they take, and an infix `-` or `*` is spaced or touching on
-both sides alike, so `[a -b]`, `x -3` and `a *b` are rejected and not read
-one way.
+Space means nothing but inside a string. `[a -b]` is `[a - b]`, `f (x)` is
+`f(x)`, `x .y` is `x.y` and `r ?` is `r?`, so how a program is spaced is a
+matter of style alone.
 
 A line goes on past an infix operator at its end, and never past one
 beginning the next line. So a long condition breaks after its `&`:
@@ -49,12 +47,13 @@ within(total, limit) -> total > 0 &
 expect within(3, 5)
 ```
 
-A line beginning `-x` negates, and one beginning `- x` or `& x` is
-rejected, so neither the space after a `-` nor the line above decides what
-a line beginning with an operator means.
+A line beginning `-` negates, and one beginning `&` is rejected, so the
+line above never decides what a line beginning with an operator means.
 
 A token with several readings is decided by its position or the next
-token. `(` is a call where it touches an operand. `|` is a lambda's bar
+token. `(` after an operand is a call's, and a group's elsewhere. A `-`,
+`*` or `==` after an operand is infix, and elsewhere a negation, a rest or
+a pattern's comparison. `|` is a lambda's bar
 only where an argument begins. Every construct puts a word between its
 head and its body: `->` for a clause, `then` for a condition and for an
 arm, and `return` for a line that returns early.
@@ -132,9 +131,15 @@ program meant.
 
 With commas the token before an operator says what it is: after an operand
 it is infix, and after `,` or an opening bracket it is a prefix, a rest or
-a lambda. A tree-sitter grammar needs no spacing-sensitive tokens. Spacing
-is still checked where it would mislead, `x -3` or `a *b`, but only to
-reject, never to choose a reading.
+a lambda. A tree-sitter grammar needs no spacing-sensitive tokens.
+
+Until 2026-12-20 spacing was still checked where it might mislead: `x -3`,
+`a *b`, `f (x)` and `x .y` were rejected. Each check was one more rule for
+a reader to learn and for the lexer to keep, and a generated program
+tripped on them. The cost of dropping them is a missing comma: `[a -b]` is
+one subtraction, not two members, and is reported, if at all, as a type's
+mistake rather than a comma's. A list element split across lines,
+`[f\n(x)]`, is a call.
 
 ### Why may every sequence end with a comma?
 
@@ -173,19 +178,12 @@ In Python `(a,)` is a tuple and `(a)` is not, a well-known trap. Faun's
 tuples have two or more members, so a one-member tuple has no use, and
 `(a,)` is rejected rather than read as either a tuple or a grouping.
 
-### Why must a call's `(` touch what it calls?
-
-With commas two operands are never side by side, so `f (x)` could be a
-call, as in Rust or Python. Keeping calls tight costs one check, keeps
-`f(x)` recognisable at a glance, and stops a list element split across
-lines, `[f\n(x)]`, from being read as a call.
-
 ### Why not optional commas?
 
 Clojure treats commas as whitespace, which would let clause tables stay
-bare. But wherever a comma is left out every spacing rule above still
-applies, so the lexer would keep all of them, and a formatter must choose a
-house style anyway. The parsing and tooling gains depend on commas being
+bare. But wherever a comma is left out, space would decide again whether
+`[a -b]` holds one member or two, and a formatter must choose a house style
+anyway. The parsing and tooling gains depend on commas being
 required.
 
 ### Why not whitespace with parenthesized compound elements?
@@ -233,6 +231,9 @@ else return 0`.
 - **2026-12-17:** only an infix operator at a line's end carries the line
   on. Before, a line beginning with one also continued the line above, and
   a line beginning `- x` continued it where one beginning `-x` did not.
+- **2026-12-20:** space came to mean nothing. `f (x)`, `[a -b]`, `! x`,
+  `x .y` and `r ?` read as they do written tightly; before, each was
+  rejected.
 
 ## Related
 

@@ -550,6 +550,7 @@ fn grammar_matches_parser_on_repository_programs() {
 
 /// Programs both accept, one probing each rule.
 const ACCEPTED: &[&str] = &[
+    "f(x) -> x .y ? . z\nf(a, b) -> [a ==b, *a *b, - a, ! b]\nf(xs) -> xs.map(. a) == xs.map (.a)\n",
     "import std.host {Host, List.*, x: y}\nexport {f, Host.*}\npackage {faun: \"0.1\", uses: {md5: \"../md5\"}, test_uses: {}}\n",
     "f : (List(a), a -> b) -> {x: a, *} where Show(a), Eq(a), a.show : a -> Str\n",
     "sum : List(a) -> a where\n  a.zero : a,\n  a.add : (a, a) -> a\n",
@@ -599,11 +600,9 @@ const REJECTED: &[&str] = &[
     "f : a -> a where a.zero : a b.one : b\n",
     "main! : Host => [] main!(host) -> 0\n",
     "Name = 1 + 2\n",
-    "f(x) -> x .y\n",
     "f(x) -> g.{_, a}\n",
     "f(x) -> g.{_.a: x, b}\n",
     "f(x) -> g.\n",
-    "f(x) -> x?? .y\n",
     "f(c) -> {a.: 1, *c}\n",
     "f(x) -> [a\"b\"]\n",
     "f(x) -> [a b]\n",
@@ -648,8 +647,6 @@ const REJECTED: &[&str] = &[
     "f(x) -> (\n  y = x\n  expect y else return 0\n  y\n)\n",
     "f(x) -> x is Some(==)\n",
     "f(x) -> x is Some(==Y)\n",
-    "f(a, b) -> a ==b\n",
-    "f(x) -> x is [== b]\n",
     "f(x) -> (\n  if x then 1\n  2\n)\n",
     "f(x) -> (\n  if x then True else False else return 0\n  1\n)\n",
     "f(x) -> (\n  w = if x then 1 else 2 else return 0\n  w\n)\n",
@@ -697,7 +694,6 @@ fn grammar_matches_parser_on_commas() {
     assert!(parse_with_both(&grammar, read, read), "{read} is read");
     for rejected in [
         "f(x) -> [*r a]\n",
-        "f(x) -> [*r *s]\n",
         "f(x) -> {*r, a}\n",
         "f(x) -> {a: 1 b}\n",
         "f(x) -> (,)\n",
@@ -768,7 +764,6 @@ fn grammar_matches_parser_on_sections() {
         "f(xs) -> xs.filter(.a is Ok(_))\n",
         "f(xs) -> .a\n",
         "f(xs) -> [.a]\n",
-        "f(xs) -> xs.map(. a)\n",
         "f(xs) -> xs.map(.)\n",
     ] {
         assert!(
@@ -1012,7 +1007,7 @@ fn tree_sitter_declares_one_conflict() {
     let rules = tree_sitter_section("rules")
         .filter(|line| line.starts_with("    \"") && line.ends_with(": {"))
         .count();
-    assert!(rules <= 83, "{rules} tree-sitter rules: {INVARIANT}");
+    assert!(rules <= 82, "{rules} tree-sitter rules: {INVARIANT}");
     assert!(rules > 40, "the rules of `grammar.json` are found");
 }
 

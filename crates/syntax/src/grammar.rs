@@ -1348,11 +1348,7 @@ impl Parser<'_> {
         written: &[Span],
     ) -> Option<SyntaxError> {
         let here = self.current;
-        let at_star = match here.kind {
-            Kind::Star => true,
-            Kind::Apart => here.text(self.source) == "*",
-            _ => false,
-        };
+        let at_star = here.kind == Kind::Star;
         let (Row { what, contents, .. }, [open, close]) = (row, row.brackets);
         let (place, message) = match star {
             Some(star) if after == StarPosition::BeforeMember => (
@@ -1585,7 +1581,6 @@ impl Parser<'_> {
                     self.add(span, ExprKind::Try(value))
                 }
                 Kind::Dot => self.member(value)?,
-                Kind::LParen => return Err(self.apart_call()),
                 _ => return Ok(value),
             };
         }
@@ -1598,16 +1593,6 @@ impl Parser<'_> {
             equals.span().through(name.span()),
             ExprKind::Equal(Name(name.span())),
         ))
-    }
-
-    fn apart_call(&self) -> SyntaxError {
-        self.unexpected().known_mistake().unwrap_or_else(|| {
-            SyntaxError::new(
-                self.current.span(),
-                "this call cannot have a space before its `(`",
-            )
-            .help("remove the space: `f(x)`")
-        })
     }
 
     /// What follows a `.`: a builder's record, a range's end, or a member.
@@ -2208,15 +2193,14 @@ impl Parser<'_> {
         self.add(token.span(), kind)
     }
 
-    /// A `-` that touches a range's first end, as in `-3..5`, is that end's
-    /// sign.
+    /// A `-` before a range's first end, as in `-3..5`, is that end's sign.
     fn negated(&mut self, token: Token, value: ExprId) -> ExprId {
         let Expr { span, kind } = self.tree[value];
         match kind {
             ExprKind::Range {
                 start: Some(start),
                 end,
-            } if !start.negative && start.numeral.span.start == token.span().end => self.add(
+            } if !start.negative => self.add(
                 token.span().through(span),
                 ExprKind::Range {
                     start: Some(Bound {

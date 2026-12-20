@@ -1,14 +1,13 @@
 //! The lexer: source text to tokens.
 //!
-//! Elements are separated by commas, so space only separates words and
-//! decides what binds by adjacency. The grammar never sees a space, and a
-//! comment, from `#` to the end of the line, counts as space. A line of
+//! Elements are separated by commas, and space only separates words: no
+//! token's kind depends on the space around it. The grammar never sees a
+//! space, and a comment, from `#` to the end of the line, counts as space. A line of
 //! items or of a block ends with a [`Kind::Newline`] where a line break
 //! falls between a token that can end a line and one that can begin a line,
 //! outside every bracket but a method block's `(` and a plain `(`.
-//! Adjacency is decided here, so the grammar reads kinds alone, and space
-//! never chooses between two readings: each spelling has one, or none.
-//! `Context` lists every such decision.
+//! `Context` lists every decision made here from a token's surroundings,
+//! so the grammar reads kinds alone.
 
 // Token recognition is clearer as one exhaustive byte match than as
 // forwarding helpers cut to satisfy a line-count heuristic.
@@ -23,15 +22,8 @@ listed! {
     /// What the lexer decides from a token's surroundings, which the grammar
     /// therefore never states. [`Lexer::holds`] has the condition of each.
     enum Context {
-        /// `(` touching an operand opens a call's arguments, or a type's.
+        /// `(` after an operand opens a call's arguments, or a type's.
         Call,
-        /// `.` touching a member after a call's `(` or a `,` begins a section.
-        Section,
-        /// `.` and `?` touch what they join.
-        Joined,
-        /// A prefix `-` or `!`, a rest's `*` and a pattern's `==` touch what
-        /// they take, and an infix one is spaced alike on both sides.
-        Spacing,
         /// `!` touching a lowercase name is part of the name, unless it
         /// begins `!=`.
         EffectMark,
@@ -71,7 +63,7 @@ pub enum Kind {
     SpliceEnd,
     StrEnd,
     LParen,
-    /// `(` straight after an operand: a call's arguments, or a type's.
+    /// `(` after an operand: a call's arguments, or a type's.
     CallParen,
     RParen,
     LBracket,
@@ -121,12 +113,6 @@ pub enum Kind {
     Error,
     /// A decimal's exponent marker and optional sign without digits.
     MissingExponentDigits,
-    /// `.` or `?` with space where it joins: an error.
-    Detached,
-    /// A prefix `-`, `!` or rest's `*` apart from its operand, or a `-` or
-    /// `*` that touches what follows it but is apart from the value before
-    /// it: an error.
-    Apart,
     /// A `"`, a `{`, a `#`, or a character that writes a quote or a brace,
     /// inside a splice: an error.
     Nested,
@@ -265,7 +251,6 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SourceTooLarge> {
         out: Vec::with_capacity(src.len() / 2 + 1),
         in_splice: false,
         brackets: Vec::new(),
-        space_before: false,
         newline_before: false,
         last: None,
     }
@@ -279,7 +264,6 @@ struct Lexer<'a> {
     out: Vec<Token>,
     in_splice: bool,
     brackets: Vec<Bracket>,
-    space_before: bool,
     newline_before: bool,
     /// This includes a pushed `Newline`.
     last: Option<Kind>,
@@ -369,13 +353,7 @@ impl Lexer<'_> {
     fn push(&mut self, kind: Kind, start: usize) {
         self.break_line(kind);
         let kind = match kind {
-            Kind::LParen
-            | Kind::Dot
-            | Kind::Question
-            | Kind::Minus
-            | Kind::Star
-            | Kind::EqEq
-            | Kind::Bang => self.classify(kind),
+            Kind::LParen if self.holds(Context::Call, kind) => Kind::CallParen,
             kind => kind,
         };
         match kind {
@@ -439,22 +417,7 @@ impl Lexer<'_> {
             end: offset(self.at),
         });
         self.last = Some(kind);
-        self.space_before = false;
         self.newline_before = false;
-    }
-
-    fn classify(&self, kind: Kind) -> Kind {
-        match kind {
-            Kind::LParen if self.holds(Context::Call, kind) => Kind::CallParen,
-            Kind::Dot if self.holds(Context::Section, kind) => Kind::Dot,
-            Kind::Dot | Kind::Question if !self.holds(Context::Joined, kind) => Kind::Detached,
-            Kind::Minus | Kind::Bang | Kind::Star | Kind::EqEq
-                if !self.holds(Context::Spacing, kind) =>
-            {
-                Kind::Apart
-            }
-            kind => kind,
-        }
     }
 
     /// Whether `rule` holds for the token of `kind` being read. Every decision
@@ -462,25 +425,10 @@ impl Lexer<'_> {
     #[inline]
     fn holds(&self, rule: Context, kind: Kind) -> bool {
         let operand = || self.last.is_some_and(Kind::can_end_line);
-        let before = self.space_before;
         let bracket = self.brackets.last().copied();
         let items = bracket.is_none_or(|bracket| bracket == Bracket::Items);
         match rule {
-            Context::Call => operand() && !before,
-            Context::Section => {
-                !self.space_after() && matches!(self.last, Some(Kind::CallParen | Kind::Comma))
-            }
-            Context::Joined => match kind {
-                Kind::Dot => !(before && !self.newline_before || self.space_after()),
-                _ => !before,
-            },
-            Context::Spacing => {
-                if operand() {
-                    kind == Kind::Bang || !before || self.space_after()
-                } else {
-                    !self.space_after()
-                }
-            }
+            Context::Call => operand(),
             Context::EffectMark => {
                 self.bytes.get(self.at) == Some(&b'!') && self.bytes.get(self.at + 1) != Some(&b'=')
             }
@@ -494,12 +442,6 @@ impl Lexer<'_> {
             Context::LeadingIf => items || bracket == Some(Bracket::Lines(Choice::Unfinished)),
             Context::Splice => self.in_splice,
         }
-    }
-
-    fn space_after(&self) -> bool {
-        self.bytes
-            .get(self.at)
-            .is_none_or(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'#'))
     }
 
     /// A line beginning `if` continues a guard or an unfinished choice, so
@@ -529,7 +471,6 @@ impl Lexer<'_> {
                 }
                 _ => return,
             }
-            self.space_before = true;
         }
     }
 
@@ -830,44 +771,26 @@ mod tests {
     }
 
     #[test]
-    fn context_rules_are_the_listed_eight() {
+    fn context_rules_are_the_listed_five() {
         let names: Vec<String> = Context::ALL
             .iter()
             .map(|rule| format!("{rule:?}"))
             .collect();
         assert_eq!(
             names,
-            [
-                "Call",
-                "Section",
-                "Joined",
-                "Spacing",
-                "EffectMark",
-                "LineEnd",
-                "LeadingIf",
-                "Splice"
-            ],
+            ["Call", "EffectMark", "LineEnd", "LeadingIf", "Splice"],
             "{INVARIANT}"
         );
     }
 
     #[test]
-    fn lexes_call_paren_only_when_touching() {
+    fn lexes_call_paren_after_an_operand() {
         assert_eq!(kinds("f(x)")[1], Kind::CallParen);
-        assert_eq!(kinds("f (x)")[1], Kind::LParen);
+        assert_eq!(kinds("f (x)")[1], Kind::CallParen);
+        assert_eq!(kinds("x = (y)")[2], Kind::LParen);
         assert_eq!(kinds("f(a, b)")[3], Kind::Comma);
-        assert_eq!(kinds("x .y")[1], Kind::Detached);
+        assert_eq!(kinds("x .y")[1], Kind::Dot);
         assert_eq!(kinds("x\n  .y")[1], Kind::Dot);
-    }
-
-    #[test]
-    fn lexes_section_dot_at_argument_start() {
-        assert_eq!(kinds("f(.y)")[2], Kind::Dot);
-        assert_eq!(kinds("f(a, .y)")[4], Kind::Dot);
-        assert_eq!(kinds("f(a,\n  .y)")[4], Kind::Dot);
-        assert_eq!(kinds("f(. y)")[2], Kind::Detached);
-        assert_eq!(kinds("x = .y")[2], Kind::Detached);
-        assert_eq!(kinds("f(a | .y)")[4], Kind::Detached);
     }
 
     #[test]
@@ -1013,12 +936,9 @@ mod tests {
         assert_eq!(kinds("a\n  .b"), [Ident, Dot, Ident, Kind::Eof]);
         assert_eq!(kinds("a -\nb"), [Ident, Minus, Ident, Kind::Eof]);
         assert_eq!(kinds("a\n-b"), [Ident, Newline, Minus, Ident, Kind::Eof]);
-        assert_eq!(
-            kinds("a\n- b"),
-            [Ident, Newline, Kind::Apart, Ident, Kind::Eof]
-        );
+        assert_eq!(kinds("a\n- b"), [Ident, Newline, Minus, Ident, Kind::Eof]);
         assert_eq!(kinds("a ==\nb"), [Ident, Kind::EqEq, Ident, Kind::Eof]);
-        assert_eq!(kinds("a\n== b")[..3], [Ident, Newline, Kind::Apart]);
+        assert_eq!(kinds("a\n== b")[..3], [Ident, Newline, Kind::EqEq]);
         assert_eq!(
             kinds("f(a,\nb)"),
             [
@@ -1071,31 +991,28 @@ mod tests {
     }
 
     #[test]
-    fn lexes_operators_by_spacing() {
-        use Kind::{Apart, Bang, Bar, EqEq, Minus, Star};
+    fn lexes_operators_whatever_the_space() {
+        use Kind::{Bang, Bar, EqEq, Minus, Star};
         for (source, at, kind) in [
             ("a - b", 1, Minus),
             ("a-b", 1, Minus),
             ("a- b", 1, Minus),
-            ("a -b", 1, Apart),
-            ("x = - b", 2, Apart),
-            ("x = -b", 2, Minus),
+            ("a -b", 1, Minus),
+            ("x = - b", 2, Minus),
             ("[-4, -5]", 1, Minus),
             ("!ready", 0, Bang),
-            ("! ready", 0, Apart),
+            ("! ready", 0, Bang),
             ("a -\n  b", 1, Minus),
-            ("a\n  - b", 2, Apart),
-            ("a\n  -b", 2, Minus),
+            ("a\n  - b", 2, Minus),
             ("a * b", 1, Star),
             ("[a, *rest]", 3, Star),
-            ("[a, * rest]", 3, Apart),
-            ("a *b", 1, Apart),
+            ("[a, * rest]", 3, Star),
+            ("a *b", 1, Star),
             ("{x, *}", 3, Star),
             ("a == b", 1, EqEq),
             ("a==b", 1, EqEq),
             ("[a, ==b]", 3, EqEq),
-            ("a ==b", 1, Apart),
-            ("[a, == b]", 3, Apart),
+            ("[a, == b]", 3, EqEq),
             ("a | b", 1, Bar),
             ("f(a, |x| x)", 4, Bar),
         ] {

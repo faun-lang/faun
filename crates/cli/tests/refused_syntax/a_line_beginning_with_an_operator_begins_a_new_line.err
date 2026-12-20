@@ -15,12 +15,3 @@ error: this line cannot begin with `+`
   |
   = note: a line continues only past an operator at its end
   = help: end the line above with `+`
-
-error: this line cannot begin with `-`
-  --> a_line_beginning_with_an_operator_begins_a_new_line.fn:12:5
-   |
-12 |     - b
-   |     ^
-   |
-   = note: a line continues only past an operator at its end
-   = help: end the line above with `-` to subtract, or write `-x` to negate

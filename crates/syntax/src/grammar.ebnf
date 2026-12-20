@@ -4,21 +4,18 @@
    `ebnf` tests check that it is, and that it reads what the parser reads.
    Editors read by its port in `editors/tree-sitter-faun`: change both.
 
-   Terminals are token kinds: quoted, as spelled, or named in capitals. The
-   lexer decides what adjacency means, so the grammar never sees a space:
+   Terminals are token kinds: quoted, as spelled, or named in capitals.
+   Space means nothing, and the lexer decides what a line break means:
      NEWLINE     the end of a line of items or of a block; a line beginning
                  `if` continues the line before where items are written, as
                  a guard, and in a block where that line has an `if` with
                  neither `else` nor `return` yet, as its next condition; any
                  other line of a block beginning `if` begins an `if`
-     CALL_PAREN  `(` straight after an operand: a call's, or a type's
-   and `.` and `?` are written against what they join. A prefix
-   `-` or `!`, a rest's `*`, or a pattern's `==`, touches what it takes, and
-   an infix `-`, `*` or `==` has its value before it, spaced or touching on
-   both sides alike: `x -3`, `! x`, `[a, * rest]`, `a *b` and `a ==b` are
-   refused, so space never chooses between two readings. A line goes on
-   past an infix operator at its end, never at one beginning the next, so
-   a line beginning `-3` negates and one beginning `- 3` is refused. A splice ends at its first `}`: between SPLICE_START and SPLICE_END
+     CALL_PAREN  `(` after an operand: a call's, or a type's
+   A `-`, `*` or `==` after an operand is infix, and elsewhere a prefix, a
+   rest or a pattern's. A line goes on past an infix operator at its end,
+   never at one beginning the next, so a line beginning `-` negates. A
+   splice ends at its first `}`: between SPLICE_START and SPLICE_END
    the lexer reads no string, no `{` and no comment, so a whole string is
    one regular expression.
 
@@ -146,8 +143,7 @@ argument          = lambda
                   | expr ;
 (* `.trim().len()`, a lambda of one parameter it does not write,
    `|x| x.trim().len()`: a chain of members read from that parameter,
-   which stops before an operator. The lexer reads a `.` spaced before it
-   as one only after a call's `(` or a `,`. *)
+   which stops before an operator. *)
 section           = "." ( NAME | EFFECT | TYPE ) { postfix } ;
 (* A lambda's parameters: each may name the whole and destructure it, `f is
    Finder(s)`, as a clause's parameter may. *)

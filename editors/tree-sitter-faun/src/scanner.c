@@ -1,16 +1,15 @@
-// What `crates/frontend/src/lex.rs` reads by looking past a token: where a line
+// What `crates/syntax/src/lex.rs` reads by looking past a token: where a line
 // ends, and whether a name's `!` is its own.
 //
 // The grammar allows a line end only after what a line can end with, and
-// never inside a bracket but a method block's `.( )` and a block's `( )`.
+// never inside a bracket but a method block's `( )` and a block's `( )`.
 // What is left is the next line's first token: a line break ends the line
 // unless that token carries it on, as `.`, an infix operator, `where`,
 // `then`, `else` or a closing bracket does, and `if` where items are
 // written, as a guard, or where the conditions before it have no `else`
 // yet, which the parser says by accepting `UNFINISHED_CHOICE`. Any other
 // line of a block beginning `if` begins an `if`, which the parser says by
-// asking for a block's line end. A `-` carries a line on only where space
-// follows it; held to what follows, it negates.
+// asking for a block's line end.
 //
 // A name's trailing `!` makes it an effect's, unless it begins `!=`.
 //
