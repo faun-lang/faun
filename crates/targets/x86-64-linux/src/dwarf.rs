@@ -1,11 +1,16 @@
-//! Writes DWARF 4 that says where source defines each function, so a
-//! debugger shows a file and a line for a frame and sets a breakpoint by
-//! either.
+//! Writes DWARF 4 that says where source defines each function and wrote
+//! each call, so a debugger shows a file and a line for a frame and sets a
+//! breakpoint by either.
 //!
-//! One unit describes the whole image. A function has one row in the line
-//! table, at its first instruction, and a sequence of its own, so code that
-//! has no site, such as the routines for naturals, has no line. The image is
-//! linked, so every address is final and nothing here is relocated.
+//! One unit describes the whole image. A function has a sequence of its own
+//! in the line table, so code that has no site, such as the routines for
+//! naturals, has no line. Its instructions are at the line that defines it,
+//! but for each call instruction, which is at the line that wrote the call:
+//! a caller's frame is at that line, and a breakpoint on it stops before the
+//! call. A call that source wrote in a function it does not define is a
+//! sequence of its own. A breakpoint on a function stops at its first
+//! instruction. The image is linked, so every address is final and nothing
+//! here is relocated.
 //!
 //! A file is written as its directory and its name, as the frontend read
 //! them, so a debugger opens the file wherever it runs. The unit names no
@@ -23,6 +28,16 @@ use faun_machine::targets::bytes::{Bytes, len32};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Defined<'a> {
     pub name: &'a str,
+    /// The file's path.
+    pub file: &'a str,
+    pub line: u32,
+    pub from: u64,
+    pub to: u64,
+}
+
+/// A call instruction's addresses, and where source wrote the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Called<'a> {
     /// The file's path.
     pub file: &'a str,
     pub line: u32,
@@ -58,20 +73,22 @@ const FORM_SEC_OFFSET: u32 = 0x17;
 const UNIT: u32 = 1;
 const FUNCTION: u32 = 2;
 
-/// Sorted by address, with no two functions sharing code. Nothing is written
-/// for a program in which source defines no function that has code.
-pub(crate) fn describe(functions: &[Defined<'_>]) -> Option<Dwarf> {
-    functions.first()?;
+/// Each is sorted by address, with no two functions sharing code. Nothing
+/// is written for a program in which source defines no function that has
+/// code and wrote no call.
+pub(crate) fn describe(functions: &[Defined<'_>], calls: &[Called<'_>]) -> Option<Dwarf> {
     let mut files: Vec<&str> = Vec::new();
-    for function in functions {
-        if !files.contains(&function.file) {
-            files.push(function.file);
+    let named = functions.iter().map(|function| function.file);
+    for file in named.chain(calls.iter().map(|call| call.file)) {
+        if !files.contains(&file) {
+            files.push(file);
         }
     }
+    files.first()?;
     Some(Dwarf {
         abbreviations: abbreviations(),
-        information: information(functions, &files),
-        lines: lines(functions, &files),
+        information: information(functions, calls, &files),
+        lines: lines(functions, calls, &files),
     })
 }
 
@@ -115,14 +132,23 @@ fn abbreviations() -> Vec<u8> {
     out.finish()
 }
 
-fn information(functions: &[Defined<'_>], files: &[&str]) -> Vec<u8> {
+fn information(functions: &[Defined<'_>], calls: &[Called<'_>], files: &[&str]) -> Vec<u8> {
     let mut unit = Bytes::default();
     unit.le16(VERSION);
     unit.le32(0); // The unit's abbreviations start their section.
     unit.byte(ADDRESS_LEN);
 
-    let from = functions.first().map_or(0, |function| function.from);
-    let to = functions.last().map_or(0, |function| function.to);
+    let starts = functions.first().map(|function| function.from);
+    let ends = functions.last().map(|function| function.to);
+    let from = starts
+        .into_iter()
+        .chain(calls.first().map(|call| call.from))
+        .min();
+    let to = ends
+        .into_iter()
+        .chain(calls.last().map(|call| call.to))
+        .max();
+    let (from, to) = (from.unwrap_or(0), to.unwrap_or(0));
     unit.uleb(UNIT);
     string(&mut unit, "faun");
     string(&mut unit, files[0]);
@@ -148,10 +174,40 @@ const LNS_COPY: u8 = 1;
 const LNS_ADVANCE_PC: u8 = 2;
 const LNS_ADVANCE_LINE: u8 = 3;
 const LNS_SET_FILE: u8 = 4;
+const LNS_NEGATE_STMT: u8 = 6;
+const LNS_SET_PROLOGUE_END: u8 = 10;
 const LNE_END_SEQUENCE: u8 = 1;
 const LNE_SET_ADDRESS: u8 = 2;
 
-fn lines(functions: &[Defined<'_>], files: &[&str]) -> Vec<u8> {
+fn lines(functions: &[Defined<'_>], calls: &[Called<'_>], files: &[&str]) -> Vec<u8> {
+    let header = line_header(files);
+    let mut unit = Bytes::default();
+    unit.le16(VERSION);
+    unit.le32(len32(header.len()));
+    unit.bytes(&header);
+    let mut calls = calls.iter().peekable();
+    for function in functions {
+        while let Some(call) = calls.next_if(|call| call.from < function.from) {
+            alone(&mut unit, files, call);
+        }
+        let defined = (file_number(files, function.file), function.line);
+        let mut sequence = Sequence::start(&mut unit, function.from, defined);
+        while let Some(call) = calls.next_if(|call| call.from < function.to) {
+            sequence.row(call.from, (file_number(files, call.file), call.line), true);
+            let next = calls.peek().map_or(function.to, |next| next.from);
+            if call.to < function.to.min(next) {
+                sequence.row(call.to, defined, false);
+            }
+        }
+        sequence.end(function.to);
+    }
+    for call in calls {
+        alone(&mut unit, files, call);
+    }
+    with_length(unit)
+}
+
+fn line_header(files: &[&str]) -> Vec<u8> {
     let mut header = Bytes::default();
     header.byte(1); // minimum_instruction_length
     header.byte(1); // maximum_operations_per_instruction
@@ -174,26 +230,74 @@ fn lines(functions: &[Defined<'_>], files: &[&str]) -> Vec<u8> {
         header.bytes(&[0, 0]); // modification time, length
     }
     header.byte(0);
-    let header = header.finish();
+    header.finish()
+}
 
-    let mut unit = Bytes::default();
-    unit.le16(VERSION);
-    unit.le32(len32(header.len()));
-    unit.bytes(&header);
-    for function in functions {
+/// A sequence for a call in code that has no line of its own.
+fn alone(unit: &mut Bytes, files: &[&str], call: &Called<'_>) {
+    let written = (file_number(files, call.file), call.line);
+    Sequence::start(unit, call.from, written).end(call.to);
+}
+
+/// Rows at rising addresses, which a debugger reads as one run of code.
+struct Sequence<'a> {
+    unit: &'a mut Bytes,
+    address: u64,
+    file: u32,
+    line: u32,
+    /// Whether a breakpoint on a row's line stops at the row.
+    statement: bool,
+}
+
+impl<'a> Sequence<'a> {
+    /// A file and its line start the sequence at an address.
+    fn start(unit: &'a mut Bytes, address: u64, (file, line): (u32, u32)) -> Self {
         unit.bytes(&[0, 1 + ADDRESS_LEN, LNE_SET_ADDRESS]);
-        unit.le64(function.from);
+        unit.le64(address);
         unit.byte(LNS_SET_FILE);
-        unit.uleb(file_number(files, function.file));
-        // A sequence starts at line 1.
-        unit.byte(LNS_ADVANCE_LINE);
-        unit.sleb(i32::try_from(function.line).expect("a line number in 31 bits") - 1);
-        unit.byte(LNS_COPY);
-        unit.byte(LNS_ADVANCE_PC);
-        unit.uleb(distance(function.from, function.to));
-        unit.bytes(&[0, 1, LNE_END_SEQUENCE]);
+        unit.uleb(file);
+        // Without the mark a debugger takes the next row for the end of
+        // the prologue, and stops a breakpoint on a function at its first
+        // call.
+        unit.byte(LNS_SET_PROLOGUE_END);
+        // A sequence starts at line 1, where a breakpoint stops.
+        let mut sequence = Self {
+            unit,
+            address,
+            file,
+            line: 1,
+            statement: true,
+        };
+        sequence.row(address, (file, line), true);
+        sequence
     }
-    with_length(unit)
+
+    fn row(&mut self, address: u64, (file, line): (u32, u32), statement: bool) {
+        if address != self.address {
+            self.unit.byte(LNS_ADVANCE_PC);
+            self.unit.uleb(distance(self.address, address));
+        }
+        if file != self.file {
+            self.unit.byte(LNS_SET_FILE);
+            self.unit.uleb(file);
+        }
+        if line != self.line {
+            self.unit.byte(LNS_ADVANCE_LINE);
+            self.unit.sleb64(i64::from(line) - i64::from(self.line));
+        }
+        if statement != self.statement {
+            self.unit.byte(LNS_NEGATE_STMT);
+        }
+        self.unit.byte(LNS_COPY);
+        (self.address, self.file, self.line) = (address, file, line);
+        self.statement = statement;
+    }
+
+    fn end(self, address: u64) {
+        self.unit.byte(LNS_ADVANCE_PC);
+        self.unit.uleb(distance(self.address, address));
+        self.unit.bytes(&[0, 1, LNE_END_SEQUENCE]);
+    }
 }
 
 /// A path's directory, which is empty for a bare name, and its name.
@@ -221,7 +325,7 @@ fn file_number(files: &[&str], file: &str) -> u32 {
     let at = files
         .iter()
         .position(|&known| known == file)
-        .expect("a file a function is defined in");
+        .expect("a file of a function or a call");
     len32(at + 1)
 }
 
@@ -268,12 +372,12 @@ mod tests {
 
     #[test]
     fn a_program_source_defines_nothing_of_has_no_dwarf() {
-        assert_eq!(describe(&[]), None);
+        assert_eq!(describe(&[], &[]), None);
     }
 
     #[test]
     fn each_unit_states_its_own_length() {
-        let dwarf = describe(&[DERIVE, ALL]).unwrap();
+        let dwarf = describe(&[DERIVE, ALL], &[]).unwrap();
         assert_eq!(length(&dwarf.information), dwarf.information.len() - 4);
         assert_eq!(length(&dwarf.lines), dwarf.lines.len() - 4);
         assert_eq!(dwarf.abbreviations.last(), Some(&0));
@@ -285,7 +389,7 @@ mod tests {
             file: "bare.fn",
             ..ALL
         };
-        let dwarf = describe(&[DERIVE, ALL, bare]).unwrap();
+        let dwarf = describe(&[DERIVE, ALL, bare], &[]).unwrap();
         let header = length(&dwarf.lines[6..]);
         let tables = &dwarf.lines[10 + 6 + STANDARD_OPERANDS.len()..10 + header];
         let mut expected = b"/work\0std\0\0".to_vec();
@@ -298,24 +402,125 @@ mod tests {
 
     #[test]
     fn a_function_is_one_sequence_from_its_first_instruction_to_its_end() {
-        let dwarf = describe(&[DERIVE, ALL]).unwrap();
+        let dwarf = describe(&[DERIVE, ALL], &[]).unwrap();
         let header = length(&dwarf.lines[6..]);
         let program = &dwarf.lines[10 + header..];
         let mut expected = vec![0, 9, LNE_SET_ADDRESS];
         expected.extend(0x200u64.to_le_bytes());
-        expected.extend([LNS_SET_FILE, 1, LNS_ADVANCE_LINE, 28, LNS_COPY]);
+        expected.extend([LNS_SET_FILE, 1, LNS_SET_PROLOGUE_END]);
+        expected.extend([LNS_ADVANCE_LINE, 28, LNS_COPY]);
         expected.extend([LNS_ADVANCE_PC, 0x60, 0, 1, LNE_END_SEQUENCE]);
         expected.extend([0, 9, LNE_SET_ADDRESS]);
         expected.extend(0x300u64.to_le_bytes());
         // 150 as a signed LEB128 takes two bytes.
-        expected.extend([LNS_SET_FILE, 2, LNS_ADVANCE_LINE, 0x96, 0x01, LNS_COPY]);
+        expected.extend([LNS_SET_FILE, 2, LNS_SET_PROLOGUE_END]);
+        expected.extend([LNS_ADVANCE_LINE, 0x96, 0x01, LNS_COPY]);
         expected.extend([LNS_ADVANCE_PC, 0x19, 0, 1, LNE_END_SEQUENCE]);
         assert_eq!(program, expected);
     }
 
+    /// Each sequence of the line table, without the bytes that start it at
+    /// its address.
+    fn rows(dwarf: &Dwarf) -> Vec<&[u8]> {
+        const END: [u8; 3] = [0, 1, LNE_END_SEQUENCE];
+        let header = length(&dwarf.lines[6..]);
+        let mut rest = &dwarf.lines[10 + header..];
+        let mut sequences = Vec::new();
+        while let Some(end) = rest.windows(3).position(|bytes| bytes == END) {
+            sequences.push(&rest[11..end + 3]);
+            rest = &rest[end + 3..];
+        }
+        sequences
+    }
+
+    #[test]
+    fn a_call_instruction_is_at_the_line_that_wrote_the_call() {
+        let call = Called {
+            file: "std/list.fn",
+            line: 31,
+            from: 0x210,
+            to: 0x215,
+        };
+        let dwarf = describe(&[DERIVE], &[call]).unwrap();
+        let mut expected = vec![LNS_SET_FILE, 1, LNS_SET_PROLOGUE_END];
+        expected.extend([LNS_ADVANCE_LINE, 28, LNS_COPY]);
+        expected.extend([LNS_ADVANCE_PC, 0x10, LNS_SET_FILE, 2]);
+        expected.extend([LNS_ADVANCE_LINE, 2, LNS_COPY]);
+        // The rest is at the function's line again, where no breakpoint on
+        // that line stops.
+        expected.extend([LNS_ADVANCE_PC, 5, LNS_SET_FILE, 1]);
+        expected.extend([LNS_ADVANCE_LINE, 0x7E, LNS_NEGATE_STMT, LNS_COPY]);
+        expected.extend([LNS_ADVANCE_PC, 0x4B, 0, 1, LNE_END_SEQUENCE]);
+        assert_eq!(rows(&dwarf), [expected]);
+    }
+
+    #[test]
+    fn calls_one_after_another_have_no_row_between_them() {
+        let first = Called {
+            file: "/work/regex.fn",
+            line: 30,
+            from: 0x250,
+            to: 0x255,
+        };
+        let second = Called {
+            line: 31,
+            from: 0x255,
+            to: 0x25A,
+            ..first
+        };
+        let last = Called {
+            line: 32,
+            from: 0x25B,
+            to: 0x260,
+            ..first
+        };
+        let dwarf = describe(&[DERIVE], &[first, second, last]).unwrap();
+        let mut expected = vec![LNS_SET_FILE, 1, LNS_SET_PROLOGUE_END];
+        expected.extend([LNS_ADVANCE_LINE, 28, LNS_COPY]);
+        expected.extend([LNS_ADVANCE_PC, 0x50, LNS_ADVANCE_LINE, 1, LNS_COPY]);
+        expected.extend([LNS_ADVANCE_PC, 5, LNS_ADVANCE_LINE, 1, LNS_COPY]);
+        expected.extend([LNS_ADVANCE_PC, 5]);
+        expected.extend([LNS_ADVANCE_LINE, 0x7E, LNS_NEGATE_STMT, LNS_COPY]);
+        expected.extend([LNS_ADVANCE_PC, 1]);
+        expected.extend([LNS_ADVANCE_LINE, 3, LNS_NEGATE_STMT, LNS_COPY]);
+        expected.extend([LNS_ADVANCE_PC, 5, 0, 1, LNE_END_SEQUENCE]);
+        assert_eq!(rows(&dwarf), [expected]);
+    }
+
+    #[test]
+    fn a_call_in_a_function_source_does_not_define_is_a_sequence_of_its_own() {
+        let before = Called {
+            file: "std/list.fn",
+            line: 94,
+            from: 0x100,
+            to: 0x105,
+        };
+        let after = Called {
+            from: 0x400,
+            to: 0x405,
+            ..before
+        };
+        let dwarf = describe(&[DERIVE], &[before, after]).unwrap();
+        let alone = [LNS_SET_FILE, 2, LNS_SET_PROLOGUE_END];
+        let alone = [&alone[..], &[LNS_ADVANCE_LINE, 0xDD, 0x00, LNS_COPY]].concat();
+        let alone = [&alone[..], &[LNS_ADVANCE_PC, 5, 0, 1, LNE_END_SEQUENCE]].concat();
+        let rows = rows(&dwarf);
+        assert_eq!(rows.len(), 3);
+        assert_eq!((rows[0], rows[2]), (&alone[..], &alone[..]));
+
+        // The unit spans the calls too, so a debugger looks in it for them.
+        let entry = &dwarf.information[11..];
+        let mut expected = vec![1];
+        expected.extend(b"faun\0/work/regex.fn\0");
+        expected.extend(0u32.to_le_bytes());
+        expected.extend(0x100u64.to_le_bytes());
+        expected.extend(0x305u32.to_le_bytes());
+        assert_eq!(&entry[..expected.len()], expected);
+    }
+
     #[test]
     fn the_unit_is_named_for_the_first_file_and_spans_every_function() {
-        let dwarf = describe(&[DERIVE, ALL]).unwrap();
+        let dwarf = describe(&[DERIVE, ALL], &[]).unwrap();
         let entry = &dwarf.information[11..];
         let mut expected = vec![1];
         expected.extend(b"faun\0/work/regex.fn\0");
