@@ -1138,13 +1138,17 @@ impl RawEncoder {
     }
 
     // Scalar AVX inherits bits above the result from the left input,
-    // including the zero padding in a binary32 word. Only a high right
-    // register needs the three-byte prefix (VEX.B = 0).
-    fn vex_float(&mut self, dst: Reg, left: Reg, right: Option<Reg>, pp: u8) {
+    // including the zero padding in a binary32 word. The last operand is a
+    // register, given as `base`, or is in memory. Only a high `index` or
+    // `base` needs the three-byte prefix, which holds them inverted as
+    // VEX.X and VEX.B.
+    fn vex_float(&mut self, dst: Reg, left: Reg, index: Option<Reg>, base: Option<Reg>, pp: u8) {
+        let high = |reg: Option<Reg>| reg.is_some_and(Reg::is_extended);
         let r = u8::from(!dst.is_extended()) << 7;
         let prefix = ((!u8::from(left) & 15) << 3) | pp;
-        if right.is_some_and(Reg::is_extended) {
-            self.emit(&[0xc4, r | 0x41, prefix]);
+        if high(index) || high(base) {
+            let rm = (u8::from(!high(index)) << 6) | (u8::from(!high(base)) << 5);
+            self.emit(&[0xc4, r | rm | 1, prefix]);
         } else {
             self.emit(&[0xc5, r | prefix]);
         }
@@ -1158,7 +1162,7 @@ impl RawEncoder {
         }
         self.step();
         let start = self.pool.len();
-        self.vex_float(dst, left, None, if wide { 3 } else { 2 });
+        self.vex_float(dst, left, None, None, if wide { 3 } else { 2 });
         self.emit(&[opcode, (dst.low() << 3) | 5]);
         self.displacement(start)
     }
@@ -1215,7 +1219,7 @@ impl RawEncoder {
         if let Some(right) = right
             && dst != left
         {
-            self.vex_float(dst, left, Some(right), if wide { 3 } else { 2 });
+            self.vex_float(dst, left, None, Some(right), if wide { 3 } else { 2 });
             self.emit(&[float_opcode(float.operation), modrm(dst, right)]);
             return;
         }
@@ -1396,7 +1400,7 @@ impl RawEncoder {
             }
             Packed::Float(float) => {
                 let pp = 4 | u8::from(float.format.bits() == 64);
-                self.vex_float(dst, dst, Some(src), pp);
+                self.vex_float(dst, dst, None, Some(src), pp);
                 self.emit(&[float_opcode(float.operation), modrm(dst, src)]);
             }
             Packed::StoreWide(addr, disp) => {
@@ -1573,7 +1577,7 @@ impl RawEncoder {
             self.rex(RegisterWidth::Low32, Some(dst), right);
             self.emit(&[0x0F]);
         } else {
-            self.vex_float(dst, left, Some(right), 0);
+            self.vex_float(dst, left, None, Some(right), 0);
         }
         self.emit(&[opcode, modrm(dst, right)]);
     }
