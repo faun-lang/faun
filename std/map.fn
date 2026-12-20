@@ -33,12 +33,12 @@ Slot(k, v) : [Filled(k, v), Removed].(
 # index is open addressed. Each occupied place holds one plus a slot's
 # position and the high bits of its hash. Zero marks a free place. Lookup
 # walks from the place the hash names until a match or a free place, and an
-# insert takes the place where it stopped. A removed entry's place is
-# marked, so a lookup goes past it without reading a slot, and an insert
-# takes the first marked place it passes. The index doubles once three
-# quarters of it name slots, and removed entries are compacted away when it
-# does. The map carries the seed
-# every key's hashing starts from, which is the one thing `seeded` changes.
+# insert takes the place where it stopped. Removing a key frees its place
+# and moves back the places after it that a walk would no longer reach, so
+# no place names a removed slot. The index doubles once three quarters of it
+# name slots, and removed slots are compacted away when it does. The map
+# carries the seed every key's hashing starts from, which is the one thing
+# `seeded` changes.
 Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # The empty map.
   #
@@ -151,7 +151,10 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   remove(map, key) -> (
     Map({seed, slots, index, size}) = map
     slot_of(seed, index, slots, key) is Found(place, position) else return map
-    Map({seed: seed, slots: slots.set(position, Removed), index: index.set(place, removed_mark), size: size - 1})
+    mask = index_mask(index.len())
+    at = U64.wrap(place)
+    shifted = closed(seed, index, slots, mask, at, (at + 1) & mask)
+    Map({seed: seed, slots: slots.set(position, Removed), index: shifted, size: size - 1})
   )
   expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
   expect Map.of_list([("a", 1)]).remove("b").to_list() == [("a", 1)]
@@ -271,10 +274,6 @@ probed(index, slots, digest, key) -> (
   probed_from(index, mask, digest & mask, digest & !mask, slots, key)
 )
 
-# An index place no longer naming a slot: no position, and not free.
-removed_mark : U64
-removed_mark = 0x8000000000000000
-
 # A quarter of the index at least is free, so a walk reaches a free place.
 # A place xor the tag is a position plus one exactly where the place names a
 # slot under the same tag, so one less is below the mask only there.
@@ -284,31 +283,48 @@ probed_from(index, mask, at, tag, slots, key) -> (
   if entry == 0 return Vacant(at.to_nat())
   position = (entry ^ tag) - 1
   if position < mask & holds(slots.get(position.to_nat()).ok_or(Removed), key) return Found(at.to_nat(), position.to_nat())
-  if entry == removed_mark return probed_past(index, mask, (at + 1) & mask, tag, slots, key, at.to_nat())
   probed_from(index, mask, (at + 1) & mask, tag, slots, key)
 )
 
-# The rest of a walk that passed a marked place, the first at `spare`, which
-# an insert takes in place of the free one ending the walk.
-probed_past : (List(U64), U64, U64, U64, List(Slot(k, v)), k, Nat) -> Probe where Equatable(k)
-probed_past(index, mask, at, tag, slots, key, spare) -> (
-  entry = index.get(at.to_nat()).ok_or(0)
-  if entry == 0 return Vacant(spare)
-  position = (entry ^ tag) - 1
-  if position < mask & holds(slots.get(position.to_nat()).ok_or(Removed), key) return Found(at.to_nat(), position.to_nat())
-  probed_past(index, mask, (at + 1) & mask, tag, slots, key, spare)
-)
-
-# Start at the last place. Skip a different hash, a marked place and a
-# different key with the same hash before reaching the matching key; an
-# insert of a missing key takes the marked place. A marked place names no
-# slot, even under a tag equal to its bits.
+# Start at the last place. Skip a different hash and a different key with
+# the same hash before reaching the matching key, or the free place after.
 expect (
   slots = [Filled(1, 0), Removed, Filled(2, 0), Filled(3, 0)]
-  index = [removed_mark, 0x23, 0x24, 0, 0, 0, 0, 0x11]
-  probed_from(index, 7, 7, 0x20, slots, 3) is Found(2, 3) &
-    probed_from(index, 7, 7, 0x20, slots, 4) is Vacant(0) &
-    probed_from(index, 7, 0, removed_mark, slots, 1) is Vacant(0)
+  index = [0x23, 0x24, 0, 0, 0, 0, 0, 0x11]
+  probed_from(index, 7, 7, 0x20, slots, 3) is Found(1, 3) &
+    probed_from(index, 7, 7, 0x20, slots, 4) is Vacant(2)
+)
+
+# The index with the place at `hole` freed, and each place from `at` to the
+# next free one that a walk from its slot's own place would not reach past
+# the gap moved back into it.
+closed : (U64, List(U64), List(Slot(k, v)), U64, U64, U64) -> List(U64) where
+  k.hash_into : (k, Mixer) -> Mixer
+closed(seed, index, slots, mask, hole, at) -> (
+  entry = index.get(at.to_nat()).ok_or(0)
+  if entry == 0 return index.set(hole.to_nat(), 0)
+  home = slots.get(((entry & mask) - 1).to_nat()) is (
+    Ok(Filled(key, _)) then digest_of(seed, key) & mask
+    _ then at
+  )
+  if ((at - home) & mask) < ((at - hole) & mask) return closed(seed, index, slots, mask, hole, (at + 1) & mask)
+  closed(seed, index.set(hole.to_nat(), entry), slots, mask, at, (at + 1) & mask)
+)
+
+# Whichever key leaves a run of places, every other key is still found. In
+# eight places, 0, 8 and 16 share a place, and 1 and 9 the one after them.
+expect (
+  keys = [0, 8, 16, 1, 9]
+  slots = keys.map(|n| Filled(n, n))
+  index = indexed(slots, 0, List.repeat(0, 8), 8, 0)
+  List.range(5).all(|gone| (
+    shifted = slot_of(0, index, slots, keys.get(gone).ok_or(0)) is (
+      Found(place, _) then closed(0, index, slots, 7, U64.wrap(place), U64.wrap(place + 1) & 7)
+      Vacant(_) then []
+    )
+    left = slots.set(gone, Removed)
+    List.range(5).all(|n| (slot_of(0, shifted, left, keys.get(n).ok_or(0)) is Found(_, _)) == (n != gone))
+  ))
 )
 
 # The first free place from the one the key's hash names.
