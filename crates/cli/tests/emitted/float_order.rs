@@ -14,21 +14,83 @@ const BELOW_ZERO: &str = "
     )
 ";
 
+/// Both orders on a target that compares no float itself.
+const PATTERNS_ONLY: &str = "
+    main!(host) -> (
+      x = F32.of_bits(host.bus.read32!(0))
+      y = F32.of_bits(host.bus.read32!(4))
+      host.exit!(if x.cmp(0.0) == Lt then 13 if x.cmp(y) == Lt then 15 else 17)
+    )
+";
+
 #[test]
 fn float_order_below_positive_zero_tests_one_interval() {
+    use faun_machine::ir::Relation::FloatNotAbove;
+
+    let emitted = Emitted::of_target(Stage::Target, "armv6m-mkr1010", PATTERNS_ONLY);
+    let main = emitted.function("main!");
+    // One for the threshold, and one for each pattern in the other order.
+    assert_eq!(main.count(Pattern::Uses(2_139_095_041)), 4, "{main:?}");
+    assert_eq!(main.count(Pattern::Uses(2_143_289_344)), 0, "{main:?}");
+    assert_eq!(
+        main.count(Pattern::Compare(FloatNotAbove(
+            barb::float::Format::Binary32
+        ))),
+        0,
+        "{main:?}"
+    );
+}
+
+#[test]
+fn float_order_below_positive_zero_compares_the_float_first() {
+    use barb::float::Format::Binary32;
+    use faun_machine::ir::Relation::FloatNotAbove;
+
     for target in ["x86_64-linux", "aarch64-macos", "wasm32-wasi"] {
         let emitted = Emitted::of_target(Stage::Target, target, BELOW_ZERO);
         let main = emitted.function("main!");
+        // Not above zero, then not below it.
         assert_eq!(
-            main.count(Pattern::Uses(2_139_095_041)),
-            1,
+            main.count(Pattern::Compare(FloatNotAbove(Binary32))),
+            2,
             "{target}: {main:?}"
         );
         assert_eq!(
-            main.count(Pattern::Uses(2_143_289_344)),
+            main.count(Pattern::Uses(2_139_095_041)),
             0,
             "{target}: {main:?}"
         );
+    }
+}
+
+#[test]
+fn float_order_below_positive_zero_holds_for_negative_zero_alone_of_the_zeros_and_nans() {
+    let package = Package::new("below-zero", BELOW_ZERO);
+    for (bits, expected) in [
+        (0_u32, 17),
+        (0x8000_0000, 13),
+        (1, 17),
+        (0x8000_0001, 13),
+        (0x7f80_0000, 17),
+        (0xff80_0000, 13),
+        (0x7fc0_0000, 17),
+        (0xffc0_0000, 17),
+        (0xff80_0001, 17),
+    ] {
+        for target in ["x86_64-linux", "wasm32-wasi"] {
+            let ran = faun(
+                &["run", "--target", target],
+                &package.entry(),
+                &[&bits.to_string()],
+                b"",
+            );
+            assert_eq!(
+                ran.status,
+                Some(expected),
+                "{target} {bits:x}: {}",
+                ran.stderr
+            );
+        }
     }
 }
 
@@ -72,14 +134,18 @@ fn unordered_float_comparison_does_not_use_the_total_order_interval() {
     assert_eq!(ran.status, Some(17), "{}", ran.stderr);
 }
 
-#[test]
-fn variable_float_less_compares_nonnegative_patterns_without_constructing_ranks() {
-    let source = BELOW_ZERO.replace(
+fn variable_less() -> String {
+    BELOW_ZERO.replace(
         "host.exit!(if x.cmp(0.0)",
         "m = Nat.from_utf8(args.get(2).ok_or([])).ok_or(0)
       y = F32.of_bits(U32.wrap(m))
       host.exit!(if x.cmp(y)",
-    );
+    )
+}
+
+#[test]
+fn variable_float_less_compares_nonnegative_patterns_without_constructing_ranks() {
+    let source = variable_less();
     for target in ["x86_64-linux", "aarch64-macos", "wasm32-wasi"] {
         let emitted = Emitted::of_target(Stage::Target, target, &source);
         let main = emitted.function("main!");
@@ -90,6 +156,24 @@ fn variable_float_less_compares_nonnegative_patterns_without_constructing_ranks(
         assert_eq!(
             main.count(Pattern::Uses(2_143_289_344)),
             0,
+            "{target}: {main:?}"
+        );
+    }
+}
+
+#[test]
+fn variable_float_less_reads_patterns_only_where_the_floats_are_not_ordered_and_unequal() {
+    use barb::float::Format::Binary32;
+    use faun_machine::ir::Relation::FloatNotAbove;
+
+    let source = variable_less();
+    for target in ["x86_64-linux", "aarch64-macos", "wasm32-wasi"] {
+        let emitted = Emitted::of_target(Stage::Target, target, &source);
+        let main = emitted.function("main!");
+        // Not above, then not below, before the patterns.
+        assert_eq!(
+            main.count(Pattern::Compare(FloatNotAbove(Binary32))),
+            2,
             "{target}: {main:?}"
         );
     }
@@ -311,10 +395,10 @@ fn shared_float_clamps_exclude_only_proven_negative_patterns() {
     ] {
         let emitted = Emitted::of(Stage::Target, source);
         let main = emitted.function("main!");
-        // All four upper bounds, but only the first lower bound and
-        // the upper bound after -0 still need a negative interval.
+        // All four upper bounds read a pattern the lower bound proved
+        // nonnegative or NaN. Each lower bound compares the float.
         assert_eq!(main.count(Pattern::Uses(upper + 1)), 4, "{main:?}");
-        assert_eq!(main.count(Pattern::Uses(negative + 1)), 2, "{main:?}");
+        assert_eq!(main.count(Pattern::Uses(negative + 1)), 0, "{main:?}");
     }
 }
 

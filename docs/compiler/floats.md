@@ -29,6 +29,21 @@ recognized, though x86-64, AArch64 and wasm32 have an instruction for each:
 every target runs the definition, which rounds once on naturals, so the
 result is the same bits everywhere.
 
+`cmp` and `<` are the total order, which `cmp` defines by each pattern's
+rank. Machine simplification reads the rank back as tests of the patterns.
+Where the target compares floats of the format itself (x86-64 and AArch64,
+and wasm32 for `F32`, whose word holds no `F64`), it compares the floats
+first. Two numbers that are ordered and unequal are in the same order
+numerically, so two comparisons that each exclude one way decide them,
+and only two numerically equal values, which include the two zeros, or a
+NaN read the patterns. Below a constant other than `0.0` is numerically
+below it. Below `0.0` takes a comparison for a positive value and
+a second for a negative one, and asks of a zero or NaN only whether it is
+`-0.0`. On x86-64 a test of a positive value against `0.0` is a `xorps`
+for the zero, a `ucomisd` and a jump, where the patterns took six
+instructions. A value whose pattern an earlier test proved nonnegative or
+NaN is still tested by its pattern, which takes one comparison either way.
+
 `fma` has an instruction on fewer machines. AArch64 emits `fmadd`. An
 x86-64 program is built for x86-64-v3 unless `--level` names another, so it
 assumes FMA3 and each call is one `vfmadd231sd`. FMA3 is not in x86-64's

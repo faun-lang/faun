@@ -253,6 +253,9 @@ fn entry_program(
     let (mut machine, main) =
         Program::new_with_params(program.name(program.function(entry).name), &borrowed);
     machine.bind_word(super::WordWidth::new(routines.word()))?;
+    if routines.floats() {
+        machine.compared_floats = routines.word();
+    }
     for declared in &demand.types {
         match declared {
             typing::Declared::Built { name, holds } => machine.declare_type(name, *holds),
