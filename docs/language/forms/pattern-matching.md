@@ -9,6 +9,13 @@ binds, and blocks. Why there are no loops is in [iteration](../iteration.md).
 
 The [grammar](../../../crates/syntax/src/grammar.ebnf) states the forms.
 
+- **A match that can fail asks; one that cannot defines.** A test asks,
+  value first, and binds what follows its success: `lookup(key) is Some(v)
+  else return …`. A binding defines, names first: `(x, y) = point`. A list
+  of cases, a function's clauses or a test's arms, puts each case's pattern
+  first, and falls through to the next. A binding with an `else` is
+  rejected, and a test that cannot fail is warned of, each with the other
+  form as its help.
 - **Where a pattern stands:** a clause's parameters, a test `value is
   pattern`, an arm of `value is ( … )`, a binding, and a lambda's
   parameters. A binding and a lambda's parameters cannot fail, so their
@@ -277,6 +284,24 @@ Not taken from the two papers:
 - **`let` inside a condition,** against rightward drift. Leaving lines
   prevent the drift.
 - **View patterns,** Haskell's `(len -> 0)`. A guard does it.
+
+### Why does a binding put its names first, and a test last?
+
+Each form reads in the order it is used. A binding defines names, so they
+come first, where a reader looks for a definition, as in `total = 0`. A
+test asks a question of a value, so the value comes first, and the names it
+binds continue to the lines after, which run only where it succeeds. A
+case among several starts with what it matches, so the cases line up.
+
+One form for both was tried on paper. Value first everywhere, `point is
+(x, y)`, makes a definition read as a question, and multi-line tuples and
+repeated updates, `total = total + x`, harder to scan. Pattern first
+everywhere, Rust's `let P = v else …`, puts `=` inside a condition, where
+it reads as equality. Reading patterns by position, so that only a
+binding's pattern is read as an expression first, was built and measured:
+the grammar grew from 59 productions to 67, the parser by about a hundred
+lines, and a binding's missing cases came to be reported by the parser
+without the coverage check's list of them.
 
 ### Why `is` and no `match` or `when`?
 
