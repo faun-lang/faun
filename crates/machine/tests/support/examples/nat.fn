@@ -31,7 +31,6 @@ finish!(host, True, n) -> (
 )
 finish!(host, False, _) -> host.exit!(0)
 
-main! : Host => []
 main!(host) -> (
   wrote = host.stdout.write!([])
   count = wrote.ok_or(0) + 1

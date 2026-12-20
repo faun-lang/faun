@@ -57,9 +57,7 @@ fn two_functions_count_down_by_turns() {
         })
     };
     ends_with(
-        "import std.host {Host}
-
-         down : (Nat, Nat) -> Nat
+        "down : (Nat, Nat) -> Nat
          down(0, total) -> total
          down(n, total) -> if n % 3 == 0 then across(n - 1, total + 1) else down(n - 1, total)
 
@@ -67,7 +65,6 @@ fn two_functions_count_down_by_turns() {
          across(0, total) -> total
          across(n, total) -> if n % 5 == 0 then down(n - 1, total + 2) else across(n - 1, total)
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = args.len() * STEPS
@@ -100,9 +97,7 @@ fn three_functions_hand_a_list_round() {
         total
     };
     ends_with(
-        "import std.host {Host}
-
-         first : (List(Nat), Nat) -> Nat
+        "first : (List(Nat), Nat) -> Nat
          first([], t) -> t
          first([x, *rest], t) -> if x % 3 == 0 then second(rest, t + x) else first(rest, t + 1)
 
@@ -114,7 +109,6 @@ fn three_functions_hand_a_list_round() {
          third([], t) -> t
          third([x, *rest], t) -> if x % 7 == 0 then first(rest, t + 5) else third(rest, t)
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            xs = List.range(args.len() * STEPS)
@@ -138,9 +132,7 @@ fn two_functions_walk_a_tree_releasing_before_each_call() {
         }) + total
     };
     ends_with(
-        "import std.host {Host}
-
-         Tree : [Leaf, Node(Tree, Nat, Tree)]
+        "Tree : [Leaf, Node(Tree, Nat, Tree)]
 
          built : (Nat, Tree) -> Tree
          built(0, tree) -> tree
@@ -157,7 +149,6 @@ fn two_functions_walk_a_tree_releasing_before_each_call() {
          even(Leaf, t) -> t
          even(Node(_, v, rest), t) -> odd(rest, t + v)
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            tree = built(args.len() * STEPS, Leaf)
@@ -186,9 +177,7 @@ fn two_functions_pass_each_other_pairs_they_build() {
         if at == 0 { a + b } else { a }
     };
     ends_with(
-        "import std.host {Host}
-
-         Pair : [Pair(Nat, Nat)]
+        "Pair : [Pair(Nat, Nat)]
 
          odd : (Nat, Pair) -> Nat
          odd(0, Pair(a, b)) -> a + b
@@ -198,7 +187,6 @@ fn two_functions_pass_each_other_pairs_they_build() {
          even(0, Pair(a, _)) -> a
          even(n, Pair(a, b)) -> if n % 5 == 0 then odd(n - 1, Pair(a + b, b)) else even(n - 1, Pair(b % 1000, a))
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = args.len() * STEPS
@@ -226,9 +214,7 @@ fn two_functions_pass_each_other_lists_they_build() {
         }
     };
     ends_with(
-        "import std.host {Host}
-
-         odd : (Nat, List(Nat)) -> Nat
+        "odd : (Nat, List(Nat)) -> Nat
          odd(0, xs) -> xs.len()
          odd(n, [a, b, *rest]) -> if n % 3 == 0 then even(n - 1, [b, (a + n) % 65521, *rest]) else odd(n - 1, [a, b + 1, *rest])
          odd(n, xs) -> odd(n - 1, [n, n, *xs])
@@ -238,7 +224,6 @@ fn two_functions_pass_each_other_lists_they_build() {
          even(n, [a, b, *rest]) -> if n % 5 == 0 then odd(n - 1, [a + b, *rest]) else even(n - 1, [b % 1000, a, *rest])
          even(n, xs) -> even(n - 1, [n % 7, *xs])
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = args.len() * STEPS
@@ -291,9 +276,7 @@ fn machine_functions_hand_each_other_their_words() {
 fn a_chain_given_up_whole_holds_no_frame_a_cell() {
     let steps = steps(60);
     ends_with(
-        "import std.host {Host}
-
-         Tree : [Leaf, Node(Tree, Nat, Tree)]
+        "Tree : [Leaf, Node(Tree, Nat, Tree)]
 
          built : (Nat, Tree) -> Tree
          built(0, tree) -> tree
@@ -303,7 +286,6 @@ fn a_chain_given_up_whole_holds_no_frame_a_cell() {
          top(Leaf) -> 0
          top(Node(_, v, _)) -> v
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            tree = built(args.len() * STEPS, Leaf)

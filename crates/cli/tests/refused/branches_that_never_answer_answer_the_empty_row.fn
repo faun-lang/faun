@@ -1,8 +1,5 @@
-import std.host {Host}
-
 # Where every branch never returns, the `if` returns `[]`, which no
 # arithmetic takes.
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = if args.len() > 1 then host.exit!(1) else host.exit!(2)

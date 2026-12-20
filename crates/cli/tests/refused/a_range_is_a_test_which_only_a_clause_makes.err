@@ -1,7 +1,7 @@
 error: this lambda's parameter cannot test a range
- --> a_range_is_a_test_which_only_a_clause_makes.fn:4:46
+ --> a_range_is_a_test_which_only_a_clause_makes.fn:1:46
   |
-4 | main!(host) -> host.exit!(U8.wrap([1, 2].map(|0..9| 1).len()))
+1 | main!(host) -> host.exit!(U8.wrap([1, 2].map(|0..9| 1).len()))
   |                                              ^^^^^^^^
   |
   = note: a test can fail, and a lambda has no other clause

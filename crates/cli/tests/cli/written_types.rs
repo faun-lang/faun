@@ -117,9 +117,7 @@ fn assert_writable(name: &str, source: &str) -> usize {
 
 /// Unsigned definitions that read fields, update records, take bounds and
 /// build tags.
-const FIXTURE: &str = "import std.host {Host}
-
-Point : {x: Nat, y: Nat}.(
+const FIXTURE: &str = "Point : {x: Nat, y: Nat}.(
   of(x, y) -> Point({x, y})
   sum(p) -> p.x + p.y
 )
@@ -136,7 +134,6 @@ found(n) -> if n > 3 then Found(n) else Missing
 point_x(p) -> Point.sum(p) + p.x
 limit = 7
 
-main! : Host => []
 main!(host) -> (
   r = {x: 1, y: 2, name: \"r\", at: {x: 3}}
   n = x_of(r) + both(r) + deep(r) + named(r) + bumped(r).x + double(2) + total([1, 2])
@@ -147,7 +144,7 @@ main!(host) -> (
 
 #[test]
 fn inferred_types_of_field_reads_are_writable() {
-    assert_eq!(assert_writable("written-fields", FIXTURE), 9);
+    assert_eq!(assert_writable("written-fields", FIXTURE), 10);
 }
 
 /// The examples and the backend tests' Advent of Code days, whose definitions

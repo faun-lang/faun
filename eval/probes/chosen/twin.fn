@@ -2,8 +2,6 @@
 # and then builds its operands, evaluated twice.
 package {}
 
-import std.host {Host}
-
 Expr : [Number(U32), Add(Expr, Expr), Multiply(Expr, Expr)]
 
 build : (Nat, U32) -> Expr
@@ -22,7 +20,6 @@ value(Number(n), pass) -> n + pass
 value(Add(a, b), pass) -> (value(a, pass) + value(b, pass)) % 65521
 value(Multiply(a, b), pass) -> value(a, pass) * value(b, pass) % 65521
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

@@ -11,9 +11,6 @@ const FLOAT_MACHINES: [&str; 2] = ["x86_64-linux", "wasm32-wasi"];
 /// Each result is read only by the multiplication, so a target that holds
 /// floats apart from words holds it as a float.
 const SOURCE: &str = r#"
-    import std.host {Host}
-
-    main! : Host => []
     main!(host) -> (
       args = host.args!()
       args.drop(1).each!(|arg| (

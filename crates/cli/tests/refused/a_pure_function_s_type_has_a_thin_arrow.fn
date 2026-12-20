@@ -1,7 +1,4 @@
-import std.host {Host}
-
 add : (Nat, Nat) => Nat
 add(a, b) -> a + b
 
-main! : Host => []
 main!(host) -> host.exit!(0)

@@ -1,10 +1,10 @@
 error: mismatched types
- --> a_declared_type_s_field_that_does_not_fit_is_told_by_its_type.fn:9:13
+ --> a_declared_type_s_field_that_does_not_fit_is_told_by_its_type.fn:6:13
   |
-3 | count : List(Nat) -> Nat
+1 | count : List(Nat) -> Nat
   | ------------------------ function defined here
 ...
-9 |   n = count(args)
+6 |   n = count(args)
   |       ----- ^^^^ expected `List(Nat)`, found `List(List(U8))`
   |       |
   |       this function needs another type

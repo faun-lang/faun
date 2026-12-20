@@ -64,5 +64,4 @@ watcher_close!(watcher) -> watcher.close!()
 stops_close! : Stops => {}
 stops_close!(stops) -> stops.close!()
 
-main! : Host => []
 main!(host) -> host.exit!(0)

@@ -2,7 +2,6 @@
 # list was copied on entry, the copy left claimed, the list released twice.
 package {}
 
-import std.host {Host}
 import std {Succ}
 
 Fault = [Bad, Worse(Nat)]
@@ -11,7 +10,6 @@ h3 : (List(Nat), Bool) -> Bool
 h3([], a64) -> a64
 h3([h61, *t62], a63) -> False
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

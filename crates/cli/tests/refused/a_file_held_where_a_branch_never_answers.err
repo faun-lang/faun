@@ -1,10 +1,10 @@
 error: `main!` does not consume or return the `File` from `Files.open!` on every path
-  --> a_file_held_where_a_branch_never_answers.fn:7:12
+  --> a_file_held_where_a_branch_never_answers.fn:6:12
    |
-7  |   opened = host.files.open!("a.txt", Read)
+6  |   opened = host.files.open!("a.txt", Read)
    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
 ...
-11 |       n = if args.len() > 1 then 3 else host.exit!(2)
+10 |       n = if args.len() > 1 then 3 else host.exit!(2)
    |                                         ------------- not consumed before this call, which never returns
    |
    = help: consume it first, as `close!` does

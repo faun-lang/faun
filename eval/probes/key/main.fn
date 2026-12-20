@@ -2,7 +2,6 @@
 # asks of a grey pixel: a one-element list built to be compared.
 package {}
 
-import std.host {Host}
 import std {Succ}
 
 hidden : (List(Nat), Nat, Nat, Nat) -> Nat
@@ -10,7 +9,6 @@ hidden(_, 0, _, count) -> count
 hidden(key, Succ(left), x, count) ->
   hidden(key, left, (x * 5 + 1) % 256, if key == [x] then count + 1 else count)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

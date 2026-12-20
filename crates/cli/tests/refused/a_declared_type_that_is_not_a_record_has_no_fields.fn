@@ -1,8 +1,5 @@
-import std.host {Host}
-
 Count : Nat.(
   of(n) -> Count(n)
 )
 
-main! : Host => []
 main!(host) -> host.exit!(U8.wrap(Count.of(1).x))

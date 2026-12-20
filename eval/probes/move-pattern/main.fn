@@ -4,8 +4,6 @@
 # each step takes the record apart in its parameter and builds it again.
 package {}
 
-import std.host {Host}
-
 Walker = {x: Nat, y: Nat, heading: Nat, steps: Nat}
 
 step : (Walker, Nat) -> Walker
@@ -17,7 +15,6 @@ step({x, y, heading, steps}, i) -> (
   else {x, y: (y + 999) % 1000, heading: turned, steps: steps + 1}
 )
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

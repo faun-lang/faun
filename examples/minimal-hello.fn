@@ -5,9 +5,6 @@
 # `print!` would go on writing until every byte went, which is a loop; this
 # writes once.
 
-import std.host {Host}
-
-main! : Host => []
 main!(host) -> (
   _ = host.stdout.write!("Hello, world!".to_utf8())
   host.exit!(0)

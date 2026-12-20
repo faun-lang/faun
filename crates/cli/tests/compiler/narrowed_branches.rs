@@ -33,7 +33,6 @@ fn compares_converted_number_after_walk_and_print() {
     let package = Package::new(
         "compared-after-walk",
         r#"
-        main! : Host => []
         main!(host) -> (
           args = host.args!()
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
@@ -95,7 +94,6 @@ fn compares_each_width_with_zero_after_other_work() {
         "compared-widths",
         &format!(
             r"
-        main! : Host => []
         main!(host) -> (
           args = host.args!()
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
