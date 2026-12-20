@@ -105,38 +105,11 @@ pub enum Item {
     Constraints(ConstraintAliasDecl),
     Signature(SignatureDecl),
     Clause(Clause),
-    /// `faun test` runs each `expect`.
-    Expect(Expect),
+    /// `faun test` runs each `expect`, a clause with no parameters that
+    /// returns a `Bool`.
+    Expect(Clause),
     /// Only a lenient parse returns this.
     Error(Span),
-}
-
-/// The clause of an `expect` has no parameters and returns a `Bool`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Expect {
-    pub clause: Clause,
-    /// Present only when the `expect` is directly beneath a definition's
-    /// last line, or beneath another of its examples, with no blank line.
-    /// It names the example and changes nothing else.
-    pub example_of: Option<Example>,
-}
-
-/// For a method, `owner` names the type that contains it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Example {
-    pub owner: Option<Name>,
-    pub name: Name,
-}
-
-impl Example {
-    #[must_use]
-    pub fn text(self, source: &str) -> String {
-        let name = self.name.text(source);
-        self.owner.map_or_else(
-            || name.to_owned(),
-            |owner| format!("{}.{name}", owner.text(source)),
-        )
-    }
 }
 
 /// An alias such as `Name(a) = Type` gives a type another name and creates
@@ -277,7 +250,7 @@ pub struct TypeField {
 pub enum MethodItem {
     Signature(SignatureDecl),
     Clause(Clause),
-    Expect(Expect),
+    Expect(Clause),
     /// Only a lenient parse returns this.
     Error(Span),
 }

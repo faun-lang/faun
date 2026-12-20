@@ -37,13 +37,13 @@ pub fn walk_module<V: Visit + ?Sized>(visitor: &mut V, module: &Module) {
 
 pub fn walk_item<V: Visit + ?Sized>(visitor: &mut V, tree: &Tree, item: &Item) {
     match item {
-        Item::Clause(clause) => visitor.clause(tree, clause),
-        Item::Expect(expect) => visitor.clause(tree, &expect.clause),
+        Item::Clause(clause) | Item::Expect(clause) => visitor.clause(tree, clause),
         Item::Data(data) => {
             for method in &tree[data.methods] {
                 match method {
-                    MethodItem::Clause(clause) => visitor.clause(tree, clause),
-                    MethodItem::Expect(expect) => visitor.clause(tree, &expect.clause),
+                    MethodItem::Clause(clause) | MethodItem::Expect(clause) => {
+                        visitor.clause(tree, clause);
+                    }
                     MethodItem::Signature(_) | MethodItem::Error(_) => {}
                 }
             }
