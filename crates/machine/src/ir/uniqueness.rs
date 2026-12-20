@@ -30,9 +30,9 @@ pub(super) struct Unique {
     pub(super) appended: HashSet<ValueId>,
     /// Each replacement's leaves holding claims that are read from the
     /// element it replaces, with nothing written to the buffer since, and
-    /// that nothing reads but the replacement and the claim taken for it:
-    /// the claim the element gives up there is the one taken, so neither
-    /// need be counted where the replacement is written in place.
+    /// with a claim taken for the replacement and held until it: the claim
+    /// the element gives up there is the one taken, so neither need be
+    /// counted where the replacement is written in place.
     pub(super) kept_claims: HashMap<ValueId, KeptClaims>,
     /// Each loop's buffers made ones nothing else holds on entry.
     pub(super) owned: HashMap<RegionId, Vec<Owned>>,
@@ -132,7 +132,12 @@ pub(super) struct KeptClaims {
     pub(super) buffer: ValueId,
     pub(super) shape: ShapeId,
     pub(super) leaves: Vec<(usize, ValueId)>,
+    /// Where the claim taken for each leaf is.
+    pub(super) claims: Vec<Place>,
 }
+
+/// An instruction, by its region and its place among that region's.
+pub(super) type Place = (RegionId, usize);
 
 /// A loop's buffer made one nothing else holds on entry.
 #[derive(Clone, Copy)]
@@ -211,6 +216,7 @@ struct Instruction {
     op: Op,
     results: Vec<ValueId>,
     site: Site,
+    place: Place,
 }
 
 struct Transfer {
@@ -294,8 +300,8 @@ impl<'a> Walk<'a> {
             .walk(region)
             .map(|(op, results)| (*op, results.to_vec()))
             .collect();
-        for (op, results) in ops {
-            self.instruction(op, results, inside, path);
+        for (index, (op, results)) in ops.into_iter().enumerate() {
+            self.instruction(op, results, (region, index), inside, path);
         }
         self.position += 1;
         let site = Site {
@@ -312,6 +318,7 @@ impl<'a> Walk<'a> {
         &mut self,
         op: Op,
         results: Vec<ValueId>,
+        place: Place,
         inside: Option<RegionId>,
         path: usize,
     ) {
@@ -346,7 +353,12 @@ impl<'a> Walk<'a> {
             self.defs.insert(result, Def::Result(at, index));
             self.homes.insert(result, inside);
         }
-        self.ops.push(Instruction { op, results, site });
+        self.ops.push(Instruction {
+            op,
+            results,
+            site,
+            place,
+        });
         self.track_operation(op, at, inside, path);
     }
 
@@ -566,7 +578,10 @@ impl<'a> Walk<'a> {
         known: &mut Fresh,
         found: &mut Unique,
     ) {
-        for (at, Instruction { op, results, site }) in self.ops.iter().enumerate() {
+        for (at, instruction) in self.ops.iter().enumerate() {
+            let Instruction {
+                op, results, site, ..
+            } = instruction;
             let (Op::BufferReplace { operands, shape } | Op::BufferAppend { operands, shape }) =
                 *op
             else {
@@ -580,12 +595,14 @@ impl<'a> Walk<'a> {
                 }
             }
             if !plain(shape) && matches!(op, Op::BufferReplace { .. }) {
-                let leaves = self.kept_claims(at, operands, shape);
+                let (leaves, claims): (Vec<_>, Vec<_>) =
+                    self.kept_claims(at, operands, shape).into_iter().unzip();
                 if !leaves.is_empty() {
                     let kept = KeptClaims {
                         buffer,
                         shape,
                         leaves,
+                        claims,
                     };
                     found.kept_claims.insert(results[0], kept);
                 }
@@ -637,9 +654,14 @@ impl<'a> Walk<'a> {
 
     /// The leaves of the replacement `at` holding claims whose value is
     /// read from the element replaced, with nothing written to the buffer
-    /// since, as [`Self::unchanged_fields`] finds, and read by nothing but
-    /// the replacement, once, and one claim taken between.
-    fn kept_claims(&self, at: usize, operands: Range, shape: ShapeId) -> Vec<(usize, ValueId)> {
+    /// since, as [`Self::unchanged_fields`] finds, each with the claim
+    /// taken for it, where [`Self::claim_for`] finds one.
+    fn kept_claims(
+        &self,
+        at: usize,
+        operands: Range,
+        shape: ShapeId,
+    ) -> Vec<((usize, ValueId), Place)> {
         let &[buffer, start, len, index, ref fields @ ..] = self.source.values(operands) else {
             unreachable!("a replacement names a sequence and index");
         };
@@ -652,20 +674,37 @@ impl<'a> Walk<'a> {
             .filter(|&(_, (_, &class))| ownership::managed(class))
             .filter_map(|(leaf, (&value, &class))| {
                 let read = self.element_read(value, leaf, element)?;
-                let claims = self.ops[read + 1..at]
-                    .iter()
-                    .filter(|instruction| {
-                        matches!(instruction.op, Op::Claim { value: claimed } if claimed == value)
-                    })
-                    .count();
-                let reads = self.uses.get(&value).map_or(0, Vec::len);
                 let passed = fields.iter().filter(|&&field| field == value).count();
                 let alike = std::mem::discriminant(&self.source.class(value))
                     == std::mem::discriminant(&class);
-                (read >= first && alike && claims == 1 && reads == 2 && passed == 1)
-                    .then_some((leaf, value))
+                let claim = self.claim_for(value, read, at)?;
+                (read >= first && alike && passed == 1).then_some(((leaf, value), claim))
             })
             .collect()
+    }
+
+    /// The claim to `value` taken for the instruction `at` to take: the
+    /// last one after `read` where every way on from it reaches `at` with
+    /// the claim still held, nothing between having taken it or given it
+    /// up. The claim the replaced element gives up there is that one.
+    fn claim_for(&self, value: ValueId, read: usize, at: usize) -> Option<Place> {
+        let taken = self.ops[at].site;
+        let claim = read
+            + 1
+            + self.ops[read + 1..at].iter().rposition(|instruction| {
+                matches!(instruction.op, Op::Claim { value: claimed } if claimed == value)
+            })?;
+        let claimed = self.ops[claim].site;
+        let held = (claimed.inside, claimed.path) == (taken.inside, taken.path)
+            && !self.ops[claim + 1..at].iter().any(|instruction| {
+                matches!(instruction.op, Op::Release { value: given } if given == value)
+            })
+            && self.uses.get(&value)?.iter().all(|reading| {
+                reading.kind == UseKind::Borrow
+                    || reading.site.position <= claimed.position
+                    || reading.site.position >= taken.position
+            });
+        held.then_some(self.ops[claim].place)
     }
 
     /// Where `value` is read, where that is leaf `leaf` of the element at
