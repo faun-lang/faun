@@ -1447,6 +1447,153 @@ fn resumes_free_list_search_after_coalescing() {
     }
 }
 
+/// The first arena of a heap large enough that a search goes round it
+/// only for what pays. A heap counts what it first asks for twice, so this
+/// one counts two mebibytes, and a sixteenth of the one past what a heap is
+/// always gone round at pays for a round.
+const LARGE_ARENA: u64 = 1 << 20;
+const PAYS_FOR_A_ROUND: u64 = 64 << 10;
+
+fn large_heap(bits: u16) -> Config {
+    Config {
+        heap: natural::Heap::Requested {
+            first_bytes: usize::try_from(LARGE_ARENA).unwrap(),
+        },
+        ..growing_heap(bits)
+    }
+}
+
+/// How many bytes `p`'s heap has asked the target for.
+fn heap_bytes(p: &Program, evaluation: &Evaluation) -> u64 {
+    u64::try_from(evaluation.globals.len() - p.globals().len()).unwrap()
+}
+
+/// Free a block of `hole` bytes among the blocks of a large heap's first
+/// arena, with too little left at its end, and ask for as many again.
+/// Returns whether the block was taken again, and the heap's bytes.
+fn takes_a_hole_in_a_large_heap(bits: u16, hole: u64) -> (bool, u64) {
+    let word = u64::from(bits / 8);
+    let conf = large_heap(bits);
+    let (mut p, lib, allocate) = allocating(conf);
+    let check = p.declare("check", &[], &[WORD]);
+    p.define(check, |b, _| {
+        // The block freed last, too large for a list and too small for
+        // the request, is the one remembered, so only a search finds the
+        // other.
+        let (hole, last, kept, left) = (hole / word, 50, 4, 8);
+        let first = block_of(b, allocate, hole, word);
+        let second = block_of(b, allocate, last, word);
+        block_of(b, allocate, kept, word);
+        // The rest of the arena, after its header of two words.
+        block_of(
+            b,
+            allocate,
+            LARGE_ARENA / word - 2 - hole - last - kept - left,
+            word,
+        );
+        for block in [first, second] {
+            b.call(lib.release, &[block]);
+        }
+        let again = block_of(b, allocate, hole, word);
+        let same = b.compare(Relation::Equal, again, first);
+        b.ret(&[same]);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], bits);
+    let same = evaluation.returned().unwrap() == [BigUint::from(1u8)];
+    (same, heap_bytes(&p, &evaluation))
+}
+
+/// A large heap with no room at its end goes round for a freed block that
+/// pays for passing every block in use, and takes it; for one that does
+/// not, it grows.
+#[test]
+fn large_heap_goes_round_only_for_what_pays() {
+    for bits in [32, 64] {
+        let (taken, bytes) = takes_a_hole_in_a_large_heap(bits, PAYS_FOR_A_ROUND);
+        assert!(taken, "{bits}");
+        assert_eq!(bytes, LARGE_ARENA, "{bits}");
+        let (taken, bytes) = takes_a_hole_in_a_large_heap(bits, PAYS_FOR_A_ROUND / 2);
+        assert!(!taken, "{bits}");
+        assert!(bytes > LARGE_ARENA, "{bits}");
+    }
+}
+
+/// Free `listed` bytes of the smallest blocks, end to end in a large
+/// heap's first arena, with too little left at its end, and ask for a
+/// block the lists hold none of, that some of them joined would hold, and
+/// then for one of the smallest. Returns whether the first lies where the
+/// freed blocks began and the second is the one freed last, and the heap's
+/// bytes.
+fn joins_listed_blocks_in_a_large_heap(bits: u16, listed: u64) -> (bool, bool, u64) {
+    let word = u64::from(bits / 8);
+    let conf = large_heap(bits);
+    let (mut p, lib, allocate) = allocating(conf);
+    let check = p.declare("check", &[], &[WORD, WORD]);
+    p.define(check, |b, _| {
+        let (small, kept, left, wanted) = (4, 4, 8, 100);
+        let count = listed / (small * word);
+        let first = block_of(b, allocate, small, word);
+        repeat(b, count - 1, |b| {
+            block_of(b, allocate, small, word);
+        });
+        block_of(b, allocate, kept, word);
+        // The rest of the arena, after its header of two words.
+        let rest = LARGE_ARENA / word - 2 - count * small - kept - left;
+        block_of(b, allocate, rest, word);
+        let start = b.convert(WORD, first);
+        release_end_to_end(b, &lib, start, count, small * word);
+        let joined = block_of(b, allocate, wanted, word);
+        let joined = b.compare(Relation::Equal, joined, first);
+        let smallest = block_of(b, allocate, small, word);
+        let smallest = b.convert(WORD, smallest);
+        let last = b.constant(WORD, (count - 1) * small * word);
+        let last = b.binary(Binary::Add, start, last);
+        let listed = b.compare(Relation::Equal, smallest, last);
+        b.ret(&[joined, listed]);
+    });
+    let ObservedRun { evaluation, .. } = run(&p, check, &[], bits);
+    let returned = evaluation.returned().unwrap();
+    let one = BigUint::from(1u8);
+    (
+        returned[0] == one,
+        returned[1] == one,
+        heap_bytes(&p, &evaluation),
+    )
+}
+
+/// Release the `count` blocks of `bytes` bytes lying end to end from
+/// `start`, the first first.
+fn release_end_to_end(b: &mut Builder<'_>, lib: &Library, start: ValueId, count: u64, bytes: u64) {
+    let zero = b.constant(WORD, 0);
+    let end = b.constant(WORD, count * bytes);
+    let bytes = b.constant(WORD, bytes);
+    b.loop_(&[zero], &[], |b, state| {
+        let done = b.compare(Relation::Equal, state[0], end);
+        b.if_(done, &[], |b| b.break_(&[]), |b| b.yield_(&[]));
+        let at = b.binary(Binary::Add, start, state[0]);
+        let block = b.convert(ADDRESS, at);
+        b.call(lib.release, &[block]);
+        let next = b.binary(Binary::Add, state[0], bytes);
+        b.continue_(&[next]);
+    });
+}
+
+/// A large heap with no room at its end gives its size lists back to the
+/// search, which joins their blocks, where they pay for going round it.
+/// Where they do not, it grows and the lists keep their blocks.
+#[test]
+fn large_heap_gives_its_lists_back_only_where_they_pay() {
+    for bits in [32, 64] {
+        let (joined, listed, bytes) = joins_listed_blocks_in_a_large_heap(bits, PAYS_FOR_A_ROUND);
+        assert!(joined && !listed, "{bits}");
+        assert_eq!(bytes, LARGE_ARENA, "{bits}");
+        let (joined, listed, bytes) =
+            joins_listed_blocks_in_a_large_heap(bits, PAYS_FOR_A_ROUND / 2);
+        assert!(!joined && listed, "{bits}");
+        assert!(bytes > LARGE_ARENA, "{bits}");
+    }
+}
+
 /// The bits of word 0 a cell that shares it keeps its size in, on a word
 /// of `bits`: the low half of a 16-bit word and the low 16 bits of a
 /// wider one.

@@ -3,6 +3,7 @@ use super::{
     A, Binary, Builder, DataId, FunctionId, Heap, Offset, Program, ValueId, W, Width, add, address,
     declare, eq, header, lt, number, set_length, size64, sub,
 };
+use crate::ir::Direction;
 
 #[derive(Clone, Copy)]
 pub(super) struct CountRoutines {
@@ -156,6 +157,26 @@ pub(super) fn block_size(b: &mut Builder<'_>, cap: ValueId, word: usize) -> Valu
 /// end. A next of zero is the first arena, the one in the globals.
 const ARENA_WORDS: usize = 2;
 
+/// The words of a growing heap's state after where its search starts: how
+/// many bytes the heap is counted as, and how often the search under way
+/// has reached the end of a round.
+const TOTAL: u8 = 2;
+const ROUNDS: u8 = 3;
+
+/// A heap counted as no more bytes than this is searched whole before it
+/// grows: its blocks are few enough to pass every time, and a small
+/// program holds no more than it needs. Past it, a search goes round the
+/// heap only for [`WORTH_A_ROUND`] of what the heap is counted as beyond
+/// it, in bytes freed since a search last went round: with less to find,
+/// passing every block in use costs more than the memory is worth, and
+/// the heap grows instead.
+const SEARCHED_WHOLE: u64 = 1 << 20;
+/// The part of a heap that must have been freed for a search to go round
+/// it, as a shift: a sixteenth. An eighth and a sixteenth saved the same
+/// walks where they were measured, and a sixteenth leaves half as much
+/// unseen.
+const WORTH_A_ROUND: u16 = 4;
+
 /// The allocator of a heap that grows: a ring of arenas, searched first-fit
 /// from where the last allocation ended. The first is in the globals and
 /// holds no blocks, so the image holds none of the heap: every other comes
@@ -165,9 +186,14 @@ const ARENA_WORDS: usize = 2;
 /// asks the target a number of times logarithmic in what it holds. Where the
 /// target has not that much, it is asked for no more than is wanted.
 ///
-/// Where the search starts is kept in the globals with the number of
-/// arenas and the heap's size. Every allocation moves it, so a search that
-/// coalesced blocks around it never starts inside one.
+/// Where the search starts is kept in the globals with the heap's size.
+/// Every allocation moves it, so a search that coalesced blocks around it
+/// never starts inside one.
+///
+/// A search goes on from arena to arena, older each time and then round to
+/// the newest, whose end is where a round of the ring ends. There the heap
+/// grows, unless going round again pays for passing every block in use:
+/// see [`Rover::goes_round_again`].
 #[expect(
     clippy::too_many_lines,
     reason = "the search and the growth share the state they keep"
@@ -194,14 +220,13 @@ pub(super) fn growing(
     header(&mut bytes, 1, size64(start), word);
     let heap = p.global(&bytes);
     // Where the search starts, as an arena (zero for the first) and an
-    // offset in it; how many arenas there are; how large the heap is
-    // counted as, which is what the first arena asked for is; and how many
-    // arenas a search has begun, kept here rather than iterating with it
-    // so that a search carries two values, as the narrowest target does.
-    let mut state = vec![0; 5 * word];
+    // offset in it; how large the heap is counted as, which is what the
+    // first arena asked for is; and how often a search has reached the end
+    // of a round, kept here rather than iterating with it so that a search
+    // carries two values, as the narrowest target does.
+    let mut state = vec![0; 4 * word];
     header(&mut state, 1, size64(start), word);
-    header(&mut state, 2, 1, word);
-    header(&mut state, 3, size64(first_bytes), word);
+    header(&mut state, usize::from(TOTAL), size64(first_bytes), word);
     let kept_at = p.global(&state);
     let rover = Rover {
         heap,
@@ -227,28 +252,29 @@ pub(super) fn growing(
         let kept = b.address_of(kept_at);
         // An arena named by a word, where zero is the first.
         let arena_at = |b: &mut Builder<'_>, named: ValueId| rover.arena(b, named);
-        let rover = b.load(Width::Word, kept, Offset::Words(0));
-        let arena = arena_at(b, rover);
+        let named = b.load(Width::Word, kept, Offset::Words(0));
+        let arena = arena_at(b, named);
         let offset = b.load(Width::Word, kept, Offset::Words(1));
-        let arenas = b.load(Width::Word, kept, Offset::Words(2));
-        b.store(Width::Word, kept, Offset::Words(4), nil);
+        b.store(Width::Word, kept, Offset::Words(i32::from(ROUNDS)), nil);
         let found = b.loop_(&[arena, offset], &[A, W], |b, state| {
             let (arena, offset) = (state[0], state[1]);
             let end = b.load(Width::Word, arena, Offset::Words(1));
             let at_end = eq(b, offset, end);
             b.exit_if(at_end, |b| {
-                // On to the next arena, having begun as many as there
-                // are after the one the search began part way through.
-                let kept = b.address_of(kept_at);
-                let starts = b.load(Width::Word, kept, Offset::Words(4));
-                let one = number(b, 1);
-                let more = add(b, starts, one);
-                b.store(Width::Word, kept, Offset::Words(4), more);
-                let done = lt(b, arenas, more);
-                b.exit_if(done, |b| {
-                    let nil = number(b, 0);
-                    let first = b.address_of(heap);
-                    b.break_(&[first, nil]);
+                // The first arena comes before the newest, and is the
+                // newest where there is no other.
+                let first = b.address_of(heap);
+                let newest = b.load(Width::Word, first, Offset::Words(0));
+                let newest = arena_at(b, newest);
+                let (here, newest) = (b.convert(W, arena), b.convert(W, newest));
+                let round_ends = eq(b, here, newest);
+                b.when(round_ends, |b| {
+                    let again = rover.goes_round_again(b, classes);
+                    b.exit_unless(again, |b| {
+                        let nil = number(b, 0);
+                        let first = b.address_of(heap);
+                        b.break_(&[first, nil]);
+                    });
                 });
                 let next = b.load(Width::Word, arena, Offset::Words(0));
                 let next = arena_at(b, next);
@@ -298,31 +324,8 @@ pub(super) fn growing(
         let one = number(b, 1);
         let met = eq(b, met, one);
         b.exit_if(met, |b| b.ret(&[block]));
-        // Nothing had room. Blocks kept on the size lists go back to the
-        // search first, which looks again, joining them with what lies
-        // around them; the lists are then empty, so it looks again once.
-        if let Some(classes) = classes {
-            let given = b.call_one(classes.flush, &[]);
-            b.exit_if(given, |b| {
-                // The search went round every arena, joining free blocks
-                // as it went, and may have joined the one it began at into
-                // the block before it: where it began is then inside a
-                // block, at a header no longer true. It looks again from
-                // the first block of the first arena.
-                let kept = b.address_of(kept_at);
-                let nil = number(b, 0);
-                let start = number(b, size64(start));
-                b.store(Width::Word, kept, Offset::Words(0), nil);
-                b.store(Width::Word, kept, Offset::Words(1), start);
-                let again = match search {
-                    Some(search) => b.call_one(search, &[cap, requested]),
-                    None => b.call_one(allocate, &[cap]),
-                };
-                b.ret(&[again]);
-            });
-        }
         // Nothing had room: a new arena, at least as large as the heap.
-        let total = b.load(Width::Word, kept, Offset::Words(3));
+        let total = b.load(Width::Word, kept, Offset::Words(i32::from(TOTAL)));
         let header_bytes = number(b, size64(start));
         let least = add(b, requested, header_bytes);
         let smaller = lt(b, least, total);
@@ -359,7 +362,7 @@ pub(super) fn growing(
         let from = b.convert(W, page);
         let after_first = b.load(Width::Word, first, Offset::Words(0));
         let grown = add(b, total, chunk);
-        b.store(Width::Word, kept, Offset::Words(3), grown);
+        b.store(Width::Word, kept, Offset::Words(i32::from(TOTAL)), grown);
         // Where the target hands out memory in one run, what it grants
         // begins where the latest arena ends, and that arena is made longer
         // rather than a new one begun: blocks either side of where they
@@ -400,9 +403,6 @@ pub(super) fn growing(
         let nil = number(b, 0);
         b.store(Width::Word, at, Offset::Words(0), blocks);
         b.store(Width::Word, at, Offset::Words(1), nil);
-        let one = number(b, 1);
-        let arenas = add(b, arenas, one);
-        b.store(Width::Word, kept, Offset::Words(2), arenas);
         b.call(claim, &[at, requested, cap]);
         let taken = b.load(Width::Word, at, Offset::Words(0));
         let after = add(b, header_bytes, taken);
@@ -506,10 +506,12 @@ pub(super) struct Rover {
     mapped: Option<Mapped>,
 }
 
-/// The last block too large for a size list freed since the last search,
-/// in a global word, or zero. A block may lie inside another only once the
-/// search has joined it to the free block before it, or a block grown where
-/// it lies has taken it: each forgets it.
+/// Two global words. The first is the last block too large for a size
+/// list freed since the last search, or zero. A block may lie inside
+/// another only once the search has joined it to the free block before it,
+/// or a block grown where it lies has taken it: each forgets it. The second
+/// is how many bytes have gone back to the heap, off the size lists, since
+/// a search last went round it.
 #[derive(Clone, Copy, Debug)]
 struct Freed(DataId);
 
@@ -517,6 +519,33 @@ impl Freed {
     fn load(self, b: &mut Builder<'_>) -> ValueId {
         let slot = b.address_of(self.0);
         b.load(Width::Word, slot, Offset::Words(0))
+    }
+
+    /// How many bytes have gone back to the heap since a search last went
+    /// round it.
+    fn bytes(self, b: &mut Builder<'_>) -> ValueId {
+        let slot = b.address_of(self.0);
+        b.load(Width::Word, slot, Offset::Words(1))
+    }
+
+    fn set_bytes(self, b: &mut Builder<'_>, bytes: ValueId) {
+        let slot = b.address_of(self.0);
+        b.store(Width::Word, slot, Offset::Words(1), bytes);
+    }
+
+    /// Count `bytes` more as gone back to the heap.
+    fn count(self, b: &mut Builder<'_>, bytes: ValueId) {
+        let before = self.bytes(b);
+        let after = add(b, before, bytes);
+        self.set_bytes(b, after);
+    }
+
+    /// Count `bytes` fewer, of a block taken again before a search passed
+    /// it, where that many are counted.
+    fn discount(self, b: &mut Builder<'_>, bytes: ValueId) {
+        let before = self.bytes(b);
+        let after = b.binary(Binary::Monus, before, bytes);
+        self.set_bytes(b, after);
     }
 
     fn remember(self, b: &mut Builder<'_>, block: ValueId) {
@@ -707,8 +736,13 @@ impl Rover {
     }
 
     /// Start the search at `block`, a block just freed, where it lies
-    /// before where the search starts, in the same arena.
+    /// before where the search starts, in the same arena, and count its
+    /// bytes as gone back to the heap.
     pub(super) fn resume_at(self, b: &mut Builder<'_>, block: ValueId) {
+        if let Some(freed) = self.freed {
+            let size = b.load(Width::Word, block, Offset::Words(0));
+            freed.count(b, size);
+        }
         let named = b.convert(W, block);
         let Behind { offset, behind } = self.behind(b, named);
         b.when(behind, |b| {
@@ -721,6 +755,68 @@ impl Rover {
         if let Some(freed) = self.freed {
             freed.forget(b);
         }
+    }
+
+    /// Whether the search under way, at the end of a round, goes round the
+    /// heap again, and not on to grow it.
+    ///
+    /// It goes round at most twice. First as the heap is, where what was
+    /// freed into it since a search last went round pays for the round.
+    /// Then once with the size lists given back, where they pay for it with
+    /// what was freed and not yet gone round. Where they do not, the lists
+    /// keep their blocks, and what was freed is counted on towards the next
+    /// round.
+    fn goes_round_again(self, b: &mut Builder<'_>, classes: Option<SizeClasses>) -> ValueId {
+        let kept = b.address_of(self.kept_at);
+        let rounds = b.load(Width::Word, kept, Offset::Words(i32::from(ROUNDS)));
+        let nil = number(b, 0);
+        let one = number(b, 1);
+        let begun = eq(b, rounds, nil);
+        let (Some(classes), Some(freed)) = (classes, self.freed) else {
+            b.store(Width::Word, kept, Offset::Words(i32::from(ROUNDS)), one);
+            return begun;
+        };
+        let price = self.price_of_a_round(b, classes);
+        let unseen = freed.bytes(b);
+        let lacking = lt(b, unseen, price);
+        let pays = eq(b, lacking, nil);
+        let as_it_is = b.binary(Binary::And, begun, pays);
+        b.if_(
+            as_it_is,
+            &[W],
+            |b| {
+                // The round passes all that was freed.
+                freed.set_bytes(b, nil);
+                b.store(Width::Word, kept, Offset::Words(i32::from(ROUNDS)), one);
+                b.yield_(&[one]);
+            },
+            |b| {
+                let twice = number(b, 2);
+                let more = lt(b, rounds, twice);
+                b.store(Width::Word, kept, Offset::Words(i32::from(ROUNDS)), twice);
+                let again = b.if_(
+                    more,
+                    &[W],
+                    |b| {
+                        let paid = classes.pay_for_a_round(b, freed, price);
+                        b.yield_(&[paid]);
+                    },
+                    |b| b.yield_(&[nil]),
+                )[0];
+                b.yield_(&[again]);
+            },
+        )[0]
+    }
+
+    /// How many bytes must have been freed for a search to go round the
+    /// heap: [`WORTH_A_ROUND`] of what it is counted as beyond
+    /// [`SEARCHED_WHOLE`], so for a heap no larger, none.
+    fn price_of_a_round(self, b: &mut Builder<'_>, classes: SizeClasses) -> ValueId {
+        let kept = b.address_of(self.kept_at);
+        let total = b.load(Width::Word, kept, Offset::Words(i32::from(TOTAL)));
+        let whole = number(b, SEARCHED_WHOLE.min(classes.listed));
+        let beyond = b.binary(Binary::Monus, total, whole);
+        b.shift(W, Direction::Down, beyond, WORTH_A_ROUND)
     }
 
     /// Take the large block freed where it is free, has `requested` bytes
@@ -764,6 +860,7 @@ impl Rover {
                                 set_length(b, block, cap);
                                 let after = address(b, block, size);
                                 freed.remember(b, after);
+                                freed.discount(b, size);
                                 b.ret(&[block]);
                             });
                             b.yield_(&[]);
@@ -944,8 +1041,9 @@ pub(super) struct SizeClasses {
     /// The count a block on a list holds.
     listed: u64,
     sizes: SizeWord,
-    /// Gives every listed block back to the search, and answers whether
-    /// there were any.
+    /// `nat.flush(least)`: gives the runs of cells found empty back to the
+    /// search, and every listed block where the two come to `least` bytes,
+    /// and answers how many bytes went back.
     flush: FunctionId,
     /// Where the heap grows, the last block freed too large for a list.
     freed: Option<Freed>,
@@ -966,7 +1064,9 @@ impl SizeClasses {
         }
         let classes = usize::try_from(SIZE_CLASSES).expect("a few classes");
         let heads = p.global(&vec![0; classes * word]);
-        let freed = heap.is_requested().then(|| Freed(p.global(&vec![0; word])));
+        let freed = heap
+            .is_requested()
+            .then(|| Freed(p.global(&vec![0; 2 * word])));
         let flush = Self::flushing(p, heads, word, sweep);
         Self {
             heads,
@@ -978,52 +1078,105 @@ impl SizeClasses {
         }
     }
 
-    pub(super) fn flush(self, b: &mut Builder<'_>) -> ValueId {
-        b.call_one(self.flush, &[])
+    /// Give the runs of cells found empty back to the search, and every
+    /// listed block where the two come to at least `least` bytes. Returns
+    /// how many bytes went back.
+    pub(super) fn flush(self, b: &mut Builder<'_>, least: ValueId) -> ValueId {
+        b.call_one(self.flush, &[least])
     }
 
-    /// The routine giving every listed block back to the search, and
-    /// every run of cells `sweep` finds empty.
+    /// Give the lists and the empty runs of cells back to the search where,
+    /// with the bytes `freed` counts, they come to `price`, and count none
+    /// then; where they do not, count what did go back. Returns whether
+    /// they did, and anything went back.
+    fn pay_for_a_round(self, b: &mut Builder<'_>, freed: Freed, price: ValueId) -> ValueId {
+        let nil = number(b, 0);
+        let unseen = freed.bytes(b);
+        let short = b.binary(Binary::Monus, price, unseen);
+        let given = self.flush(b, short);
+        let unseen = add(b, unseen, given);
+        let lacking = lt(b, unseen, price);
+        let none = eq(b, given, nil);
+        let stays = b.binary(Binary::Or, lacking, none);
+        let left = b.if_(stays, &[W], |b| b.yield_(&[unseen]), |b| b.yield_(&[nil]))[0];
+        freed.set_bytes(b, left);
+        eq(b, stays, nil)
+    }
+
+    /// The routine giving back every run of cells `sweep` finds empty, and
+    /// every listed block where they come to enough.
     fn flushing(
         p: &mut Program,
         heads: DataId,
         word: usize,
         sweep: Option<FunctionId>,
     ) -> FunctionId {
-        let flush = declare(p, "nat.flush", &[], &[W]);
-        p.define(flush, |b, _| {
+        let flush = declare(p, "nat.flush", &[W], &[W]);
+        p.define(flush, |b, args| {
+            let least = args[0];
             let nil = number(b, 0);
-            let given = b.loop_(&[nil, nil], &[W], |b, state| {
-                let (class, any) = (state[0], state[1]);
+            let swept = sweep.map_or(nil, |sweep| b.call_one(sweep, &[]));
+            let listed = Self::listed_bytes(b, heads, word);
+            let given = add(b, swept, listed);
+            let short = lt(b, given, least);
+            b.exit_if(short, |b| b.ret(&[swept]));
+            b.loop_(&[nil], &[], |b, state| {
+                let class = state[0];
                 let all = number(b, SIZE_CLASSES);
                 let done = eq(b, class, all);
-                b.exit_if(done, |b| b.break_(&[any]));
+                b.exit_if(done, |b| b.break_(&[]));
                 let slot = Self::slot(b, heads, class, word);
                 let first = b.load(Width::Word, slot, Offset::Words(0));
                 let nil = number(b, 0);
                 b.store(Width::Word, slot, Offset::Words(0), nil);
-                let any = b.loop_(&[first, any], &[W], |b, state| {
-                    let (listed, any) = (state[0], state[1]);
+                b.loop_(&[first], &[], |b, state| {
+                    let listed = state[0];
                     let nil = number(b, 0);
                     let end = eq(b, listed, nil);
-                    b.exit_if(end, |b| b.break_(&[any]));
+                    b.exit_if(end, |b| b.break_(&[]));
                     let block = b.convert(A, listed);
                     let next = b.load(Width::Word, block, Offset::Words(2));
                     b.store(Width::Word, block, Offset::Words(1), nil);
-                    let one = number(b, 1);
-                    b.continue_(&[next, one]);
-                })[0];
+                    b.continue_(&[next]);
+                });
                 let one = number(b, 1);
                 let class = add(b, class, one);
-                b.continue_(&[class, any]);
-            })[0];
-            let given = sweep.map_or(given, |sweep| {
-                let swept = b.call_one(sweep, &[]);
-                b.binary(Binary::Or, given, swept)
+                b.continue_(&[class]);
             });
             b.ret(&[given]);
         });
         flush
+    }
+
+    /// How many bytes the lists at `heads` hold: a list's blocks are one
+    /// size.
+    fn listed_bytes(b: &mut Builder<'_>, heads: DataId, word: usize) -> ValueId {
+        let nil = number(b, 0);
+        b.loop_(&[nil, nil], &[W], |b, state| {
+            let (class, bytes) = (state[0], state[1]);
+            let all = number(b, SIZE_CLASSES);
+            let done = eq(b, class, all);
+            b.exit_if(done, |b| b.break_(&[bytes]));
+            let slot = Self::slot(b, heads, class, word);
+            let first = b.load(Width::Word, slot, Offset::Words(0));
+            let width = number(b, size64(word));
+            let past = b.binary(Binary::Mul, class, width);
+            let smallest = number(b, SMALLEST_BLOCK * size64(word));
+            let size = add(b, smallest, past);
+            let bytes = b.loop_(&[first, bytes], &[W], |b, state| {
+                let (listed, bytes) = (state[0], state[1]);
+                let nil = number(b, 0);
+                let end = eq(b, listed, nil);
+                b.exit_if(end, |b| b.break_(&[bytes]));
+                let block = b.convert(A, listed);
+                let next = b.load(Width::Word, block, Offset::Words(2));
+                let bytes = add(b, bytes, size);
+                b.continue_(&[next, bytes]);
+            })[0];
+            let one = number(b, 1);
+            let class = add(b, class, one);
+            b.continue_(&[class, bytes]);
+        })[0]
     }
 
     /// The word holding the first block of `class`'s list.
@@ -1081,7 +1234,10 @@ impl SizeClasses {
         if let Some(freed) = self.freed {
             let smallest = number(b, SMALLEST_BLOCK * size64(self.word));
             let slot = lt(b, size, smallest);
-            b.unless(slot, |b| freed.remember(b, block));
+            b.unless(slot, |b| {
+                freed.remember(b, block);
+                freed.count(b, size);
+            });
         }
     }
 
