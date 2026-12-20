@@ -55,5 +55,5 @@ Where one more feature would break a property:
 
 - **Arms.** Only `is` takes arms with guards: after a parenthesis's first line an `if` would otherwise begin a guard or the next line alike. Arms anywhere else would need a token of their own. Likewise a block's next line begins with no `-` or `==`, which the grammar says with `line-plain`; a new prefix operator would join them.
 - **`dbg`.** It is the only name the parser knows by its spelling. A second one, or a `dbg` that can be shadowed, needs a keyword or a symbol table.
-- **Pattern-only forms.** Each new one is another form the grammar reads where a value stands, and another late check. The same holds for a form only a value may contain.
+- **Pattern-only forms.** Each new one is another form the grammar reads where a value stands, and another late check. The same holds for a form only a value may contain. Reading a pattern by its position instead, so that only a binding's is an expression first, was built and measured: 8 more productions, about 100 more lines of parser, and the parser refusing a binding that the coverage check explains better, with its missing cases.
 - **Strings.** A splice that may contain a string or a brace makes a string nest, and the lexer keep a stack for it.
