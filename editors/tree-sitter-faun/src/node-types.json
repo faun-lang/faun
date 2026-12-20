@@ -4,10 +4,6 @@
     "named": true,
     "subtypes": [
       {
-        "type": "arms",
-        "named": true
-      },
-      {
         "type": "binary_expression",
         "named": true
       },
@@ -389,10 +385,6 @@
         "required": true,
         "types": [
           {
-            "type": "arms",
-            "named": true
-          },
-          {
             "type": "block",
             "named": true
           },
@@ -496,10 +488,6 @@
         "multiple": false,
         "required": true,
         "types": [
-          {
-            "type": "arms",
-            "named": true
-          },
           {
             "type": "block",
             "named": true
@@ -884,10 +872,6 @@
         "multiple": false,
         "required": true,
         "types": [
-          {
-            "type": "arms",
-            "named": true
-          },
           {
             "type": "block",
             "named": true
@@ -1377,10 +1361,6 @@
       "required": true,
       "types": [
         {
-          "type": "arms",
-          "named": true
-        },
-        {
           "type": "block",
           "named": true
         },
@@ -1641,10 +1621,6 @@
         "multiple": false,
         "required": true,
         "types": [
-          {
-            "type": "arms",
-            "named": true
-          },
           {
             "type": "block",
             "named": true
@@ -1946,10 +1922,6 @@
       "required": true,
       "types": [
         {
-          "type": "arms",
-          "named": true
-        },
-        {
           "type": "block",
           "named": true
         },
@@ -2132,10 +2104,6 @@
         "multiple": false,
         "required": true,
         "types": [
-          {
-            "type": "arms",
-            "named": true
-          },
           {
             "type": "block",
             "named": true

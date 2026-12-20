@@ -1,15 +1,8 @@
-// What `crates/syntax/src/lex.rs` reads by looking past a token: where a line
-// ends, and whether a name's `!` is its own.
+// What `crates/syntax/src/lex.rs` reads by looking past a token: whether a
+// `(` begins a line, and whether a name's `!` is its own.
 //
-// The grammar allows a line end only after what a line can end with, and
-// never inside a bracket but a method block's `( )` and a block's `( )`.
-// What is left is the next line's first token: a line break ends the line
-// unless that token carries it on, as `.`, an infix operator, `where`,
-// `then`, `else` or a closing bracket does, and `if` where items are
-// written, as a guard, or where the conditions before it have no `else`
-// yet, which the parser says by accepting `UNFINISHED_CHOICE`. Any other
-// line of a block beginning `if` begins an `if`, which the parser says by
-// asking for a block's line end.
+// No token marks a line's end. A `(` beginning a line opens no call, so it
+// is `LINE_PAREN`, which the grammar reads as a plain `(`.
 //
 // A name's trailing `!` makes it an effect's, unless it begins `!=`.
 //
@@ -17,15 +10,13 @@
 // it. `SPLICE_CONTENT` is an empty token returned after `${` only where that
 // holds, so a splice the compiler refuses is an error here too.
 //
-// The scanner keeps no state: the brackets are the parser's.
+// The scanner keeps no state.
 
 #include "tree_sitter/parser.h"
 
 enum TokenType {
-  NEWLINE,
+  LINE_PAREN,
   EFFECT_IDENTIFIER,
-  BLOCK_NEWLINE,
-  UNFINISHED_CHOICE,
   SPLICE_CONTENT
 };
 
@@ -51,76 +42,6 @@ static bool is_space(int32_t c) { return c == ' ' || c == '\t' || c == '\r' || c
 static bool is_word_char(int32_t c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
          c == '_';
-}
-
-// Whether `word` is next, whole.
-static bool next_is_word(TSLexer *lexer, const char *word) {
-  for (const char *c = word; *c; c++) {
-    if (lexer->lookahead != *c) {
-      return false;
-    }
-    lexer->advance(lexer, false);
-  }
-  return !is_word_char(lexer->lookahead);
-}
-
-// Whether a line beginning here continues the line before, as one beginning
-// `if` does only where `guard` is true. A line beginning with an infix
-// operator never does.
-static bool continues_line(TSLexer *lexer, bool guard) {
-  switch (lexer->lookahead) {
-    case ')':
-    case ']':
-    case '}':
-    case '.':
-    case '?':
-    case ':':
-      return true;
-    // `=`, `=>` and `->` continue a line; `==` and `-`, as every infix
-    // operator, do so only at the end of the line before.
-    case '=':
-      lexer->advance(lexer, false);
-      return lexer->lookahead != '=';
-    case '-':
-      lexer->advance(lexer, false);
-      return lexer->lookahead == '>';
-    case 'w':
-      return next_is_word(lexer, "where");
-    case 'i':
-      return guard && next_is_word(lexer, "if");
-    case 't':
-      return next_is_word(lexer, "then");
-    case 'e':
-      return next_is_word(lexer, "else");
-    default:
-      return false;
-  }
-}
-
-// From a line break: the break and the space after it, if the line ends. A
-// comment after that is left to be read as one, but looked past for the next
-// line's first token.
-static bool scan_newline(TSLexer *lexer, bool block, bool guard) {
-  while (is_space(lexer->lookahead)) {
-    lexer->advance(lexer, false);
-  }
-  lexer->mark_end(lexer);
-  for (;;) {
-    if (lexer->lookahead == '#') {
-      while (!lexer->eof(lexer) && lexer->lookahead != '\n') {
-        lexer->advance(lexer, false);
-      }
-    } else if (is_space(lexer->lookahead)) {
-      lexer->advance(lexer, false);
-    } else {
-      break;
-    }
-  }
-  if (lexer->eof(lexer) || continues_line(lexer, guard)) {
-    return false;
-  }
-  lexer->result_symbol = block ? BLOCK_NEWLINE : NEWLINE;
-  return true;
 }
 
 static bool scan_effect_identifier(TSLexer *lexer) {
@@ -165,20 +86,19 @@ bool tree_sitter_faun_external_scanner_scan(void *payload, TSLexer *lexer,
                                             const bool *valid_symbols) {
   (void)payload;
   // While the parser recovers from an error it accepts every token.
-  if (valid_symbols[SPLICE_CONTENT] && !valid_symbols[NEWLINE] && !valid_symbols[BLOCK_NEWLINE]) {
+  if (valid_symbols[SPLICE_CONTENT] && !valid_symbols[LINE_PAREN]) {
     return scan_splice_content(lexer);
   }
-  while (lexer->lookahead == ' ' || lexer->lookahead == '\t' || lexer->lookahead == '\r') {
+  // A comment is left to the grammar, and its line's end is seen after it.
+  bool line_break = false;
+  while (is_space(lexer->lookahead)) {
+    line_break |= lexer->lookahead == '\n';
     lexer->advance(lexer, true);
   }
-  if (lexer->lookahead == '\n') {
-    if (valid_symbols[NEWLINE] || valid_symbols[BLOCK_NEWLINE]) {
-      bool block = !valid_symbols[NEWLINE];
-      return scan_newline(lexer, block, !block || valid_symbols[UNFINISHED_CHOICE]);
-    }
-    while (is_space(lexer->lookahead)) {
-      lexer->advance(lexer, true);
-    }
+  if (line_break && lexer->lookahead == '(' && valid_symbols[LINE_PAREN]) {
+    lexer->advance(lexer, false);
+    lexer->result_symbol = LINE_PAREN;
+    return true;
   }
   if (valid_symbols[EFFECT_IDENTIFIER]) {
     return scan_effect_identifier(lexer);

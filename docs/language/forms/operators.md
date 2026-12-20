@@ -116,9 +116,9 @@ Each level is left-associative, except the comparisons and the shifts.
 - **A test is not tested again or compared:** `x is A is B` and `x is 3 ==
   y` are rejected.
 
-A line ending with an infix operator goes on with the next, so a long
-condition breaks after its `&` ([syntax](syntax.md)). A line beginning
-with one is rejected.
+A line goes on past an infix operator at its end or at the next line's
+start, so a long condition breaks before or after its `&`
+([syntax](syntax.md)).
 
 ## Rationale
 
@@ -328,6 +328,8 @@ domain. A named method says what it does.
   True` was `(1 == 1) == True`.
 - **2026-12-17:** a line stopped going on past an operator beginning the
   next line. Only one ending a line carries it on.
+- **2026-12-20:** a line came to go on past an operator beginning the next
+  line again, since no token marks a line's end.
 - **2026-12-17:** this note states that `?` on the right of `&` or `|` is
   rejected for every type. It always was, and the note said so only of
   `Bool`.

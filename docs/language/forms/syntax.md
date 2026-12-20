@@ -36,8 +36,11 @@ Space means nothing but inside a string. `[a -b]` is `[a - b]`, `f (x)` is
 `f(x)`, `x .y` is `x.y` and `r ?` is `r?`, so how a program is spaced is a
 matter of style alone.
 
-A line goes on past an infix operator at its end, and never past one
-beginning the next line. So a long condition breaks after its `&`:
+A line goes on with the next, unless the next begins with `(`. No token
+marks a line's end: two operands never stand side by side, so a line ends
+where what follows cannot go on with it, and a name, a literal or a
+keyword beginning a line begins the next. A long condition breaks before
+or after its `&`:
 
 ```ruby
 within : (Nat, Nat) -> Bool
@@ -47,8 +50,10 @@ within(total, limit) -> total > 0 &
 expect within(3, 5)
 ```
 
-A line beginning `-` negates, and one beginning `&` is rejected, so the
-line above never decides what a line beginning with an operator means.
+A line beginning with an operator goes on with the one above, so a block's
+line that negates its value is written `(-x)`. A `(` beginning a line
+opens no call, so a block's line `(a, b) = pair` is its own. Lines are
+written one to a line: two definitions on one line are rejected.
 
 A token with several readings is decided by its position or the next
 token. `(` after an operand is a call's, and a group's elsewhere. A `-`,
@@ -138,8 +143,7 @@ Until 2026-12-20 spacing was still checked where it might mislead: `x -3`,
 a reader to learn and for the lexer to keep, and a generated program
 tripped on them. The cost of dropping them is a missing comma: `[a -b]` is
 one subtraction, not two members, and is reported, if at all, as a type's
-mistake rather than a comma's. A list element split across lines,
-`[f\n(x)]`, is a call.
+mistake rather than a comma's.
 
 ### Why may every sequence end with a comma?
 
@@ -171,6 +175,29 @@ comma-separated constraints without ambiguity.
 
 The cost is two characters in a multi-parameter signature, and doubled
 parentheses for a tuple-typed parameter, `((Nat, Nat)) -> Nat`, as in Rust.
+
+### Why does a line go on unless the next begins with `(`?
+
+Until 2026-12-20 the lexer marked a line's end with a token, between a
+token that could end a line and one that could begin one, outside every
+bracket but a block's. A line beginning `if` was the exception, joined to
+the line above where it continued a guard or a choice, which cost the
+lexer a stack of brackets and a bit for each. A line beginning with an
+operator was rejected, so a long expression broke only after one.
+
+Since operands never stand side by side, the parser finds a line's end
+without the token: it is where the next token cannot go on. One case is
+left, a `(` that could call the line above or begin the next, and a `(`
+beginning a line always begins the next: it is a tuple's or a block's far
+more often than a call split from its function. So the lexer decides
+three things from context, and a line beginning `if` joins a guard or a
+choice because the parser is still reading one. An expression breaks
+before an operator as well as after.
+
+The cost is a line beginning with a prefix. A block's line `-x` subtracts
+from the line above, and is written `(-x)`; an arm whose pattern begins
+`-` or `==` likewise. A list element split across lines, `[f\n(x)]`, is
+two elements missing a comma.
 
 ### Why is `(a,)` an error?
 
@@ -231,6 +258,10 @@ else return 0`.
 - **2026-12-17:** only an infix operator at a line's end carries the line
   on. Before, a line beginning with one also continued the line above, and
   a line beginning `- x` continued it where one beginning `-x` did not.
+- **2026-12-20:** a line came to go on with the next unless that begins
+  with `(`, and no token marks a line's end. Before, a line beginning with
+  an operator was rejected, and a line break ended a line between a token
+  that could end one and one that could begin one.
 - **2026-12-20:** space came to mean nothing. `f (x)`, `[a -b]`, `! x`,
   `x .y` and `r ?` read as they do written tightly; before, each was
   rejected.

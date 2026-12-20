@@ -1,6 +1,6 @@
-# Lines. An item or a block's line ends at a new line; a line continues after
-# an arrow, after an infix operator or a comma, and into a chain that begins
-# with `.`. Indentation carries no meaning.
+# Lines. A line goes on with the next unless that one begins with `(`: a
+# line ends where what follows cannot go on with it, and the next is written
+# on a line of its own. Indentation carries no meaning.
 
 # A body of several lines is a block: its bindings, one to a line, then its
 # answer, in parentheses.
@@ -20,7 +20,7 @@ answer =
 
 expect answer == 42
 
-# An operator at a line's end carries it on.
+# An operator carries a line on, at its end or at the next one's start.
 total : (Nat, Nat, Nat) -> Nat
 total(a, b, c) ->
   a +
@@ -28,6 +28,24 @@ total(a, b, c) ->
     c
 
 expect total(1, 2, 3) == 7
+
+difference : (Int, Int) -> Int
+difference(a, b) -> (
+  d = a
+    - b
+  d
+)
+
+expect difference(5, 3) == 2
+
+# So a line negating its value begins with `(`.
+negated : Int -> Int
+negated(a) -> (
+  b = a * 2
+  (-b)
+)
+
+expect negated(3) == -6
 
 # A chain continues at a line that begins with `.`.
 evens_doubled : List(Nat) -> List(Nat)

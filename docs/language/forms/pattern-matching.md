@@ -300,9 +300,9 @@ The alternatives each cost more:
 - **Only helpers,** a definition for each branch on a computed value. See
   [the next question](#why-do-tests-bind-names-along-).
 
-Arms are separated by line ends, as a block's lines are. With no separator,
-a pattern that begins with `-` would read as a subtraction from the arm
-before it.
+Arms are written a line apiece, as a block's lines are, with no separator.
+So a pattern after the first that begins with `-` reads as a subtraction
+from the arm before it, and is written in parentheses: `(-1) then …`.
 
 The costs are two. Arms on a parameter, `f(x) -> x is (…)`, do what clauses
 do, which is left to style. And alternatives need parentheses, `x is (A |

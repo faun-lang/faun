@@ -2,10 +2,11 @@
  * @file Faun's grammar for tree-sitter, ported from
  * `crates/syntax/src/grammar.ebnf`.
  *
- * The compiler's lexer decides what a line break means; here
- * `src/scanner.c` says where a line ends and whether a name's `!` is its
- * own. Space means nothing but inside a string. A line is one item whole, as in the EBNF: a body of several lines is a
- * block, `( )`, and a `where` list's constraints are parted by commas.
+ * No token marks a line's end: a line ends where what follows cannot go on
+ * with it. `src/scanner.c` says whether a `(` begins a line, which opens no
+ * call, and whether a name's `!` is its own. Space means nothing but inside
+ * a string. A body of several lines is a block, `( )`, and a `where` list's
+ * constraints are parted by commas.
  */
 
 /// <reference types="tree-sitter-cli/dsl" />
@@ -67,30 +68,16 @@ function listElements(element, rest) {
   return seq(repeat(seq(item, ',')), optional(item));
 }
 
-/**
- * Lines parted by line ends, any of them empty.
- *
- * @param {GrammarSymbols<string>} $
- */
-function lines($) {
-  return seq(optional($._line), repeat(seq($._newline, optional($._line))));
-}
 
 module.exports = grammar({
   name: 'faun',
 
-  // Where a line ends, and a name's `!`: see `src/scanner.c`. A block's
-  // lines end apart from items', since a line beginning `if` goes on with
-  // a clause above it and begins a block's next line. The scanner never
-  // returns `_unfinished_choice`: where the parser accepts it, a line
-  // beginning `if` continues the conditions before it. `_splice_content` is
-  // empty: the scanner returns it after `${` only where no string, brace or
-  // comment stands before the next `}`.
+  // A `(` beginning a line, and a name's `!`: see `src/scanner.c`.
+  // `_splice_content` is empty: the scanner returns it after `${` only where
+  // no string, brace or comment stands before the next `}`.
   externals: $ => [
-    $._newline,
+    $._line_paren,
     $.effect_identifier,
-    $._block_newline,
-    $._unfinished_choice,
     $._splice_content,
   ],
 
@@ -107,7 +94,7 @@ module.exports = grammar({
   ],
 
   rules: {
-    source_file: $ => lines($),
+    source_file: $ => repeat($._line),
 
     _line: $ => choice(
       $.package,
@@ -215,8 +202,7 @@ module.exports = grammar({
     // arm. With no `otherwise`, a clause or an arm continues with the next;
     // the compiler rejects a value without one.
     _choice: $ => prec.right(seq(
-      $.guard,
-      repeat(seq(optional($._unfinished_choice), $.guard)),
+      repeat1($.guard),
       optional($.otherwise),
     )),
 
@@ -238,7 +224,7 @@ module.exports = grammar({
     ),
 
     // A type's methods: lines in `.( )`.
-    methods: $ => seq('.', '(', lines($), ')'),
+    methods: $ => seq('.', '(', repeat($._line), ')'),
 
     // Constraints: `where Show(a), a.show : a -> Str`.
 
@@ -284,10 +270,10 @@ module.exports = grammar({
       $.record_type,
     ),
 
-    generic_type: $ => seq(
+    generic_type: $ => prec(1, seq(
       field('name', $.type_identifier),
       field('arguments', $.type_arguments),
-    ),
+    )),
 
     type_arguments: $ => seq('(', commaSep1($._type), ')'),
 
@@ -351,26 +337,26 @@ module.exports = grammar({
     )),
 
     // `value is pattern`, between `&` and the comparisons; its pattern is
-    // one operand.
+    // one operand, or arms.
     is_expression: $ => prec.left(4, seq(
       field('value', $._expression),
       'is',
-      field('pattern', $._operand),
+      field('pattern', choice($._operand, $.arms)),
     )),
 
     // `value is ( arms )`: the first arm that matches answers, a line
-    // apiece. Arms no `is` takes are refused after parsing.
-    arms: $ => seq('(', $.arm, repeat(seq($._block_newline, $.arm)), ')'),
+    // apiece. Only `is` takes arms.
+    arms: $ => seq($._open, $.arm, repeat($.arm), ')'),
 
     // Its value after `then`, how it leaves, or its guards.
-    arm: $ => seq(
+    arm: $ => prec(1, seq(
       field('pattern', $._expression),
       choice(
         seq('then', field('value', $._expression)),
         field('leave', $.return_expression),
         $._choice,
       ),
-    ),
+    )),
 
     _operand: $ => choice($.unary_expression, $.equal_pattern, $._postfix),
 
@@ -404,16 +390,16 @@ module.exports = grammar({
 
     // `f.{a: x, b: y}`: a record built a field at a time by `f`. The
     // compiler refuses a record with a base here.
-    build_expression: $ => seq(
+    build_expression: $ => prec(1, seq(
       field('function', $._postfix),
       '.',
       field('record', $.record),
-    ),
+    )),
 
-    call_expression: $ => seq(
+    call_expression: $ => prec(1, seq(
       field('function', $._postfix),
       field('arguments', $.arguments),
-    ),
+    )),
 
     arguments: $ => seq(
       '(',
@@ -433,11 +419,11 @@ module.exports = grammar({
       '|',
     ),
 
-    field_expression: $ => seq(
+    field_expression: $ => prec(1, seq(
       field('value', $._postfix),
       '.',
       field('field', choice($.identifier, $.effect_identifier, $.type_identifier)),
-    ),
+    )),
 
     try_expression: $ => seq($._postfix, '?'),
 
@@ -452,7 +438,6 @@ module.exports = grammar({
       $.string,
       $.tuple,
       $.block,
-      $.arms,
       $.list,
       $.record,
     ),
@@ -463,7 +448,7 @@ module.exports = grammar({
     // A range's end may be negated, or `_` to leave that side open. Its
     // start is read as a value is, and the compiler refuses one that is not
     // a whole number, a character or `_` alone.
-    range: $ => seq(
+    range: $ => prec(1, seq(
       field('start', $._postfix),
       '.',
       '.',
@@ -473,24 +458,24 @@ module.exports = grammar({
         $.wildcard,
         alias($._negative_bound, $.unary_expression),
       )),
-    ),
+    )),
 
     _negative_bound: $ => seq(
       field('operator', '-'),
       field('operand', choice($.number, $.char)),
     ),
 
-    tuple: $ => seq('(', commaSep1($._expression), ')'),
+    tuple: $ => seq($._open, commaSep1($._expression), ')'),
+
+    // A `(` that opens no call.
+    _open: $ => choice('(', alias($._line_paren, '(')),
 
     // Lines, answering the last where it is a
     // value and `{}` where it is not; one line is a block only where it is
     // no value, which would be grouped.
     block: $ => seq(
-      '(',
-      choice(
-        seq($._block_line, repeat1(seq($._block_newline, $._block_line))),
-        $._statement_line,
-      ),
+      $._open,
+      choice(seq($._block_line, repeat1($._block_line)), $._statement_line),
       ')',
     ),
 

@@ -79,7 +79,7 @@ f(x, y) -> (x >> 5) & 7 == y <<
           (number))))))
 
 ========================================
-A minus ending a line carries it on; one beginning a line negates
+A minus at either end of a line carries it on; a `(` begins the next
 ========================================
 
 f(x, y) -> (
@@ -87,6 +87,7 @@ f(x, y) -> (
     y
   b = x
   -y
+  (-b)
 )
 
 ---
@@ -106,9 +107,12 @@ f(x, y) -> (
           (identifier)))
       (binding
         (identifier)
-        (identifier))
-      (unary_expression
-        (identifier)))))
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (tuple
+        (unary_expression
+          (identifier))))))
 
 ========================================
 A where and an if carry a line on
@@ -523,3 +527,32 @@ date = P.map2.{month: number, _: slash, day: number}
         (field
           (identifier)
           (identifier))))))
+
+========================================
+A `(` beginning a line opens no call
+========================================
+
+f(pair) -> (
+  g = pair
+  (a, b) = g
+  a
+)
+
+---
+
+(source_file
+  (clause
+    (call_expression
+      (identifier)
+      (arguments
+        (identifier)))
+    (block
+      (binding
+        (identifier)
+        (identifier))
+      (binding
+        (tuple
+          (identifier)
+          (identifier))
+        (identifier))
+      (identifier))))

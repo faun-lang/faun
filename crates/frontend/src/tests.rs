@@ -129,12 +129,13 @@ fn accepts_block_expressions() {
 
 #[test]
 fn preserves_block_statement_order() {
-    let (tree, written) = body("f(x) -> (\n  log!(x)\n  y = x\n  -y\n)\n");
+    let (tree, written) = body("f(x) -> (\n  log!(x)\n  y = x\n  (-y)\n)\n");
     let written = lines(&tree, written);
     assert!(matches!(
         written[..],
         [Statement::Value(_), Statement::Binding { .. }, Statement::Value(answer)]
-            if matches!(tree[answer].kind, ExprKind::Unary(UnaryOp::Negate, _))
+            if matches!(tree[answer].kind, ExprKind::Paren(negated)
+                if matches!(tree[negated].kind, ExprKind::Unary(UnaryOp::Negate, _)))
     ));
 }
 
@@ -1057,12 +1058,16 @@ fn validates_lambdas_and_list_rests() {
     assert!(parse("f(xs) -> [[*xs], *xs]\n").is_ok());
 }
 
-/// `==name` compares a part, so an arm cannot begin with one, and the
-/// message says how to compare the whole value.
+/// A line beginning `==` carries on the one before, so `==name` cannot
+/// begin an arm; in parentheses it reads as a pattern, which the checker
+/// then refuses with how to compare the whole value.
 #[test]
-fn reads_equality_at_arm_start_as_an_arm() {
-    assert!(parse("f(n) -> n is (\n  0 then 1\n  ==limit then 2\n  _ then 3\n)").is_ok());
+fn continues_a_line_beginning_with_equality() {
+    let error = parse("f(n) -> n is (\n  0 then 1\n  ==limit then 2\n  _ then 3\n)").unwrap_err();
+    assert!(error.message.contains("found `then`"), "{error}");
+    assert!(parse("f(n) -> n is (\n  0 then 1\n  (==limit) then 2\n  _ then 3\n)").is_ok());
     assert!(parse("f(n) -> n is (\n  0 then 1 ==\n    2\n  _ then 3\n)").is_ok());
+    assert!(parse("f(n) -> n is (\n  0 then 1\n    == 2\n  _ then 3\n)").is_ok());
 }
 
 /// A body leaves only by a leaving line, whose `else` is followed by a
