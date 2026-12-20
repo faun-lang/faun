@@ -725,7 +725,16 @@ fn minimum(x: &mut Builder, first: ValueId, second: ValueId) -> ValueId {
     )[0]
 }
 
-fn prefix_walk(a: u64, b: u64, step: u64, clip: bool) -> Program {
+/// A walk over `min(a, b)` indices, or `a` without `clip`, with a count
+/// starting at `b` falling by `step` and tested against zero. The clip
+/// reads `b` through `held`.
+fn prefix_walk(
+    a: u64,
+    b: u64,
+    step: u64,
+    clip: bool,
+    held: fn(&mut Builder, ValueId) -> ValueId,
+) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |x, _| {
         let word = Class::Word;
@@ -733,6 +742,7 @@ fn prefix_walk(a: u64, b: u64, step: u64, clip: bool) -> Program {
         let second = x.constant(word, b);
         let zero = x.constant(word, 0);
         let end = if clip {
+            let second = held(x, second);
             minimum(x, first, second)
         } else {
             first
@@ -751,8 +761,7 @@ fn prefix_walk(a: u64, b: u64, step: u64, clip: bool) -> Program {
                         &[word],
                         |x| x.yield_(&[now[0]]),
                         |x| {
-                            let up = x.constant(word, 1);
-                            let down = x.constant(word, step);
+                            let [up, down] = [1, step].map(|n| x.constant(word, n));
                             let i = x.binary(Binary::Add, now[0], up);
                             let left = x.binary(Binary::Sub, now[1], down);
                             x.continue_(&[i, left]);
@@ -772,13 +781,34 @@ fn prefix_walk(a: u64, b: u64, step: u64, clip: bool) -> Program {
 fn only_a_clipped_walk_can_skip_the_second_exit() {
     use super::counters::prefix::remove;
     for (a, b) in [(0, 3), (4, 0), (2, 4), (4, 2), (3, 3)] {
-        let p = prefix_walk(a, b, 1, true);
+        let p = prefix_walk(a, b, 1, true, |_, b| b);
         let after = remove(&p).unwrap();
         validate(&after).unwrap();
         assert_eq!(returned(&after, after.entry()), returned(&p, p.entry()));
     }
-    assert!(remove(&prefix_walk(4, 2, 1, false)).is_none());
-    assert!(remove(&prefix_walk(4, 2, 2, true)).is_none());
+    assert!(remove(&prefix_walk(4, 2, 1, false, |_, b| b)).is_none());
+    assert!(remove(&prefix_walk(4, 2, 2, true, |_, b| b)).is_none());
+}
+
+/// The second length held at the range proved for it, as a list's length
+/// is, is still the count the walk starts from; a conversion without that
+/// proof may mask it, so the second exit stays.
+#[test]
+fn a_clip_reads_a_length_through_its_proved_range() {
+    use super::counters::prefix::remove;
+    const RANGE: Class = Class::Bounded(barb::Bounds {
+        low: 0,
+        high: Some(1000),
+    });
+    let fitted: fn(&mut Builder, ValueId) -> ValueId = |x, b| x.fit_word(RANGE, b);
+    for (a, b) in [(0, 3), (4, 0), (2, 4), (4, 2), (3, 3)] {
+        let p = prefix_walk(a, b, 1, true, fitted);
+        let after = remove(&p).unwrap();
+        validate(&after).unwrap();
+        assert_eq!(returned(&after, after.entry()), returned(&p, p.entry()));
+    }
+    let masked: fn(&mut Builder, ValueId) -> ValueId = |x, b| x.convert(RANGE, b);
+    assert!(remove(&prefix_walk(4, 2000, 1, true, masked)).is_none());
 }
 
 #[derive(Clone, Copy, Debug)]
