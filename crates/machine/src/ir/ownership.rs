@@ -136,6 +136,12 @@ impl Liveness {
         }
     }
 
+    /// The place of the last reading of `value`: the region's exit where it
+    /// leaves with it, and none where nothing reads it.
+    pub(super) fn last(&self, value: ValueId) -> Option<usize> {
+        self.last.get(&value).copied()
+    }
+
     /// The instruction reading `value` last and nowhere else in itself, where
     /// that is not the region's exit.
     pub(super) fn last_single_use(&self, value: ValueId) -> Option<usize> {

@@ -116,6 +116,17 @@ chosen:
   Nothing is retained only to be released.
 - A parameter that its function neither keeps nor rebuilds is borrowed. The
   caller keeps its claim, and passing the value costs nothing.
+- A value read from a field of a cell or a list the function holds is lent
+  by it. While the function keeps its claim to the holder the value needs
+  none, so testing a tag, a flag or a length through it counts nothing. A
+  cell built from a value the function reads again takes the value's claim
+  and lends it back the same way. A lent value is claimed only where it is
+  read after the holder is given up or handed on: at the read where that
+  is on the same path, and otherwise on entering the arm of the branch
+  that keeps it. Claiming a cell's fields there and giving the cell up
+  takes the cell apart, which counts nothing when nothing else holds it.
+  A value whose last use keeps it is still claimed where it is read, and
+  that use moves the claim.
 - A loop that hands each round a cell read from the last one's fields, as
   a search down a tree does, borrows it the same way: the cell it started
   from holds every cell below it, so a step costs no count. A target that
