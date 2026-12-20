@@ -290,8 +290,7 @@ condition is not.
 The alternatives each cost more:
 
 - **`when value ( clauses )`,** after Kotlin, was drafted first. It cost a
-  keyword. `when x(` read as a call of `x`, so the space before `(` would
-  have mattered. An unclosed `when` ran on through every clause after it,
+  keyword. `when x (` read as a call of `x`. An unclosed `when` ran on through every clause after it,
   since a clause has the same tokens as an arm.
 - **`match`** is familiar, and is a name that parsers, regular expressions
   and templates want.
@@ -454,8 +453,8 @@ cannot contain it.
 A pattern should read one way whatever is in scope, so a name in it always
 binds. Comparing needs its own mark, and `==` already means equal. The
 alternatives were a guard, which is long and easy to forget, and Elixir's
-pin, `^name`, a new sigil. `==` touches the name it compares, so `a ==b` is
-rejected and a missing comma is never read as a comparison.
+pin, `^name`, a new sigil. A `==` after a value compares, so `[a ==b]`,
+missing a comma, is a comparison, which a pattern rejects.
 
 A pattern that named something already in scope was at first rejected, to
 guard against meaning a comparison. That made a pattern's meaning depend on

@@ -28,6 +28,8 @@ impl Unexpected<'_> {
         self.unfinished_line()
             .or_else(|| self.foreign())
             .or_else(|| self.leading_operator())
+            .or_else(|| self.misplaced_dot())
+            .or_else(|| self.unfinished_decimal())
     }
 
     /// An infix operator beginning a line, as other languages break a long
@@ -35,9 +37,10 @@ impl Unexpected<'_> {
     fn leading_operator(&self) -> Option<SyntaxError> {
         let token = self.tokens[self.at];
         let text = token.text(self.source);
-        let infix = crate::grammar::is_infix(token.kind)
-            || token.kind == Kind::Apart && matches!(text, "-" | "*" | "==");
-        if !infix || self.kind(-1) != Some(Kind::Newline) || !self.is_first_on_line(token) {
+        if !crate::grammar::is_infix(token.kind)
+            || self.kind(-1) != Some(Kind::Newline)
+            || !self.is_first_on_line(token)
+        {
             return None;
         }
         let help = if text == "-" {
@@ -102,8 +105,6 @@ impl Unexpected<'_> {
                 SyntaxError::new(token.span(), "this decimal needs digits after its `e`")
                     .help("write the exponent: `1.0e2`")
             }
-            Kind::Detached => self.detached(token),
-            Kind::Apart => self.apart(token),
             Kind::Nested => nested(token.span(), token.text(self.source)),
             Kind::Bar if self.expects("an expression") => self.misplaced_lambda(token),
             Kind::RParen if self.is_unopened() => unopened(token, ")", "("),
@@ -250,42 +251,45 @@ impl Unexpected<'_> {
         }
     }
 
-    fn detached(&self, token: Token) -> SyntaxError {
-        let text = token.text(self.source);
-        if text == "." {
-            if let Some(decimal) = self.incomplete_decimal() {
-                return decimal;
-            }
-            if !self.follows_operand() && self.touches(0) && self.kind(1).is_some_and(is_name) {
-                return self.misplaced_section();
-            }
+    /// A `.` that begins a decimal or, outside a call, a section.
+    fn misplaced_dot(&self) -> Option<SyntaxError> {
+        if self.kind(0) != Some(Kind::Dot) {
+            return None;
         }
-        let message = if text == "." {
-            format!("this `{text}` cannot have a space beside it")
-        } else {
-            format!("this `{text}` cannot have a space before it")
-        };
-        SyntaxError::new(token.span(), message).help("remove the space")
-    }
-
-    fn incomplete_decimal(&self) -> Option<SyntaxError> {
-        if !self.follows_operand() && self.touches(0) && self.kind(1) == Some(Kind::Number) {
+        if self.follows_operand() {
+            return None;
+        }
+        if self.touches(0) && self.kind(1) == Some(Kind::Number) {
             let digits = self.text(1);
             return Some(
                 SyntaxError::new(self.span(0, 1), "this decimal needs a digit before its `.`")
                     .help(format!("write `0.{digits}`")),
             );
         }
-        let ends_numeral = self.touches(-1) && self.kind(-1) == Some(Kind::Number);
-        let next = self.token(1)?;
-        let ends_line = next.kind == Kind::Eof || self.is_first_on_line(next);
-        if !ends_numeral || !ends_line && is_name(next.kind) {
+        self.kind(1)
+            .is_some_and(is_name)
+            .then(|| self.misplaced_section())
+    }
+
+    /// A numeral and a `.` with no member after it, as other languages write
+    /// a decimal.
+    fn unfinished_decimal(&self) -> Option<SyntaxError> {
+        let token = self.tokens[self.at];
+        let ends_line = token.kind == Kind::Eof || self.is_first_on_line(token);
+        if self.kind(-1) != Some(Kind::Dot)
+            || self.kind(-2) != Some(Kind::Number)
+            || !self.touches(-2)
+            || !ends_line && is_name(token.kind)
+        {
             return None;
         }
-        let digits = self.text(-1);
+        let digits = self.text(-2);
         Some(
-            SyntaxError::new(self.span(-1, 0), "this decimal needs a digit after its `.`")
-                .help(format!("write `{digits}.0`")),
+            SyntaxError::new(
+                self.span(-2, -1),
+                "this decimal needs a digit after its `.`",
+            )
+            .help(format!("write `{digits}.0`")),
         )
     }
 
@@ -301,33 +305,6 @@ impl Unexpected<'_> {
                 "`.{member}` is a section, short for `|x| x.{called}`"
             ))
             .help(format!("write a value before the dot: `value.{called}`"))
-    }
-
-    fn apart(&self, token: Token) -> SyntaxError {
-        let text = token.text(self.source);
-        if !self.follows_operand() {
-            let error = SyntaxError::new(
-                token.span(),
-                format!("this `{text}` cannot have a space after it"),
-            );
-            return error.help("remove the space");
-        }
-        let error = SyntaxError::new(
-            token.span(),
-            format!("this `{text}` has a space on only one side"),
-        )
-        .help(format!("write a space on both sides: `a {text} b`"));
-        let in_list = self.opener().is_some_and(|open| {
-            matches!(
-                self.tokens[open].kind,
-                Kind::LBracket | Kind::CallParen | Kind::LBrace
-            )
-        });
-        if in_list {
-            error.help(format!("write a comma before it: `a, {text}b`"))
-        } else {
-            error
-        }
     }
 
     /// The index of the innermost bracket open before this token, within its

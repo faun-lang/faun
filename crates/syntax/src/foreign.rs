@@ -143,15 +143,15 @@ impl Unexpected<'_> {
     }
 
     fn ternary(&self) -> Option<SyntaxError> {
-        let spaced = self.kind(0) == Some(Kind::Detached) && self.text(0) == "?";
+        let after_question = self.kind(-1) == Some(Kind::Question);
         let has_colon = || {
             self.tokens[self.at..]
                 .iter()
                 .take_while(|token| !matches!(token.kind, Kind::Newline | Kind::Eof | Kind::Arrow))
                 .any(|token| token.kind == Kind::Colon)
         };
-        (spaced && self.begins_operand(1) && has_colon()).then(|| {
-            SyntaxError::new(self.span(0, 0), "`?` cannot choose between two values")
+        (after_question && self.begins_operand(0) && has_colon()).then(|| {
+            SyntaxError::new(self.span(-1, -1), "`?` cannot choose between two values")
                 .help("write an `if`: `if condition then a else b`")
         })
     }
