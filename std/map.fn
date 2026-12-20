@@ -14,6 +14,10 @@ import bounds {Equatable, Printable, Hashable}
 
 export {Map}
 
+# Where a lookup stopped: at the index place naming the key's slot, with the
+# slot's position, or at the place an insert of the key takes.
+Probe : [Found(Nat, Nat), Vacant(Nat)]
+
 # One entry's place in insertion order: filled, or removed and left in place
 # so the entries after it keep their positions.
 Slot(k, v) : [Filled(k, v), Removed].(
@@ -28,10 +32,12 @@ Slot(k, v) : [Filled(k, v), Removed].(
 # insertion order and the hash decides only where a key is looked up. The
 # index is open addressed. Each occupied place holds one plus a slot's
 # position and the high bits of its hash. Zero marks a free place. Lookup
-# walks from the place the hash names until a match or a free place. A removed
-# entry's place still names its slot, which holds no key, so a lookup goes
-# past it. The index doubles once three quarters of it name slots, and
-# removed entries are compacted away when it does. The map carries the seed
+# walks from the place the hash names until a match or a free place, and an
+# insert takes the place where it stopped. A removed entry's place is
+# marked, so a lookup goes past it without reading a slot, and an insert
+# takes the first marked place it passes. The index doubles once three
+# quarters of it name slots, and removed entries are compacted away when it
+# does. The map carries the seed
 # every key's hashing starts from, which is the one thing `seeded` changes.
 Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # The empty map.
@@ -69,9 +75,9 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   #
   # See also `contains`.
   get : (Map(k, v), k) -> Result(v, [Missing]) where Hashable(k)
-  get(Map({seed, slots, index, *}), key) -> (
-    position = slot_of(seed, index, slots, key)?
-    value_at(slots, position)
+  get(Map({seed, slots, index, *}), key) -> slot_of(seed, index, slots, key) is (
+    Found(_, position) then value_at(slots, position)
+    Vacant(_) then Err(Missing)
   )
   expect Map.of_list([("a", 1)]).get("a") == Ok(1)
   expect Map.of_list([("a", 1)]).get("b") == Err(Missing)
@@ -80,7 +86,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   #
   # See also `get`.
   contains : (Map(k, v), k) -> Bool where Hashable(k)
-  contains(Map({seed, slots, index, *}), key) -> slot_of(seed, index, slots, key).is_ok()
+  contains(Map({seed, slots, index, *}), key) -> slot_of(seed, index, slots, key) is Found(_, _)
   expect Map.of_list([("a", 1)]).contains("a")
   expect !Map.of_list([("a", 1)]).contains("b")
 
@@ -90,8 +96,13 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # A key already bound keeps its place in insertion order. A key not yet
   # bound goes at the end. See also `update` and `update_or`.
   insert : (Map(k, v), k, v) -> Map(k, v) where Hashable(k)
-  insert(Map({seed, slots, index, size}), key, value) ->
-    replaced(slot_of(seed, index, slots, key), seed, slots, index, size, key, value)
+  insert(Map({seed, slots, index, size}), key, value) -> (
+    digest = digest_of(seed, key)
+    probed(index, slots, digest, key) is (
+      Found(_, position) then Map({seed: seed, slots: slots.set(position, Filled(key, value)), index: index, size: size})
+      Vacant(place) then added(Map({seed: seed, slots: slots, index: index, size: size}), place, digest, key, value)
+    )
+  )
   expect Map.empty.insert("a", 1).insert("b", 2).insert("a", 3).to_list() == [("a", 3), ("b", 2)]
   expect Map.empty.insert("a", 1).get("a") == Ok(1)
 
@@ -102,7 +113,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   update : (Map(k, v), k, v -> v) -> Map(k, v) where Hashable(k)
   update(map, key, change) -> (
     Map({seed, slots, index, size}) = map
-    slot_of(seed, index, slots, key) is Ok(position) else return map
+    slot_of(seed, index, slots, key) is Found(_, position) else return map
     Map({seed: seed, slots: edited(slots, position, key, change), index: index, size: size})
   )
   expect Map.of_list([("a", 1)]).update("a", |n| n + 1).update("b", |n| n + 1).to_list() == [("a", 2)]
@@ -118,9 +129,12 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   #
   # A key not yet bound goes at the end of insertion order. See also `update`.
   update_or : (Map(k, v), k, v, v -> v) -> Map(k, v) where Hashable(k)
-  update_or(Map({seed, slots, index, size}), key, missing, change) -> slot_of(seed, index, slots, key) is (
-    Ok(position) then Map({seed: seed, slots: edited(slots, position, key, change), index: index, size: size})
-    Err(_) then added(seed, slots, index, size, key, change(missing))
+  update_or(Map({seed, slots, index, size}), key, missing, change) -> (
+    digest = digest_of(seed, key)
+    probed(index, slots, digest, key) is (
+      Found(_, position) then Map({seed: seed, slots: edited(slots, position, key, change), index: index, size: size})
+      Vacant(place) then added(Map({seed: seed, slots: slots, index: index, size: size}), place, digest, key, change(missing))
+    )
   )
   expect Map.of_list([("a", 1)]).update_or("a", 0, |n| n + 1).update_or("b", 0, |n| n + 1).to_list() == [("a", 2), ("b", 1)]
   expect (
@@ -136,8 +150,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   remove : (Map(k, v), k) -> Map(k, v) where Hashable(k)
   remove(map, key) -> (
     Map({seed, slots, index, size}) = map
-    slot_of(seed, index, slots, key) is Ok(position) else return map
-    Map({seed: seed, slots: slots.set(position, Removed), index: index, size: size - 1})
+    slot_of(seed, index, slots, key) is Found(place, position) else return map
+    Map({seed: seed, slots: slots.set(position, Removed), index: index.set(place, removed_mark), size: size - 1})
   )
   expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
   expect Map.of_list([("a", 1)]).remove("b").to_list() == [("a", 1)]
@@ -247,34 +261,50 @@ digest_of(seed, key) -> mixer_finish(key.hash_into(mixer_seeded(seed)))
 index_mask : Nat -> U64
 index_mask(room) -> U64.wrap(room - 1)
 
-# The position of `key`'s slot: `Ok` when a place from the one its hash
-# names, before a free one, names a slot holding an equal key; otherwise
-# `Err(Missing)`.
-slot_of : (U64, List(U64), List(Slot(k, v)), k) -> Result(Nat, [Missing]) where Hashable(k)
-slot_of(seed, index, slots, key) -> (
+# Where a lookup of `key` stops.
+slot_of : (U64, List(U64), List(Slot(k, v)), k) -> Probe where Hashable(k)
+slot_of(seed, index, slots, key) -> probed(index, slots, digest_of(seed, key), key)
+
+probed : (List(U64), List(Slot(k, v)), U64, k) -> Probe where Equatable(k)
+probed(index, slots, digest, key) -> (
   mask = index_mask(index.len())
-  digest = digest_of(seed, key)
-  position_in(index, mask, digest & mask, digest & !mask, slots, key)
+  probed_from(index, mask, digest & mask, digest & !mask, slots, key)
 )
 
-# A quarter of the index at least is free, so a lookup reaches a free place.
-position_in : (List(U64), U64, U64, U64, List(Slot(k, v)), k) -> Result(Nat, [Missing]) where Equatable(k)
-position_in(index, mask, at, tag, slots, key) -> (
+# An index place no longer naming a slot: no position, and not free.
+removed_mark : U64
+removed_mark = 0x8000000000000000
+
+# A quarter of the index at least is free, so a walk reaches a free place.
+probed_from : (List(U64), U64, U64, U64, List(Slot(k, v)), k) -> Probe where Equatable(k)
+probed_from(index, mask, at, tag, slots, key) -> (
   entry = index.get(at.to_nat()).ok_or(0)
-  if entry == 0 return Err(Missing)
+  if entry == 0 return Vacant(at.to_nat())
+  if entry == removed_mark return probed_past(index, mask, (at + 1) & mask, tag, slots, key, at.to_nat())
   position = (entry & mask).to_nat() - 1
-  found = if (entry & !mask) == tag then holds(slots.get(position).ok_or(Removed), key) else False
-  if found return Ok(position)
-  position_in(index, mask, (at + 1) & mask, tag, slots, key)
+  if (entry & !mask) == tag & holds(slots.get(position).ok_or(Removed), key) return Found(at.to_nat(), position)
+  probed_from(index, mask, (at + 1) & mask, tag, slots, key)
 )
 
-# Start at the last place. Skip a different hash, a removed slot and a
-# different key with the same hash before reaching the matching key.
+# The rest of a walk that passed a marked place, the first at `spare`, which
+# an insert takes in place of the free one ending the walk.
+probed_past : (List(U64), U64, U64, U64, List(Slot(k, v)), k, Nat) -> Probe where Equatable(k)
+probed_past(index, mask, at, tag, slots, key, spare) -> (
+  entry = index.get(at.to_nat()).ok_or(0)
+  if entry == 0 return Vacant(spare)
+  position = (entry & mask).to_nat() - 1
+  if entry != removed_mark & (entry & !mask) == tag & holds(slots.get(position).ok_or(Removed), key) return Found(at.to_nat(), position)
+  probed_past(index, mask, (at + 1) & mask, tag, slots, key, spare)
+)
+
+# Start at the last place. Skip a different hash, a marked place and a
+# different key with the same hash before reaching the matching key; an
+# insert of a missing key takes the marked place.
 expect (
   slots = [Filled(1, 0), Removed, Filled(2, 0), Filled(3, 0)]
-  index = [0x22, 0x23, 0x24, 0, 0, 0, 0, 0x11]
-  position_in(index, 7, 7, 0x20, slots, 3) == Ok(3) &
-    position_in(index, 7, 7, 0x20, slots, 4) == Err(Missing)
+  index = [removed_mark, 0x23, 0x24, 0, 0, 0, 0, 0x11]
+  probed_from(index, 7, 7, 0x20, slots, 3) is Found(2, 3) &
+    probed_from(index, 7, 7, 0x20, slots, 4) is Vacant(0)
 )
 
 # The first free place from the one the key's hash names.
@@ -322,29 +352,13 @@ filled : Slot(k, v) -> List((k, v))
 filled(Filled(key, value)) -> [(key, value)]
 filled(Removed) -> []
 
-# An insert lands on the key's existing slot or opens a new one. Each list
-# is held once, so each `set` writes it where it lies.
-replaced : (Result(Nat, [Missing]), U64, List(Slot(k, v)), List(U64), Nat, k, v) -> Map(k, v) where
+# The map with a slot for `key`, which it does not hold, at the end, named
+# at `place`, with the index grown once three quarters of it name slots.
+added : (Map(k, v), Nat, U64, k, v) -> Map(k, v) where
   k.hash_into : (k, Mixer) -> Mixer
-replaced(Ok(position), seed, slots, index, size, key, value) ->
-  Map({seed: seed, slots: slots.set(position, Filled(key, value)), index: index, size: size})
-replaced(Err(_), seed, slots, index, size, key, value) -> added(seed, slots, index, size, key, value)
-
-# The map with a slot for `key`, which it does not hold, at the end: named at
-# the first free place from its own, with the index grown once three quarters
-# of it name slots.
-added : (U64, List(Slot(k, v)), List(U64), Nat, k, v) -> Map(k, v) where
-  k.hash_into : (k, Mixer) -> Mixer
-added(seed, slots, index, size, key, value) -> (
-  position = slots.len()
-  resized(
-    Map({
-      seed: seed,
-      slots: slots.append(Filled(key, value)),
-      index: placed(index, index.len(), digest_of(seed, key), position),
-      size: size + 1,
-    }),
-  )
+added(Map({seed, slots, index, size}), place, digest, key, value) -> (
+  entry = (digest & !index_mask(index.len())) | U64.wrap(slots.len() + 1)
+  resized(Map({seed: seed, slots: slots.append(Filled(key, value)), index: index.set(place, entry), size: size + 1}))
 )
 
 # Once three quarters of the index name slots, removed ones among them,
