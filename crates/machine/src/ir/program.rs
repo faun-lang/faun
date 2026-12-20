@@ -58,8 +58,10 @@ pub struct Program {
     pub(super) kept_heap: Option<super::natural::KeptHeap>,
     pub(super) census: Option<FunctionId>,
     /// Where source wrote what is being written now: the line of each call
-    /// written meanwhile.
+    /// and each value written meanwhile.
     pub(super) writing: Option<super::Site>,
+    /// The line of each value, for as many values as the last that has one.
+    pub(super) lines: Vec<super::Line>,
 }
 
 /// What each cell and buffer type holds. Rebuilt programs share the table
@@ -918,8 +920,12 @@ impl Program {
             Definition::External => panic!("an external function cannot be defined"),
         };
         let entry = self.regions[body].params;
-        let region = Builder::build(self, entry, build)?;
-        self.regions[body] = region;
+        // A body written while something else is being written is not at
+        // that line.
+        let outer = self.writing.take();
+        let region = Builder::build(self, entry, build);
+        self.writing = outer;
+        self.regions[body] = region?;
         self.functions[function].definition = Definition::Body(body);
         Ok(())
     }
@@ -968,7 +974,31 @@ impl Program {
 
     fn mint_value(&mut self, class: Class) -> ValueId {
         self.convertible.push(None);
-        self.classes.push(class)
+        let value = self.classes.push(class);
+        let line = super::Line::at(self.writing);
+        if let Some(known) = self.lines.get_mut(value.index()) {
+            *known = line;
+        } else if self.writing.is_some() {
+            self.lines.resize(value.index(), super::Line::default());
+            self.lines.push(line);
+        }
+        value
+    }
+
+    /// Where source wrote what wrote `value`, if anywhere.
+    #[must_use]
+    pub fn line(&self, value: ValueId) -> Option<super::Site> {
+        self.lines.get(value.index())?.site()
+    }
+
+    /// Where source wrote `op`, whose results are `results`: a call's own
+    /// line, and otherwise the line of what it wrote.
+    #[must_use]
+    pub fn written_at(&self, op: Op, results: &[ValueId]) -> Option<super::Site> {
+        match op {
+            Op::Call { at, .. } => at.site(),
+            _ => self.line(*results.first()?),
+        }
     }
 
     /// Write what follows for what source wrote at `line`, or where that is
