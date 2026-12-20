@@ -329,7 +329,7 @@ fn divided_constant(
         let one = b.constant(bit, 1);
         b.binary_at(bit, Binary::Xor, less, one)
     } else {
-        reciprocal(divisor, most, bound.high_product_bits).quotient(b, value, divisor, most)
+        halved_quotient(b, value, divisor, bound)
     };
     match wanted {
         Divided::Quotient => quotient,
@@ -341,6 +341,29 @@ fn divided_constant(
             b.fit_word(upto(divisor - 1), remainder)
         }
     }
+}
+
+/// The quotient of `value` by `divisor`. A multiplier that needs an extra
+/// bit costs a difference, a sum and a shift more than one that does not.
+/// An even divisor's factors of two are first taken off the dividend as
+/// well, `x / 1000` as `(x >> 3) / 125`: a smaller dividend may not need
+/// the extra bit.
+fn halved_quotient(b: &mut Builder, value: ValueId, divisor: u64, bound: DividendBound) -> ValueId {
+    let DividendBound {
+        most,
+        high_product_bits,
+    } = bound;
+    let whole = reciprocal(divisor, most, high_product_bits);
+    let zeros = u16::try_from(divisor.trailing_zeros()).expect("a bit index fits u16");
+    let (odd, least) = (divisor >> zeros, most >> zeros);
+    let halved = reciprocal(odd, least, high_product_bits);
+    let averaged = |reciprocal| matches!(reciprocal, Reciprocal::Averaged { .. });
+    if zeros == 0 || !averaged(whole) || averaged(halved) {
+        return whole.quotient(b, value, divisor, most);
+    }
+    let shifted = shift_down(b, value, zeros);
+    let shifted = b.fit_word(upto(least), shifted);
+    halved.quotient(b, shifted, odd, least)
 }
 
 impl Simplify<'_> {
@@ -611,6 +634,56 @@ mod tests {
                 let high = u64::try_from(product >> bits).expect("a high word");
                 (high + ((value - high) >> 1)) >> by
             }
+        }
+    }
+
+    fn count(p: &Program, expected: impl Fn(&Op) -> bool) -> usize {
+        let body = p.function(p.entry()).body().expect("a body");
+        p.walk_within(body).filter(|(op, _)| expected(op)).count()
+    }
+
+    /// The quotient and remainder of a word by `divisor`, summed.
+    fn divided_word(divisor: u64) -> Program {
+        legalized(Class::Word, |b, x| {
+            let divisor = b.constant(Class::Word, divisor);
+            let quotient = b.binary_at(Class::Word, Binary::Div, x, divisor);
+            let remainder = b.binary_at(Class::Word, Binary::Mod, x, divisor);
+            let sum = b.binary_at(Class::Word, Binary::Add, quotient, remainder);
+            b.ret(&[sum]);
+        })
+    }
+
+    fn averages(p: &Program) -> bool {
+        count(p, |op| {
+            matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Add,
+                    ..
+                }
+            )
+        }) > 1
+    }
+
+    /// Dividing a word by 1000 needs a multiplier of 65 bits, and so an
+    /// average; dividing it by 8 first leaves 61 bits, which 125 divides
+    /// with a multiplier of 64.
+    #[test]
+    fn an_even_divisor_halves_the_dividend_where_that_saves_an_average() {
+        let p = divided_word(1000);
+        assert!(!averages(&p), "{p:?}");
+        for x in [0, 7, 999, 1000, 1001, 7999, 8000, u64::MAX - 1000, u64::MAX] {
+            assert_eq!(answer(&p, x), x / 1000 + x % 1000, "{x}");
+        }
+    }
+
+    /// 7 has no factor of two to take off.
+    #[test]
+    fn an_odd_divisor_keeps_its_average() {
+        let p = divided_word(7);
+        assert!(averages(&p), "{p:?}");
+        for x in [0, 6, 7, 8, u64::MAX - 7, u64::MAX] {
+            assert_eq!(answer(&p, x), x / 7 + x % 7, "{x}");
         }
     }
 
