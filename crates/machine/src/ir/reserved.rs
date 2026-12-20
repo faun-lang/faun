@@ -195,7 +195,7 @@ fn placement(
     start: ValueId,
 ) -> Option<(usize, u8)> {
     let mut prefix = 0u8;
-    for (index, part) in parts.chunks_exact(3).enumerate() {
+    for (index, part) in parts.as_chunks::<3>().0.iter().enumerate() {
         if part[0] == buffer {
             return (part[1] == start).then_some((index, prefix));
         }

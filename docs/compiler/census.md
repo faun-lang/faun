@@ -4,10 +4,10 @@ On x86-64 Linux, run the application with the same input as `faun run`.
 For example, with a checkout of
 [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks) beside this
 one, measure its
-[graph benchmark](https://github.com/faun-lang/benchmarks/tree/main/suites/plain-vs-expert/graph):
+[graph benchmark](https://github.com/faun-lang/benchmarks/tree/main/programs/graph):
 
 ```sh
-faun census -o graph.json ../benchmarks/suites/plain-vs-expert/graph/main.fn -- 500000
+faun census -o graph.json ../benchmarks/programs/graph/main.fn -- 500000
 ```
 
 The application keeps its standard streams. Without `-o`, the report goes
@@ -70,11 +70,11 @@ An exit snapshot alone cannot establish a leak.
 ## Executed code
 
 Use the same input with `--code` to see which parts of the optimized
-program ran. For example, from this checkout with the examples beside it,
+program ran. For example, from this checkout with the benchmarks beside it,
 
 ```sh
-faun census --code -o code.json ../examples/suites/plain-vs-expert/graph/main.fn -- 100000
-faun emit target ../examples/suites/plain-vs-expert/graph/main.fn
+faun census --code -o code.json ../benchmarks/programs/graph/main.fn -- 100000
+faun emit target ../benchmarks/programs/graph/main.fn
 ```
 
 The compiler prepares the program for x86-64 Linux, then inserts counters

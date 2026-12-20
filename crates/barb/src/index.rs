@@ -146,7 +146,6 @@ impl<I: Id, T> Pool<I, T> {
         self.entries.iter().position(predicate).map(I::at)
     }
 
-    #[must_use]
     pub fn iter_enumerated(&self) -> impl DoubleEndedIterator<Item = (I, &T)> + ExactSizeIterator {
         self.entries
             .iter()

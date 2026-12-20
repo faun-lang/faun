@@ -281,7 +281,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         true
     }
 
-    fn layout(&self) -> &Layout {
+    const fn layout(&self) -> &Layout {
         &self.layouts[self.id]
     }
 

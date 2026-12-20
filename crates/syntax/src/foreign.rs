@@ -429,7 +429,7 @@ impl Unexpected<'_> {
         })
     }
 
-    fn begins_line(&self, offset: isize) -> bool {
+    const fn begins_line(&self, offset: isize) -> bool {
         let Some(at) = self.at.checked_add_signed(offset) else {
             return false;
         };

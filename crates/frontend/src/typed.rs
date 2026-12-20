@@ -86,7 +86,7 @@ impl Clause {
         self.guard.iter().chain(self.body.exprs())
     }
 
-    pub(crate) fn parameters_span(&self) -> Span {
+    pub(crate) const fn parameters_span(&self) -> Span {
         match self.pattern_spans.as_slice() {
             [first, .., last] => first.through(*last),
             [only] => *only,
