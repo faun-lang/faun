@@ -623,6 +623,46 @@ fn kept_condition_is_not_retested() {
     );
 }
 
+/// A choice of zero writes its zero between the comparison and the move.
+#[test]
+fn a_choice_of_zero_reads_the_flags_of_its_comparison() {
+    use faun_machine::ir::{Binary, Class, Program, Relation};
+    use faun_x86_64::Inst;
+    let (mut source, main) = Program::new("main");
+    let stepped = source.declare("stepped", &[Class::Word, Class::Word], &[Class::Word]);
+    source.define(stepped, |b, params| {
+        let one = b.constant(Class::Word, 1);
+        let next = b.binary(Binary::Add, params[0], one);
+        let around = b.compare(Relation::Equal, next, params[1]);
+        let around = b.convert(Class::fixed(1), around);
+        let zero = b.constant(Class::Word, 0);
+        let picked = b.select(around, zero, next);
+        let result = b.binary(Binary::Xor, picked, params[0]);
+        b.ret(&[result]);
+    });
+    source.define(main, |b, _| {
+        let three = b.constant(Class::Word, 3);
+        let four = b.constant(Class::Word, 4);
+        let nine = b.constant(Class::Word, 9);
+        let around = b.call(stepped, &[three, four]);
+        let on = b.call(stepped, &[three, nine]);
+        let result = b.binary(Binary::Add, around[0], on[0]);
+        b.ret(&[result]);
+    });
+    let program = TARGET.prepare(&source).unwrap();
+    let allocated = allocate(&program).unwrap();
+    let code = allocated.instructions();
+    assert!(
+        code.iter().any(|inst| matches!(inst, Inst::MoveIf { .. })),
+        "{code:?}"
+    );
+    assert!(
+        !code.iter().any(|inst| matches!(inst, Inst::SetIf { .. })),
+        "{code:?}"
+    );
+    assert_eq!(shared::execute(&program), (10, String::new()));
+}
+
 #[test]
 fn low_bit_branch_tests_the_value_where_it_is() {
     use faun_machine::ir::{Binary, Class, Program};
