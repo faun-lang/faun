@@ -114,7 +114,7 @@ pub fn optimize_watched(
     if !target.floats {
         program.leave_without_floats();
     }
-    run(&mut program, target.counted().sequences, watch);
+    run(&mut program, Schedule::of(target), watch);
     lowered(program, target)
 }
 
@@ -143,6 +143,25 @@ fn lowered(program: Program, target: &Target) -> Optimized {
 }
 
 type Pass = (&'static str, fn(&mut Program));
+
+/// The passes a target chooses between.
+#[derive(Clone, Copy)]
+struct Schedule {
+    sequences: CountedSequences,
+}
+
+impl Schedule {
+    /// What a target with a word of 32 bits or more chooses.
+    const AMPLE: Self = Self {
+        sequences: CountedSequences::Rewrite,
+    };
+
+    fn of(target: &Target) -> Self {
+        Self {
+            sequences: target.counted().sequences,
+        }
+    }
+}
 
 // Sweep first so we never evaluate unreachable definitions, including
 // examples next to an application. Recognition needs canonical bodies.
@@ -210,7 +229,7 @@ fn slices(program: &mut Program) {
     }
 }
 
-fn passes(sequences: CountedSequences) -> impl Iterator<Item = Pass> {
+fn passes(Schedule { sequences }: Schedule) -> impl Iterator<Item = Pass> {
     let branches: Pass = (
         "branches",
         match sequences {
@@ -233,15 +252,11 @@ fn passes(sequences: CountedSequences) -> impl Iterator<Item = Pass> {
 
 /// Pass names in execution order, as reported by [`optimize_watched`].
 pub fn pass_names() -> impl Iterator<Item = &'static str> {
-    passes(CountedSequences::Rewrite).map(|(name, _)| name)
+    passes(Schedule::AMPLE).map(|(name, _)| name)
 }
 
-fn run(
-    program: &mut Program,
-    sequences: CountedSequences,
-    watch: &mut dyn FnMut(&'static str, &Program),
-) {
-    for (name, transform) in passes(sequences) {
+fn run(program: &mut Program, schedule: Schedule, watch: &mut dyn FnMut(&'static str, &Program)) {
+    for (name, transform) in passes(schedule) {
         transform(program);
         watch(name, program);
     }
@@ -251,5 +266,5 @@ fn run(
 /// saved expression IDs and body handles. Declaration and constant IDs survive.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn schedule(program: &mut Program) {
-    run(program, CountedSequences::Rewrite, &mut |_, _| {});
+    run(program, Schedule::AMPLE, &mut |_, _| {});
 }
