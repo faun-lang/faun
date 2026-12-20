@@ -229,7 +229,7 @@ impl<'a> Function<'a> {
             (Op::Call { args, .. }, Pattern::LastArgument(value)) => {
                 p.values(args).last().copied().and_then(number) == Some(value)
             }
-            (Op::Call { args, function }, Pattern::CallWith(name, value)) => {
+            (Op::Call { args, function, .. }, Pattern::CallWith(name, value)) => {
                 call(function) == name
                     && matches!(p.values(args), [id] if number(*id) == Some(value))
             }

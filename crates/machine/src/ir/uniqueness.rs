@@ -87,7 +87,7 @@ fn always_empty(source: &Program) -> HashSet<ValueId> {
         .collect();
     let mut passed: Vec<Option<Vec<bool>>> = vec![None; source.functions().len()];
     for (op, _) in bodies().flat_map(|body| source.walk_within(body)) {
-        let Op::Call { function, args } = *op else {
+        let Op::Call { function, args, .. } = *op else {
             continue;
         };
         let args = source.values(args);

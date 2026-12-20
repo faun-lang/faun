@@ -183,7 +183,7 @@ impl Walk<'_> {
         let source = self.source;
         for (op, _) in source.walk(region) {
             match *op {
-                Op::Call { function, args } if source.function(function).body().is_some() => {
+                Op::Call { function, args, .. } if source.function(function).body().is_some() => {
                     self.pass(source.values(args), |at| Slot::Function(function, at));
                 }
                 Op::Loop { initial, body } => {
@@ -270,7 +270,7 @@ fn placed(b: &mut Builder, kept: &[bool], params: &[ValueId]) -> Vec<ValueId> {
 impl Pass for Unread {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         match op {
-            Op::Call { function, args } if self.functions.contains_key(&function) => {
+            Op::Call { function, args, .. } if self.functions.contains_key(&function) => {
                 let args = cut(&rebuild.args(args), &self.functions[&function]);
                 let fresh = b.call(function, &args);
                 rebuild.stand(results, &fresh);

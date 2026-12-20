@@ -22,6 +22,31 @@ pub struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    /// [`Program::write_at`] for the program being built.
+    pub(super) fn write_at(&mut self, line: Option<super::Site>) -> Option<super::Site> {
+        self.program.write_at(line)
+    }
+
+    /// Write in place of `op`: a call that `write` writes is at the line of
+    /// the call it replaces.
+    pub(super) fn in_place_of<T>(&mut self, op: Op, write: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.write_at(match op {
+            Op::Call { at, .. } => at.site(),
+            _ => None,
+        });
+        let written = write(self);
+        self.resume(outer);
+        written
+    }
+
+    pub(super) const fn resume(&mut self, outer: Option<super::Site>) {
+        self.program.resume(outer);
+    }
+
+    pub(super) fn site(&mut self, file: &str, line: u32) -> super::Site {
+        self.program.site(file, line)
+    }
+
     pub(super) const fn census(&self) -> Option<FunctionId> {
         self.program.census
     }
@@ -73,7 +98,7 @@ impl Builder<'_> {
                     Self::build::<std::convert::Infallible>(program, Range::EMPTY, |b, _| {
                         for (&op, &run) in old.iter().zip(runs) {
                             if let Some(item) = select(b.program, op) {
-                                let value = write(b, item);
+                                let value = b.in_place_of(op, |b| write(b, item));
                                 b.keep_result(run, value);
                             } else {
                                 b.ops.push(op);
@@ -848,7 +873,8 @@ impl Builder<'_> {
     pub fn call(&mut self, function: FunctionId, args: &[ValueId]) -> Vec<ValueId> {
         let returns = self.program.functions[function].returns.classes();
         let args = self.program.store_operands(args);
-        self.push_from(Op::Call { function, args }, returns)
+        let at = super::Line::at(self.program.writing);
+        self.push_from(Op::Call { function, args, at }, returns)
     }
 
     /// Check result arity before appending operands or values.
@@ -862,7 +888,8 @@ impl Builder<'_> {
             panic!("call_one requires exactly one result");
         };
         let args = self.program.store_operands(args);
-        self.push_one(Op::Call { function, args }, class)
+        let at = super::Line::at(self.program.writing);
+        self.push_one(Op::Call { function, args, at }, class)
     }
 
     pub fn if_(

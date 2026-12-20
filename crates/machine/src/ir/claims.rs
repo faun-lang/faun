@@ -536,7 +536,7 @@ impl Placing<'_> {
             {
                 vec![value]
             }
-            Op::Call { function, args } => source
+            Op::Call { function, args, .. } => source
                 .values(args)
                 .iter()
                 .zip(ownership::taken(&self.owned, function))

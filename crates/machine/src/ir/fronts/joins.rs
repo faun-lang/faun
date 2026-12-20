@@ -569,7 +569,7 @@ impl<'a> Scan<'a> {
     }
 
     fn note_call(&mut self, op: Op, results: &[ValueId], short: &mut HashMap<ValueId, Short>) {
-        if let Op::Call { function, args } = op
+        if let Op::Call { function, args, .. } = op
             && self.source.function(function).contract.prepends_decimal()
             && let Some(written) = self.decimal_call(function, args, results)
         {
@@ -776,7 +776,7 @@ impl<'a> Scan<'a> {
     /// Keep the holder alive through the writer if legalization can
     /// replace the temporary copy with a view.
     fn copy_address(&self, buffer: ValueId) -> Option<ValueId> {
-        let &Op::Call { function, args } = self.wrote.get(&buffer)? else {
+        let &Op::Call { function, args, .. } = self.wrote.get(&buffer)? else {
             return None;
         };
         self.source
@@ -888,7 +888,7 @@ pub(super) fn decimal_appends(source: &Program) -> HashMap<ValueId, ValueId> {
                 found.insert(part.buffer, value);
             }
             last = None;
-            if let Op::Call { function, args } = *op
+            if let Op::Call { function, args, .. } = *op
                 && formats(op)
                 && let Some(written) = scan.decimal_call(function, args, results)
             {

@@ -52,7 +52,7 @@ pub(crate) fn forward_echoes(source: &Program) -> Option<Program> {
     }
     let echoes = echoes(source);
     let forwarded = |op: &Op, results: &[ValueId]| -> Vec<(usize, ValueId)> {
-        let Op::Call { function, args } = *op else {
+        let Op::Call { function, args, .. } = *op else {
             return Vec::new();
         };
         let args = source.values(args);
@@ -86,7 +86,7 @@ struct Forward {
 
 impl rewrite::Pass for Forward {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        let Op::Call { function, args } = op else {
+        let Op::Call { function, args, .. } = op else {
             return false;
         };
         let source = rebuild.source();
@@ -306,7 +306,7 @@ impl<'a> Tracer<'a> {
                 .fold(Echo::Open, |echo, broke| {
                     echo.meet(self.origin(echoes, params, broke, seen))
                 }),
-            Op::Call { function, args } => match echoes[function.index()].get(position) {
+            Op::Call { function, args, .. } => match echoes[function.index()].get(position) {
                 Some(&Echo::Param(param)) => {
                     self.origin(echoes, params, source.values(args)[param], seen)
                 }

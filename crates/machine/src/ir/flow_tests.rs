@@ -354,6 +354,7 @@ fn lists_operands_in_order_with_repeats() {
             Op::Call {
                 function: main,
                 args,
+                at: Line::default(),
             },
             &[b, a, b],
         ),
@@ -361,6 +362,7 @@ fn lists_operands_in_order_with_repeats() {
             Op::Call {
                 function: main,
                 args: Range::EMPTY,
+                at: Line::default(),
             },
             &[],
         ),
