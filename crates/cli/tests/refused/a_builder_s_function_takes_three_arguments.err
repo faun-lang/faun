@@ -1,8 +1,8 @@
 error: `Nat.add` takes 2 arguments, and a builder passes three
  --> a_builder_s_function_takes_three_arguments.fn:2:8
   |
-2 | sums = Nat.add <- {left: [1, 2], right: [3, 4]}
+2 | sums = Nat.add.{left: [1, 2], right: [3, 4]}
   |        ^^^^^^^
   |
   = note: a builder passes its function two values and a function that combines them, as `Result.map2(a, b, |x, y| …)`
-  = help: name a function of three parameters before `<-`, such as `Result.map2`
+  = help: name a function of three parameters before `.{`, such as `Result.map2`

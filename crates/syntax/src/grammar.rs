@@ -483,7 +483,7 @@ impl Parser<'_> {
                     }
                 }
                 Kind::RParen if depth == 0 && enclosing == Enclosing::MethodBlock => return,
-                Kind::LParen | Kind::CallParen | Kind::LBracket | Kind::LBrace | Kind::DotParen => {
+                Kind::LParen | Kind::CallParen | Kind::LBracket | Kind::LBrace => {
                     depth += 1;
                 }
                 Kind::RParen | Kind::RBracket | Kind::RBrace => depth = depth.saturating_sub(1),
@@ -944,7 +944,7 @@ impl Parser<'_> {
         let exposures = self
             .separated(Empty::Allowed, is_name, "a name", |parser| {
                 let exported = parser.bump();
-                let constructors = parser.eat(Kind::DotStar).is_some();
+                let constructors = parser.constructors()?;
                 let local = match parser.eat(Kind::Colon) {
                     Some(_) => parser.any_name()?,
                     None => exported,
@@ -972,7 +972,7 @@ impl Parser<'_> {
                 let exported = parser.bump();
                 Ok(Export {
                     name: name(exported),
-                    constructors: parser.eat(Kind::DotStar).is_some(),
+                    constructors: parser.constructors()?,
                 })
             })?
             .items;
@@ -981,6 +981,15 @@ impl Parser<'_> {
             span: start.span().through(close.span()),
             exports: self.tree.run(&exports),
         })
+    }
+
+    /// Whether a type's name is followed by `.*`, naming every constructor.
+    fn constructors(&mut self) -> Parsed<bool> {
+        if self.eat(Kind::Dot).is_none() {
+            return Ok(false);
+        }
+        self.expect(Kind::Star, "`*`")?;
+        Ok(true)
     }
 
     fn any_name(&mut self) -> Parsed<Token> {
@@ -1003,8 +1012,9 @@ impl Parser<'_> {
             _ => None,
         };
         let methods = match self.peek() {
-            Kind::DotParen => {
-                let open = self.bump();
+            Kind::Dot => {
+                let dot = self.bump().span();
+                let open = dot.through(self.expect(Kind::LParen, "`(`")?.span());
                 let mut lines = Vec::new();
                 self.lines(Enclosing::MethodBlock, |_, line, span| {
                     lines.push(Read { line, span });
@@ -1012,7 +1022,7 @@ impl Parser<'_> {
                 let close = self.expect(Kind::RParen, "`)`")?;
                 Some(MethodBlock {
                     lines,
-                    open: open.span(),
+                    open,
                     end: close.span(),
                 })
             }
@@ -1380,27 +1390,9 @@ impl Parser<'_> {
             Kind::KwReturn => Err(self.unconditional_return()),
             _ => {
                 let left = self.operand()?;
-                if self.peek() == Kind::LeftArrow {
-                    return self.build(left);
-                }
                 self.binary_from(left, 0)
             }
         }
-    }
-
-    /// The record after `<-` is checked to be one without a base once the
-    /// tree is built.
-    fn build(&mut self, function: ExprId) -> Parsed<ExprId> {
-        self.bump();
-        if self.peek() != Kind::LBrace {
-            self.note("`{`");
-            return Err(self
-                .fail()
-                .help("write the record to build after `<-`: `f <- {a: x, b: y}`"));
-        }
-        let record = self.record()?;
-        let span = self.tree[function].span.through(self.tree[record].span);
-        Ok(self.add(span, ExprKind::Build { function, record }))
     }
 
     fn unconditional_return(&self) -> SyntaxError {
@@ -1618,8 +1610,15 @@ impl Parser<'_> {
         })
     }
 
+    /// What follows a `.`: a builder's record, a range's end, or a member.
     fn member(&mut self, value: ExprId) -> Parsed<ExprId> {
+        let before = self.tokens[self.at - 1].kind;
         self.bump();
+        match self.peek() {
+            Kind::LBrace => return self.build(value),
+            Kind::Dot => return self.range(before, value),
+            _ => {}
+        }
         let member = self.any_name()?;
         let start = self.tree[value].span;
         if self.peek() != Kind::CallParen {
@@ -1640,6 +1639,40 @@ impl Parser<'_> {
                 arguments,
             },
         ))
+    }
+
+    /// The record after `.` is checked to be one without a base once the
+    /// tree is built.
+    fn build(&mut self, function: ExprId) -> Parsed<ExprId> {
+        let record = self.record()?;
+        let span = self.tree[function].span.through(self.tree[record].span);
+        Ok(self.add(span, ExprKind::Build { function, record }))
+    }
+
+    /// A range's second `.`, after its start's first: the start is a whole
+    /// number, a character or `_`, written alone.
+    fn range(&mut self, before: Kind, value: ExprId) -> Parsed<ExprId> {
+        let Expr { span, kind } = self.tree[value];
+        let start = match (before, kind) {
+            (Kind::Wild, ExprKind::Wild) => None,
+            (Kind::Number | Kind::Char, ExprKind::Number(numeral)) => Some(Bound {
+                numeral,
+                negative: false,
+            }),
+            _ => {
+                return Err(SyntaxError::new(
+                    span,
+                    "a range starts with a whole number, a character or `_`",
+                )
+                .help("write the range's ends as literals: `0..9`, `'a'..'z'`, `_..-1`"));
+            }
+        };
+        self.bump();
+        let Spanned {
+            value: end,
+            span: last,
+        } = self.range_end()?;
+        Ok(self.add(span.through(last), ExprKind::Range { start, end }))
     }
 
     fn arguments(&mut self) -> Parsed<Spanned<Run<ExprId>>> {
@@ -1743,23 +1776,15 @@ impl Parser<'_> {
 
     fn primary(&mut self) -> Parsed<ExprId> {
         match self.peek() {
-            Kind::Number | Kind::Char => self.numeral(),
             Kind::Wild => {
                 let token = self.bump();
-                if self.eat(Kind::DotDot).is_none() {
-                    return Ok(self.atom(token, ExprKind::Wild));
-                }
-                let Spanned { value: end, span } = self.range_end()?;
-                Ok(self.add(
-                    token.span().through(span),
-                    ExprKind::Range { start: None, end },
-                ))
+                Ok(self.atom(token, ExprKind::Wild))
             }
             Kind::Ident | Kind::TypeIdent | Kind::EffectIdent => {
                 let token = self.bump();
                 Ok(self.atom(token, ExprKind::Name(name(token))))
             }
-            Kind::Decimal => {
+            Kind::Number | Kind::Char | Kind::Decimal => {
                 let token = self.bump();
                 Ok(self.atom(token, ExprKind::Number(numeral(token))))
             }
@@ -1816,25 +1841,6 @@ impl Parser<'_> {
     fn choice(&mut self, keyword: Token, condition: ExprId, yes: ExprId, no: ExprId) -> ExprId {
         let span = keyword.span().through(self.tree[no].span);
         self.add(span, ExprKind::If { condition, yes, no })
-    }
-
-    fn numeral(&mut self) -> Parsed<ExprId> {
-        let start = self.bump();
-        if self.eat(Kind::DotDot).is_none() {
-            return Ok(self.atom(start, ExprKind::Number(numeral(start))));
-        }
-        let Spanned { value: end, span } = self.range_end()?;
-        let start = Bound {
-            numeral: numeral(start),
-            negative: false,
-        };
-        Ok(self.add(
-            start.numeral.span.through(span),
-            ExprKind::Range {
-                start: Some(start),
-                end,
-            },
-        ))
     }
 
     fn range_end(&mut self) -> Parsed<Spanned<Option<Bound>>> {

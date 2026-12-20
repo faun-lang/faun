@@ -448,7 +448,7 @@ impl Checker<'_> {
             && matches!(&argument.kind, h::ExprKind::Record(fields) if fields.len() > 1)
         {
             return error.help(format!(
-                "to build the record a field at a time, write `{name} <- {{…}}`"
+                "to build the record a field at a time, write `{name}.{{…}}`"
             ));
         }
         let rest: Vec<String> = if missing.len() == 1 {

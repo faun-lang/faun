@@ -32,10 +32,10 @@ Properties of the syntax to keep, or to give up on purpose. Each says what it bu
 - **The lexer decides eight things from context.** This is the price of a grammar that never sees a space. `Context` in `src/lex.rs` lists them. Guard: `context_rules_are_the_listed_eight` there.
   1. `Call`: a `(` touching an operand opens a call's arguments, or a type's.
   2. `Section`: a `.` touching a member, straight after a call's `(` or a `,`, begins a section.
-  3. `Joined`: `.`, `..`, `.*` and `?` touch what they join, though a `.` may begin a line.
+  3. `Joined`: `.` and `?` touch what they join, though a `.` may begin a line.
   4. `Spacing`: a prefix `-` or `!`, a rest's `*` and a pattern's `==` touch what they take. An infix `-`, `*` or `==` is spaced alike on both sides.
   5. `EffectMark`: a `!` touching the end of a lowercase name is part of the name, unless it begins `!=`.
-  6. `LineEnd`: a line break is a token only between a token that can end a line and one that can begin one, and only at the top level, in a method block's `.(` and in a plain `(`. It is none in a call's `(`, in `[`, in `{` or in a splice.
+  6. `LineEnd`: a line break is a token only between a token that can end a line and one that can begin one, and only at the top level, in a method block's `(` after its `.` and in a plain `(`. It is none in a call's `(`, in `[`, in `{` or in a splice.
   7. `LeadingIf`: a line beginning `if` continues the line before where items are written, as a guard, or where that line has an `if` with no `else` or `return` yet. This costs one bit for each open `(`.
   8. `Splice`: in a string, `${` begins ordinary tokens up to the next `}`. A `"`, a `{` or a `#` there is an error. This costs one bit.
 - **Operands never stand side by side.** A comma, an operator or a word is between any two, so the token before a `(`, `-`, `*` or `==` says what it is. For the same reason every construct has a token between its head and its body: `->`, `then`, `return`, `else`, `=`, `:`, or a lambda's closing `|`. An import's `name {` is the one exception. Any juxtaposition, `f x` or a body straight after its head, breaks it. Guard: `operands_stand_side_by_side_only_in_an_import`.
@@ -54,7 +54,7 @@ Properties of the syntax to keep, or to give up on purpose. Each says what it bu
 
   Guards: `late_checks_are_the_listed_sixteen`, `each_late_check_rejects_what_the_grammar_reads` and `only_late_checks_reject_what_the_grammar_reads`.
 - **Every token is regular.** A comment runs from `#` to the end of its line and does not nest. A numeral, a name and a character are each one regular expression, which the editor grammar writes down. So is a string: a splice ends at its first `}` and contains no `"`, so one expression finds where a string ends without reading the code inside it. A string or a record in a splice breaks it. Guard: `one_regular_expression_reads_every_string` in `src/lex.rs`.
-- **Size.** 10 keywords and 34 spellings of punctuation. 17 infix operators, `is` among them, on 7 levels, and 2 prefix operators. 60 productions with 141 alternatives, counting each rule and each `|`. The editor grammar has 83 rules, 1 declared conflict and a scanner that keeps no state. Guards: `keywords_are_the_listed_ten`, `operators_and_their_levels_are_counted`, `grammar_is_no_larger_than_pinned` and `tree_sitter_declares_one_conflict`. The last two are upper bounds: lower them freely.
+- **Size.** 10 keywords and 30 spellings of punctuation. 17 infix operators, `is` among them, on 7 levels, and 2 prefix operators. 60 productions with 142 alternatives, counting each rule and each `|`. The editor grammar has 83 rules, 1 declared conflict and a scanner that keeps no state. Guards: `keywords_are_the_listed_ten`, `operators_and_their_levels_are_counted`, `grammar_is_no_larger_than_pinned` and `tree_sitter_declares_one_conflict`. The last two are upper bounds: lower them freely.
 
 Where one more feature would break a property:
 

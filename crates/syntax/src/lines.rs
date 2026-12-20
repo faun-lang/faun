@@ -877,18 +877,21 @@ pub(crate) fn pattern(
             .help("write `_` to match every value"));
         }
         ExprKind::Range { start, end } => {
-            if start.zip(end).is_some_and(|(start, end)| {
-                // A malformed end is reported when literals are validated.
-                bound_value(start, source)
-                    .zip(bound_value(end, source))
-                    .is_some_and(|(start, end)| start > end)
-            }) {
-                let text = span.text(source);
-                let (first, last) = text.split_once("..").unwrap_or((text, text));
+            // A malformed end is reported when literals are validated.
+            if let Some((low, high)) = start.zip(end)
+                && bound_value(low, source)
+                    .zip(bound_value(high, source))
+                    .is_some_and(|(low, high)| low > high)
+            {
+                let written = |bound: Bound| {
+                    let sign = if bound.negative { "-" } else { "" };
+                    format!("{sign}{}", bound.numeral.span.text(source))
+                };
+                let (first, last) = (written(low), written(high));
                 return Err(SyntaxError::late(
                     LateCheck::UselessRange,
                     span,
-                    format!("range `{text}` is reversed"),
+                    format!("range `{first}..{last}` is reversed"),
                 )
                 .label("this matches nothing")
                 .help(format!("write the smaller end first: `{last}..{first}`")));

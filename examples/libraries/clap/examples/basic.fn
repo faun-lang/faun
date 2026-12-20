@@ -32,7 +32,7 @@ parse_args : List(Str) -> Result({verbose: Bool, count: Nat, output: Str,
   mode: Mode, rest: List(Str)}, ArgError)
 parse_args(argv) -> (
   args = Args.of(argv)
-  args.finish(Match.sequence <- {
+  args.finish(Match.sequence.{
     verbose: args.opt("verbose").short("v")
       .help("Enable verbose output").flag().default(False),
     count: args.opt("count").short("n")
@@ -51,7 +51,7 @@ required_args : List(Str) -> Result({count: Nat, output: Str, mode: Mode,
   rest: List(Str)}, ArgError)
 required_args(argv) -> (
   args = Args.of(argv)
-  args.finish(Match.sequence <- {
+  args.finish(Match.sequence.{
     count: args.opt("count").nat().arg(),
     output: args.opt("output").str().arg(),
     mode: args.opt("mode").parse(Mode.from_str).arg(),
@@ -66,7 +66,7 @@ optional_args : List(Str) -> Result({verbose: Result(Bool, [Missing]),
   mode: Result(Mode, [Missing]), rest: List(Str)}, ArgError)
 optional_args(argv) -> (
   args = Args.of(argv)
-  args.finish(Match.sequence <- {
+  args.finish(Match.sequence.{
     verbose: args.opt("verbose").auto().flag().opt(),
     count: args.opt("count").auto().nat().opt(),
     output: args.opt("output").auto().str().opt(),

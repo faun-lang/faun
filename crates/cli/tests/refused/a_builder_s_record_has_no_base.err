@@ -1,8 +1,8 @@
 error: a builder's record cannot have a base
- --> a_builder_s_record_has_no_base.fn:2:34
+ --> a_builder_s_record_has_no_base.fn:2:31
   |
-2 | dims(w, sides) -> Result.map2 <- {width: Nat.from_str(w), *sides}
-  |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2 | dims(w, sides) -> Result.map2.{width: Nat.from_str(w), *sides}
+  |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: a builder builds its record from its fields alone
   = help: remove the `*` and its base

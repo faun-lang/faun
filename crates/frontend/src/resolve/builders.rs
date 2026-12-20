@@ -1,4 +1,4 @@
-//! Expand a record builder, `f <- {a: x, b: y, c: z}`, into calls of `f`.
+//! Expand a record builder, `f.{a: x, b: y, c: z}`, into calls of `f`.
 //!
 //! Each field is evaluated once, in the order written, and bound to a local.
 //! The first call pairs the first two fields, and each later call pairs the
@@ -38,7 +38,7 @@ impl ClauseResolver<'_> {
                     ResolveError::BuilderBase,
                 ));
             }
-            _ => unreachable!("the parser reads a record after `<-`"),
+            _ => unreachable!("the parser reads a record after a builder's `.`"),
         };
         if fields.len() < 2 {
             return Err(error(

@@ -151,7 +151,7 @@ module.exports = grammar({
 
     exposure: $ => seq(
       field('name', $._any_name),
-      optional('.*'),
+      optional(seq('.', '*')),
       optional(seq(':', field('alias', $._any_name))),
     ),
 
@@ -239,7 +239,7 @@ module.exports = grammar({
     ),
 
     // A type's methods: lines in `.( )`.
-    methods: $ => seq('.(', lines($), ')'),
+    methods: $ => seq('.', '(', lines($), ')'),
 
     // Constraints: `where Show(a), a.show : a -> Str`.
 
@@ -315,17 +315,8 @@ module.exports = grammar({
     _expression: $ => choice(
       $.binary_expression,
       $.is_expression,
-      $.build_expression,
       $._operand,
       $.if_expression,
-    ),
-
-    // `f <- {a: x, b: y}`: a record built a field at a time by `f`. Nothing
-    // follows it; the compiler refuses a record with a base here.
-    build_expression: $ => seq(
-      field('function', $._operand),
-      '<-',
-      field('record', $.record),
     ),
 
     // A block's line: go on where the condition holds, else leave.
@@ -395,6 +386,8 @@ module.exports = grammar({
     _postfix: $ => choice(
       $.call_expression,
       $.field_expression,
+      $.build_expression,
+      $.range,
       $.try_expression,
       $.section_receiver,
       $._primary,
@@ -408,6 +401,14 @@ module.exports = grammar({
     section_receiver: $ => seq(
       '.',
       field('field', choice($.identifier, $.effect_identifier, $.type_identifier, $.number)),
+    ),
+
+    // `f.{a: x, b: y}`: a record built a field at a time by `f`. The
+    // compiler refuses a record with a base here.
+    build_expression: $ => seq(
+      field('function', $._postfix),
+      '.',
+      field('record', $.record),
     ),
 
     call_expression: $ => seq(
@@ -449,7 +450,6 @@ module.exports = grammar({
       $.decimal,
       $.char,
       $.wildcard,
-      $.range,
       $.string,
       $.tuple,
       $.block,
@@ -461,10 +461,13 @@ module.exports = grammar({
     // Its `else` as far as an expression goes.
     if_expression: $ => $._choice,
 
-    // A range's end may be negated, or `_` to leave that side open.
+    // A range's end may be negated, or `_` to leave that side open. Its
+    // start is read as a value is, and the compiler refuses one that is not
+    // a whole number, a character or `_` alone.
     range: $ => seq(
-      field('start', choice($.number, $.char, $.wildcard)),
-      '..',
+      field('start', $._postfix),
+      '.',
+      '.',
       field('end', choice(
         $.number,
         $.char,

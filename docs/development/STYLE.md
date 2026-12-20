@@ -409,7 +409,7 @@ undone. Do not reopen one without new evidence.
   too. On 12-17 it became an error, and on 12-18 the constructor's update
   came to copy the wrapper
   ([records](../language/values/records.md#why-does-an-update-of-a-wrapper-name-its-constructor)).
-- **A builder names its function with `<-`.** `Match.sequence <- {…}`
+- **A builder names its function before `.{`.** `Match.sequence.{…}`
   combines the fields in the order written, and is calls of the function,
   so any name and any spelling of its signature works. Until 2026-12-19 a
   call of one record to a function whose written signature had a pairing's

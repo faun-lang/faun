@@ -172,10 +172,8 @@
   "*"
   "!"
   "?"
-  ".."
   "->"
   "=>"
-  "<-"
   "="
 ] @operator
 
@@ -186,14 +184,12 @@
   "]"
   "{"
   "}"
-  ".("
 ] @punctuation.bracket
 
 [
   ","
   "."
   ":"
-  ".*"
 ] @punctuation.delimiter
 
 (lambda_parameters

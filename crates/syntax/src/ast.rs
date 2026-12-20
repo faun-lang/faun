@@ -1188,7 +1188,7 @@ pub enum ExprKind {
     Tuple(Run<ExprId>),
     Lambda(Run<PatternId>, ExprId),
     Call(ExprId, Run<ExprId>),
-    /// `f <- {a: x, b: y}` pairs the record's fields with `f`, a field at a
+    /// `f.{a: x, b: y}` pairs the record's fields with `f`, a field at a
     /// time in the order written.
     Build {
         function: ExprId,

@@ -473,10 +473,10 @@ h(x) -> x is (
           (number))))))
 
 ========================================
-A record builder names its function before `<-`
+A record builder names its function before `.{`
 ========================================
 
-f(w, h) -> Result.map2 <- {width: w, height}
+f(w, h) -> Result.map2.{width: w, height}
 
 ---
 
@@ -502,7 +502,7 @@ f(w, h) -> Result.map2 <- {width: w, height}
 A builder's field named `_` has a value
 ========================================
 
-date = P.map2 <- {month: number, _: slash, day: number}
+date = P.map2.{month: number, _: slash, day: number}
 
 ---
 
