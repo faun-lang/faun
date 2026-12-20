@@ -255,6 +255,27 @@ impl rewrite::Pass for Simplify<'_> {
                 rebuild.stands_for(results[0], b.float(add, &[value, value]));
                 true
             }
+            Op::Float { float, operands } if float.operation == Operation::Div => {
+                let args = rebuild.source().values(operands);
+                let (dividend, divisor) = (args[0], args[1]);
+                let Some(reciprocal) = self
+                    .number(divisor)
+                    .and_then(|divisor| float.format.reciprocal(divisor))
+                else {
+                    return false;
+                };
+                // A division costs several products, and the product by an
+                // exact reciprocal rounds the same number.
+                let multiply = Float {
+                    operation: Operation::Mul,
+                    ..float
+                };
+                let class = rebuild.source().class(divisor);
+                let dividend = rebuild.value(dividend);
+                let reciprocal = b.constant(class, reciprocal);
+                rebuild.stands_for(results[0], b.float(multiply, &[dividend, reciprocal]));
+                true
+            }
             Op::BufferPrepend { .. } => self.join_elements(rebuild, b, op, results),
             Op::BufferExtend { operands, shape } => {
                 self.append_piece(rebuild, b, operands, shape, results)

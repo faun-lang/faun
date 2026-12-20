@@ -569,6 +569,81 @@ fn shifts_for_power_of_two_quotient() {
     }
 }
 
+/// How many float products and quotients are left of `dividend / by`, with
+/// `by` a constant where `known`, checked against the host's quotient.
+fn float_quotient(
+    format: barb::float::Format,
+    [dividend, by]: [u64; 2],
+    known: bool,
+) -> [usize; 2] {
+    use barb::float::{Float, Operation};
+    let class = Class::fixed(format.bits());
+    let divide = Float {
+        operation: Operation::Div,
+        format,
+    };
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let dividend = unknown(b, class, dividend);
+        let by = if known {
+            b.constant(class, by)
+        } else {
+            unknown(b, class, by)
+        };
+        let quotient = b.float(divide, &[dividend, by]);
+        let answer = b.convert(Class::Word, quotient);
+        b.ret(&[answer]);
+    });
+    let held = settled(&p);
+    assert_eq!(
+        returns(&held),
+        BigUint::from(divide.calculate(&[dividend, by]))
+    );
+    [Operation::Mul, Operation::Div].map(|expected| {
+        count(
+            &held,
+            |op| matches!(op, Op::Float { float, .. } if float.operation == expected),
+        )
+    })
+}
+
+/// A float quotient by a constant is a product only where the constant's
+/// reciprocal is exact: by a power of two that has a normal one.
+#[test]
+fn multiplies_for_float_quotient_by_exact_reciprocal() {
+    use barb::float::Format::{Binary32, Binary64};
+    let wide = f64::to_bits;
+    let narrow = |value: f32| u64::from(value.to_bits());
+    for (format, operands, products) in [
+        (Binary64, [3.0, 8.0].map(wide), 1),
+        (Binary64, [0.1, -0.25].map(wide), 1),
+        (Binary64, [f64::from_bits(1), 2f64.powi(53)].map(wide), 1),
+        (Binary64, [3.0, 10.0].map(wide), 0),
+        (Binary64, [3.0, 0.0].map(wide), 0),
+        (Binary64, [3.0, 2f64.powi(1023)].map(wide), 0),
+        (Binary64, [3.0, f64::from_bits(1)].map(wide), 0),
+        (Binary32, [3.0, 16.0].map(narrow), 1),
+        (Binary32, [3.0, 3.0].map(narrow), 0),
+        (Binary32, [3.0, 2f32.powi(127)].map(narrow), 0),
+    ] {
+        assert_eq!(
+            float_quotient(format, operands, true),
+            [products, 1 - products],
+            "{operands:x?} as {format}"
+        );
+    }
+}
+
+/// A float quotient by a power of two nothing knows stays a quotient.
+#[test]
+fn keeps_float_quotient_by_unknown_divisor() {
+    let operands = [3.0f64, 8.0].map(f64::to_bits);
+    assert_eq!(
+        float_quotient(barb::float::Format::Binary64, operands, false),
+        [0, 1]
+    );
+}
+
 /// A quotient or remainder by a power of two may be zero however narrow
 /// the dividend is: one over two is.
 #[test]
