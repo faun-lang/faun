@@ -73,6 +73,28 @@ Check its consequence at the next boundary and run the result on the
 affected targets. For example, inspect fusion in Barb, look for the
 eliminated buffer in claims, and check empty and shared inputs at runtime.
 
+## Source lines
+
+`faun build --symbols` and `faun report` record where source wrote the
+program. Other builds record nothing.
+
+- **Frontend** records the line of each expression and of each function's
+  first clause.
+- **Barb** keeps an expression's line where a pass copies it. An expression
+  a pass writes is at the line of the expression it replaces, so inlined
+  code keeps the callee's lines, and a call written at no line is at its
+  caller's. A function a pass writes whole starts at none.
+- **Machine IR** keeps the line of each call. A call written in place of
+  another is at that call's line, and a call written for any other
+  operation is at none.
+- **Targets** write the lines. x86-64 Linux writes DWARF rows at each call
+  instruction.
+
+A line decides nothing: calls that differ only by line are equal, and an
+image is the same with and without them. A pass that walks bodies itself
+sets the line it writes for: `TermArena::write_at` in Barb and
+`Builder::in_place_of` in machine IR.
+
 ## Inspecting a program
 
 `faun emit --list-passes` lists the passes in execution order for each
