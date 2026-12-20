@@ -120,6 +120,7 @@ mod split;
 mod statics;
 mod steady;
 mod steady_words;
+mod stepped;
 mod tail;
 mod thread;
 mod types;
@@ -249,6 +250,8 @@ mod select_tests;
 mod split_tests;
 #[cfg(test)]
 mod steady_tests;
+#[cfg(test)]
+mod stepped_tests;
 #[cfg(test)]
 mod tail_tests;
 #[cfg(test)]
