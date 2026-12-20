@@ -138,10 +138,10 @@ Str : List(U8).(
 
   # Pads the text with spaces after it to a width in characters.
   #
-  # It writes what `${value:<12}` writes. Text already that wide is returned
-  # unchanged, never cut. A character is a Unicode scalar: one a terminal shows
-  # two columns wide, or one joining its neighbour, still counts once. See also
-  # `pad_start`.
+  # Text already that wide is returned unchanged, never cut. A character is a
+  # Unicode scalar: one a terminal shows two columns wide, or one joining its
+  # neighbour, still counts once. Any value pads through its text,
+  # `"${count}".pad_end(12)`. See also `pad_start`.
   pad_end : (Str, Nat) -> Str
   pad_end(text, width) -> text.concat(" ".repeat(width - scalars(text)))
   expect "ab".pad_end(4) == "ab  "
@@ -151,8 +151,8 @@ Str : List(U8).(
 
   # Pads the text with spaces before it to a width in characters.
   #
-  # It writes what `${value:>7}` writes, and counts characters as `pad_end`
-  # does. Text already that wide is returned unchanged, never cut.
+  # It counts characters as `pad_end` does. Text already that wide is
+  # returned unchanged, never cut.
   pad_start : (Str, Nat) -> Str
   pad_start(text, width) -> " ".repeat(width - scalars(text)).concat(text)
   expect "7".pad_start(3) == "  7"

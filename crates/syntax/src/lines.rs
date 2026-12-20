@@ -839,7 +839,7 @@ pub(crate) fn pattern(
             for at in 0..parts.len() {
                 match tree.get(parts, at) {
                     StringPart::Text(text) => tree.set(texts, at, text),
-                    StringPart::Splice(splice, _) => {
+                    StringPart::Splice(splice) => {
                         return Err(SyntaxError::late(
                             LateCheck::ValueAsPattern,
                             tree[splice].span,

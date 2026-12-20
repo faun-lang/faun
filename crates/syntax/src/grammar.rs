@@ -11,10 +11,10 @@
 
 use super::ast::Module;
 use super::ast::{
-    Align, Arm, Arrow, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export,
-    ExportsDecl, Exposure, Expr, ExprId, ExprKind, Field, Guarded, HeaderDecl, HeaderField,
-    HeaderKind, HeaderValue, ImportDecl, Imported, Name, Numeral, NumeralKind, Pooled, Results,
-    Run, Span, StringPart, Tree, Type, TypeField, TypeId, UnaryOp, Width, WrittenArrow,
+    Arm, Arrow, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export, ExportsDecl,
+    Exposure, Expr, ExprId, ExprKind, Field, Guarded, HeaderDecl, HeaderField, HeaderKind,
+    HeaderValue, ImportDecl, Imported, Name, Numeral, NumeralKind, Pooled, Results, Run, Span,
+    StringPart, Tree, Type, TypeField, TypeId, UnaryOp, WrittenArrow,
 };
 use super::error::{Advised, LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
@@ -2014,11 +2014,10 @@ impl Parser<'_> {
                 Kind::SpliceStart => {
                     self.bump();
                     let value = self.expr()?;
-                    let width = match self.eat(Kind::Colon) {
-                        Some(_) => Some(self.width()?),
-                        None => None,
-                    };
-                    self.stacks.parts.push(StringPart::Splice(value, width));
+                    self.stacks.parts.push(StringPart::Splice(value));
+                    if self.peek() == Kind::Colon {
+                        return Err(self.splice_width(value));
+                    }
                     self.expect(Kind::SpliceEnd, "`}`")?;
                 }
                 _ => break,
@@ -2029,23 +2028,26 @@ impl Parser<'_> {
         Ok(self.add(open.span().through(close.span()), ExprKind::String(parts)))
     }
 
-    fn width(&mut self) -> Parsed<Width> {
-        let align = match self.peek() {
-            Kind::Lt => Align::Left,
-            Kind::Gt => Align::Right,
-            _ => {
-                for what in ["`<`", "`>`"] {
-                    self.note(what);
-                }
-                return Err(self.fail());
-            }
+    /// `${value:<12}` was `"${value}".pad_end(12)`, and `${value:>7}` was
+    /// `"${value}".pad_start(7)`.
+    fn splice_width(&self, value: ExprId) -> SyntaxError {
+        let error = SyntaxError::new(self.current.span(), "a splice takes no width");
+        let [align, width] =
+            [1, 2].map(|ahead| self.tokens[(self.at + ahead).min(self.tokens.len() - 1)]);
+        let pad = match align.kind {
+            Kind::Lt => "pad_end",
+            Kind::Gt => "pad_start",
+            _ => return error.help("pad its text with `pad_end` or `pad_start`"),
         };
-        self.bump();
-        let columns = self.expect(Kind::Number, "a numeral for the width")?;
-        Ok(Width {
-            align,
-            columns: numeral(columns),
-        })
+        let written = self.tree[value].span.text(self.source);
+        let width = if width.kind == Kind::Number {
+            width.text(self.source)
+        } else {
+            "n"
+        };
+        error.help(format!(
+            "pad its text outside the string: `\"${{{written}}}\".{pad}({width})`"
+        ))
     }
 
     fn list(&mut self) -> Parsed<ExprId> {
