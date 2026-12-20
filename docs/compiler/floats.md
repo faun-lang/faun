@@ -15,8 +15,8 @@ alignment drops, and rounds once.
 
 Barb recognizes `add`, `sub`, `mul`, `div`, `sqrt` and `fma` at each
 float's type, and `F64.product_error`, by a fingerprint of their code, checked against a table that
-`just bless` writes. `round_of_nat` below `2^52` (`2^23` for `F32`) is recognized
-too. x86-64, AArch64 and wasm32 emit the machine's instruction for a
+`just bless` writes. `round_of_nat` below `2^64` (`2^32` for `F32`) is written
+with them, so it needs no entry. x86-64, AArch64 and wasm32 emit the machine's instruction for a
 recognized call, and constant folding uses the compiler's host arithmetic.
 ARMv6-M and the 6502 run the definitions, as does every unrecognized
 operation: `of_decimal`, the other conversions and the text. Each of those
