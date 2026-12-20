@@ -14,7 +14,6 @@ package {
 import random {Pcg32}
 import std.host {Host, EntropyError}
 
-main! : Host => []
 main!(host) -> (
   status = dealt!(host, Pcg32.from_entropy!(host.entropy))
   host.exit!(status)

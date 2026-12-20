@@ -2,8 +2,6 @@
 # list of tagged values, an eighth of them replaced by another event.
 package {}
 
-import std.host {Host}
-
 letter : (Nat, Nat) -> U8
 letter(seed, at) -> 'a' + U8.wrap((seed * 31 + at * 17) % 26)
 
@@ -35,7 +33,6 @@ weight(Message({from, text})) -> from + text.len() + text.to_utf8().first().ok_o
 mixed : (List(Event), Nat) -> Nat
 mixed(events, sum) -> events.fold(sum, |sum, event| (sum * 31 + weight(event)) % 65521)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

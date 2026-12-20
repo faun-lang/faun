@@ -1,10 +1,10 @@
 error: mismatched types
- --> a_block_ending_in_a_binding_answers_nothing.fn:6:3
+ --> a_block_ending_in_a_binding_answers_nothing.fn:4:3
   |
-3 | next : Nat -> Nat
+1 | next : Nat -> Nat
   |               --- expected because of this return type
 ...
-6 |   y = x + 1
+4 |   y = x + 1
   |   ^^^^^^^^^ expected `Nat`, found `{}`
   |
   = note: a block ending in a binding or an early-return line returns `{}`

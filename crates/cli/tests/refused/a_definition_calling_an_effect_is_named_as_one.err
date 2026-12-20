@@ -1,7 +1,7 @@
 error: `greet` cannot call the effect `println!`
- --> a_definition_calling_an_effect_is_named_as_one.fn:3:16
+ --> a_definition_calling_an_effect_is_named_as_one.fn:1:16
   |
-3 | greet(host) -> host.println!("hi")
+1 | greet(host) -> host.println!("hi")
   |                ^^^^^^^^^^^^^^^^^^^
   |
   = note: `greet` is pure, since its name does not end in `!`

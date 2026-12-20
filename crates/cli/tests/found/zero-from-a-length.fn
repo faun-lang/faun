@@ -2,13 +2,10 @@
 # 6502, and a list of one such number as an empty list.
 package {}
 
-import std.host {Host}
-
 nothing : (Nat, Bool) -> Nat
 nothing(0, _) -> 0
 nothing(_, _) -> 0
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

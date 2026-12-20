@@ -1,7 +1,7 @@
 error: `==limit` cannot compare the whole value
- --> equal_to_a_name_compares_a_part.fn:4:21
+ --> equal_to_a_name_compares_a_part.fn:2:21
   |
-4 | f(n, limit) -> n is ==limit
+2 | f(n, limit) -> n is ==limit
   |                     ^^^^^^^
   |
   = note: a pattern's `==` compares one part of the value

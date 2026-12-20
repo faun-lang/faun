@@ -168,7 +168,6 @@ fn phases(sum: &str) -> support::Called {
             count_wide(Stop) -> 0
             count_wide(Wide(_, _, _, left, right)) -> 1 + count_wide(left) + count_wide(right)
 
-            main! : Host => []
             main!(host) -> (
               host.println!(\"${{{sum}}}\")
               host.exit!(0)

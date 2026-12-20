@@ -44,7 +44,6 @@ fn preserves_values_across_list_layouts() {
         let text = format!(
             "import std.host {{Host}}
 
-             main! : Host => []
              main!(host) -> (
                args = host.args!()
                n = args.len() % 4
@@ -122,7 +121,6 @@ fn preserves_effect_order_in_recursive_walks() {
            Ok(total)
          )
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            tried = counted!(host.stdout, args.len())
@@ -144,10 +142,7 @@ fn preserves_effect_order_in_recursive_walks() {
 #[test]
 fn reads_optional_greeting_argument() {
     let program = read(
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            args = host.args!()
            name = Str.from_utf8(args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            host.println!(\"Hello, ${name}!\")
@@ -177,10 +172,7 @@ fn reads_wall_clock_epoch_seconds() {
         return;
     }
     let program = read(
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            now = host.wall_clock.now!()
            host.println!(\"${now.to_unix_nanos() / 1000000000}\")
            host.exit!(0)
@@ -212,10 +204,7 @@ fn reads_wall_clock_epoch_seconds() {
 #[test]
 fn keeps_argument_strings_distinct_from_number_lists() {
     let program = read(
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            args = host.args!()
            name = Str.from_utf8(args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            args = host.args!()
@@ -279,7 +268,6 @@ fn builds_recursive_lists_in_constant_stack() {
            (last, [total, *totals])
          )
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            xs = List.range({length} + args.len() - 1)
@@ -383,7 +371,6 @@ fn runs_nested_walks_in_constant_stack() {
          skip_innermost([*stack, node], total) if node % 8 == 4 then skip_innermost(stack, total)
          skip_innermost([*stack, _], total) -> skip_innermost(stack, total + 1)
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            count = {rounds} + args.len() - 1
@@ -429,7 +416,6 @@ fn preserves_sums_across_loop_specialization_threshold() {
            below(i + 1, n, total + i * 7919 % 251)
          )
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = {base} + args.len()
@@ -549,7 +535,6 @@ fn indexes_mapped_ranges_and_checks_bounds() {
 
              {}
 
-             main! : Host => []
              main!(host) -> (
                args = host.args!()
                n = 3 + args.len()

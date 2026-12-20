@@ -1,15 +1,12 @@
 # The multiples of 3 or 5 below `n`, added up: a clause for each case.
 package {}
 
-import std.host {Host}
-
 total : (Nat, Nat, Nat) -> Nat
 total(i, n, sum)
   if i >= n then sum
   if i % 3 == 0 | i % 5 == 0 then total(i + 1, n, sum + i)
   else total(i + 1, n, sum)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

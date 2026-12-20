@@ -4,7 +4,7 @@
 # while they hold them; the one that opened them closes both, on every way
 # it continues, before it asks `?` of anything.
 
-import std.host {Host, Files, File, Stdout, IoError, Mode.*}
+import std.host {Files, File, Stdout, IoError, Mode.*}
 
 trickle! : (File, File) => Result(Nat, IoError)
 trickle!(source, target) -> trickled!(source, target, 0)
@@ -40,7 +40,6 @@ made!(Ok(target), source, output) -> (
   Ok(0)
 )
 
-main! : Host => []
 main!(host) -> (
   copied = copy!(host.files, host.stdout)
   host.exit!(U8.wrap(copied.ok_or(1)))

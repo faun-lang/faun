@@ -1,9 +1,6 @@
-import std.host {Host}
-
 count : List(Nat) -> Nat
 count(xs) -> xs.len()
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = count(args)

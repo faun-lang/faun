@@ -10,7 +10,6 @@ package {
   }
 }
 
-import std.host {Host}
 import gzip {members, Member}
 
 usage : Str
@@ -32,7 +31,6 @@ text(Ok(bytes)) -> Str.from_utf8(bytes) is (
 )
 text(Err(Missing)) -> "-"
 
-main! : Host => []
 main!(host) -> (
   list = host.args!().drop(1).map(|arg| Str.from_utf8(arg).ok_or("")) is (
     [] then False

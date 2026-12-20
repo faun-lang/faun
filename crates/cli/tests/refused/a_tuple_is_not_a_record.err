@@ -1,10 +1,10 @@
 error: mismatched types
- --> a_tuple_is_not_a_record.fn:9:39
+ --> a_tuple_is_not_a_record.fn:6:39
   |
-5 | bad : {x: Nat} -> Nat
+3 | bad : {x: Nat} -> Nat
   | --------------------- function defined here
 ...
-9 | main!(host) -> host.exit!(U8.wrap(bad(pair)))
+6 | main!(host) -> host.exit!(U8.wrap(bad(pair)))
   |                                   --- ^^^^ expected one type, found another
   |                                   |
   |                                   this function needs another type

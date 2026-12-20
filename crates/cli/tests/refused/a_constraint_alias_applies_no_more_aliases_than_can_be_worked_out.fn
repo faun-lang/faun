@@ -1,5 +1,3 @@
-import std.host {Host}
-
 # Each alias asks its last twice over, at two variables, so it would
 # require a member for each of 2^16 of them.
 C0(a) = where a.zero : a
@@ -20,5 +18,4 @@ C14(a) = where C13(a) & C13(b) & a.m14 : b
 C15(a) = where C14(a) & C14(b) & a.m15 : b
 C16(a) = where C15(a) & C15(b) & a.m16 : b
 
-main! : Host => []
 main!(host) -> host.exit!(0)

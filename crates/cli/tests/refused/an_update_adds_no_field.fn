@@ -1,4 +1,1 @@
-import std.host {Host}
-
-main! : Host => []
 main!(host) -> host.exit!(U8.wrap({extra: 1, *{age: 3}}.age))

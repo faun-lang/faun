@@ -1,4 +1,4 @@
-import std.host {Host, File}
+import std.host {File}
 
 # An `A` holds a file and a `B`, which may hold an `A`: dropping the `B`
 # made of one drops its file.
@@ -11,5 +11,4 @@ leak(a) -> (
   0
 )
 
-main! : Host => []
 main!(host) -> host.exit!(0)

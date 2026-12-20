@@ -1,7 +1,7 @@
 error: `map` cannot take a lambda that uses the effect `println!`
- --> a_lambda_using_an_effect_goes_only_to_a_parameter_named_with_a_bang.fn:5:28
+ --> a_lambda_using_an_effect_goes_only_to_a_parameter_named_with_a_bang.fn:2:28
   |
-5 |   printed = ["a", "b"].map(|line| host.println!(line))
+2 |   printed = ["a", "b"].map(|line| host.println!(line))
   |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: only a parameter whose type has `=>` takes an effect

@@ -244,11 +244,12 @@ impl Checker<'_> {
             _ => error,
         };
         let error = self.explain(error, module, Cause::Join(join), None);
-        if !matches!(kind, JoinKind::Value(_) | JoinKind::Returns(Some(_))) {
+        let written = matches!(kind, JoinKind::Value(_) | JoinKind::Returns(Some(_)));
+        if !written && !matches!(kind, JoinKind::Returns(None)) {
             return error;
         }
         // A value with a parameter's `*` cannot be a written result.
-        let error = if matches!(reason, Mismatch::Reason(OTHER_REST | NO_REST)) {
+        let error = if written && matches!(reason, Mismatch::Reason(OTHER_REST | NO_REST)) {
             let row = if rests_tags(self.env.infer.resolve(ty)) {
                 "row"
             } else {

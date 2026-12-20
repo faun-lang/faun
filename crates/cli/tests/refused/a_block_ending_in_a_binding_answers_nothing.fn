@@ -1,10 +1,7 @@
-import std.host {Host}
-
 next : Nat -> Nat
 next(n) -> (
   x = n
   y = x + 1
 )
 
-main! : Host => []
 main!(host) -> host.exit!(0)

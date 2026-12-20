@@ -3,8 +3,6 @@
 # byte at a time and reversed where it ends, and so is the list of words.
 package {}
 
-import std.host {Host}
-
 lettered : (List(U8), Nat, Nat) -> List(U8)
 lettered(text, _, 0) -> text.append(' ')
 lettered(text, seed, left) -> lettered(text.append('a' + U8.wrap(seed % 26)), seed * 7 + 3, left - 1)
@@ -19,7 +17,6 @@ pieces([byte, *rest], piece, done) ->
   if byte == ' ' then pieces(rest, [], [piece.reverse(), *done])
   else pieces(rest, [byte, *piece], done)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

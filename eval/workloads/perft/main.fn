@@ -8,7 +8,6 @@ package {
   }
 }
 
-import std.host {Host}
 import chess {Position, perft}
 
 # Peter McKenzie's Kiwipete, a position with castling, en passant, pins
@@ -26,7 +25,6 @@ counts(depth) -> (
 expect counts(1) == "start 20\nkiwipete 48"
 expect counts(2) == "start 400\nkiwipete 2039"
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   depth = Nat.from_utf8(args.get(1).ok_or([])).ok_or(2)

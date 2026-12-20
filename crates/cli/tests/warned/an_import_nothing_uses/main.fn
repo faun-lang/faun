@@ -1,5 +1,4 @@
 import std.combinatorics
-import std.host {Host}
 import shapes {Color.*, Shape, Size.*, area, perimeter, side: edge}
 import boxes {Box}
 import checks
@@ -13,7 +12,6 @@ lids = [].map(|box| Box.lid(box)).sum()
 is_large : Nat -> Bool
 is_large(n) -> (if n > 9 then Large else Small) is Large
 
-main! : Host => []
 main!(host) -> (
   perimeter = lids
   host.exit!(if is_large(perimeter) then 1 else 0)

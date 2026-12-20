@@ -1,7 +1,7 @@
 error: `Nat` has no method `to_str`
- --> to_str_is_inspect_or_a_splice.fn:4:13
+ --> to_str_is_inspect_or_a_splice.fn:2:13
   |
-4 | label(n) -> n.to_str()
+2 | label(n) -> n.to_str()
   |             ^^^^^^^^^^
   |
   = note: `inspect` writes a value as source does, a `Str` in quotes

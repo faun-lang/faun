@@ -1,7 +1,6 @@
 # A type whose constructors carry nothing is a tag: `Bool` is held as which
 # one it is, and matching one asks which.
 
-import std.host {Host}
 import std {Succ}
 
 is_zero : Nat -> Bool
@@ -12,7 +11,6 @@ down : Nat -> Nat
 down(0) -> 0
 down(Succ(k)) -> k
 
-main! : Host => []
 main!(host) -> (
   wrote = host.stdout.write!([])
   n = wrote.ok_or(0) + 1

@@ -1,5 +1,3 @@
-import std.host {Host}
-
 # An `if` on a line of its own continues with nothing only where each branch
 # returns `{}`; here one returns a number, which nothing keeps.
 next : Nat -> Nat
@@ -9,5 +7,4 @@ next(n) -> (
   x
 )
 
-main! : Host => []
 main!(host) -> host.exit!(0)

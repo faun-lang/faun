@@ -1,8 +1,5 @@
-import std.host {Host}
-
 small : Nat -> Bool
 small(_..-1) -> True
 small(_) -> False
 
-main! : Host => []
 main!(host) -> host.exit!(0)

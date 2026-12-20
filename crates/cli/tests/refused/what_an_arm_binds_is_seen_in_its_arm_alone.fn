@@ -1,5 +1,3 @@
-import std.host {Host}
-
 f : Result(Nat, [Gone]) -> Nat
 f(r) -> (
   base = r is (
@@ -9,5 +7,4 @@ f(r) -> (
   base + v
 )
 
-main! : Host => []
 main!(host) -> host.exit!(0)

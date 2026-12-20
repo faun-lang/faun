@@ -13,7 +13,6 @@ package {
   }
 }
 
-import std.host {Host}
 import crc {crc32}
 import png {Image, Color, encode, decode}
 
@@ -68,7 +67,6 @@ expect hex(0xcbf43926) == "cbf43926"
 expect square(3, Rgba, rgba) == "3x3 crc32 4b02b604 matches"
 expect square(3, Grey, grey) == "3x3 crc32 2bddc531 matches"
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   size = Nat.from_utf8(args.get(1).ok_or([])).ok_or(64)
