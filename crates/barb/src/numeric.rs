@@ -41,7 +41,7 @@ pub(super) struct Numeric {
     pub text_lengths: bool,
     pub external_records: Vec<Option<ConstructorBounds>>,
     pub growth: Vec<Option<super::ranges::growth::Growth>>,
-    pub reductions: Vec<Option<super::ranges::sums::Reduction>>,
+    pub reductions: Vec<Vec<super::ranges::sums::Reduction>>,
     /// The limit applies if length arithmetic fits in the target word.
     pub pushed: Option<Bounds>,
     /// The solver indexes its findings by Barb term.
