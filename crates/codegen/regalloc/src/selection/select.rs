@@ -712,6 +712,7 @@ impl<M: Machine> Selector<'_, M> {
     }
 
     fn finish(mut self) -> Result<Selection<M>, String> {
+        self.draft.constants_right();
         M::drafted(&mut self);
         self.draft.thread();
         self.draft.rematerialize();

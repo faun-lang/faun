@@ -1185,4 +1185,61 @@ mod tests {
         assert_eq!(inst.opcode.scratch(), RegSet::EMPTY);
         assert_eq!(inst.opcode.clobbers(), RegSet::EMPTY);
     }
+
+    /// A function of four words returning `op` of a constant and each, the
+    /// constant on the left, written once for all four where `shared`.
+    fn with_constants(op: Binary, shared: bool) -> Program {
+        let (mut program, main) = Program::new("main");
+        let word = Class::Word;
+        let mix = program.declare("mix", &[word, word, word, word], &[word]);
+        program.define(mix, |b, params| {
+            let one = b.constant(word, 1);
+            let results: Vec<_> = params
+                .iter()
+                .map(|&param| {
+                    let constant = if shared { one } else { b.constant(word, 1) };
+                    b.binary(op, constant, param)
+                })
+                .collect();
+            let total = results
+                .into_iter()
+                .reduce(|total, value| b.binary(Binary::Xor, total, value))
+                .unwrap();
+            b.ret(&[total]);
+        });
+        program.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+        program
+    }
+
+    #[test]
+    fn a_commutative_instruction_reads_its_constant_on_the_right() {
+        for (op, opcode, constant_at) in [
+            (Binary::Add, Opcode::Add, 1),
+            (Binary::Mul, Opcode::Multiply, 1),
+            (Binary::Sub, Opcode::Subtract, 0),
+        ] {
+            let selected = select_plain(&with_constants(op, false)).unwrap();
+            let constants: Vec<_> = selected
+                .instructions
+                .iter()
+                .filter(|inst| inst.opcode == Opcode::Constant)
+                .filter_map(|inst| inst.result)
+                .collect();
+            let reading: Vec<_> = selected
+                .instructions
+                .iter()
+                .filter(|inst| inst.opcode == opcode)
+                .map(|inst| &selected.operands[inst.operands.range()])
+                .collect();
+            assert_eq!(reading.len(), 4);
+            assert!(
+                reading
+                    .iter()
+                    .all(|operands| constants.contains(&operands[constant_at]))
+            );
+        }
+    }
 }
