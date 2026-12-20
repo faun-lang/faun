@@ -175,3 +175,151 @@ answer = pick(3)
         1
     );
 }
+
+/// The decision for `name`, compiled from `source` with `answer` as the
+/// entry.
+fn decision_of(source: &str, name: &str) -> Decision {
+    use crate::specialize::Instance;
+
+    let files = crate::scratch::Scratch::new("decisions");
+    let entry = files.write("main.fn", source);
+    let checked = crate::checked_for_test(&entry);
+    let answer = checked
+        .program
+        .functions
+        .iter()
+        .find(|function| checked.cx.symbols.text(function.name).ends_with("$$answer"))
+        .unwrap();
+    let specialized =
+        crate::specialize::monomorphize_from_entry(&checked.program, &checked.cx, answer).unwrap();
+    let first_order = crate::callbacks::lower(specialized).unwrap();
+    let compiled = compile(first_order, &checked.cx).unwrap();
+    let suffix = format!("$${name}");
+    let function = compiled
+        .functions
+        .into_iter()
+        .find(|f| {
+            matches!(f.key.instance, Instance::Written)
+                && checked.cx.symbols.text(f.key.name).ends_with(&suffix)
+        })
+        .unwrap();
+    let Definition::Body(decision) = function.definition else {
+        panic!("expected a body")
+    };
+    *decision
+}
+
+/// The decision taken where `decision` matches a `Cons`, and the head and
+/// tail it binds.
+fn cons_arm(decision: &Decision) -> (&Decision, Value, Value) {
+    let Decision::Match { arms, .. } = decision else {
+        panic!("expected a match on the list, found {decision:?}")
+    };
+    let arm = arms
+        .iter()
+        .find(|arm| arm.fields.len() == 2)
+        .expect("a `Cons` arm");
+    (&arm.decision, arm.fields[0], arm.fields[1])
+}
+
+/// The numeral a word in `subject` is tested against first, past the
+/// match taking the word's natural out.
+fn tested_word(
+    decision: &Decision,
+    subject: Value,
+) -> (&num_bigint::BigUint, &Decision, &Decision) {
+    let Decision::Match {
+        subject: matched,
+        arms,
+        ..
+    } = decision
+    else {
+        panic!("expected a match on the word, found {decision:?}")
+    };
+    assert_eq!(*matched, subject, "the word is taken apart first");
+    let [arm] = arms.as_slice() else {
+        panic!("a word has one constructor")
+    };
+    let Decision::Numeral {
+        subject: natural,
+        number,
+        equal,
+        otherwise,
+    } = arm.decision.as_ref()
+    else {
+        panic!("expected a numeral test, found {:?}", arm.decision)
+    };
+    assert_eq!(*natural, arm.fields[0]);
+    (number, equal, otherwise)
+}
+
+#[test]
+fn a_list_head_numeral_is_tested_before_the_cells_after_it() {
+    let decision = decision_of(
+        "has_hot : List(U8) -> Bool
+has_hot(['h', 'o', 't', ',', *_]) -> True
+has_hot([_, *rest]) -> has_hot(rest)
+has_hot([]) -> False
+
+answer : Bool
+answer = has_hot([])
+",
+        "has_hot",
+    );
+    let (after_head, head, tail) = cons_arm(&decision);
+    let (number, equal, otherwise) = tested_word(after_head, head);
+    assert_eq!(*number, 104u32.into());
+    // A head other than `h` goes on to the tail without matching it.
+    assert!(matches!(otherwise, Decision::Body { .. }));
+    let Decision::Match { subject, .. } = equal else {
+        panic!("expected the tail to be matched once the head is `h`")
+    };
+    assert_eq!(*subject, tail);
+    let (after_second, second, _) = cons_arm(equal);
+    let (number, _, otherwise) = tested_word(after_second, second);
+    assert_eq!(*number, 111u32.into());
+    assert!(matches!(otherwise, Decision::Body { .. }));
+}
+
+#[test]
+fn a_bound_head_leaves_the_tail_matched_first() {
+    let decision = decision_of(
+        "second_is_a : List(U8) -> Bool
+second_is_a([_, 'a', *_]) -> True
+second_is_a(_) -> False
+
+answer : Bool
+answer = second_is_a([])
+",
+        "second_is_a",
+    );
+    let (after_head, _, tail) = cons_arm(&decision);
+    let Decision::Match { subject, .. } = after_head else {
+        panic!("expected the tail to be matched, found {after_head:?}")
+    };
+    assert_eq!(*subject, tail);
+}
+
+#[test]
+fn a_matched_numeral_drops_rows_with_another() {
+    let decision = decision_of(
+        "keyword : List(U8) -> Nat
+keyword(['n', *_]) -> 1
+keyword(['t', *_]) -> 2
+keyword(_) -> 3
+
+answer : Nat
+answer = keyword([])
+",
+        "keyword",
+    );
+    let (after_head, head, _) = cons_arm(&decision);
+    let (number, equal, otherwise) = tested_word(after_head, head);
+    assert_eq!(*number, 110u32.into());
+    // Where the head is `n` it is not `t`, so `t` is not tested again.
+    assert!(matches!(equal, Decision::Body { .. }));
+    let Decision::Numeral { number, .. } = otherwise else {
+        panic!("expected `t` to be tested where `n` failed, found {otherwise:?}")
+    };
+    assert_eq!(*number, 116u32.into());
+}

@@ -144,10 +144,12 @@ impl Target for Mos6502Sim65 {
     }
 }
 
-/// The 6502 has no instruction that multiplies or divides.
+/// The 6502 has no instruction that multiplies or divides, joins two bytes
+/// only by moving them, and reads a word at any byte.
 fn tuning() -> Tuning {
     Tuning {
         software_division: true,
+        joined_reads: 16,
         ..Tuning::default()
     }
 }

@@ -8,7 +8,7 @@ use super::facts::Recognised;
 use super::program::FunctionBody;
 use super::{
     Arm, Atom, Body, ConstId, ConstantView, CtorId, Expr, ExprId, FnId, Local, Operation, Program,
-    SequenceOperation, TypeId, TypeShape, type_shape, walk,
+    Range, SequenceOperation, TypeId, TypeShape, type_shape, walk,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +127,7 @@ fn redirect_calls(
         let arity = split.params(id).len();
         let known = known_arguments(split, body, arity);
         let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
-        let mut edit = |program: &mut Program, _: &mut Scope, from: ExprId, expr: Expr| {
+        let mut edit = |program: &mut Program, scope: &mut Scope, from: ExprId, expr: Expr| {
             let Expr::Call(callee, args) = expr else {
                 return expr;
             };
@@ -138,12 +138,8 @@ fn redirect_calls(
                 .iter()
                 .find(|(call, _)| *call == from)
                 .map(|(_, known)| known.as_slice());
-            match dispatch_check(program, walk, known_args, walk.most) {
-                DispatchCheck::Unknown => Expr::Call(walk.dispatch, args),
-                DispatchCheck::Fits => Expr::Call(walk.copy, args),
-                DispatchCheck::Outside if walk.fails.is_some() => Expr::Call(walk.dispatch, args),
-                DispatchCheck::Outside => expr,
-            }
+            let check = dispatch_check(program, walk, known_args, walk.most);
+            redirected(program, scope, walk, check, args).unwrap_or(expr)
         };
         bodies.push(FunctionBody::new(
             id,
@@ -151,6 +147,29 @@ fn redirect_calls(
         ));
     }
     bodies
+}
+
+/// What a call of `walk` with `args` becomes, where it changes.
+fn redirected(
+    program: &mut Program,
+    scope: &mut Scope,
+    walk: &Walk,
+    check: DispatchCheck,
+    args: Range,
+) -> Option<Expr> {
+    Some(match check {
+        // Tested where it is called, a count that stops the program past
+        // the test is known to fit after the call as well.
+        DispatchCheck::Unknown if walk.fails.is_some() => {
+            let args = program.atoms(args).to_vec();
+            let tests: Vec<&Test> = walk.tests.iter().collect();
+            build_dispatch(program, scope, walk, &tests, &args)
+        }
+        DispatchCheck::Unknown => Expr::Call(walk.dispatch, args),
+        DispatchCheck::Fits => Expr::Call(walk.copy, args),
+        DispatchCheck::Outside if walk.fails.is_some() => Expr::Call(walk.dispatch, args),
+        DispatchCheck::Outside => return None,
+    })
 }
 
 fn copied(split: &mut Program, walk: &Walk) -> FunctionBody {
@@ -217,6 +236,7 @@ struct Test {
     bound: ConstId,
 }
 
+#[derive(Clone, Copy)]
 enum DispatchCheck {
     Fits,
     Outside,
@@ -365,13 +385,23 @@ fn less_than(
 enum Role {
     Kept,
     Down,
-    Up,
+    Up(Stride),
+}
+
+/// What a count stepped up is stepped by.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stride {
+    Constant,
+    /// The kept parameter at this position.
+    Kept(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RecursiveArgument {
     Local(usize),
     Step(usize),
+    /// The sum of two parameters.
+    StepBy(usize, usize),
     Other,
 }
 
@@ -407,7 +437,7 @@ fn guarded(
     let down = counted_down(program, id, body, &calls);
     let roles = roles(program, id, down, &calls);
     let function = FunctionBody::new(id, body);
-    let fallback = if roles.contains(&Some(Role::Up)) {
+    let fallback = if roles.iter().any(|role| matches!(role, Some(Role::Up(_)))) {
         Fallback::Original
     } else if counts_a_growing_list(program, recognised, function, down, &calls) {
         Fallback::OutOfMemory
@@ -428,8 +458,13 @@ fn guarded_positions(
     down: Option<usize>,
     roles: &[Option<Role>],
 ) -> Option<Vec<usize>> {
+    // A count stepped by a kept parameter is bounded only with its step.
     let mut guarded: Vec<usize> = (0..roles.len())
-        .filter(|&at| matches!(roles[at], Some(Role::Up | Role::Down)))
+        .flat_map(|at| match roles[at] {
+            Some(Role::Down | Role::Up(Stride::Constant)) => vec![at],
+            Some(Role::Up(Stride::Kept(by))) => vec![at, by],
+            Some(Role::Kept) | None => vec![],
+        })
         .collect();
     if down.is_none() {
         let kept = compared(program, recognised, body, roles.len(), roles);
@@ -437,9 +472,9 @@ fn guarded_positions(
             return None;
         }
         guarded.extend(kept);
-        guarded.sort_unstable();
-        guarded.dedup();
     }
+    guarded.sort_unstable();
+    guarded.dedup();
     Some(guarded)
 }
 
@@ -574,27 +609,55 @@ fn roles(
     calls: &[Vec<RecursiveArgument>],
 ) -> Vec<Option<Role>> {
     let params = program.params(id);
+    let natural = |at: usize| matches!(type_shape(program, params[at]), TypeShape::Natural { .. });
+    // A sum can add a field a match bound, which is past the parameters.
+    let kept = |at: usize| {
+        at < params.len()
+            && natural(at)
+            && down != Some(at)
+            && calls
+                .iter()
+                .all(|call| call[at] == RecursiveArgument::Local(at))
+    };
     (0..params.len())
         .map(|at| {
-            if !matches!(type_shape(program, params[at]), TypeShape::Natural { .. }) {
+            if !natural(at) {
                 None
             } else if down == Some(at) {
                 Some(Role::Down)
-            } else if calls
-                .iter()
-                .all(|call| call[at] == RecursiveArgument::Local(at))
-            {
+            } else if kept(at) {
                 Some(Role::Kept)
-            } else if calls
-                .iter()
-                .all(|call| call[at] == RecursiveArgument::Step(at))
-            {
-                Some(Role::Up)
             } else {
-                None
+                stepped_up(calls, at, kept).map(Role::Up)
             }
         })
         .collect()
+}
+
+/// How every recursive call steps parameter `at` up: by a constant, or by
+/// the one parameter it adds that each call passes on unchanged.
+fn stepped_up(
+    calls: &[Vec<RecursiveArgument>],
+    at: usize,
+    kept: impl Fn(usize) -> bool,
+) -> Option<Stride> {
+    if calls
+        .iter()
+        .all(|call| call[at] == RecursiveArgument::Step(at))
+    {
+        return Some(Stride::Constant);
+    }
+    let by = calls.iter().map(|call| match call[at] {
+        RecursiveArgument::StepBy(from, by) if from == at && kept(by) => Some(by),
+        RecursiveArgument::StepBy(by, from) if from == at && kept(by) => Some(by),
+        _ => None,
+    });
+    let mut by = by.collect::<Option<Vec<usize>>>()?;
+    by.dedup();
+    match by.as_slice() {
+        &[by] => Some(Stride::Kept(by)),
+        _ => None,
+    }
 }
 
 fn argument_source(
@@ -622,6 +685,10 @@ fn argument_source(
     match *program.atoms(args) {
         [a, b] if constant(b) => param(a).map_or(RecursiveArgument::Other, RecursiveArgument::Step),
         [a, b] if constant(a) => param(b).map_or(RecursiveArgument::Other, RecursiveArgument::Step),
+        [a, b] => match (param(a), param(b)) {
+            (Some(a), Some(b)) => RecursiveArgument::StepBy(a, b),
+            _ => RecursiveArgument::Other,
+        },
         _ => RecursiveArgument::Other,
     }
 }
@@ -652,8 +719,8 @@ fn compared(
             continue;
         }
         match (roles[a], roles[b]) {
-            (Some(Role::Up), Some(Role::Kept)) => kept.push(b),
-            (Some(Role::Kept), Some(Role::Up)) => kept.push(a),
+            (Some(Role::Up(_)), Some(Role::Kept)) => kept.push(b),
+            (Some(Role::Kept), Some(Role::Up(_))) => kept.push(a),
             _ => {}
         }
     }
@@ -787,6 +854,95 @@ mod tests {
         );
     }
 
+    /// `stride(j, p, max, total)`: the sum of `j`, `j + p` and on while at
+    /// most `max`, with `p` stepped by one on each call where it `grows`.
+    fn strided(grows: bool) -> (Program, FnId) {
+        let mut lib = Library::new();
+        let (nat, one) = (lib.nat, lib.number(1));
+        let p = &mut lib.program;
+        let stride = p.declare("stride", &[nat, nat, nat, nat], nat);
+        p.define(stride, |b, args| {
+            let [j, step, most, total] = [args[0], args[1], args[2], args[3]];
+            let past = b.call(lib.less_than, &[most, j]);
+            b.match_(past, lib.bool_, |b, ctor, _| {
+                if ctor == lib.true_ {
+                    return total;
+                }
+                let next = b.call(lib.add, &[j, step]);
+                let wider = if grows {
+                    let one = b.known(one);
+                    b.call(lib.add, &[step, one])
+                } else {
+                    step
+                };
+                let total = b.call(lib.add, &[total, j]);
+                b.call(stride, &[next, wider, most, total])
+            })
+        });
+        let caller = p.declare("caller", &[nat, nat, nat], nat);
+        p.define(caller, |b, args| {
+            b.call(stride, &[args[0], args[1], args[2], args[0]])
+        });
+        let entry = enter(p, &[caller]);
+        p.set_entry(entry);
+        validate(p).expect("a valid program");
+        (lib.program, caller)
+    }
+
+    #[test]
+    fn splits_walk_stepped_by_kept_parameter() {
+        let options = super::Counted {
+            most: 1000,
+            longest: None,
+            sequences: super::CountedSequences::Rewrite,
+        };
+        let (program, caller) = strided(false);
+        let split = counted(&program, options).expect("a walk stepped by its stride to split");
+        validate(&split).expect("a valid split program");
+        assert_eq!(called(&split, caller), ["stride.counted.asked"]);
+        let copy = (0..split.functions().len())
+            .map(FnId::at)
+            .find(|&id| split.name(split.function(id).name) == "stride.counted")
+            .expect("the copy");
+        let counted_up = split.analyze().parameter_bounds(copy)[0]
+            .high
+            .expect("a bound on the copy's position");
+        assert!(counted_up <= 2 * 1000, "{counted_up}");
+        let (program, _) = strided(true);
+        assert!(counted(&program, options).is_none(), "a stride that grows");
+    }
+
+    /// `sums(total, n)`: `total` stepped by the field of `n` a match binds,
+    /// past the parameters, which is no stride the walk passes on.
+    #[test]
+    fn steps_by_no_field_of_a_match() {
+        let mut lib = Library::new();
+        let nat = lib.nat;
+        let p = &mut lib.program;
+        let sums = p.declare("sums", &[nat, nat], nat);
+        p.define(sums, |b, args| {
+            b.match_(args[1], nat, |b, ctor, fields| {
+                if ctor == lib.zero {
+                    return args[0];
+                }
+                let total = b.call(lib.add, &[args[0], fields[0]]);
+                b.call(sums, &[total, fields[0]])
+            })
+        });
+        let entry = enter(p, &[sums]);
+        p.set_entry(entry);
+        validate(p).expect("a valid program");
+        let split = counted(
+            &lib.program,
+            super::Counted {
+                most: 1000,
+                longest: None,
+                sequences: super::CountedSequences::Rewrite,
+            },
+        );
+        assert!(split.is_none());
+    }
+
     #[test]
     #[expect(
         clippy::too_many_lines,
@@ -842,7 +998,12 @@ mod tests {
             },
         )
         .expect("a counted walk to split");
-        assert_eq!(called(&split, callers[0]), ["repeat.counted.asked"]);
+        // The caller tests the count itself, so what follows the call
+        // knows that it fits.
+        assert_eq!(
+            called(&split, callers[0]),
+            ["less_than", "faun.too_long", "repeat.counted"]
+        );
         assert_eq!(called(&split, callers[1]), ["placed"]);
     }
 }

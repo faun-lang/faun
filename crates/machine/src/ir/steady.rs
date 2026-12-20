@@ -19,8 +19,10 @@
 //! itself or what started it. A tag or an unused field of a sum may be the
 //! same constant written afresh on each edge. Removing one parameter can
 //! expose another, so repeat until nothing changes. A parameter with no readers
-//! can also go, even if its value changes. Its incoming computations stay
-//! in place until pruning decides which ones are safe to remove.
+//! can also go, even if its value changes, and so can one read only by the
+//! arithmetic making its next value, as a count left behind once a loop
+//! tests an index instead. Its incoming computations stay in place until
+//! pruning decides which ones are safe to remove.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -91,7 +93,7 @@ impl Found {
             .iter()
             .map(|entry| continues(source, entry.body))
             .collect();
-        let reads = source.use_counts();
+        let reads = Reads::of(source);
         while loops
             .iter()
             .zip(&rounds)
@@ -118,7 +120,7 @@ impl Found {
         source: &Program,
         entry: &LoopEntry,
         rounds: &[Vec<ValueId>],
-        reads: &[usize],
+        reads: &Reads,
     ) -> bool {
         let params = source.values(source.region(entry.body).params);
         let mut changed = false;
@@ -136,7 +138,7 @@ impl Found {
                         && source.class(start) == source.class(passed)
                         && constant == source.constant_value(passed))
             });
-            if steady || reads[param.index()] == 0 {
+            if steady || reads.only_by_itself(param, at, rounds) {
                 self.same[param.index()] = Some(start);
                 self.dropped
                     .entry(entry.body)
@@ -146,6 +148,81 @@ impl Found {
         }
         changed
     }
+}
+
+/// Who reads each value: how many times, and for a value an arithmetic
+/// step makes, the operands of that step.
+struct Reads {
+    counts: Vec<usize>,
+    steps: Vec<Option<[ValueId; 2]>>,
+}
+
+impl Reads {
+    fn of(source: &Program) -> Self {
+        Self {
+            counts: source.use_counts(),
+            steps: steps(source),
+        }
+    }
+
+    /// Whether nothing reads `param`, the parameter at `at`, but what makes
+    /// its own next value, which only its own place of each round reads: a
+    /// count down nothing tests, say. Nothing else needs it to iterate.
+    fn only_by_itself(&self, param: ValueId, at: usize, rounds: &[Vec<ValueId>]) -> bool {
+        if self.counts[param.index()] == 0 {
+            return true;
+        }
+        let Some(stepped) = self.steps_of(param, at, rounds) else {
+            return false;
+        };
+        // How many times each round passes `value`, in its own place and in all.
+        let passed = |value: ValueId, own: bool| -> usize {
+            rounds
+                .iter()
+                .flat_map(|values| values.iter().enumerate())
+                .filter(|&(place, &passed)| passed == value && (!own || place == at))
+                .count()
+        };
+        let reading: usize = stepped
+            .iter()
+            .filter_map(|&step| self.steps[step.index()])
+            .map(|operands| operands.iter().filter(|&&operand| operand == param).count())
+            .sum();
+        stepped.iter().all(|&step| {
+            self.counts[step.index()] == passed(step, true)
+                && passed(step, true) == passed(step, false)
+        }) && self.counts[param.index()] == reading + passed(param, true)
+    }
+
+    /// The steps each round makes `param`'s next value by, if each round
+    /// passes it on unchanged or made by a step reading it.
+    fn steps_of(&self, param: ValueId, at: usize, rounds: &[Vec<ValueId>]) -> Option<Vec<ValueId>> {
+        let mut stepped: Vec<ValueId> = Vec::new();
+        for values in rounds {
+            let passed = values[at];
+            if passed == param || stepped.contains(&passed) {
+                continue;
+            }
+            if !self.steps[passed.index()]?.contains(&param) {
+                return None;
+            }
+            stepped.push(passed);
+        }
+        Some(stepped)
+    }
+}
+
+/// The operands of each value an arithmetic step makes.
+fn steps(source: &Program) -> Vec<Option<[ValueId; 2]>> {
+    let mut steps = vec![None; source.values_count()];
+    for (op, results) in source.ops.iter().zip(&source.results) {
+        if let Op::Binary { left, right, .. } = *op
+            && let [result] = source.values(*results)
+        {
+            steps[result.index()] = Some([left, right]);
+        }
+    }
+    steps
 }
 
 /// What each `Continue` of the loop of `body` hands it: those in its arms,

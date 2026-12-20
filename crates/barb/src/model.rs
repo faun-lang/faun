@@ -240,6 +240,9 @@ pub struct Function {
     /// The IEEE 754 operation its body computes, where its code is the
     /// standard's routine for one: see `floats::recognise`.
     pub(super) float: Option<crate::float::Float>,
+    /// The format whose patterns it truncates to a magnitude, where its
+    /// code is the standard's routine for that: see `floats::recognise`.
+    pub(super) truncation: Option<crate::float::Format>,
 }
 
 impl Function {

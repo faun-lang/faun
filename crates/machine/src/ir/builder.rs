@@ -205,6 +205,14 @@ impl Builder<'_> {
             .then_some(number)
     }
 
+    /// What `value` converts, where this builder wrote it as a conversion.
+    pub(super) fn converted_from(&self, value: ValueId) -> Option<ValueId> {
+        match self.program.convertible[value] {
+            Some(Convertible::Converted(original)) => Some(original),
+            _ => None,
+        }
+    }
+
     pub fn natural(&mut self, value: &num_bigint::BigUint) -> ValueId {
         let data = self.program.intern(&value.to_bytes_le());
         self.push_one(Op::NaturalConstant(data), Class::Natural)
@@ -786,6 +794,11 @@ impl Builder<'_> {
                 high: Some(u64::from(count.bits)),
             }),
         )
+    }
+
+    /// See [`Op::Truncate`].
+    pub fn truncate(&mut self, format: barb::float::Format, value: ValueId) -> ValueId {
+        self.push_one(Op::Truncate { format, value }, Class::fixed(63))
     }
 
     /// `value` at `class`: `value` itself where it has the class, a

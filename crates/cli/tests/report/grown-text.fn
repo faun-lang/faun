@@ -1,0 +1,23 @@
+# A tree whose weights grow by the length of their own text. The step
+# calls a helper that returns a string, which it could keep, so the
+# children are not mapped in place.
+Node : {weight: F32, children: List(Node)}
+
+leaf : F32 -> Node
+leaf(weight) -> Node({weight, children: []})
+
+grown : Node -> Node
+grown(Node({weight, children})) -> Node({
+  weight: if weight > 1.0 then weight + F32.round_of_nat(weight.inspect().len()) else weight,
+  children: children.map(grown),
+})
+
+total : Node -> F32
+total(Node({weight, children})) -> children.map(total).fold(weight, |a, b| a + b)
+
+main!(host) -> (
+  n = F32.round_of_nat(host.args!().len())
+  tree = Node({weight: n, children: [leaf(n * 2.5), Node({weight: n, children: [leaf(n)]})]})
+  host.println!(total(grown(grown(tree))).inspect())
+  host.exit!(0)
+)

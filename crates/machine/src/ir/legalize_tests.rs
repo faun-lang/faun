@@ -326,6 +326,72 @@ fn guards_immediate_natural_decoding() {
     }
 }
 
+/// How many claims the legalized entry makes of a natural it passes on in
+/// one arm of `n < 100`, the arm where that holds when `below`, and again
+/// after the branch.
+fn claimed_in_arm(below: bool) -> usize {
+    let (mut p, main) = test_support::program_with_params("main", &[("n", Class::Word)]);
+    let keep = p.declare("keep", &[Class::Natural], &[Class::Natural]);
+    p.define(keep, |b, params| b.ret(&[params[0]]));
+    p.define(main, |b, args| {
+        let n = b.convert(Class::Natural, args[0]);
+        let nothing = b.natural(&BigUint::ZERO);
+        let n = b.binary_at(Class::Natural, Binary::Add, n, nothing);
+        let bound = b.constant(Class::fixed(8), 100);
+        let bound = b.convert(Class::Natural, bound);
+        let test = b.compare(Relation::Less, n, bound);
+        let passes = |b: &mut Builder| {
+            let kept = b.call(keep, &[n])[0];
+            let kept = b.convert(Class::Word, kept);
+            b.yield_(&[kept]);
+        };
+        let neither = |b: &mut Builder| {
+            let zero = b.constant(Class::Word, 0);
+            b.yield_(&[zero]);
+        };
+        let result = if below {
+            b.if_(test, &[Class::Word], passes, neither)
+        } else {
+            b.if_(test, &[Class::Word], neither, passes)
+        }[0];
+        let last = b.call(keep, &[n])[0];
+        let last = b.convert(Class::Word, last);
+        let sum = b.binary(Binary::Add, result, last);
+        b.ret(&[sum]);
+    });
+    claims_made(&p, main)
+}
+
+/// How many claims of naturals `p`'s legalized `main` makes, checking it
+/// answers as `p` does.
+fn claims_made(p: &Program, main: FunctionId) -> usize {
+    let scalar = legalize(p, fixed_heap(64, 512)).unwrap();
+    for n in [0u64, 5, 99, 100, 1 << 40] {
+        let args = [BigUint::from(n)];
+        assert_eq!(
+            run(&scalar, main, &args, 64).outcome,
+            run(p, main, &args, 64).outcome
+        );
+    }
+    let body = scalar.function(main).body().unwrap();
+    scalar
+        .every(body)
+        .filter(|op| {
+            matches!(**op, Op::Call { function, .. }
+                if scalar.name(scalar.function(function).name) == "nat.keep")
+        })
+        .count()
+}
+
+/// Below a bound under half a word a natural is an immediate, so passing
+/// it on claims nothing; where the bound failed it may be an object, and
+/// passing it claims it.
+#[test]
+fn claims_nothing_of_a_natural_found_below_a_small_bound() {
+    assert_eq!(claimed_in_arm(true), 0);
+    assert!(claimed_in_arm(false) > 0);
+}
+
 /// Two immediates below the square root of half a word multiply in place,
 /// and the helper takes any larger operand.
 #[test]

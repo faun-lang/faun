@@ -1470,6 +1470,37 @@ fn keeps_a_pair_a_recursion_only_passes_on() {
     assert_eq!(p.params(named(&p, "pass")).len(), 2, "{}", p.render());
 }
 
+/// A loop building a list keeps its helper apart while fusion may still
+/// read the loop's body, and takes it in once fusion is done.
+#[test]
+fn moves_a_helper_into_a_list_builder_after_fusion() {
+    use super::inline::{Fusion, Inlining};
+    for fusion in [Fusion::Pending, Fusion::Done] {
+        let (mut p, ty, _, list) = super::tests::types();
+        let effect = p.declare("effect!", &[], ty);
+        let helper = p.declare("helper", &[ty], ty);
+        let caller = p.declare("caller", &[ty], list);
+        p.define(helper, |b, _| {
+            b.call(effect, &[]);
+            b.call(effect, &[])
+        });
+        p.define(caller, |b, args| {
+            b.call(helper, &[args[0]]);
+            b.call(caller, &[args[0]])
+        });
+        let limits = InlineLimits {
+            max_callee: 1,
+            small_callee: 0,
+            ..InlineLimits::default()
+        };
+        let mut policy = Inlining::at(&p, limits, fusion).unwrap();
+        let moves = fusion == Fusion::Done;
+        assert_eq!(policy.loop_callers() == [caller], moves);
+        policy.begin_function();
+        assert_eq!(policy.callee(&p, helper, 0).is_some(), moves);
+    }
+}
+
 #[test]
 fn allows_extra_fields_to_offset_a_call() {
     let (mut p, ty, _, _) = super::tests::types();
@@ -1609,4 +1640,76 @@ fn moves_a_single_use_helper_into_a_loop_within_budget() {
         assert_eq!(policy.callee(&p, helper, 0).is_some(), moves);
         assert!(policy.callee(&p, helper, 0).is_none());
     }
+}
+
+/// A small definition whose result a caller matches is copied there
+/// whatever the caller has spent; a recursive one, and one whose result
+/// nobody matches, stay calls.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the matched callee, a recursive one and an unmatched one, each built in full"
+)]
+fn inlines_a_small_callee_whose_result_is_matched() {
+    let (mut p, ty, _, _) = super::tests::types();
+    let choice = p.declare_type("Choice");
+    p.define_type(choice, &[constructor("Yes", &[ty]), constructor("No", &[])]);
+    let (yes, no) = (p.ctor_at(choice, 0), p.ctor_at(choice, 1));
+    let pick = |p: &mut Program, name: &str| {
+        let id = p.declare(name, &[ty], choice);
+        p.define(id, |b, args| {
+            b.match_(args[0], ty, |b, _, fields| {
+                if fields.is_empty() {
+                    b.con(no, &[])
+                } else {
+                    b.con(yes, fields)
+                }
+            })
+        });
+        id
+    };
+    let matched = pick(&mut p, "matched");
+    let returned = pick(&mut p, "returned");
+    let deep = p.declare("deep", &[ty], choice);
+    p.define(deep, |b, args| {
+        b.match_(args[0], ty, |b, _, fields| {
+            if fields.is_empty() {
+                b.con(no, &[])
+            } else {
+                b.call(deep, fields)
+            }
+        })
+    });
+    let test = p.declare("test", &[ty], ty);
+    p.define(test, |b, args| {
+        let n = args[0];
+        let first = b.call(matched, &[n]);
+        let first = b.match_(first, choice, |_, _, fields| {
+            fields.first().copied().unwrap_or(n)
+        });
+        let second = b.call(deep, &[first]);
+        b.match_(second, choice, |_, _, fields| {
+            fields.first().copied().unwrap_or(n)
+        })
+    });
+    let other = p.declare("other", &[ty], choice);
+    p.define(other, |b, args| b.call(returned, args));
+    p.set_entry(test);
+    super::normalize::inline_matched(&mut p);
+    let body = |p: &Program, id| p.function(id).body().unwrap();
+    assert!(
+        !super::walk::calls(&p, body(&p, test), matched),
+        "{}",
+        p.render()
+    );
+    assert!(
+        super::walk::calls(&p, body(&p, test), deep),
+        "{}",
+        p.render()
+    );
+    assert!(
+        super::walk::calls(&p, body(&p, other), returned),
+        "{}",
+        p.render()
+    );
 }

@@ -21,17 +21,21 @@ fn has_blocks(program: &Program) -> bool {
 
 #[test]
 fn runs_every_case_as_its_meaning_says() {
-    assert_eq!(returned(&blocks::checked(), 64), BigUint::ZERO);
+    for program in [blocks::checked(), blocks::searched()] {
+        assert_eq!(returned(&program, 64), BigUint::ZERO);
+    }
 }
 
 #[test]
 fn writes_out_every_case_as_loops_at_each_word() {
-    for word_bits in [16, 32, 64] {
-        for words in [Words::Anywhere { word_bits }, Words::Aligned { word_bits }] {
-            let expanded = expand_blocks(&blocks::checked(), Native::Nothing, words);
-            assert!(!has_blocks(&expanded));
-            super::validate(&expanded).expect("a valid expansion");
-            assert_eq!(returned(&expanded, word_bits), BigUint::ZERO, "{words:?}");
+    for program in [blocks::checked(), blocks::searched()] {
+        for word_bits in [16, 32, 64] {
+            for words in [Words::Anywhere { word_bits }, Words::Aligned { word_bits }] {
+                let expanded = expand_blocks(&program, Native::Nothing, words);
+                assert!(!has_blocks(&expanded));
+                super::validate(&expanded).expect("a valid expansion");
+                assert_eq!(returned(&expanded, word_bits), BigUint::ZERO, "{words:?}");
+            }
         }
     }
 }
@@ -50,6 +54,29 @@ fn keeps_copies_and_fills_for_a_target_that_selects_them() {
             .ops
             .iter()
             .any(|op| matches!(op, Op::Block { block, .. } if !block.writes()))
+    );
+    assert_eq!(returned(&expanded, 64), BigUint::ZERO);
+}
+
+#[test]
+fn keeps_searches_and_writes_out_comparisons_for_a_target_that_selects_searches() {
+    use super::block::BlockKind;
+    let words = Words::Anywhere { word_bits: 64 };
+    let native = Native::MovesAndSearches(Placement::Inline);
+    let expanded = expand_blocks(&blocks::checked(), native, words);
+    let kinds: Vec<_> = expanded
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Block { block, .. } => Some(block.kind),
+            _ => None,
+        })
+        .collect();
+    assert!(kinds.iter().any(|kind| matches!(kind, BlockKind::Find(_))));
+    assert!(
+        !kinds
+            .iter()
+            .any(|kind| matches!(kind, BlockKind::Difference | BlockKind::Equal))
     );
     assert_eq!(returned(&expanded, 64), BigUint::ZERO);
 }
