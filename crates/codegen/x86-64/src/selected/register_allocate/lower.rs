@@ -704,6 +704,9 @@ impl<'a> Lowering<'a> {
                     self.out.materialize(result()?, value);
                 }
             }
+            (Opcode::Target(Extra::KeptConstant), Immediate::Integer(value)) => {
+                self.out.materialize(result()?, value);
+            }
             (Opcode::DataAddress, Immediate::Data(data)) => {
                 self.out.load_data_address(result()?, data);
             }
