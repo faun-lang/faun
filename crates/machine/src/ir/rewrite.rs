@@ -663,7 +663,8 @@ impl<'a> Rebuild<'a> {
 }
 
 /// Remove pure single-result instructions in favor of an existing value
-/// of the same class up to its lower bound. Replacements must name surviving definitions.
+/// of the same class up to its range within one width. Replacements must
+/// name surviving definitions.
 #[derive(Default)]
 pub(super) struct Replacements(Vec<(ValueId, ValueId)>);
 
@@ -679,8 +680,8 @@ impl Replacements {
         let mut names: Vec<_> = (0..program.values_count()).map(ValueId::at).collect();
         for (old, kept) in self.0 {
             debug_assert_eq!(
-                program.class(old).down_to_zero(),
-                program.class(kept).down_to_zero()
+                program.class(old).whole_width(),
+                program.class(kept).whole_width()
             );
             names[old.index()] = kept;
         }

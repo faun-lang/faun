@@ -307,10 +307,11 @@ impl Common {
             self.nearby.clear();
             self.last = Some(region);
         }
-        // A branch can raise the lower bound on the same product.
-        // Its operands and required storage width have not changed.
-        let class = if matches!(expression, Expression::Binary(Binary::Mul, ..)) {
-            class.down_to_zero()
+        // A range says what was known where a copy was lowered: a branch
+        // raises a lower bound, and a term of a sum is given the sum's
+        // range. Equal operands still make one number of one width.
+        let class = if matches!(expression, Expression::Binary(..)) {
+            class.whole_width()
         } else {
             class
         };
