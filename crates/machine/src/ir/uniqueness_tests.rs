@@ -212,3 +212,79 @@ fn skipping_a_write_preserves_only_an_exclusive_transfer() {
         assert!(found.owned.is_empty());
     }
 }
+
+/// How the natural an element is written back with is claimed first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Claimed {
+    /// Once, for the replacement.
+    Once,
+    /// Twice, and compared once it is written back.
+    TwiceAndReadAfter,
+    /// Once, and given up before the replacement.
+    GivenUp,
+}
+
+/// An element of a large natural and a byte, written back with the
+/// natural as read and another byte.
+fn written_back(case: Claimed) -> Program {
+    let (mut program, main) = test_support::program("main");
+    program.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let shape = b.shape(&[Class::Natural, byte]);
+        let [zero, one] = [0, 1].map(|value| b.constant(Class::Word, value));
+        let large = b.constant(Class::Natural, u64::MAX);
+        let [three, four] = [3, 4].map(|value| b.constant(byte, value));
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let pushed = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[large, three]);
+        let [buffer, start] = pushed;
+        let held = b.buffer_field(Class::Natural, shape, BufferPosition::new(buffer, start), 0);
+        b.claim(held);
+        match case {
+            Claimed::Once => {}
+            Claimed::TwiceAndReadAfter => b.claim(held),
+            Claimed::GivenUp => b.release(held),
+        }
+        let sequence = BufferSlice::new(buffer, start, one);
+        let [written, front] = b.buffer_replace(sequence, zero, shape, &[held, four]);
+        let read = b.buffer_field(byte, shape, BufferPosition::new(written, front), 1);
+        let read = b.convert(Class::Word, read);
+        if case == Claimed::TwiceAndReadAfter {
+            let same = b.compare(Relation::Equal, held, large);
+            let both = b.binary(Binary::Add, read, same);
+            b.ret(&[both]);
+            return;
+        }
+        b.ret(&[read]);
+    });
+    program
+}
+
+/// The claim a replacement keeps is the last one taken before it, where
+/// it is still held there: reading the value afterwards takes a claim of
+/// its own, and a claim given up before the replacement is not one for it.
+#[test]
+fn keeps_the_claim_taken_for_a_replacement() {
+    for (case, kept) in [
+        (Claimed::Once, true),
+        (Claimed::TwiceAndReadAfter, true),
+        (Claimed::GivenUp, false),
+    ] {
+        let program = written_back(case);
+        let body = program.function(program.entry()).body().unwrap();
+        let ops: Vec<_> = program.walk(body).collect();
+        let place = |wanted: fn(&Op) -> bool| {
+            let found = ops.iter().rposition(|(op, _)| wanted(op));
+            found.expect("an instruction of the kind")
+        };
+        let result = ops[place(|op| matches!(op, Op::BufferReplace { .. }))].1[0];
+        let unique = unique(&program, &ownership::owned_parameters(&program), &|_| false);
+        // Taking and giving up a claim writes no buffer.
+        assert_eq!(unique.kept.get(&result).map(Vec::as_slice), Some(&[0][..]));
+        let claims = unique
+            .kept_claims
+            .get(&result)
+            .map(|kept| kept.claims.clone());
+        let last = (body, place(|op| matches!(op, Op::Claim { .. })));
+        assert_eq!(claims, kept.then(|| vec![last]), "{case:?}");
+    }
+}

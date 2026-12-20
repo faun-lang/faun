@@ -97,9 +97,9 @@ pub(super) struct Pass<'a> {
     pub(super) library: Library,
     pub(super) uses: std::cell::OnceCell<Vec<usize>>,
     pub(super) immortal: std::cell::OnceCell<Vec<bool>>,
-    /// The values whose claim a replacement keeps from the element it
-    /// replaces, so no claim is taken for them.
-    pub(super) kept_claims: std::cell::OnceCell<std::collections::HashSet<ValueId>>,
+    /// The claims a replacement keeps from the element it replaces, each
+    /// by where the program would take it, so none is taken there.
+    pub(super) kept_claims: std::cell::OnceCell<std::collections::HashSet<(RegionId, usize)>>,
     pub(super) digits: Option<crate::ir::fronts::DecimalAppends>,
     pub(super) take_sum: Option<FunctionId>,
     pub(super) cells: Option<CellLibrary>,
@@ -996,25 +996,26 @@ impl Pass<'_> {
         keeps.then_some(kept.leaves.as_slice())
     }
 
-    /// Take another claim to `value`, unless a replacement keeps the one
-    /// the element it was read from held.
-    fn claimed(&self, b: &mut Builder, value: ValueId) {
-        if !self.claim_kept(value) {
-            self.retained(b, self.source.class(value), value);
-        }
+    /// Whether `op` at `place` takes or gives up a claim that needs no
+    /// counting: to a natural known there to be immediate, or one a
+    /// replacement keeps.
+    fn claim_uncounted(&self, place: (RegionId, usize), op: Op) -> bool {
+        self.checked_words.is_immediate_claim(place.0, op)
+            || (matches!(op, Op::Claim { .. }) && self.claim_kept(place))
     }
 
-    /// Whether a replacement keeps the claim an element held to `value`.
-    fn claim_kept(&self, value: ValueId) -> bool {
+    /// Whether the claim taken at `place` is one a replacement keeps from
+    /// the element it replaces.
+    fn claim_kept(&self, place: (RegionId, usize)) -> bool {
         self.kept_claims
             .get_or_init(|| {
-                let replacements = self.unique.kept_claims.keys();
+                let replacements = self.unique.kept_claims.iter();
                 replacements
-                    .filter_map(|&result| self.keeping(result))
-                    .flat_map(|leaves| leaves.iter().map(|&(_, value)| value))
+                    .filter(|&(&result, _)| self.keeping(result).is_some())
+                    .flat_map(|(_, kept)| kept.claims.iter().copied())
                     .collect()
             })
-            .contains(&value)
+            .contains(&place)
     }
 
     /// The leaves of a replaced element but those `kept`, read from it
@@ -1389,7 +1390,7 @@ impl Pass<'_> {
         let mut fused = BTreeMap::new();
         for (at, &(op, results)) in ops.iter().enumerate() {
             self.tags.borrow_mut().note(*op, results);
-            if deferred.remove(&at) || self.checked_words.is_immediate_claim(region, *op) {
+            if deferred.remove(&at) || self.claim_uncounted((region, at), *op) {
                 continue;
             }
             if let Some(count) = self.write_run(b, region, &ops, at) {
@@ -2278,7 +2279,7 @@ impl Pass<'_> {
             // What it holds is released after it, as after any last use.
             Op::Keep { .. } => return Vec::new(),
             Op::Claim { value } => {
-                self.claimed(b, value);
+                self.retained(b, self.source.class(value), value);
                 return Vec::new();
             }
             Op::Release { value } => {
