@@ -1,0 +1,184 @@
+{
+  "commit": "11efeafdb8298c2217dd534a3e14c033186291b9",
+  "date": "2026-12-20T07:40:53Z",
+  "machine": "ubuntu 26.04, Linux 7.0, 4 threads",
+  "programs": {
+    "access-log": {
+      "fingerprint": "602d67cd257190be",
+      "instructions": 345958584,
+      "memory": 14016512,
+      "binary": 27408,
+      "compile_instructions": 440013565,
+      "compile_memory": 34430976
+    },
+    "binary-search-tree": {
+      "fingerprint": "9f475afc49f52c24",
+      "instructions": 115433393,
+      "memory": 2228224,
+      "binary": 16344,
+      "compile_instructions": 237786707,
+      "compile_memory": 31219712
+    },
+    "edit-distance": {
+      "fingerprint": "f2e16d9340fbde8d",
+      "instructions": 434255161,
+      "memory": 4587520,
+      "binary": 12680,
+      "compile_instructions": 262505102,
+      "compile_memory": 30834688
+    },
+    "error-handling": {
+      "fingerprint": "726ee52f3a529e75",
+      "instructions": 184103088,
+      "memory": 2293760,
+      "binary": 20400,
+      "compile_instructions": 356748479,
+      "compile_memory": 33304576
+    },
+    "expression-problem": {
+      "fingerprint": "c8afec80afc6cdf6",
+      "instructions": 52279558,
+      "memory": 6197248,
+      "binary": 16464,
+      "compile_instructions": 199874894,
+      "compile_memory": 30232576
+    },
+    "game-of-life": {
+      "fingerprint": "ca86e03863ad03bb",
+      "instructions": 603008137,
+      "memory": 65536,
+      "binary": 13456,
+      "compile_instructions": 253364419,
+      "compile_memory": 31227904
+    },
+    "group-by": {
+      "fingerprint": "300caab6d94ce63f",
+      "instructions": 204815079,
+      "memory": 30085120,
+      "binary": 41112,
+      "compile_instructions": 556196406,
+      "compile_memory": 38436864
+    },
+    "interpreter": {
+      "fingerprint": "39334a549f523aa9",
+      "instructions": 860311104,
+      "memory": 135168,
+      "binary": 31176,
+      "compile_instructions": 446740190,
+      "compile_memory": 35532800
+    },
+    "primes": {
+      "fingerprint": "409b549574379a91",
+      "instructions": 14693679,
+      "memory": 917504,
+      "binary": 9624,
+      "compile_instructions": 164039347,
+      "compile_memory": 28921856
+    },
+    "run-length": {
+      "fingerprint": "e6f37111094f66ea",
+      "instructions": 313952398,
+      "memory": 6553600,
+      "binary": 9264,
+      "compile_instructions": 183694916,
+      "compile_memory": 28930048
+    },
+    "shapes": {
+      "fingerprint": "69147cc6712a1c2e",
+      "instructions": 199566622,
+      "memory": 376832,
+      "binary": 15288,
+      "compile_instructions": 272475535,
+      "compile_memory": 31948800
+    },
+    "shortest-path": {
+      "fingerprint": "9eb9d750ba6adfad",
+      "instructions": 35897991,
+      "memory": 655360,
+      "binary": 11080,
+      "compile_instructions": 192909469,
+      "compile_memory": 30048256
+    },
+    "sudoku": {
+      "fingerprint": "b245c40b6e425e54",
+      "instructions": 303779194,
+      "memory": 1753088,
+      "binary": 10016,
+      "compile_instructions": 204004704,
+      "compile_memory": 29982720
+    },
+    "support-ticket": {
+      "fingerprint": "0d62580ca27c8ee0",
+      "instructions": 95308227,
+      "memory": 6029312,
+      "binary": 25376,
+      "compile_instructions": 421602899,
+      "compile_memory": 33325056
+    },
+    "word-frequency": {
+      "fingerprint": "e2636bfa7181b591",
+      "instructions": 671109909,
+      "memory": 8855552,
+      "binary": 21200,
+      "compile_instructions": 358651020,
+      "compile_memory": 33193984
+    },
+    "binary-trees": {
+      "fingerprint": "fc0e5e26d1776082",
+      "instructions": 16876,
+      "memory": 40960,
+      "binary": 14792,
+      "compile_instructions": 217745613,
+      "compile_memory": 30498816
+    },
+    "fannkuch-redux": {
+      "fingerprint": "5cbe5f56a0be42fb",
+      "instructions": 272505289,
+      "memory": 45056,
+      "binary": 16824,
+      "compile_instructions": 240411088,
+      "compile_memory": 31600640
+    },
+    "fasta": {
+      "fingerprint": "60c3a5a70a3e5cb7",
+      "instructions": 22071449,
+      "memory": 655360,
+      "binary": 12632,
+      "compile_instructions": 417668361,
+      "compile_memory": 32800768
+    },
+    "k-nucleotide": {
+      "fingerprint": "9ddf0a03713eaec0",
+      "instructions": 290516849,
+      "memory": 7495680,
+      "binary": 28240,
+      "compile_instructions": 698249373,
+      "compile_memory": 38895616
+    },
+    "mandelbrot": {
+      "fingerprint": "e324f8c5e0f356a1",
+      "instructions": 65956074,
+      "memory": 45056,
+      "binary": 16840,
+      "compile_instructions": 477744896,
+      "compile_memory": 33849344
+    },
+    "n-body": {
+      "fingerprint": "4d3ab464e4a9f6ec",
+      "instructions": 346506175,
+      "memory": 40960,
+      "binary": 15424,
+      "compile_instructions": 549662030,
+      "compile_memory": 33325056
+    },
+    "spectral-norm": {
+      "fingerprint": "848d5df209391ecd",
+      "instructions": 641197558,
+      "memory": 102400,
+      "binary": 15272,
+      "compile_instructions": 510508092,
+      "compile_memory": 34091008
+    }
+  },
+  "failed": {}
+}
