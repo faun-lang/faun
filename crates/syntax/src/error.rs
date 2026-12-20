@@ -72,8 +72,7 @@ listed! {
         SignatureHead,
         /// A type whose head or body cannot be a type's.
         TypeHead,
-        /// A method block's line that is no method, or an `expect` there
-        /// with no method above it.
+        /// A method block's line that is no method.
         MethodBlockLine,
         /// An escape, a character or an exponent that the lexer reads and
         /// decoding rejects.

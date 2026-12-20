@@ -1,6 +1,6 @@
 //! Tests that the tree keeps the source as written.
 
-use super::ast::{ExprId, ExprKind, Item, MethodItem, Module, Pattern, Statement};
+use super::ast::{Expect, ExprId, ExprKind, Item, MethodItem, Module, Pattern, Statement};
 use super::lex;
 use super::visit::{self, Visit};
 use super::{parse, parse_lenient};
@@ -88,9 +88,11 @@ fn keeps_parentheses_and_sections_as_nodes() {
     assert!(matches!(module.tree[parameter], Pattern::Paren { .. }));
 }
 
+/// A blank line stops an `expect` being the method's example, and nothing
+/// more: it is kept in the block as a test of the type.
 #[test]
 fn keeps_expect_in_method_block() {
-    let source = "Box : [Box(Nat)].(\n  get : Box -> Nat\n  get(Box(n)) -> n\n  expect Box(1).get() == 1\n)\n";
+    let source = "Box : [Box(Nat)].(\n  get : Box -> Nat\n  get(Box(n)) -> n\n  expect Box(1).get() == 1\n\n  expect Box(2).get() == 2\n)\n";
     let module = parse(source).unwrap_or_else(|errors| panic!("{errors:?}"));
     assert_eq!(module.items.len(), 1, "no example is moved out");
     let Item::Data(data) = &module.items[0] else {
@@ -101,7 +103,14 @@ fn keeps_expect_in_method_block() {
         [
             MethodItem::Signature(_),
             MethodItem::Clause(_),
-            MethodItem::Expect(_)
+            MethodItem::Expect(Expect {
+                example_of: Some(_),
+                ..
+            }),
+            MethodItem::Expect(Expect {
+                example_of: None,
+                ..
+            })
         ]
     ));
 }

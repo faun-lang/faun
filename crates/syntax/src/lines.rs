@@ -239,14 +239,6 @@ impl<'s> Grouping<'s> {
 
     fn expect(&mut self, tree: &Tree, keyword: Span, value: ExprId) -> Result<(), SyntaxError> {
         let example_of = self.example_of(keyword);
-        if self.owner.is_some() && example_of.is_none() {
-            return Err(SyntaxError::late(
-                LateCheck::MethodBlockLine,
-                keyword,
-                "this `expect` has no method directly above it",
-            )
-            .help("move it directly below a method's clauses, or out of the method block"));
-        }
         self.item(
             keyword,
             Item::Expect(Expect {
