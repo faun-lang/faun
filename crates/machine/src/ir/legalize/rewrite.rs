@@ -2107,6 +2107,50 @@ impl Pass<'_> {
         places.iter().map(head).collect()
     }
 
+    /// What converting `value` to the class of `result` legalizes to.
+    fn converted(&self, b: &mut Builder, value: ValueId, result: ValueId) -> ValueId {
+        let class = self.source.class(result);
+        match (self.source.class(value), class) {
+            // A natural proven to fit is an immediate: its number,
+            // without asking whether it is an object.
+            (Class::Natural, _)
+                if self.source.fitted.contains(&result)
+                    && always_small(class, self.word_bits()) =>
+            {
+                let number = natural::unwrapped(b, self.value(value));
+                b.fit_word(class, number)
+            }
+            _ if self.source.fitted.contains(&result) => b.fit_word(class, self.value(value)),
+            (Class::Natural, Class::Natural) | (Class::Cell(_), Class::Cell(_)) => {
+                self.value(value)
+            }
+            // A number narrower than half a word is an immediate.
+            (from, Class::Natural) if always_small(from, self.word_bits()) => {
+                let number = word(b, self.value(value));
+                Library::small_word(b, number)
+            }
+            (_, Class::Natural) => {
+                let number = word(b, self.value(value));
+                let from = self.library.require(Helper::FromWord);
+                self.library.promoted(b, from, number)
+            }
+            (Class::Natural, _) if self.checked_words.unbox.contains(&result) => {
+                let number = natural::unwrapped(b, self.value(value));
+                b.convert(class, number)
+            }
+            (Class::Natural, _) => {
+                let helper = self.library.require(Helper::ToWord);
+                let word = self.library.narrowed(b, helper, self.value(value));
+                if class == Class::Word {
+                    word
+                } else {
+                    b.convert(class, word)
+                }
+            }
+            _ => b.convert(class, self.value(value)),
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "exhaustive operation dispatch keeps scalar cloning beside each representation rewrite"
@@ -2554,37 +2598,7 @@ impl Pass<'_> {
                 left,
                 right,
             } => self.compare(b, relation, left, right),
-            Op::Convert { value } => {
-                let class = self.source.class(results[0]);
-                match (self.source.class(value), class) {
-                    _ if self.source.fitted.contains(&results[0]) => b.fit_word(class, v(value)),
-                    (Class::Natural, Class::Natural) | (Class::Cell(_), Class::Cell(_)) => v(value),
-                    // A number narrower than half a word is an immediate.
-                    (from, Class::Natural) if always_small(from, self.word_bits()) => {
-                        let number = word(b, v(value));
-                        Library::small_word(b, number)
-                    }
-                    (_, Class::Natural) => {
-                        let number = word(b, v(value));
-                        let from = self.library.require(Helper::FromWord);
-                        self.library.promoted(b, from, number)
-                    }
-                    (Class::Natural, _) if self.checked_words.unbox.contains(&results[0]) => {
-                        let number = natural::unwrapped(b, v(value));
-                        b.convert(class, number)
-                    }
-                    (Class::Natural, _) => {
-                        let helper = self.library.require(Helper::ToWord);
-                        let word = self.library.narrowed(b, helper, v(value));
-                        if class == Class::Word {
-                            word
-                        } else {
-                            b.convert(class, word)
-                        }
-                    }
-                    _ => b.convert(class, v(value)),
-                }
-            }
+            Op::Convert { value } => self.converted(b, value, results[0]),
             Op::Load {
                 width,
                 address,

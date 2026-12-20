@@ -230,6 +230,29 @@ fn computes_a_sum_again_past_a_branch() {
     assert_eq!(count_binary(&optimized, Binary::Add), 3);
 }
 
+/// A sum the arm reads anyway is held in a register there already.
+#[test]
+fn shares_a_sum_with_the_region_around_that_reads_it() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let value = b.constant(Class::Word, 9);
+        let first = b.binary(Binary::Add, value, value);
+        let chosen = b.if_(
+            first,
+            &[Class::Word],
+            |b| {
+                let inside = b.binary(Binary::Add, value, value);
+                let both = b.binary(Binary::Xor, inside, first);
+                b.yield_(&[both]);
+            },
+            |b| b.yield_(&[value]),
+        )[0];
+        b.ret(&[chosen]);
+    });
+    let optimized = checked(&p);
+    assert_eq!(count_binary(&optimized, Binary::Add), 1);
+}
+
 #[test]
 fn shares_a_product_with_the_region_around() {
     let optimized = checked(&repeated_around_a_branch(Binary::Mul));

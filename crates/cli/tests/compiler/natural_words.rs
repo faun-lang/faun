@@ -105,6 +105,38 @@ fn index_below_length() {
 }
 
 #[test]
+fn drop_below_length() {
+    // `at < input.len()` holds where the walk drops `at`, so Barb bounds
+    // the count and the drop reads it as that number.
+    assert_as_cheap(
+        "guarded-drop",
+        3,
+        r"
+        step : (List(U8), Nat, Nat) -> Nat
+        step(input, at, total) -> (
+          if at >= input.len() return total
+          rest = input.drop(at)
+          step(input, at + 1, total + rest.get(0).ok_or(0).to_nat() + rest.len())
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, 0, 0)
+        ",
+        r"
+        step : (List(U8), U64, Nat) -> Nat
+        step(input, at, total) -> (
+          if at.to_nat() >= input.len() return total
+          rest = input.drop(at.to_nat())
+          step(input, at + 1, total + rest.get(0).ok_or(0).to_nat() + rest.len())
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, U64.wrap(0), 0)
+        ",
+    );
+}
+
+#[test]
 fn count_to_stop() {
     // `spread(48, sum)` stops the count at 48, so a count past that clause is
     // 47 or less and one more is 48 or less again. Only a bound that stops at
@@ -611,4 +643,31 @@ fn bounded_dividend_divides_by_any_natural() {
         })
         .collect();
     assert_prints_everywhere(&package, &format!("[{}]", expected.join(", ")));
+}
+
+#[test]
+fn unbounded_position_reads_a_list() {
+    // Each position is a natural nothing bounds, so a read, a drop and a
+    // replacement test it once against a power of two a word holds and
+    // compare it as a word below that, and as a natural past it.
+    let package = Package::new(
+        "unbounded-positions",
+        r#"
+        probe : (List(Nat), Nat) -> Str
+        probe(xs, at) -> "${xs.get(at).ok_or(99)}:${xs.drop(at).len()}:${xs.set(at, 7).sum()}"
+
+        main!(host) -> (
+          args = host.args!()
+          lift = args.len()
+          xs = List.range(5 + lift)
+          positions = [0, 4, 5, 6, 2.pow(14), 2.pow(30), 2.pow(62), 2.pow(64)]
+          printed = host.println!(positions.map(|at| probe(xs, at + lift - 1)).join(" "))
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert_prints_everywhere(
+        &package,
+        "0:6:22 4:2:18 5:1:17 99:0:15 99:0:15 99:0:15 99:0:15 99:0:15",
+    );
 }
