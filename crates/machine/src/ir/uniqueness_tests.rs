@@ -213,6 +213,156 @@ fn skipping_a_write_preserves_only_an_exclusive_transfer() {
     }
 }
 
+/// What a loop does with the list of bytes passed to it, which its caller
+/// may share.
+#[derive(Clone, Copy, Debug)]
+enum Carrying {
+    /// Reads it and reserves room in it, as a reader does before it reads
+    /// more: the reservation tests for other owners itself.
+    ReadsAndReserves,
+    Replaces,
+    /// Replaces on one path, and passes it on unchanged on the other.
+    ReplacesOnOnePath,
+    /// Passes it to an inner loop, which replaces on every iteration.
+    ReplacesInAnInnerLoop,
+}
+
+/// `list` after a loop replaces its first byte on each of two iterations.
+fn replacing_loop(b: &mut Builder, list: BufferSlice, shape: ShapeId) -> [ValueId; 2] {
+    let [zero, one, two] = [0, 1, 2].map(|value| b.constant(Class::Word, value));
+    let seven = b.constant(Class::fixed(8), 7);
+    let BufferSlice { buffer, start, len } = list;
+    let results = [Class::Buffer(BUFFERS), Class::Word];
+    let replaced = b.loop_(&[buffer, start, len, two], &results, |b, state| {
+        let &[buffer, start, len, rounds] = state else {
+            unreachable!("four parameters");
+        };
+        let done = b.compare(Relation::Equal, rounds, zero);
+        b.if_(
+            done,
+            &[],
+            |b| b.break_(&[buffer, start]),
+            |b| {
+                let left = b.binary(Binary::Sub, rounds, one);
+                let list = BufferSlice::new(buffer, start, len);
+                let [written, front] = b.buffer_replace(list, zero, shape, &[seven]);
+                b.continue_(&[written, front, len, left]);
+            },
+        );
+    });
+    [replaced[0], replaced[1]]
+}
+
+/// The list that a loop of `case` passes to its next iteration.
+fn carried_on(
+    b: &mut Builder,
+    case: Carrying,
+    list: BufferSlice,
+    shape: ShapeId,
+    left: ValueId,
+) -> [ValueId; 2] {
+    let [zero, one] = [0, 1].map(|value| b.constant(Class::Word, value));
+    let seven = b.constant(Class::fixed(8), 7);
+    match case {
+        Carrying::ReadsAndReserves => b.buffer_reserve(list, one, shape),
+        Carrying::Replaces => b.buffer_replace(list, zero, shape, &[seven]),
+        Carrying::ReplacesOnOnePath => {
+            let ending = b.compare(Relation::Equal, left, zero);
+            let passed = b.if_(
+                ending,
+                &[Class::Buffer(BUFFERS), Class::Word],
+                |b| {
+                    let written = b.buffer_replace(list, zero, shape, &[seven]);
+                    b.yield_(&written);
+                },
+                |b| b.yield_(&[list.buffer, list.start]),
+            );
+            [passed[0], passed[1]]
+        }
+        Carrying::ReplacesInAnInnerLoop => replacing_loop(b, list, shape),
+    }
+}
+
+/// A loop over a list of bytes passed in. A replacement in another list
+/// of bytes follows it, so that every case replaces in a list of bytes
+/// somewhere.
+fn carrying(case: Carrying) -> Program {
+    let list = Class::Buffer(BUFFERS);
+    let params = [("list", list), ("start", Class::Word), ("len", Class::Word)];
+    let (mut program, main) = test_support::program_with_params("main", &params);
+    program.define(main, |b, params| {
+        let byte = Class::fixed(8);
+        let shape = b.shape(&[byte]);
+        let [zero, one, two] = [0, 1, 2].map(|value| b.constant(Class::Word, value));
+        let initial = [params[0], params[1], params[2], two];
+        let read = b.loop_(&initial, &[byte], |b, state| {
+            let &[buffer, start, len, rounds] = state else {
+                unreachable!("four parameters");
+            };
+            let first = b.buffer_field(byte, shape, BufferPosition::new(buffer, start), 0);
+            let done = b.compare(Relation::Equal, rounds, zero);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[first]),
+                |b| {
+                    let left = b.binary(Binary::Sub, rounds, one);
+                    let list = BufferSlice::new(buffer, start, len);
+                    let [next, front] = carried_on(b, case, list, shape, left);
+                    b.continue_(&[next, front, len, left]);
+                },
+            );
+        });
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let pushed = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[read[0]]);
+        let other = BufferSlice::new(pushed[0], pushed[1], one);
+        let [written, front] = b.buffer_replace(other, zero, shape, &[read[0]]);
+        let value = b.buffer_field(byte, shape, BufferPosition::new(written, front), 0);
+        b.ret(&[value]);
+    });
+    program
+}
+
+/// A loop establishes that its buffer is unique on entry only where a
+/// write in place relies on it: in the loop, on one of its paths, or in an
+/// inner loop that the buffer is passed to. A loop that only reads its
+/// buffer and reserves room in it would copy a shared one for nothing,
+/// though the program replaces in a list of that shape elsewhere.
+#[test]
+fn owns_on_entry_only_a_buffer_written_in_place() {
+    for (case, in_place) in [
+        (Carrying::ReadsAndReserves, 0),
+        (Carrying::Replaces, 1),
+        (Carrying::ReplacesOnOnePath, 1),
+        (Carrying::ReplacesInAnInnerLoop, 1),
+    ] {
+        let program = carrying(case);
+        validate(&program).unwrap();
+        let body = program.function(program.entry()).body().unwrap();
+        let outer = program
+            .walk(body)
+            .find_map(|(op, _)| match *op {
+                Op::Loop { body, .. } => Some(body),
+                _ => None,
+            })
+            .unwrap();
+        let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+        // The replacement after the loop is in a list built there.
+        assert_eq!(found.replaced.len(), in_place + 1, "{case:?}");
+        let owned: Vec<_> = found
+            .owned
+            .iter()
+            .map(|(&body, owned)| (body, owned.len(), owned[0].by))
+            .collect();
+        let expected = if in_place == 0 {
+            vec![]
+        } else {
+            vec![(outer, 1, Rewrite::Replacing)]
+        };
+        assert_eq!(owned, expected, "{case:?}");
+    }
+}
+
 /// How the natural an element is written back with is claimed first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Claimed {

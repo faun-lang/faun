@@ -5,6 +5,9 @@
 //! entry and reuse it on each iteration. Only plain elements qualify because
 //! replacing them releases no claims, and appending them writes none.
 //! A replacement can leave fields already stored in its destination alone.
+//! Establishing it copies a shared buffer, so a loop does so only for a
+//! buffer that a write in place relies on: a loop that only reads its
+//! buffer, or reserves room in it, keeps the buffer it was passed.
 //!
 //! A buffer's count changes only where a value holding it is claimed or
 //! given up, which ownership shows as a use of that value. Appending returns
@@ -158,7 +161,7 @@ pub(super) struct Slice {
 /// What a loop does to the buffer it owns, which says where a copy puts
 /// the elements: at the end of its room for replacing, as a replacement
 /// copies, and at the start for appending, as an append does.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Rewrite {
     Replacing,
     Appending,
@@ -546,6 +549,10 @@ impl<'a> Walk<'a> {
             }
             carried = kept;
         }
+        // Removing from the set leaves the rest in the order they had, which
+        // is the order a loop's buffers are copied in.
+        let relied = self.relied_on(plain, &carried);
+        carried.retain(|buffer| relied.contains(buffer));
         let mut known = Fresh::default();
         for &(body, index) in &carried {
             let (entered, site) = self.initial(body, index);
@@ -567,6 +574,55 @@ impl<'a> Walk<'a> {
                 .push(Owned { at, shape, by });
         }
         self.written_in_place(plain, &carried, &mut known, found);
+    }
+
+    /// The buffers of `carried` whose uniqueness a write in place relies
+    /// on: the buffer of such a write, followed back through the arms of a
+    /// conditional and out of a loop, and then the buffer each of these
+    /// enters its loop as or continues from. A loop that only reads its
+    /// buffer, or passes it to writes that test or copy it themselves,
+    /// relies on none, and establishing uniqueness on its entry would copy
+    /// a shared buffer for nothing. The result assumes only its own
+    /// members, so each of them still carries its own buffer.
+    fn relied_on(&self, plain: &dyn Fn(ShapeId) -> bool, carried: &Carried) -> Carried {
+        let mut known = Fresh::default();
+        let mut pending: Vec<ValueId> = self
+            .ops
+            .iter()
+            .filter_map(|instruction| self.in_place(instruction, plain, carried, &mut known))
+            .collect();
+        let mut seen = HashSet::default();
+        let mut relied = Carried::default();
+        // Every value reached is unique while `carried` are, so each is a
+        // write's result or leads only to buffers of `carried`.
+        while let Some(value) = pending.pop() {
+            if !seen.insert(value) {
+                continue;
+            }
+            match self.defs.get(&value) {
+                Some(&Def::Result(at, index)) => {
+                    let exits = match self.ops[at].op {
+                        Op::If { .. } => self.yields.get(&at),
+                        Op::Loop { body, .. } => self.breaks.get(&body),
+                        _ => None,
+                    };
+                    pending.extend(exits.into_iter().flatten().map(|exit| exit.values[index]));
+                }
+                Some(&Def::Carried(body, index)) => {
+                    relied.insert((body, index));
+                    // A buffer that may be shared on entry is copied there,
+                    // so nothing relies on where it came from.
+                    let (entered, site) = self.initial(body, index);
+                    if self.fresh(entered, carried, &mut known) && self.moved(entered, site) {
+                        pending.push(entered);
+                    }
+                    let rounds = self.continues.get(&body).into_iter().flatten();
+                    pending.extend(rounds.map(|round| round.values[index]));
+                }
+                None => {}
+            }
+        }
+        relied
     }
 
     /// Each replacement and append written in place, its buffer one
