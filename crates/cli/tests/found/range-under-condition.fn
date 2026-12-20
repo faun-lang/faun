@@ -2,9 +2,6 @@
 # 6502 build was rejected with "follows control flow that does not come back".
 package {}
 
-import std.host {Host}
-
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

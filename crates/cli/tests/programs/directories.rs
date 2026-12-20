@@ -16,7 +16,6 @@ use crate::support::Ran;
 /// chooses their order.
 const PROBE: &str = r#"import std.host {Host, Directory, OpenError}
 
-    main! : Host => []
     main!(host) -> (
       opened = host.directories.open!(".")
       opened is Ok(root) else return host.exit!(1)

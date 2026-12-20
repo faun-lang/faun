@@ -10,7 +10,6 @@ fn builds_record_around_length_capped_to_nothing() {
     let package = Package::new(
         "capped-to-nothing",
         r#"
-        main! : Host => []
         main!(host) -> (
           args = host.args!()
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

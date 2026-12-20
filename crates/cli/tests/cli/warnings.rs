@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use crate::support;
 use crate::support::{Package, Ran};
 
-const WARNED: &str = "import std.host {Host}\n\nmain! : Host => []\nmain!(host) -> (\n  unread = 3\n  host.println!(\"ran\")\n  host.exit!(0)\n)\n\nexpect 1 + 1 == 2\n";
+const WARNED: &str = "main!(host) -> (\n  unread = 3\n  host.println!(\"ran\")\n  host.exit!(0)\n)\n\nexpect 1 + 1 == 2\n";
 
 fn faun(name: &str, options: &[&str]) -> Ran {
     let package = Package::new(name, WARNED);

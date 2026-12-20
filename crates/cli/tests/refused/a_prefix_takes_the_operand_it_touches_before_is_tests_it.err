@@ -1,7 +1,7 @@
 error: `Result(Nat, [Gone])` has no method `not`
- --> a_prefix_takes_the_operand_it_touches_before_is_tests_it.fn:4:15
+ --> a_prefix_takes_the_operand_it_touches_before_is_tests_it.fn:2:15
   |
-4 | missing(r) -> !r is Ok(_)
+2 | missing(r) -> !r is Ok(_)
   |               ^^
   |
   = note: `!` binds tighter than `is`

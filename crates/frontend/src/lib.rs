@@ -163,7 +163,7 @@ fn application(checked: WithWarnings<Package>) -> Result<WithWarnings<barb::Prog
             warnings,
         }),
         Package::Library => Err(Diagnostic::new("a library has no `main!` to build")
-            .help("write `main! : Host => []` and a clause `main!(host) -> ...`")),
+            .help("write a clause `main!(host) -> ...`")),
     }
 }
 
@@ -403,10 +403,12 @@ pub(crate) struct Checked {
 #[cfg(test)]
 pub(crate) fn checked_for_test(entry: &Path) -> Checked {
     let loaded = modules::load_program(entry, standard_path(), &test_host()).unwrap();
+    let main = host::Main::find_in(&loaded).unwrap();
     let ResolvedProgram {
         program,
         context: mut cx,
     } = resolve(loaded).unwrap();
+    let program = host::sign_main(program, &cx, main.as_ref());
     let program = checked(program, &mut cx).unwrap();
     Checked { program, cx }
 }

@@ -27,15 +27,12 @@ fn rejects_foreign_runtime_layouts() {
 #[test]
 fn short_rows_survive_slicing_and_growth() {
     let source = r#"
-import std.host {Host}
-
 texts : List(Str)
 texts = ["", "éééééééééééé", "abcdefghijklmnopqrstuvw"]
 
 raw : List(List(U8))
 raw = [[255, 192], [0, 216], [128]]
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   at = args.len()
@@ -59,8 +56,6 @@ main!(host) -> (
 #[test]
 fn builds_constant_table_once_outside_loop() {
     let source = r#"
-import std.host {Host}
-
 names : List(Str)
 names = ["ash", "beech", "elm"]
 
@@ -70,7 +65,6 @@ pick(n, table, last) -> (
   if n == 0 then last.concat(next) else pick(n - 1, table, next)
 )
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   name = pick(args.len() + 4, names, "")
@@ -104,9 +98,6 @@ main!(host) -> (
 #[test]
 fn live_slices_survive_overlapping_reads_and_eof() {
     let source = r"
-import std.host {Host}
-
-main! : Host => []
 main!(host) -> (
   first = host.stdin.read!(4)
   first is Ok(Data(a)) else return host.exit!(1)
@@ -162,9 +153,6 @@ fn buffer_room_covers_parameter_range() {
 #[test]
 fn short_buffers_keep_snapshots_across_growth() {
     let source = r"
-import std.host {Host}
-
-main! : Host => []
 main!(host) -> (
   read = host.stdin.read!(2)
   read is Ok(Data(bytes)) else return host.exit!(1)

@@ -1,9 +1,9 @@
 error: `program!` does not consume or return the `File` from `Files.open!` on every path
-  --> a_file_a_test_took_apart_and_kept.fn:11:12
+  --> a_file_a_test_took_apart_and_kept.fn:10:12
    |
-11 |   opened = files.open!("a.tmp", Overwrite)
+10 |   opened = files.open!("a.tmp", Overwrite)
    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
-12 |   if opened is Ok(file) then 1 else 0
+11 |   if opened is Ok(file) then 1 else 0
    |   ----------------------------------- not consumed before `program!` returns
    |
    = help: consume it, as `close!` does, or return it

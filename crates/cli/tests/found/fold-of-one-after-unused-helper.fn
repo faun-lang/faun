@@ -3,7 +3,6 @@
 # in map2-of-a-helper-list.
 package {}
 
-import std.host {Host}
 import std {Succ}
 
 Fault = [Bad, Worse(Nat)]
@@ -24,7 +23,6 @@ h4([h26, *t27]) -> (
     0.max(h1(List.range(1).map(|x29| List.repeat(0, 0)).fold(List.repeat(0, 0), |a30, x31| List.repeat(0, 0)), {a: A0(U32.wrap(0)), b: Int.of_nat(0), c: 0}, List.repeat(False, 0)))
   )
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

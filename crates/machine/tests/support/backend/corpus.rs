@@ -56,27 +56,18 @@ fn built() -> Vec<(&'static str, Program, i32)> {
 /// Programs written in Faun and what each leaves with.
 const WRITTEN: &[(&str, &str, i32)] = &[
     ("exit zero", EXIT_ZERO, 0),
-    (
-        "a status it was told",
-        "import std.host {Host}
-         main! : Host => []
-         main!(host) -> host.exit!(3)",
-        3,
-    ),
+    ("a status it was told", "main!(host) -> host.exit!(3)", 3),
     (
         "a name that leaves",
         "import std.host {Host}
          die! : (Host, Nat) => []
          die!(host, n) -> host.exit!(U8.wrap(n))
-         main! : Host => []
          main!(host) -> die!(host, 2)",
         2,
     ),
     (
         "a tag from a count",
-        "import std.host {Host}
-         main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(True.to_nat()))",
+        "main!(host) -> host.exit!(U8.wrap(True.to_nat()))",
         1,
     ),
     (
@@ -90,7 +81,6 @@ const WRITTEN: &[(&str, &str, i32)] = &[
          finish! : (Host, Bool, Nat) => []
          finish!(host, True, n) -> host.exit!(U8.wrap(n + n))
          finish!(host, False, _) -> host.exit!(0)
-         main! : Host => []
          main!(host) -> (
            wrote = host.stdout.write!([])
            count = wrote.ok_or(0) + 1
@@ -109,7 +99,6 @@ const WRITTEN: &[(&str, &str, i32)] = &[
          finish! : (Host, Bool, Nat) => []
          finish!(host, True, n) -> host.exit!(U8.wrap(n))
          finish!(host, False, _) -> host.exit!(7)
-         main! : Host => []
          main!(host) -> (
            wrote = host.stdout.write!([])
            count = wrote.ok_or(0) + 1
@@ -141,8 +130,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
 macro_rules! ordering {
     ($which:literal) => {
         concat!(
-            "import std.host {Host}
-             import std {Succ}
+            "import std {Succ}
              Place : [First, Second, Third]
              rank : Place -> Nat
              rank(First) -> 0
@@ -151,7 +139,6 @@ macro_rules! ordering {
              pick : Nat -> Place
              pick(0) -> First
              pick(Succ(_)) -> Third
-             main! : Host => []
              main!(host) -> host.exit!(U8.wrap(rank(pick(",
             $which,
             "))))"
@@ -166,8 +153,7 @@ const ORDER_GT: &str = ordering!("1");
 macro_rules! columns {
     ($expected:literal) => {
         concat!(
-            "import std.host {Host}
-             import std {Succ}
+            "import std {Succ}
              sub : (Nat, Nat) -> Nat
              sub(0, _) -> 0
              sub(Succ(m), 0) -> Succ(m)
@@ -181,7 +167,6 @@ macro_rules! columns {
              rank(Lt) -> 0
              rank(Eq) -> 1
              rank(Gt) -> 2
-             main! : Host => []
              main!(host) -> host.exit!(U8.wrap(",
             $expected,
             "))"
@@ -217,7 +202,6 @@ macro_rules! arithmetic {
             $expected,
             "))
              )
-             main! : Host => []
              main!(host) -> (
                wrote = host.stdout.write!([])
                count = wrote.ok_or(0) + 1
@@ -244,12 +228,10 @@ const ARITHMETIC_UNEQUAL: &str = arithmetic!("a.equals(b).to_nat()");
 macro_rules! listed {
     ($expected:literal) => {
         concat!(
-            "import std.host {Host}
-             import std {Succ}
+            "import std {Succ}
              small : Nat -> Nat
              small(0) -> 0
              small(Succ(_)) -> 1
-             main! : Host => []
              main!(host) -> (
                args = host.args!()
                n = 4 + small(args.len())
@@ -309,15 +291,12 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // by 258 + 68 makes 663, 663 % 32 = 23; and they compare as they should.
     (
         "a list of small tags reads back its packed fields",
-        "import std.host {Host}
-
-         Symbol = [Literal(U8), Match(Nat, Nat)]
+        "Symbol = [Literal(U8), Match(Nat, Nat)]
 
          weigh : (Nat, Symbol) -> Nat
          weigh(total, Literal(byte)) -> total + byte.to_nat()
          weigh(total, Match(length, distance)) -> total + length + distance % 100
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = args.len() % 4
@@ -334,10 +313,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // down nine places would be.
     (
         "a shift down read narrow keeps what it moves down",
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            args = host.args!()
            x = U16.wrap(args.len() * 1000 + 300)
            host.exit!(U8.wrap((x.shift_right(9) & 0x7f).to_nat()))
@@ -353,9 +329,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // compiled mandelbrot's software floats wrong this way.
     (
         "a wide number is not nought where its low bits are",
-        "import std.host {Host}
-
-         Unpacked : [Inf, Finite(Nat, Nat)]
+        "Unpacked : [Inf, Finite(Nat, Nat)]
 
          classify : (Nat, Nat) -> Unpacked
          classify(0, fraction) -> Finite(fraction, 1)
@@ -370,7 +344,6 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          aligned(m) if m > 0 then m + 2
          aligned(_) -> 0
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            bits = 0x4008000000000000 + args.len() - 1
@@ -385,12 +358,9 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // its own; the count of arguments says which branch runs.
     (
         "an if works out only the branch it chooses",
-        "import std.host {Host}
-
-         count : Nat -> Nat
+        "count : Nat -> Nat
          count(n) -> if n == 0 then 0 else 1 + count(n - 1)
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = args.len()
@@ -408,12 +378,9 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // the way it goes.
     (
         "a test binds where it holds",
-        "import std.host {Host}
-
-         parsed : Nat -> Result(Nat, [Few])
+        "parsed : Nat -> Result(Nat, [Few])
          parsed(n) -> if n > 1 then Ok(n * 10) else Err(Few)
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = args.len()
@@ -430,15 +397,12 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // and leaves where it fails, from a clause and from a branch answering it.
     (
         "an expect goes on or leaves",
-        "import std.host {Host}
-
-         first_or : (List(Nat), Nat) -> Nat
+        "first_or : (List(Nat), Nat) -> Nat
          first_or(xs, fallback) -> (
            xs is [x, *_] else return fallback
            x * 10
          )
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = args.len()
@@ -454,9 +418,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // are seen by what follows.
     (
         "patterns name wholes compare and bind from guards",
-        "import std.host {Host}
-
-         merge : (List(Nat), List(Nat)) -> List(Nat)
+        "merge : (List(Nat), List(Nat)) -> List(Nat)
          merge([], right) -> right
          merge(left, []) -> left
          merge([x, *xs], right is [y, *_]) if x <= y then [x, *merge(xs, right)]
@@ -469,7 +431,6 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
          either : (Result(Nat, [Gone]), Result(Nat, [Gone])) -> Nat
          either(a, b) -> if a is Ok(v) | b is Ok(v) then v else 1
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = args.len()
@@ -488,9 +449,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // own, which go on with `{}`, and a walk continues by calling itself.
     (
         "an arm may leave",
-        "import std.host {Host}
-
-         picked : List(Nat) -> Nat
+        "picked : List(Nat) -> Nat
          picked([]) -> 9
          picked([x, *xs]) -> (
            step = x is (
@@ -508,7 +467,6 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            picked(xs)
          )
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = args.len()
@@ -523,9 +481,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // answer.
     (
         "arms answer by the first that matches",
-        "import std.host {Host}
-
-         Shape : [Circle(Nat), Square(Nat), Dot]
+        "Shape : [Circle(Nat), Square(Nat), Dot]
 
          area : Shape -> Nat
          area(shape) -> shape is (
@@ -542,7 +498,6 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            Err(_) then 1
          )
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = args.len()
@@ -559,9 +514,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // does not.
     (
         "a branch whose value goes on may leave",
-        "import std.host {Host}
-
-         parsed : (Bool, Str) -> Result(Nat, [Malformed])
+        "parsed : (Bool, Str) -> Result(Nat, [Malformed])
          parsed(strict, text) -> (
            n = if strict then Nat.from_str(text)? else 3
            Ok(n + 1)
@@ -576,7 +529,6 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            step * 10
          )
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = args.len()
@@ -604,7 +556,6 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
            n
          )
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            count = args.len()
@@ -623,10 +574,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // end of its block: a branch's binding is the branch's alone.
     (
         "a name bound again shadows to the end of its block",
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            args = host.args!()
            n = args.len()
            count = n
@@ -646,10 +594,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // twice, and a position past the end rejected.
     (
         "a list set where nothing else holds it is written in place",
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            args = host.args!()
            n = args.len() % 4
            host.exit!(U8.wrap(held(threaded(n)) + held(shared(n)) * 2 + held(strings(n)) * 4 + held(past(n)) * 8))

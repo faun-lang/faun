@@ -4,7 +4,6 @@
 # inflated. Prints the compressed length, the length read back and its
 # CRC-32.
 
-import std.host {Host}
 import std {Succ}
 
 # The text: `size` bytes of words, each followed by a space, chosen by a
@@ -266,7 +265,6 @@ expect compress("a".to_utf8()) == [0x4b, 0x04, 0x00]
 expect inflate([0x4b, 0x4c, 0x4a, 0x4e, 0x84, 0x21, 0x00]) == Ok("abcabcabcabc".to_utf8())
 expect [0, 1, 2, 3, 50, 1000].all(|n| inflate(compress(text(n))) == Ok(text(n)))
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   size = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

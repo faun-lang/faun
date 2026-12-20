@@ -1,5 +1,3 @@
-import std.host {Host}
-
 say! : Str => {}
 say!(_) -> {}
 
@@ -9,5 +7,4 @@ go(xs) -> (
   {}
 )
 
-main! : Host => []
 main!(host) -> host.exit!(0)

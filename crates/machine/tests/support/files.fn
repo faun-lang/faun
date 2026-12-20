@@ -5,9 +5,8 @@
 # Each file opened is the program's to close, and is closed. Nothing to read
 # is status two.
 
-import std.host {Files, File, Chunk, IoError, Host, Mode.*}
+import std.host {Files, File, Chunk, IoError, Mode.*}
 
-main! : Host => []
 main!(host) -> (
   copied = copy!(host.files)
   host.exit!(U8.wrap(copied.ok_or(2)))

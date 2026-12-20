@@ -3,7 +3,6 @@
 # reading a result one of the helper's calls did not have.
 package {}
 
-import std.host {Host}
 import std {Succ}
 
 Fault = [Bad, Worse(Nat)]
@@ -15,7 +14,6 @@ h5(Succ(k40), e39) -> (
     List.range(1).map(|x42| List.repeat(r41, 1)).last().ok_or(List.repeat(0, 0)).find(|x43| False).ok_or(k40)
   )
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

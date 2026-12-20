@@ -3,14 +3,12 @@
 # steps.
 package {}
 
-import std.host {Host}
 import std {Succ}
 
 walk : (Nat, Nat, Nat, Nat) -> Nat
 walk(0, _, _, sum) -> sum
 walk(Succ(left), x, k, sum) -> walk(left, (x * 5 + 1) % 16777216, k, sum + x % 2.pow(k))
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

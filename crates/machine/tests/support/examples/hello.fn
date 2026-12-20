@@ -1,8 +1,5 @@
 # A string known before the program runs is passed over where it lies.
 
-import std.host {Host}
-
-main! : Host => []
 main!(host) -> (
   host.print!("Hello, world!\n")
   host.exit!(0)

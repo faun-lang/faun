@@ -2,8 +2,6 @@
 # while `w < len / 4`, each at `w * 4`.
 package {}
 
-import std.host {Host}
-
 byte : (List(U8), Nat) -> Nat
 byte(input, at) -> input.get(at).ok_or(0).to_nat()
 
@@ -15,7 +13,6 @@ walk(input, w, sum)
   if w < input.len() / 4 then walk(input, w + 1, sum + word(input, w * 4))
   else sum
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

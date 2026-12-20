@@ -1,5 +1,5 @@
 error: `(Nat, Nat)` has no field `x`
- --> a_tuple_has_no_fields.fn:4:35
+ --> a_tuple_has_no_fields.fn:1:35
   |
-4 | main!(host) -> host.exit!(U8.wrap((1, 2).x))
+1 | main!(host) -> host.exit!(U8.wrap((1, 2).x))
   |                                   ^^^^^^^^

@@ -3,8 +3,6 @@
 # only for the first. Each search has 1024 results.
 package {}
 
-import std.host {Host}
-
 choices : (List(Nat), List(Nat)) -> List(List(Nat))
 choices([], chosen) -> [chosen]
 choices([item, *rest], chosen) -> choices(rest, [item, *chosen])
@@ -13,7 +11,6 @@ choices([item, *rest], chosen) -> choices(rest, [item, *chosen])
 first_sum : (List(Nat), Nat) -> Nat
 first_sum(items, seed) -> choices(items, [seed]).first().ok_or([]).fold(0, |total, x| total + x)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

@@ -2,8 +2,6 @@
 # each field, folded eight times over the mass alone.
 package {}
 
-import std.host {Host}
-
 # A list for each field of a body.
 Bodies = {xs: List(U16), ys: List(U16), masses: List(U8), kinds: List(U8)}
 
@@ -29,7 +27,6 @@ walked([x, *xs], [y, *ys], [mass, *masses], [kind, *kinds], sum) ->
   walked(xs, ys, masses, kinds, (sum * 31 + x.to_nat() + y.to_nat() * mass.to_nat() + kind.to_nat()) % 65521)
 walked(_, _, _, _, sum) -> sum
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

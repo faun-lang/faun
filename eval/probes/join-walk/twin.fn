@@ -1,8 +1,6 @@
 # `n` runs of six squares, each appended to the lists before it.
 package {}
 
-import std.host {Host}
-
 squares_onto : (List(U8), U8, Nat) -> List(U8)
 squares_onto(out, _, 0) -> out
 squares_onto(out, from, left) -> squares_onto(out.append(from * from), from + 1, left - 1)
@@ -11,7 +9,6 @@ joined : (List(U8), Nat) -> List(U8)
 joined(out, 0) -> out
 joined(out, left) -> joined(squares_onto(out, U8.wrap(left), 6), left - 1)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

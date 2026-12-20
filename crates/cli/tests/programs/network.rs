@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 const ECHO_ONCE: &str =
     "import std.host {TcpListener, TcpStream, Ip, BindError, AcceptError, ReceiveError}
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            port = Nat.from_utf8(args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
@@ -56,7 +55,6 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
 
          Step : [Listening, Reading, Echoing]
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            port = Nat.from_utf8(args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)
@@ -131,7 +129,6 @@ const ECHO_MANY: &str = "import std.host {TcpListener, Ip, BindError, WatchError
 const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream, TcpListener}
          import poller {Poller, Source.*, Event.*, Next.*}
 
-         main! : Host => []
          main!(host) -> (
            polling = Poller.open!(host)
            status = timed!(host.monotonic, polling)
@@ -201,7 +198,6 @@ const TIMER: &str = "import std.host {Monotonic, Instant, WatchError, TcpStream,
 const REUSED_ID: &str = "import std.host {TcpListener, TcpStream, Ip, AcceptError}
          import poller {Poller, Source.*, Event.*, Next.*}
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            port = Nat.from_utf8(args.get(1).ok_or([])).and_then(|n| U16.from_nat(n)).ok_or(0)

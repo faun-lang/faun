@@ -7,34 +7,22 @@ use faun_machine::targets::Target as _;
 #[test]
 fn emits_same_image_for_folded_constant() {
     let known = read(
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            two = 2
            host.exit!(U8.wrap(two * two))
          )",
     )
     .expect("a program");
-    let four = read(
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> host.exit!(4)",
-    )
-    .expect("a program");
+    let four = read("main!(host) -> host.exit!(4)").expect("a program");
     assert_eq!(status(&known), 4);
     assert_eq!(bytes(&known), bytes(&four));
 }
 
 #[test]
 fn omits_unreachable_functions_from_image() {
-    let reached = "import std.host {Host}
-
-                   double : Nat -> Nat
+    let reached = "double : Nat -> Nat
                    double(n) -> n + n
 
-                   main! : Host => []
                    main!(host) -> host.exit!(U8.wrap(double(2)))";
     let spare = format!(
         "{reached}
@@ -55,7 +43,7 @@ fn omits_unreachable_functions_from_image() {
 fn encodes_successor_chain_as_scalar() {
     let chain = |depth: usize| {
         let text = format!(
-            "import std.host {{Host}}\nimport std {{Succ}}\n\nmain! : Host => []\nmain!(host) -> host.exit!(U8.wrap({}0{}))",
+            "import std.host {{Host}}\nimport std {{Succ}}\n\nmain!(host) -> host.exit!(U8.wrap({}0{}))",
             "Succ(".repeat(depth),
             ")".repeat(depth)
         );
@@ -133,10 +121,7 @@ fn folds_constants_in_guarded_runtime_arithmetic() {
 #[test]
 fn wraps_u64_arithmetic() {
     let program = read(
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            args = host.args!()
            n = U64.wrap(args.len())
            state = n * 0x5851f42d4c957f2d + 0x14057b7ef767814f
@@ -166,10 +151,7 @@ fn wraps_u64_arithmetic() {
 #[test]
 fn truncates_nat_conversions_to_low_bits() {
     let program = read(
-        "import std.host {Host}
-
-         main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            args = host.args!()
            n = (args.len() - 1) * 0x1000000000000000000 + 0xfedcba9876543210 + args.len()
            small = U8.wrap(n).to_nat() + U16.wrap(n).to_nat()
@@ -235,14 +217,12 @@ fn has_constant_only_multiply(program: &Program, instructions: &[(&Op, &[ValueId
 #[test]
 fn prints_factorial_beyond_machine_width() {
     let program = read(
-        "import std.host {Host}
-         import std {Succ}
+        "import std {Succ}
 
          fact : (Nat, Nat) -> Nat
          fact(0, acc) -> acc
          fact(Succ(n), acc) -> fact(n, acc * (n + 1))
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            said = host.stdout.write_all!(\"${fact(args.len() + 29, 1)}\\n\".to_utf8())
@@ -303,13 +283,10 @@ fn preserves_large_frames_across_calls() {
 #[test]
 fn computes_wide_numbers_using_multiple_words() {
     let program = read(
-        "import std.host {Host}
-
-         above : (Nat, Nat) -> Nat
+        "above : (Nat, Nat) -> Nat
          above(x, limit) if x > limit then 1
          above(_, _) -> 0
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = args.len() + 70000
@@ -342,7 +319,6 @@ fn stores_long_string_once() {
              found(True) -> 1
              found(False) -> 0
 
-             main! : Host => []
              main!(host) -> (
                bytes = \"{}b\".to_utf8()
                host.exit!(U8.wrap(found(bytes.contains(98)) * 100 + bytes.len() % 100))
@@ -406,7 +382,6 @@ const ZERO_WIDTH: &str = "import std.host {Host}
                           zero_or_one(False, n) -> n
                           zero_or_one(True, n) -> Succ(n)
 
-                          main! : Host => []
                           main!(host) -> (
                             args = host.args!()
                             count = args.len()

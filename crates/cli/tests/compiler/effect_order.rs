@@ -27,9 +27,7 @@ const SAYING: &str = r"
 
 /// What `main!`'s body prints, and the status it exits with, on `input`.
 fn printed(name: &str, definitions: &str, main: &str, input: &[u8]) -> (String, u32) {
-    let source = format!(
-        "{SAYING}\n{definitions}\n    main! : Host => []\n    main!(host) -> (\n{main}\n    )\n"
-    );
+    let source = format!("{SAYING}\n{definitions}\n    main!(host) -> (\n{main}\n    )\n");
     let package = Package::new(name, &source);
     let ran = run_file(&package.entry(), input);
     (ran.written, ran.status)

@@ -2,8 +2,6 @@
 # shares its bytes.
 package {}
 
-import std.host {Host}
-
 letter : (Nat, Nat) -> U8
 letter(seed, at) -> 'a' + U8.wrap((seed * 31 + at * 17) % 26)
 
@@ -17,7 +15,6 @@ weight(word) -> word.len() + word.to_utf8().first().ok_or(0).to_nat()
 mixed : (List(Str), Nat) -> Nat
 mixed(words, sum) -> words.fold(sum, |sum, word| (sum * 31 + weight(word)) % 65521)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

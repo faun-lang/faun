@@ -78,7 +78,6 @@ fn streams_return_count_or_error() {
         "streams",
         "import std.host {Host, IoError}
 
-         main! : Host => []
          main!(host) -> (
            read = host.stdin.read_to_str!()
            text = read.ok_or(\"unreadable\")
@@ -135,7 +134,6 @@ fn helper_takes_stream_or_fake() {
            o.write_all! : (o, List(U8)) => Result(Nat, e)
          shout!(out, text) -> out.write_all!(\"${text}!\".to_utf8())
 
-         main! : Host => []
          main!(host) -> (
            a = say!(host.stdout, \"a\")
            b = say!(Marked(host, 9), \"b\")
@@ -159,12 +157,9 @@ fn helper_takes_stream_or_fake() {
 fn runners_print_result() {
     let constant_app = support::Package::new(
         "run",
-        "import std.host {Host}
-
-         answer : {args: List(List(U8)), *} -> Nat
+        "answer : {args: List(List(U8)), *} -> Nat
          answer(_) -> 42
 
-         main! : Host => []
          main!(host) -> host.run!(answer)",
     );
     assert_eq!(
@@ -177,13 +172,10 @@ fn runners_print_result() {
 
     let checking = support::Package::new(
         "run-stdin",
-        "import std.host {Host}
-
-         check : {stdin: List(U8), *} -> Result(Nat, Str)
+        "check : {stdin: List(U8), *} -> Result(Nat, Str)
          check({stdin, *}) if stdin.len() > 3 then Err(\"too long\")
          check({stdin, *}) -> Ok(stdin.len())
 
-         main! : Host => []
          main!(host) -> host.run_stdin!(check)",
     );
     let program = checking.compile();
@@ -207,8 +199,7 @@ fn runners_print_result() {
 fn effect_line_continues() {
     let package = support::Package::new(
         "statements",
-        "main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            host.println!(\"Hello, world!\")
            name = \"Faun\"
            host.print!(\"Hi, \")
@@ -237,7 +228,6 @@ fn forwarded_failure_continues() {
         "passed-on",
         "import std.host {WriteError}
 
-         main! : Host => []
          main!(host) -> (
            _ = greet!(host)
            host.exit!(3)
@@ -265,8 +255,7 @@ fn forwarded_failure_continues() {
 fn printing_finishes_when_output_fails() {
     let package = support::Package::new(
         "print-fails",
-        "main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            host.print!(\"a\")
            host.println!(\"b\")
            shown!(host, [\"c\", \"d\"])
@@ -404,7 +393,6 @@ fn diverging_five_argument_call() {
            )
          )
 
-         main! : Host => []
          main!(host) -> count!(host, 1, 2, 3, 4, 5)",
     );
     for target in support::MACHINES {
@@ -427,8 +415,7 @@ fn diverging_five_argument_call() {
 fn arm_byte_prints_unchanged() {
     let package = support::Package::new(
         "arm-byte",
-        "main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            args = host.args!()
            n = args.len() * 4030 + 1
            bits = U64.wrap(n % 512).shift_left(n % 32)
@@ -496,7 +483,6 @@ fn write_shift_program(name: &str, width: u32) -> String {
          nat : {name} -> Nat
          nat(w) -> {nat}
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            x = args.len() * 0x8421842184218421
@@ -532,7 +518,6 @@ fn records_sort_by_key_or_cmp() {
          items : Nat -> List({id: Nat, score: Nat})
          items(n) -> List.range(n).map(|i| {id: i, score: i * 7 % 5})
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            n = 8 + args.len()
@@ -957,7 +942,6 @@ fn open_returns_error_kind() {
         "files",
         "import std.host {Files, File, IoError, Mode.*}
 
-         main! : Host => []
          main!(host) -> (
            status = met!(host.files)
            host.exit!(U8.wrap(status))
@@ -1008,7 +992,6 @@ fn entropy_draws_exact_count() {
         "entropy",
         "import std.host {EntropyError}
 
-         main! : Host => []
          main!(host) -> (
            none = host.entropy.bytes!(0)
            a = host.entropy.bytes!(32)
@@ -1090,7 +1073,6 @@ fn monotonic_clock_never_decreases() {
         "monotonic",
         "import std.host {Host, Monotonic}
 
-         main! : Host => []
          main!(host) -> (
            first = host.monotonic.now!()
            second = host.monotonic.now!()
@@ -1131,7 +1113,6 @@ fn wall_clock_returns_time() {
         "wall_clock",
         "import std.host {Host, WallClock}
 
-         main! : Host => []
          main!(host) -> (
            now = host.wall_clock.now!()
            host.println!(\"${now.to_unix_nanos() / 1000000000} ${now.to_rfc3339()}\")
@@ -1177,7 +1158,6 @@ fn sleep_never_wakes_early() {
         "sleep",
         "import std.host {Host, Monotonic}
 
-         main! : Host => []
          main!(host) -> (
            clock = host.monotonic
            start = clock.now!()
@@ -1232,7 +1212,6 @@ fn effect_calls_callback_in_order() {
            {}
          )
 
-         main! : Host => []
          main!(host) -> (
            walked = [\"one\", \"two\"].each!(|word| shout!(host.stdout, word))
            again = twice!(host.stdout, \"three\", shout!)
@@ -1256,8 +1235,7 @@ fn effect_calls_callback_in_order() {
 fn push_after_dropping_past_end() {
     let package = support::Package::new(
         "drop-past-end",
-        "main! : Host => []
-         main!(host) -> (
+        "main!(host) -> (
            args = host.args!()
            n = args.len()
            left = [n].drop(300).drop(100)
@@ -1292,7 +1270,6 @@ fn constant_division_and_equality() {
          bytes : List(U8)
          bytes = ['a', 'b', 'c', 'b']
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            count = args.len() * 300
@@ -1336,7 +1313,6 @@ fn callback_is_passed_effect() {
            {}
          )
 
-         main! : Host => []
          main!(host) -> (
            hand!(twice!, |word| say_to!(word, host))
            hand!(|word, say!| say!(word.concat(\"b\")), |word| say_to!(word, host))
@@ -1359,7 +1335,6 @@ fn effect_lambda_writes_to_captured_file() {
         "effect-lambdas",
         "import std.host {Mode.*}
 
-         main! : Host => []
          main!(host) -> (
            opened = host.files.open!(\"words.txt\", Overwrite)
            opened is (
@@ -1399,7 +1374,6 @@ fn failed_read_returns_error() {
         "read-a-directory",
         "import std.host {Files, File, Mode.*, OpenError, ReadError, Chunk}
 
-         main! : Host => []
          main!(host) -> (
            opened = host.files.open!(\".\", Read)
            status = tried!(opened)
@@ -1439,7 +1413,6 @@ fn appends_are_linear() {
          built(0, values) -> values
          built(Succ(n), values) -> built(n, values.append(n % 7))
 
-         main! : Host => []
          main!(host) -> (
            values = built(20000, [])
            host.exit!(U8.wrap(values.len() % 256 + values.get(19999).ok_or(9)))
@@ -1462,7 +1435,6 @@ fn first_answer_stops_search() {
          leaves(0, k) -> [k]
          leaves(Succ(n), k) -> leaves(n, 2 * k).concat(leaves(n, 2 * k + 1))
 
-         main! : Host => []
          main!(host) -> host.exit!(U8.wrap(leaves(60, 7).first().ok_or(0) % 256))",
     );
     assert_eq!(package.run(), 0);
@@ -1481,7 +1453,6 @@ fn first_answer_stops_walk() {
          leaves(0, k) -> [k]
          leaves(Succ(n), k) -> leaves(n, 2 * k).concat(leaves(n, 2 * k + 1))
 
-         main! : Host => []
          main!(host) -> (
            deep = [
              leaves(60, 1).filter(|n| n % 2 == 1).first() == Ok(1152921504606846977),
@@ -1516,7 +1487,6 @@ fn joins_before_list_are_linear() {
          built(0, values) -> values
          built(Succ(n), values) -> built(n, [n % 7, 1].concat(values))
 
-         main! : Host => []
          main!(host) -> (
            values = built(200000, [])
            host.exit!(U8.wrap(values.len() % 256 + values.get(0).ok_or(9)))
