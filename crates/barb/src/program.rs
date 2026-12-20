@@ -220,11 +220,6 @@ impl Program {
             .insert(name, Line { file, number });
     }
 
-    pub(super) fn line(&mut self, file: &str, number: usize) -> Line {
-        let file = self.source_sites.0.file(file);
-        Line { file, number }
-    }
-
     pub(super) fn note_expression(&mut self, id: FnId, expr: ExprId, file: &str, number: usize) {
         let name = self.function(id).name;
         let Some(term) = self.source_term(expr) else {

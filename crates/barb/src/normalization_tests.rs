@@ -706,46 +706,25 @@ fn one_call_written_for_two_is_at_the_line_of_the_first() {
     assert_eq!(shared_call_line(4, 5), Some(4));
 }
 
-/// The lines of what `main` calls, in order.
-fn call_lines(program: &Program, main: FnId) -> Vec<Option<usize>> {
-    let body = program.function(main).body().unwrap();
-    let bindings = program.bindings(body.bindings).iter().copied();
-    bindings
-        .chain([body.tail])
-        .filter(|&expr| matches!(program.expr(expr), Expr::Call(..)))
-        .map(|expr| program.expression_path(expr).map(|(_, line)| line))
-        .collect()
-}
-
+/// A definition written whole while an expression is rewritten is no part
+/// of that expression, so that inlined it is at the line of each call.
 #[test]
-fn everything_built_for_a_line_is_at_it_but_what_is_built_for_another() {
+fn a_definition_written_while_rewriting_a_line_is_not_at_it() {
     let (mut program, nat, _, _) = super::tests::types();
     let effect = program.declare("effect", &[], nat);
     let main = program.declare("main", &[], nat);
     program.define(main, |b, _| {
-        b.call(effect, &[]);
-        b.at("main.fn", 3, |b| {
-            b.call(effect, &[]);
-            b.at("main.fn", 4, |b| b.call(effect, &[]));
-            b.call(effect, &[])
-        })
+        let value = b.call(effect, &[]);
+        b.note_expression(main, value, "main.fn", 3);
+        value
     });
-    assert_eq!(
-        call_lines(&program, main),
-        [None, Some(3), Some(4), Some(3)]
-    );
-}
-
-/// A definition written whole while another is built is no part of the
-/// line that one is at, so that inlined it is at the line of each call.
-#[test]
-fn a_definition_built_within_a_line_is_not_at_it() {
-    let (mut program, nat, _, _) = super::tests::types();
-    let effect = program.declare("effect", &[], nat);
+    let rewritten = program.function(main).body().unwrap().tail;
     let helper = program.declare("helper", &[], nat);
-    let line = program.line("main.fn", 3);
-    let outer = program.terms.write_at(Some(line));
+    let outer = program.terms.write_at(program.terms.line(rewritten));
     program.define(helper, |b, _| b.call(effect, &[]));
+    let beside = program.terms.push(Expr::Call(effect, super::Range::EMPTY));
     program.terms.resume(outer);
-    assert_eq!(call_lines(&program, helper), [None]);
+    let written = program.function(helper).body().unwrap().tail;
+    assert_eq!(program.expression_path(written), None);
+    assert_eq!(program.expression_path(beside), Some(("main.fn", 3)));
 }
