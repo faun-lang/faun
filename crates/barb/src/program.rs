@@ -518,7 +518,6 @@ impl Program {
     }
 
     /// IDs follow the order of [`Self::functions`].
-    #[must_use]
     pub fn function_ids(
         &self,
     ) -> impl DoubleEndedIterator<Item = FnId> + ExactSizeIterator + use<> {

@@ -1059,8 +1059,10 @@ impl<H: Host> Machine<'_, H> {
         let mut elements = Vec::new();
         let values = self.ids(operands)?;
         for (at, (part, source)) in values
-            .chunks_exact(3)
-            .zip(self.program.values(operands).chunks_exact(3))
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(self.program.values(operands).as_chunks::<3>().0)
             .enumerate()
         {
             self.concat_piece(

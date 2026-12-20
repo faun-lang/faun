@@ -2086,7 +2086,7 @@ pub(crate) struct Site<'s, 'a> {
 }
 
 impl Site<'_, '_> {
-    fn result(&self) -> ValueId {
+    const fn result(&self) -> ValueId {
         self.results[0]
     }
 

@@ -6732,7 +6732,7 @@ impl Site<'_, '_> {
         self.lowering.known_address(operand)
     }
 
-    fn result(&self) -> ValueId {
+    const fn result(&self) -> ValueId {
         self.results[0]
     }
 

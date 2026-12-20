@@ -170,10 +170,10 @@ impl Lowering<'_> {
         let barb::TypeShape::Sequence { empty, .. } = barb::type_shape(self.barb, owner) else {
             unreachable!("a sequence's arms belong to a sequence");
         };
-        let (nil, step) = if arms[0].ctor == empty {
-            (arms[0], arms[1])
+        let [nil, step] = if arms[0].ctor == empty {
+            [arms[0], arms[1]]
         } else {
-            (arms[1], arms[0])
+            [arms[1], arms[0]]
         };
         let join = self.join(result);
         let len = b.list_length(scrutinee.values());
