@@ -11,7 +11,10 @@ and a package depends on one by the URL of a release's bundle, which each
 release's notes give: [base64](https://github.com/faun-lang/base64),
 [json](https://github.com/faun-lang/json),
 [md5](https://github.com/faun-lang/md5) and
-[sha256](https://github.com/faun-lang/sha256).
+[sha256](https://github.com/faun-lang/sha256). Nothing in this repository
+depends on them, so a change to the language needs no release of theirs
+first; each builds the compiler at a commit it names, as
+[advent-of-code](https://github.com/faun-lang/advent-of-code) does.
 
 - [ansi](ansi/README.md): Build ANSI terminal styling and cursor controls
   without assembling escape sequences by hand.

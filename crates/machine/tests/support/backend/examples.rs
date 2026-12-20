@@ -240,7 +240,7 @@ fn keeps_argument_strings_distinct_from_number_lists() {
 #[test]
 fn runs_tail_recursion_in_constant_stack() {
     let steps = if TARGET.word() == 16 { 300 } else { 20_000 };
-    let path = crates().join("../examples/aoc/201501.fn");
+    let path = crates().join("machine/tests/support/aoc/201501.fn");
     let text = fs::read_to_string(&path).expect("the day one example");
     let program = read(&text).expect("the day one example compiles");
     let program = TARGET
@@ -588,7 +588,7 @@ fn indexes_mapped_ranges_and_checks_bounds() {
     reason = "one example's kernel, expectations and stdin cases, with a smaller fixture for sim65"
 )]
 fn runs_animated_lights_example() {
-    let text = include_str!("../../../../../examples/aoc/201518.fn");
+    let text = include_str!("../aoc/201518.fn");
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
@@ -613,7 +613,7 @@ fn runs_animated_lights_example() {
         return;
     }
 
-    let path = crates().join("../examples/aoc/201518.fn");
+    let path = crates().join("machine/tests/support/aoc/201518.fn");
     let program = faun::expectations_at(&path, &TARGET).expect("the day 18 expectations compile");
     let program = TARGET
         .prepare(&program)
@@ -647,7 +647,7 @@ fn runs_animated_lights_example() {
     reason = "one example's replacement kernel, expectations and stdin cases, scaled for sim65"
 )]
 fn replaces_overlapping_molecule_matches() {
-    let text = include_str!("../../../../../examples/aoc/201519.fn");
+    let text = include_str!("../aoc/201519.fn");
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
         "main!(host) -> (
@@ -671,7 +671,7 @@ fn replaces_overlapping_molecule_matches() {
         return;
     }
 
-    let path = crates().join("../examples/aoc/201519.fn");
+    let path = crates().join("machine/tests/support/aoc/201519.fn");
     let program = faun::expectations_at(&path, &TARGET).expect("the day 19 expectations compile");
     let program = TARGET
         .prepare(&program)
@@ -723,7 +723,7 @@ fn replaces_overlapping_molecule_matches() {
 /// three targets, including sim65 where the complete search cannot fit.
 #[test]
 fn orders_molecule_search_by_estimated_cost() {
-    let text = include_str!("../../../../../examples/aoc/201519.fn").replace(
+    let text = include_str!("../aoc/201519.fn").replace(
         "main!(host) -> host.run_stdin!(app)",
         "import std {Succ}
 
