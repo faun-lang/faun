@@ -240,6 +240,27 @@ fn evaluates_word_with_wider_number_at_the_wider() {
     }
 }
 
+/// A quotient or remainder is evaluated whole, so one proved narrower than
+/// its operands is read as it stands. A sum evaluated where it can wrap is
+/// truncated, and a natural is converted.
+#[test]
+fn reads_a_proved_quotient_without_truncating_it() {
+    use super::split_tests::program;
+    let arithmetic = WordWidth::new(64);
+    let (wide, narrow) = (Class::fixed(40), Class::fixed(8));
+    for (op, dividend, fitted) in [
+        (barb::Operation::Div, wide, true),
+        (barb::Operation::Mod, wide, true),
+        (barb::Operation::Add, wide, false),
+        (barb::Operation::Mod, Class::Natural, false),
+    ] {
+        let (p, _) = program(&[dividend, wide], &[narrow], |b, args| {
+            vec![arithmetic.lower(b, op, narrow, args[0], args[1])]
+        });
+        assert_eq!(!p.fitted.is_empty(), fitted, "{op:?} of {dividend:?}");
+    }
+}
+
 /// A wide number divided by a word: the quotient's least is past what the
 /// word can be, and the divisor keeps its own values all the same.
 #[test]
