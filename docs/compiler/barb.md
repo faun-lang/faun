@@ -177,6 +177,21 @@ Inspect `faun emit barb --after=slices` to see the fused definition.
 [Machine IR](architecture.md#where-a-pass-belongs) handles the resulting
 buffer claims and fits the call to the target's argument budget.
 
+### Why does a streamed fold build forwards where it is fused?
+
+A walk that pushes onto an accumulator and reverses it at the end appends
+instead, where every caller starts the accumulator empty. That is decided
+in `unreverse`, late, so the passes before it read the pushes. A fold fused
+into an effectful producer cannot wait: its accumulator becomes a field of
+the state the producer carries, and `unreverse` reads only an accumulator
+that is a parameter. So streaming fusion applies the rule as it copies the
+fold. Its site passes the seeds, so an empty seed there is all the rule
+requires of a caller. The fold itself stays as written for its other
+callers.
+
+A push that a walk returns as it is keeps the walk backwards: appended to,
+that result would come back in the other order.
+
 ### Why evaluate an element where it is read?
 
 A list read by position, `xs.get(i)` with `i` counted up to `xs.len()`,

@@ -18,6 +18,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use super::facts::Recognised;
 use super::scoped::{self, Callers, Origin, is_empty};
 use super::sequence::SequenceConstructors;
+use super::terms::TermArena;
 use super::{Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
 
 /// Rewrite every walk that pushes onto an accumulator it only ever returns
@@ -44,17 +45,59 @@ pub(crate) fn unreversed(program: &mut Program) {
         };
         let body = program.function(walk.id).body().expect("a walk has a body");
         let written = program.terms.rewrite(body, &mut |terms, id| {
-            Some(match (walk.changes.get(&id)?, terms.expr(id)) {
-                (Change::Append { element }, Expr::Con(_, fields)) => {
-                    let fields = terms.atoms(fields);
-                    let args = [fields[1 - element], fields[*element]];
-                    Expr::Call(append, terms.store_atoms(args.into_iter()))
-                }
-                (Change::Built, Expr::Call(_, args)) => Expr::Atom(terms.atoms(args)[0]),
-                _ => unreachable!("changes were selected from this body"),
-            })
+            let change = walk.changes.get(&id)?;
+            Some(change.written(terms, append, terms.expr(id)))
         });
         program.replace_body(walk.id, written);
+    }
+}
+
+/// A walk built forwards for one caller, which copies its body: what
+/// [`Forwards::written`] has in place of each expression copied.
+pub(super) struct Forwards(Vec<(Walk, FnId)>);
+
+impl Forwards {
+    /// What `walk` changes to append to each accumulator `starts_empty`
+    /// names, a parameter the caller passes an empty list. Every caller of
+    /// [`unreversed`]'s walks starts them so; here only this one need.
+    ///
+    /// The caller edits its copy by the identity of each expression, so a
+    /// change is kept only where its expression stands once in the body.
+    pub(super) fn of(
+        program: &mut Program,
+        recognised: &Recognised,
+        walk: FnId,
+        starts_empty: &dyn Fn(usize) -> bool,
+    ) -> Self {
+        let Some(body) = program.function(walk).body() else {
+            return Self(Vec::new());
+        };
+        if recognised.is_recognised(walk) {
+            return Self(Vec::new());
+        }
+        let walks: Vec<Walk> = (0..program.params(walk).len())
+            .filter(|&at| starts_empty(at))
+            .filter_map(|at| Walk::read(program, recognised, walk, at))
+            .filter(|found| {
+                let stands = |id: &ExprId| found.changes.contains_key(id);
+                super::walk::within(program, body).filter(stands).count() == found.changes.len()
+            })
+            .collect();
+        let appended = walks.into_iter().filter_map(|found| {
+            let append = append(program, recognised, &found)?;
+            Some((found, append))
+        });
+        Self(appended.collect())
+    }
+
+    /// `expr`, the copy of the walk's expression `id`, as the walk built
+    /// forwards has it.
+    pub(super) fn written(&self, program: &mut Program, id: ExprId, expr: Expr) -> Expr {
+        let changed = self.0.iter().find_map(|(walk, append)| {
+            let change = walk.changes.get(&id)?;
+            Some(change.written(&mut program.terms, *append, expr))
+        });
+        changed.unwrap_or(expr)
     }
 }
 
@@ -89,6 +132,22 @@ enum Change {
     Built,
 }
 
+impl Change {
+    /// What stands in place of `expr`, the changed expression or a copy of
+    /// it, appending by `append`.
+    fn written(&self, terms: &mut TermArena, append: FnId, expr: Expr) -> Expr {
+        match (self, expr) {
+            (Self::Append { element }, Expr::Con(_, fields)) => {
+                let fields = terms.atoms(fields);
+                let args = [fields[1 - element], fields[*element]];
+                Expr::Call(append, terms.store_atoms(args.into_iter()))
+            }
+            (Self::Built, Expr::Call(_, args)) => Expr::Atom(terms.atoms(args)[0]),
+            _ => unreachable!("changes were selected from this body"),
+        }
+    }
+}
+
 /// A walk this rewrites: which parameter is the accumulator, and what
 /// changes in its body.
 struct Walk {
@@ -102,6 +161,18 @@ impl Walk {
         program: &Program,
         recognised: &Recognised,
         callers: &Callers,
+        id: FnId,
+        accumulator: usize,
+    ) -> Option<Self> {
+        Self::read(program, recognised, id, accumulator)
+            .filter(|_| callers.always_empty(program, recognised, id, accumulator))
+    }
+
+    /// The walk, were its accumulator started empty: what its body alone
+    /// decides.
+    fn read(
+        program: &Program,
+        recognised: &Recognised,
         id: FnId,
         accumulator: usize,
     ) -> Option<Self> {
@@ -129,8 +200,7 @@ impl Walk {
         let has = |wanted: fn(&Change) -> bool| reader.changes.values().any(wanted);
         (reader.holds
             && has(|change| matches!(change, Change::Append { .. }))
-            && has(|change| matches!(change, Change::Built))
-            && callers.always_empty(program, recognised, id, accumulator))
+            && has(|change| matches!(change, Change::Built)))
         .then_some(Self {
             id,
             accumulator,
@@ -241,8 +311,9 @@ impl Reader<'_> {
         match self.program.expr(expr) {
             Expr::Call(_, args) if calls_itself => self.passing(self.program.atoms(args), origins),
             Expr::Call(callee, args) => {
-                let reverses = self.recognised.sequences[callee.index()]
-                    == Some(SequenceOperation::ReverseOnto);
+                // A definition written since recognition has no entry.
+                let reverses = self.recognised.sequences.get(callee.index())
+                    == Some(&Some(SequenceOperation::ReverseOnto));
                 match self.program.atoms(args) {
                     &[_, onto] if reverses && is_empty(self.program, origins, onto) => {
                         Reading::Changed(Change::Built)
