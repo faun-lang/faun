@@ -1,4 +1,5 @@
 mod branches;
+mod chains;
 mod cleanup;
 mod invariants;
 mod sequences;

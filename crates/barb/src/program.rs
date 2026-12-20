@@ -587,8 +587,19 @@ impl Program {
         self.types.push(Type {
             name,
             display,
+            chained: false,
             definition: TypeDefinition::Declared,
         })
+    }
+
+    /// Store a type shaped as a sequence as a chain of cells: its shape
+    /// becomes a spine's, so nothing recognized of sequences is recognized
+    /// of it. Its constants keep their encoding.
+    pub(super) fn chain(&mut self, id: TypeId) {
+        self.redefined();
+        self.types[id].chained = true;
+        let constructors = self.types[id].constructors();
+        self.types[id].definition = self.type_info().definition(id, constructors);
     }
 
     /// Constructors must appear in tag order.
@@ -854,6 +865,20 @@ impl Program {
         self.constants.find_owned(value)
     }
 
+    /// A type named as `of` with `suffix`, displayed and stored as it is.
+    fn declare_copy(&mut self, of: TypeId, suffix: &str) -> TypeId {
+        let Type {
+            name,
+            display,
+            chained,
+            ..
+        } = self.types[of];
+        let name = format!("{}{suffix}", self.name(name));
+        let id = self.declare_type_with_display(&name, display);
+        self.types[id].chained = chained;
+        id
+    }
+
     /// A target can give the copied type its own representation.
     pub(super) fn copy_type(
         &mut self,
@@ -861,9 +886,7 @@ impl Program {
         suffix: &str,
         field: &mut dyn FnMut(usize, usize, TypeId, TypeId) -> TypeId,
     ) -> TypeId {
-        let Type { name, display, .. } = self.types[of];
-        let name = format!("{}{suffix}", self.name(name));
-        let id = self.declare_type_with_display(&name, display);
+        let id = self.declare_copy(of, suffix);
         let ctors: Vec<(String, NamedFields)> = self
             .ctors(of)
             .iter()

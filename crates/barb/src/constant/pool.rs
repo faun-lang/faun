@@ -130,6 +130,7 @@ mod tests {
         let nat = types.push(Type {
             name: Symbol::at(0),
             display: crate::model::TypeDisplay::Declaration,
+            chained: false,
             definition: TypeDefinition::Declared,
         });
         let mut ctors = Pool::default();

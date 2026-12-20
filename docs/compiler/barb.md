@@ -31,6 +31,17 @@ next. So does a walk down a tree, `1 + size(left) + size(right)`. The
 language does not promise this
 ([computation](../language/computation.md#iteration-is-tail-calls)).
 
+### A sequence used as a chain
+
+A type with an empty constructor and a step of one value and the rest has
+a sequence's shape, and machine IR stores a sequence as a buffer. Where the
+program extends a value of the type that it still uses, the first stage
+after canonical form gives the type a spine's shape, and machine IR stores
+it as a chain of cells. [Memory](memory.md#why-is-a-type-shaped-as-a-list-sometimes-a-chain-of-cells)
+has the conditions and the reasons. The stage runs before recognition
+because every sequence operation, fusion and loop is recognized by the
+sequence shape.
+
 ## The schedule
 
 The optimizer runs a fixed list of stages once, with no switches. The
