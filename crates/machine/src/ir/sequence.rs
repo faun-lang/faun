@@ -68,6 +68,10 @@ fn minimum_capacity(size: u64) -> u64 {
 /// Above this limit, a call releases the old element.
 const INLINE_GIVING: usize = 2;
 
+/// The limit where the new element keeps some of the old one's claims: the
+/// call would give those up too, for each to be taken back.
+const INLINE_GIVING_BESIDE_KEPT: usize = 3;
+
 /// What a sequence's elements are: how one is laid out, and what gives up
 /// its buffer and the claims it holds.
 #[derive(Clone, Copy)]
@@ -442,7 +446,7 @@ impl Library {
             && kept
                 .iter()
                 .all(|leaf| element.claims_at().any(|(at, _)| at == *leaf))
-            && others.count() <= INLINE_GIVING
+            && others.count() <= INLINE_GIVING_BESIDE_KEPT
     }
 
     /// As [`Library::replace`], where the new element's leaves `kept` are
