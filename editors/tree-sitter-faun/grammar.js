@@ -532,7 +532,7 @@ module.exports = grammar({
 
     // An exponent with no digits yet is still read as one decimal, as it is
     // while it is being typed; the compiler refuses it with its own message.
-    decimal: _ => /[0-9]+\.[0-9]+([eE][+-]?[0-9]*)?/,
+    decimal: _ => /[0-9]+\.[0-9]+([eE][+-]?[0-9]*)?|[0-9]+[eE][+-]?[0-9]*/,
 
     char: _ => /'([^'\\\r\n]|\\(u\{[0-9a-fA-F]+\}|.))'/,
 

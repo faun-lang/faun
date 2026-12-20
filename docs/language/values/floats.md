@@ -9,14 +9,17 @@ floats, and why they are defined in Faun source, is in
 
 ## Writing a float
 
-A numeral with a point is a float, and only a float: `1.5`, `0.1`,
-`1.0e-12`, `2.5E2`. Its position makes it an `F32` or an `F64`, and where
-nothing decides it is an `F64`. A numeral without a point is never a float:
-`3` where an `F64` is expected is rejected, and `3.0` is the float three.
+A numeral with a point or an exponent is a float, and only a float: `1.5`,
+`0.1`, `1.0e-12`, `2.5E2`, `1e-4`. A point has digits on both sides, and
+an exponent is an `e` or `E`, an optional `+` or `-`, and digits. Its
+position makes it an `F32` or an `F64`, and where nothing decides it is an
+`F64`. A numeral with neither is never a float: `3` where an `F64` is
+expected is rejected, and `3.0` or `3e0` is the float three.
 
-A numeral with a point is a call of its type's `of_decimal`, evaluated at
-compile time. `of_decimal(n, k)` is the nearest float to `n / 10^k`, ties
-to even, so `1.5` at an `F64` is `F64.of_decimal(15, 1)`. It is the one
+A numeral with a point or an exponent is a call of its type's
+`of_decimal`, evaluated at compile time. `of_decimal(n, k)` is the nearest
+float to `n / 10^k`, ties to even, so `1.5` at an `F64` is
+`F64.of_decimal(15, 1)`, and `1e-4` is `F64.of_decimal(1, 4)`. It is the one
 `of_` conversion that rounds, since most decimals, such as `0.1`, have no
 exact float. A value too large for the format is an infinity, and one too
 small is `0.0`.
@@ -274,11 +277,14 @@ requests one rounding, on every target.
 - **2026-12-19:** `from_str` rejected a `+` before the number, and the
   floats had no `from_utf8`. A `+` came to be read, and `from_utf8` was
   added.
+- **2026-12-19:** a float numeral needed a point, so `1e-4` was rejected
+  and written `1.0e-4`. A numeral with an exponent and no point became a
+  float, as `from_str` already read it.
 
 ## Related
 
-- [Numbers](numbers.md): numerals without a point, and the integers floats
-  convert from
+- [Numbers](numbers.md): numerals without a point or an exponent, and the
+  integers floats convert from
 - [Operators](../forms/operators.md): `cmp`, and how `equals` and `<` read
   it
 - [Collections](collections.md): hashing, and why keys need a lawful

@@ -433,13 +433,7 @@ impl Checker<'_> {
                     )
                     .help("return in the clause's body"));
                 };
-                self.add_join_input(
-                    join,
-                    module,
-                    value,
-                    &branch_ty,
-                    JoinConstraint::Subsumed(value.site),
-                )?;
+                self.add_join_input(join, module, value, &branch_ty, JoinConstraint::Subsumed)?;
                 Ok(self.env.infer.fresh())
             }
             h::ExprKind::Is(test) => {

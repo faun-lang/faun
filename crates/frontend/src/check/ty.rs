@@ -72,8 +72,7 @@ pub enum View {
     Function(&'static [Ty], Ty),
     /// A tag row: the tags it holds, and where it is open, a tail standing
     /// for the rest. A tail is a variable, which unification may widen, or
-    /// rigid: a signed definition's own result row, which its body may not
-    /// widen and each caller may.
+    /// rigid: a written `*`, which only the caller chooses.
     Variants(TagList, Option<Ty>),
     /// A record's fields, and where it is open, a tail standing for the
     /// fields a caller's record has besides.

@@ -122,7 +122,7 @@ fn helper_takes_stream_or_fake() {
            write_all!(Marked(_, room), bytes) if bytes.len() > room then Err(Full)
            write_all!(Marked(host, _), bytes) -> (
              text = Str.from_utf8(bytes).ok_or(\"\")
-             printed = host.print!(\"<${text}>\")
+             host.print!(\"<${text}>\")
              Ok(bytes.len())
            )
          )
@@ -243,8 +243,8 @@ fn forwarded_failure_continues() {
 
          greet! : Host => Result({}, WriteError)
          greet!(host) -> (
-           host.print!(\"Hi, \")?
-           host.println!(\"Faun\")?
+           host.stdout.write_all!(\"Hi, \".to_utf8())?
+           host.stdout.write_all!(\"Faun\\n\".to_utf8())?
            Ok({})
          )",
     );
@@ -255,6 +255,37 @@ fn forwarded_failure_continues() {
             written: "Hi, Faun\n".to_owned()
         }
     );
+}
+
+/// Printing returns `{}`, and a print that cannot be written finishes the
+/// program with status 1, whatever it would have finished with.
+#[test]
+fn printing_finishes_when_output_fails() {
+    let package = support::Package::new(
+        "print-fails",
+        "main! : Host => []
+         main!(host) -> (
+           host.print!(\"a\")
+           host.println!(\"b\")
+           shown!(host, [\"c\", \"d\"])
+           host.exit!(7)
+         )
+
+         shown! : (Host, List(Str)) => {}
+         shown!(host, lines) -> host.print_lines!(lines)",
+    );
+    let program = package.compile();
+    assert_eq!(
+        program.run(b""),
+        Exited {
+            status: 7,
+            written: "ab\nc\nd\n".to_owned()
+        }
+    );
+    // 32 and 28 are Linux's EPIPE and ENOSPC, as the host module reads them.
+    for errno in [32, 28, 5] {
+        assert_eq!(program.failing_writes(b"", errno).status, 1);
+    }
 }
 
 /// The reference interpreter has no arguments to read, so this test runs
@@ -981,7 +1012,7 @@ fn entropy_draws_exact_count() {
            a = host.entropy.bytes!(32)
            b = host.entropy.bytes!(32)
            big = host.entropy.bytes!(100000)
-           printed = host.println!(\"${a}\")
+           host.println!(\"${a}\")
            host.exit!(checked(none, a, b, big))
          )
 
@@ -1064,7 +1095,7 @@ fn monotonic_clock_never_decreases() {
            third = host.monotonic.now!()
            ordered = first <= second & second <= third
            measured = second.since(first) >= Duration.zero & first.since(third) <= Duration.zero
-           printed = host.println!(third.since(first).to_text())
+           host.println!(third.since(first).to_text())
            host.exit!((ordered & measured).select(0, 1))
          )",
     );
@@ -1101,7 +1132,7 @@ fn wall_clock_returns_time() {
          main! : Host => []
          main!(host) -> (
            now = host.wall_clock.now!()
-           printed = host.println!(\"${now.to_unix_nanos() / 1000000000} ${now.to_rfc3339()}\")
+           host.println!(\"${now.to_unix_nanos() / 1000000000} ${now.to_rfc3339()}\")
            host.exit!(0)
          )",
     );

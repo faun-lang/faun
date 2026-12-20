@@ -29,9 +29,10 @@ impl Checker<'_> {
         ClauseExpectation { function, join }: ClauseExpectation<'_>,
         marks: Marks,
     ) -> Result<(), PassError> {
+        let opened = self.work.opened.take();
         self.work.clause_types.push(ClauseType {
             site: clause.site,
-            ty: *function,
+            ty: opened.unwrap_or(*function),
             bounds: self.work.current.clone(),
         });
         let View::Function(parameters, result) = self.env.infer.resolve(function).view() else {
@@ -146,17 +147,11 @@ impl Checker<'_> {
     ) -> Result<(), PassError> {
         self.bindings(module, &clause.body.bindings, locals)?;
         let actual = self.expr(module, &clause.body.result, locals)?;
-        // Settle pending operations first so subsumption can see and widen a
-        // closed result row.
+        // Settle pending operations first so subsumption can see a closed
+        // result row.
         self.settle(marks)?;
         let body_result = &clause.body.result;
-        self.add_join_input(
-            join,
-            module,
-            body_result,
-            &actual,
-            JoinConstraint::Subsumed(body_result.site),
-        )
+        self.add_join_input(join, module, body_result, &actual, JoinConstraint::Subsumed)
     }
 
     /// Settle the value first, so that its patterns meet the tags it can have.

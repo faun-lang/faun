@@ -37,7 +37,7 @@ pub fn stack_argument_room(program: &Program, in_registers: usize) -> Vec<usize>
         .collect()
 }
 
-fn root(joined: &mut [usize], mut at: usize) -> usize {
+const fn root(joined: &mut [usize], mut at: usize) -> usize {
     while joined[at] != at {
         joined[at] = joined[joined[at]];
         at = joined[at];

@@ -425,6 +425,7 @@ impl Program {
             | Op::Convert { value }
             | Op::Shift { value, .. }
             | Op::Count { value, .. }
+            | Op::Truncate { value, .. }
             | Op::If {
                 condition: value, ..
             } => (None, std::slice::from_ref(value)),
@@ -461,7 +462,6 @@ impl Program {
     }
 
     /// Reverse iteration lets passes inspect uses before definitions.
-    #[must_use]
     pub fn walk(&self, region: RegionId) -> impl DoubleEndedIterator<Item = (&Op, &[ValueId])> {
         let ops = self.regions[region].ops;
         self.ops[ops.range()]

@@ -42,7 +42,7 @@ fn hoists_string_list_from_loop() {
 
         main!(host) -> (
           args = host.args!()
-          printed = host.println!(walk(9 + args.len(), 0, []))
+          host.println!(walk(9 + args.len(), 0, []))
           host.exit!(0)
         )
         "#,
@@ -74,7 +74,7 @@ fn lays_out_natural_list() {
           args = host.args!()
           n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
           bumped = counts.update(n, |count| count + 1)
-          printed = host.println!("${bumped.fold(0, |sum, count| sum + count)} ${digits.get(n % 16).ok_or(0)} ${digits.fold(0, |sum, d| sum + d)}")
+          host.println!("${bumped.fold(0, |sum, count| sum + count)} ${digits.get(n % 16).ok_or(0)} ${digits.fold(0, |sum, d| sum + d)}")
           host.exit!(0)
         )
         "#,
@@ -142,7 +142,7 @@ fn write_records_source() -> String {
           row = rows.get(at).ok_or({{name: "none", tags: [], size: Small(0)}})
           grown = row.tags.append("more")
           tags = row.tags.join(",")
-          printed = host.println!("${{row.name}} ${{tags}} ${{grown.len()}} ${{measure(row.size)}} ${{rows.len()}}")
+          host.println!("${{row.name}} ${{tags}} ${{grown.len()}} ${{measure(row.size)}} ${{rows.len()}}")
           host.exit!(0)
         )
         "#,

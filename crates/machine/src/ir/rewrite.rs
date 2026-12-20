@@ -472,7 +472,12 @@ impl<'a> Rebuild<'a> {
                 format,
             } => {
                 let operands = self.args(operands);
-                let parts: Vec<_> = operands.chunks_exact(3).map(BufferSlice::read).collect();
+                let parts: Vec<_> = operands
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|part| BufferSlice::read(part))
+                    .collect();
                 b.buffer_concat(&parts, shape, format)
             }
             Op::BufferReserve { operands, shape } => {
@@ -572,6 +577,7 @@ impl<'a> Rebuild<'a> {
             }
             Op::Float { float, operands } => b.float(float, &self.args(operands)),
             Op::Count { count, value } => b.count(count, self.value(value)),
+            Op::Truncate { format, value } => b.truncate(format, self.value(value)),
             Op::Block { block, operands } => {
                 let Some(value) = b.block(block, &self.args(operands)) else {
                     return;
@@ -728,6 +734,7 @@ fn rename_inline(op: &mut Op, names: &[ValueId]) {
         | Op::Convert { value }
         | Op::Shift { value, .. }
         | Op::Count { value, .. }
+        | Op::Truncate { value, .. }
         | Op::If {
             condition: value, ..
         } => rename(value),

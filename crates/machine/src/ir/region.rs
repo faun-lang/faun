@@ -136,6 +136,7 @@ const fn scalar(op: &Op) -> bool {
             | Op::Shift { .. }
             | Op::Float { .. }
             | Op::Count { .. }
+            | Op::Truncate { .. }
             | Op::Convert { .. }
     )
 }

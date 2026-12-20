@@ -24,6 +24,12 @@
 //! A target may hold a number wider than its word whole, as wasm32 holds
 //! 64 bits in an `i64`. Such a number is split nowhere, but is converted to
 //! and from a natural as its words, since a natural is made of words.
+//! Where code has room, a natural small enough for its lowest word is
+//! converted as that word alone, and a number whose words above the lowest
+//! are zero becomes that word's natural: a list of naturals read and written
+//! as 64-bit numbers on a 32-bit target would otherwise multiply and divide
+//! by the base for each. Where code is scarce, as on the 6502, the test
+//! costs more room than its time is worth.
 
 use super::{BufferMove, BufferPosition, BufferSlice};
 use num_bigint::BigUint;
@@ -53,14 +59,21 @@ const LONGEST_DIVIDED_BY_BITS: u16 = 16;
 #[must_use]
 pub fn split(source: &Program, word_bits: u16, widest_bits: u16) -> Program {
     bind(
-        words_of(source, word_bits, widest_bits).unwrap_or_else(|| source.clone()),
+        words_of(source, word_bits, widest_bits, true).unwrap_or_else(|| source.clone()),
         word_bits,
     )
 }
 
-pub(crate) fn split_owned(source: Program, word_bits: u16, widest_bits: u16) -> Program {
+/// As [`split`], converting a small natural by its low word alone only
+/// where `quick`: that saves time and costs code.
+pub(crate) fn split_owned(
+    source: Program,
+    word_bits: u16,
+    widest_bits: u16,
+    quick: bool,
+) -> Program {
     bind(
-        words_of(&source, word_bits, widest_bits).unwrap_or(source),
+        words_of(&source, word_bits, widest_bits, quick).unwrap_or(source),
         word_bits,
     )
 }
@@ -72,7 +85,7 @@ fn bind(mut split: Program, word_bits: u16) -> Program {
     split
 }
 
-fn words_of(source: &Program, word_bits: u16, widest_bits: u16) -> Option<Program> {
+fn words_of(source: &Program, word_bits: u16, widest_bits: u16, quick: bool) -> Option<Program> {
     let widths = Widths {
         word_bits,
         widest_bits,
@@ -91,6 +104,7 @@ fn words_of(source: &Program, word_bits: u16, widest_bits: u16) -> Option<Progra
     let declared = declarations(source, widths);
     let mut pass = Split {
         widths,
+        quick,
         wide: vec![None; source.values_count()],
         from_word: vec![false; source.values_count()],
         naturals: vec![None; source.values_count()],
@@ -278,6 +292,9 @@ fn declarations(source: &Program, widths: Widths) -> Declarations {
 
 struct Split {
     widths: Widths,
+    /// Whether a small natural is converted to and from a wide number by
+    /// its lowest word alone, which saves time where code has room for it.
+    quick: bool,
     /// The words each wide value of the old program is, least significant
     /// first. The first also stands for it, for whatever copies an
     /// instruction naming it, which is never one reading all of it.
@@ -419,8 +436,38 @@ impl Split {
         rebuild.value(old)
     }
 
-    /// A wide value held as a natural, most significant word first.
+    /// A wide value held as a natural, most significant word first. Where
+    /// no word is set above the lowest, the lowest word's own natural,
+    /// without the products a wider one is put together with.
     fn natural(&self, b: &mut Builder, words: &[ValueId]) -> ValueId {
+        let Some((&low, above)) = words
+            .split_first()
+            .filter(|(_, above)| self.quick && !above.is_empty())
+        else {
+            return self.natural_of_words(b, words);
+        };
+        let mut high = b.constant(W, 0);
+        for &word in above {
+            high = b.binary(Binary::Or, high, word);
+        }
+        let zero = b.constant(W, 0);
+        let small = b.compare(Relation::Equal, high, zero);
+        b.if_(
+            small,
+            &[Class::Natural],
+            |b| {
+                let n = b.convert(Class::Natural, low);
+                b.yield_(&[n]);
+            },
+            |b| {
+                let n = self.natural_of_words(b, words);
+                b.yield_(&[n]);
+            },
+        )[0]
+    }
+
+    /// Words put together as a natural, the most significant first.
+    fn natural_of_words(&self, b: &mut Builder, words: &[ValueId]) -> ValueId {
         let base = b.natural(&(BigUint::from(1u8) << usize::from(self.word_bits())));
         let (last, rest) = words.split_last().expect("a wide value has words");
         let mut n = b.convert(Class::Natural, *last);
@@ -432,9 +479,34 @@ impl Split {
         n
     }
 
+    /// The low `count` words of a natural. One below a quarter of a word's
+    /// range is its lowest word, and the words above it are zero, without
+    /// dividing.
+    fn natural_words(&self, b: &mut Builder, natural: ValueId, count: usize) -> Vec<ValueId> {
+        if count < 2 || !self.quick {
+            return self.divided_words(b, natural, count);
+        }
+        let limit = b.constant(W, 1 << (self.word_bits() - 2));
+        let limit = b.convert(Class::Natural, limit);
+        let small = b.compare(Relation::Less, natural, limit);
+        b.if_(
+            small,
+            &vec![W; count],
+            |b| {
+                let mut words = vec![b.convert(W, natural)];
+                words.resize_with(count, || b.constant(W, 0));
+                b.yield_(&words);
+            },
+            |b| {
+                let words = self.divided_words(b, natural, count);
+                b.yield_(&words);
+            },
+        )
+    }
+
     /// The low `count` words of a natural: each its low word, then the rest
     /// divided by the base, in two divisions by words so each is short.
-    fn natural_words(&self, b: &mut Builder, natural: ValueId, count: usize) -> Vec<ValueId> {
+    fn divided_words(&self, b: &mut Builder, natural: ValueId, count: usize) -> Vec<ValueId> {
         let half = b.constant(W, 1 << (self.word_bits() - 1));
         let half = b.convert(Class::Natural, half);
         let two = b.constant(W, 2);
@@ -1213,7 +1285,12 @@ impl Split {
             } => {
                 let shape = split(b, shape)?.shape;
                 let operands = rebuild.args(operands);
-                let parts: Vec<_> = operands.chunks_exact(3).map(BufferSlice::read).collect();
+                let parts: Vec<_> = operands
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|part| BufferSlice::read(part))
+                    .collect();
                 vec![b.buffer_concat(&parts, shape, format)]
             }
             Op::BufferRepeat { operands, shape } => {
@@ -1441,7 +1518,11 @@ impl rewrite::Pass for Split {
                 self.call(rebuild, b, CallSite { function, args }, results);
                 return true;
             }
-            Op::Load { .. } | Op::Store { .. } | Op::Float { .. } | Op::Count { .. } => {
+            Op::Load { .. }
+            | Op::Store { .. }
+            | Op::Float { .. }
+            | Op::Count { .. }
+            | Op::Truncate { .. } => {
                 assert!(
                     !wide_result && !source.operands(&op).any(|v| self.wide(rebuild, v)),
                     "nothing wider than a word is loaded, stored, computed as a float or counted"

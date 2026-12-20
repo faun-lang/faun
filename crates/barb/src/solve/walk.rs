@@ -281,7 +281,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         true
     }
 
-    fn layout(&self) -> &Layout {
+    const fn layout(&self) -> &Layout {
         &self.layouts[self.id]
     }
 
@@ -987,6 +987,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
         if let Some(count) = call.count
             && let [input] = stored.as_slice()
             && let Some(bounds) = count.bounds(*input)
+        {
+            computed = computed.and(bounds);
+        }
+        if let Some(format) = call.truncation
+            && let [input] = stored.as_slice()
+            && let Some(bounds) = format.truncated_bounds(*input)
         {
             computed = computed.and(bounds);
         }

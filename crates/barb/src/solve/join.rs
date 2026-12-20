@@ -218,7 +218,7 @@ impl Proof {
     }
 }
 
-fn recur(args: &[Value]) -> Value {
+const fn recur(args: &[Value]) -> Value {
     match args {
         [
             Value::Rest,

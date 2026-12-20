@@ -4,7 +4,7 @@
 //! agree, so the reader does not have to search for the difference.
 
 use super::ty::{Ty, View};
-use super::unify::{IMPLIED, Tag, entries, tags};
+use super::unify::{Tag, entries, tags};
 use crate::{Symbol, Symbols};
 use rustc_hash::FxHashMap as HashMap;
 
@@ -182,7 +182,7 @@ fn rows_differ(a: &Row, b: &Row) -> bool {
 
 struct Printer<'a> {
     names: &'a TypeNames<'a>,
-    /// The rigid tails to number. Without them, an implicit tail is left out.
+    /// The rigid tails to number.
     rests: Option<&'a [u32]>,
 }
 
@@ -307,8 +307,7 @@ impl Printer<'_> {
 
     fn tail(&self, tail: Option<Ty>) -> Option<String> {
         match (tail.map(Ty::view), self.rests) {
-            (Some(View::Var(_)), _) => Some("*".to_owned()),
-            (Some(View::Rigid(rest)), None) => (rest & IMPLIED == 0).then(|| "*".to_owned()),
+            (Some(View::Var(_)), _) | (Some(View::Rigid(_)), None) => Some("*".to_owned()),
             (Some(View::Rigid(rest)), Some(rests)) => {
                 let at = rests.iter().position(|listed| *listed == rest)?;
                 Some(if rests.len() == 1 {

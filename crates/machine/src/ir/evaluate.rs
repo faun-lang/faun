@@ -1059,8 +1059,10 @@ impl<H: Host> Machine<'_, H> {
         let mut elements = Vec::new();
         let values = self.ids(operands)?;
         for (at, (part, source)) in values
-            .chunks_exact(3)
-            .zip(self.program.values(operands).chunks_exact(3))
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(self.program.values(operands).as_chunks::<3>().0)
             .enumerate()
         {
             self.concat_piece(
@@ -1327,6 +1329,17 @@ impl<H: Host> Machine<'_, H> {
                     .map(|pattern| pattern.small().ok_or_else(|| invalid("a float's operand")))
                     .collect::<Result<Vec<_>, _>>()?;
                 Number::from(float.calculate(&patterns))
+            }
+            Op::Truncate { format, value } => {
+                let pattern = self
+                    .value(value)?
+                    .small()
+                    .ok_or_else(|| invalid("a truncated pattern"))?;
+                let whole = format
+                    .truncated(pattern)
+                    .filter(|&whole| pattern < format.sign() && whole < 1 << 63)
+                    .ok_or_else(|| invalid("a pattern whose integer part fits a signed word"))?;
+                Number::from(whole)
             }
             Op::Count { count, value } => {
                 let value = self

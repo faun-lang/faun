@@ -142,17 +142,6 @@ impl Elaborator<'_> {
     }
 
     fn expr(&mut self, expression: h::Expr) -> t::Expr {
-        let (site, span) = (expression.site, expression.span);
-        let expression = self.written_expr(expression);
-        if let Some(target) = self.facts.widenings.get(&site) {
-            let target = *target;
-            self.generated(span, target, t::ExprKind::Widen(Box::new(expression)))
-        } else {
-            expression
-        }
-    }
-
-    fn written_expr(&mut self, expression: h::Expr) -> t::Expr {
         let h::Expr { site, span, kind } = expression;
         let ty = *self
             .facts

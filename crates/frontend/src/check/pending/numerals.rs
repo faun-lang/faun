@@ -12,7 +12,7 @@ fn without_point(numeral: &PendingNumeral, float: &str) -> PassError {
         return PassError::at(numeral.module, numeral.span, message);
     }
     let sign = if numeral.sign.is_negative() { "-" } else { "" };
-    let message = format!("this numeral needs a decimal point to be an `{float}`");
+    let message = format!("this numeral needs a decimal point or an exponent to be an `{float}`");
     PassError::at(numeral.module, numeral.span, message).help(format!(
         "write a decimal point: `{sign}{}.0`",
         numeral.magnitude

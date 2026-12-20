@@ -71,6 +71,17 @@ pub(crate) fn optimize_lowering(
     watch("echoes", &shared);
     let pruned = prune(&shared);
     watch("prune", &pruned);
+    // What a function or a loop passes only to itself goes.
+    let pruned = super::unread_params::unread_params(&pruned).map_or(pruned, |cut| prune(&cut));
+    watch("unread-params", &pruned);
+    let pruned = branches(pruned, word, &mut *watch);
+    report_unused(&pruned);
+    pruned
+}
+
+/// Each branch answered where an earlier one decided it, and what a branch
+/// finds read as narrow as it proves.
+fn branches(pruned: Program, word: Option<u16>, watch: Watch<'_>) -> Program {
     // A branch on what one before it answered is taken in its arms, which
     // leaves the answers unread. Taking one can put another right after
     // what decides it, so this is done again, a few times at most.
@@ -87,6 +98,13 @@ pub(crate) fn optimize_lowering(
         pruned = prune(&threaded);
     }
     watch("thread", &pruned);
+    // A natural a branch found small is a number in the arm it took.
+    let pruned = match word {
+        Some(word_bits) => super::guarded_naturals::guarded_naturals(&pruned, word_bits)
+            .map_or(pruned, |narrowed| prune(&narrowed)),
+        _ => pruned,
+    };
+    watch("guarded-naturals", &pruned);
     // A branch's results are held as narrow as what its arms answer.
     let pruned = super::branch_bounds::narrow_branches(&pruned, word)
         .map_or(pruned, |narrowed| prune(&narrowed));
@@ -98,7 +116,6 @@ pub(crate) fn optimize_lowering(
     let pruned =
         super::select_compare::select_compares(&pruned).map_or(pruned, |folded| prune(&folded));
     watch("select-compares", &pruned);
-    report_unused(&pruned);
     pruned
 }
 

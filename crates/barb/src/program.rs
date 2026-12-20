@@ -373,6 +373,11 @@ impl Program {
             .iter()
             .map(|function| function.float)
             .collect();
+        let truncations = self
+            .functions
+            .iter()
+            .map(|function| function.truncation)
+            .collect();
         let rotations = super::rotation::recognize(self, &operations);
         let counts = super::counting::recognize(self, &operations);
         let tags = super::tags::recognize(self, &operations);
@@ -380,6 +385,7 @@ impl Program {
             operations,
             sequences,
             floats,
+            truncations,
             rotations,
             counts,
             tags,
@@ -512,7 +518,6 @@ impl Program {
     }
 
     /// IDs follow the order of [`Self::functions`].
-    #[must_use]
     pub fn function_ids(
         &self,
     ) -> impl DoubleEndedIterator<Item = FnId> + ExactSizeIterator + use<> {
@@ -688,6 +693,7 @@ impl Program {
             result,
             definition: super::Definition::External { symbol: name },
             float: None,
+            truncation: None,
             variant: None,
         })
     }
@@ -696,6 +702,12 @@ impl Program {
     pub(super) fn recognise_float(&mut self, id: FnId, float: crate::float::Float) {
         self.redefined();
         self.functions[id].float = Some(float);
+    }
+
+    /// See [`super::floats::recognise`] for reference routine recognition.
+    pub(super) fn recognise_truncation(&mut self, id: FnId, format: crate::float::Format) {
+        self.redefined();
+        self.functions[id].truncation = Some(format);
     }
 
     /// Reference tests compare float bodies with host arithmetic.
@@ -708,6 +720,7 @@ impl Program {
         self.floats_walked = true;
         for function in &mut self.functions {
             function.float = None;
+            function.truncation = None;
         }
     }
 

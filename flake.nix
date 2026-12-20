@@ -1,10 +1,14 @@
 {
-  inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
+  inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
+  # Zola 0.22 for the site: 0.23, in 26.11, drops the macros its templates
+  # use, as the benchmarks' site does too.
+  inputs.zola.url = "github:nixos/nixpkgs/nixos-26.05";
 
   outputs =
     {
       self,
       nixpkgs,
+      zola,
     }:
     let
       supportedSystems = [
@@ -68,6 +72,9 @@
             version = workspace.workspace.package.version;
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
+            # zstd-sys links the system's zstd, which it finds by pkg-config.
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.zstd ];
             # The tests as `just test` and CI run them: every crate's, each
             # in a process of its own under nextest, then the doc tests
             # nextest skips. Under `cargo test` a test could start a program while
@@ -181,7 +188,7 @@
           site = pkgs.mkShell {
             packages = tools ++ [
               (pkgs.python3.withPackages (python: [ python.tree-sitter ]))
-              pkgs.zola
+              zola.legacyPackages.${system}.zola
               pkgs.valgrind
             ];
             GRAMMARS = pkgs.linkFarm "grammars" {

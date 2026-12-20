@@ -15,7 +15,7 @@ const TOTAL: &str = r#"
     main!(host) -> (
       args = host.args!()
       n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
-      printed = host.println!("${total(n)}")
+      host.println!("${total(n)}")
       host.exit!(0)
     )
     "#;
@@ -135,7 +135,7 @@ const SQUARES: &str = r#"
     main!(host) -> (
       args = host.args!()
       n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
-      printed = host.println!("${squares(n)}")
+      host.println!("${squares(n)}")
       host.exit!(0)
     )
     "#;
@@ -146,7 +146,7 @@ const WORDS: &str = r#"
 
     main!(host) -> (
       args = host.args!()
-      printed = host.println!("${longest(args)}")
+      host.println!("${longest(args)}")
       host.exit!(0)
     )
     "#;
