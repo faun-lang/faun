@@ -403,6 +403,23 @@ that joins often is smaller with one routine per element layout. A tiny
 program that joins once is larger. The 6502 joins only after the first sequence: its calls
 pass four values and return one, and the routine takes six and returns two.
 
+### When is a chain of joins written in one buffer?
+
+An interpolation such as `"${a} has ${n} bytes"` is a chain of joins. Written
+in one buffer, its pieces are copied once into a buffer of their total
+length, where each join of the chain would grow the text so far. The
+pieces are passed in a frame to a routine that writes them.
+
+The routine is one for the whole program, but a chain run once does too
+little to pay for it beside the join routine: built in one buffer, chains
+of four pieces made x86-64 binary-trees' image 7.6% larger and
+fannkuch-redux's 4.9%, for no speed. So a chain of fewer than eight pieces
+is written by joins, unless the program has the routine anyway, for a long
+chain or because no other join is left. Then every chain is written by it:
+`respond`'s row of seven pieces, beside a chain of nine, runs a fifth fewer
+instructions. On wasm32 the frame is in linear memory and each chain pays
+for its own, so there only a chain of eight or more is written so.
+
 ### Why not a standard-library `extend_from`?
 
 Rust's `extend_from_within` appends a run of a vector to itself in place.
