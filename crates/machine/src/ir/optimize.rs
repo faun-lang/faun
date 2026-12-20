@@ -143,7 +143,7 @@ pub(crate) fn optimize_runtime(
         software_division,
     };
     // Legalization has already lowered the buffer operations fronts matches.
-    let simplified = simplify::simplify(program, optimization);
+    let simplified = simplify::simplify_orders(program, optimization);
     watch("final-simplify", &simplified);
     // Expose unchanged loop inputs before sharing expressions such as a row offset.
     let simplified = super::steady_if_needed(&simplified).unwrap_or(simplified);

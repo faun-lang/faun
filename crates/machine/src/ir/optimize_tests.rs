@@ -691,21 +691,8 @@ fn opaque(b: &mut super::Builder, value: u64) -> ValueId {
 }
 
 fn unknown(b: &mut super::Builder, class: Class, value: u64) -> ValueId {
-    let zero = opaque(b, 0);
-    let one = b.constant(Class::Word, 1);
-    let test = b.compare(Relation::Less, zero, one);
-    b.if_(
-        test,
-        &[class],
-        |b| {
-            let held = b.constant(class, value);
-            b.yield_(&[held]);
-        },
-        |b| {
-            let held = b.constant(class, value);
-            b.yield_(&[held]);
-        },
-    )[0]
+    let held = b.constant(class, value);
+    b.loop_(&[held], &[class], |b, state| b.break_(&[state[0]]))[0]
 }
 
 #[test]
@@ -1881,6 +1868,74 @@ fn reads_no_guard_through_a_conversion_that_drops_bits() {
     let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
     validate(&simplified).expect("a sound program");
     assert_eq!(returns(&simplified), BigUint::ZERO);
+}
+
+/// A byte shifted down by four is at most 15, so it is below 16 whatever
+/// it is. Nothing says it is below 15.
+#[test]
+fn decides_a_comparison_by_what_its_operands_can_be() {
+    for (limit, compared) in [(16, 0), (15, 1)] {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let word = opaque(b, 200);
+            let byte = b.convert(Class::fixed(8), word);
+            let high = b.shift(Class::Word, super::Direction::Down, byte, 4);
+            let limit = b.constant(Class::Word, limit);
+            let below = b.compare(Relation::Less, high, limit);
+            b.ret(&[below]);
+        });
+        let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
+        assert_eq!(
+            count(&simplified, |op| matches!(*op, Op::Compare { .. })),
+            compared,
+            "below {limit}"
+        );
+        assert_eq!(returns(&simplified), BigUint::from(1u8));
+    }
+}
+
+/// A clamp chosen by a refuted comparison, as a float's order leaves one,
+/// answers at most its limit, so a later test against a greater number is
+/// decided. A limit past that number leaves the test.
+#[test]
+fn bounds_a_clamp_chosen_by_a_refuted_comparison() {
+    for (most, tested) in [(255, 0), (2000, 1)] {
+        let (mut p, main) = Program::new("main");
+        p.define(main, |b, _| {
+            let x = opaque(b, 300);
+            let limit = b.constant(Class::Word, 256);
+            let zero = b.constant(Class::Word, 0);
+            let below = b.compare(Relation::Less, x, limit);
+            let past = b.compare(Relation::Equal, below, zero);
+            let clamped = b.if_(
+                past,
+                &[Class::Word],
+                |b| {
+                    let most = b.constant(Class::Word, most);
+                    b.yield_(&[most]);
+                },
+                |b| b.yield_(&[x]),
+            )[0];
+            let thousand = b.constant(Class::Word, 1000);
+            let small = b.compare(Relation::Less, clamped, thousand);
+            let answer = b.binary(Binary::Add, small, clamped);
+            b.ret(&[answer]);
+        });
+        let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
+        let simplified = super::prune::prune(&simplified);
+        assert_eq!(
+            count(&simplified, |op| matches!(
+                *op,
+                Op::Constant { value: 1000 }
+            )),
+            tested,
+            "a clamp to {most}"
+        );
+        assert_eq!(
+            returns(&simplified),
+            BigUint::from(most + u64::from(most < 1000))
+        );
+    }
 }
 
 /// An address read as a word is the same number, so a branch comparing it
