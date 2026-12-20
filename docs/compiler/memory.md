@@ -129,9 +129,12 @@ chosen:
   that use moves the claim.
 - A loop that hands each round a cell read from the last one's fields, as
   a search down a tree does, borrows it the same way: the cell it started
-  from holds every cell below it, so a step costs no count. A target that
-  counts claims by calls gives up a long chain of cells recursively, so
-  there the walk owns them and gives each up as it leaves it.
+  from holds every cell below it, so a step costs no count. So does a loop
+  that goes on from an element of a list it borrows in another place, as
+  an interpreter goes on from a function's body in the table of them. A
+  target that counts claims by calls gives up a long chain of cells
+  recursively, so there the walk owns them and gives each up as it leaves
+  it.
 - An element a list gives up where it is replaced may be a value laid out
   before the program runs, such as the `Bottom` a `replace` leaves. Its count,
   the greatest a word holds, is left as it is without a call. Other
