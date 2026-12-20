@@ -680,7 +680,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 Said::Within(level, bounds) => self.narrow(level, bounds),
                 Said::Differ(a, b) => {
                     let (first, second) = (self.state.values[a], self.state.values[b]);
-                    self.narrow(a, exclude(first, second)) && self.narrow(b, exclude(second, first))
+                    self.narrow(a, exclude(first, second))
+                        && self.narrow(b, exclude(second, first))
+                        && self.order_strictly(a, b)
                 }
             };
             if !holds {
@@ -697,6 +699,18 @@ impl<D: Domain> FunctionWalk<'_, D> {
             }
         }
         true
+    }
+
+    /// Numbers that differ, one of them no greater than the other, are
+    /// strictly ordered.
+    fn order_strictly(&mut self, a: Var, b: Var) -> bool {
+        if !D::DIRECT_FACTS {
+            return true;
+        }
+        [(a, b), (b, a)].into_iter().all(|(less, more)| {
+            self.difference(less, more) > 0
+                || self.constrain(Constraint::difference(less, more, -1))
+        })
     }
 
     fn constraint_pack(&self, constraint: Constraint, first: Var, second: Var) -> Option<PackPair> {
@@ -1373,13 +1387,28 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
         let scalar = a
             .high
-            .map_or(INFINITE, |high| Bound::from(high) - Bound::from(b.low));
+            .map_or(INFINITE, |high| Bound::from(high) - Bound::from(b.low))
+            .min(self.added_difference(first, second));
         self.common_pack(first, second).map_or(scalar, |pair| {
             scalar.min(self.state.packs[pair.pack].get(
                 node(pair.first, Sign::Positive),
                 node(pair.second, Sign::Positive),
             ))
         })
+    }
+
+    /// The most `first - second` can be where `second` is `first` and
+    /// something more.
+    fn added_difference(&self, first: Var, second: Var) -> Bound {
+        let Some(Defined::Operation(Operation::Add, a, b)) = self.defined[second] else {
+            return INFINITE;
+        };
+        [(a, b), (b, a)]
+            .into_iter()
+            .filter(|&(base, _)| base == first)
+            .map(|(_, more)| -Bound::from(self.state.values[more].low))
+            .min()
+            .unwrap_or(INFINITE)
     }
 
     // Both (x * m) / d and (x / d) * m are at most x when m <= d.
@@ -1624,6 +1653,19 @@ impl<D: Domain> FunctionWalk<'_, D> {
         stored.and(bounds)
     }
 
+    /// What the pack and the definitions of two values say of them, signed
+    /// as an octagon's nodes are.
+    fn relation(&self, first: Var, from: Sign, second: Var, to: Sign) -> Bound {
+        let packed = self.common_pack(first, second).map_or(INFINITE, |pair| {
+            self.state.packs[pair.pack].get(node(pair.first, from), node(pair.second, to))
+        });
+        packed.min(match (from, to) {
+            (Sign::Positive, Sign::Positive) => self.added_difference(first, second),
+            (Sign::Negative, Sign::Negative) => self.added_difference(second, first),
+            _ => INFINITE,
+        })
+    }
+
     fn related(&self, atoms: &[usize], values: &[Bounds]) -> D {
         let most = |stored: Bounds, sign: Sign| -> Bound {
             if sign == Sign::Negative {
@@ -1639,7 +1681,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     domain.assume(Constraint::difference(at, other, 0));
                     domain.assume(Constraint::difference(other, at, 0));
                 }
-                let packed = self.common_pack(first, second);
                 for (from, to) in SIGNS {
                     let (u, v) = (most(values[at], from), most(values[other], to.opposite()));
                     let mut bound = if u >= INFINITE || v >= INFINITE {
@@ -1647,14 +1688,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     } else {
                         u + v
                     };
-                    if let Some(PackPair {
-                        pack,
-                        first: x,
-                        second: y,
-                    }) = packed
-                    {
-                        bound = bound.min(self.state.packs[pack].get(node(x, from), node(y, to)));
-                    }
+                    bound = bound.min(self.relation(first, from, second, to));
                     domain.assume(Constraint {
                         from: node(at, from),
                         to: node(other, to),

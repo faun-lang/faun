@@ -137,6 +137,59 @@ fn natural_is_compared_with_a_natural_by_a_call() {
     );
 }
 
+/// `count` steps `k` until it is `end`, a number below two million, so
+/// nothing but that test says where `k` stops.
+fn counted_to_an_end(passed: &str, step: &str) -> Emitted {
+    Emitted::of(
+        Stage::Target,
+        &format!(
+            "
+        count : (Nat, Nat, Nat) -> Nat
+        count(k, end, total) if k == end then total
+        count(k, end, total) -> count(k + {step}, end, (total + k * 3) % 65521)
+
+        main!(host) -> (
+          args = host.args!()
+          start = Nat.from_utf8(args.get(1).ok_or([])).ok_or(3) % 1000000
+          more = Nat.from_utf8(args.get(2).ok_or([])).ok_or(3) % 1000000
+          host.exit!(U8.wrap(count({passed}, 0)))
+        )
+        "
+        ),
+    )
+}
+
+/// A count that starts no greater than its end, and steps by one only
+/// where the two differ, stays below the end, so it is a machine number.
+#[test]
+fn a_count_stepping_to_the_end_it_started_below_stays_below_it() {
+    for passed in ["start, start + more", "start, more + start", "0, more"] {
+        let emitted = counted_to_an_end(passed, "1");
+        assert_eq!(
+            emitted.count(Pattern::CallPrefix("nat.compare")),
+            0,
+            "{passed}"
+        );
+    }
+}
+
+/// A count that may start past its end, or step over it, never meets it,
+/// and grows without limit.
+#[test]
+fn a_count_that_may_pass_its_end_stays_a_natural() {
+    for (passed, step) in [
+        ("start, more", "1"),
+        ("start + more, start", "1"),
+        ("start, start + more", "2"),
+    ] {
+        let emitted = counted_to_an_end(passed, step);
+        assert!(
+            emitted.count(Pattern::CallPrefix("nat.compare")) > 0,
+            "{passed} by {step}"
+        );
+    }
+}
+
 /// `total` adds each natural of a list, which nothing bounds, to its sum.
 fn summed() -> Emitted {
     Emitted::of(

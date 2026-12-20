@@ -50,6 +50,12 @@ parameters of their own, before ranges are read
 - A walk over a list `w * h` long that divides each position by `w`
   has a quotient of at most `h` and a remainder below `w`
   ([why](#why-does-a-lists-length-bound-the-split-of-a-position)).
+- Two numbers that differ, one of them no greater than the other, are
+  strictly ordered. A count stepped by one until `k == end` so stays below
+  `end` where it started no greater, as the butterflies of an FFT block
+  do from `k` to `k + half`: a call passing a number beside its sum with
+  another says the first is no greater. A count stepped by two, or one
+  that may start past its end, can miss the end and is not bounded.
 - For naturals with `low < high`, the midpoint `(low + high) / 2` is at
   least `low` and below `high`. These are the bounds a binary search needs.
 - The argument reader uses `i < count` to prove `i + 1 <= count`. A subtraction
