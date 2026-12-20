@@ -83,6 +83,9 @@ pub(crate) enum Extra {
     Raw(Raw),
     /// A constant in a vector register, for float instructions to read.
     FloatConstant,
+    /// A constant in a general register, written once before a loop whose
+    /// instructions cannot take it as an immediate.
+    KeptConstant,
     /// A bitwise operation of a float's pattern in a vector register with a
     /// constant, such as a negation's exclusive or with the sign bit.
     FloatBits(Bitwise),
