@@ -8,6 +8,10 @@
 //!
 //! Where division is a routine and no product is cheap, a dividend known to
 //! be below twice the divisor is divided by one comparison instead.
+//!
+//! Either way the quotient and the remainder are exact, so each is fitted
+//! to what it can be: below the divisor, or at most the greatest dividend
+//! divided. A target then masks neither.
 
 use super::{
     Binary, Bounds, Builder, Class, Direction, Op, Program, Relation, Simplify, ValueId, rewrite,
@@ -132,7 +136,9 @@ impl Reciprocal {
                 shift_down(b, average, by)
             }
         };
-        b.convert(upto(most / divisor), quotient)
+        // Every reciprocal gives the exact quotient of a dividend up to
+        // `most`, so the conversion takes nothing off.
+        b.fit_word(upto(most / divisor), quotient)
     }
 }
 
@@ -148,8 +154,9 @@ fn high_product(b: &mut Builder, value: ValueId, multiplier: u64, bits: u16) -> 
         (32, _) => {
             let multiplier = number(b, multiplier);
             let product = b.binary_at(upto(u64::MAX), Binary::Mul, value, multiplier);
+            // Both factors are below 2^32, so the product never wraps.
             let high = shift_down(b, product, 32);
-            b.convert(upto(u64::from(u32::MAX)), high)
+            b.fit_word(upto(u64::from(u32::MAX)), high)
         }
         (64, 64) => {
             let value = b.convert(Class::Word, value);
@@ -207,10 +214,12 @@ impl Simplify<'_> {
         } else {
             divided_constant(b, value, divisor, bound, wanted)
         };
+        // The answer is the exact quotient or remainder, which the result's
+        // class holds.
         let answer = if b.class(answer).fits(class, self.word) {
             answer
         } else {
-            b.convert(class, answer)
+            b.fit_word(class, answer)
         };
         rebuild.stands_for(result, answer);
         true
@@ -238,7 +247,9 @@ impl Simplify<'_> {
         let below = |b: &mut Builder| match wanted {
             Divided::Quotient => b.constant(class, 0),
             Divided::Remainder if b.class(value).fits(class, self.word) => value,
-            Divided::Remainder => b.convert(class, value),
+            // Below the divisor the number is its remainder, which the
+            // result's class holds.
+            Divided::Remainder => b.fit_word(class, value),
         };
         let answer = if most < divisor {
             below(b)
@@ -323,9 +334,11 @@ fn divided_constant(
     match wanted {
         Divided::Quotient => quotient,
         Divided::Remainder => {
-            let divisor = number(b, divisor);
-            let whole = b.binary_at(class, Binary::Mul, quotient, divisor);
-            b.binary_at(class, Binary::Sub, value, whole)
+            let divided = number(b, divisor);
+            let whole = b.binary_at(class, Binary::Mul, quotient, divided);
+            let remainder = b.binary_at(class, Binary::Sub, value, whole);
+            // The quotient is exact, so what is left is below the divisor.
+            b.fit_word(upto(divisor - 1), remainder)
         }
     }
 }
@@ -485,6 +498,93 @@ impl Simplify<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::evaluate::{Config, Outcome, RejectHost, evaluate};
+    use crate::ir::{Layout, Optimization, validate};
+    use num_bigint::BigUint;
+
+    /// `build` as the entry of a program on a 64-bit word, given one
+    /// parameter of `class`, simplified as after legalization for a target
+    /// that divides by a constant through a high product.
+    fn legalized(class: Class, build: impl FnOnce(&mut Builder, ValueId)) -> Program {
+        let (mut p, main) = Program::new_with_params("main", &[("x", class)]);
+        p.bind_layout(Layout { word_bits: 64 }).unwrap();
+        p.define(main, |b, args| build(b, args[0]));
+        let simplified = super::super::simplify(
+            &p,
+            Optimization::Legalized {
+                constant_division_bits: 64,
+                software_division: false,
+            },
+        );
+        validate(&simplified).expect("a sound program");
+        simplified
+    }
+
+    fn answer(p: &Program, x: u64) -> u64 {
+        let config = Config {
+            word_bits: 64,
+            ..Config::default()
+        };
+        let evaluation = evaluate(p, p.entry(), &[BigUint::from(x)], config, &mut RejectHost);
+        let Outcome::Returned(values) = evaluation.expect("it runs").outcome else {
+            panic!("it returns");
+        };
+        u64::try_from(&values[0]).expect("a word")
+    }
+
+    /// The classes narrower than a word of the conversions in `p` that
+    /// can take something off.
+    fn masks(p: &Program) -> Vec<Class> {
+        let whole = crate::ir::conversions_taking_nothing(p);
+        let body = p.function(p.entry()).body().expect("a body");
+        p.walk_within(body)
+            .filter(|&(op, results)| matches!(op, Op::Convert { .. }) && !whole[results[0].index()])
+            .map(|(_, results)| p.class(results[0]))
+            .filter(|class| class.width().is_some_and(|bits| bits < 64))
+            .collect()
+    }
+
+    /// A remainder and a quotient by a constant are exact, so converting
+    /// either to what it can be takes nothing off. A conversion to less
+    /// than the quotient can be still does.
+    #[test]
+    fn division_by_a_constant_leaves_no_mask_it_proved() {
+        let prime = 1_000_000_007;
+        let most = (prime - 1) * (prime - 1);
+        let p = legalized(upto(most), |b, x| {
+            let divisor = number(b, prime);
+            let remainder = b.binary_at(upto(most), Binary::Mod, x, divisor);
+            let remainder = b.convert(upto(prime - 1), remainder);
+            let quotient = b.binary_at(upto(most), Binary::Div, x, divisor);
+            let low = b.convert(Class::fixed(8), quotient);
+            let [remainder, low] = [remainder, low].map(|v| b.convert(Class::Word, v));
+            let sum = b.binary_at(Class::Word, Binary::Add, remainder, low);
+            b.ret(&[sum]);
+        });
+        assert!(
+            !p.walk_within(p.function(p.entry()).body().unwrap())
+                .any(|(op, _)| matches!(
+                    op,
+                    Op::Binary {
+                        op: Binary::Mod | Binary::Div,
+                        ..
+                    }
+                ))
+        );
+        assert_eq!(masks(&p), [Class::fixed(8)]);
+        for x in [
+            0,
+            1,
+            prime - 1,
+            prime,
+            prime + 1,
+            255 * prime,
+            256 * prime,
+            most,
+        ] {
+            assert_eq!(answer(&p, x), x % prime + (x / prime) % 256, "{x}");
+        }
+    }
 
     fn divide(reciprocal: Reciprocal, value: u64) -> u64 {
         match reciprocal {
