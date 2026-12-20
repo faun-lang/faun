@@ -229,7 +229,7 @@ fn a_join_appends_both_slices_after_the_first_piece() {
     for bytes in [b"".as_slice(), b"a", b"\x01ab", b"\x02\x00cd"] {
         let expected = bytes
             .iter()
-            .flat_map(|&n| bytes.iter().skip(usize::from(n)).copied().chain([b'!']))
+            .flat_map(|&n| bytes.iter().skip(usize::from(n)).copied().chain(*b"!"))
             .collect::<Vec<_>>();
         let run = compiled.run(bytes);
         assert_eq!(run.status, 0);

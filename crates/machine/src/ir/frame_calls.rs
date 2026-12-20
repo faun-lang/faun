@@ -1299,7 +1299,6 @@ impl rewrite::Pass for FrameCalls {
             Op::Call { function, args } if self.plan(function).is_some() => {
                 let args = self.reads(rebuild, b, args);
                 self.call(rebuild, b, function, &args, results);
-                true
             }
             Op::If {
                 condition,
@@ -1344,11 +1343,9 @@ impl rewrite::Pass for FrameCalls {
                 let fresh =
                     self.branch(rebuild, b, condition, &classes, [then_region, else_region]);
                 rebuild.stand(results, &fresh);
-                true
             }
             Op::Loop { initial, body } => {
                 self.loop_(rebuild, b, initial, body, results);
-                true
             }
             plain => {
                 let mut restore = Vec::new();
@@ -1363,9 +1360,9 @@ impl rewrite::Pass for FrameCalls {
                 for (old, value) in restore {
                     rebuild.restand(old, Some(value));
                 }
-                true
             }
         }
+        true
     }
 
     #[expect(
@@ -1407,11 +1404,9 @@ impl rewrite::Pass for FrameCalls {
                     merge.arms.push(known);
                 }
                 b.leave(Exit::Yield, &args);
-                true
             }
             Exit::Return if self.given.is_some() => {
                 self.return_(b, &args);
-                true
             }
             Exit::TailCall(callee) if callee == self.id && self.given.is_some() => {
                 let plan = self.plan(callee).expect("a plan").clone();
@@ -1422,7 +1417,6 @@ impl rewrite::Pass for FrameCalls {
                 let mut passed: Vec<_> = plan.kept_params.iter().map(|&p| args[p]).collect();
                 passed.push(block);
                 b.leave(Exit::TailCall(callee), &passed);
-                true
             }
             Exit::Continue | Exit::Break => {
                 let loop_homes = self.loops.last().expect("inside a loop");
@@ -1444,12 +1438,11 @@ impl rewrite::Pass for FrameCalls {
                     self.put(b, block, word, args[at]);
                 }
                 b.leave(terminator.exit, &kept);
-                true
             }
             exit => {
                 b.leave(exit, &args);
-                true
             }
         }
+        true
     }
 }

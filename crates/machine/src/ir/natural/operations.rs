@@ -734,7 +734,7 @@ fn write_zeros(b: &mut Builder<'_>, out: ValueId, count: ValueId, word: usize) {
 
 /// Use a class that fits any distance below the word width.
 fn distance_class(bits: u16) -> Class {
-    let needed = (u16::BITS - (bits - 1).leading_zeros()).max(1);
+    let needed = (bits - 1).bit_width().max(1);
     Class::fixed(u16::try_from(needed).expect("a word's bits"))
 }
 

@@ -286,7 +286,7 @@ impl Simplify<'_> {
             Class::Word => u64::MAX >> (64 - self.word_bits?),
             _ => class.facts()?.high?,
         };
-        let bits = u64::BITS - most.leading_zeros();
+        let bits = most.bit_width();
         (bits <= u32::from(self.constant_division_bits)).then_some(DividendBound {
             most,
             high_product_bits: self.constant_division_bits,

@@ -289,7 +289,7 @@ pub fn writes_computed_length() -> Program {
 
     program.define(main, |b, _| {
         let page = b.address_of(page);
-        for (index, byte) in [b'h', b'i', b'\n'].into_iter().enumerate() {
+        for (index, byte) in b"hi\n".iter().copied().enumerate() {
             let value = b.constant(Word, u64::from(byte));
             let offset = Offset::Bytes(i32::try_from(index).expect("a short greeting"));
             b.store(Width::Byte, page, offset, value);

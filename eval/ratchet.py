@@ -108,12 +108,11 @@ FUEL = 200_000_000_000
 CYCLES = 4_000_000_000
 
 # A checkout of faun-lang/benchmarks, named in FAUN_BENCHMARKS or beside this
-# one. Its benchmarks are measured from there, so that each is written once;
-# these are the suites they sit in. Nothing pins it, and no test or check
-# reads it: only a comparison run by hand does.
+# one. Its benchmarks game programs are measured from there, so that each is
+# written once. Nothing pins it, and no test or check reads it: only a
+# comparison run by hand does.
 BENCHMARKS = Path(os.environ.get("FAUN_BENCHMARKS", ROOT.parent / "benchmarks"))
-GAME = BENCHMARKS / "suites/benchmarks-game"
-FORMATS = BENCHMARKS / "suites/formats"
+GAME = BENCHMARKS / "programs"
 KERNELS = ROOT / "eval/workloads"
 # Read probes from the evaluator's export so a candidate cannot score itself.
 PROBES = ROOT / "eval/probes"
@@ -162,10 +161,10 @@ WORKLOADS = [
     Workload("fasta", GAME, "argument", sizes(100_000, 100_000, 50)),
     Workload("k-nucleotide", GAME, "fasta", sizes(2500, 1000, 100)),
     Workload("mandelbrot", GAME, "argument", sizes(400, 12, 4)),
-    Workload("md5", FORMATS, "bytes", sizes(1 << 20, 1 << 18, 256)),
+    Workload("md5", KERNELS, "bytes", sizes(1 << 20, 1 << 18, 256)),
     Workload("n-body", GAME, "argument", sizes(200_000, 50, 2)),
     # The game's C uses GMP, which only the x86-64 twin links.
-    Workload("pidigits", GAME, "argument", sizes(500, 300, 20), ("-lgmp",)),
+    Workload("pidigits", KERNELS, "argument", sizes(500, 300, 20), ("-lgmp",)),
     Workload("spectral-norm", GAME, "argument", sizes(300, 6, 2)),
     Workload("checksum", KERNELS, "bytes", sizes(1 << 22, 1 << 20, 1024)),
     # Its table is a top-level constant, which the compiler works out again
@@ -175,7 +174,7 @@ WORKLOADS = [
     Workload("collatz", KERNELS, "argument", sizes(20_000, 10_000, 100)),
     # SHA-256's one-shot digest, read whole: hashing in pieces as it is
     # read, md5's way, makes an image too large for the 6502.
-    Workload("sha256", FORMATS, "bytes", sizes(1 << 20, 1 << 18, 256)),
+    Workload("sha256", KERNELS, "bytes", sizes(1 << 20, 1 << 18, 256)),
     Workload("inflate", KERNELS, "argument", sizes(100_000, 30_000, 200)),
     # The png library through a round trip; its twin compresses with zlib,
     # which only the x86-64 twin links, and its image is far past the 6502's

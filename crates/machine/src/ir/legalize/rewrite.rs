@@ -1192,7 +1192,9 @@ impl Pass<'_> {
         let operands = self.source.values(operands);
         let element = self.element(operands[0], shape);
         let parts: Vec<_> = operands
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|part| {
                 BufferSlice::new(
                     self.value(part[0]),

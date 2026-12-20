@@ -220,7 +220,7 @@ impl Expand {
             near,
             &[class],
             |b| {
-                let needed = (u16::BITS - (bits - 1).leading_zeros()).max(1);
+                let needed = (bits - 1).bit_width().max(1);
                 let narrow = Class::fixed(u16::try_from(needed).expect("a width's bits"));
                 let count = b.convert(narrow, count);
                 let moved = self.moved(b, direction, shift, value, count);

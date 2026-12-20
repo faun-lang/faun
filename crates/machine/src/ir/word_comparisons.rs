@@ -48,9 +48,7 @@ pub(super) fn word_values(source: &Program, word_bits: u16) -> BTreeMap<ValueId,
                 {
                     words.insert(result, Word::Scalar(value));
                 }
-                Op::Constant { value }
-                    if u64::BITS - value.leading_zeros() <= u32::from(word_bits) =>
-                {
+                Op::Constant { value } if value.bit_width() <= u32::from(word_bits) => {
                     words.insert(result, Word::Constant(value));
                 }
                 _ => {}

@@ -973,7 +973,10 @@ fn converts_number_held_whole_through_words() {
     let split = split(&p, 32, 64);
     super::validate(&split).unwrap();
     let held = |class: Class| class.width() == Some(64);
-    assert!(split.signature.iter().filter(|&&class| held(class)).count() == 3);
+    assert_eq!(
+        split.signature.iter().filter(|&&class| held(class)).count(),
+        3
+    );
     let big = BigUint::from(u64::MAX - 6);
     let cases = [
         [BigUint::from(0u8), BigUint::from(3u8)],

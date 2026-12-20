@@ -462,7 +462,6 @@ impl Program {
     }
 
     /// Reverse iteration lets passes inspect uses before definitions.
-    #[must_use]
     pub fn walk(&self, region: RegionId) -> impl DoubleEndedIterator<Item = (&Op, &[ValueId])> {
         let ops = self.regions[region].ops;
         self.ops[ops.range()]

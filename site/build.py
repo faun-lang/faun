@@ -4,7 +4,7 @@
     build.py
 
 Writes site/data.json, which is not committed: the examples, from the
-everyday suite of faun-lang/benchmarks; the home page's samples, from this
+everyday programs of faun-lang/benchmarks; the home page's samples, from this
 repository's examples; and the history, from the counts in target/counts.
 The pages themselves are in site/content, and the standard library's are
 `faun docs`' own, which the justfile writes beside them.
@@ -20,7 +20,6 @@ import json
 import os
 import re
 import sys
-import tomllib
 from pathlib import Path
 
 FAUN = Path(__file__).resolve().parent.parent
@@ -29,16 +28,15 @@ FOUND = (BENCHMARKS / "bench.py").exists()
 sys.path.insert(0, str(FAUN / "history"))
 
 if FOUND:
-    from history import PROGRAMS, folder_of  # noqa: E402
+    from history import ORIGINS, PROGRAMS, folder_of, origin_of  # noqa: E402
     from history_data import history  # noqa: E402
-    from bench import LANGUAGES, lines_of_code  # noqa: E402
+    from bench import LANGUAGES, PATTERNS, lines_of_code  # noqa: E402
     from highlight import highlighted  # noqa: E402
 
 SITE = FAUN / "site"
 REPOSITORY = "https://github.com/faun-lang/faun"
 BENCHMARKS_SITE = "https://faun-lang.github.io/benchmarks"
 BENCHMARKS_REPOSITORY = "https://github.com/faun-lang/benchmarks"
-SUITE = "everyday"
 # The examples the home page shows, whole and in this order.
 SAMPLES = ("greeting", "fizzbuzz")
 LINK = re.compile(r"(\]\()(?!https?:|#|mailto:)([^)\s]+)(\))")
@@ -51,12 +49,14 @@ def title_and_body(text):
 
 
 def examples():
-    """The everyday programs, by topic: each one's README and Faun source."""
-    suite = tomllib.loads((BENCHMARKS / "suites" / SUITE / "suite.toml").read_text())
+    """The everyday programs, by the pattern each does first: each one's
+    README and Faun source."""
     faun = LANGUAGES["faun"]
-    topics = {}
-    for name, spec in suite["programs"].items():
-        folder = folder_of(f"{SUITE}/{name}")
+    groups = {pattern: [] for pattern in PATTERNS}
+    for name, spec in PROGRAMS.items():
+        if origin_of(name) != "everyday":
+            continue
+        folder = folder_of(name)
         title, readme = title_and_body((folder / "README.md").read_text())
         source = (folder / faun["source"]).read_text()
         # The header comment says what the README has said already.
@@ -70,7 +70,7 @@ def examples():
             lambda m: f"{m[1]}{BENCHMARKS_REPOSITORY}/blob/main/{at}/{m[2]}{m[3]}",
             readme,
         )
-        topics.setdefault(spec["topic"], []).append(
+        groups[spec["patterns"][0]].append(
             {
                 "id": name,
                 "title": title,
@@ -78,16 +78,13 @@ def examples():
                 "lines": lines_of_code(source, faun["comment"]),
                 "html": highlighted(shown, "faun"),
                 "source": f"{BENCHMARKS_REPOSITORY}/blob/main/{at}/{faun['source']}",
-                "compare": f"{BENCHMARKS_SITE}/{SUITE}/{name}/",
+                "compare": f"{BENCHMARKS_SITE}/programs/{name}/",
             }
         )
     return [
-        {
-            "id": re.sub(r"[^a-z0-9]+", "-", topic.lower()),
-            "name": topic,
-            "programs": found,
-        }
-        for topic, found in topics.items()
+        {"id": pattern, "name": PATTERNS[pattern]["name"], "programs": found}
+        for pattern, found in groups.items()
+        if found
     ]
 
 
@@ -118,7 +115,7 @@ def main():
         programs = {
             program: title_and_body((folder_of(program) / "README.md").read_text())[0]
             for program in PROGRAMS
-            if program.partition("/")[0] in ("everyday", "benchmarks-game")
+            if origin_of(program) in ORIGINS
         }
         data["examples"] = examples()
         data["history"] = history(programs)
