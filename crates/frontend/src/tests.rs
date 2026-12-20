@@ -150,7 +150,7 @@ fn continues_multiline_expressions() {
         }
     ));
     let module = parse(
-        "sum : List(a) -> a where\n  a.zero : a,\n  a.add : (a, a) -> a\nsum(values) -> values\n",
+        "sum : List(a) -> a where\n  a.zero : a &\n  a.add : (a, a) -> a\nsum(values) -> values\n",
     )
     .unwrap();
     assert!(matches!(
@@ -160,8 +160,8 @@ fn continues_multiline_expressions() {
 }
 
 #[test]
-fn parses_comma_separated_bounds() {
-    let module = parse("f : a -> a where a.zero : a, Show(a), a.add : (a, a) -> a\n").unwrap();
+fn joins_bounds_with_and() {
+    let module = parse("f : a -> a where a.zero : a & Show(a) & a.add : (a, a) -> a\n").unwrap();
     assert!(matches!(
         &module.items[0],
         Item::Signature(signature) if signature.constraints.len() == 3
@@ -169,11 +169,15 @@ fn parses_comma_separated_bounds() {
     for (source, said) in [
         (
             "f : a -> a where\n  a.zero : a\n  a.add : (a, a) -> a\n",
-            "this constraint needs a comma before it",
+            "this constraint needs `&` before it",
         ),
         (
-            "f : a -> a where\n  a.zero : a,\nf(x) -> x\n",
-            "this comma has no constraint after it",
+            "f : a -> a where a.zero : a, Show(a)\n",
+            "constraints are joined by `&`",
+        ),
+        (
+            "f : a -> a where\n  a.zero : a &\nf(x) -> x\n",
+            "this `&` has nothing after it",
         ),
     ] {
         let error = parse(source).unwrap_err();

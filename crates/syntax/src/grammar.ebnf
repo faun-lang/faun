@@ -25,8 +25,8 @@
    A pattern is written as the expression that builds what it matches, so a
    binding and a clause's arguments are expressions here; the parser makes
    each a pattern once its line says it is one. A line is one item whole: a body of
-   several lines is a block, and a `where` list's constraints are parted by
-   commas. *)
+   several lines is a block, and a `where` list's constraints are joined by
+   `&`. *)
 
 file              = [ line { BREAK line } ] EOF ;
 
@@ -72,9 +72,8 @@ any-name          = NAME | EFFECT | TYPE ;
 typed             = type [ constraints ] [ methods ] ;
 methods           = "." "(" [ line { BREAK line } ] ")" ;
 
-(* Constraints are parted by commas, and the last takes none: a comma never
-   ends a line, so a list of one to a line is one line. *)
-constraints       = "where" constraint { "," constraint } ;
+(* Constraints are joined by `&`, which no type contains. *)
+constraints       = "where" constraint { "&" constraint } ;
 constraint        = TYPE CALL_PAREN types ")"
                   | member-constraint ;
 member-constraint = NAME "." ( NAME | EFFECT ) ":" type ;

@@ -318,10 +318,10 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a numeral at a signature's variable is what the type handed answers, as one inferred is",
-        source: "bumped : a -> a where a.add : (a, a) -> a, a.from_nat : Nat -> Result(a, e)
+        source: "bumped : a -> a where a.add : (a, a) -> a & a.from_nat : Nat -> Result(a, e)
          bumped(x) -> x + 3
          
-         lowered : a -> a where a.add : (a, a) -> a, a.from_nat : Nat -> Result(a, e), a.neg : a -> a
+         lowered : a -> a where a.add : (a, a) -> a & a.from_nat : Nat -> Result(a, e) & a.neg : a -> a
          lowered(x) -> x + -3
          
          main! : Host => []
@@ -1479,7 +1479,7 @@ const RUNNING: &[Program] = &[
            Additive(a),
            a.inspect : a -> Str
 
-         total : List(a) -> a where Summable(a), Additive(a)
+         total : List(a) -> a where Summable(a) & Additive(a)
          total(values) -> values.fold(a.zero, |sum, value| sum + value)
 
          Tally(r) = where

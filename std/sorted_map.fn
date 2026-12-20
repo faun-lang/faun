@@ -162,7 +162,7 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # Returns the `SortedMap.of_list` call that builds the map, with its entries
   # in ascending key order.
   inspect : SortedMap(k, v) -> Str where
-    Printable(k),
+    Printable(k) &
     Printable(v)
   inspect(map) -> "SortedMap.of_list(${to_list(map)})"
   expect SortedMap.counted(["b", "a", "b"]).inspect() == "SortedMap.of_list([(\"a\", 1), (\"b\", 2)])"
@@ -172,7 +172,7 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # The entries are compared in ascending key order, however either map was
   # built.
   equals : (SortedMap(k, v), SortedMap(k, v)) -> Bool where
-    Equatable(k),
+    Equatable(k) &
     Equatable(v)
   equals(map, other) -> to_list(map) == to_list(other)
   expect SortedMap.of_list([(2, "b"), (1, "a")]) == SortedMap.of_list([(1, "a"), (2, "b")])

@@ -6,7 +6,7 @@
  * with it. `src/scanner.c` says whether a `(` begins a line, which opens no
  * call, and whether a name's `!` is its own. Space means nothing but inside
  * a string. A body of several lines is a block, `( )`, and a `where` list's
- * constraints are parted by commas.
+ * constraints are joined by `&`.
  */
 
 /// <reference types="tree-sitter-cli/dsl" />
@@ -226,12 +226,12 @@ module.exports = grammar({
     // A type's methods: lines in `.( )`.
     methods: $ => seq('.', '(', repeat($._line), ')'),
 
-    // Constraints: `where Show(a), a.show : a -> Str`.
+    // Constraints: `where Show(a) & a.show : a -> Str`.
 
     constraints: $ => seq(
       'where',
       $._constraint,
-      repeat(seq(',', $._constraint)),
+      repeat(seq('&', $._constraint)),
     ),
 
     _constraint: $ => choice($.class_constraint, $.member_constraint),

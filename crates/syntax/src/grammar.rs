@@ -533,7 +533,7 @@ impl Parser<'_> {
                 Ok(Line::Value { head, value })
             }
             // `a.add : …` on its own line is a constraint after a line that
-            // did not end with a comma.
+            // did not end with `&`.
             Kind::Dot
                 if matches!(self.tree[head].kind, ExprKind::Name(_))
                     && matches!(self.tokens[self.at + 1..], [_, after, ..] if after.kind == Kind::Colon) =>
@@ -542,8 +542,8 @@ impl Parser<'_> {
                     .span
                     .through(self.tokens[self.at + 1].span());
                 Err(
-                    SyntaxError::new(constraint, "this constraint needs a comma before it")
-                        .help("write a comma at the end of the line above"),
+                    SyntaxError::new(constraint, "this constraint needs `&` before it")
+                        .help("write `&` at the end of the line above"),
                 )
             }
             Kind::Eof | Kind::RParen | Kind::Dot => Err(self.defines_nothing(head)),
@@ -1077,29 +1077,21 @@ impl Parser<'_> {
         })
     }
 
-    /// A comma never ends a line, so constraints written one to a line form
-    /// one line.
-    ///
-    /// The last constraint takes no comma, or the line would run into the next.
+    /// Constraints are joined by `&`, which no type contains, so the list
+    /// ends at the first constraint with no `&` after it.
     fn constraints(&mut self) -> Parsed<WhereList> {
         self.bump();
         let mut constraints = vec![self.constraint()?];
-        while let Some(comma) = self.eat(Kind::Comma) {
-            let member = self.peek() == Kind::Ident
-                && self
-                    .tokens
-                    .get(self.at + 1)
-                    .is_some_and(|next| next.kind == Kind::Dot);
-            if self.peek() != Kind::TypeIdent && !member {
-                return Err(SyntaxError::new(
-                    comma.span(),
-                    "this comma has no constraint after it",
-                )
-                .help("remove the comma"));
-            }
+        while self.eat(Kind::Amp).is_some() {
             constraints.push(self.constraint()?);
         }
-        self.note("`,`");
+        if let Some(comma) = self.eat(Kind::Comma) {
+            return Err(
+                SyntaxError::new(comma.span(), "constraints are joined by `&`")
+                    .help("write `&` for the comma"),
+            );
+        }
+        self.note("`&`");
         self.constrained(&constraints)
     }
 

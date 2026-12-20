@@ -52,7 +52,8 @@ full.
 A `where` bound requires a member of a type variable's type, by its shape,
 as `a.add : (a, a) -> a` does. It is structural: any type that has the
 member meets it, and nothing declares that it does. An unsigned definition
-infers its bounds. A signed one writes them.
+infers its bounds. A signed one writes them, joined by `&`:
+`sum : List(a) -> a where a.zero : a & a.add : (a, a) -> a`.
 
 A bound may name a variable the signature does not, when an implementation
 determines it, such as the type a `fold` passes its callback. A bound on a
@@ -179,6 +180,20 @@ The cost is that a bound says nothing about meaning. Any type with a
 or not its `add` is associative. Constraint aliases name a set of bounds, as
 `Hasher(h)` does, without a declaration that a type must opt into.
 
+### Why are bounds joined by `&`?
+
+A `where` list has no closing bracket: it ends where the signature does.
+With commas, a comma after the last bound would leave the parser unable to
+tell a further bound from the next definition, as both can begin with a
+name, so the last bound could take none, the one comma list with that
+rule. No type contains `&`, so a bound after an `&` is the only reading,
+and the list ends at the first bound with none after it. It reads as "where
+this and that", as Java's `T extends A & B` and Swift's `A & B` do.
+
+The cost is that `&` cannot become an operator on types. A `where` before
+each bound was the other choice; it repeats a long keyword where most of
+these lists are written one bound to a line.
+
 ### Why no runtime dictionaries?
 
 Haskell passes a typeclass's methods to a generic function as a record at
@@ -295,6 +310,8 @@ with scope checked by the program and not by the type.
   stated only as a reason in the rationale.
 - **2026-12-17:** a field read stopped being a bound, so every inferred
   type became one a signature can write.
+- **2026-12-20:** bounds came to be joined by `&`. Before, they were parted
+  by commas, and the last could take none.
 
 ## Related
 
