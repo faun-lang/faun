@@ -699,12 +699,53 @@ fn shared_call_line(first: usize, second: usize) -> Option<usize> {
     program.expression_path(*call).map(|(_, line)| line)
 }
 
+/// The second call is never made: the first, at its line, is the one that
+/// runs.
 #[test]
-fn one_call_written_for_two_on_a_line_is_at_that_line() {
-    assert_eq!(shared_call_line(4, 4), Some(4));
+fn one_call_written_for_two_is_at_the_line_of_the_first() {
+    assert_eq!(shared_call_line(4, 5), Some(4));
+}
+
+/// The lines of what `main` calls, in order.
+fn call_lines(program: &Program, main: FnId) -> Vec<Option<usize>> {
+    let body = program.function(main).body().unwrap();
+    let bindings = program.bindings(body.bindings).iter().copied();
+    bindings
+        .chain([body.tail])
+        .filter(|&expr| matches!(program.expr(expr), Expr::Call(..)))
+        .map(|expr| program.expression_path(expr).map(|(_, line)| line))
+        .collect()
 }
 
 #[test]
-fn one_call_written_for_two_lines_is_at_neither() {
-    assert_eq!(shared_call_line(4, 5), None);
+fn everything_built_for_a_line_is_at_it_but_what_is_built_for_another() {
+    let (mut program, nat, _, _) = super::tests::types();
+    let effect = program.declare("effect", &[], nat);
+    let main = program.declare("main", &[], nat);
+    program.define(main, |b, _| {
+        b.call(effect, &[]);
+        b.at("main.fn", 3, |b| {
+            b.call(effect, &[]);
+            b.at("main.fn", 4, |b| b.call(effect, &[]));
+            b.call(effect, &[])
+        })
+    });
+    assert_eq!(
+        call_lines(&program, main),
+        [None, Some(3), Some(4), Some(3)]
+    );
+}
+
+/// A definition written whole while another is built is no part of the
+/// line that one is at, so that inlined it is at the line of each call.
+#[test]
+fn a_definition_built_within_a_line_is_not_at_it() {
+    let (mut program, nat, _, _) = super::tests::types();
+    let effect = program.declare("effect", &[], nat);
+    let helper = program.declare("helper", &[], nat);
+    let line = program.line("main.fn", 3);
+    let outer = program.terms.write_at(Some(line));
+    program.define(helper, |b, _| b.call(effect, &[]));
+    program.terms.resume(outer);
+    assert_eq!(call_lines(&program, helper), [None]);
 }

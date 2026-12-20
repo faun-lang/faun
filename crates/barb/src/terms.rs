@@ -19,9 +19,31 @@ pub(super) struct TermArena {
     /// expression past the end has no line, so a program that recorded none
     /// stores none.
     lines: Derived<Vec<Option<Line>>>,
+    /// Where source wrote what is being written now: the line of each
+    /// expression pushed without one of its own.
+    writing: Derived<Option<Line>>,
 }
 
 impl TermArena {
+    /// Write what follows in place of what source wrote at `line`, or where
+    /// that is unknown, in place of whatever was being written. Returns what
+    /// to pass [`Self::resume`] afterwards.
+    pub(super) fn write_at(&mut self, line: Option<Line>) -> Option<Line> {
+        let outer = self.writing.0;
+        self.writing.0 = line.or(outer);
+        outer
+    }
+
+    /// Write what follows in place of nothing source wrote, as a definition
+    /// written whole is. Returns what to pass [`Self::resume`] afterwards.
+    pub(super) const fn write_anew(&mut self) -> Option<Line> {
+        self.writing.0.take()
+    }
+
+    pub(super) const fn resume(&mut self, outer: Option<Line>) {
+        self.writing.0 = outer;
+    }
+
     /// Where source wrote the expression `id` came from. A pass that writes
     /// an expression without saying so leaves it with none.
     pub(super) fn line(&self, id: ExprId) -> Option<Line> {
@@ -40,8 +62,8 @@ impl TermArena {
 
     /// [`Self::push`], for an expression that stands where one at `line` did.
     pub(super) fn push_at(&mut self, expr: Expr, line: Option<Line>) -> ExprId {
-        let id = self.push(expr);
-        self.set_line(id, line);
+        let id = self.exprs.push(expr);
+        self.set_line(id, line.or(self.writing.0));
         id
     }
 
@@ -79,7 +101,7 @@ impl TermArena {
     }
 
     pub(super) fn push(&mut self, expr: Expr) -> ExprId {
-        self.exprs.push(expr)
+        self.push_at(expr, None)
     }
 
     /// Accept copied or mapped arguments without requiring a temporary vector.

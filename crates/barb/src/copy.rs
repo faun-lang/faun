@@ -66,6 +66,22 @@ pub(super) fn expr(
     id: ExprId,
     locals: &[Atom],
     scope: &mut Scope,
+    edit: Option<&mut Edit<'_>>,
+) -> Atom {
+    if let Expr::Atom(atom) = program.expr(id) {
+        return locals[atom.0.index()];
+    }
+    let outer = program.terms.write_at(program.terms.line(id));
+    let local = written(program, id, locals, scope, edit);
+    program.terms.resume(outer);
+    local
+}
+
+fn written(
+    program: &mut Program,
+    id: ExprId,
+    locals: &[Atom],
+    scope: &mut Scope,
     mut edit: Option<&mut Edit<'_>>,
 ) -> Atom {
     let map = |atoms: &[Atom]| -> Vec<Atom> { atoms.iter().map(|a| locals[a.0.index()]).collect() };
@@ -103,10 +119,7 @@ pub(super) fn expr(
         }
     };
     let copied = edit.map_or(copied, |edit| edit(program, scope, id, copied));
-    let written = scope.bindings.len();
-    let local = push(program, scope, copied);
-    inherit(program, scope, written, id);
-    local
+    push(program, scope, copied)
 }
 
 /// Write an expression down as the next binding, answering its local.
@@ -116,18 +129,6 @@ pub(super) fn push(program: &mut Program, scope: &mut Scope, expr: Expr) -> Atom
     let local = Atom(Local::at(scope.level));
     scope.level += 1;
     local
-}
-
-/// Where `scope` wrote bindings past its first `written` in place of `from`,
-/// the last of them is at `from`'s line unless it has its own.
-pub(super) fn inherit(program: &mut Program, scope: &Scope, written: usize, from: ExprId) {
-    if scope.bindings.len() > written
-        && let Some(&last) = scope.bindings.last()
-        && program.terms.line(last).is_none()
-    {
-        let line = program.terms.line(from);
-        program.terms.set_line(last, line);
-    }
 }
 
 /// A scope's bindings, answering `result`: the last binding is the tail
