@@ -2359,3 +2359,40 @@ fn reversals_are_eliminated_independently_for_each_empty_seed() {
         assert_eq!(run(&p, entry, input, &mut vec![]), expected);
     }
 }
+
+#[test]
+fn keeps_a_reversal_beside_a_push_returned_backwards() {
+    let (mut p, w) = walks();
+    let stop = p.declare("stop", &[w.list; 2], w.list);
+    p.define(stop, |b, args| {
+        b.match_(args[0], w.list, |b, c, f| {
+            if c == w.nil {
+                let empty = b.con(w.nil, &[]);
+                return b.call(w.reverse, &[args[1], empty]);
+            }
+            let built = b.con(w.cons, &[f[0], args[1]]);
+            b.match_(f[1], w.list, |b, c, rest| {
+                if c == w.nil {
+                    b.con(w.cons, &[f[0], args[1]])
+                } else {
+                    b.call(stop, &[rest[1], built])
+                }
+            })
+        })
+    });
+    let entry = p.declare("start", &[w.list], w.list);
+    p.define(entry, |b, x| {
+        let empty = b.con(w.nil, &[]);
+        b.call(stop, &[x[0], empty])
+    });
+    p.set_entry(entry);
+    let original = p.clone();
+    crate::reversed::unreversed(&mut p);
+    validate(&p).unwrap();
+    assert_eq!(super::calls_to(&p, stop, w.reverse), 1);
+    for values in [&[1, 3, 2, 4][..], &[1, 3, 2, 4, 5]] {
+        let input = vec![w.list_of(&p, values)];
+        let expected = run(&original, entry, input.clone(), &mut vec![]);
+        assert_eq!(run(&p, entry, input, &mut vec![]), expected);
+    }
+}

@@ -13,12 +13,12 @@
 //! list, and every caller must start it so. Enter through [`unreversed`].
 
 mod bounded;
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::facts::Recognised;
 use super::scoped::{self, Callers, Origin, is_empty};
 use super::sequence::SequenceConstructors;
-use super::{Atom, Expr, ExprId, FnId, Program, SequenceOperation};
+use super::{Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
 
 /// Rewrite every walk that pushes onto an accumulator it only ever returns
 /// reversed to append to it, where every caller starts it empty.
@@ -108,12 +108,15 @@ impl Walk {
         let body = program.function(id).body()?;
         let params = program.params(id);
         let shape = super::sequence::sequence(program, params[accumulator])?;
+        let mut yielded = HashSet::default();
+        yields(program, body, &mut yielded);
         let mut reader = Reader {
             program,
             recognised,
             id,
             accumulator,
             shape,
+            yielded,
             changes: HashMap::default(),
             holds: true,
         };
@@ -136,6 +139,19 @@ impl Walk {
     }
 }
 
+/// The last expression of `body` and of every arm inside it: what each
+/// returns to its function's caller or to a binding.
+fn yields(program: &Program, body: Body, found: &mut HashSet<ExprId>) {
+    found.insert(body.tail);
+    for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
+        if let Expr::Match(_, arms) = program.expr(expr) {
+            for arm in program.arms(arms) {
+                yields(program, arm.body, found);
+            }
+        }
+    }
+}
+
 /// How an expression reads the accumulator.
 enum Reading {
     Unread,
@@ -151,6 +167,9 @@ struct Reader<'a> {
     id: FnId,
     accumulator: usize,
     shape: SequenceConstructors,
+    /// A push among these leaves the walk still backwards, where no
+    /// origin shows it was pushed.
+    yielded: HashSet<ExprId>,
     changes: HashMap<ExprId, Change>,
     holds: bool,
 }
@@ -208,7 +227,7 @@ impl Reader<'_> {
                 Expr::Con(_, fields) => fields,
                 _ => unreachable!("a push is a constructor"),
             })[element];
-            return if is_built(&pushed) {
+            return if is_built(&pushed) || self.yielded.contains(&expr) {
                 Reading::Otherwise
             } else {
                 Reading::Changed(Change::Append { element })
