@@ -12,12 +12,11 @@
 /// <reference types="tree-sitter-cli/dsl" />
 // @ts-check
 
-// Infix operators, loosest first, each level left-associative. The
-// compiler gives `^` no order with `&` and `|` and refuses it beside either
-// unparenthesized; here it reads between them, as C's does, so an editor
-// still highlights a line the compiler will refuse. Likewise a shift has no
-// order with arithmetic, `&`, `|`, `^` or a shift, and is refused beside
-// any of them; here it reads between the comparisons and `+`, as C's does.
+// Infix operators, loosest first, each level left-associative: the table
+// `grammar.ebnf` states. The compiler refuses, after parsing, pairs with no
+// order between them unparenthesized: `^` beside `&` or `|`, and a shift
+// beside arithmetic, `&`, `|`, `^` or a shift. Here they read by the table,
+// as C's do, so an editor still highlights a line the compiler will refuse.
 const INFIX = [
   ['|'],
   ['^'],

@@ -672,17 +672,6 @@ const REJECTED: &[&str] = &[
     "f(x) -> x is (\n  A then 1\n  B then\n)\n",
     "f(x) -> x is (\n  A -> 1\n)\n",
     "f(x) -> x is (\n  A return\n)\n",
-    "f(a, b, c) -> a ^ b & c\n",
-    "f(a, b, c) -> a | b ^ c\n",
-    "f(a, b, c) -> a & b ^ c\n",
-    "f(a, b, c) -> a ^ b == c |\n  c\n",
-    "f(x, y) -> x << 3 | y\n",
-    "f(x, y) -> x | y << 3\n",
-    "f(x, y) -> x + 1 << 3\n",
-    "f(x, y) -> x >> 1 * y\n",
-    "f(x, y) -> x << 1 << y\n",
-    "f(x, y) -> x == y >> 1 + 1\n",
-    "f(x, y) -> x ^ y << 1 & y\n",
 ];
 
 #[test]
@@ -827,6 +816,17 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::Unordered, "f(x) -> x is A == y\n"),
     (LateCheck::Unordered, "f(x, y) -> x == y == True\n"),
     (LateCheck::Unordered, "f(x, y, z) -> x < y <= z\n"),
+    (LateCheck::Unordered, "f(a, b, c) -> a ^ b & c\n"),
+    (LateCheck::Unordered, "f(a, b, c) -> a | b ^ c\n"),
+    (LateCheck::Unordered, "f(a, b, c) -> a & b ^ c\n"),
+    (LateCheck::Unordered, "f(a, b, c) -> a ^ b == c |\n  c\n"),
+    (LateCheck::Unordered, "f(x, y) -> x << 3 | y\n"),
+    (LateCheck::Unordered, "f(x, y) -> x | y << 3\n"),
+    (LateCheck::Unordered, "f(x, y) -> x + 1 << 3\n"),
+    (LateCheck::Unordered, "f(x, y) -> x >> 1 * y\n"),
+    (LateCheck::Unordered, "f(x, y) -> x << 1 << y\n"),
+    (LateCheck::Unordered, "f(x, y) -> x == y >> 1 + 1\n"),
+    (LateCheck::Unordered, "f(x, y) -> x ^ y << 1 & y\n"),
     (LateCheck::OneMemberTuple, "f(x) -> (x,)\n"),
     (LateCheck::OneMemberTuple, "f : (Nat,)\n"),
     (LateCheck::DiscardedValue, "f(x) -> (\n  x + 1\n  x\n)\n"),
@@ -1001,9 +1001,9 @@ fn grammar_is_no_larger_than_pinned() {
     let count = |word: &str| words.iter().filter(|&&found| found == word).count();
     let productions = count(";");
     let alternatives = productions + count("|");
-    assert!(productions <= 71, "{productions} productions: {INVARIANT}");
+    assert!(productions <= 60, "{productions} productions: {INVARIANT}");
     assert!(
-        alternatives <= 161,
+        alternatives <= 150,
         "{alternatives} alternatives: {INVARIANT}"
     );
 }

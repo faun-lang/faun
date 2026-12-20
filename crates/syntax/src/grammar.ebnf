@@ -91,17 +91,14 @@ variants          = TYPE [ CALL_PAREN types ")" ] [ "," [ variants ] ]
 field-types       = NAME ":" type [ "," [ field-types ] ]
                   | "*" [ "," ] ;
 
-(* Infix operators, loosest first:
-     |   &   is   == != < <= > >=   << >>   + -   / % *
-   each level left-associative. `^` stands at `|`'s level and chains with
-   itself, but has no order with `&` or `|`: beside either it takes
-   parentheses, `(a ^ b) & c`. A shift takes one operand on each side and
-   has no order with arithmetic, `&`, `|`, `^` or a shift: beside any of
-   them it takes parentheses, `(x << 3) | y`, where a comparison does not
-   stand between, as in `a & x << 3 == y`. `is` tests the value on its
-   left against the pattern its operand spells; the parser refuses one
-   tested again or compared, and a comparison compared, as `a == b == c`,
-   which this grammar does not say. *)
+(* Infix operators, loosest first, each level left-associative:
+     |  ^   &   is   == != < <= > >=   << >>   + -   / % *
+   The parser orders them by this table. Some pairs have no order, and are
+   refused after parsing unless parentheses group them: `^` beside `&` or
+   `|`, `(a ^ b) & c`; a shift beside arithmetic, `&`, `|`, `^` or a shift,
+   `(x << 3) | y`, where a comparison does not stand between; a comparison
+   compared, `a == b == c`; and an `is` tested again or compared. `is`
+   tests the value on its left against the pattern its operand spells. *)
 (* An `if` takes everything after its `else`, so it begins an expression
    and is no operand: `1 + (if c then a else b)`. *)
 expr              = guards otherwise
@@ -110,26 +107,17 @@ plain             = operand plain-tail ;
 (* A block's line after its first, and an arm after the first: its first
    operand begins no `-` or `==`, which would go on with the line before. *)
 line-plain        = line-operand plain-tail ;
-plain-tail        = shift operand [ comparisons [ combined ] ]
-                  | { arithmetic operand } [ comparisons ] [ combined ] ;
-combined          = and-tail [ or-tail ] | or-tail | xor-tail ;
-(* What `&`, `|` and `^` join: a shift only within a comparison. *)
-chain             = operand ( shift operand comparisons
-                            | { arithmetic operand } [ comparisons ] ) ;
-comparisons       = comparison { comparison } ;
-comparison        = "is" tested | compare term ;
+plain-tail        = { infix operand | "is" tested } ;
 (* Only after `is` may a parenthesis hold arms with guards, so elsewhere
    an `if` after a parenthesis's first line begins its next. *)
-tested            = ( "(" matched ")" { postfix } | prefix operand | "==" NAME | atom { postfix } )
-                    term-tail ;
-term              = operand term-tail ;
-term-tail         = [ shift operand | arithmetic operand { arithmetic operand } ] ;
-and-tail          = "&" chain { "&" chain } ;
-or-tail           = "|" chain { "&" chain } { "|" chain { "&" chain } } ;
-xor-tail          = "^" chain { "^" chain } ;
-compare           = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
-shift             = "<<" | ">>" ;
-arithmetic        = "+" | "-" | "/" | "%" | "*" ;
+tested            = "(" matched ")" { postfix }
+                  | prefix operand
+                  | "==" NAME
+                  | atom { postfix } ;
+infix             = "|" | "^" | "&"
+                  | "==" | "!=" | "<" | "<=" | ">" | ">="
+                  | "<<" | ">>"
+                  | "+" | "-" | "/" | "%" | "*" ;
 (* `==name` is a pattern's: a value equal to the name. *)
 operand           = prefix operand
                   | "==" NAME

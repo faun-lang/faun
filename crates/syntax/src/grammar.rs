@@ -1448,9 +1448,7 @@ impl Parser<'_> {
             && !combines_values(before)
             && !combines_values(op)
         {
-            let mut error = self.unordered(before, op, token, [first, second, right]);
-            error.late = Some(LateCheck::Unordered);
-            return Err(error);
+            return Err(self.unordered(before, op, token, [first, second, right]));
         }
         if let Some(Unordered {
             op: before,
@@ -1495,7 +1493,8 @@ impl Parser<'_> {
         } else {
             format!("write {grouped} or `{a} {first} ({b} {second} {c})`")
         };
-        SyntaxError::new(
+        SyntaxError::late(
+            LateCheck::Unordered,
             token.span(),
             format!("`{first}` beside `{second}` needs parentheses"),
         )

@@ -52,7 +52,9 @@ listed! {
         /// A binding or an early return as a tuple's member or an arm's
         /// pattern.
         LineAsMember,
-        /// An `is` tested again or compared, or a comparison compared.
+        /// Operators with no order between them, ungrouped: a comparison
+        /// compared, an `is` tested again or compared, `^` beside `&` or
+        /// `|`, and a shift beside arithmetic, `&`, `|`, `^` or a shift.
         Unordered,
         /// `(a,)`, as a value or a type.
         OneMemberTuple,
