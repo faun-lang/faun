@@ -7,6 +7,10 @@
 //! arm on Next or unwrap Done. Failure discards either state.
 //! The caller still matches the producer result at its original site,
 //! including when an effect such as closing a file comes in between.
+//!
+//! A fold that pushes onto an accumulator and reverses it at the end is
+//! copied appending, where its seed is empty: inside the state no later
+//! pass sees an accumulator to build forwards.
 
 mod total;
 use super::{
@@ -15,6 +19,7 @@ use super::{
 };
 use crate::{
     ConstId, CtorId,
+    reversed::Forwards,
     scoped::{self, Origin},
 };
 
@@ -56,8 +61,32 @@ impl Fusion<'_> {
         let p = &*self.program;
         let step = reader.step;
         let exits = exits(p, &self.recognised, site.fold, step)?;
+        let forwards = self.forwards(&site);
         self.pure.push(false);
-        Some(site.install(self.program, id, body, &producer, step, &exits))
+        let advance = Advance {
+            fold: site.fold,
+            step,
+            exits: &exits,
+            forwards: &forwards,
+        };
+        Some(site.install(self.program, id, body, &producer, &advance))
+    }
+
+    /// The fold's body appending to each accumulator the site seeds with an
+    /// empty list.
+    fn forwards(&mut self, site: &Site) -> Forwards {
+        let p = &mut *self.program;
+        let defined = p.functions().len();
+        let empty: Vec<bool> = site
+            .seeds
+            .iter()
+            .map(|&seed| p.fields(p.constant(seed).constructor()).is_empty())
+            .collect();
+        let starts_empty = |parameter: usize| parameter > 0 && empty[parameter - 1];
+        let forwards = Forwards::of(p, &self.recognised, site.fold, &starts_empty);
+        let written = p.functions().len() - defined;
+        self.pure.extend(std::iter::repeat_n(true, written));
+        forwards
     }
 }
 
@@ -265,15 +294,14 @@ impl Site {
         id: FnId,
         body: Body,
         producer: &Producer,
-        step: ConsumerStep,
-        exits: &[ExprId],
+        advance: &Advance<'_>,
     ) -> Body {
         let params = p.params(self.fold)[1..].to_vec();
         let answer = p.function(self.fold).result;
         let state = p.declare_type("FoldState");
         let mut variants = vec![crate::constructor("Next", &params)];
         let stopped = [answer];
-        if !exits.is_empty() {
+        if !advance.exits.is_empty() {
             variants.push(crate::constructor("Done", &stopped));
         }
         p.define_type(state, &variants);
@@ -296,13 +324,7 @@ impl Site {
             p.name(p.function(self.fold).name)
         );
         let worker = p.declare(&name, &inputs, output);
-        let advance = Advance {
-            fold: self.fold,
-            next,
-            step,
-            exits,
-        };
-        advance.define(p, worker, producer, output, self.success);
+        advance.define(p, worker, next, producer, output, self.success);
         self.redirect(p, id, body, worker, output, next)
     }
     fn redirect(
@@ -343,15 +365,16 @@ impl Site {
 }
 struct Advance<'a> {
     fold: FnId,
-    next: CtorId,
     step: ConsumerStep,
     exits: &'a [ExprId],
+    forwards: &'a Forwards,
 }
 impl Advance<'_> {
     fn define(
         &self,
         p: &mut Program,
         worker: FnId,
+        next: CtorId,
         producer: &Producer,
         output: crate::TypeId,
         success: CtorId,
@@ -362,12 +385,12 @@ impl Advance<'_> {
                 let [a, item] = p.atoms(args) else {
                     unreachable!()
                 };
-                self.advance(p, s.level, *a, Some(*item))
+                self.advance(p, next, s.level, *a, Some(*item))
             }
             Expr::Call(_, args) if e == producer.again => Expr::Call(worker, args),
             Expr::Con(c, args) if producer.ends.contains(&e) => {
                 let args = if c == success {
-                    let end = self.advance(p, s.level, local(n - 1), None);
+                    let end = self.advance(p, next, s.level, local(n - 1), None);
                     let a = copy::push(p, s, end);
                     p.terms.store_atoms(std::iter::once(a))
                 } else {
@@ -386,9 +409,19 @@ impl Advance<'_> {
         );
         p.replace_body(worker, new);
     }
-    fn advance(&self, p: &mut Program, at: usize, state: Atom, item: Option<Atom>) -> Expr {
+    fn advance(
+        &self,
+        p: &mut Program,
+        next: CtorId,
+        at: usize,
+        state: Atom,
+        item: Option<Atom>,
+    ) -> Expr {
         let Self {
-            next, step, exits, ..
+            step,
+            exits,
+            forwards,
+            ..
         } = *self;
         let n = p.fields(next).len();
         let mut args = vec![state];
@@ -408,11 +441,12 @@ impl Advance<'_> {
                     let answer = copy::push(p, s, x);
                     Expr::Con(done.unwrap(), p.terms.store_atoms(std::iter::once(answer)))
                 }
-                _ => x,
+                _ => forwards.written(p, e, x),
             };
             copy::body(p, step.item, args, at + n, Some(&mut edit))
         } else {
-            copy::body(p, step.empty, args, at + n, None)
+            let mut edit = |p: &mut Program, _: &mut Scope, e, x| forwards.written(p, e, x);
+            copy::body(p, step.empty, args, at + n, Some(&mut edit))
         };
         arms.push(Arm { ctor: next, body });
         if let Some(ctor) = done {

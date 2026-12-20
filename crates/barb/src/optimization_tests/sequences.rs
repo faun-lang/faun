@@ -2396,3 +2396,106 @@ fn keeps_a_reversal_beside_a_push_returned_backwards() {
         assert_eq!(run(&p, entry, input, &mut vec![]), expected);
     }
 }
+
+/// An effectful walk appending each element it is passed, and the
+/// constructor of its result that holds the list.
+fn appending_reader(p: &mut Program, w: &Walks) -> (FnId, crate::CtorId) {
+    let prepend = crate::sequence::write_prepend(p, w.list, w.reverse);
+    let append = crate::sequence::write_append(p, w.list, w.nat, prepend);
+    let read = p.declare_type("Read");
+    p.define_type(
+        read,
+        &[constructor("Failed", &[]), constructor("Got", &[w.list])],
+    );
+    let got = p.ctor_at(read, 1);
+    let tick = p.declare("tick!", &[], w.nat);
+    let reading = p.declare("read!", &[w.list; 2], read);
+    p.define(reading, |b, args| {
+        b.match_(args[0], w.list, |b, c, f| {
+            if c == w.nil {
+                return b.con(got, &[args[1]]);
+            }
+            b.call(tick, &[]);
+            let grown = b.call(append, &[args[1], f[0]]);
+            b.call(reading, &[f[1], grown])
+        })
+    });
+    (reading, got)
+}
+
+/// A fold that pushes each element not zero and reverses what it built at
+/// the end, stopping at a zero.
+fn gathering_fold(p: &mut Program, w: &Walks) -> FnId {
+    let gathered = p.declare_type("Gathered");
+    p.define_type(
+        gathered,
+        &[constructor("Stopped", &[]), constructor("All", &[w.list])],
+    );
+    let (stopped, all) = (p.ctor_at(gathered, 0), p.ctor_at(gathered, 1));
+    let gather = p.declare("gather", &[w.list; 2], gathered);
+    p.define(gather, |b, args| {
+        b.match_(args[0], w.list, |b, c, f| {
+            if c == w.nil {
+                let empty = b.con(w.nil, &[]);
+                let built = b.call(w.reverse, &[args[1], empty]);
+                return b.con(all, &[built]);
+            }
+            b.match_(f[0], w.nat, |b, c, _| {
+                if c == w.zero {
+                    return b.con(stopped, &[]);
+                }
+                let built = b.con(w.cons, &[f[0], args[1]]);
+                b.call(gather, &[f[1], built])
+            })
+        })
+    });
+    gather
+}
+
+/// An entry folding what the reader read, the fold started from `seed`.
+fn read_then_gathered(p: &mut Program, w: &Walks, seed: &[u64]) -> (FnId, FnId) {
+    let (reading, got) = appending_reader(p, w);
+    let gather = gathering_fold(p, w);
+    let gathered = p.function(gather).result;
+    let stopped = p.ctor_at(gathered, 0);
+    let seed = w.list_of(p, seed);
+    let read = p.function(reading).result;
+    let entry = p.declare("start!", &[w.list], gathered);
+    p.define(entry, |b, args| {
+        let empty = b.con(w.nil, &[]);
+        let result = b.call(reading, &[args[0], empty]);
+        b.match_(result, read, |b, c, f| {
+            if c != got {
+                return b.con(stopped, &[]);
+            }
+            let seed = b.value(w.list, &seed).unwrap();
+            let seed = b.known(seed);
+            b.call(gather, &[f[0], seed])
+        })
+    });
+    p.set_entry(entry);
+    (entry, gather)
+}
+
+#[test]
+fn a_fold_streamed_from_an_empty_seed_appends() {
+    for (seed, reversals) in [(&[][..], 0), (&[7, 8], 1)] {
+        let (mut p, w) = walks();
+        let (entry, gather) = read_then_gathered(&mut p, &w, seed);
+        validate(&p).unwrap();
+        let original = p.clone();
+        crate::fuse::fuse(&mut p);
+        validate(&p).unwrap();
+        let worker = super::named(&p, "read!+gather");
+        assert_eq!(super::calls_to(&p, entry, gather), 0);
+        assert_eq!(super::calls_to(&p, worker, w.reverse), reversals);
+        for values in [&[][..], &[1, 3, 2], &[1, 3, 0, 2]] {
+            let input = vec![w.list_of(&p, values)];
+            let mut effects = vec![];
+            let expected = run(&original, entry, input.clone(), &mut effects);
+            let mut fused = vec![];
+            assert_eq!(run(&p, entry, input, &mut fused), expected);
+            assert_eq!(fused, effects);
+        }
+    }
+}
