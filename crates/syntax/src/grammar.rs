@@ -1449,7 +1449,7 @@ impl Parser<'_> {
             && !combines_values(op)
         {
             let mut error = self.unordered(before, op, token, [first, second, right]);
-            error.late = Some(LateCheck::TestOfTest);
+            error.late = Some(LateCheck::Unordered);
             return Err(error);
         }
         if let Some(Unordered {
@@ -1524,7 +1524,7 @@ impl Parser<'_> {
         let span = start.through(self.tree[pattern].span());
         if next.kind == Kind::KwIs {
             return Err(SyntaxError::late(
-                LateCheck::TestOfTest,
+                LateCheck::Unordered,
                 next.span(),
                 "this `is` cannot test the result of another `is`",
             )
@@ -1533,7 +1533,7 @@ impl Parser<'_> {
         if infix(next.kind).is_some_and(|infix| infix.level > IS) {
             let operator = next.text(self.source);
             return Err(SyntaxError::late(
-                LateCheck::TestOfTest,
+                LateCheck::Unordered,
                 next.span(),
                 format!("this `{operator}` needs parentheses around the test before it"),
             )
