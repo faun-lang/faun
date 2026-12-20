@@ -39,7 +39,8 @@ add next are in [effects](../effects/README.md).
 ## Host
 
 - **`main!` is passed the program's `Host`,** and is `Host => []`
-  whether or not it says so.
+  whether or not it says so. A program leaves the signature out, and
+  imports `Host` only to pass it on.
 - **What a program is handed is a field, and what it does is a `!`
   method.** `Host` is a record. Its fields are the capabilities it is
   handed, `host.stdin`, `host.stdout`, `host.stderr` and `host.files`, each

@@ -1,7 +1,7 @@
 error: `Box.peek` needs a clause
- --> a_method_without_a_body_that_is_not_derived_is_refused.fn:4:3
+ --> a_method_without_a_body_that_is_not_derived_is_refused.fn:2:3
   |
-4 |   peek : Box -> Nat
+2 |   peek : Box -> Nat
   |   ^^^^^^^^^^^^^^^^^
   |
   = note: only the host can declare a definition without one

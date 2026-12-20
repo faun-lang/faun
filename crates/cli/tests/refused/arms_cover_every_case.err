@@ -1,7 +1,7 @@
 error: this `is` does not handle every constructor of `Shape`
- --> arms_cover_every_case.fn:6:16
+ --> arms_cover_every_case.fn:4:16
   |
-6 | area(shape) -> shape is (
+4 | area(shape) -> shape is (
   |                ^^^^^ no arm matches `Square(_)`
   |
   = note: a guard can fail, so an arm with one does not cover its values

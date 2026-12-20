@@ -1,12 +1,9 @@
 # The dot product of two lists of `n` numbers: the lists zipped and folded.
 package {}
 
-import std.host {Host}
-
 dot : (List(Nat), List(Nat)) -> Nat
 dot(xs, ys) -> xs.zip(ys).fold(0, |sum, (x, y)| sum + x * y)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

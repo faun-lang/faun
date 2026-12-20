@@ -6,8 +6,6 @@
 
 package {}
 
-import std.host {Host}
-
 Func = F64 -> F64
 
 newton : (Func, Func, F64, Nat) -> Result(F64, [NoConvergence])
@@ -36,5 +34,4 @@ expect newton(f, df, 0.0, 50) == Err(NoConvergence)
 app : {args: List(List(U8))} -> Result(F64, [NoConvergence])
 app(_) -> root_two
 
-main! : Host => []
 main!(host) -> host.run!(app)

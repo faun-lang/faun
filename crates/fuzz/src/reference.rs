@@ -338,11 +338,8 @@ mod tests {
             &source,
             "package {}
 
-             import std.host {Host}
-
              Fault = [Bad, Worse(Nat)]
 
-             main! : Host => []
              main!(host) -> (
                args = host.args!()
                all = [Ok(True), *List.repeat(Err(Bad), args.len())]

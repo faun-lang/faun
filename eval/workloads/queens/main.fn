@@ -1,8 +1,6 @@
 # Count the ways to put a queen in each row of a board so that no two share
 # a column or a diagonal.
 
-import std.host {Host}
-
 # Whether a queen in `column` is clear of those in the rows before it, the
 # nearest row first: `distance` rows away, a diagonal is as many columns off.
 clear : (Nat, List(Nat), Nat) -> Bool
@@ -22,7 +20,6 @@ ways(size, rows, queens) -> List.range(size)
 expect ways(1, 1, []) == 1 & ways(3, 3, []) == 0
 expect ways(6, 6, []) == 4
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   size = Nat.from_utf8(args.get(1).ok_or([])).ok_or(6)

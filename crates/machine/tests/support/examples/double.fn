@@ -1,12 +1,9 @@
 # A helper whose body binds its answer before returning it.
 
-import std.host {Host}
-
 double : Nat -> Nat
 double(n) -> (
   m = n + n
   m
 )
 
-main! : Host => []
 main!(host) -> host.exit!(U8.wrap(double(2)))

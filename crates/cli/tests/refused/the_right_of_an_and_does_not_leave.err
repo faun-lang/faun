@@ -1,7 +1,7 @@
 error: `?` cannot return early from the right side of `&` or `|`
- --> the_right_of_an_and_does_not_leave.fn:4:42
+ --> the_right_of_an_and_does_not_leave.fn:2:42
   |
-4 | checked(r, text) -> Ok(r is Ok(v) & v == Nat.from_str(text)?)
+2 | checked(r, text) -> Ok(r is Ok(v) & v == Nat.from_str(text)?)
   |                                          ^^^^^^^^^^^^^^^^^^^
   |
   = note: this side runs only where the left does not decide

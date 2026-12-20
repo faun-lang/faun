@@ -6,8 +6,6 @@
 # The callers here join their own tags, so each row is widened.
 package {}
 
-import std.host {Host}
-
 T1 : [A1(Nat), C1([Bad, Worse])]
 
 h0 : (Nat) -> [Bad, Worse]
@@ -23,7 +21,6 @@ h1(k) -> Ok(k).and_then(|x18| (C1(Worse) is (
     A1(n) then Ok(n)
   )))
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

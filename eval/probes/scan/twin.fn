@@ -2,8 +2,6 @@
 # in beside ten numbers, of which a case reads only its own.
 package {}
 
-import std.host {Host}
-
 Numbers = (U32, U32, U32, U32, U32, U32, U32, U32, U32, U32)
 
 scan : (Nat, Nat, Numbers, U32) -> U32
@@ -14,7 +12,6 @@ scan(n, 1, (a, b, c, d, _, _, _, _, _, _), sum) -> scan(n - 1, 1, (a - 1, c, d, 
 scan(n, _, (a, b, c, d, e, f, g, h, i, j), sum) if (a & 15) == 9 then scan(n - 1, 0, (0, 0, 0, 0, 0, 0, 0, 0, 0, 0), sum + j)
 scan(n, _, (a, b, c, d, e, f, g, h, i, j), sum) -> scan(n - 1, 2, (a + 1, c, d, e, f, g, h, i, j, b ^ a), sum + e)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

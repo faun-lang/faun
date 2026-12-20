@@ -2,12 +2,9 @@
 # 1f9b4823 the push wrote outside the list's buffer.
 package {}
 
-import std.host {Host}
-
 dropped : Nat -> List(Nat)
 dropped(count) -> [0].fold(List.range(count % 2), |kept, _| kept.drop(count)).prepend(count)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

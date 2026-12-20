@@ -23,9 +23,9 @@ warning: this `Result` is ignored
    = help: pass its error on with `?`, or discard it: `_ = …`
 
 warning: this `Result` is ignored
-  --> a_result_on_a_line_of_its_own.fn:22:3
+  --> a_result_on_a_line_of_its_own.fn:21:3
    |
-22 |   report!(host, [])
+21 |   report!(host, [])
    |   ^^^^^^^^^^^^^^^^^
    |
    = help: pass its error on with `?`, or discard it: `_ = …`

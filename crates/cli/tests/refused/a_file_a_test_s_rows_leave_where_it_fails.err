@@ -1,9 +1,9 @@
 error: `program!` consumes the `File` in its first parameter on only some paths
-  --> a_file_a_test_s_rows_leave_where_it_fails.fn:14:11
+  --> a_file_a_test_s_rows_leave_where_it_fails.fn:13:11
    |
-14 |   pair = (opened, quiet)
+13 |   pair = (opened, quiet)
    |           ^^^^^^ consumed here
-15 |   pair is ((Err(_), _) | (_, True)) else return 1
+14 |   pair is ((Err(_), _) | (_, True)) else return 1
    |                                          -------- not consumed before `program!` returns
    |
    = help: consume it on every path, or on none and let the caller consume it

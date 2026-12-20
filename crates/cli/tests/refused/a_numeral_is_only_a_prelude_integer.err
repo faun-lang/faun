@@ -1,10 +1,10 @@
 error: this numeral cannot be a `Bool`
- --> a_numeral_is_only_a_prelude_integer.fn:7:40
+ --> a_numeral_is_only_a_prelude_integer.fn:4:40
   |
-3 | flag : Bool -> Nat
+1 | flag : Bool -> Nat
   | ------------------ function defined here
 ...
-7 | main!(host) -> host.exit!(U8.wrap(flag(1)))
+4 | main!(host) -> host.exit!(U8.wrap(flag(1)))
   |                                   ---- ^ expected `Bool`, found a numeral
   |                                   |
   |                                   this function needs another type

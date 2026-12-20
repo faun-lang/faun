@@ -1,9 +1,7 @@
 import shapes {Shape.*: shape}
-import std.host {Host}
 
 side : shape -> Nat
 side(Circle(r)) -> r
 side(Square(s)) -> s
 
-main! : Host => []
 main!(host) -> host.exit!(U8.wrap(side(Square(2))))

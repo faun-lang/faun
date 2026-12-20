@@ -2,14 +2,11 @@
 # a width read from the arguments, which nothing bounds.
 package {}
 
-import std.host {Host}
-
 mixed : (List(U8), Nat, Nat, Nat) -> Nat
 mixed(cells, width, at, sum) ->
   if cells.get(at) is Ok(cell) then mixed(cells, width, at + 1, (sum + at % width * 3 + at / width + cell.to_nat()) % 65521)
   else sum
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

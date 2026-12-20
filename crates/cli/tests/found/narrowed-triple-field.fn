@@ -3,11 +3,8 @@
 # tag's bit left above the field, as in narrowed-pair-field.
 package {}
 
-import std.host {Host}
-
 Fault = [Bad, Worse(Nat)]
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)

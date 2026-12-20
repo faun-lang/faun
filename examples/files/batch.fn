@@ -6,7 +6,6 @@
 
 import std.host {Host, File, Files, Mode.*}
 
-main! : Host => []
 main!(host) -> (
   names = ["a.txt", "../outside.txt", "b.txt"]
   written = batch!(host.files, names)

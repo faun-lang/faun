@@ -4,8 +4,6 @@
 # the walker a tuple of its position, heading and step count.
 package {}
 
-import std.host {Host}
-
 step : ((Nat, Nat, Nat, Nat), Nat) -> (Nat, Nat, Nat, Nat)
 step((x, y, heading, steps), i) -> (
   turned = (heading + (i * i + i / 7) % 3) % 4
@@ -15,7 +13,6 @@ step((x, y, heading, steps), i) -> (
   else (x, (y + 999) % 1000, turned, steps + 1)
 )
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

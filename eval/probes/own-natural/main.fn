@@ -2,8 +2,6 @@
 # `Nat` and read back as one: each conversion a walk of one unit a step.
 package {}
 
-import std.host {Host}
-
 Count : [None, More(Count)].(
   add : (Count, Count) -> Count
   add(None, y) -> y
@@ -21,7 +19,6 @@ Count : [None, More(Count)].(
 total : Nat -> Nat
 total(n) -> List.range(n).fold(0, |sum, i| sum + Count.add(Count.of_nat(i % 200), Count.of_nat(i % 7)).to_nat())
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

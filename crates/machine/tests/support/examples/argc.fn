@@ -14,7 +14,6 @@ finish! : (Host, Bool, Nat) => []
 finish!(host, True, n) -> host.exit!(U8.wrap(n + n + n + n))
 finish!(host, False, _) -> host.exit!(0)
 
-main! : Host => []
 main!(host) -> (
   wrote = host.stdout.write!([])
   count = wrote.ok_or(0) + 1

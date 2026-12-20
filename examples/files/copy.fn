@@ -5,7 +5,7 @@
 # before `?` is asked of what reading or writing it returned, so no way out
 # leaves one open.
 
-import std.host {Host, Files, Stdout, Chunk, IoError, Mode.*}
+import std.host {Files, Stdout, Chunk, IoError, Mode.*}
 
 copy! : (Files, Stdout) => Result(Nat, IoError)
 copy!(files, output) -> (
@@ -26,7 +26,6 @@ copy!(files, output) -> (
   Ok(0)
 )
 
-main! : Host => []
 main!(host) -> (
   copied = copy!(host.files, host.stdout)
   host.exit!(status(copied))

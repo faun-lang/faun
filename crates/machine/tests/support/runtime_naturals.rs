@@ -133,12 +133,9 @@ fn check(target: &dyn Target, runner: Option<&str>) {
 
 /// Ordinary repeated squaring builds 2^128, then divides it back out of a
 /// product with the argument count: the result is 1 exactly when the count is.
-const SQUARES: &str = "import std.host {Host}
-
-                       square : Nat -> Nat
+const SQUARES: &str = "square : Nat -> Nat
                        square(n) -> n * n
 
-                       main! : Host => []
                        main!(host) -> (
                          a = square(2)
                          b = square(a)

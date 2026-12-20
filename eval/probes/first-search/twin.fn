@@ -2,8 +2,6 @@
 # written to take the first branch and never build the rest.
 package {}
 
-import std.host {Host}
-
 first_choice : (List(Nat), List(Nat)) -> List(Nat)
 first_choice([], chosen) -> chosen
 first_choice([item, *rest], chosen) -> first_choice(rest, [item, *chosen])
@@ -11,7 +9,6 @@ first_choice([item, *rest], chosen) -> first_choice(rest, [item, *chosen])
 first_sum : (List(Nat), Nat) -> Nat
 first_sum(items, seed) -> first_choice(items, [seed]).fold(0, |total, x| total + x)
 
-main! : Host => []
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)

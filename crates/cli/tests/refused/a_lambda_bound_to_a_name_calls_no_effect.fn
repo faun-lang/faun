@@ -1,6 +1,3 @@
-import std.host {Host}
-
-main! : Host => []
 main!(host) -> (
   say = |v| host.println!("${v}")
   [1, 2].each!(say)

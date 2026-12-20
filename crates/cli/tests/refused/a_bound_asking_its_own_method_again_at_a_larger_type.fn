@@ -1,5 +1,3 @@
-import std.host {Host}
-
 # Meeting the bound asks `foo` of a box holding a box, which asks it of a
 # box holding that, and so on.
 Box(a) : [B(a)].(
@@ -7,5 +5,4 @@ Box(a) : [B(a)].(
   foo(_, _) -> 0
 )
 
-main! : Host => []
 main!(host) -> host.exit!(U8.wrap(B(1).foo(B(2))))

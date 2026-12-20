@@ -1,7 +1,7 @@
 error: `Nat` has no method `neg`
- --> a_prefix_takes_the_whole_call_after_it.fn:4:13
+ --> a_prefix_takes_the_whole_call_after_it.fn:2:13
   |
-4 | below(x) -> -x.abs()
+2 | below(x) -> -x.abs()
   |             ^^^^^^^^
   |
   = note: a method call, a field and `?` bind tighter than `-`

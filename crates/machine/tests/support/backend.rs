@@ -27,10 +27,7 @@ mod tail_calls;
 #[path = "expressions.rs"]
 mod expressions;
 
-pub(super) const EXIT_ZERO: &str = "import std.host {Host}
-
-                                   main! : Host => []
-                                   main!(host) -> host.exit!(0)";
+pub(super) const EXIT_ZERO: &str = "main!(host) -> host.exit!(0)";
 
 /// Programs built at the tier a target reads, for what a backend does with
 /// IR it was passed.
@@ -55,7 +52,7 @@ fn corpus() -> [(&'static str, Program); 12] {
 macro_rules! counted {
     ($body:literal) => {
         concat!(
-            "import std.host {Host}\n\nmain! : Host => []\nmain!(host) -> (\n  args = host.args!()\n  count = args.len()\n",
+            "main!(host) -> (\n  args = host.args!()\n  count = args.len()\n",
             $body,
             "\n)\n"
         )
@@ -115,13 +112,10 @@ pub(super) const LADDER: [(&str, &str); 9] = [
     // it is stepped, and three instructions a turn.
     (
         "a count down",
-        "import std.host {Host}
-
-         total : (Nat, Nat) -> Nat
+        "total : (Nat, Nat) -> Nat
          total(0, sum) -> sum
          total(left, sum) -> total(left - 1, sum + left)
 
-         main! : Host => []
          main!(host) -> (
            args = host.args!()
            count = args.len()
@@ -138,10 +132,7 @@ pub(super) const LADDER: [(&str, &str); 9] = [
 /// A program that leaves with one more than what standard output took of
 /// an empty write: what the examples read as a count nothing knows before
 /// the program runs, which allocates nothing.
-pub(super) const WROTE_NOTHING: &str = "import std.host {Host}
-
-main! : Host => []
-main!(host) -> (
+pub(super) const WROTE_NOTHING: &str = "main!(host) -> (
   wrote = host.stdout.write!([])
   count = wrote.ok_or(0) + 1
   host.exit!(U8.wrap(count))

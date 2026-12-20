@@ -1,7 +1,7 @@
 error: `add` takes 2 arguments, but 1 was given
- --> a_function_is_called_with_all_its_arguments_at_once.fn:8:15
+ --> a_function_is_called_with_all_its_arguments_at_once.fn:5:15
   |
-8 |   increment = add(1)
+5 |   increment = add(1)
   |               ^^^--- an argument of type `Nat` is missing
   |
   = help: provide the argument: `add(…, /* Nat */)`

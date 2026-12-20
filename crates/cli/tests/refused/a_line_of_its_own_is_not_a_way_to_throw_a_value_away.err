@@ -1,7 +1,7 @@
 error: this expression's result is discarded
- --> a_line_of_its_own_is_not_a_way_to_throw_a_value_away.fn:6:3
+ --> a_line_of_its_own_is_not_a_way_to_throw_a_value_away.fn:3:3
   |
-6 |   args.len() + 1
+3 |   args.len() + 1
   |   ^^^^^^^^^^^^^^ unused
   |
   = help: remove the line, or bind the value to a name

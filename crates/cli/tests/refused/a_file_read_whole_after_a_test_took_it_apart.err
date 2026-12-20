@@ -1,10 +1,10 @@
 error: this value is already destructured
-  --> a_file_read_whole_after_a_test_took_it_apart.fn:14:16
+  --> a_file_read_whole_after_a_test_took_it_apart.fn:13:16
    |
-12 |   if opened is Ok(file) then (
+11 |   if opened is Ok(file) then (
    |      ------ destructured here
 ...
-14 |     again = if opened is Ok(other) then other.close!() else Ok({})
+13 |     again = if opened is Ok(other) then other.close!() else Ok({})
    |                ^^^^^^ used again here
    |
    = help: use the names that the pattern binds
