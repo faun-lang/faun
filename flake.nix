@@ -39,8 +39,8 @@
       # in. A program that moves to another release needs its bundle here.
       bundles = [
         {
-          url = "https://github.com/faun-lang/json/releases/download/v0.3.1/FA3K7VHkzT2GoKL6cBexL9Tt9dnxPMAopX7RVqf6yTPH.tar.zst";
-          hash = "sha256-i3X/cearYknSr8jNhUKwwtQbqJu0yMxMqzFarBtb84Q=";
+          url = "https://github.com/faun-lang/json/releases/download/v0.3.2/6YsdqStXaqFxj5uiuFD8rsyqiHpxRoqUCmQxypat7xyP.tar.zst";
+          hash = "sha256-SJJOraIIv9I+z15DZX1Ga4JuwumB9a14n3oSxuMbF4k=";
         }
         {
           url = "https://github.com/faun-lang/md5/releases/download/v0.1.5/ESxu7QHNNs77pshuwF8Ca3EJBLKV1DNo1PjzMiYCC2wE.tar.zst";
