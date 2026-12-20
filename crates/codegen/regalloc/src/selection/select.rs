@@ -1003,8 +1003,9 @@ impl<M: Machine> Selector<'_, M> {
         block: BlockId,
         flow: Flow,
     ) -> Result<(), String> {
+        let outer = self.draft.writing;
         let selected = self.operations(owner, region, block, flow);
-        self.draft.writing = Line::default();
+        self.draft.writing = outer;
         selected
     }
 
@@ -1034,7 +1035,11 @@ impl<M: Machine> Selector<'_, M> {
             }
         }
         for (op, results) in operations {
-            self.draft.writing = Line::at(source.written_at(*op, results));
+            // An operation that has no line, such as a store, is at the
+            // line of the one before it.
+            if let Some(site) = source.written_at(*op, results) {
+                self.draft.writing = Line::at(Some(site));
+            }
             if let [result] = *results {
                 if self.rotates.omitted.contains(&result) || self.indexed.absorbed.contains(&result)
                 {
@@ -1443,7 +1448,6 @@ impl<M: Machine> Selector<'_, M> {
                 }
             }
         }
-        self.draft.writing = Line::default();
         if let Some(terminator) = source.region(region).terminator {
             self.source_terminator(block, terminator, flow)
         } else {
