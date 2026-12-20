@@ -228,6 +228,8 @@ mod interpreter_tests;
 #[cfg(test)]
 mod legalize_tests;
 #[cfg(test)]
+mod lent_tests;
+#[cfg(test)]
 mod merge_ifs_tests;
 #[cfg(test)]
 mod natural_tests;
