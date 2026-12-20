@@ -142,6 +142,9 @@ const fn float_opcode(float: Float) -> u8 {
         Operation::Fma | Operation::ProductError | Operation::MulSub => {
             panic!("wasm32 computes a fused operation by its definition")
         }
+        Operation::Integral(_) => {
+            panic!("this target says it rounds no float to an integer itself")
+        }
     };
     match float.format {
         Format::Binary32 => binary32,

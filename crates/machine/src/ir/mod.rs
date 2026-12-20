@@ -88,6 +88,7 @@ mod frame_calls;
 mod fronts;
 mod guarded_naturals;
 mod high_products;
+mod hoist;
 mod inactive;
 mod joined_loads;
 mod late_release;
@@ -120,12 +121,14 @@ mod split;
 mod statics;
 mod steady;
 mod steady_words;
+mod stepped;
 mod tail;
 mod thread;
 mod types;
 mod uniqueness;
 mod unpack;
 mod unread_params;
+mod unroll;
 mod validate;
 mod word_comparisons;
 pub mod word_rotates;
@@ -219,6 +222,8 @@ mod frame_tests;
 #[cfg(test)]
 mod guarded_naturals_tests;
 #[cfg(test)]
+mod hoist_tests;
+#[cfg(test)]
 mod interpreter_tests;
 #[cfg(test)]
 mod legalize_tests;
@@ -249,6 +254,8 @@ mod split_tests;
 #[cfg(test)]
 mod steady_tests;
 #[cfg(test)]
+mod stepped_tests;
+#[cfg(test)]
 mod tail_tests;
 #[cfg(test)]
 mod test_support;
@@ -260,6 +267,8 @@ mod types_tests;
 mod unpack_tests;
 #[cfg(test)]
 mod unread_params_tests;
+#[cfg(test)]
+mod unroll_tests;
 #[cfg(test)]
 mod validation_tests;
 #[cfg(test)]

@@ -128,9 +128,19 @@ F32 : U32.(
   round_of_nat : Nat -> F32
   round_of_nat(n)
     if n < 0x800000 then sub(wrap32(n + 0x4b000000), two_to_23)
+    if n < 0x1000000 then wrap32(n + 0x4a800000)
+    if n < 0x100000000 then add(
+      sub(wrap32(n / 0x10000 + 0x53000000), two_to_39),
+      sub(wrap32(n % 0x10000 + 0x4b000000), two_to_23),
+    )
     else wrap32(round_pack(binary32, False, n, 450))
   expect F32.round_of_nat(3) == 3.0
+  expect F32.round_of_nat(8388609) == 8388609.0
   expect F32.round_of_nat(16777217) == 16777216.0
+  expect F32.round_of_nat(16777219) == 16777220.0
+  expect F32.round_of_nat(4294967295) == 4294967296.0
+  expect F32.round_of_nat(4294967167) == 4294967040.0
+  expect F32.round_of_nat(4294967296) == 4294967296.0
   expect F32.round_of_nat(2.pow(128)) == F32.infinity
 
   # Converts the `U8` to an `F32`, exactly.
@@ -552,6 +562,11 @@ F32 : U32.(
 # This is the smallest magnitude with unit spacing.
 two_to_23 : F32
 two_to_23 = F32(0x4b000000)
+
+# The spacing at this magnitude is `2^16`, so a word's high half added to its
+# pattern is exact, as its low half is at `two_to_23`.
+two_to_39 : F32
+two_to_39 = F32(0x53000000)
 
 fused32 : (F32, F32, F32) -> F32
 fused32(F32(x), F32(y), F32(z)) ->

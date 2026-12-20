@@ -1145,6 +1145,9 @@ impl<'a> Lowering<'a> {
                     Operation::ProductError => {
                         unreachable!("machine lowering splits a product's error")
                     }
+                    Operation::Integral(_) => {
+                        unreachable!("this target says it rounds no float to an integer itself")
+                    }
                 };
                 let left = reg(0)?;
                 let right = if float.operation.arity() >= 2 {

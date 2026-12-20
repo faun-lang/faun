@@ -191,7 +191,8 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     }
 
     /// Whether `result`, which the instruction at `points` writes, is read
-    /// only as the condition of a select that comes next.
+    /// only as the condition of a select that comes next, or after nothing
+    /// but constants.
     #[must_use]
     pub fn is_select_only_result(&self, points: &InstPoints, result: VReg) -> bool {
         let block = self.selected.blocks[self.liveness.block_at(points.late)];
@@ -199,7 +200,11 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         let next = order
             .iter()
             .position(|&instruction| instruction == points.instruction)
-            .and_then(|at| order.get(at + 1));
+            .and_then(|at| {
+                order[at + 1..].iter().find(|&&instruction| {
+                    self.selected.instructions[instruction].opcode != Opcode::Constant
+                })
+            });
         let is_condition = next.is_some_and(|&next| {
             let inst = self.selected.instructions[next];
             inst.opcode == Opcode::Select

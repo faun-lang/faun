@@ -332,6 +332,20 @@ fn float_opcode(operation: barb::float::Operation) -> u8 {
         Operation::Sqrt => 0x51,
         Operation::Fma | Operation::MulSub => unreachable!("a fused multiply-add is encoded alone"),
         Operation::ProductError => unreachable!("machine lowering splits a product's error"),
+        Operation::Integral(_) => unreachable!("a rounding to an integer is encoded alone"),
+    }
+}
+
+/// The immediate of `roundss` and `roundsd` for a rule: the rule in bits 0
+/// and 1 rather than the control word's, and bit 3 to report no inexact
+/// result.
+const fn rounding_immediate(rounding: barb::float::Rounding) -> u8 {
+    use barb::float::Rounding;
+    8 | match rounding {
+        Rounding::Even => 0,
+        Rounding::Down => 1,
+        Rounding::Up => 2,
+        Rounding::Toward => 3,
     }
 }
 
@@ -1124,6 +1138,28 @@ impl RawEncoder {
         self.displacement(start)
     }
 
+    /// `pxor` of a register with itself. `sqrtss` and `roundss` do not
+    /// change destination bits 32..127, which must not leak into a later
+    /// word spill or integer bit observation.
+    fn clear(&mut self, dst: Reg) {
+        self.emit(&[0x66]);
+        self.rex(RegisterWidth::Low32, Some(dst), dst);
+        self.emit(&[0x0F, 0xEF, modrm(dst, dst)]);
+    }
+
+    /// `roundss` or `roundsd`: 66 0F 3A 0A or 0B /r ib.
+    fn integral(&mut self, rounding: barb::float::Rounding, wide: bool, dst: Reg, source: Reg) {
+        self.emit(&[0x66]);
+        self.rex(RegisterWidth::Low32, Some(dst), source);
+        self.emit(&[
+            0x0F,
+            0x3A,
+            if wide { 0x0B } else { 0x0A },
+            modrm(dst, source),
+            rounding_immediate(rounding),
+        ]);
+    }
+
     /// Every value has a canonical low 64-bit word, including zero above
     /// binary32 bits.
     fn float(&mut self, float: barb::float::Float, dst: Reg, left: Reg, right: Option<Reg>) {
@@ -1158,12 +1194,12 @@ impl RawEncoder {
             self.emit(&[float_opcode(float.operation), modrm(dst, right)]);
             return;
         }
-        if !wide && float.operation == Operation::Sqrt && dst != left {
-            // sqrtss does not change destination bits 32..127. They must
-            // not leak into a later word spill or integer bit observation.
-            self.emit(&[0x66]);
-            self.rex(RegisterWidth::Low32, Some(dst), dst);
-            self.emit(&[0x0F, 0xEF, modrm(dst, dst)]);
+        if !wide && float.operation.arity() == 1 && dst != left {
+            self.clear(dst);
+        }
+        if let Operation::Integral(rounding) = float.operation {
+            self.integral(rounding, wide, dst, left);
+            return;
         }
         let opcode = float_opcode(float.operation);
         let source = right.unwrap_or(left);

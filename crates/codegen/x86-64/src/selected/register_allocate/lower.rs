@@ -630,6 +630,15 @@ impl<'a> Lowering<'a> {
                 let args = (0..uses.len()).map(reg).collect::<Result<Vec<_>, _>>()?;
                 self.byte_map(&self.chunks[id], &args)?;
             }
+            // Flags a select is about to read outlast a move, and not the
+            // exclusive or that otherwise writes a zero.
+            (Opcode::Constant, Immediate::Integer(0)) if self.pending_condition.is_some() => {
+                let dst = result()?;
+                if self.out.known[dst.index()] != Some(Known::Integer(0)) {
+                    self.out.asm.mov_imm32(dst, 0);
+                    self.out.known[dst.index()] = Some(Known::Integer(0));
+                }
+            }
             (Opcode::Constant, Immediate::Integer(value)) => {
                 // A constant that its one reader may fold is written afresh,
                 // so the reader can fold it back, rather than copied from a

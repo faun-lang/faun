@@ -65,6 +65,8 @@ pub const fn instructions(level: Level) -> Instructions {
         blocks: block::Native::Nothing,
         // `cvttss2si` and `cvttsd2si` with a 64-bit destination.
         truncates: true,
+        // `roundss` and `roundsd` are SSE4.1's.
+        integral: level.has_sse4_1(),
     }
 }
 

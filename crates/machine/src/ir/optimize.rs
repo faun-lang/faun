@@ -18,6 +18,10 @@ use super::{Program, Watch, common, prune, simplify};
 /// The most times branches are threaded through what decides them.
 const THREADS: usize = 4;
 
+/// The narrowest word of a machine whose loops of a few known rounds are
+/// written out.
+const UNROLLING_WORD: u16 = 32;
+
 /// Rewrite a validated program: simplify lowering's shapes, share repeated
 /// scalar calculations within each region, then drop what nothing reads.
 ///
@@ -60,11 +64,29 @@ pub(crate) fn optimize_lowering(
     });
     let fronted = super::fronts::fronts(program, word, sequence_limit);
     watch("fronts", &fronted);
+    // Rounds written out cost their size, which a small machine cannot
+    // spare.
+    let unrolled = word
+        .filter(|&word_bits| word_bits >= UNROLLING_WORD)
+        .and_then(|_| super::unroll::unroll(&fronted));
+    let fronted = unrolled.map_or(fronted, std::borrow::Cow::Owned);
+    watch("unroll", &fronted);
     let simplified = simplify::simplify(&fronted, optimization);
     watch("simplify", &simplified);
     let simplified = steady_words(simplified, word, &mut *watch);
     let shared = common::common(simplified);
     watch("common", &shared);
+    // A remainder a step past another is stepped from it.
+    let shared = word
+        .and_then(|word_bits| super::stepped::stepped(&shared, word_bits))
+        .unwrap_or(shared);
+    watch("stepped", &shared);
+    // What a loop's rounds work out alike is worked out before it.
+    let shared = word
+        .filter(|&word_bits| word_bits >= UNROLLING_WORD)
+        .and_then(|word_bits| super::hoist::hoist(&shared, word_bits))
+        .map_or(shared, |hoisted| common::common(prune(&hoisted)));
+    watch("hoist", &shared);
     let shared = super::counters::prefix::remove(&shared).unwrap_or(shared);
     // What a call hands back unchanged is read from what was passed.
     let shared = super::echoes::forward_echoes(&shared).unwrap_or(shared);
@@ -143,7 +165,7 @@ pub(crate) fn optimize_runtime(
         software_division,
     };
     // Legalization has already lowered the buffer operations fronts matches.
-    let simplified = simplify::simplify(program, optimization);
+    let simplified = simplify::simplify_orders(program, optimization);
     watch("final-simplify", &simplified);
     // Expose unchanged loop inputs before sharing expressions such as a row offset.
     let simplified = super::steady_if_needed(&simplified).unwrap_or(simplified);
