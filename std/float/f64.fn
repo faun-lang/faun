@@ -7,7 +7,7 @@
 import int {Pos, NegSucc}
 import float.format {
   add_unpacked, binary32, binary64, convert, div_unpacked, exponent, fixed,
-  fused, from_decimal, integer, is_eq, mul_unpacked, observe, parse_sign,
+  fused, from_decimal, integer, is_eq, mul_unpacked, nearest, observe, parse,
   precision, rank, round_pack, rounded, Rounding.*, sqrt_unpacked, text, truncated, unpack,
   Unpacked.*,
 }
@@ -387,7 +387,7 @@ F64 : U64.(
   # It reads as `from_str` does, without first making a text. It undoes
   # `inspect` followed by `to_utf8`.
   from_utf8 : List(U8) -> Result(F64, [Malformed])
-  from_utf8(bytes) -> wrap64_result(parse_sign(binary64, bytes))
+  from_utf8(bytes) -> parse(bytes).map_ok(|spelled| wrap64(nearest(binary64, spelled)))
   expect F64.from_utf8("1.5".to_utf8()) == Ok(1.5)
   expect F64.from_utf8("+1.5".to_utf8()) == Ok(1.5)
   expect F64.from_utf8([]) == Err(Malformed)
@@ -833,10 +833,6 @@ fused64(F64(x), F64(y), F64(z)) -> F64(fused(binary64, x, y, z))
 
 wrap64 : Nat -> F64
 wrap64(pattern) -> F64(U64.wrap(pattern))
-
-wrap64_result : Result(Nat, [Malformed]) -> Result(F64, [Malformed])
-wrap64_result(Ok(pattern)) -> Ok(wrap64(pattern))
-wrap64_result(Err(Malformed)) -> Err(Malformed)
 
 unpack64 : F64 -> Unpacked
 unpack64(F64(word)) -> unpack(binary64, U64.to_nat(word))
