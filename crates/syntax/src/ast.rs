@@ -105,37 +105,11 @@ pub enum Item {
     Constraints(ConstraintAliasDecl),
     Signature(SignatureDecl),
     Clause(Clause),
-    /// `faun test` runs each `expect`.
-    Expect(Expect),
+    /// `faun test` runs each `expect`, a clause with no parameters that
+    /// returns a `Bool`.
+    Expect(Clause),
     /// Only a lenient parse returns this.
     Error(Span),
-}
-
-/// The clause of an `expect` has no parameters and returns a `Bool`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Expect {
-    pub clause: Clause,
-    /// Present only when the `expect` is directly beneath a definition's
-    /// last line, or beneath another of its examples, with no blank line.
-    pub example_of: Option<Example>,
-}
-
-/// For a method, `owner` names the type that contains it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Example {
-    pub owner: Option<Name>,
-    pub name: Name,
-}
-
-impl Example {
-    #[must_use]
-    pub fn text(self, source: &str) -> String {
-        let name = self.name.text(source);
-        self.owner.map_or_else(
-            || name.to_owned(),
-            |owner| format!("{}.{name}", owner.text(source)),
-        )
-    }
 }
 
 /// An alias such as `Name(a) = Type` gives a type another name and creates
@@ -276,7 +250,7 @@ pub struct TypeField {
 pub enum MethodItem {
     Signature(SignatureDecl),
     Clause(Clause),
-    Expect(Expect),
+    Expect(Clause),
     /// Only a lenient parse returns this.
     Error(Span),
 }
@@ -917,7 +891,7 @@ impl Tree {
             | ExprKind::Range { .. } => Ok(()),
             ExprKind::String(parts) => self[parts].iter().try_for_each(|part| match *part {
                 StringPart::Text(_) => Ok(()),
-                StringPart::Splice(inner, _) => visit(inner),
+                StringPart::Splice(inner) => visit(inner),
             }),
             ExprKind::List(elements, rest) => self[elements]
                 .iter()
@@ -956,7 +930,11 @@ impl Tree {
                 visit(head)?;
                 self[arguments].iter().copied().try_for_each(visit)
             }
-            ExprKind::Binary { left, right, .. } => {
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Build {
+                function: left,
+                record: right,
+            } => {
                 visit(left)?;
                 visit(right)
             }
@@ -1184,6 +1162,12 @@ pub enum ExprKind {
     Tuple(Run<ExprId>),
     Lambda(Run<PatternId>, ExprId),
     Call(ExprId, Run<ExprId>),
+    /// `f.{a: x, b: y}` pairs the record's fields with `f`, a field at a
+    /// time in the order written.
+    Build {
+        function: ExprId,
+        record: ExprId,
+    },
     Member(ExprId, Name),
     Method {
         receiver: ExprId,
@@ -1249,21 +1233,7 @@ pub enum StringPart {
     /// Escapes are not decoded, so parsing a large source does not allocate
     /// a second copy of every string.
     Text(Span),
-    Splice(ExprId, Option<Width>),
-}
-
-/// A splice's `:<12` or `:>7` pads its text with spaces to at least
-/// `columns` characters, on the side opposite `align`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Width {
-    pub align: Align,
-    pub columns: Numeral,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Align {
-    Left,
-    Right,
+    Splice(ExprId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -14,7 +14,7 @@
 
 package {
   uses: {
-    json: "https://github.com/faun-lang/json/releases/download/v0.3.1/FA3K7VHkzT2GoKL6cBexL9Tt9dnxPMAopX7RVqf6yTPH.tar.zst"
+    json: "https://github.com/faun-lang/json/releases/download/v0.3.2/6YsdqStXaqFxj5uiuFD8rsyqiHpxRoqUCmQxypat7xyP.tar.zst"
   }
 }
 

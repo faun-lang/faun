@@ -52,8 +52,10 @@ listed! {
         /// A binding or an early return as a tuple's member or an arm's
         /// pattern.
         LineAsMember,
-        /// An `is` tested again or compared, or a comparison compared.
-        TestOfTest,
+        /// Operators with no order between them, ungrouped: a comparison
+        /// compared, an `is` tested again or compared, `^` beside `&` or
+        /// `|`, and a shift beside arithmetic, `&`, `|`, `^` or a shift.
+        Unordered,
         /// `(a,)`, as a value or a type.
         OneMemberTuple,
         /// A block's line whose value nothing reads.
@@ -72,8 +74,7 @@ listed! {
         SignatureHead,
         /// A type whose head or body cannot be a type's.
         TypeHead,
-        /// A method block's line that is no method, or an `expect` there
-        /// with no method above it.
+        /// A method block's line that is no method.
         MethodBlockLine,
         /// An escape, a character or an exponent that the lexer reads and
         /// decoding rejects.

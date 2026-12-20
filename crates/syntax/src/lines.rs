@@ -11,9 +11,9 @@
 
 use super::ast::{
     AliasDecl, BinaryOp, Bound, Clause, Constraint, ConstraintAliasDecl, DataDecl,
-    DataRepresentation, Example, Expect, ExportsDecl, Expr, ExprId, ExprKind, HeaderDecl,
-    ImportDecl, Item, MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Results,
-    Run, SignatureDecl, Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp, WrittenArrow,
+    DataRepresentation, ExportsDecl, Expr, ExprId, ExprKind, HeaderDecl, ImportDecl, Item,
+    MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Results, Run, SignatureDecl,
+    Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp, WrittenArrow,
 };
 use super::error::{Advised, LateCheck, SyntaxError};
 
@@ -118,7 +118,7 @@ pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<
         }
     };
     let result = items.iter().try_for_each(|item| match item {
-        Item::Clause(clause) | Item::Expect(Expect { clause, .. }) => checked(clause),
+        Item::Clause(clause) | Item::Expect(clause) => checked(clause),
         // Errors in a type's examples are reported after those in its methods.
         Item::Data(data) => {
             tree[data.methods]
@@ -132,7 +132,7 @@ pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<
             tree[data.methods]
                 .iter()
                 .try_for_each(|method| match method {
-                    MethodItem::Expect(Expect { clause, .. }) => checked(clause),
+                    MethodItem::Expect(clause) => checked(clause),
                     MethodItem::Signature(_) | MethodItem::Clause(_) | MethodItem::Error(_) => {
                         Ok(())
                     }
@@ -148,8 +148,6 @@ pub(crate) struct Grouping<'s> {
     source: &'s str,
     owner: Option<Name>,
     items: Vec<Item>,
-    /// The definition that an `expect` directly below would be an example of.
-    above: Option<Above>,
     first_error: Option<SyntaxError>,
 }
 
@@ -168,19 +166,12 @@ struct TypeHead {
     params: Option<Vec<Name>>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Above {
-    name: Name,
-    end: u32,
-}
-
 impl<'s> Grouping<'s> {
     pub(crate) const fn new(source: &'s str, owner: Option<Name>) -> Self {
         Self {
             source,
             owner,
             items: Vec::new(),
-            above: None,
             first_error: None,
         }
     }
@@ -238,25 +229,13 @@ impl<'s> Grouping<'s> {
     }
 
     fn expect(&mut self, tree: &Tree, keyword: Span, value: ExprId) -> Result<(), SyntaxError> {
-        let example_of = self.example_of(keyword);
-        if self.owner.is_some() && example_of.is_none() {
-            return Err(SyntaxError::late(
-                LateCheck::MethodBlockLine,
-                keyword,
-                "this `expect` has no method directly above it",
-            )
-            .help("move it directly below a method's clauses, or out of the method block"));
-        }
         self.item(
             keyword,
-            Item::Expect(Expect {
-                clause: Clause {
-                    span: keyword.through(tree[value].span),
-                    name: Name(keyword),
-                    patterns: Run::empty(),
-                    results: Results::unguarded(value),
-                },
-                example_of,
+            Item::Expect(Clause {
+                span: keyword.through(tree[value].span),
+                name: Name(keyword),
+                patterns: Run::empty(),
+                results: Results::unguarded(value),
             }),
         )
     }
@@ -381,50 +360,8 @@ impl<'s> Grouping<'s> {
             )
             .help("move it out of the block"));
         }
-        self.above = match &item {
-            Item::Clause(clause) => Some(Above {
-                name: clause.name,
-                end: clause.span.end,
-            }),
-            Item::Data(data) => Some(Above {
-                name: data.name,
-                end: data.span.end,
-            }),
-            Item::Expect(Expect {
-                clause,
-                example_of: Some(example),
-            }) => Some(Above {
-                name: example.name,
-                end: clause.span.end,
-            }),
-            _ => None,
-        };
         self.items.push(item);
         Ok(())
-    }
-
-    /// An `expect` is an example of the definition directly above it only if
-    /// no blank line separates them.
-    ///
-    /// A comment between them, or the end of a block, does not separate them.
-    fn example_of(&self, keyword: Span) -> Option<Example> {
-        let Above { name, end } = self.above?;
-        let between = Span {
-            start: end,
-            end: keyword.start,
-        }
-        .text(self.source);
-        let lines: Vec<&str> = between.split('\n').collect();
-        // The first piece ends the line above, and the last starts the line
-        // of the `expect`.
-        let inner = lines.get(1..lines.len() - 1)?;
-        inner
-            .iter()
-            .all(|line| !line.trim().is_empty())
-            .then_some(Example {
-                owner: self.owner,
-                name,
-            })
     }
 
     fn clause_head(&self, tree: &Tree, head: ExprId) -> Result<ClauseHead, SyntaxError> {
@@ -608,7 +545,6 @@ impl<'s> Grouping<'s> {
 
     fn error_item(&mut self, span: Span) {
         self.items.push(Item::Error(span));
-        self.above = None;
     }
 }
 
@@ -877,18 +813,21 @@ pub(crate) fn pattern(
             .help("write `_` to match every value"));
         }
         ExprKind::Range { start, end } => {
-            if start.zip(end).is_some_and(|(start, end)| {
-                // A malformed end is reported when literals are validated.
-                bound_value(start, source)
-                    .zip(bound_value(end, source))
-                    .is_some_and(|(start, end)| start > end)
-            }) {
-                let text = span.text(source);
-                let (first, last) = text.split_once("..").unwrap_or((text, text));
+            // A malformed end is reported when literals are validated.
+            if let Some((low, high)) = start.zip(end)
+                && bound_value(low, source)
+                    .zip(bound_value(high, source))
+                    .is_some_and(|(low, high)| low > high)
+            {
+                let written = |bound: Bound| {
+                    let sign = if bound.negative { "-" } else { "" };
+                    format!("{sign}{}", bound.numeral.span.text(source))
+                };
+                let (first, last) = (written(low), written(high));
                 return Err(SyntaxError::late(
                     LateCheck::UselessRange,
                     span,
-                    format!("range `{text}` is reversed"),
+                    format!("range `{first}..{last}` is reversed"),
                 )
                 .label("this matches nothing")
                 .help(format!("write the smaller end first: `{last}..{first}`")));
@@ -900,7 +839,7 @@ pub(crate) fn pattern(
             for at in 0..parts.len() {
                 match tree.get(parts, at) {
                     StringPart::Text(text) => tree.set(texts, at, text),
-                    StringPart::Splice(splice, _) => {
+                    StringPart::Splice(splice) => {
                         return Err(SyntaxError::late(
                             LateCheck::ValueAsPattern,
                             tree[splice].span,
@@ -1022,6 +961,17 @@ fn record(
 ) -> Result<Pattern, SyntaxError> {
     if let Some(field) = tree[fields].iter().find(|field| field.path.len() != 1) {
         return Err(nested_path(&tree[field.path], source));
+    }
+    if let Some(field) = tree[fields]
+        .iter()
+        .find(|field| tree.get(field.path, 0).text(source) == "_")
+    {
+        return Err(SyntaxError::late(
+            LateCheck::ValueAsPattern,
+            tree.get(field.path, 0).0,
+            "this pattern cannot match a field named `_`",
+        )
+        .help("name the field, or match the fields not named with `*`"));
     }
     let pattern_fields = tree.reserve(fields.len());
     for at in 0..fields.len() {

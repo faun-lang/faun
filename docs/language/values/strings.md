@@ -29,9 +29,10 @@ note covers only how they relate to text.
 
 A splice inserts text. `${value}` in a literal inserts a `Str` as it is,
 and any other value as its `inspect()`, the value written as Faun source
-writes it. A value whose type has no `inspect` cannot be spliced. A width
-pads the inserted text with spaces: `${value:<12}` is that text's
-`pad_end(12)`, and `${value:>7}` its `pad_start(7)`. `\$` escapes a `${`.
+writes it. A value whose type has no `inspect` cannot be spliced. `\$`
+escapes a `${`. `pad_end` and `pad_start` pad text to a width, and
+`"${value}"` is any value's text, so `"${count}".pad_start(7)` pads a
+number as a splice writes it.
 
 A splice ends at its first `}`. It may contain any expression written
 without a `"`, a `{`, a `}` or a comment: a name, arithmetic, a method
@@ -101,9 +102,9 @@ have it structurally, so `"${result}"` works for an `Ok(48)` or an
 `Err(Malformed)` with nothing declared.
 
 The cost is one source form per type. There is no second form for
-debugging, like Rust's `{:?}`, and no format language beyond a padding
-width. Number formatting is a method call inside the splice,
-`${x.to_fixed(2)}`.
+debugging, like Rust's `{:?}`, and no format language. Number formatting
+and padding are method calls inside the splice, `${x.to_fixed(2)}`,
+`${name.pad_end(12)}`.
 
 ### Why is the method `inspect` and not `to_str`?
 
@@ -159,8 +160,20 @@ all.
 
 Rust's inline format arguments allow a name and nothing else, which makes
 a splice trivial to read. Of the same 679 splices, 362 contain more than a
-name or a dotted chain: arithmetic, a method call, a width computed in
+name or a dotted chain: arithmetic, a method call, a value padded in
 place. Binding each would cost a line for more than half of them.
+
+### Why does a splice take no width?
+
+A width, `${value:<12}`, was a second language inside the first: its own
+`:`, its own `<` and `>`, and a numeral that could be nothing else. It
+wrote what `pad_end` and `pad_start` write, so it saved only their names.
+Without it a splice holds one expression, as everywhere else, and a width
+the program computes, `${name.pad_end(widest)}`, needs no new form.
+
+The cost is length where a value other than a `Str` is padded:
+`${wins:>7}` becomes `"${wins}".pad_start(7)`, or a helper that a table
+names once.
 
 ### Why is a splice of a `Str` decided at specialization?
 
@@ -209,6 +222,8 @@ this reason, and every program that sorted names had to work around it.
   `inspect()`. A method `t.to_t()` returns its receiver unchanged, which a
   quoting `to_str` did not; Roc and Gleam name the method `inspect`, and
   every language with one method for a value's text quotes strings in it.
+- **2026-12-20:** a splice stopped taking a width. `${value:<12}` is
+  `"${value}".pad_end(12)`, and `${value:>7}` is `"${value}".pad_start(7)`.
 
 ## Related
 

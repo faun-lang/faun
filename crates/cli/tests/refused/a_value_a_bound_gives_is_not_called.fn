@@ -1,7 +1,7 @@
 import std.host {Host}
 
 total : List(a) -> a where
-  a.zero : a,
+  a.zero : a &
   a.add : (a, a) -> a
 total(values) -> values.fold(a.zero(), |sum, value| sum + value)
 

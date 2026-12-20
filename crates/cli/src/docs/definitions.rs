@@ -1,8 +1,9 @@
 //! What a module's source says about each definition: the comment directly
-//! above it, its signature, its source and its examples. The association is
-//! the one `faun test` uses for examples: no blank line between.
+//! above it, its signature, its source and its examples. Examples are the
+//! ones `faun test` names.
 
-use faun_frontend::ast::{Clause, DataDecl, Expect, Item, MethodItem, Module, SignatureDecl, Span};
+use faun_frontend::ast::{Clause, DataDecl, Item, MethodItem, Module, SignatureDecl, Span};
+use faun_frontend::examples::{Example, examples};
 
 /// A function or value, as its module writes it.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -56,15 +57,20 @@ pub(crate) fn module_comment(source: &str) -> String {
 
 /// The top-level definitions of `module`, in source order.
 pub(crate) fn definitions(module: &Module, source: &str) -> Vec<Definition> {
-    group(module.items.iter().map(Part::from), source)
+    let examples = examples(module, source);
+    let parts = module.items.iter().map(|item| Part::new(item, &examples));
+    group(parts, source)
 }
 
 /// The type named `name`, if `module` declares one.
 pub(crate) fn type_definition(module: &Module, source: &str, name: &str) -> Option<TypeDefinition> {
     module.items.iter().find_map(|item| match item {
-        Item::Data(data) if data.name.text(source) == name => {
-            Some(data_definition(module, source, data))
-        }
+        Item::Data(data) if data.name.text(source) == name => Some(data_definition(
+            module,
+            source,
+            data,
+            &examples(module, source),
+        )),
         Item::Alias(alias) if alias.name.text(source) == name => {
             Some(plain_type(source, alias.span))
         }
@@ -75,7 +81,12 @@ pub(crate) fn type_definition(module: &Module, source: &str, name: &str) -> Opti
     })
 }
 
-fn data_definition(module: &Module, source: &str, data: &DataDecl) -> TypeDefinition {
+fn data_definition(
+    module: &Module,
+    source: &str,
+    data: &DataDecl,
+    examples: &[Example],
+) -> TypeDefinition {
     let written = lines_of(source, data.span);
     let declaration = written
         .find(".(")
@@ -92,7 +103,9 @@ fn data_definition(module: &Module, source: &str, data: &DataDecl) -> TypeDefini
     } else {
         format!("{name}({})", parameters.join(", "))
     };
-    let methods = module.tree[data.methods].iter().map(Part::from);
+    let methods = module.tree[data.methods]
+        .iter()
+        .map(|method| Part::method(method, examples));
     TypeDefinition {
         comment: comment_above(source, data.span.start),
         declaration,
@@ -122,35 +135,32 @@ enum Part {
 }
 
 impl Part {
-    fn example(expect: &Expect) -> Self {
-        expect
-            .example_of
-            .map_or(Self::Other, |example| Self::Example {
-                of: example.name.0,
-                span: expect.clause.span,
-            })
-    }
-}
-
-impl From<&Item> for Part {
-    fn from(item: &Item) -> Self {
+    fn new(item: &Item, examples: &[Example]) -> Self {
         match item {
             Item::Signature(signature) => Self::Signature(*signature),
             Item::Clause(clause) => Self::Clause(*clause),
-            Item::Expect(expect) => Self::example(expect),
+            Item::Expect(clause) => Self::example(clause, examples),
             _ => Self::Other,
         }
     }
-}
 
-impl From<&MethodItem> for Part {
-    fn from(item: &MethodItem) -> Self {
+    fn method(item: &MethodItem, examples: &[Example]) -> Self {
         match item {
             MethodItem::Signature(signature) => Self::Signature(*signature),
             MethodItem::Clause(clause) => Self::Clause(*clause),
-            MethodItem::Expect(expect) => Self::example(expect),
+            MethodItem::Expect(clause) => Self::example(clause, examples),
             MethodItem::Error(_) => Self::Other,
         }
+    }
+
+    fn example(clause: &Clause, examples: &[Example]) -> Self {
+        examples
+            .iter()
+            .find(|example| example.expect == clause.span)
+            .map_or(Self::Other, |example| Self::Example {
+                of: example.name.0,
+                span: clause.span,
+            })
     }
 }
 

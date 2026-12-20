@@ -111,7 +111,7 @@ Result(a, e) : [Ok(a), Err(e)].(
   #
   # The value or error inside is written by its own type's `inspect`.
   inspect : Result(a, e) -> Str where
-    Printable(a),
+    Printable(a) &
     Printable(e)
 
   # Returns whether both are `Ok` with equal values, or both `Err` with equal
@@ -120,7 +120,7 @@ Result(a, e) : [Ok(a), Err(e)].(
   # Each part is compared by its own type's `equals`. A tag row's equality is
   # structural.
   equals : (Result(a, e), Result(a, e)) -> Bool where
-    Equatable(a),
+    Equatable(a) &
     Equatable(e)
 )
 

@@ -9,16 +9,6 @@ f : a -> a where a.zero : a b.one : b
 
 
 ========================================
-A clause does not follow a signature on its line
-:error
-========================================
-
-main! : Host => [] main!(host) -> 0
-
----
-
-
-========================================
 An alias names a type
 :error
 ========================================
@@ -74,16 +64,6 @@ A guard does not bind
 ========================================
 
 f(x) if x = 1 then x
-
----
-
-
-========================================
-A call's paren is against what it calls
-:error
-========================================
-
-f (x) -> 1
 
 ---
 

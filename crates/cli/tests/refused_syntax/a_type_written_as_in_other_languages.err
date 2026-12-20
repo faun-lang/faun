@@ -54,10 +54,10 @@ error: this record type cannot have a second `*`
   |
   = help: write `{x: Nat, *}` for these fields or any others
 
-error: this comma has no constraint after it
+error: constraints are joined by `&`
  --> a_type_written_as_in_other_languages.fn:8:32
   |
-8 | fifth : a -> a where a.zero : a,
+8 | fifth : a -> a where a.zero : a, Show(a)
   |                                ^
   |
-  = help: remove the comma
+  = help: write `&` for the comma

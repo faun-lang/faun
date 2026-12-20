@@ -23,23 +23,25 @@ records and their patterns, type arguments, function, tuple and record
 types, tag rows, and the names of `import`, `export` and `package`.
 
 - A sequence may end with a comma, a rest's included: `[h, *t,]`. A
-  `where` list is the exception: its last constraint takes none.
+  `where` list's bounds are joined by `&`, not parted by commas
+  ([types](../types.md#why-are-bounds-joined-by-)).
 - A function type's parameters are parenthesized, as a clause head's are:
   `add : (Nat, Nat) -> Nat`. One parameter may go bare, `fib : Nat -> Nat`,
   and a tuple-typed parameter keeps its own parentheses,
   `((Nat, Nat)) -> Nat`.
 - A tuple has at least two members: `(a)` groups, and `(a,)` is an error.
-- A call's `(` touches what it calls: `f (x)` is an error.
 - Method blocks `.( … )`, bindings, method chains, operators and string
   splices take no commas.
 
-Space never chooses between two readings. A prefix `-` or `!` and a rest's
-`*` touch what they take, and an infix `-` or `*` is spaced or touching on
-both sides alike, so `[a -b]`, `x -3` and `a *b` are rejected and not read
-one way.
+Space means nothing but inside a string. `[a -b]` is `[a - b]`, `f (x)` is
+`f(x)`, `x .y` is `x.y` and `r ?` is `r?`, so how a program is spaced is a
+matter of style alone.
 
-A line goes on past an infix operator at its end, and never past one
-beginning the next line. So a long condition breaks after its `&`:
+A line goes on with the next, unless the next begins with `(`. No token
+marks a line's end: two operands never stand side by side, so a line ends
+where what follows cannot go on with it, and a name, a literal or a
+keyword beginning a line begins the next. A long condition breaks before
+or after its `&`:
 
 ```ruby
 within : (Nat, Nat) -> Bool
@@ -49,12 +51,15 @@ within(total, limit) -> total > 0 &
 expect within(3, 5)
 ```
 
-A line beginning `-x` negates, and one beginning `- x` or `& x` is
-rejected, so neither the space after a `-` nor the line above decides what
-a line beginning with an operator means.
+A line beginning with an operator goes on with the one above, so a block's
+line that negates its value is written `(-x)`. A `(` beginning a line
+opens no call, so a block's line `(a, b) = pair` is its own. Lines are
+written one to a line: two definitions on one line are rejected.
 
 A token with several readings is decided by its position or the next
-token. `(` is a call where it touches an operand. `|` is a lambda's bar
+token. `(` after an operand is a call's, and a group's elsewhere. A `-`,
+`*` or `==` after an operand is infix, and elsewhere a negation, a rest or
+a pattern's comparison. `|` is a lambda's bar
 only where an argument begins. Every construct puts a word between its
 head and its body: `->` for a clause, `then` for a condition and for an
 arm, and `return` for a line that returns early.
@@ -132,9 +137,14 @@ program meant.
 
 With commas the token before an operator says what it is: after an operand
 it is infix, and after `,` or an opening bracket it is a prefix, a rest or
-a lambda. A tree-sitter grammar needs no spacing-sensitive tokens. Spacing
-is still checked where it would mislead, `x -3` or `a *b`, but only to
-reject, never to choose a reading.
+a lambda. A tree-sitter grammar needs no spacing-sensitive tokens.
+
+Until 2026-12-20 spacing was still checked where it might mislead: `x -3`,
+`a *b`, `f (x)` and `x .y` were rejected. Each check was one more rule for
+a reader to learn and for the lexer to keep, and a generated program
+tripped on them. The cost of dropping them is a missing comma: `[a -b]` is
+one subtraction, not two members, and is reported, if at all, as a type's
+mistake rather than a comma's.
 
 ### Why may every sequence end with a comma?
 
@@ -152,8 +162,7 @@ Allowing it everywhere is one rule. A formatter writes one exactly when the
 closing bracket is on its own line.
 
 The cost is spellings nobody writes, such as `|a, b,|`, and two spellings
-of every one-line sequence until a formatter picks one. A `where` list's
-last constraint takes none.
+of every one-line sequence until a formatter picks one.
 
 ### Why does a signature parenthesize its parameters?
 
@@ -161,11 +170,33 @@ last constraint takes none.
 as the function types of Rust and TypeScript do, and means the same in a
 signature as in a parameter. The other spelling, `add : Nat, Nat -> Nat`,
 makes a function-typed parameter `(a, b -> c)`, which looks like a tuple of
-`a` and `b -> c`. Closing the parameter list also lets a `where` bound take
-comma-separated constraints without ambiguity.
+`a` and `b -> c`.
 
 The cost is two characters in a multi-parameter signature, and doubled
 parentheses for a tuple-typed parameter, `((Nat, Nat)) -> Nat`, as in Rust.
+
+### Why does a line go on unless the next begins with `(`?
+
+Until 2026-12-20 the lexer marked a line's end with a token, between a
+token that could end a line and one that could begin one, outside every
+bracket but a block's. A line beginning `if` was the exception, joined to
+the line above where it continued a guard or a choice, which cost the
+lexer a stack of brackets and a bit for each. A line beginning with an
+operator was rejected, so a long expression broke only after one.
+
+Since operands never stand side by side, the parser finds a line's end
+without the token: it is where the next token cannot go on. One case is
+left, a `(` that could call the line above or begin the next, and a `(`
+beginning a line always begins the next: it is a tuple's or a block's far
+more often than a call split from its function. So the lexer decides
+three things from context, and a line beginning `if` joins a guard or a
+choice because the parser is still reading one. An expression breaks
+before an operator as well as after.
+
+The cost is a line beginning with a prefix. A block's line `-x` subtracts
+from the line above, and is written `(-x)`; an arm whose pattern begins
+`-` or `==` likewise. A list element split across lines, `[f\n(x)]`, is
+two elements missing a comma.
 
 ### Why is `(a,)` an error?
 
@@ -173,19 +204,12 @@ In Python `(a,)` is a tuple and `(a)` is not, a well-known trap. Faun's
 tuples have two or more members, so a one-member tuple has no use, and
 `(a,)` is rejected rather than read as either a tuple or a grouping.
 
-### Why must a call's `(` touch what it calls?
-
-With commas two operands are never side by side, so `f (x)` could be a
-call, as in Rust or Python. Keeping calls tight costs one check, keeps
-`f(x)` recognisable at a glance, and stops a list element split across
-lines, `[f\n(x)]`, from being read as a call.
-
 ### Why not optional commas?
 
 Clojure treats commas as whitespace, which would let clause tables stay
-bare. But wherever a comma is left out every spacing rule above still
-applies, so the lexer would keep all of them, and a formatter must choose a
-house style anyway. The parsing and tooling gains depend on commas being
+bare. But wherever a comma is left out, space would decide again whether
+`[a -b]` holds one member or two, and a formatter must choose a house style
+anyway. The parsing and tooling gains depend on commas being
 required.
 
 ### Why not whitespace with parenthesized compound elements?
@@ -233,6 +257,15 @@ else return 0`.
 - **2026-12-17:** only an infix operator at a line's end carries the line
   on. Before, a line beginning with one also continued the line above, and
   a line beginning `- x` continued it where one beginning `-x` did not.
+- **2026-12-20:** a `where` list's bounds came to be joined by `&`, so
+  every comma sequence may end with a comma.
+- **2026-12-20:** a line came to go on with the next unless that begins
+  with `(`, and no token marks a line's end. Before, a line beginning with
+  an operator was rejected, and a line break ended a line between a token
+  that could end one and one that could begin one.
+- **2026-12-20:** space came to mean nothing. `f (x)`, `[a -b]`, `! x`,
+  `x .y` and `r ?` read as they do written tightly; before, each was
+  rejected.
 
 ## Related
 
