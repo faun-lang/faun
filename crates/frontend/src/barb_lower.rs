@@ -464,6 +464,20 @@ struct EmitContext<'a> {
 }
 
 impl EmitContext<'_> {
+    /// Build what source wrote at `site`, where source locations are kept.
+    fn at<T>(
+        &self,
+        builder: &mut Builder<'_>,
+        site: crate::diagnostic::ModuleSite,
+        build: impl FnOnce(&mut Builder<'_>) -> T,
+    ) -> T {
+        let Some(source) = &self.source else {
+            return build(builder);
+        };
+        let location = source.cx.location(site.module, site.span);
+        builder.at(&source_path(&location), location.line, build)
+    }
+
     fn note_expression(&self, builder: &mut Builder<'_>, value: Atom, expression: &Expr) {
         if let Some(source) = &self.source {
             let site = expression.site();
