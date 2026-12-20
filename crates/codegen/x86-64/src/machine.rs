@@ -630,8 +630,6 @@ pub enum Inst {
     },
     Call {
         target: Label,
-        /// Where source wrote the call.
-        at: Line,
     },
     /// The target is code the program did not write, and it follows the C
     /// calling convention.
@@ -885,6 +883,12 @@ impl Allocated {
         self.code.insts()
     }
 
+    /// Where source wrote each instruction.
+    #[must_use]
+    pub fn lines(&self) -> &[Line] {
+        self.code.lines()
+    }
+
     /// Adds the numbers the code loads to the program's data, once each:
     /// the 8-byte ones, then the 4-byte ones, the first on a word, so that
     /// none crosses a cache line. A program that loads none keeps its data
@@ -934,7 +938,7 @@ impl Allocated {
                 return Err(format!("x86 instruction {at} has invalid register banks"));
             }
             match *inst {
-                Inst::Call { target, .. } | Inst::Jump { target, .. }
+                Inst::Call { target } | Inst::Jump { target, .. }
                     if target.index() >= self.code.labels().len() =>
                 {
                     return Err(format!("x86 instruction {at} refers to an unknown label"));
@@ -1029,6 +1033,11 @@ impl Assembler {
 
     fn push(&mut self, inst: Inst) {
         self.code.push(inst);
+    }
+
+    /// Write what follows for what source wrote at `line`.
+    pub const fn write_at(&mut self, line: Line) {
+        self.code.write_at(line);
     }
 
     pub fn xor_self(&mut self, dst: Reg) {
@@ -1846,12 +1855,7 @@ impl Assembler {
     }
 
     pub fn call(&mut self, target: Label) {
-        self.call_at(target, Line::default());
-    }
-
-    /// A call that source wrote at `at`.
-    pub fn call_at(&mut self, target: Label, at: Line) {
-        self.push(Inst::Call { target, at });
+        self.push(Inst::Call { target });
     }
 
     /// The call counts only where nothing may land after it, so that what
@@ -1859,7 +1863,7 @@ impl Assembler {
     pub(crate) fn last_call(&self) -> Option<Label> {
         let at = self.code.insts().len().checked_sub(1)?;
         match self.code.insts()[at] {
-            Inst::Call { target, .. } if !self.code.labelled_from(at + 1) => Some(target),
+            Inst::Call { target } if !self.code.labelled_from(at + 1) => Some(target),
             _ => None,
         }
     }

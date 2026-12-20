@@ -118,6 +118,7 @@ impl Hoisted {
                                 result: Some(result),
                                 operands: Range::EMPTY,
                                 immediate: Immediate::Integer(number),
+                                at: faun_machine::ir::Line::default(),
                             }));
                         result
                     });

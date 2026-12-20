@@ -508,10 +508,11 @@ fn keeps_unused_call_given_a_claim() {
     }
 }
 
-/// The cell's allocation and release are calls legalizing writes for
-/// operations that are no call, so no line is theirs.
+/// The cell's allocation is a call legalizing writes in place of the cell,
+/// so it is at the cell's line, and no other call is at the line of the
+/// call source wrote.
 #[test]
-fn keeps_the_line_of_a_call_and_writes_its_own_calls_at_none() {
+fn keeps_the_line_of_a_call_and_writes_an_allocation_at_the_line_of_its_cell() {
     let (mut p, main) = test_support::program("main");
     let word = p.shape(&[Class::Word]);
     let peek = p.declare("peek", &[Class::Cell(CELLS)], &[Class::Word]);
@@ -521,7 +522,10 @@ fn keeps_the_line_of_a_call_and_writes_its_own_calls_at_none() {
     });
     p.define(main, |b, _| {
         let seven = b.constant(Class::Word, 7);
+        let line = b.site("main.fn", 2);
+        let outer = b.write_at(Some(line));
         let cell = b.cell(CELLS, 0, word, &[seven]);
+        b.resume(outer);
         let line = b.site("main.fn", 3);
         let outer = b.write_at(Some(line));
         let field = b.call_one(peek, &[cell]);
@@ -539,10 +543,9 @@ fn keeps_the_line_of_a_call_and_writes_its_own_calls_at_none() {
             _ => None,
         })
         .collect();
-    assert!(lines.len() > 1, "{lines:?}");
-    for (written, line) in lines {
-        assert_eq!(line, written.then_some(3));
-    }
+    assert!(lines.contains(&(true, Some(3))), "{lines:?}");
+    assert!(lines.contains(&(false, Some(2))), "{lines:?}");
+    assert!(!lines.contains(&(false, Some(3))), "{lines:?}");
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

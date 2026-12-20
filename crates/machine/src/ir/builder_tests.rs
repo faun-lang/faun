@@ -221,7 +221,7 @@ fn call_lines(program: &Program) -> Vec<Option<u32>> {
 }
 
 #[test]
-fn a_call_written_for_a_call_is_at_its_line_and_one_for_another_operation_at_none() {
+fn what_is_written_in_place_of_an_operation_is_at_its_line() {
     let (mut program, main) = Program::new("main");
     let opaque = program.declare("opaque", &[Class::Word; 2], &[Class::Word]);
     let through = program.declare("through", &[Class::Word; 2], &[Class::Word]);
@@ -234,16 +234,50 @@ fn a_call_written_for_a_call_is_at_its_line_and_one_for_another_operation_at_non
         let outer = b.write_at(Some(line));
         let called = b.call_one(opaque, &[six, six]);
         b.resume(outer);
-        let again = b.call_one(opaque, &[called, six]);
-        let product = b.binary(Binary::Mul, again, six);
-        b.ret(&[product]);
+        let line = b.site("main.fn", 9);
+        let outer = b.write_at(Some(line));
+        let product = b.binary(Binary::Mul, called, six);
+        b.resume(outer);
+        let sum = b.binary(Binary::Add, product, six);
+        b.ret(&[sum]);
     });
     validate(&program).unwrap();
-    assert_eq!(call_lines(&program), [Some(7), None]);
+    assert_eq!(call_lines(&program), [Some(7)]);
 
+    // The sum was written at no line, and so is the call in its place.
     let rebuilt = rebuild(&program, &mut Through(through));
     validate(&rebuilt).unwrap();
-    assert_eq!(call_lines(&rebuilt), [Some(7), None, None]);
+    assert_eq!(call_lines(&rebuilt), [Some(7), Some(9), None]);
+}
+
+#[test]
+fn a_value_is_at_the_line_written_for_and_a_function_defined_meanwhile_at_none() {
+    let (mut program, main) = Program::new_with_params("main", &[("value", Class::Word)]);
+    let helper = program.declare("helper", &[Class::Word], &[Class::Word]);
+    let line = program.site("main.fn", 4);
+    let lines = |program: &Program, function| {
+        let body = program.function(function).body().unwrap();
+        let line = |(_, results): (&Op, &[ValueId])| program.line(results[0]);
+        let lines = program.walk(body).map(line);
+        lines
+            .map(|line| line.map(|site| site.line))
+            .collect::<Vec<_>>()
+    };
+    program.define(main, |b, params| {
+        let outer = b.write_at(Some(line));
+        let sum = b.binary(Binary::Add, params[0], params[0]);
+        b.resume(outer);
+        let product = b.binary(Binary::Mul, sum, sum);
+        b.ret(&[product]);
+    });
+    let outer = program.write_at(Some(line));
+    program.define(helper, |b, params| {
+        let sum = b.binary(Binary::Add, params[0], params[0]);
+        b.ret(&[sum]);
+    });
+    program.resume(outer);
+    assert_eq!(lines(&program, main), [Some(4), None]);
+    assert_eq!(lines(&program, helper), [None]);
 }
 
 #[test]

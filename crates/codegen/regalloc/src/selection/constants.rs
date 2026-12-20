@@ -256,6 +256,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
                 result: Some(mine),
                 operands: Range::EMPTY,
                 immediate: Immediate::Integer(number),
+                at: faun_machine::ir::Line::default(),
             }));
             copies.values.insert(value, mine);
             read.push(mine);

@@ -16,7 +16,7 @@ use faun_machine::targets::SymbolTable;
 use faun_machine::targets::bytes::{Bytes, len32};
 use faun_x86_64::Code;
 
-use crate::dwarf::{self, Called, Defined, Dwarf};
+use crate::dwarf::{self, Defined, Dwarf, Run};
 
 pub(crate) const EHDR_LEN: u16 = 64;
 pub(crate) const PHDR_LEN: u16 = 56;
@@ -119,7 +119,7 @@ impl Sections {
         let strtab = symtab + symtab_len;
         let shstrtab = strtab + names.len();
         let defined = Self::defined(code, program, text);
-        let debug = dwarf::describe(&defined, &Self::called(code, program, text));
+        let debug = dwarf::describe(&defined, &Self::runs(code, program, text));
         let debug_len = debug.as_ref().map_or(0, |debug| {
             DEBUG_SECTION_NAMES.len()
                 + debug.abbreviations.len()
@@ -167,14 +167,14 @@ impl Sections {
         defined
     }
 
-    fn called<'a>(code: &Code, program: &'a Program, text: usize) -> Vec<Called<'a>> {
-        let called = |call: &faun_x86_64::Call| Called {
-            file: program.name(call.site.file),
-            line: call.site.line,
-            from: as64(text + call.from),
-            to: as64(text + call.to),
+    fn runs<'a>(code: &Code, program: &'a Program, text: usize) -> Vec<Run<'a>> {
+        let run = |run: &faun_x86_64::Run| Run {
+            file: program.name(run.site.file),
+            line: run.site.line,
+            from: as64(text + run.from),
+            to: as64(text + run.to),
         };
-        code.calls.iter().map(called).collect()
+        code.runs.iter().map(run).collect()
     }
 
     const fn section_names_len(&self) -> usize {
@@ -609,6 +609,47 @@ mod tests {
         let loaded = self::hello().len();
         assert_eq!(&described[64..loaded], &named[64..loaded]);
         assert_eq!(crate::X86_64_LINUX.emit(&sited), self::hello());
+    }
+
+    /// The x86 code of the regex example, and the program it is of.
+    fn regex(platform: &faun_frontend::platform::Platform) -> (Code, Program) {
+        let entry =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/regex.fn");
+        let barb = faun_frontend::lower_to_barb(&entry, platform).unwrap();
+        let target = &crate::X86_64_LINUX;
+        let machine =
+            faun_driver::lower_to_machine_ir(&faun_driver::optimize(barb, target), target);
+        let mut program = target
+            .prepare(&machine.map_err(String::from).unwrap())
+            .unwrap();
+        let options = faun_x86_64::Options {
+            level: faun_x86_64::Level::DEFAULT,
+            frame_pointers: faun_x86_64::FramePointers::Kept,
+        };
+        let selection = faun_x86_64::select(&program, options, crate::system::ROUTINES).unwrap();
+        let mut linux = crate::system::Linux::for_selection(&selection, &mut program);
+        let code = faun_x86_64::generate(&mut program, &selection, options, &mut linux).unwrap();
+        (code, program)
+    }
+
+    #[test]
+    fn instructions_are_at_the_lines_source_wrote_them_for() {
+        let platform = faun_driver::platform(&crate::X86_64_LINUX);
+        let (plain, _) = regex(&platform);
+        assert!(plain.runs.is_empty());
+
+        let (code, program) = regex(&platform.with_source_locations());
+        assert_eq!(code.bytes, plain.bytes);
+        let mut end = 0;
+        for run in &code.runs {
+            assert!(end <= run.from && run.from < run.to && run.to <= code.bytes.len());
+            end = run.to;
+        }
+        // Not only calls have a line.
+        let here = |run: &&faun_x86_64::Run| program.name(run.site.file).ends_with("regex.fn");
+        let written: Vec<_> = code.runs.iter().filter(here).collect();
+        assert!(written.iter().any(|run| code.bytes[run.from] == 0xE8));
+        assert!(written.iter().any(|run| code.bytes[run.from] != 0xE8));
     }
 
     /// The writable segment's file offset, address and length in memory.

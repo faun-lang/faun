@@ -27,13 +27,14 @@ impl Builder<'_> {
         self.program.write_at(line)
     }
 
-    /// Write in place of `op`: a call that `write` writes is at the line of
-    /// the call it replaces.
-    pub(super) fn in_place_of<T>(&mut self, op: Op, write: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = self.write_at(match op {
-            Op::Call { at, .. } => at.site(),
-            _ => None,
-        });
+    /// Write in place of an operation that source wrote at `line`: what
+    /// `write` writes is at that line.
+    pub fn in_place_of<T>(
+        &mut self,
+        line: Option<super::Site>,
+        write: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let outer = self.write_at(line);
         let written = write(self);
         self.resume(outer);
         written
@@ -98,7 +99,8 @@ impl Builder<'_> {
                     Self::build::<std::convert::Infallible>(program, Range::EMPTY, |b, _| {
                         for (&op, &run) in old.iter().zip(runs) {
                             if let Some(item) = select(b.program, op) {
-                                let value = b.in_place_of(op, |b| write(b, item));
+                                let line = b.program.written_at(op, b.program.values(run));
+                                let value = b.in_place_of(line, |b| write(b, item));
                                 b.keep_result(run, value);
                             } else {
                                 b.ops.push(op);
