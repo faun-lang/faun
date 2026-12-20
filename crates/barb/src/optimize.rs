@@ -2,6 +2,7 @@
 //! and what lowering for a target makes of what it leaves.
 
 use super::split::CountedSequences;
+use super::target::ChainRelease;
 use std::cell::OnceCell;
 
 use super::{
@@ -148,26 +149,32 @@ type Pass = (&'static str, fn(&mut Program));
 #[derive(Clone, Copy)]
 struct Schedule {
     sequences: CountedSequences,
+    chains: ChainRelease,
 }
 
 impl Schedule {
     /// What a target with a word of 32 bits or more chooses.
     const AMPLE: Self = Self {
         sequences: CountedSequences::Rewrite,
+        chains: ChainRelease::Constant,
     };
 
     fn of(target: &Target) -> Self {
         Self {
             sequences: target.counted().sequences,
+            chains: target.chain_release(),
         }
     }
 }
 
 // Sweep first so we never evaluate unreachable definitions, including
 // examples next to an application. Recognition needs canonical bodies.
-const RECOGNITION: &[Pass] = &[
+const REACHED: &[Pass] = &[
     ("sweep", super::sweep::sweep),
     ("canonical", super::canonical),
+];
+
+const RECOGNITION: &[Pass] = &[
     ("floats", super::floats::recognise),
     ("swap", super::swap::swaps),
     ("vacate", super::vacate::vacated),
@@ -229,7 +236,16 @@ fn slices(program: &mut Program) {
     }
 }
 
-fn passes(Schedule { sequences }: Schedule) -> impl Iterator<Item = Pass> {
+fn passes(Schedule { sequences, chains }: Schedule) -> impl Iterator<Item = Pass> {
+    // What is recognized of a sequence must not be of a chain, so the
+    // chains are found before any of it.
+    let chains: Pass = (
+        "chains",
+        match chains {
+            ChainRelease::Constant => super::chains::chains,
+            ChainRelease::Linear => |_| {},
+        },
+    );
     let branches: Pass = (
         "branches",
         match sequences {
@@ -237,10 +253,11 @@ fn passes(Schedule { sequences }: Schedule) -> impl Iterator<Item = Pass> {
             CountedSequences::Rewrite => super::fuse::branches::fuse,
         },
     );
-    RECOGNITION
+    REACHED
         .iter()
-        .chain(SIMPLIFICATION)
         .copied()
+        .chain([chains])
+        .chain([RECOGNITION, SIMPLIFICATION].into_iter().flatten().copied())
         .chain([branches])
         .chain(
             [LOOPS, SPECIALIZATION, CLEANUP]

@@ -19,6 +19,7 @@ mod bounds;
 mod budget;
 mod builder;
 mod calls;
+mod chains;
 mod cleanup;
 mod const_eval;
 mod constant;

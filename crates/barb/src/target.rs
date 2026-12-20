@@ -42,6 +42,16 @@ impl Target {
         }
     }
 
+    /// A 16-bit target releases a chain of cells with a call for each
+    /// cell, and stores more in a buffer than in cells.
+    pub(crate) const fn chain_release(&self) -> ChainRelease {
+        if self.word >= 32 {
+            ChainRelease::Constant
+        } else {
+            ChainRelease::Linear
+        }
+    }
+
     /// A 16-bit target cannot spare room for rewriting counted list walks.
     pub(crate) fn counted(&self) -> Counted {
         let half = (1u64 << (self.word / 2)) - 1;
@@ -55,4 +65,13 @@ impl Target {
             },
         }
     }
+}
+
+/// The stack a target needs to release a chain of cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChainRelease {
+    /// The same for any chain, so a type may be stored as one.
+    Constant,
+    /// More for each cell, so a type shaped as a sequence stays one.
+    Linear,
 }

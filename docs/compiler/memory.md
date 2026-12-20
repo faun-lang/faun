@@ -17,7 +17,10 @@ reference count:
   once built. Any narrower sum or product is held by value, as its leaves.
 - **Sequence buffers,** which store a `List` or a `Str`: a buffer, where
   the sequence starts in it, and its length. A tail is the same buffer from
-  one element on, so destructuring a list copies nothing.
+  one element on, so destructuring a list copies nothing. A declared type
+  with a list's shape, an empty constructor and a step of one value and
+  the rest, is stored the same way unless the program
+  [uses it as a chain](#why-is-a-type-shaped-as-a-list-sometimes-a-chain-of-cells).
 - **Naturals** too large to be immediate. A natural below half a word is
   stored in the word itself and counts nothing.
 
@@ -331,6 +334,44 @@ The cost is that a function must have the only claim on what it
 destructures, so its parameter is owned where it would have been borrowed.
 Only a target that counts claims with inline code reuses a block, so the
 6502 does not.
+
+### Why is a type shaped as a list sometimes a chain of cells?
+
+A step added to a buffer is written in place only where nothing else has a
+claim on the buffer. A program that extends a value it still uses has two
+claims, so each step copies every element. A search that tries each move
+from one position does this. nqueens extends each placement once for every
+safe column, and for 13 queens it copied 4.67 million buffers.
+
+So Barb makes such a type a chain before it recognizes anything of
+sequences ([`chains.rs`](../../crates/barb/src/chains.rs)): each step is a
+cell that references the next, and a step built on a shared value shares
+it. nqueens for 13 queens ran 19% fewer instructions, and its peak memory
+fell from about 320 MB to about 105 MB.
+
+A type becomes a chain only where all of these are true:
+
+- **It is extended while in use.** A step is built on a value that the same
+  definition reads again afterwards, directly or through a call.
+- **Nothing reads it as a list.** No recognized sequence operation takes or
+  returns it. A length, a slice, a replaced element or an element added at
+  the end costs a walk of a chain.
+- **No external routine takes or returns it.**
+- **No walk of it uses stack for every step.** A definition that calls
+  itself outside tail position while it builds or walks a sequence is
+  compiled to a loop. The same definition over a chain is not. So where a
+  cycle of calls has such a call, it may neither return the type nor pass
+  itself a different value of it.
+- **The target releases a chain in constant stack.** The 6502 releases one
+  with a call for each cell, so there the type stays a buffer.
+
+The cost is that the last two rules decline programs a chain would suit. A
+depth-first search that calls itself with one more step is as deep either
+way, and it keeps the buffer, because nothing yet says which cycles later
+passes compile to loops. A stack that is built by one such definition and
+summed by another keeps the buffer too. The towers benchmark is one, and
+runs 2.1 times as many instructions as it would with a chain.
+`faun report` shows the layout chosen and why.
 
 ### Why is a join a routine and not inline code?
 
