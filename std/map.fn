@@ -276,13 +276,15 @@ removed_mark : U64
 removed_mark = 0x8000000000000000
 
 # A quarter of the index at least is free, so a walk reaches a free place.
+# A place xor the tag is a position plus one exactly where the place names a
+# slot under the same tag, so one less is below the mask only there.
 probed_from : (List(U64), U64, U64, U64, List(Slot(k, v)), k) -> Probe where Equatable(k)
 probed_from(index, mask, at, tag, slots, key) -> (
   entry = index.get(at.to_nat()).ok_or(0)
   if entry == 0 return Vacant(at.to_nat())
+  position = (entry ^ tag) - 1
+  if position < mask & holds(slots.get(position.to_nat()).ok_or(Removed), key) return Found(at.to_nat(), position.to_nat())
   if entry == removed_mark return probed_past(index, mask, (at + 1) & mask, tag, slots, key, at.to_nat())
-  position = (entry & mask).to_nat() - 1
-  if (entry & !mask) == tag & holds(slots.get(position).ok_or(Removed), key) return Found(at.to_nat(), position)
   probed_from(index, mask, (at + 1) & mask, tag, slots, key)
 )
 
@@ -292,19 +294,21 @@ probed_past : (List(U64), U64, U64, U64, List(Slot(k, v)), k, Nat) -> Probe wher
 probed_past(index, mask, at, tag, slots, key, spare) -> (
   entry = index.get(at.to_nat()).ok_or(0)
   if entry == 0 return Vacant(spare)
-  position = (entry & mask).to_nat() - 1
-  if entry != removed_mark & (entry & !mask) == tag & holds(slots.get(position).ok_or(Removed), key) return Found(at.to_nat(), position)
+  position = (entry ^ tag) - 1
+  if position < mask & holds(slots.get(position.to_nat()).ok_or(Removed), key) return Found(at.to_nat(), position.to_nat())
   probed_past(index, mask, (at + 1) & mask, tag, slots, key, spare)
 )
 
 # Start at the last place. Skip a different hash, a marked place and a
 # different key with the same hash before reaching the matching key; an
-# insert of a missing key takes the marked place.
+# insert of a missing key takes the marked place. A marked place names no
+# slot, even under a tag equal to its bits.
 expect (
   slots = [Filled(1, 0), Removed, Filled(2, 0), Filled(3, 0)]
   index = [removed_mark, 0x23, 0x24, 0, 0, 0, 0, 0x11]
   probed_from(index, 7, 7, 0x20, slots, 3) is Found(2, 3) &
-    probed_from(index, 7, 7, 0x20, slots, 4) is Vacant(0)
+    probed_from(index, 7, 7, 0x20, slots, 4) is Vacant(0) &
+    probed_from(index, 7, 0, removed_mark, slots, 1) is Vacant(0)
 )
 
 # The first free place from the one the key's hash names.
