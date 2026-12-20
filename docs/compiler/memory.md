@@ -178,7 +178,9 @@ Four more rules make a count of one more common:
   inside one function for a buffer that a walk rewrites at every step, and
   only for elements that contain no counts. A walk that builds a list as
   long as the one it reads, as `map` does, replaces each element where it
-  lies.
+  lies. It counts the elements left, and machine IR reads the place it
+  writes at from the count of rounds done, so the walk carries one counter
+  and never tests that the place is inside the list.
 - **A replaced element is written only where it changes.** A field read
   from the element it replaces, with nothing written to the list since, is
   already there, in place or in the copy a shared list gets. A word of only
