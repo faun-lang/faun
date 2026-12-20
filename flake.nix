@@ -63,7 +63,6 @@
             # none of.
             preCheck = ''
               export HOME=$(mktemp -d)
-              export FAUN_CACHE=$(mktemp -d)
             '';
             postCheck =
               let
