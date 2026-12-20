@@ -2918,3 +2918,61 @@ fn a_sum_guarded_by_a_larger_sum_reads_within_the_window() {
         assert_eq!(compares(3) + 1, compares(4), "{len} {at}");
     }
 }
+
+/// Reads `at + read` of a length held as a word where `at < 50` and
+/// `at + 4 <= len` held, the guard testing the length converted to
+/// [`SMALL`] where `narrowed` and the read testing the other.
+fn window_of_a_word(len: u64, at: u64, read: u64, narrowed: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let (word, at, end) = (
+            unknown(b, Class::Word, len),
+            unknown(b, SMALL, at),
+            unknown(b, SMALL, 50),
+        );
+        let small = b.convert(SMALL, word);
+        let (guarded, read_of) = if narrowed {
+            (small, word)
+        } else {
+            (word, small)
+        };
+        let four = b.constant(SMALL, 4);
+        let reach = b.binary_at(SUMMED, Binary::Add, at, four);
+        let no = b.constant(BIT, 0);
+        let room = both(b, [at, end], [reach, guarded]);
+        let none = b.compare(Relation::Equal, room, no);
+        let result = b.if_(
+            none,
+            &[Class::Word],
+            |b| {
+                let zero = b.constant(Class::Word, 0);
+                b.yield_(&[zero]);
+            },
+            |b| {
+                let byte = read_within(b, at, read, read_of);
+                b.yield_(&[byte]);
+            },
+        )[0];
+        b.ret(&[result]);
+    });
+    p
+}
+
+#[test]
+fn a_guard_of_a_narrowed_length_bounds_the_length() {
+    for (len, at) in [(10, 3), (10, 6), (10, 7), (3, 0), (100, 60)] {
+        let compares = |read, narrowed| {
+            let source = window_of_a_word(len, at, read, narrowed);
+            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+            let held = super::prune::prune(&held);
+            assert_eq!(returns(&held), returns(&source), "{len} {at} {read}");
+            count(&held, |op| matches!(op, Op::Compare { .. }))
+        };
+        // The length's low bits are no more than it, so what bounds them
+        // from below bounds it: `at + 3 < len` is answered.
+        assert_eq!(compares(3, true) + 1, compares(4, true), "{len} {at}");
+        // What bounds the length says nothing of a conversion read as its
+        // low bits, so the read of them is tested.
+        assert_eq!(compares(3, false), compares(4, false), "{len} {at}");
+    }
+}

@@ -78,6 +78,7 @@ pub(super) fn implied(program: &Program, wrote: &Wrote<'_>) -> Guarded {
         never_stops: vec![false; program.values_count()],
         constants: vec![None; program.values_count()],
         same: (0..program.values_count()).map(ValueId::at).collect(),
+        narrowed: vec![None; program.values_count()],
         comparisons: vec![None; program.values_count()],
         found: Vec::new(),
     };
@@ -102,6 +103,9 @@ struct Walk<'a> {
     /// What each value is known to be the same as: a branch's answer where
     /// the arm it takes only forwards what was there before it.
     same: Vec<ValueId>,
+    /// The value each one is the low bits of, where those are fewer than
+    /// its source's: never more than that source.
+    narrowed: Vec<Option<ValueId>>,
     comparisons: Vec<Option<Comparison>>,
     /// What the branches enclosing the walk found.
     found: Vec<Found>,
@@ -122,6 +126,7 @@ impl Walk<'_> {
                     self.same[results[0].index()] = self.same[value.index()];
                     self.constants[results[0].index()] = self.constants[value.index()];
                 }
+                Op::Convert { value } => self.narrow(value, results[0]),
                 Op::Binary {
                     op: Binary::Monus,
                     left,
@@ -247,6 +252,20 @@ impl Walk<'_> {
                 .is_some_and(|(from, to)| from <= to)
     }
 
+    /// Note `result` as the low bits of `value`, where both are numbers.
+    fn narrow(&mut self, value: ValueId, result: ValueId) {
+        let number = |class| matches!(class, Class::Word | Class::Bounded(_));
+        if number(self.program.class(value)) && number(self.program.class(result)) {
+            self.narrowed[result.index()] = Some(self.same[value.index()]);
+        }
+    }
+
+    /// Whether `value` is no more than `big`: it is `big`, or `big`'s low
+    /// bits.
+    fn below(&self, value: ValueId, big: ValueId) -> bool {
+        value == big || self.narrowed[value.index()] == Some(big)
+    }
+
     fn no_less(&self, left: ValueId, right: ValueId) -> bool {
         if self.at_least(left, right, 0) {
             return true;
@@ -310,10 +329,11 @@ impl Walk<'_> {
         };
         self.found.iter().any(|found| {
             // `big < x` failing: `big` is at least `x`. `x < big` holding:
-            // `big` is at least `x + 1`.
+            // `big` is at least `x + 1`. What holds of `big`'s low bits
+            // holds of `big`, which is no less.
             let (bound, more) = match (found.relation, found.holds) {
-                (Relation::Less, false) if found.left == big => (found.right, 0),
-                (Relation::Less, true) if found.right == big => (found.left, 1),
+                (Relation::Less, false) if self.below(found.left, big) => (found.right, 0),
+                (Relation::Less, true) if self.below(found.right, big) => (found.left, 1),
                 _ => return false,
             };
             let (from, added) = self.offset(bound);
