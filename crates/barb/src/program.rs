@@ -103,7 +103,7 @@ impl SourceSites {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Line {
+pub(super) struct Line {
     file: usize,
     number: usize,
 }
@@ -117,7 +117,7 @@ enum SourceTerm {
 
 /// Cached results do not affect program equality.
 #[derive(Clone, Debug, Default)]
-struct Derived<T>(T);
+pub(super) struct Derived<T>(pub(super) T);
 
 impl<T> PartialEq for Derived<T> {
     fn eq(&self, _: &Self) -> bool {
@@ -227,6 +227,7 @@ impl Program {
         };
         let file = self.source_sites.0.file(file);
         let location = Some(Line { file, number });
+        self.terms.set_line(expr, location);
         self.source_sites
             .0
             .expressions
@@ -327,6 +328,14 @@ impl Program {
     pub fn definition_path(&self, id: FnId) -> Option<(&str, usize)> {
         let found = self.definition(id)?;
         Some((&*self.source_sites.0.files[found.file], found.number))
+    }
+
+    /// The path and line where source wrote the expression `expr` came
+    /// from, where every pass since has kept track of it.
+    #[must_use]
+    pub fn expression_path(&self, expr: ExprId) -> Option<(&str, usize)> {
+        let line = self.terms.line(expr)?;
+        Some((&*self.source_sites.0.files[line.file], line.number))
     }
 
     fn definition(&self, id: FnId) -> Option<Line> {

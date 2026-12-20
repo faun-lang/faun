@@ -1109,6 +1109,7 @@ impl Fusion<'_> {
         {
             let level = base + at;
             let expr = self.program.expr(binding);
+            let written = scope.bindings.len();
             if let Some((source, reader, taken)) = pending
                 && reader == at
             {
@@ -1123,6 +1124,7 @@ impl Fusion<'_> {
                     &call,
                     taken,
                 );
+                copy::inherit(self.program, scope, written, binding);
                 locals.atoms.push(result);
                 locals.types.push(self.program.function(callee).result);
                 pending = None;
@@ -1216,6 +1218,7 @@ impl Fusion<'_> {
                     ty,
                 }
             };
+            copy::inherit(self.program, scope, written, binding);
             locals.atoms.push(value.atom);
             locals.types.push(value.ty);
         }

@@ -380,6 +380,9 @@ struct Rewrite<'a> {
     shapes: HashMap<Vec<usize>, (Atom, ExprId)>,
     /// A constructor refined by an arm still has its original binding identity.
     shadowed: Vec<(usize, ExprId)>,
+    /// Where source wrote the expression being rewritten, which whatever is
+    /// written in its place came from.
+    line: Option<super::program::Line>,
 }
 
 struct Rest(Body, usize, Vec<Atom>);
@@ -478,6 +481,7 @@ impl<'a> Rewrite<'a> {
             calls: HashMap::default(),
             evaluations: HashMap::default(),
             shapes: HashMap::default(),
+            line: None,
             shadowed: Vec::new(),
             sole_readers: Vec::new(),
         }
@@ -620,6 +624,21 @@ impl Rewrite<'_> {
     }
 
     fn expr(&mut self, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
+        let line = self.program.terms.line(id).or(self.line);
+        let outer = std::mem::replace(&mut self.line, line);
+        let value = self.located(id, locals, scope);
+        self.line = outer;
+        value
+    }
+
+    /// One expression written for two keeps a line only where both had it.
+    fn written_for_both(&mut self, kept: ExprId) {
+        if self.program.terms.line(kept) != self.line {
+            self.program.terms.set_line(kept, None);
+        }
+    }
+
+    fn located(&mut self, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
         let expr = match self.program.expr(id) {
             Expr::Atom(a) => return locals[a.0.index()],
             value @ Expr::Static(..) => value,
@@ -650,6 +669,7 @@ impl Rewrite<'_> {
         if let Some(&(value, wrote)) = self.shapes.get(&shape)
             && self.stands(value, wrote, scope)
         {
+            self.written_for_both(wrote);
             return value;
         }
         let value = self.push(expr, scope);
@@ -722,7 +742,11 @@ impl Rewrite<'_> {
 
     fn shared_call(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
-        self.shared(&self.sharing(called, args)?, scope).map(Done)
+        let call = self.sharing(called, args)?;
+        let shared = self.shared(&call, scope)?;
+        let &(_, wrote) = self.calls.get(&call)?;
+        self.written_for_both(wrote);
+        Some(Done(shared))
     }
 
     fn evaluated_call(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
@@ -1492,7 +1516,7 @@ impl Rewrite<'_> {
     }
 
     fn push(&mut self, expr: Expr, scope: &mut Scope) -> Atom {
-        let id = self.program.terms.push(expr);
+        let id = self.program.terms.push_at(expr, self.line);
         scope.bindings.push(id);
         let value = Atom(Local::at(scope.level));
         self.written.truncate(scope.level);
