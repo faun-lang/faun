@@ -1,0 +1,148 @@
+use super::test_support::returned;
+use super::{Binary, Class, Op, Program, Relation, ValueId, unroll::unroll, validate};
+
+/// What a loop summing squares is like.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sum {
+    /// The program knows how many rounds it takes.
+    Counted,
+    /// It asks a function how many.
+    Asked,
+    /// It knows, and each round holds a loop of its own.
+    Nested,
+}
+
+/// One round of a loop adding the squares of the indexes below `rounds`.
+fn squares(b: &mut super::Builder, state: &[ValueId], rounds: ValueId, nested: bool) {
+    let [index, sum] = [state[0], state[1]];
+    let done = b.compare(Relation::Equal, index, rounds);
+    b.if_(
+        done,
+        &[],
+        |b| b.break_(&[sum]),
+        |b| {
+            let square = b.binary(Binary::Mul, index, index);
+            let square = if nested {
+                b.loop_(&[square], &[Class::Word], |b, state| b.break_(&[state[0]]))[0]
+            } else {
+                square
+            };
+            let sum = b.binary(Binary::Add, sum, square);
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, index, one);
+            b.continue_(&[next, sum]);
+        },
+    );
+}
+
+/// The sum of the squares below `rounds`.
+fn summing(rounds: u64, sum: Sum) -> Program {
+    let (mut p, main) = Program::new("main");
+    let asked = p.declare("asked", &[], &[Class::Word]);
+    p.define(asked, |b, _| {
+        let rounds = b.constant(Class::Word, rounds);
+        b.ret(&[rounds]);
+    });
+    p.define(main, |b, _| {
+        let rounds = if sum == Sum::Asked {
+            b.call_one(asked, &[])
+        } else {
+            b.constant(Class::Word, rounds)
+        };
+        let zero = b.constant(Class::Word, 0);
+        let start = b.call_one(asked, &[]);
+        let answer = b.loop_(&[zero, start], &[Class::Word], |b, state| {
+            squares(b, state, rounds, sum == Sum::Nested);
+        });
+        b.ret(&answer);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+fn count(p: &Program, expected: impl Fn(&Op) -> bool) -> usize {
+    let body = p.function(p.entry()).body().unwrap();
+    p.every(body).filter(|op| expected(op)).count()
+}
+
+const fn is_loop(op: &Op) -> bool {
+    matches!(op, Op::Loop { .. })
+}
+
+const fn is_product(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Binary {
+            op: Binary::Mul,
+            ..
+        }
+    )
+}
+
+#[test]
+fn writes_out_a_loop_of_a_few_known_rounds() {
+    let p = summing(5, Sum::Counted);
+    let written = unroll(&p).expect("five rounds counted in constants");
+    validate(&written).unwrap();
+    assert_eq!(count(&written, is_loop), 0);
+    assert_eq!(count(&written, is_product), 5);
+    assert_eq!(count(&written, |op| matches!(op, Op::If { .. })), 0);
+    assert_eq!(returned(&written, written.entry()), returned(&p, p.entry()));
+}
+
+#[test]
+fn keeps_a_loop_whose_rounds_it_cannot_count() {
+    assert!(unroll(&summing(5, Sum::Asked)).is_none());
+}
+
+#[test]
+fn keeps_a_loop_of_many_rounds() {
+    assert!(unroll(&summing(8, Sum::Counted)).is_some());
+    assert!(unroll(&summing(9, Sum::Counted)).is_none());
+}
+
+#[test]
+fn keeps_a_loop_holding_another() {
+    let written = unroll(&summing(5, Sum::Nested)).expect("the inner loop, of one round");
+    validate(&written).unwrap();
+    assert_eq!(count(&written, is_loop), 1);
+    assert_eq!(count(&written, is_product), 1);
+}
+
+/// A small machine's code is counted in bytes, so its loops stay.
+#[test]
+fn keeps_loops_for_a_small_word() {
+    let p = summing(5, Sum::Counted);
+    assert_eq!(count(&super::optimize_lowered(&p, 16), is_loop), 1);
+    assert_eq!(count(&super::optimize_lowered(&p, 64), is_loop), 0);
+}
+
+/// Room for what a loop adds to a list is found once for the loop.
+#[test]
+fn keeps_a_loop_adding_to_a_list() {
+    use super::BufferSlice;
+    use super::test_support::BUFFERS;
+    let (mut p, main) = super::test_support::program("main");
+    p.define(main, |b, _| {
+        let shape = b.shape(&[Class::Word]);
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let [zero, one, three] = [0, 1, 3].map(|value| b.constant(Class::Word, value));
+        let length = b.loop_(&[empty, zero, zero], &[Class::Word], |b, state| {
+            let done = b.compare(Relation::Equal, state[2], three);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[state[2]]),
+                |b| {
+                    let list = BufferSlice::new(state[0], state[1], state[2]);
+                    let [buffer, start] = b.buffer_append(list, shape, &[state[2]]);
+                    let length = b.binary(Binary::Add, state[2], one);
+                    b.continue_(&[buffer, start, length]);
+                },
+            );
+        });
+        b.ret(&length);
+    });
+    validate(&p).unwrap();
+    assert!(unroll(&p).is_none());
+}

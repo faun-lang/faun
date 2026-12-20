@@ -1795,10 +1795,15 @@ fn a_positive_difference_keeps_its_bounded_subtraction() {
         high: Some(16),
     });
     let (mut p, main) = test_support::program("main");
+    let sides = p.declare("sides", &[], &[Class::Word; 2]);
+    p.define(sides, |b, _| {
+        let left = b.constant(Class::Word, 1016);
+        let right = b.constant(Class::Word, 1000);
+        b.ret(&[left, right]);
+    });
     p.define(main, |b, _| {
-        let left = opaque(b, 1016);
-        let right = opaque(b, 1000);
-        let result = b.binary_at(class, Binary::Monus, left, right);
+        let sides = b.call(sides, &[]);
+        let result = b.binary_at(class, Binary::Monus, sides[0], sides[1]);
         let result = b.convert(Class::Word, result);
         b.ret(&[result]);
     });
