@@ -18,6 +18,10 @@ use super::{Program, Watch, common, prune, simplify};
 /// The most times branches are threaded through what decides them.
 const THREADS: usize = 4;
 
+/// The narrowest word of a machine whose loops of a few known rounds are
+/// written out.
+const UNROLLING_WORD: u16 = 32;
+
 /// Rewrite a validated program: simplify lowering's shapes, share repeated
 /// scalar calculations within each region, then drop what nothing reads.
 ///
@@ -60,6 +64,13 @@ pub(crate) fn optimize_lowering(
     });
     let fronted = super::fronts::fronts(program, word, sequence_limit);
     watch("fronts", &fronted);
+    // Rounds written out cost their size, which a small machine cannot
+    // spare.
+    let unrolled = word
+        .filter(|&word_bits| word_bits >= UNROLLING_WORD)
+        .and_then(|_| super::unroll::unroll(&fronted));
+    let fronted = unrolled.map_or(fronted, std::borrow::Cow::Owned);
+    watch("unroll", &fronted);
     let simplified = simplify::simplify(&fronted, optimization);
     watch("simplify", &simplified);
     let simplified = steady_words(simplified, word, &mut *watch);
