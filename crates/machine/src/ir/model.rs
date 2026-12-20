@@ -178,6 +178,9 @@ impl std::fmt::Debug for Class {
 }
 
 impl Class {
+    /// A number known to be zero.
+    pub const ZERO: Self = Self::fixed(0);
+
     #[must_use]
     pub const fn fixed(bits: u16) -> Self {
         Self::Bounded(Bounds {
@@ -552,7 +555,9 @@ pub enum Op {
         shape: ShapeId,
     },
     /// A fresh buffer of `count` copies of one element of scalars: the
-    /// count, then the element's fields.
+    /// count, then the element's fields. An element that is one natural may
+    /// be given as [`Class::ZERO`]: zero is held as the zero word, which
+    /// counts no claims.
     BufferRepeat {
         operands: Range,
         shape: ShapeId,

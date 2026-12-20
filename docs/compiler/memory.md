@@ -131,6 +131,11 @@ chosen:
   values. So a match that knows the tag, as `?` does on a `Result` a call
   returned, releases nothing for the other constructors' slots. A slot is
   known to hold one when every return reaching it does, under that tag.
+- A value repeated onto an empty list, as `List.repeat` does, is one buffer
+  and one fill where the element is one byte, or is zero. A natural that is
+  zero is the zero word and counts no claims, so `List.repeat(0, n)` of
+  naturals is filled too, with every slot counted as holding a claim from
+  the start, as after that many pushes. Any other natural is pushed.
 
 When the last claim on an object is released, the claims of its fields are
 released and its block returns to the heap. A release walks only the kinds
