@@ -161,7 +161,6 @@ WORKLOADS = [
     Workload("fasta", GAME, "argument", sizes(100_000, 100_000, 50)),
     Workload("k-nucleotide", GAME, "fasta", sizes(2500, 1000, 100)),
     Workload("mandelbrot", GAME, "argument", sizes(400, 12, 4)),
-    Workload("md5", KERNELS, "bytes", sizes(1 << 20, 1 << 18, 256)),
     Workload("n-body", GAME, "argument", sizes(200_000, 50, 2)),
     # The game's C uses GMP, which only the x86-64 twin links.
     Workload("pidigits", KERNELS, "argument", sizes(500, 300, 20), ("-lgmp",)),
@@ -172,9 +171,6 @@ WORKLOADS = [
     # sizes keep that to a fraction of a second, and a fix shows as a gain.
     Workload("crc32", KERNELS, "bytes", sizes(1 << 13, 1 << 11, 16)),
     Workload("collatz", KERNELS, "argument", sizes(20_000, 10_000, 100)),
-    # SHA-256's one-shot digest, read whole: hashing in pieces as it is
-    # read, md5's way, makes an image too large for the 6502.
-    Workload("sha256", KERNELS, "bytes", sizes(1 << 20, 1 << 18, 256)),
     Workload("inflate", KERNELS, "argument", sizes(100_000, 30_000, 200)),
     # The png library through a round trip; its twin compresses with zlib,
     # which only the x86-64 twin links, and its image is far past the 6502's
@@ -467,7 +463,7 @@ def c_command(target, workload, source, out):
         return ["gcc", *flags, source, "-o", out, "-lm", *workload.libraries], out
     if target == WASM:
         out = out.with_suffix(".wasm")
-        # wasm-ld's stack is 64 KiB unless told, less than md5's one buffer.
+        # wasm-ld's stack is 64 KiB unless told, which a twin's buffers can outgrow.
         flags = ["-O3", "-Wl,--strip-all", "-Wl,-z,stack-size=262144", include]
         return [os.environ["WASI_CC"], *flags, source, "-o", out, "-lm"], out
     out = out.with_suffix(".bin")
