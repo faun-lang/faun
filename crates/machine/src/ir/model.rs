@@ -200,6 +200,14 @@ impl Class {
         }
     }
 
+    /// Every number as wide as this class's: what two calculations of one
+    /// number are both held as, whatever range each was given.
+    #[must_use]
+    pub fn whole_width(self) -> Self {
+        self.width()
+            .map_or_else(|| self.down_to_zero(), Self::fixed)
+    }
+
     #[must_use]
     pub const fn facts(self) -> Option<Bounds> {
         match self {

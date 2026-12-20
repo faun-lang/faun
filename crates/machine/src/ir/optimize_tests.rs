@@ -2438,6 +2438,39 @@ fn products_share_across_lower_bounds_but_keep_different_widths() {
     }
 }
 
+/// A term lowered again for a sum is given the sum's range, as `i + n` is
+/// for `i + n + 1`: the same sum, held in as many bits.
+#[test]
+fn sums_share_across_ranges_of_one_width_but_keep_different_widths() {
+    for (high, expected) in [(200, 2), (65535, 3)] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let x = b.constant(Class::fixed(4), 3);
+            let y = b.constant(Class::fixed(4), 5);
+            let first = b.binary_at(Class::fixed(8), Binary::Add, x, y);
+            let range = Class::Bounded(Bounds {
+                low: 2,
+                high: Some(high),
+            });
+            let second = b.binary_at(range, Binary::Add, x, y);
+            let sum = b.binary_at(Class::Word, Binary::Add, first, second);
+            b.ret(&[sum]);
+        });
+        let shared = super::common::common(p);
+        assert_eq!(returns(&shared), BigUint::from(16u8));
+        assert_eq!(
+            count(&shared, |op| matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Add,
+                    ..
+                }
+            )),
+            expected
+        );
+    }
+}
+
 #[test]
 fn cancels_matching_offsets_only_when_both_sums_fit() {
     for (left, right, adds) in [(128, 128, 0), (128, 127, 2), (129, 129, 2)] {

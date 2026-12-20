@@ -868,7 +868,7 @@ const DIVIDED: &str = "'a' + U8.wrap((seed * 31 + at * 17) % 26)";
 #[test]
 fn term_of_a_wide_sum_is_held_at_its_own_width() {
     let emitted = spelled(Stage::Claims, DIVIDED);
-    assert!(emitted.count(Pattern::Bounded(Binary::Mul, 187)) > 0);
+    assert!(emitted.count(Pattern::Bounded(Binary::Mul, 170)) > 0);
 }
 
 /// A loop whose letters are remainders of two words, divided a word at a
