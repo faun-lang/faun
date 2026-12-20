@@ -342,6 +342,61 @@ impl<'a> Lowering<'a> {
         Some(folded)
     }
 
+    /// Where the load that wrote `operand` for this reader alone read it,
+    /// once the reader is to read the memory itself.
+    fn fold_float_load(&mut self, operand: Operand, bits: u16) -> Option<(Address, i32)> {
+        let definition = self.selected.instructions[self.code.uses.definition(operand.value)?];
+        if definition.opcode != Opcode::Load || self.code.uses.reads(operand.value) != 1 {
+            return None;
+        }
+        self.out.asm.fold_float_load(operand.reg, bits)
+    }
+
+    /// A scalar operation, which reads from memory an operand a load wrote
+    /// for it alone. A sum or a product may read either operand so, where
+    /// its result is `untied` or already takes the other's register.
+    fn float(
+        &mut self,
+        float: barb::float::Float,
+        untied: bool,
+        dst: Reg,
+        left: Operand,
+        right: Option<Operand>,
+    ) {
+        use barb::float::Operation;
+        let bits = float.format.bits();
+        let Some(right) = right else {
+            let folded = (float.operation == Operation::Sqrt)
+                .then(|| self.fold_float_load(left, bits))
+                .flatten();
+            match folded {
+                Some((address, displacement)) => {
+                    self.out
+                        .asm
+                        .float_load(float, dst, dst, address, displacement);
+                }
+                None => self.out.asm.float(float, dst, left.reg, None),
+            }
+            return;
+        };
+        let commutes = matches!(float.operation, Operation::Add | Operation::Mul);
+        let binary = commutes || matches!(float.operation, Operation::Sub | Operation::Div);
+        if binary && let Some((address, displacement)) = self.fold_float_load(right, bits) {
+            self.out
+                .asm
+                .float_load(float, dst, left.reg, address, displacement);
+        } else if commutes
+            && (untied || dst == right.reg)
+            && let Some((address, displacement)) = self.fold_float_load(left, bits)
+        {
+            self.out
+                .asm
+                .float_load(float, dst, right.reg, address, displacement);
+        } else {
+            self.out.asm.float(float, dst, left.reg, Some(right.reg));
+        }
+    }
+
     fn is_only_zero(&self, value: VReg) -> bool {
         self.constant(value) == Some(0) && self.code.uses.operand_reads(value) == 1
     }
@@ -806,27 +861,32 @@ impl<'a> Lowering<'a> {
                 }
             }
             (Opcode::Float | Opcode::Target(Extra::FloatBinary), Immediate::Float(float)) => {
+                let operands = &self.selected.operands[inst.operands.range()];
+                let left = Operand {
+                    value: operands[0],
+                    reg: reg(0)?,
+                };
                 let right = if float.operation.arity() >= 2 {
-                    Some(reg(1)?)
+                    Some(Operand {
+                        value: operands[1],
+                        reg: reg(1)?,
+                    })
                 } else {
                     None
                 };
                 let folded = match right {
                     Some(right) if float.operation.arity() == 2 && !float.operation.is_fused() => {
-                        self.fold_float_constant(
-                            self.selected.operands[inst.operands.range()][1],
-                            right,
-                        )
+                        self.fold_float_constant(right.value, right.reg)
                     }
                     _ => None,
                 };
-                match folded {
-                    Some(value) => {
-                        self.out
-                            .asm
-                            .float_with_constant(float, result()?, reg(0)?, value);
-                    }
-                    None => self.out.asm.float(float, result()?, reg(0)?, right),
+                if let Some(value) = folded {
+                    self.out
+                        .asm
+                        .float_with_constant(float, result()?, left.reg, value);
+                } else {
+                    let untied = inst.opcode == Opcode::Target(Extra::FloatBinary);
+                    self.float(float, untied, result()?, left, right);
                 }
             }
             (Opcode::Truncate, Immediate::Bits(bits)) => {
@@ -850,12 +910,19 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::Equal | Opcode::Below | Opcode::FloatNotAbove, Immediate::Bits(bits)) => {
                 let condition = if inst.opcode == Opcode::FloatNotAbove {
-                    match self.fold_float_constant(
-                        self.selected.operands[inst.operands.range()][1],
-                        reg(1)?,
-                    ) {
-                        Some(value) => self.out.asm.float_compare_constant(reg(0)?, value, bits),
-                        None => self.out.asm.float_compare(reg(0)?, reg(1)?, bits),
+                    let right = Operand {
+                        value: self.selected.operands[inst.operands.range()][1],
+                        reg: reg(1)?,
+                    };
+                    if let Some(value) = self.fold_float_constant(right.value, right.reg) {
+                        self.out.asm.float_compare_constant(reg(0)?, value, bits);
+                    } else if let Some((address, displacement)) = self.fold_float_load(right, bits)
+                    {
+                        self.out
+                            .asm
+                            .float_compare_load(reg(0)?, address, displacement, bits);
+                    } else {
+                        self.out.asm.float_compare(reg(0)?, right.reg, bits);
                     }
                     Condition::NotAbove
                 } else {
