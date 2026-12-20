@@ -13,6 +13,7 @@ mod equality;
 mod float_order;
 mod frame_calls;
 mod fused;
+mod joined_reads;
 mod mappings;
 mod peels;
 mod placement;

@@ -189,7 +189,11 @@ impl<'a> Checker<'a> {
             let arity = clauses.first().map_or(0, |clause| clause.patterns.len());
             parameter_counts::check(function, self.symbols)?;
             let ty = if let Some(signature) = self.env.partial.get(name).cloned() {
-                self.signed_type(&signature, &mut HashMap::default())
+                let ty = self.signed_type(&signature, &mut HashMap::default());
+                // Each `*` is the caller's, as in a signature without `_`.
+                let (ty, rests) = self.env.infer.rigid_rests(ty);
+                self.work.partial_rests.extend(rests);
+                ty
             } else {
                 let parameters = (0..arity).map(|_| self.env.infer.fresh()).collect();
                 let arrow = Arrow::of_name(self.symbols.text(*name));
@@ -323,9 +327,17 @@ impl<'a> Checker<'a> {
         mut bounds: HashMap<Symbol, Vec<Bound>>,
         fixed: &HashSet<u32>,
     ) {
+        let rests: HashMap<u32, Ty> = std::mem::take(&mut self.work.partial_rests)
+            .into_iter()
+            .map(|rest| (rest, self.env.infer.fresh()))
+            .collect();
         for function in functions {
             let name = function.name;
             let ty = self.env.infer.resolve(monotypes[&name]);
+            let ty = super::unify::replaced(ty, &|leaf| match leaf.view() {
+                View::Rigid(rest) => rests.get(&rest).copied(),
+                _ => None,
+            });
             if self.work.held.contains(&name)
                 && let View::Function(_, result) = ty.view()
             {
@@ -356,49 +368,51 @@ impl<'a> Checker<'a> {
         let scheme = self.env.values[name].clone();
         let module = function.module;
         parameter_counts::check(function, self.symbols)?;
+        let super::unify::Instantiation {
+            ty: opened,
+            replacements: rigid,
+        } = self.env.infer.skolemize(&scheme);
+        // The body answers the closed rows it writes, and specialization
+        // gives each value it returns in the rows its caller chose.
+        let ty = closed_result(opened);
+        let opened = (ty != opened).then_some(opened);
+        // Check each clause with the signature's rigid variables and written
+        // bounds.
+        self.work.current = self
+            .env
+            .bounds
+            .get(name)
+            .map(|bounds| {
+                bounds
+                    .iter()
+                    .map(|bound| bound.substituted(&rigid))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.names.variables = self
+            .env
+            .variable_names
+            .get(name)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|(spelled, variable)| rigid.get(variable).map(|ty| (*spelled, *ty)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.work.signature = function.signature.as_ref();
+        self.work.block = function.owner;
         for clause in &function.clauses {
             let marks = self.marks();
-            let super::unify::Instantiation {
-                ty,
-                replacements: rigid,
-            } = self.env.infer.skolemize(&scheme);
-            // Check the body with the signature's rigid variables and
-            // written bounds.
-            self.work.current = self
-                .env
-                .bounds
-                .get(name)
-                .map(|bounds| {
-                    bounds
-                        .iter()
-                        .map(|bound| bound.substituted(&rigid))
-                        .collect()
-                })
-                .unwrap_or_default();
-            self.names.variables = self
-                .env
-                .variable_names
-                .get(name)
-                .map(|names| {
-                    names
-                        .iter()
-                        .filter_map(|(spelled, variable)| {
-                            rigid.get(variable).map(|ty| (*spelled, *ty))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            self.work.signature = function.signature.as_ref();
-            self.work.block = function.owner;
-            let checked = self.check_clause(module, clause, &ty, None);
-            self.work.signature = None;
-            self.work.block = None;
-            checked?;
+            self.work.opened = opened;
+            self.check_clause(module, clause, &ty, None)?;
             self.finish_pending(marks, Finish::Signed)?;
-            self.work.current.clear();
-            self.names.variables.clear();
             self.work.causes.clear();
         }
+        self.work.signature = None;
+        self.work.block = None;
+        self.work.current.clear();
+        self.names.variables.clear();
         Ok(())
     }
 
@@ -415,12 +429,6 @@ impl<'a> Checker<'a> {
         self.work.checked.expressions = self
             .work
             .expression_types
-            .iter()
-            .map(|typed| (typed.site, self.env.infer.resolve(typed.ty)))
-            .collect();
-        self.work.checked.widenings = self
-            .work
-            .widenings
             .iter()
             .map(|typed| (typed.site, self.env.infer.resolve(typed.ty)))
             .collect();
@@ -506,5 +514,39 @@ impl<'a> Checker<'a> {
                 .collect(),
             ty: self.env.infer.resolve(scheme.ty),
         }
+    }
+}
+
+/// `ty` with each row its result gives a caller closed, as written.
+fn closed_result(ty: Ty) -> Ty {
+    fn close(ty: Ty) -> Ty {
+        if !ty.has_variables() {
+            return ty;
+        }
+        let all = |types: &[Ty]| -> Vec<Ty> { types.iter().map(|ty| close(*ty)).collect() };
+        match ty.view() {
+            View::Var(_) | View::Rigid(_) | View::Function(..) => ty,
+            View::Named(name, arguments) => Ty::named(name, all(arguments)),
+            View::Variants(tags, tail) => Ty::variants(
+                tags.iter()
+                    .map(|(name, fields)| (*name, all(fields)))
+                    .collect(),
+                tail.filter(|tail| !matches!(tail.view(), View::Rigid(_))),
+            ),
+            View::Record(fields, tail) => Ty::record(
+                fields
+                    .iter()
+                    .map(|(name, ty)| (*name, close(*ty)))
+                    .collect(),
+                tail,
+            ),
+            View::Tuple(members) => Ty::tuple(all(members)),
+        }
+    }
+    match ty.view() {
+        View::Function(parameters, result) => {
+            Ty::function(parameters.to_vec(), ty.arrow(), close(result))
+        }
+        _ => close(ty),
     }
 }

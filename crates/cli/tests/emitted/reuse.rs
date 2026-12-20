@@ -835,3 +835,63 @@ fn updated_element_of_a_shared_list_claims_its_fields_in_the_copy() {
     ));
     assert_eq!(cost.printed(), "20044 44");
 }
+
+/// Piles of disks held in a list, as towers holds them, and `rounds`,
+/// which moves the top disk of one pile to the other and back once a
+/// step, so each pile is pushed onto where a disk was just taken. Each
+/// move is made on what a call returns, as in towers, so nothing knows
+/// before the program runs that the list is held once.
+const PILES: &str = "
+    Pile : [Bottom, Disk(Nat, Pile)]
+
+    total : Pile -> Nat
+    total(Bottom) -> 0
+    total(Disk(size, rest)) -> size + total(rest)
+
+    moved : (List(Pile), Nat, Nat) -> List(Pile)
+    moved(piles, from, to) -> (
+      (top, piles) = piles.replace(from, Bottom)
+      top is Disk(size, rest) else return piles
+      (under, piles) = piles.replace(to, Bottom)
+      piles.set(from, rest).set(to, Disk(size, under))
+    )
+
+    rounds : (List(Pile), Nat) -> List(Pile)
+    rounds(piles, 0) -> piles
+    rounds(piles, left) -> moved(rounds(piles, left - 1), left % 2, 1 - left % 2)
+";
+
+fn piles_cost(sizes: &str) -> StepCost {
+    StepCost::of(&format!(
+        "{PILES}
+        app : {{stdin: List(U8), *}} -> Str
+        app(input) -> (
+          steps = input.stdin.len()
+          # Too large a bound for a word, so each size is any natural.
+          n = steps * steps * steps
+          piles = rounds({sizes}, steps)
+          piles.fold(0, |sum, pile| sum + total(pile)).inspect()
+        )
+        "
+    ))
+}
+
+/// A disk pushed onto a pile nothing else holds, where a disk was just
+/// taken, is written in front of it without walking the slot: it held a
+/// size small enough to hold no claim, so nothing is given up.
+#[test]
+fn small_naturals_are_pushed_where_they_lie() {
+    let cost = piles_cost("[Disk(n, Disk(n + 1, Bottom)), Disk(n + 2, Bottom)]");
+    assert_eq!(cost.printed(), "24000003");
+    assert!(cost.calls_to("seq.reserve") > 0, "{cost:?}");
+    assert_eq!(cost.calls_to("seq.stale"), 0, "{cost:?}");
+}
+
+/// A size too large for a word lies in its own block, so a slot that held
+/// one is walked and given up, and every size is still there.
+#[test]
+fn large_naturals_are_given_up_where_pushed_over() {
+    let large = "Disk(n + 36893488147419103232, Disk(n + 1, Bottom))";
+    let cost = piles_cost(&format!("[{large}, Disk(n + 2, Bottom)]"));
+    assert_eq!(cost.printed(), "36893488147443103235");
+}

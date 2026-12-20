@@ -125,7 +125,7 @@ impl Reading<'_> {
     }
 
     fn clipped(&self, length: ValueId, limit: ValueId) -> bool {
-        if length == limit {
+        if self.held(length) == self.held(limit) {
             return true;
         }
         let Some(Op::If {
@@ -145,7 +145,22 @@ impl Reading<'_> {
             return false;
         };
         let yields = |region, value| self.source.yielded(region) == Some(&[value][..]);
-        (limit == left || limit == right) && yields(then_region, left) && yields(else_region, right)
+        let limit = self.held(limit);
+        (limit == self.held(left) || limit == self.held(right))
+            && yields(then_region, left)
+            && yields(else_region, right)
+    }
+
+    /// The value `value` holds unchanged: what a conversion proved to fit
+    /// its range converts, as a list's length held at its proved bound.
+    /// A conversion without that proof may mask, so it is a value apart.
+    fn held(&self, mut value: ValueId) -> ValueId {
+        while self.source.fitted.contains(&value)
+            && let Some(Op::Convert { value: from }) = self.definitions.op(value)
+        {
+            value = from;
+        }
+        value
     }
 }
 

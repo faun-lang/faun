@@ -158,7 +158,7 @@ impl Header {
             64 => vec![(32, 16), (16, 16)],
             32 => vec![(16, 8), (8, 8)],
             _ => {
-                let tag_bits = u16::try_from(u64::BITS - greatest_tag.leading_zeros())
+                let tag_bits = u16::try_from(greatest_tag.bit_width())
                     .expect("at most 64")
                     .clamp(1, 8);
                 vec![(8, tag_bits)]
@@ -602,7 +602,7 @@ const fn address_bits(word_bits: u16) -> u16 {
 
 /// How many bits hold every number up to `most`.
 fn bits(most: u64) -> u16 {
-    u16::try_from(u64::BITS - most.leading_zeros()).expect("at most 64")
+    u16::try_from(most.bit_width()).expect("at most 64")
 }
 
 /// Word 0 of a cell that shares it.

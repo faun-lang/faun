@@ -60,7 +60,7 @@ impl<X: Copy + Eq, R: 'static> Draft<X, R> {
                 let operands = &self.operands[inst.operands.range()];
                 match inst.opcode {
                     Opcode::Float => floats.extend_marked(operands.iter().chain(&inst.result)),
-                    Opcode::FloatNotAbove => floats.extend_marked(operands),
+                    Opcode::FloatNotAbove | Opcode::Truncate => floats.extend_marked(operands),
                     _ => {}
                 }
             }

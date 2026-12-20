@@ -203,7 +203,7 @@ impl OwnedConstant {
 
 /// How many bytes `value` is written in.
 fn number_len(value: u64) -> usize {
-    usize::try_from((u64::BITS - value.leading_zeros()).div_ceil(7).max(1)).expect("ten at most")
+    usize::try_from(value.bit_width().div_ceil(7).max(1)).expect("ten at most")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

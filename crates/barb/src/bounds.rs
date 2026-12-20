@@ -260,7 +260,7 @@ impl Bounds {
         // A `u64` needs at most sixty-four bits, so the count is one a
         // `u16` holds however big the number is.
         let high = self.high?;
-        u16::try_from(u64::BITS - high.leading_zeros()).ok()
+        u16::try_from(high.bit_width()).ok()
     }
 
     /// Whether this says less than `other` does, which is what says a walk

@@ -716,9 +716,11 @@ fn floats_parse_compute_and_print() {
          expect third.inspect() == \"0.33333334\"
          expect (-2.5).inspect() == \"-2.5\" & 2.5E2 == 250.0 & 1.0e-12.inspect() == \"1.0e-12\"
          expect F64.from_str(\"0.1\") == Ok(0.1) & F32.from_str(\"1e\") == Err(Malformed)
-         expect F32.sqrt(2.0).to_bits() == 0x3fb504f3 & F32.nan == F32.nan",
+         expect F32.sqrt(2.0).to_bits() == 0x3fb504f3 & F32.nan == F32.nan
+         expect 1e-4 == 0.0001 & 2E10 == 20000000000.0 & F32.mul(1e+2, 1.0) == 100.0
+         expect Ok(1e-4) == F64.from_str(\"1e-4\") & Ok(2e10) == F32.from_str(\"2e10\")",
     );
-    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(6));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(8));
 }
 
 #[test]

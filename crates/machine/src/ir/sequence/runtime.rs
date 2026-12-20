@@ -1,4 +1,4 @@
-use crate::ir::block::{Block, BlockKind, Native, Overlap, Placement, is_short};
+use crate::ir::block::{Block, BlockKind, Overlap, Placement, is_short};
 use crate::ir::natural::WordAccess;
 use crate::ir::{Class, DataId, Direction, Slot};
 
@@ -709,16 +709,14 @@ pub(super) enum Mover {
 
 impl Mover {
     pub(super) fn of(program: &mut Program, config: crate::ir::natural::Config) -> Self {
-        match config.blocks {
-            Native::Moves(Placement::Inline) => Self::Block,
-            Native::Moves(Placement::Shared) => Self::Shared {
+        match config.blocks.moves() {
+            Some(Placement::Inline) => Self::Block,
+            Some(Placement::Shared) => Self::Shared {
                 disjoint: define_block_move(program, "seq.move", Overlap::Disjoint),
                 downward: define_block_move(program, "seq.move_down", Overlap::Downward),
                 word_bits: config.word_bits,
             },
-            Native::Nothing => {
-                Self::Routine(define_move(program, config.word_bits, config.word_access))
-            }
+            None => Self::Routine(define_move(program, config.word_bits, config.word_access)),
         }
     }
 
@@ -881,6 +879,7 @@ pub(super) fn define_reserve(
     program: &mut Program,
     id: FunctionId,
     layout: ElementLayout<'_>,
+    word_bits: u16,
     grow: FunctionId,
 ) {
     program.define(id, |b, args| {
@@ -900,7 +899,12 @@ pub(super) fn define_reserve(
                 // sequence.
                 if let Some(walkers) = layout.walkers {
                     let slot = b.binary(Binary::Sub, start, one);
-                    Runtime::claim_slots(b, walkers, object, Span::new(slot, start), End::First);
+                    if naturals_only(layout.element) {
+                        claim_small_slot(b, walkers, layout.element, object, slot, word_bits);
+                    } else {
+                        let span = Span::new(slot, start);
+                        Runtime::claim_slots(b, walkers, object, span, End::First);
+                    }
                 }
                 b.yield_(&[object]);
             },
@@ -914,6 +918,85 @@ pub(super) fn define_reserve(
         );
         b.ret(&result);
     });
+}
+
+/// Whether every leaf of `element` holding a claim is a natural, of an
+/// element its buffer's family holds alone.
+fn naturals_only(element: Element<'_>) -> bool {
+    element.held.variant.is_none()
+        && element.claims().next().is_some()
+        && element
+            .claims()
+            .all(|((_, kind), _)| kind == super::super::packing::NATURAL)
+}
+
+/// Count `slot`, just before a sequence of `element`s whose every claim
+/// is a natural, as holding claims, giving up what it held, as
+/// [`Runtime::claim_slots`] does. A slot already counted that holds only
+/// naturals small enough to hold no claim has nothing to give up, and
+/// nearly every push onto a list popped before finds one so, so it is
+/// written without walking it.
+fn claim_small_slot(
+    b: &mut Builder<'_>,
+    walkers: Walkers,
+    element: Element<'_>,
+    object: ValueId,
+    slot: ValueId,
+    word_bits: u16,
+) {
+    let one = number(b, 1);
+    let beside = b.binary(Binary::Add, slot, one);
+    let low = b.load(Width::Word, object, Offset::Words(LOW));
+    let adjoining = b.compare(Relation::Equal, beside, low);
+    b.if_(
+        adjoining,
+        &[],
+        |b| {
+            b.store(Width::Word, object, Offset::Words(LOW), slot);
+            b.yield_(&[]);
+        },
+        |b| {
+            let high = b.load(Width::Word, object, Offset::Words(HIGH));
+            let past = b.binary(Binary::Sub, slot, low);
+            let counted = b.binary(Binary::Sub, high, low);
+            let within = b.compare(Relation::Less, past, counted);
+            let small = b.both(within, |b| {
+                immediate_at(b, element, object, slot, word_bits)
+            });
+            b.if_(
+                small,
+                &[],
+                |b| b.yield_(&[]),
+                |b| {
+                    b.call(walkers.stale, &[object, slot, beside]);
+                    b.yield_(&[]);
+                },
+            );
+            b.yield_(&[]);
+        },
+    );
+}
+
+/// Whether every natural `slot` of `object` holds is immediate.
+fn immediate_at(
+    b: &mut Builder<'_>,
+    element: Element<'_>,
+    object: ValueId,
+    slot: ValueId,
+    word_bits: u16,
+) -> ValueId {
+    let place = element.address(b, object, slot, word_bits);
+    let mut immediate = number(b, 1);
+    for ((offset, _), _) in element.claims() {
+        let bytes = number(b, offset);
+        let leaf = byte_offset(b, place, bytes);
+        let value = b.load(Width::Word, leaf, Offset::Words(0));
+        let tag = b.convert(Class::fixed(1), value);
+        let zero = number(b, 0);
+        let clear = b.compare(Relation::Equal, tag, zero);
+        immediate = b.both(immediate, |_| clear);
+    }
+    immediate
 }
 
 pub(super) fn define_copies(program: &mut Program, runtime: Runtime, reversed: &[u64]) -> Copies {

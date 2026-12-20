@@ -75,8 +75,8 @@ impl Unexpected<'_> {
         match token.kind {
             Kind::Error => self.unreadable(token),
             Kind::MissingExponentDigits => {
-                SyntaxError::new(token.span(), "this decimal needs digits after its `e`")
-                    .help("write the exponent: `1.0e2`")
+                SyntaxError::new(token.span(), "this numeral needs digits after its `e`")
+                    .help("write the exponent: `1e2`")
             }
             Kind::Nested => nested(token.span(), token.text(self.source)),
             Kind::Bar if self.expects("an expression") => self.misplaced_lambda(token),
@@ -390,7 +390,7 @@ fn unreadable_numeral(span: Span, text: &str) -> SyntaxError {
         _ => 10,
     };
     let (prefix, digits) = text.split_at(if radix == 10 { 0 } else { 2 });
-    let mut may_have_exponent = digits.contains('.');
+    let mut may_have_exponent = true;
     let is_wrong = |c: &char| match c {
         '.' | '+' | '-' => false,
         'e' | 'E' if radix == 10 && may_have_exponent => {
@@ -408,21 +408,7 @@ fn unreadable_numeral(span: Span, text: &str) -> SyntaxError {
     if digits.contains('_') && plain.chars().all(|c| c.is_digit(radix)) {
         return error.help(format!("write the digits together: `{prefix}{plain}`"));
     }
-    match digits.split_once(['e', 'E']) {
-        Some((whole, exponent))
-            if radix == 10
-                && whole.bytes().all(|byte| byte.is_ascii_digit())
-                && exponent.bytes().all(|byte| byte.is_ascii_digit()) =>
-        {
-            let exponent = if exponent.is_empty() { "…" } else { exponent };
-            error.help(format!(
-                "write a decimal with a `.` before its exponent: `{whole}.0e{exponent}`"
-            ))
-        }
-        _ => error.note(
-            "a numeral is written in base 10, in base 16 after `0x`, or in base 2 after `0b`",
-        ),
-    }
+    error.note("a numeral is written in base 10, in base 16 after `0x`, or in base 2 after `0b`")
 }
 
 fn index(offset: u32) -> usize {

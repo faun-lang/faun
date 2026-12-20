@@ -260,7 +260,7 @@ impl Parser<'_> {
         self.current.kind
     }
 
-    fn seek(&mut self, at: usize) {
+    const fn seek(&mut self, at: usize) {
         self.at = at;
         self.current = self.tokens[at];
     }

@@ -1,6 +1,6 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, Appended, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, sockaddr, dbg_hidden}
+export {Bytes, Chunk, Appended, Mode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, WatchError, Change.*, sockaddr, dbg_hidden}
 
 
 # What a stream or a file moves.
@@ -20,8 +20,28 @@ Appended = [More(Nat), End]
 # and write it as it is; and to read and write it, made if it is not there.
 Mode : [Read, Overwrite, Append, CreateNew, Edit, Load]
 
-# What opening a name can meet.
-OpenError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, Escapes, NoSpace, Unsupported, Other(Nat)]
+# What a directory lists: an entry's name, and what kind of thing it is.
+Entry = {name: Str, kind: Kind}
+
+# What a name in a directory is: a regular file, a directory, a symbolic
+# link, or anything else, such as a device, a pipe or a socket.
+Kind = [Regular, Folder, Link, Special]
+
+# What inspecting a name in a directory returns: its kind, and how many
+# bytes it holds. A link holds the bytes of the name it leads to.
+Info = {kind: Kind, size: Nat}
+
+# What opening a name can meet. A name a directory opens is one part,
+# with no `/`, and is not `.` or `..`, or it is `Malformed`.
+OpenError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, Escapes, Malformed, NoSpace, Unsupported, Other(Nat)]
+
+# What listing a directory can meet: the directory or an entry removed or
+# not the program's to read, or a name that is not UTF-8.
+ListError = [NotFound, Denied, InvalidUtf8, Other(Nat)]
+
+# What inspecting a name in a directory can meet. The name is one part, as
+# for opening one, and `..` `Escapes`.
+InspectError = [NotFound, Denied, Escapes, Malformed, Other(Nat)]
 
 # What reading a stream can meet.
 ReadError = [IsADirectory, Other(Nat)]
@@ -38,7 +58,7 @@ EntropyError = [EntropyUnavailable]
 
 # Everything any of them can meet, for a program's own signatures, which
 # `?` joins each into.
-IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, BrokenPipe, NoSpace, Unsupported, Other(Nat)]
+IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Unsupported, Other(Nat)]
 
 # A moment on the monotonic clock: comparable with another of the same run,
 # and one less another is how long passed between them. It says nothing

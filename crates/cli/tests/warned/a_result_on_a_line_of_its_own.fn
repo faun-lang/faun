@@ -1,6 +1,7 @@
 import std.host {Host, WriteError}
 
-# Printing is exempt, as is a `dbg`, which gets its own warning.
+# Printing returns nothing, so its lines are not warned of. A `dbg` is
+# exempt, and gets its own warning.
 report! : (Host, List(U8)) => Result({}, WriteError)
 report!(host, bytes) -> (
   host.println!("writing")

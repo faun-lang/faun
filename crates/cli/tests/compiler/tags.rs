@@ -9,6 +9,7 @@
 //! `refused/`.
 
 use crate::support::Package;
+use faun_x86_64_linux::X86_64_LINUX;
 
 struct Program {
     name: &'static str,
@@ -373,28 +374,48 @@ const RUNNING: &[Program] = &[
         expected: 203,
     },
     Program {
-        name: "a result's alias with `*` is the row without it, closed for the body and joined by callers",
+        name: "an alias with `*` names a parameter's row, which takes tags a caller adds",
         source: "Size = [Small, Big(Nat), *]
 
-         starred : Nat -> Size
-         starred(n) -> if n < 10 then Small else Big(n)
-
-         plain : Nat -> [Small, Big(Nat)]
-         plain(n) -> if n < 10 then Small else Big(n)
-
-         pick : (Bool, Nat) -> [Small, Big(Nat), Neither]
-         pick(True, n) -> starred(n)
-         pick(False, 0) -> Neither
-         pick(False, n) -> plain(n)
-
-         code : [Small, Big(Nat), Neither] -> Nat
+         code : Size -> Nat
          code(Small) -> 1
          code(Big(n)) -> n
-         code(Neither) -> 7
+         code(_) -> 7
 
          main! : Host => []
-         main!(host) -> host.exit!(U8.wrap(code(pick(True, 3)) + code(pick(True, 20)) + code(pick(False, 0)) * 10 + code(pick(False, 30))))",
-        expected: 121,
+         main!(host) -> host.exit!(U8.wrap(code(Small) + code(Big(20)) + code(Neither) * 10))",
+        expected: 91,
+    },
+    Program {
+        name: "a result written `_` returns the row with `*` it was passed, with the caller's tags",
+        source: "kept : ([A, *], Nat) -> _
+         kept(x, _) -> x
+
+         code : [A, B, C] -> Nat
+         code(A) -> 1
+         code(B) -> 2
+         code(C) -> 3
+
+         main! : Host => []
+         main!(host) -> host.exit!(U8.wrap(code(kept(C, 0)) + code(kept(A, 0)) * 10))",
+        expected: 13,
+    },
+    Program {
+        name: "a `where` bound's result may write `*`, which the caller's method fills with its own tags",
+        source: "T : [T(Nat)].(
+           size : T -> [Small, Big]
+           size(T(n)) -> if n < 10 then Small else Big
+         )
+
+         small : a -> Nat where a.size : a -> [Small, *]
+         small(x) -> x.size() is (
+           Small then 1
+           _ then 0
+         )
+
+         main! : Host => []
+         main!(host) -> host.exit!(U8.wrap(small(T(3)) * 10 + small(T(30))))",
+        expected: 10,
     },
     Program {
         name: "a row with `*` inside other types, through an alias, and in a callback's answer, is each use's own",
@@ -539,7 +560,7 @@ const RUNNING: &[Program] = &[
     Program {
         name: "the rows a message prints of a failure and of a lone tag are written in signatures",
         source: "say! : Host => Result({}, [BrokenPipe, NoSpace, Other(Nat)])
-         say!(host) -> host.print!(\"\")
+         say!(host) -> host.stdout.write_all!([]).map_ok(|_| {})
 
          found : [NotFound, *] -> Nat
          found(NotFound) -> 3
@@ -568,4 +589,78 @@ fn programs_return_expected() {
         let package = Package::new(name, source);
         assert_eq!(package.run(), *expected, "{name}");
     }
+}
+
+/// How many functions named `name` the program lowers to, before Barb
+/// optimizes it.
+fn lowered(source: &str, name: &str) -> usize {
+    let package = Package::new("lowered", source);
+    let barb = crate::support::lower_to_barb(&package.entry(), &X86_64_LINUX).unwrap();
+    barb.functions()
+        .iter()
+        .filter(|function| barb.name(function.name) == name)
+        .count()
+}
+
+/// A signed definition's body answers the rows it writes, and its caller
+/// wants them with its own tags. A call, a tag or a branch the definition
+/// answers, and a callback's result passed on, is built in the caller's
+/// row, so nothing is rebuilt on the way out.
+#[test]
+fn a_returned_value_is_built_in_its_caller_s_row() {
+    let built = "
+        stop : Nat -> Result(Nat, [Stop])
+        stop(0) -> Err(Stop)
+        stop(n) -> Ok(n)
+
+        all : List(Nat) -> Result(List(Nat), [Stop])
+        all(values) -> values.try_map(|n| stop(n))
+
+        count : Nat -> Result(Nat, [Stop, Low])
+        count(0) -> Err(Low)
+        count(n) -> (
+          m = stop(n - 1)?
+          if m > 3 then count(m - 1) else Ok(all([m])?.len())
+        )
+
+        wider : Nat -> Result(Nat, [Stop, Low, High])
+        wider(n) -> if n > 9 then Err(High) else count(n)
+
+        main! : Host => []
+        main!(host) -> host.exit!(U8.wrap(wider(host.args!().len()) is (
+          Ok(n) then n
+          Err(High) then 1
+          Err(_) then 2
+        )))";
+    assert_eq!(lowered(built, "widen"), 0);
+}
+
+/// A value the body holds was built before its row was known, so it is
+/// rebuilt in the caller's row.
+#[test]
+fn a_held_value_is_rebuilt_in_its_caller_s_row() {
+    let held = "
+        stop : Nat -> [Stop, Go]
+        stop(0) -> Stop
+        stop(_) -> Go
+
+        held : Nat -> [Stop, Go]
+        held(n) -> (
+          value = stop(n)
+          value is (
+            Stop then Stop
+            Go then value
+          )
+        )
+
+        wider : Nat -> [Stop, Go, Other]
+        wider(n) -> if n > 9 then Other else held(n)
+
+        main! : Host => []
+        main!(host) -> host.exit!(wider(host.args!().len()) is (
+          Stop then 1
+          Go then 2
+          Other then 3
+        ))";
+    assert_eq!(lowered(held, "widen"), 1);
 }

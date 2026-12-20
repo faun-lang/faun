@@ -262,7 +262,7 @@ impl<'a> Types<'a> {
 
     fn concat(&mut self, parts: &[ValueId], result: ValueId, shape: ShapeId) {
         self.store(self.p.class(result), shape);
-        for part in parts.chunks_exact(3) {
+        for part in parts.as_chunks::<3>().0 {
             let class = self.p.class(part[0]);
             if class.is_buffer() {
                 self.store(class, shape);

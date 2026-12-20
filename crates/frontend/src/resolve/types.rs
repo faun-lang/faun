@@ -180,17 +180,40 @@ pub(super) fn resolve_signature(
     symbols: &mut Symbols,
 ) -> Result<h::SignatureDecl, PassError> {
     let parameters = &tree[signature.parameters];
-    // Inference can fill a `*` in a signature that leaves a hole.
-    let inferred = parameters
-        .iter()
-        .chain([&signature.result])
-        .any(|&ty| hole(tree, ty).is_some());
+    let is_alias = |name: &str| {
+        symbols
+            .find(name)
+            .and_then(|spelling| scope.names.types.get(&spelling))
+            .is_some_and(|binding| binding.alias)
+    };
+    let constraints =
+        tree[signature.constraints]
+            .iter()
+            .filter_map(|constraint| match constraint {
+                s::Constraint::Member {
+                    parameters, result, ..
+                } => Some((*parameters, *result)),
+                s::Constraint::Alias { .. } => None,
+            });
     let rest = parameters
         .iter()
-        .find_map(|&ty| returned_rest(tree, ty, Flow::In))
-        .or_else(|| returned_rest(tree, signature.result, Flow::Out));
-    if let Some(span) = rest.filter(|_| !inferred) {
-        return Err(error(module, span, ResolveError::ResultRest));
+        .find_map(|&ty| handed_out_rest(tree, source, &is_alias, ty, Flow::In))
+        .or_else(|| handed_out_rest(tree, source, &is_alias, signature.result, Flow::Out))
+        .or_else(|| {
+            // The caller supplies what a bound requires, as it does a callback.
+            constraints.into_iter().find_map(|(parameters, result)| {
+                tree[parameters]
+                    .iter()
+                    .find_map(|&ty| handed_out_rest(tree, source, &is_alias, ty, Flow::Out))
+                    .or_else(|| handed_out_rest(tree, source, &is_alias, result, Flow::In))
+            })
+        });
+    if let Some(span) = rest {
+        return Err(error(
+            module,
+            span,
+            ResolveError::HandedOutRest { alias: None },
+        ));
     }
     Ok(h::SignatureDecl {
         span: signature.span,
@@ -315,35 +338,53 @@ pub(super) fn written_type(
     resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
 }
 
+/// Which way a value crosses the definition's boundary.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Flow {
+pub(super) enum Flow {
+    /// The caller gives the value to the definition.
     In,
+    /// The definition gives the value out.
     Out,
 }
 
-/// Find a row with `*` that the definition builds: in its result, or in what
-/// it passes to a callback. An alias may write one, since it can also name a
-/// parameter's type.
-fn returned_rest(tree: &s::Tree, ty: s::TypeId, flow: Flow) -> Option<crate::ast::Span> {
+impl Flow {
+    /// A function's parameters cross the other way from the function.
+    pub(super) const fn reversed(self) -> Self {
+        match self {
+            Self::In => Self::Out,
+            Self::Out => Self::In,
+        }
+    }
+}
+
+/// Find a row with `*` that the definition gives out: in its result, or in
+/// what it passes to a callback. An alias's arguments are left to the check
+/// after expansion, since the alias may pass them the other way.
+fn handed_out_rest(
+    tree: &s::Tree,
+    source: &str,
+    is_alias: &impl Fn(&str) -> bool,
+    ty: s::TypeId,
+    flow: Flow,
+) -> Option<crate::ast::Span> {
     let each = |types: s::Run<s::TypeId>, flow| {
         tree[types]
             .iter()
-            .find_map(|&ty| returned_rest(tree, ty, flow))
+            .find_map(|&ty| handed_out_rest(tree, source, is_alias, ty, flow))
     };
     match tree[ty] {
         s::Type::Hole { .. } => None,
+        s::Type::Named { name, .. } if is_alias(name.text(source)) => None,
         s::Type::Named { arguments, .. } => each(arguments, flow),
         s::Type::Tuple { members, .. } => each(members, flow),
         s::Type::Function {
             parameters, result, ..
-        } => {
-            let passed = match flow {
-                Flow::In => Flow::Out,
-                Flow::Out => Flow::In,
-            };
-            each(parameters, passed).or_else(|| returned_rest(tree, result, flow))
-        }
+        } => each(parameters, flow.reversed())
+            .or_else(|| handed_out_rest(tree, source, is_alias, result, flow)),
         s::Type::Variants {
+            span, open: true, ..
+        }
+        | s::Type::Record {
             span, open: true, ..
         } if flow == Flow::Out => Some(span),
         s::Type::Variants { constructors, .. } => tree[constructors]
@@ -351,7 +392,7 @@ fn returned_rest(tree: &s::Tree, ty: s::TypeId, flow: Flow) -> Option<crate::ast
             .find_map(|constructor| each(constructor.fields, flow)),
         s::Type::Record { fields, .. } => tree[fields]
             .iter()
-            .find_map(|field| returned_rest(tree, field.ty, flow)),
+            .find_map(|field| handed_out_rest(tree, source, is_alias, field.ty, flow)),
     }
 }
 

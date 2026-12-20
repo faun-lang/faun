@@ -230,7 +230,8 @@ fn is_calculation(source: &Program, op: &Op, results: &[ValueId], small: u64) ->
         | Op::Binary { .. }
         | Op::Compare { .. }
         | Op::Shift { .. }
-        | Op::Count { .. } => true,
+        | Op::Count { .. }
+        | Op::Truncate { .. } => true,
         Op::Convert { value } => {
             let is_natural = |&result: &ValueId| source.class(result) == Class::Natural;
             let high = source.class(value).facts().and_then(|facts| facts.high);

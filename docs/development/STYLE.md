@@ -114,7 +114,7 @@ choosing a particular way to lose information:
 
 - **`T.of_x(x) -> T`** builds a `T` from an `x`, exactly and always:
   `Int.of_nat`, `F64.of_f32`. The one exception is a float's `of_decimal`,
-  the hook a numeral with a point calls, which rounds as the numeral does
+  the hook a numeral with a point or an exponent calls, which rounds as the numeral does
   ([floats](../language/values/floats.md)).
 - **`T.round_of_x(x) -> T`** builds a `T` from an `x`, always, rounding to
   the nearest `T` with ties to even: `F64.round_of_nat`,

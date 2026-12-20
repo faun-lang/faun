@@ -2,8 +2,9 @@
 //!
 //! Algorithm W keeps unsigned recursive groups monomorphic until the
 //! whole group is checked.
-//! Tag rows use Rémy's unification. A signature's result row is rigid
-//! in the body, and callers may widen it.
+//! Tag rows use Rémy's unification. A signature's result row is closed
+//! in the body, and callers may widen it: specialization builds each
+//! returned value in the caller's row, or widens it there.
 //! Structural `where` bounds defer member selection until specialization.
 
 #![allow(
@@ -52,7 +53,8 @@ const UNDECLARED_CONSTRUCTOR: &str = "a constructor has no declared type";
 
 pub(crate) const NUMERAL_NOTE: &str = "a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`";
 
-pub(crate) const DECIMAL_NOTE: &str = "a numeral with a decimal point is an `F32` or an `F64`";
+pub(crate) const DECIMAL_NOTE: &str =
+    "a numeral with a decimal point or an exponent is an `F32` or an `F64`";
 
 /// A name a reader may expect for `inspect`, so a call or a declaration of it is pointed there.
 pub(crate) const TO_STR: &str = "to_str";
@@ -129,7 +131,6 @@ struct Facts {
     literals: SiteMap<LiteralExpr>,
     methods: HashMap<h::SiteId, Symbol>,
     projections: HashMap<h::SiteId, Symbol>,
-    widenings: HashMap<h::SiteId, Ty>,
     bound_sites: HashMap<h::SiteId, BoundMember>,
     deferred_numerals: SiteMap<crate::typed::Numeral>,
     /// These conversions wait until the numeral's type is known.
@@ -496,16 +497,6 @@ struct TypedSite {
     ty: Ty,
 }
 
-/// A value returned at `site` whose row has a body's rest: it is widened
-/// to `expected` if that rest closes.
-struct RestFlow {
-    site: h::SiteId,
-    module: ModuleId,
-    span: super::ast::Span,
-    actual: Ty,
-    expected: Ty,
-}
-
 struct ClauseType {
     site: h::SiteId,
     ty: Ty,
@@ -815,8 +806,9 @@ struct InferenceWork<'a> {
     function_inputs: Vec<FunctionInputs>,
     component_uses: Vec<ComponentUse>,
     clause_types: Vec<ClauseType>,
-    widenings: Vec<TypedSite>,
-    rest_flows: Vec<RestFlow>,
+    /// The signed definition's type with its result rows open to callers,
+    /// while its body is checked against the closed rows it writes.
+    opened: Option<Ty>,
     /// Top-level values, which are monomorphic: their uses across the
     /// program decide what their numerals and members are.
     held: HashSet<Symbol>,
@@ -825,6 +817,9 @@ struct InferenceWork<'a> {
     /// Members left waiting on a held value's types, settled once every
     /// definition is checked.
     held_methods: Vec<usize>,
+    /// The rests that the `*`s of signatures with `_` stand for while the
+    /// component is checked, quantified when it is generalized.
+    partial_rests: HashSet<u32>,
     checked: Facts,
 }
 

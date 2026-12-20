@@ -40,21 +40,6 @@ enum BindingMode {
     Probe,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Variance {
-    Covariant,
-    Contravariant,
-}
-
-impl Variance {
-    pub(super) const fn reversed(self) -> Self {
-        match self {
-            Self::Covariant => Self::Contravariant,
-            Self::Contravariant => Self::Covariant,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Former {
     Tags,
@@ -150,7 +135,7 @@ impl Mismatch {
             return false;
         };
         matches!(row.view(), View::Variants(_, Some(tail))
-            if matches!(tail.view(), View::Rigid(rest) if rest & IMPLIED == 0))
+            if matches!(tail.view(), View::Rigid(_)))
     }
 }
 
@@ -169,54 +154,12 @@ pub(super) struct Infer {
     /// Row tails that only callers could fill: each ends a row that some
     /// expression built, so the value has none but the tags already there.
     produced: HashSet<u32>,
-    /// Row tails standing for a signature's implied rest in a value the body
-    /// built, each with that rest. The body's values hold none of the
-    /// caller's tags, so each tail becomes the rest, or closes where the
-    /// body needs the row closed and the value is widened where returned.
-    body_rests: HashMap<u32, Ty>,
-    /// Whether a variable bound now takes a body's rest for an implied one.
-    subsuming: bool,
     /// Roll back bindings made during the outermost probe.
     trail: Vec<u32>,
-    /// Row tails marked produced or given a body's rest during a probe, so
+    /// Row tails marked produced during a probe, so
     /// that ending it forgets them without a walk of every tail ever marked.
     marked: Vec<u32>,
     mode: BindingMode,
-}
-
-/// How a value meets the type a result expects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Subsumption {
-    Exact,
-    /// Its closed row is rebuilt in the expected one.
-    Widened,
-    /// Its row has a body's rest, so whether it is widened is known only
-    /// once the body is checked.
-    Undecided,
-}
-
-#[derive(Clone, Copy)]
-struct BodyRest {
-    tail: u32,
-    rest: Ty,
-}
-
-/// One side of two rows being unified.
-struct Side<'a> {
-    entries: &'a [Tag],
-    tail: Option<Ty>,
-    /// The entries the other row lacks.
-    extra: Tags,
-}
-
-impl<'a> Side<'a> {
-    const fn new(entries: &'a [Tag], tail: Option<Ty>, extra: Tags) -> Self {
-        Self {
-            entries,
-            tail,
-            extra,
-        }
-    }
 }
 
 impl Infer {
@@ -239,7 +182,7 @@ impl Infer {
     }
 
     /// A later variable reuses a probe's number, so a tail made in the probe
-    /// is no longer produced or a body's rest. The tails made before it stay
+    /// is no longer produced. The tails made before it stay
     /// marked for an outer probe to forget.
     fn forget_marked_since(&mut self, start: usize, variables: usize) {
         let mut kept = start;
@@ -250,7 +193,6 @@ impl Infer {
                 kept += 1;
             } else {
                 self.produced.remove(&id);
-                self.body_rests.remove(&id);
             }
         }
         self.marked.truncate(kept);
@@ -412,11 +354,6 @@ impl Infer {
     }
 
     fn bind_checked(&mut self, id: u32, ty: Ty) -> Result<(), Mismatch> {
-        let ty = if self.subsuming {
-            self.with_body_rests(ty)
-        } else {
-            ty
-        };
         if contains(ty, id) {
             Err(Mismatch::Reason(CONTAINS_ITSELF))
         } else {
@@ -425,38 +362,15 @@ impl Infer {
         }
     }
 
-    /// Check a result and report any widening its value needs.
-    ///
-    /// For `f : [A] -> [A]`, `f(x) -> x` widens the closed parameter into the
-    /// caller's result row. A row this gives the signature's implied rest
-    /// takes a body's rest instead, which [`Self::settle_body_rests`]
-    /// decides.
+    /// Check a value answered where `expected` is: its closed rows may hold
+    /// fewer tags, and specialization rebuilds them in the expected ones.
+    /// For `f : [A] -> [A, B]`, `f(x) -> x` answers the closed parameter
+    /// in the written result row.
     pub(super) fn subsume(
         &mut self,
         actual: impl Into<Ty>,
         expected: impl Into<Ty>,
-    ) -> Result<Subsumption, Mismatch> {
-        let (rests, outer) = (self.body_rests.len(), self.subsuming);
-        self.subsuming = true;
-        let widened = self.widens(actual, expected);
-        self.subsuming = outer;
-        let widened = widened?;
-        Ok(if self.body_rests.len() > rests {
-            Subsumption::Undecided
-        } else if widened {
-            Subsumption::Widened
-        } else {
-            Subsumption::Exact
-        })
-    }
-
-    /// [`Self::subsume`] with each row's rest decided: whether the value
-    /// must be widened.
-    pub(super) fn widens(
-        &mut self,
-        actual: impl Into<Ty>,
-        expected: impl Into<Ty>,
-    ) -> Result<bool, Mismatch> {
+    ) -> Result<(), Mismatch> {
         let actual = self.resolve(actual);
         let expected = self.resolve(expected);
         match (actual.view(), expected.view()) {
@@ -465,10 +379,9 @@ impl Infer {
             }
             (View::Tuple(a), View::Tuple(b)) if a.len() == b.len() => self.subsume_all(a, b),
             (View::Record(a, a_tail), View::Record(b, b_tail)) => {
-                let mut widened = false;
                 for (name, field) in a {
                     if let Some((_, other)) = b.iter().find(|(found, _)| found == name) {
-                        widened |= self.widens(*field, *other)?;
+                        self.subsume(*field, *other)?;
                     }
                 }
                 // Take the expected types for fields already unified.
@@ -483,22 +396,20 @@ impl Infer {
                     Former::Fields,
                     Row::new(&settled, a_tail),
                     Row::new(&entries(b), b_tail),
-                )?;
-                Ok(widened)
+                )
             }
             (View::Variants(a, a_tail), View::Variants(b, b_tail)) => {
                 self.subsume_rows(Row::new(a, a_tail), Row::new(b, b_tail), expected)
             }
-            _ => self.unify(actual, expected).map(|()| false),
+            _ => self.unify(actual, expected),
         }
     }
 
-    fn subsume_all(&mut self, actual: &[Ty], expected: &[Ty]) -> Result<bool, Mismatch> {
-        let mut widened = false;
+    fn subsume_all(&mut self, actual: &[Ty], expected: &[Ty]) -> Result<(), Mismatch> {
         for (&a, &b) in actual.iter().zip(expected) {
-            widened |= self.widens(a, b)?;
+            self.subsume(a, b)?;
         }
-        Ok(widened)
+        Ok(())
     }
 
     fn subsume_rows(
@@ -512,14 +423,13 @@ impl Infer {
             tail: b_tail,
         }: Row<TagList>,
         expected: Ty,
-    ) -> Result<bool, Mismatch> {
-        let mut widened = false;
+    ) -> Result<(), Mismatch> {
         for (name, fields) in a {
             if let Some((_, other)) = b.iter().find(|(found, _)| found == name) {
                 if fields.len() != other.len() {
                     return Err(Mismatch::Fields(fields.len(), other.len()));
                 }
-                widened |= self.subsume_all(fields, other)?;
+                self.subsume_all(fields, other)?;
             }
         }
         // Take the expected types for shared tags before comparing row
@@ -540,14 +450,14 @@ impl Infer {
             Row::new(&left, a_tail),
             Row::new(&right, b_tail),
         ) {
-            Ok(()) => Ok(widened),
+            Ok(()) => Ok(()),
             Err(_)
                 if a_tail.is_none()
-                    && matches!(tail, Some(View::Rigid(_)))
+                    && matches!(tail, None | Some(View::Rigid(_)))
                     && a.iter()
                         .all(|(name, _)| b.iter().any(|(found, _)| found == name)) =>
             {
-                Ok(true)
+                Ok(())
             }
             // A flexible join absorbs extra tags and the closed value is
             // rebuilt in the resulting row.
@@ -557,8 +467,7 @@ impl Infer {
                     Former::Tags,
                     Row::new(&left, Some(open)),
                     Row::new(&right, b_tail),
-                )?;
-                Ok(true)
+                )
             }
             Err(_) if a_tail.is_none() && matches!(tail, Some(View::Rigid(_))) => {
                 Err(Mismatch::NotAmong {
@@ -603,23 +512,6 @@ impl Infer {
                 .collect()
         };
         let (only_left, only_right) = (only(left, right), only(right, left));
-        match (self.body_rest(left_tail), self.body_rest(right_tail)) {
-            (None, None) => {}
-            (Some(body), _) => {
-                let (this, other) = (
-                    Side::new(left, left_tail, only_left),
-                    Side::new(right, right_tail, only_right),
-                );
-                return self.unify_body_rest(former, body, &this, &other);
-            }
-            (None, Some(body)) => {
-                let (this, other) = (
-                    Side::new(right, right_tail, only_right),
-                    Side::new(left, left_tail, only_left),
-                );
-                return self.unify_body_rest(former, body, &this, &other);
-            }
-        }
         let not_among = |extra: &Tags, tags: &[Tag], tail: Option<Ty>| Mismatch::NotAmong {
             tags: extra.iter().map(|(name, _)| *name).collect(),
             row: former.build(tags, tail),
@@ -676,103 +568,7 @@ impl Infer {
                 Ok(())
             }
             (Some(View::Rigid(_)), Some(View::Rigid(_))) => Err(Mismatch::Reason(OTHER_REST)),
-            _ => Err(Mismatch::Reason(
-                "the caller chooses what `*` stands for, and the other type has none",
-            )),
-        }
-    }
-
-    fn body_rest(&self, tail: Option<Ty>) -> Option<BodyRest> {
-        if self.body_rests.is_empty() {
-            return None;
-        }
-        let View::Var(tail) = tail?.view() else {
-            return None;
-        };
-        let rest = *self.body_rests.get(&tail)?;
-        Some(BodyRest { tail, rest })
-    }
-
-    pub(super) fn is_body_rest(&self, tail: u32) -> bool {
-        self.body_rests.contains_key(&tail)
-    }
-
-    /// A body's rest takes no tags: it is the signature's rest or none.
-    fn unify_body_rest(
-        &mut self,
-        former: Former,
-        body: BodyRest,
-        this: &Side<'_>,
-        other: &Side<'_>,
-    ) -> Result<(), Mismatch> {
-        let not_among = |extra: &Tags, tags: &[Tag], tail: Option<Ty>| Mismatch::NotAmong {
-            tags: extra.iter().map(|(name, _)| *name).collect(),
-            row: former.build(tags, tail),
-        };
-        if !other.extra.is_empty() {
-            return Err(not_among(&other.extra, this.entries, Some(body.rest)));
-        }
-        if let Some(that) = self.body_rest(other.tail) {
-            if !this.extra.is_empty() {
-                return Err(not_among(&this.extra, other.entries, Some(that.rest)));
-            }
-            if that.tail == body.tail {
-                return Ok(());
-            }
-            if that.rest != body.rest {
-                return Err(Mismatch::Reason(OTHER_REST));
-            }
-            self.bind(body.tail, Ty::var(that.tail));
-            return Ok(());
-        }
-        match other.tail.map(Ty::view) {
-            Some(View::Var(open)) => self.unify(
-                Ty::var(open),
-                former.build(&this.extra, Some(Ty::var(body.tail))),
-            ),
-            _ if !this.extra.is_empty() => Err(not_among(&this.extra, other.entries, other.tail)),
-            None => {
-                self.bind(body.tail, former.build(&[], None));
-                Ok(())
-            }
-            Some(_) if other.tail == Some(body.rest) => {
-                self.bind(body.tail, body.rest);
-                Ok(())
-            }
-            Some(_) => Err(Mismatch::Reason(OTHER_REST)),
-        }
-    }
-
-    /// `ty` with each implied rest replaced by a new body's rest.
-    fn with_body_rests(&mut self, ty: Ty) -> Ty {
-        let mut implied = Vec::new();
-        implied_rests(ty, &mut implied);
-        if implied.is_empty() {
-            return ty;
-        }
-        let replacements: HashMap<u32, Ty> = implied
-            .into_iter()
-            .map(|rest| {
-                let tail = self.fresh();
-                if let View::Var(id) = tail.view() {
-                    self.body_rests.insert(id, Ty::rigid(rest));
-                    self.mark(id);
-                }
-                (rest, tail)
-            })
-            .collect();
-        replaced(ty, &|leaf| match leaf.view() {
-            View::Rigid(rest) => replacements.get(&rest).copied(),
-            _ => None,
-        })
-    }
-
-    /// Make each body's rest that nothing closed the signature's rest.
-    pub(super) fn settle_body_rests(&mut self) {
-        for (tail, rest) in std::mem::take(&mut self.body_rests) {
-            if let View::Var(open) = self.resolve(Ty::var(tail)).view() {
-                self.bind(open, rest);
-            }
+            _ => Err(Mismatch::Reason(NO_REST)),
         }
     }
 
@@ -797,28 +593,36 @@ impl Infer {
         }
     }
 
-    /// Mark the rigid tail in an output position as implicit so diagnostics can
-    /// omit it.
+    const fn new_rigid(&mut self) -> u32 {
+        let rigid = self.next_rigid;
+        self.next_rigid = self
+            .next_rigid
+            .checked_add(1)
+            .expect("fewer than 2^32 rigid type variables");
+        rigid
+    }
+
+    /// `ty` with each row's `*` made a rigid rest of its own, which the body
+    /// cannot join with another or fill, with the rests made.
+    pub(super) fn rigid_rests(&mut self, ty: Ty) -> (Ty, Vec<u32>) {
+        let mut tails = Vec::new();
+        row_tails(ty, &mut tails);
+        let mut rests = Vec::with_capacity(tails.len());
+        let mut replacements = HashMap::default();
+        for tail in tails {
+            let rest = self.new_rigid();
+            rests.push(rest);
+            replacements.insert(tail, Ty::rigid(rest));
+        }
+        (substitute(ty, &replacements), rests)
+    }
+
+    /// Each of the scheme's variables made rigid, as the body sees them.
     pub(super) fn skolemize(&mut self, scheme: &Scheme) -> Instantiation {
-        let mut implied = Vec::new();
-        given_rests(scheme.ty, Variance::Covariant, &mut implied);
         let replacements: HashMap<_, _> = scheme
             .variables
             .iter()
-            .map(|variable| {
-                let rigid = self.next_rigid;
-                self.next_rigid = self
-                    .next_rigid
-                    .checked_add(1)
-                    .filter(|next| *next < IMPLIED)
-                    .expect("fewer than 2^31 rigid type variables");
-                let marked = if implied.contains(variable) {
-                    rigid | IMPLIED
-                } else {
-                    rigid
-                };
-                (*variable, Ty::rigid(marked))
-            })
+            .map(|variable| (*variable, Ty::rigid(self.new_rigid())))
             .collect();
         Instantiation {
             ty: substitute(scheme.ty, &replacements),
@@ -831,41 +635,28 @@ fn index(id: u32) -> usize {
     usize::try_from(id).expect("u32 fits usize")
 }
 
-/// Marks a rigid tail that the signature leaves implicit.
-pub(super) const IMPLIED: u32 = 1 << 31;
-
-/// Collect tag tails flowing out of a definition. Function parameters reverse
-/// variance.
-fn given_rests(ty: Ty, variance: Variance, rests: &mut Vec<u32>) {
-    if let View::Function(parameters, result) = ty.view() {
-        for parameter in parameters {
-            given_rests(*parameter, variance.reversed(), rests);
-        }
-        given_rests(result, variance, rests);
-        return;
-    }
-    if variance == Variance::Covariant
-        && let View::Variants(_, Some(tail)) = ty.view()
+/// Collect the tails of the tag rows in a result.
+fn given_rests(ty: Ty, rests: &mut Vec<u32>) {
+    if let View::Variants(_, Some(tail)) = ty.view()
         && let View::Var(rest) = tail.view()
     {
         rests.push(rest);
     }
     for part in ty.parts() {
-        given_rests(part, variance, rests);
+        given_rests(part, rests);
     }
 }
 
-fn implied_rests(ty: Ty, rests: &mut Vec<u32>) {
-    if !ty.has_variables() {
-        return;
+/// Collect the variables that end rows.
+fn row_tails(ty: Ty, tails: &mut Vec<u32>) {
+    if let View::Variants(_, Some(tail)) | View::Record(_, Some(tail)) = ty.view()
+        && let View::Var(tail) = tail.view()
+        && !tails.contains(&tail)
+    {
+        tails.push(tail);
     }
-    match ty.view() {
-        View::Rigid(rest) if rest & IMPLIED != 0 && !rests.contains(&rest) => rests.push(rest),
-        _ => {
-            for part in ty.parts() {
-                implied_rests(part, rests);
-            }
-        }
+    for part in ty.parts() {
+        row_tails(part, tails);
     }
 }
 
@@ -877,7 +668,7 @@ fn returned_rests(ty: Ty) -> Vec<u32> {
         View::Function(parameters, result) => (parameters, result),
         _ => (&[][..], ty),
     };
-    given_rests(result, Variance::Covariant, &mut rests);
+    given_rests(result, &mut rests);
     rests.retain(|rest| !parameters.iter().any(|ty| contains(*ty, *rest)));
     rests
 }
@@ -945,8 +736,6 @@ impl<'de> Deserialize<'de> for Infer {
             marked: Vec::new(),
             mode: BindingMode::Commit,
             produced: HashSet::default(),
-            body_rests: HashMap::default(),
-            subsuming: false,
         })
     }
 }
@@ -1043,6 +832,10 @@ impl TyEmbedding {
 pub(super) const CONTAINS_ITSELF: &str = "the unknown type `_` would contain itself";
 
 pub(super) const INCOMPATIBLE: &str = "incompatible types";
+
+/// Explain why a rigid tail cannot meet a row without one.
+pub(super) const NO_REST: &str =
+    "the caller chooses what `*` stands for, and the other type has none";
 
 /// Explain why independently quantified rigid tails cannot unify.
 pub(super) const OTHER_REST: &str =

@@ -87,7 +87,7 @@ impl KnownLeaves {
     #[must_use]
     pub fn numbers(numbers: &[u64]) -> Self {
         let widest = numbers.iter().copied().max().unwrap_or(0);
-        let width = u8::try_from((u64::BITS - widest.leading_zeros()).div_ceil(8).max(1))
+        let width = u8::try_from(widest.bit_width().div_ceil(8).max(1))
             .expect("a number of at most eight bytes");
         let bytes = numbers
             .iter()
@@ -378,7 +378,7 @@ impl BufferSlice {
         [self.buffer, self.start, self.len]
     }
 
-    pub(super) fn read(operands: &[ValueId]) -> Self {
+    pub(super) const fn read(operands: &[ValueId]) -> Self {
         Self::new(operands[0], operands[1], operands[2])
     }
 }
@@ -399,7 +399,7 @@ impl ConcatFormat {
 
     pub(super) fn new(dynamic: u32, signed: bool, maximum: Option<NonZeroU64>) -> Self {
         assert!(dynamic < Self::SIGNED && (!signed || dynamic != 0));
-        let width = maximum.map_or(127, |maximum| u64::BITS - maximum.get().leading_zeros());
+        let width = maximum.map_or(127, |maximum| maximum.get().bit_width());
         Self((width << Self::WIDTH_SHIFT) | (u32::from(signed) * Self::SIGNED) | dynamic)
     }
 
@@ -640,6 +640,12 @@ pub enum Op {
     /// Targets without the native operation run the function body.
     Count {
         count: barb::BitCount,
+        value: ValueId,
+    },
+    /// The integer part, rounded toward zero, of the nonnegative pattern
+    /// `value` of `format`, which is below 2^63 and so fits a signed word.
+    Truncate {
+        format: barb::float::Format,
         value: ValueId,
     },
     If {

@@ -31,7 +31,7 @@ fn counted_loops_write_their_own_lists() {
           twice = before(n + 1, 40, after(n + 1, 50, fronted))
           sum = List.range(n + 99).fold(0, |sum, each| sum + each)
           flags = List.repeat(True, n + 9).set(3, False).count(|flag| flag)
-          printed = host.println!("${show(base)} ${show(longer)} ${show(fronted)} ${show(twice)} ${sum} ${flags}")
+          host.println!("${show(base)} ${show(longer)} ${show(fronted)} ${show(twice)} ${sum} ${flags}")
           host.exit!(0)
         )
         "#,

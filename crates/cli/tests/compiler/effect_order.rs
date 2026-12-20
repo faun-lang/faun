@@ -11,13 +11,13 @@ const SAYING: &str = r"
 
     say! : (Host, Str) => Nat
     say!(host, text) -> (
-      _ = host.print!(text)
+      host.print!(text)
       text.len()
     )
 
     failed! : (Host, Str) => Result(Nat, [Failed])
     failed!(host, text) -> (
-      _ = host.print!(text)
+      host.print!(text)
       Err(Failed)
     )
 
@@ -99,7 +99,7 @@ fn branches_records_and_splices_keep_their_place() {
       _ = updated!(host)
       h = "h"
       i = "i"
-      _ = host.print!("${say!(host, h)}${say!(host, i)}")
+      host.print!("${say!(host, h)}${say!(host, i)}")
       _ = say!(host, "j") + say!(host, "k") * say!(host, "l")
       host.exit!(0)
         "#,

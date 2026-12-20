@@ -16,7 +16,7 @@ On x86-64 Linux, use the compiler under study and a checkout of the
 [benchmarks](#programs-from-faun-langbenchmarks) beside this one.
 
 ```sh
-p="../benchmarks/suites/plain-vs-expert/sum/main.fn"
+p="../benchmarks/programs/sum/main.fn"
 faun census --code -o code.json "$p" -- 1000000
 faun census -o heap.json "$p" -- 1000000
 faun emit barb "$p"
@@ -102,12 +102,12 @@ done
 diff -u "$runs/$before/report.md" "$runs/$after/report.md"
 ```
 
-Use `goose/sum faun` for one program or `faun` for all suites. For a local
+Use `sum faun` for one program or `faun` for all programs. For a local
 checkout use `path:/absolute/path/to/faun` as the override and record its
 revision separately. Check the selection with `python3 bench.py check
 goose faun` in the same shell. A run checks `expected.out` at check size
 and measures at full size. Compare full outputs across compilers too,
-especially when only one language runs. Use each suite's `suite.toml`
+especially when only one language runs. Use each program's `program.toml`
 for sizes, arguments and input files when inspecting individual programs.
 
 Keep both JSON files. Report each separately because passing both to
@@ -190,9 +190,9 @@ beside a word loop's loads, addressing and branches.
 
 ## Programs from faun-lang/benchmarks
 
-Benchmarks are written once, in faun-lang/benchmarks, where they are also measured against C, Rust and Go. Performance work in Faun compares against that repository's results as well as the ratchet. The ratchet reads a checkout of it named in `FAUN_BENCHMARKS`, or beside this one at `../benchmarks`, and `GAME` and `FORMATS` in `eval/ratchet.py` are the suites the programs sit in. Nothing pins the checkout, and neither the tests nor any pull-request check reads it: the tests keep their own copies of the few benchmarks game programs they build, in `crates/cli/tests/benchmarks-game`. Record the benchmarks commit with a run.
+Benchmarks are written once, in faun-lang/benchmarks, where they are also measured against C, Rust and Go. Performance work in Faun compares against that repository's results as well as the ratchet. The ratchet reads the benchmarks game's programs from a checkout of it named in `FAUN_BENCHMARKS`, or beside this one at `../benchmarks`, in the folder `GAME` in `eval/ratchet.py` names. Programs that need a library, such as pidigits on GMP or md5 through its package, are not in that repository, so the ratchet keeps them in `eval/workloads` with its own. Nothing pins the checkout, and neither the tests nor any pull-request check reads it: the tests keep their own copies of the few benchmarks game programs they build, in `crates/cli/tests/benchmarks-game`. Record the benchmarks commit with a run.
 
-The twins are the C programs the benchmarks repository keeps beside its Faun programs: the benchmarks game's own, pidigits' on GMP as the game's is. On the 6502, cc65 builds none of the benchmarks game's twins, for want of floats, 64-bit integers and C99, and those cells have no C to compare against. On x86-64 all of them build, and on wasm32 all but those that link GMP or zlib, which there are none of there. On x86-64 gcc builds them with `-O3 -march=x86-64-v3 -ffp-contract=off`: the level Faun builds for, and no fused multiply-add the source does not write, so that a twin prints the same bits.
+The twins are the C programs kept beside the Faun programs: the benchmarks game's own, pidigits' on GMP as the game's is. On the 6502, cc65 builds none of the benchmarks game's twins, for want of floats, 64-bit integers and C99, and those cells have no C to compare against. On x86-64 all of them build, and on wasm32 all but those that link GMP or zlib, which there are none of there. On x86-64 gcc builds them with `-O3 -march=x86-64-v3 -ffp-contract=off`: the level Faun builds for, and no fused multiply-add the source does not write, so that a twin prints the same bits.
 
 Both compilers build the same programs, and a program either cannot build fails the run, as a wrong output does. A change to the compiler that breaks a program, such as a change of syntax or a rename in the standard library, is measured against a checkout where the program is updated: rewrite it on a branch of faun-lang/benchmarks, or locally, and compare from there. The compiler's pull request does not wait on it, since its checks do not read the benchmarks; update them on their main once the change is merged. Both compilers read the same checkout, so a run across a removed spelling fails on whichever cannot build it; measure such a change on programs that avoid the spelling.
 

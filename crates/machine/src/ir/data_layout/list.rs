@@ -136,7 +136,7 @@ impl ListForm {
         }
     }
 
-    pub(in crate::ir) fn length<T>(self, leaves: &[T]) -> &T {
+    pub(in crate::ir) const fn length<T>(self, leaves: &[T]) -> &T {
         match self {
             Self::Slice => &leaves[2],
         }
@@ -148,7 +148,7 @@ impl ListForm {
         }
     }
 
-    pub(in crate::ir) fn buffer<T>(self, leaves: &[T]) -> &T {
+    pub(in crate::ir) const fn buffer<T>(self, leaves: &[T]) -> &T {
         match self {
             Self::Slice => &leaves[0],
         }

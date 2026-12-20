@@ -645,12 +645,16 @@ struct Specializer<'a> {
     /// locals.
     test_locals: u32,
     narrowings: Rc<Narrowings<'a>>,
+    /// The result of the function or lambda being specialized, which an
+    /// early `Err` from `?` is given at.
+    answer: Option<Type>,
 }
 
 mod expressions;
 mod members;
 mod numeral_types;
 mod numerals;
+mod widen;
 mod worklist;
 
 fn convert_pattern(pattern: &t::Pattern) -> Pattern {

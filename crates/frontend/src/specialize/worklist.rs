@@ -137,6 +137,7 @@ impl<'a> Specializer<'a> {
             structural: HashMap::default(),
             test_locals: 1 << 30,
             narrowings,
+            answer: None,
         }
     }
 
@@ -278,12 +279,10 @@ impl<'a> Specializer<'a> {
                     Undischarged::Undetermined(bound) => self.undetermined(function, clause, bound),
                     Undischarged::Defect(defect) => defect.at(site),
                 })?;
-            specialized.extend(self.clause(
-                module,
-                clause,
-                &substitution,
-                &key.signature.parameters,
-            )?);
+            let outer = self.answer.replace(key.signature.result);
+            let clause = self.clause(module, clause, &substitution, &key.signature.parameters);
+            self.answer = outer;
+            specialized.extend(clause?);
         }
         Ok(Function {
             captured: 0,

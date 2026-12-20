@@ -541,7 +541,8 @@ fn reads_natural_at_fixed_widths_after_word_splitting() {
         BigUint::from(3u8).pow(100),
     ]
     .into_iter()
-    .chain([9, 16, 17, 33, 64].map(|bits| (BigUint::from(1u8) << bits) - 1u8))
+    .chain([9, 14, 15, 16, 17, 30, 31, 33, 64].map(|bits| (BigUint::from(1u8) << bits) - 1u8))
+    .chain([14, 30].map(|bits| BigUint::from(1u8) << bits))
     .collect();
     for bits in [9, 15, 17, 24, 31, 32, 33, 40, 47, 48, 49, 63, 64] {
         let class = Class::fixed(bits);
@@ -560,6 +561,98 @@ fn reads_natural_at_fixed_widths_after_word_splitting() {
             },
             &cases,
         );
+    }
+}
+
+/// The arms of the branches at the top of `test`'s body, split at a word of
+/// 32 bits holding `widest` whole, converting small naturals by their low
+/// word where `quick`.
+fn small_arms(
+    p: &Program,
+    test: FunctionId,
+    widest: u16,
+    quick: bool,
+) -> (Program, Vec<super::RegionId>) {
+    let split = super::split_owned(p.clone(), 32, widest, quick);
+    let body = split.function(test).body().unwrap();
+    let arms = split
+        .walk(body)
+        .filter_map(|(op, _)| match op {
+            Op::If { then_region, .. } => Some(*then_region),
+            _ => None,
+        })
+        .collect();
+    (split, arms)
+}
+
+/// A natural read as a number wider than a word, and read back, is its
+/// lowest word alone where it is small, whether the number is split into
+/// words or held whole: neither arm for it multiplies or divides.
+#[test]
+fn converts_small_natural_by_its_low_word() {
+    let wide = Class::fixed(64);
+    let (p, test) = program(&[Class::Natural], &[Class::Natural], |b, args| {
+        let read = b.convert(wide, args[0]);
+        vec![b.convert(Class::Natural, read)]
+    });
+    for widest in [32, 64] {
+        let (split, arms) = small_arms(&p, test, widest, true);
+        assert_eq!(arms.len(), 2, "{widest}");
+        for arm in arms {
+            let products = split.every(arm).any(|op| {
+                matches!(
+                    op,
+                    Op::Binary {
+                        op: Binary::Mul | Binary::Div,
+                        ..
+                    }
+                )
+            });
+            assert!(!products, "{widest}");
+        }
+    }
+}
+
+/// A natural read at a width one word holds is that word, without a test.
+#[test]
+fn converts_natural_within_a_word_without_a_test() {
+    let narrow = Class::fixed(32);
+    let (p, test) = program(&[Class::Natural], &[Class::Natural], |b, args| {
+        let read = b.convert(narrow, args[0]);
+        vec![b.convert(Class::Natural, read)]
+    });
+    let (_, arms) = small_arms(&p, test, 64, true);
+    assert!(arms.is_empty());
+}
+
+/// Where code is scarce, a natural is converted to and from a wide number
+/// through the natural's arithmetic, with no test for a small one, and
+/// answers the same.
+#[test]
+fn converts_natural_without_a_test_where_code_is_scarce() {
+    let wide = Class::fixed(64);
+    let (p, test) = program(&[Class::Natural], &[Class::Natural], |b, args| {
+        let read = b.convert(wide, args[0]);
+        vec![b.convert(Class::Natural, read)]
+    });
+    for widest in [32, 64] {
+        let (split, arms) = small_arms(&p, test, widest, false);
+        assert!(arms.is_empty(), "{widest}");
+        for n in [
+            0u64,
+            5,
+            (1 << 30) - 1,
+            1 << 30,
+            u64::from(u32::MAX) + 7,
+            u64::MAX,
+        ] {
+            let n = BigUint::from(n);
+            assert_eq!(
+                run(&split, test, std::slice::from_ref(&n), 32),
+                [n],
+                "{widest}"
+            );
+        }
     }
 }
 
@@ -880,7 +973,10 @@ fn converts_number_held_whole_through_words() {
     let split = split(&p, 32, 64);
     super::validate(&split).unwrap();
     let held = |class: Class| class.width() == Some(64);
-    assert!(split.signature.iter().filter(|&&class| held(class)).count() == 3);
+    assert_eq!(
+        split.signature.iter().filter(|&&class| held(class)).count(),
+        3
+    );
     let big = BigUint::from(u64::MAX - 6);
     let cases = [
         [BigUint::from(0u8), BigUint::from(3u8)],

@@ -464,8 +464,7 @@ impl<'a> Reads<'a> {
             }
             SourceOp::Constant { value } => {
                 // Compare at the narrow width when the constant fits.
-                let bits = u16::try_from(u64::BITS - value.leading_zeros())
-                    .expect("a word's bits fit sixteen");
+                let bits = u16::try_from(value.bit_width()).expect("a word's bits fit sixteen");
                 let width = &mut widths[results[0].index()];
                 *width = (*width).min(bits);
             }
@@ -1274,6 +1273,13 @@ impl<M: Machine> Selector<'_, M> {
                     results.first().copied(),
                     &[value],
                     Immediate::Count(count),
+                ),
+                SourceOp::Truncate { format, value } => self.emit(
+                    block,
+                    Opcode::Truncate,
+                    results.first().copied(),
+                    &[value],
+                    Immediate::Bits(format.bits()),
                 ),
                 SourceOp::Float { float, operands } => {
                     let operands = source.values(operands).to_vec();

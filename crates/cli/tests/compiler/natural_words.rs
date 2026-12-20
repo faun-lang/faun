@@ -105,6 +105,38 @@ fn index_below_length() {
 }
 
 #[test]
+fn drop_below_length() {
+    // `at < input.len()` holds where the walk drops `at`, so Barb bounds
+    // the count and the drop reads it as that number.
+    assert_as_cheap(
+        "guarded-drop",
+        3,
+        r"
+        step : (List(U8), Nat, Nat) -> Nat
+        step(input, at, total) -> (
+          if at >= input.len() return total
+          rest = input.drop(at)
+          step(input, at + 1, total + rest.get(0).ok_or(0).to_nat() + rest.len())
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, 0, 0)
+        ",
+        r"
+        step : (List(U8), U64, Nat) -> Nat
+        step(input, at, total) -> (
+          if at.to_nat() >= input.len() return total
+          rest = input.drop(at.to_nat())
+          step(input, at + 1, total + rest.get(0).ok_or(0).to_nat() + rest.len())
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, U64.wrap(0), 0)
+        ",
+    );
+}
+
+#[test]
 fn count_to_stop() {
     // `spread(48, sum)` stops the count at 48, so a count past that clause is
     // 47 or less and one more is 48 or less again. Only a bound that stops at
@@ -394,7 +426,7 @@ fn unbounded_natural_exact() {
           args = host.args!()
           lift = args.len()
           lines = [16, 32, 64].map(|bits| walk(2.pow(bits) - 7 + lift, 2.pow(bits) + 8, 0, 0))
-          printed = host.println!(lines.join(" | "))
+          host.println!(lines.join(" | "))
           host.exit!(0)
         )
         "#,
@@ -422,7 +454,7 @@ fn branch_narrows_natural() {
 
         main!(host) -> (
           args = host.args!()
-          printed = host.println!("${digits(12345 + args.len(), 0)}")
+          host.println!("${digits(12345 + args.len(), 0)}")
           host.exit!(0)
         )
         "#,
@@ -457,7 +489,7 @@ fn power_of_two_divide_shifts() {
           x = (1000 + lift) * 97 % 65536
           ks = [0, 1, 7, 15, 16, 17, 63, 64, 1000, 2.pow(64)].map(|k| k + lift - 1)
           lines = ks.map(|k| "${x / 2.pow(k)} ${x % 2.pow(k)}")
-          printed = host.println!(lines.join(" | "))
+          host.println!(lines.join(" | "))
           host.exit!(0)
         )
         "#,
@@ -493,7 +525,7 @@ fn power_of_two_divisor_unbuilt() {
         main!(host) -> (
           args = host.args!()
           k = args.len() + 3
-          printed = host.println!("${walk([5, 6, 7, 200], k, 1, 0)}")
+          host.println!("${walk([5, 6, 7, 200], k, 1, 0)}")
           host.exit!(0)
         )
         "#,
@@ -523,7 +555,7 @@ fn natural_shifts_by_digits() {
           xs = [5, 65535, 4294967297, 2.pow(100) + 12345, 3.pow(90)].map(|x| x + lift)
           ks = [0, 1, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 200, 2.pow(70)].map(|k| k + lift)
           lines = xs.map(|x| ks.map(|k| "${x >> k} ${(x << k.min(300)) >> k.min(300) == x}").join(" "))
-          printed = host.println!(lines.join(" | "))
+          host.println!(lines.join(" | "))
           host.exit!(0)
         )
         "#,
@@ -594,7 +626,7 @@ fn bounded_dividend_divides_by_any_natural() {
           lift = args.len()
           cells = List.range(40 + lift).map(|n| U8.wrap(n))
           divisors = [0, 1, 2, 7, 40, 41, 42, 1000, 2.pow(40), 2.pow(64), 2.pow(70)].map(|d| d + lift - 1)
-          printed = host.println!("${divisors.map(|by| split(cells, by, 0, 0))}")
+          host.println!("${divisors.map(|by| split(cells, by, 0, 0))}")
           host.exit!(0)
         )
         "#,
@@ -611,4 +643,31 @@ fn bounded_dividend_divides_by_any_natural() {
         })
         .collect();
     assert_prints_everywhere(&package, &format!("[{}]", expected.join(", ")));
+}
+
+#[test]
+fn unbounded_position_reads_a_list() {
+    // Each position is a natural nothing bounds, so a read, a drop and a
+    // replacement test it once against a power of two a word holds and
+    // compare it as a word below that, and as a natural past it.
+    let package = Package::new(
+        "unbounded-positions",
+        r#"
+        probe : (List(Nat), Nat) -> Str
+        probe(xs, at) -> "${xs.get(at).ok_or(99)}:${xs.drop(at).len()}:${xs.set(at, 7).sum()}"
+
+        main!(host) -> (
+          args = host.args!()
+          lift = args.len()
+          xs = List.range(5 + lift)
+          positions = [0, 4, 5, 6, 2.pow(14), 2.pow(30), 2.pow(62), 2.pow(64)]
+          printed = host.println!(positions.map(|at| probe(xs, at + lift - 1)).join(" "))
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert_prints_everywhere(
+        &package,
+        "0:6:22 4:2:18 5:1:17 99:0:15 99:0:15 99:0:15 99:0:15 99:0:15",
+    );
 }

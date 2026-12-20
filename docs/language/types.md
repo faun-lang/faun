@@ -143,7 +143,7 @@ the error back to the definition.
 
 A signature should be written for a reader, not for the compiler. The
 n-body benchmark is written twice:
-[faun-lang/benchmarks' n-body](https://github.com/faun-lang/benchmarks/tree/main/suites/benchmarks-game/n-body)
+[faun-lang/benchmarks' n-body](https://github.com/faun-lang/benchmarks/tree/main/programs/n-body)
 with signatures, and `examples/nbody-untyped` with none, each type
 inferred.
 

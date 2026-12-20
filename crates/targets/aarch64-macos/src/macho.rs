@@ -404,7 +404,7 @@ fn signature(signed: &[u8]) -> Vec<u8> {
     be32(&mut out, 0); // spare2
     be32(&mut out, 0); // scatter offset
     out.extend_from_slice(IDENTIFIER);
-    for page in signed.chunks_exact(HASH_PAGE) {
+    for page in signed.as_chunks::<HASH_PAGE>().0 {
         out.extend_from_slice(&Sha256::digest(page));
     }
     out

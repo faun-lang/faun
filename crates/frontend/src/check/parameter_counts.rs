@@ -47,7 +47,7 @@ fn miscounted(
     }
 }
 
-fn confuses_tuple(types: &[h::Type], patterns: &[h::Pattern]) -> bool {
+const fn confuses_tuple(types: &[h::Type], patterns: &[h::Pattern]) -> bool {
     match (types, patterns) {
         ([h::Type::Tuple(members)], _) => members.len() == patterns.len(),
         (_, [h::Pattern::Bind(_)]) => types.len() > 1,

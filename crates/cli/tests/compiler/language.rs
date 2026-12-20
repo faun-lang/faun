@@ -1830,7 +1830,7 @@ const RUNNING: &[Program] = &[
         name: "nested branches that never answer, and a helper that never answers",
         source: "fail! : (Host, Nat) => []
          fail!(host, status) -> (
-           printed = host.print!(\"failed\")
+           host.print!(\"failed\")
            host.exit!(U8.wrap(status))
          )
 
@@ -2028,6 +2028,34 @@ const RUNNING: &[Program] = &[
            host.exit!(if naturals & wrapped then byte(["a", "b"]) else 0)
          )"#,
         expected: 246,
+    },
+    Program {
+        name: "word numerals in patterns are tested where their column is, binding what they hold",
+        source: "kind : List(U8) -> Nat
+         kind(['n', 'u', 'l', 'l', *rest]) -> 10 + rest.len()
+         kind(whole is ['t', *rest]) -> 20 + whole.len() * 2 + rest.len()
+         kind([0, x, *_]) -> 40 + x.to_nat()
+         kind([_, 'u', *rest]) -> 60 + rest.len()
+         kind(_) -> 0
+
+         pair : ((U8, U64)) -> Nat
+         pair(('a', 0xffffffffffffffff)) -> 1
+         pair(('a', _)) -> 2
+         pair((_, 7)) -> 3
+         pair(_) -> 4
+
+         main! : Host => []
+         main!(host) -> (
+           args = host.args!()
+           n = U8.wrap(args.len())
+           words = [['n', 'u', 'l', 'l', 'x'], ['n', 'u', 'l'], ['t', 'r'], [0, n + 5], [0], ['q', 'u', 'a'], ['n', 'u'], []]
+           kinds = words.map(kind)
+           big = U64.wrap(0xffffffffffffffff + args.len())
+           pairs = pair(('a', big)) + pair(('a', U64.wrap(7))) * 2 + pair(('b', U64.wrap(7))) * 3 + pair(('b', big)) * 4
+           checked = if [0, n + 1, 'z'] is [0, _, 'z', *rest] then rest.len() + 5 else 9
+           host.exit!(U8.wrap(kinds.fold(0, |total, k| total * 3 + k) % 251 + pairs + checked))
+         )",
+        expected: 22,
     },
 ];
 

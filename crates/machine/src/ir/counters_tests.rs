@@ -538,6 +538,129 @@ fn division_follows_an_exact_unit_counter() {
     }
 }
 
+/// What a round reads of its counter divided by a width worked out in
+/// the round from one fixed before the loop.
+#[derive(Clone, Copy, Debug)]
+enum Reads {
+    /// The remainder, and the quotient only on some rounds.
+    Branched,
+    /// The quotient alone.
+    Quotient,
+    /// The remainder alone, by a constant.
+    ConstantRemainder,
+    /// The remainder, and the quotient's own remainder and quotient by
+    /// another width.
+    Planes,
+}
+
+fn scattered(width: u64, reads: Reads) -> Program {
+    let (mut program, main) = Program::new("main");
+    program.define(main, |b, _| {
+        let class = Class::fixed(16);
+        let half = b.constant(class, width / 2);
+        let outside = b.binary(Binary::Add, half, half);
+        let first = b.constant(class, 0);
+        let end = b.constant(class, 40);
+        let result = b.loop_(&[first, first], &[class], |b, state| {
+            let [at, sum] = [state[0], state[1]];
+            let finished = b.compare(Relation::Equal, at, end);
+            b.exit_if(finished, |b| b.break_(&[sum]));
+            let odd = b.constant(class, width % 2);
+            let divisor = b.binary(Binary::Add, outside, odd);
+            let digit = match reads {
+                Reads::Branched => branched(b, at, divisor),
+                Reads::Quotient => b.binary(Binary::Div, at, divisor),
+                Reads::ConstantRemainder => {
+                    let width = b.constant(class, width);
+                    b.binary(Binary::Mod, at, width)
+                }
+                Reads::Planes => {
+                    let height = b.binary(Binary::Add, outside, half);
+                    planes(b, at, divisor, height)
+                }
+            };
+            let sum = b.binary(Binary::Add, digit, sum);
+            let one = b.constant(class, 1);
+            let next = b.binary(Binary::Add, at, one);
+            b.continue_(&[next, sum]);
+        });
+        b.ret(&result);
+    });
+    program
+}
+
+/// `at`'s remainder by `width`, plus its quotient where the remainder is
+/// below two.
+fn branched(b: &mut Builder, at: ValueId, width: ValueId) -> ValueId {
+    let class = b.class(at);
+    let remainder = b.binary(Binary::Mod, at, width);
+    let two = b.constant(class, 2);
+    let low = b.compare(Relation::Less, remainder, two);
+    b.if_(
+        low,
+        &[class],
+        |b| {
+            let quotient = b.binary(Binary::Div, at, width);
+            let digit = b.binary(Binary::Add, quotient, remainder);
+            b.yield_(&[digit]);
+        },
+        |b| b.yield_(&[remainder]),
+    )[0]
+}
+
+/// The sum of `at`'s column, row and plane in a block `width` wide and
+/// `height` high.
+fn planes(b: &mut Builder, at: ValueId, width: ValueId, height: ValueId) -> ValueId {
+    let column = b.binary(Binary::Mod, at, width);
+    let rows = b.binary(Binary::Div, at, width);
+    let row = b.binary(Binary::Mod, rows, height);
+    let plane = b.binary(Binary::Div, rows, height);
+    let sum = b.binary(Binary::Add, column, row);
+    b.binary(Binary::Add, sum, plane)
+}
+
+fn divisions(p: &Program) -> usize {
+    let entry = p.function(p.entry()).body().unwrap();
+    p.every(entry)
+        .filter(|op| {
+            matches!(
+                op,
+                Op::Binary {
+                    op: Binary::Div | Binary::Mod,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+/// A division the round always makes pays for carrying its counter's
+/// remainder and quotient, wherever else the round reads either, and by a
+/// width the round works out from what it was before the loop.
+#[test]
+fn division_carries_a_lone_or_branched_quotient() {
+    for (reads, width, left) in [
+        (Reads::Branched, 7, 0),
+        (Reads::Branched, 0, 0),
+        (Reads::Quotient, 6, 0),
+        (Reads::Quotient, 1, 0),
+        (Reads::ConstantRemainder, 6, 1),
+        (Reads::Planes, 3, 0),
+        (Reads::Planes, 2, 0),
+        (Reads::Planes, 0, 0),
+    ] {
+        let source = scattered(width, reads);
+        let held = counters(&source);
+        validate(&held).unwrap();
+        assert_eq!(divisions(&held), left, "width {width}");
+        assert_eq!(
+            returned(&held, held.entry()),
+            returned(&source, source.entry()),
+            "width {width}"
+        );
+    }
+}
+
 #[test]
 fn local_passes_defer_quotient_carry_to_global_pruning() {
     let passes = super::FinalPasses {
@@ -602,7 +725,16 @@ fn minimum(x: &mut Builder, first: ValueId, second: ValueId) -> ValueId {
     )[0]
 }
 
-fn prefix_walk(a: u64, b: u64, step: u64, clip: bool) -> Program {
+/// A walk over `min(a, b)` indices, or `a` without `clip`, with a count
+/// starting at `b` falling by `step` and tested against zero. The clip
+/// reads `b` through `held`.
+fn prefix_walk(
+    a: u64,
+    b: u64,
+    step: u64,
+    clip: bool,
+    held: fn(&mut Builder, ValueId) -> ValueId,
+) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |x, _| {
         let word = Class::Word;
@@ -610,6 +742,7 @@ fn prefix_walk(a: u64, b: u64, step: u64, clip: bool) -> Program {
         let second = x.constant(word, b);
         let zero = x.constant(word, 0);
         let end = if clip {
+            let second = held(x, second);
             minimum(x, first, second)
         } else {
             first
@@ -628,8 +761,7 @@ fn prefix_walk(a: u64, b: u64, step: u64, clip: bool) -> Program {
                         &[word],
                         |x| x.yield_(&[now[0]]),
                         |x| {
-                            let up = x.constant(word, 1);
-                            let down = x.constant(word, step);
+                            let [up, down] = [1, step].map(|n| x.constant(word, n));
                             let i = x.binary(Binary::Add, now[0], up);
                             let left = x.binary(Binary::Sub, now[1], down);
                             x.continue_(&[i, left]);
@@ -649,13 +781,34 @@ fn prefix_walk(a: u64, b: u64, step: u64, clip: bool) -> Program {
 fn only_a_clipped_walk_can_skip_the_second_exit() {
     use super::counters::prefix::remove;
     for (a, b) in [(0, 3), (4, 0), (2, 4), (4, 2), (3, 3)] {
-        let p = prefix_walk(a, b, 1, true);
+        let p = prefix_walk(a, b, 1, true, |_, b| b);
         let after = remove(&p).unwrap();
         validate(&after).unwrap();
         assert_eq!(returned(&after, after.entry()), returned(&p, p.entry()));
     }
-    assert!(remove(&prefix_walk(4, 2, 1, false)).is_none());
-    assert!(remove(&prefix_walk(4, 2, 2, true)).is_none());
+    assert!(remove(&prefix_walk(4, 2, 1, false, |_, b| b)).is_none());
+    assert!(remove(&prefix_walk(4, 2, 2, true, |_, b| b)).is_none());
+}
+
+/// The second length held at the range proved for it, as a list's length
+/// is, is still the count the walk starts from; a conversion without that
+/// proof may mask it, so the second exit stays.
+#[test]
+fn a_clip_reads_a_length_through_its_proved_range() {
+    use super::counters::prefix::remove;
+    const RANGE: Class = Class::Bounded(barb::Bounds {
+        low: 0,
+        high: Some(1000),
+    });
+    let fitted: fn(&mut Builder, ValueId) -> ValueId = |x, b| x.fit_word(RANGE, b);
+    for (a, b) in [(0, 3), (4, 0), (2, 4), (4, 2), (3, 3)] {
+        let p = prefix_walk(a, b, 1, true, fitted);
+        let after = remove(&p).unwrap();
+        validate(&after).unwrap();
+        assert_eq!(returned(&after, after.entry()), returned(&p, p.entry()));
+    }
+    let masked: fn(&mut Builder, ValueId) -> ValueId = |x, b| x.convert(RANGE, b);
+    assert!(remove(&prefix_walk(4, 2000, 1, true, masked)).is_none());
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1106,5 +1259,126 @@ fn carries_the_address_of_a_narrowed_index() {
         )
         .unwrap();
         assert_eq!(result.returned().unwrap(), &[14u8.into()]);
+    }
+}
+
+/// The byte at `address`, a word, read as a word.
+fn byte_at(b: &mut Builder, address: ValueId) -> ValueId {
+    let address = b.convert(Class::Address, address);
+    let byte = b.load_as(Width::Byte, address, Offset::Bytes(0), Class::fixed(8));
+    b.convert(Class::Word, byte)
+}
+
+/// A walk over two tables at once: the first read at `i` from zero, the
+/// second at `j` and `2 * j` from two, until `j` reaches six. With
+/// `sums_both`, the sum takes in `i` and `j` themselves, which is not a
+/// value from before the loop.
+fn walked_together(sums_both: bool) -> Program {
+    let (mut program, main) = Program::new("main");
+    let first = program.intern(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let second = program.intern(&[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]);
+    program.define(main, |b, _| {
+        let first = b.address_of(first);
+        let first = b.convert(Class::Word, first);
+        let second = b.address_of(second);
+        let second = b.convert(Class::Word, second);
+        let zero = b.constant(Class::Word, 0);
+        let two = b.constant(Class::Word, 2);
+        let result = b.loop_(&[zero, two, zero], &[Class::Word], |b, now| {
+            let (at, other, sum) = (now[0], now[1], now[2]);
+            let six = b.constant(Class::Word, 6);
+            let done = b.compare(Relation::Equal, other, six);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let mut sum = sum;
+            let doubled = b.shift(Class::Word, super::Direction::Up, other, 1);
+            for (table, index) in [(first, at), (second, other), (second, doubled)] {
+                let address = b.binary(Binary::Add, table, index);
+                let byte = byte_at(b, address);
+                sum = b.binary(Binary::Add, sum, byte);
+            }
+            if sums_both {
+                sum = b.binary(Binary::Add, sum, at);
+                sum = b.binary(Binary::Add, sum, other);
+            }
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, at, one);
+            let next_other = b.binary(Binary::Add, other, one);
+            b.continue_(&[next, next_other, sum]);
+        });
+        b.ret(&result);
+    });
+    program
+}
+
+/// `j` is `i + 2` on every round, so the loop carries `i` alone and reads
+/// both tables, and tests where it ends, through it.
+#[test]
+fn walks_two_tables_with_one_counter() {
+    let source = walked_together(false);
+    validate(&source).unwrap();
+    let together = counters::together::together(&source).expect("one counter");
+    validate(&together).unwrap();
+    assert_eq!(carried(&source), [3]);
+    assert_eq!(carried(&together), [2]);
+    assert_eq!(
+        returned(&together, together.entry()),
+        returned(&source, source.entry())
+    );
+    assert_eq!(
+        returned(&source, source.entry()),
+        [(10 + 180 + 320_u32).into()]
+    );
+}
+
+/// Counters the sum takes in are read as themselves, so both stay.
+#[test]
+fn keeps_counters_read_as_themselves() {
+    let source = walked_together(true);
+    assert_eq!(
+        returned(&source, source.entry()),
+        [(510 + 6 + 14_u32).into()]
+    );
+    assert!(counters::together::together(&source).is_none());
+}
+
+/// A counter wider than a 32-bit word, stepped with one the loop reads
+/// tables through, is not one a sum of words can read in that one's place.
+#[test]
+fn keeps_a_counter_a_word_holds_over_a_wider_one() {
+    let (mut program, main) = Program::new("main");
+    let table = program.intern(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    program.define(main, |b, _| {
+        let table = b.address_of(table);
+        let table = b.convert(Class::Word, table);
+        let wide = Class::Bounded(barb::Bounds {
+            low: 0,
+            high: Some(1 << 40),
+        });
+        let start = b.constant(wide, 1 << 33);
+        let zero = b.constant(Class::Word, 0);
+        let result = b.loop_(&[start, zero, zero], &[Class::Word], |b, now| {
+            let (far, at, sum) = (now[0], now[1], now[2]);
+            let four = b.constant(Class::Word, 4);
+            let done = b.compare(Relation::Equal, at, four);
+            b.exit_if(done, |b| b.break_(&[sum]));
+            let address = b.binary(Binary::Add, table, at);
+            let byte = byte_at(b, address);
+            let sum = b.binary(Binary::Add, sum, byte);
+            let one = b.constant(wide, 1);
+            let next_far = b.binary_at(wide, Binary::Add, far, one);
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, at, one);
+            b.continue_(&[next_far, next, sum]);
+        });
+        b.ret(&result);
+    });
+    program
+        .bind_word(super::WordWidth::new(32))
+        .expect("an unbound word");
+    validate(&program).unwrap();
+    assert_eq!(returned(&program, program.entry()), [10_u32.into()]);
+    if let Some(together) = counters::together::together(&program) {
+        validate(&together).unwrap();
+        assert_eq!(carried(&together), [3]);
     }
 }

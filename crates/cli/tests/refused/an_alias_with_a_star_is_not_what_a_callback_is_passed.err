@@ -1,0 +1,8 @@
+error: `*` cannot be written in a value the definition gives out
+ --> an_alias_with_a_star_is_not_what_a_callback_is_passed.fn:3:10
+  |
+3 | apply : (Open -> Nat) -> Nat
+  |          ^^^^^^^^^^^ `Open` stands for a type with `*`
+  |
+  = note: `*` stands for what the caller chooses, so it may be written only where the definition receives a value from its caller: a parameter, a callback's result, and so on
+  = help: write the type without its `*` in place of `Open`, or `_` to let the compiler infer it

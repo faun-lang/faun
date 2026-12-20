@@ -188,6 +188,10 @@ const EXAMPLES: [&str; 10] = [
 /// `write` and the message, and 5 on each function in a cycle, which checks
 /// the stack pointer on the way in.
 ///
+/// A print that cannot be written ends the program with status 1, so
+/// "hello" checks its write and calls `exit`: 1 byte on x86-64, 11 on the
+/// 6502 and 65 on wasm32.
+///
 /// Two programs are baselines, and the programs that read what they read
 /// are recorded by what they add to them. The rungs that read the count
 /// build the list of arguments first, a few thousand bytes alike in each,
@@ -238,7 +242,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("width", [6, 35, 15]),
     ("argc", [7, 41, 28]),
     ("expressions", [10, 39, 21]),
-    ("hello", [229, 190, 246]),
+    ("hello", [230, 201, 311]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
     ("runtime Mul", [164, 209, 142]),
@@ -395,7 +399,7 @@ fn execute_among(program: &Program, files: &Directory) -> (i32, Directory) {
 }
 
 /// A directory of its own, made, named for this process and the moment.
-fn scratch(prefix: &str) -> PathBuf {
+pub(super) fn scratch(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "{prefix}-{}-{}",
         std::process::id(),

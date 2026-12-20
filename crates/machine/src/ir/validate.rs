@@ -308,6 +308,7 @@ impl References<'_> {
             | Op::Convert { value, .. }
             | Op::Shift { value, .. }
             | Op::Count { value, .. }
+            | Op::Truncate { value, .. }
             | Op::Keep { value }
             | Op::Claim { value }
             | Op::Release { value } => self.value(value)?,
@@ -777,6 +778,7 @@ impl Checker<'_> {
             Op::Shift { value, by, .. } => self.shift(value, by, results)?,
             Op::Float { float, operands } => self.float(float, operands, results)?,
             Op::Count { count, value } => self.count(count, value, results)?,
+            Op::Truncate { format, value } => self.truncate(format, value, results)?,
             Op::Compare {
                 relation: super::Relation::FloatNotAbove(format),
                 left,
@@ -1124,6 +1126,21 @@ impl Checker<'_> {
             return Err(format!("{count} must answer as many as {}", count.bits));
         }
         self.require(value, Class::fixed(count.bits))
+    }
+
+    fn truncate(
+        &self,
+        format: barb::float::Format,
+        value: ValueId,
+        results: &[ValueId],
+    ) -> Result<(), String> {
+        let [result] = results else {
+            return Err("a truncation must have one result".into());
+        };
+        if !Class::fixed(63).fits(self.program.class(*result), self.program.word()) {
+            return Err(format!("{format} truncate must answer as many as 63 bits"));
+        }
+        self.require(value, Class::fixed(format.bits()))
     }
 
     fn shift(&self, value: ValueId, by: u16, results: &[ValueId]) -> Result<(), String> {

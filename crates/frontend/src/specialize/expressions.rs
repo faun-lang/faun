@@ -1,8 +1,9 @@
 use super::{
-    Arm, Binding, Body, Callable, Clause, Connective, Expr, ExprKind, FunctionKey, GuardedPattern,
-    HashMap, Instance, IntegerLiteral, LocateDefect, ModuleId, ModuleSite, Notation, NumeralType,
-    PassError, Pattern, PatternTests, RowBody, Specializer, Split, StepError, Symbol, Type,
-    TypeKind, TypeVariable, convert_pattern, defect, h, t,
+    Arm, Binding, Body, Callable, Clause, Connective, Conversion, Expr, ExprKind, FunctionKey,
+    GuardedPattern, HashMap, Instance, IntegerLiteral, LiteralExpr, LocateDefect, ModuleId,
+    ModuleSite, Notation, NumeralType, PassError, Pattern, PatternTests, RowBody, Sign,
+    Specializer, Split, StepError, Symbol, Type, TypeKind, TypeVariable, convert_pattern, defect,
+    h, t,
 };
 
 struct ConstructorPattern<'a> {
@@ -30,7 +31,13 @@ impl Specializer<'_> {
             .as_ref()
             .map(|expression| self.expr(module, expression, substitution))
             .transpose()?;
-        let body = self.body(module, &clause.body, substitution)?;
+        // A body whose value has the clause's own result type needs no
+        // widening to it.
+        let body = if clause.body.result.ty == clause.signature.result {
+            self.body(module, &clause.body, substitution)?
+        } else {
+            self.answered(module, &clause.body, substitution)?
+        };
         let mut rows = t::Pattern::rows(&clause.patterns);
         let last = rows.pop().expect("a clause is at least one row");
         let mut clauses = Vec::with_capacity(rows.len() + 1);
@@ -89,8 +96,8 @@ impl Specializer<'_> {
         })
     }
 
-    /// Extract word numerals and string literals into equality tests on fresh
-    /// locals. Run those tests before the clause guard.
+    /// Extract string literals and ranges into tests on fresh locals, run
+    /// before the clause guard. A word numeral is the pattern of its value.
     pub(super) fn tested(
         &mut self,
         site: ModuleSite,
@@ -146,33 +153,33 @@ impl Specializer<'_> {
                 magnitude,
                 sign,
                 notation,
-            } => match ty.kind() {
-                TypeKind::Named(name, _) => self
-                    .prelude
-                    .words
-                    .iter()
-                    .find(|word| word.ty == *name)
-                    .map(|word| {
-                        let kind = NumeralType::Word(word);
-                        if *notation == Notation::Character {
-                            crate::blessed::character(magnitude, kind, self.prelude)
-                                .map_err(|failure| failure.at(module, span))?;
-                        }
-                        crate::blessed::numeral(
+            } => {
+                let word = match ty.kind() {
+                    TypeKind::Named(name, _) => {
+                        self.prelude.words.iter().find(|word| word.ty == *name)
+                    }
+                    _ => None,
+                };
+                match word {
+                    Some(word) => {
+                        let value = self.word_numeral(
+                            site,
+                            word,
                             IntegerLiteral {
                                 magnitude: magnitude.clone(),
                                 sign: *sign,
                                 notation: *notation,
                             },
-                            kind,
-                            self.prelude,
-                        )
-                        .map(|literal| (literal, word.equals))
-                        .map_err(|failure| failure.at(module, span))
-                    })
-                    .transpose()?,
-                _ => None,
-            },
+                            ty,
+                        )?;
+                        if let Some(shape) = shape_of(&value) {
+                            return Ok(shape);
+                        }
+                        Some((value, word.equals))
+                    }
+                    None => None,
+                }
+            }
             _ => None,
         };
         if let Some((literal, equals)) = literal {
@@ -322,6 +329,41 @@ impl Specializer<'_> {
         })
     }
 
+    /// The value `from_nat` makes of a word numeral at compile time.
+    fn word_numeral(
+        &self,
+        site: ModuleSite,
+        word: &crate::blessed::Word,
+        numeral: IntegerLiteral,
+        ty: Type,
+    ) -> Result<LiteralExpr, PassError> {
+        let ModuleSite { module, span } = site;
+        let kind = NumeralType::Word(word);
+        if numeral.notation == Notation::Character {
+            crate::blessed::character(&numeral.magnitude, kind, self.prelude)
+                .map_err(|failure| failure.at(module, span))?;
+        }
+        let LiteralExpr::Narrowed {
+            from_nat,
+            written,
+            notation,
+        } = crate::blessed::numeral(numeral, kind, self.prelude)
+            .map_err(|failure| failure.at(module, span))?
+        else {
+            return Err(defect("a word numeral is not narrowed").at(site));
+        };
+        self.narrowed(
+            module,
+            span,
+            Conversion {
+                from_nat,
+                written: &written,
+                notation,
+            },
+            ty,
+        )
+    }
+
     pub(super) fn joined(
         &self,
         module: ModuleId,
@@ -444,26 +486,28 @@ impl Specializer<'_> {
                     .map(|e| self.expr(module, e, substitution))
                     .collect::<Result<_, _>>()?,
             ),
-            t::ExprKind::Lambda(patterns, body) => ExprKind::Lambda(
-                expression.site,
-                patterns.iter().map(convert_pattern).collect(),
-                Box::new(self.expr(module, body, substitution)?),
-                Callable,
-            ),
+            t::ExprKind::Lambda(patterns, body) => {
+                self.lambda(module, expression.site, patterns, body, substitution, ty)?
+            }
             t::ExprKind::Call(head, arguments) => {
                 let arguments = arguments
                     .iter()
                     .map(|e| self.expr(module, e, substitution))
                     .collect::<Result<_, _>>()?;
-                let head = self.expr(module, head, substitution)?;
-                match head.kind {
-                    ExprKind::Function(key, _) => ExprKind::DirectCall(key, arguments),
-                    ExprKind::ConstructorFunction(name, _) => ExprKind::Construct(name, arguments),
-                    // Allow an empty call on a nullary constructor.
-                    ExprKind::Construct(name, fields) if fields.is_empty() => {
-                        ExprKind::Construct(name, arguments)
+                if let t::ExprKind::Function(name) = head.kind {
+                    self.direct_call(module, head.span, name, arguments, ty)?
+                } else {
+                    let head = self.expr(module, head, substitution)?;
+                    match head.kind {
+                        ExprKind::ConstructorFunction(name, _) => {
+                            ExprKind::Construct(name, arguments)
+                        }
+                        // Allow an empty call on a nullary constructor.
+                        ExprKind::Construct(name, fields) if fields.is_empty() => {
+                            ExprKind::Construct(name, arguments)
+                        }
+                        _ => ExprKind::Invoke(Box::new(head), arguments, Callable),
                     }
-                    _ => ExprKind::Invoke(Box::new(head), arguments, Callable),
                 }
             }
             // Bare access through a bound can resolve to a record field.
@@ -526,13 +570,6 @@ impl Specializer<'_> {
             t::ExprKind::Project(receiver, field) => {
                 ExprKind::Project(Box::new(self.expr(module, receiver, substitution)?), *field)
             }
-            t::ExprKind::Widen(value) => {
-                let value = self.expr(module, value, substitution)?;
-                if value.ty == ty {
-                    return Ok(value);
-                }
-                ExprKind::Widen(Box::new(value))
-            }
             // Each alternative runs its literal tests even without a written
             // guard.
             t::ExprKind::Is(value, pattern) => {
@@ -559,37 +596,7 @@ impl Specializer<'_> {
                 ExprKind::Is(Box::new(value), rows)
             }
             t::ExprKind::Match(value, arms) => {
-                let value = self.expr(module, value, substitution)?;
-                let mut specialized = Vec::with_capacity(arms.len());
-                for arm in arms {
-                    let guard = arm
-                        .guard
-                        .as_ref()
-                        .map(|guard| self.expr(module, guard, substitution))
-                        .transpose()?;
-                    let mut next = self.test_locals;
-                    let mut rows = Vec::new();
-                    for row in t::Pattern::rows(std::slice::from_ref(&arm.pattern)) {
-                        let mut tests = Vec::new();
-                        let pattern = self.tested(
-                            ModuleSite { module, span },
-                            &row[0],
-                            value.ty,
-                            PatternTests {
-                                next: &mut next,
-                                tests: &mut tests,
-                            },
-                        )?;
-                        rows.push(GuardedPattern {
-                            pattern,
-                            guard: self.joined(module, span, tests, guard.clone()),
-                        });
-                    }
-                    self.test_locals = next;
-                    let body = self.expr(module, &arm.body, substitution)?;
-                    specialized.push(Arm { rows, body });
-                }
-                ExprKind::Match(Box::new(value), specialized)
+                self.matched(module, span, value, arms, substitution, None)?
             }
             t::ExprKind::If(condition, yes, no) => ExprKind::If(
                 Box::new(self.expr(module, condition, substitution)?),
@@ -597,10 +604,10 @@ impl Specializer<'_> {
                 Box::new(self.expr(module, no, substitution)?),
             ),
             t::ExprKind::Try(value) => {
-                ExprKind::Try(Box::new(self.expr(module, value, substitution)?))
+                ExprKind::Try(Box::new(self.tried(module, value, substitution)?))
             }
             t::ExprKind::Return(value) => {
-                ExprKind::Return(Box::new(self.expr(module, value, substitution)?))
+                ExprKind::Return(Box::new(self.returned(module, value, substitution)?))
             }
         };
         Ok(Expr {
@@ -609,5 +616,68 @@ impl Specializer<'_> {
             ty,
             kind,
         })
+    }
+
+    /// A match, each arm's value widened to `target` when there is one.
+    pub(super) fn matched(
+        &mut self,
+        module: ModuleId,
+        span: crate::ast::Span,
+        value: &t::Expr,
+        arms: &[t::Arm],
+        substitution: &HashMap<TypeVariable, Type>,
+        target: Option<Type>,
+    ) -> Result<ExprKind, StepError> {
+        let value = self.expr(module, value, substitution)?;
+        let mut specialized = Vec::with_capacity(arms.len());
+        for arm in arms {
+            let guard = arm
+                .guard
+                .as_ref()
+                .map(|guard| self.expr(module, guard, substitution))
+                .transpose()?;
+            let mut next = self.test_locals;
+            let mut rows = Vec::new();
+            for row in t::Pattern::rows(std::slice::from_ref(&arm.pattern)) {
+                let mut tests = Vec::new();
+                let pattern = self.tested(
+                    ModuleSite { module, span },
+                    &row[0],
+                    value.ty,
+                    PatternTests {
+                        next: &mut next,
+                        tests: &mut tests,
+                    },
+                )?;
+                rows.push(GuardedPattern {
+                    pattern,
+                    guard: self.joined(module, span, tests, guard.clone()),
+                });
+            }
+            self.test_locals = next;
+            let body = match target {
+                Some(target) => self.widened(module, &arm.body, substitution, target)?,
+                None => self.expr(module, &arm.body, substitution)?,
+            };
+            specialized.push(Arm { rows, body });
+        }
+        Ok(ExprKind::Match(Box::new(value), specialized))
+    }
+}
+
+/// A word numeral as the pattern of its value, so the match compiler tests
+/// it in its column's turn, as a `Nat` numeral. Each word's `equals` is
+/// derived from its `cmp`, and that from the natural it wraps.
+fn shape_of(value: &LiteralExpr) -> Option<Pattern> {
+    match value {
+        LiteralExpr::Natural(magnitude) => Some(Pattern::Number {
+            magnitude: magnitude.clone(),
+            sign: Sign::Nonnegative,
+        }),
+        LiteralExpr::Construct(constructor, fields) => Some(Pattern::Constructor(
+            *constructor,
+            fields.iter().map(shape_of).collect::<Option<_>>()?,
+        )),
+        _ => None,
     }
 }

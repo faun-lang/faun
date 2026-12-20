@@ -86,6 +86,7 @@ mod fit;
 mod frame;
 mod frame_calls;
 mod fronts;
+mod guarded_naturals;
 mod high_products;
 mod inactive;
 mod joined_loads;
@@ -124,6 +125,7 @@ mod thread;
 mod types;
 mod uniqueness;
 mod unpack;
+mod unread_params;
 mod validate;
 mod word_comparisons;
 pub mod word_rotates;
@@ -138,6 +140,7 @@ pub(crate) use claims::insert as insert_claims;
 pub use claims::{elide as elide_claims, place as place_claims};
 pub use contract::{Contract, Effects, Frequency, Passing};
 pub use counters::counters;
+pub(crate) use counters::together::together as counters_together;
 pub(crate) use counters::{carry_addresses, counters_owned};
 pub use data_layout::{FunctionReport, ListForm, MemoryEffect, Report, StorageSite};
 pub(crate) use fit::fit_if_needed;
@@ -214,6 +217,8 @@ mod flow_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
+mod guarded_naturals_tests;
+#[cfg(test)]
 mod interpreter_tests;
 #[cfg(test)]
 mod legalize_tests;
@@ -253,6 +258,8 @@ mod tests;
 mod types_tests;
 #[cfg(test)]
 mod unpack_tests;
+#[cfg(test)]
+mod unread_params_tests;
 #[cfg(test)]
 mod validation_tests;
 #[cfg(test)]
