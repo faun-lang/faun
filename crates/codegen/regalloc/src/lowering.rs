@@ -37,6 +37,14 @@ pub enum Side {
     After,
 }
 
+/// Whether the blocks a block is entered from have the frame open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entered {
+    Nowhere,
+    Open,
+    Closed,
+}
+
 /// The words of stack a function's calls pass through.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CallAreas {
@@ -338,7 +346,39 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
                 }
             }
         }
+        self.keep_open_to_halts(&mut opened);
         opened
+    }
+
+    /// A block that never returns gives nothing back to a caller, so one
+    /// entered only from blocks with the frame open stays in it: closing
+    /// the frame on the way to a failure is code that restores what
+    /// nothing reads again.
+    fn keep_open_to_halts(&self, opened: &mut [bool]) {
+        let mut entered = vec![Entered::Nowhere; opened.len()];
+        for layout in &self.liveness.blocks {
+            let from = layout.block;
+            for target in successors(self.selected.blocks[from].terminator)
+                .into_iter()
+                .flatten()
+            {
+                let entry = &mut entered[target.index()];
+                *entry = match (*entry, opened[from.index()]) {
+                    (Entered::Nowhere | Entered::Open, true) => Entered::Open,
+                    _ => Entered::Closed,
+                };
+            }
+        }
+        for layout in &self.liveness.blocks {
+            let at = layout.block.index();
+            if matches!(
+                self.selected.blocks[layout.block].terminator,
+                Terminator::Halt
+            ) && entered[at] == Entered::Open
+            {
+                opened[at] = true;
+            }
+        }
     }
 
     fn needing_frame(
