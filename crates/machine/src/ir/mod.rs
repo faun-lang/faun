@@ -165,7 +165,7 @@ pub use merge_ifs::merge_ifs;
 pub use model::{
     Binary, BufferMove, BufferPosition, BufferSlice, Class, ConcatFormat, DataId, Definition,
     Direction, Exit, Function, FunctionId, Holds, Known, KnownId, KnownLeaf, KnownLeaves, Offset,
-    Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, Type,
+    Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Site, Span, Terminator, Type,
     TypeId, ValueId, Width, WordWidth,
 };
 pub(crate) use optimize::{Optimization, optimize_lowering, optimize_runtime, prune_runtime};

@@ -2,6 +2,7 @@
 //! crate is what is Linux's own: how a program starts, its system calls and
 //! the ELF image.
 
+mod dwarf;
 mod elf;
 mod system;
 #[cfg(test)]
