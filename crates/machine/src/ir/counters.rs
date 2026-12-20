@@ -14,6 +14,11 @@
 //! that sum. Each is a word, or a number a word holds, so the sum is taken
 //! in a word and the comparison made there: both wrap alike, if either does.
 //! What is left is carried only where something besides that test reads it.
+//!
+//! A walk that writes a list where it lies finds its place as the length
+//! less what is left. Where the count left starts at that length, the place
+//! is the count done, and is inside the list wherever rounds are left. The
+//! loop converts the length afresh, so equal conversions are one number.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -357,7 +362,7 @@ impl Reading<'_> {
                 && (direct.is_some_and(|(done, end)| left == done && self.is_at_most(end, right))
                     || pair
                         .position
-                        .is_some_and(|at| at.value == left && at.length == right))
+                        .is_some_and(|at| at.value == left && self.is_at_most(at.length, right)))
             {
                 paired.below[results[0].index()] = true;
             }
@@ -449,13 +454,18 @@ impl Reading<'_> {
         else {
             return None;
         };
-        (right == remaining
-            && limit.is_some_and(|end| self.is_at_most(end, length))
-            && self
+        if right != remaining
+            || !self
                 .source
                 .class(length)
-                .fits(Class::Word, self.source.word()))
-        .then(|| Position {
+                .fits(Class::Word, self.source.word())
+        {
+            return None;
+        }
+        // Read the length where the loop starts, since the loop can convert
+        // it again in each round.
+        let length = self.source_of(limit?, length)?;
+        Some(Position {
             value: results[0],
             length,
             start: self.position_start(limit, length, results[0]),
@@ -529,13 +539,38 @@ impl Reading<'_> {
 
     /// Whether `end` is no more than `value`: it is `value`, or conversions
     /// of it, each of which keeps at most its low bits.
-    fn is_at_most(&self, mut end: ValueId, value: ValueId) -> bool {
+    fn is_at_most(&self, end: ValueId, value: ValueId) -> bool {
+        self.source_of(end, value).is_some()
+    }
+
+    /// `value` as `end` was made from it: `end`, or what conversions of it
+    /// read, where that is the same number as `value`.
+    fn source_of(&self, mut end: ValueId, value: ValueId) -> Option<ValueId> {
         loop {
-            if end == value {
-                return true;
+            if self.is_same(end, value) {
+                return Some(end);
             }
             match self.definitions.op(end) {
                 Some(Op::Convert { value: from }) => end = from,
+                _ => return None,
+            }
+        }
+    }
+
+    /// Whether two values are one number: one value, or one value converted
+    /// to one class twice, as a length is before a loop and again inside it.
+    fn is_same(&self, mut first: ValueId, mut second: ValueId) -> bool {
+        loop {
+            if first == second {
+                return true;
+            }
+            match (self.definitions.op(first), self.definitions.op(second)) {
+                (Some(Op::Convert { value: from }), Some(Op::Convert { value: other }))
+                    if self.source.class(first) == self.source.class(second) =>
+                {
+                    first = from;
+                    second = other;
+                }
                 _ => return false,
             }
         }
