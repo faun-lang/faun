@@ -168,22 +168,33 @@ impl Pass for Stepped {
         let remainder = rebuild.value(from);
         let mut remainder = b.convert(Class::Word, remainder);
         for _ in 0..by {
-            let one = b.constant(Class::Word, 1);
-            let next = b.binary_at(Class::Word, Binary::Add, remainder, one);
-            let around = b.compare(Relation::Equal, next, divisor);
-            remainder = b.if_(
-                around,
-                &[Class::Word],
-                |b| {
-                    let zero = b.constant(Class::Word, 0);
-                    b.yield_(&[zero]);
-                },
-                |b| b.yield_(&[next]),
-            )[0];
+            remainder = one_past(b, remainder, divisor);
         }
         let class = rebuild.source().class(results[0]);
         let remainder = b.fit_word(class, remainder);
         rebuild.stands_for(results[0], remainder);
         true
     }
+}
+
+/// The word one past the word `remainder` as a remainder by `divisor`.
+pub(super) fn step(b: &mut Builder, remainder: ValueId, divisor: ValueId) -> ValueId {
+    let divisor = b.convert(Class::Word, divisor);
+    one_past(b, remainder, divisor)
+}
+
+/// One more than the word `remainder`, or zero where that is `divisor`.
+fn one_past(b: &mut Builder, remainder: ValueId, divisor: ValueId) -> ValueId {
+    let one = b.constant(Class::Word, 1);
+    let next = b.binary_at(Class::Word, Binary::Add, remainder, one);
+    let around = b.compare(Relation::Equal, next, divisor);
+    b.if_(
+        around,
+        &[Class::Word],
+        |b| {
+            let zero = b.constant(Class::Word, 0);
+            b.yield_(&[zero]);
+        },
+        |b| b.yield_(&[next]),
+    )[0]
 }

@@ -1,3 +1,5 @@
+use barb::Bounds;
+
 use super::test_support::returned;
 use super::{Binary, Builder, Class, Op, Program, Relation, ValueId, hoist::hoist, validate};
 
@@ -161,12 +163,27 @@ const fn divides(op: &Op) -> bool {
     )
 }
 
+const fn takes_a_remainder(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Binary {
+            op: Binary::Mod,
+            ..
+        }
+    )
+}
+
 /// How many quotients the loops of `p` take in a round.
 fn divided_each_round(p: &Program) -> usize {
+    each_round(p, divides)
+}
+
+/// How many instructions that `count` the loops of `p` hold.
+fn each_round(p: &Program, count: fn(&Op) -> bool) -> usize {
     p.ops
         .iter()
         .filter_map(|op| match *op {
-            Op::Loop { body, .. } => Some(p.every(body).filter(|op| divides(op)).count()),
+            Op::Loop { body, .. } => Some(p.every(body).filter(|op| count(op)).count()),
             _ => None,
         })
         .sum()
@@ -178,7 +195,7 @@ fn hoists_a_quotient_of_steady_numbers_under_the_loops_test() {
         for rounds in [0, 1, 3] {
             let p = adding(rounds, like);
             assert_eq!(divided_each_round(&p), 1);
-            let hoisted = hoist(&p).expect("a quotient every round takes alike");
+            let hoisted = hoist(&p, 64).expect("a quotient every round takes alike");
             validate(&hoisted).unwrap();
             assert_eq!(divided_each_round(&hoisted), 0);
             assert_eq!(hoisted.ops.iter().filter(|op| divides(op)).count(), 1);
@@ -193,7 +210,7 @@ fn hoists_a_quotient_of_steady_numbers_under_the_loops_test() {
 fn hoists_under_each_test_a_round_makes_before_its_work() {
     for (rounds, cap) in [(5, 1000), (5, 2), (5, 0), (0, 0)] {
         let p = adding_to(rounds, cap, Round::TestedTwice);
-        let hoisted = hoist(&p).expect("a quotient every round takes alike");
+        let hoisted = hoist(&p, 64).expect("a quotient every round takes alike");
         validate(&hoisted).unwrap();
         assert_eq!(divided_each_round(&hoisted), 0);
         assert_eq!(
@@ -206,14 +223,14 @@ fn hoists_under_each_test_a_round_makes_before_its_work() {
 
 #[test]
 fn leaves_what_a_round_changes_or_may_not_reach() {
-    assert!(hoist(&adding(3, Round::ByTheCount)).is_none());
-    assert!(hoist(&adding(3, Round::AfterACall)).is_none());
+    assert!(hoist(&adding(3, Round::ByTheCount), 64).is_none());
+    assert!(hoist(&adding(3, Round::AfterACall), 64).is_none());
 }
 
 /// A sum held across the loop would take a register for an instruction.
 #[test]
 fn leaves_what_costs_little() {
-    assert!(hoist(&adding(3, Round::Summing)).is_none());
+    assert!(hoist(&adding(3, Round::Summing), 64).is_none());
 }
 
 /// The tests written twice cost a small machine their bytes.
@@ -222,4 +239,115 @@ fn leaves_the_loops_of_a_small_word() {
     let p = adding(3, Round::Answering);
     assert_eq!(divided_each_round(&super::optimize_lowered(&p, 16)), 1);
     assert_eq!(divided_each_round(&super::optimize_lowered(&p, 64)), 0);
+}
+
+/// How a loop takes the remainder of what is three past its count.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Remainder {
+    /// By a divisor asked for before the loop, the count going up by one.
+    Stepped,
+    /// The count goes up by two.
+    ByTwos,
+    /// By the count after this one.
+    ByTheCount,
+    /// It takes the quotient too.
+    WithAQuotient,
+}
+
+const SMALL: Class = Class::Bounded(Bounds {
+    low: 0,
+    high: Some(1 << 20),
+});
+
+/// A round of a loop writing out the remainders of what is three past its
+/// count, a decimal digit to each.
+fn remaining(b: &mut Builder, state: &[ValueId], divisor: ValueId, like: Remainder) {
+    let (index, digits) = (state[0], state[1]);
+    let step = b.constant(SMALL, if like == Remainder::ByTwos { 2 } else { 1 });
+    let next = b.binary_at(SMALL, Binary::Add, index, step);
+    let three = b.constant(SMALL, 3);
+    let past = b.binary_at(SMALL, Binary::Add, index, three);
+    let by = if like == Remainder::ByTheCount {
+        next
+    } else {
+        divisor
+    };
+    let mut digit = b.binary(Binary::Mod, past, by);
+    if like == Remainder::WithAQuotient {
+        let quotient = b.binary(Binary::Div, past, by);
+        digit = b.binary(Binary::Add, digit, quotient);
+    }
+    let digit = b.convert(Class::Word, digit);
+    let ten = b.constant(Class::Word, 10);
+    let before = b.binary(Binary::Mul, digits, ten);
+    let digits = b.binary(Binary::Add, before, digit);
+    b.continue_(&[next, digits]);
+}
+
+/// A loop of `rounds` rounds like `like`, taking remainders by `divisor`.
+fn remainders(rounds: u64, divisor: u64, like: Remainder) -> Program {
+    let (mut p, main) = Program::new("main");
+    let asked = [("rounds", rounds), ("divisor", divisor)].map(|(name, value)| {
+        let function = p.declare(name, &[], &[SMALL]);
+        p.define(function, |b, _| {
+            let value = b.constant(SMALL, value);
+            b.ret(&[value]);
+        });
+        function
+    });
+    p.define(main, |b, _| {
+        let rounds = b.call_one(asked[0], &[]);
+        let divisor = b.call_one(asked[1], &[]);
+        let first = b.constant(SMALL, 0);
+        let none = b.constant(Class::Word, 0);
+        let digits = b.loop_(&[first, none], &[Class::Word], |b, state| {
+            let done = b.compare(Relation::Equal, state[0], rounds);
+            let answered = b.if_(
+                done,
+                &[Class::Word],
+                |b| b.yield_(&[state[1]]),
+                |b| remaining(b, state, divisor, like),
+            );
+            b.break_(&answered);
+        });
+        b.ret(&digits);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+/// A divisor of zero leaves what it divides, which the steps count up.
+#[test]
+fn carries_the_remainder_of_a_count_and_steps_it_each_round() {
+    for divisor in [0, 1, 2, 3, 5, 9] {
+        for rounds in [0, 1, 2, 7] {
+            let p = remainders(rounds, divisor, Remainder::Stepped);
+            let carried = hoist(&p, 64).expect("a remainder each round is one past");
+            validate(&carried).unwrap();
+            assert_eq!(each_round(&carried, takes_a_remainder), 0);
+            assert_eq!(
+                returned(&carried, carried.entry()),
+                returned(&p, p.entry()),
+                "{rounds} rounds by {divisor}"
+            );
+        }
+    }
+}
+
+/// A quotient beside the remainder is for the pass that carries both.
+#[test]
+fn leaves_a_remainder_a_step_does_not_reach() {
+    for like in [
+        Remainder::ByTwos,
+        Remainder::ByTheCount,
+        Remainder::WithAQuotient,
+    ] {
+        assert!(hoist(&remainders(6, 4, like), 64).is_none());
+    }
+}
+
+/// The loop carries a remainder in a word.
+#[test]
+fn leaves_a_remainder_wider_than_a_word() {
+    assert!(hoist(&remainders(6, 4, Remainder::Stepped), 16).is_none());
 }
