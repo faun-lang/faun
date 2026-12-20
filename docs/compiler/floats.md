@@ -44,6 +44,16 @@ for the zero, a `ucomisd` and a jump, where the patterns took six
 instructions. A value whose pattern an earlier test proved nonnegative or
 NaN is still tested by its pattern, which takes one comparison either way.
 
+Machine IR rewrites two recognized operations by a constant, on every
+target that has their instructions. A product by two is the value added to
+itself. A quotient by a power of two is the product by its reciprocal,
+where both are normal: the reciprocal is then exact, so the two round the
+same number and return the same bits for every dividend, and a multiply
+costs a fraction of a divide. Any other divisor, `10.0` or `2^1023`, stays
+a division. Barb names an operation only by the definition that computes
+it, so the rule is machine IR's, the first tier where a float operation is
+an operation.
+
 `fma` has an instruction on fewer machines. AArch64 emits `fmadd`. An
 x86-64 program is built for x86-64-v3 unless `--level` names another, so it
 assumes FMA3 and each call is one `vfmadd231sd`. FMA3 is not in x86-64's
