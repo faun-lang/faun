@@ -528,7 +528,8 @@ fn accepts_class(name: &str, widest: u16, class: Class) -> Result<(), String> {
     Ok(())
 }
 
-/// Symbols enable profiling and let supporting targets chain frame pointers.
+/// Symbols enable profiling and let supporting targets chain frame pointers
+/// and describe each function's site to a debugger.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SymbolTable {
     #[default]
