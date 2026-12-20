@@ -220,7 +220,10 @@ So the compiler copies each innermost such walk. A call from outside tests
 whether the numbers it passes are at most half a word. Where they are, the
 copy runs, and analysis bounds everything it counts. Where they are not,
 the original runs. Half a word is the limit so that the product of two
-counted numbers still fits a word. A walk that reads a sequence counts
+counted numbers still fits a word. A count can also step by a number the
+walk passes on unchanged, as a sieve strikes every `p`th bit up to a
+limit: the call tests the step with the count, so their sum fits a word.
+The sieve ran 190 million instructions on x86-64 and runs 55. A walk that reads a sequence counts
 positions in it, which the length already bounds, and is not copied.
 
 A fused walk that stands for a list already tests its count once, where it
@@ -230,8 +233,13 @@ count to a word on every target, and what the count was worked out from
 with it: past a test of `n * 8`, `n` is at most an eighth of the longest
 list. It does not bound the count to half a word, so the copy still pays
 for products. A count already known to be within the longest list is not
-tested, and one a word holds is tested as a word. A walk counting a number
-down that stands for no list, plain recursion on an argument, has no such
+tested, and one a word holds is tested as a word. A walk that builds a
+list by counting down, as `List.repeat` does, is tested where it is
+called, not in a definition of its own, so the caller knows past the call
+that the count fits the longest list. A hash table built with lists of
+`cap` elements keeps `cap` beside them, and every probe masked by
+`cap - 1` is then a word: hbench's hashmap ran 191 million instructions
+and runs 123. A walk counting a number down that stands for no list, plain recursion on an argument, has no such
 test to lean on, since no list would have run out of memory.
 
 Until the test bounded counts on wasm32 and the 6502, they were left
@@ -306,6 +314,12 @@ Each answers a different question. Barb's affine summaries say what an
 index is in terms of other values, for addressing. Machine IR's guard
 analysis reads comparisons of machine values, which no Barb term names one
 for one.
+
+Where Barb bounds a `Nat`, lowering reads it as a number of that range and
+never asks whether it is an object. Where only a comparison made below Barb
+bounds one, such as a divisor compared with the most a word division takes,
+Machine IR's guarded naturals pass reads it as a number in the arm where
+the comparison held, as long as the bound is below half a word.
 
 ## History
 
