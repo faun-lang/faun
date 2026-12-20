@@ -292,7 +292,11 @@ pub enum Binary {
     And,
     Or,
     Xor,
-    /// The result follows the same fit requirement as multiplication.
+    /// The result follows the same fit requirement as multiplication: it
+    /// must fit its class, unless [`Class::wraps`] applies and the count is
+    /// below the width, where the bits moved past the width are dropped.
+    /// By the width or more only zero fits, at any class: an instruction
+    /// moves by the count modulo its width.
     ShiftUp,
     /// Returns zero when the distance is at least the value’s width.
     ShiftDown,
