@@ -390,6 +390,45 @@ fn removes_unused_pure_branch() {
     assert_eq!(count(&held, |_| true), 1, "the constant it returns");
 }
 
+/// A branch choosing a number, each arm handing on beside it `list`, or
+/// `other` in one arm where `changed`.
+fn handing_on(changed: bool) -> Program {
+    let list = Class::Buffer(test_support::BUFFERS);
+    let params = [("list", list), ("other", list), ("test", Class::Word)];
+    let (mut p, main) = test_support::program_with_params("main", &params);
+    p.define(main, |b, args| {
+        let shape = b.shape(&[Class::Word]);
+        let [zero, one] = [0, 1].map(|value| b.constant(Class::Word, value));
+        let chosen = b.if_(
+            args[2],
+            &[list, Class::Word],
+            |b| b.yield_(&[args[0], zero]),
+            |b| b.yield_(&[if changed { args[1] } else { args[0] }, one]),
+        );
+        let at = super::BufferPosition::new(chosen[0], zero);
+        let first = b.buffer_field(Class::Word, shape, at, 0);
+        let sum = b.binary(Binary::Add, first, chosen[1]);
+        b.ret(&[sum]);
+    });
+    validate(&p).expect("a sound program");
+    p
+}
+
+/// What both arms of a branch hand on as it came is read from before the
+/// branch, a list as a number is; what an arm changes still crosses it.
+#[test]
+fn reads_what_both_arms_hand_on_from_before_the_branch() {
+    for (changed, crossing) in [(false, 1), (true, 2)] {
+        let pruned = super::prune::prune(&handing_on(changed));
+        validate(&pruned).expect("a sound program");
+        let body = pruned.function(pruned.entry()).body().expect("a body");
+        let results = pruned
+            .walk_within(body)
+            .find_map(|(op, results)| is_if(op).then_some(results.len()));
+        assert_eq!(results, Some(crossing));
+    }
+}
+
 #[test]
 fn runs_optimization_stages_independently() {
     let p = tagged([1, 0]);
