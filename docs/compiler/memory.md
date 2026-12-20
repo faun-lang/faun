@@ -496,9 +496,11 @@ are. A cell is taken from its size's list of free cells, or else from the
 run being filled; a cell given up joins that list. Neither searches,
 splits or rounds.
 
-Before the heap grows, a sweep gives back every run whose cells are all
-free, so a program that builds and drops many cells of one size and then
-others does not keep both. The address the program holds is a word before
+A sweep gives back every run whose cells are all free, before an owned
+heap uses more and where a heap
+[gives its lists back](#why-does-a-large-heap-grow-before-it-is-searched-whole),
+so a program that builds and drops many cells of one size and then others
+does not keep both. The address the program holds is a word before
 a cell's count, where a block's size would be, so a cell's fields lie where
 they did and a test reading the heap walks a run by its cells' size.
 
@@ -514,9 +516,35 @@ server does for each request, requests the same few sizes again and again.
 The search was a fifth of the time an HTTP server spent on each request.
 
 So a freed block of one of 32 small sizes joins a list for its size, and
-the next request of that size takes it. Before the heap would grow, every
-list is returned to the search, so the lists never make the heap larger.
+the next request of that size takes it. Before an owned heap would use
+more, and before a heap of up to a mebibyte would grow, every list is
+returned to the search, so there the lists never make the heap larger.
 The 6502 has no lists, because they are code and its runtime favours size.
+
+### Why does a large heap grow before it is searched whole?
+
+A search that finds nothing has passed every live block, and returning the
+lists to the search starts it again from the first arena. A program that
+keeps many small blocks and requests ever larger ones, as a list growing
+beside half a million live cells does, paid for both walks each time the
+lists had gathered a little: conjugate-gradient passed 26 million live
+blocks in 33 such walks, 37% of its cycles, and nqueens 22 million.
+
+So a search ends its round at the end of the newest arena, and goes round
+again only for what pays for the walk. The heap counts the bytes that have
+gone back to it since a search last went round. Where they come to an
+sixteenth of the heap beyond its first mebibyte, the search goes round once
+more as the heap is. Otherwise, where the lists and the empty runs of
+cells would make up the sixteenth, they are given back and the search goes
+round once more. Otherwise the heap grows, and the lists and the runs keep
+their blocks for the requests that take them without a search.
+
+A heap of up to a mebibyte is searched whole as before, so a small program
+uses no more memory. A larger one grows with less than a sixteenth of it
+free and unseen. Conjugate-gradient runs 13% fewer instructions, graph 14%
+and nqueens 3%; graph's peak memory rose 3% and conjugate-gradient's 2%,
+the most of the benchmark programs. An eighth saved the same walks and
+cost save-load 5% more memory; a thirty-second saved a little less.
 
 ## Open questions
 
@@ -532,6 +560,9 @@ The 6502 has no lists, because they are code and its runtime favours size.
 
 ## History
 
+- **2026-12-20:** a heap over a mebibyte is searched whole only where what
+  was freed pays for the walk. Before, every heap was searched whole, and
+  again with its lists returned, before it grew.
 - **2026-12-07:** the 6502's heap is owned. Before, it was requested, first
   1 KiB doubled each time and from 2026-11-18 grown by a quarter.
 - **2026-11-18:** fields lie widest first. Before, they lay in the order
