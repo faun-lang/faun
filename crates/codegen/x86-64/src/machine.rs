@@ -4,7 +4,7 @@
 //! physical registers, while labels, frame slots, and data references remain
 //! symbolic until encoding.
 
-use faun_machine::ir::{DataId, FunctionId, Program};
+use faun_machine::ir::{DataId, FunctionId, Line, Program};
 use faun_machine::targets::code::Code;
 pub use faun_regalloc::selection::Bitwise;
 
@@ -630,6 +630,8 @@ pub enum Inst {
     },
     Call {
         target: Label,
+        /// Where source wrote the call.
+        at: Line,
     },
     /// The target is code the program did not write, and it follows the C
     /// calling convention.
@@ -932,7 +934,7 @@ impl Allocated {
                 return Err(format!("x86 instruction {at} has invalid register banks"));
             }
             match *inst {
-                Inst::Call { target } | Inst::Jump { target, .. }
+                Inst::Call { target, .. } | Inst::Jump { target, .. }
                     if target.index() >= self.code.labels().len() =>
                 {
                     return Err(format!("x86 instruction {at} refers to an unknown label"));
@@ -1844,7 +1846,12 @@ impl Assembler {
     }
 
     pub fn call(&mut self, target: Label) {
-        self.push(Inst::Call { target });
+        self.call_at(target, Line::default());
+    }
+
+    /// A call that source wrote at `at`.
+    pub fn call_at(&mut self, target: Label, at: Line) {
+        self.push(Inst::Call { target, at });
     }
 
     /// The call counts only where nothing may land after it, so that what
@@ -1852,7 +1859,7 @@ impl Assembler {
     pub(crate) fn last_call(&self) -> Option<Label> {
         let at = self.code.insts().len().checked_sub(1)?;
         match self.code.insts()[at] {
-            Inst::Call { target } if !self.code.labelled_from(at + 1) => Some(target),
+            Inst::Call { target, .. } if !self.code.labelled_from(at + 1) => Some(target),
             _ => None,
         }
     }

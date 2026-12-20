@@ -16,7 +16,7 @@ use faun_machine::targets::SymbolTable;
 use faun_machine::targets::bytes::{Bytes, len32};
 use faun_x86_64::Code;
 
-use crate::dwarf::{self, Defined, Dwarf};
+use crate::dwarf::{self, Called, Defined, Dwarf};
 
 pub(crate) const EHDR_LEN: u16 = 64;
 pub(crate) const PHDR_LEN: u16 = 56;
@@ -118,7 +118,8 @@ impl Sections {
         let symtab_len = usize::try_from(count * SYM_LEN).expect("a symbol table in memory");
         let strtab = symtab + symtab_len;
         let shstrtab = strtab + names.len();
-        let debug = dwarf::describe(&Self::defined(code, program, text));
+        let defined = Self::defined(code, program, text);
+        let debug = dwarf::describe(&defined, &Self::called(code, program, text));
         let debug_len = debug.as_ref().map_or(0, |debug| {
             DEBUG_SECTION_NAMES.len()
                 + debug.abbreviations.len()
@@ -164,6 +165,16 @@ impl Sections {
             });
         }
         defined
+    }
+
+    fn called<'a>(code: &Code, program: &'a Program, text: usize) -> Vec<Called<'a>> {
+        let called = |call: &faun_x86_64::Call| Called {
+            file: program.name(call.site.file),
+            line: call.site.line,
+            from: as64(text + call.from),
+            to: as64(text + call.to),
+        };
+        code.calls.iter().map(called).collect()
     }
 
     const fn section_names_len(&self) -> usize {

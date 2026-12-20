@@ -360,7 +360,11 @@ impl Writer<'_> {
             let value = copy::expr(self.program, binding, &locals, scope, None);
             locals.push(value);
         }
-        match tail {
+        let outer = self
+            .program
+            .terms
+            .write_at(self.program.terms.line(body.tail));
+        let written = match tail {
             Tail::Branch => {
                 let level = base + bindings.len();
                 self.branch(rewriting, body.tail, &locals, level, scope)
@@ -379,7 +383,9 @@ impl Writer<'_> {
                 let result = copy::expr(self.program, body.tail, &locals, scope, None);
                 self.finish(rewriting, result, scope)
             }
-        }
+        };
+        self.program.terms.resume(outer);
+        written
     }
 
     /// A match, each arm written as a way through of its own. Its arms'

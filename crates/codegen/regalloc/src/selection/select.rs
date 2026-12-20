@@ -1291,7 +1291,7 @@ impl<M: Machine> Selector<'_, M> {
                         Immediate::Float(float),
                     );
                 }
-                SourceOp::Call { function, args } => {
+                SourceOp::Call { function, args, at } => {
                     let args = source.values(args);
                     if let Some(symbol) = source.function(function).external() {
                         let name = source.name(symbol);
@@ -1336,6 +1336,7 @@ impl<M: Machine> Selector<'_, M> {
                                 function,
                                 lends,
                                 area,
+                                at,
                             }),
                         );
                         let register_results = results.len().min(M::RESULT_REGISTERS.len());

@@ -899,7 +899,7 @@ impl<'p> Reads<'p, '_> {
             .first()
             .map_or(0, |result| self.needs[result.index()]);
         // A routine may read fewer bits of its operands than they hold.
-        if let Op::Call { function, args } = *op
+        if let Op::Call { function, args, .. } = *op
             && let Some(symbol) = program.function(function).external()
         {
             let routine = system::find(self.machine.routines(), program.name(symbol))
@@ -6576,7 +6576,7 @@ impl Lowering<'_> {
             Op::Convert { value } => {
                 self.convert(program.class(results[0]), *value, results[0]);
             }
-            Op::Call { function, args } => {
+            Op::Call { function, args, .. } => {
                 if let Some(symbol) = program.function(*function).external() {
                     let routine = system::find(self.machine.routines(), program.name(symbol))
                         .expect("acceptance rejects any other routine");

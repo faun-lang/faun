@@ -494,7 +494,7 @@ pub(super) fn taken_by(
         Op::Convert { value } if source.class(value) == source.class(results[0]) => {
             out.push(value);
         }
-        Op::Call { function, args } => out.extend(
+        Op::Call { function, args, .. } => out.extend(
             source
                 .values(args)
                 .iter()

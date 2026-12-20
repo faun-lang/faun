@@ -275,7 +275,7 @@ impl Folds {
                     }
                     end.label
                 }
-                Inst::Call { target } => target,
+                Inst::Call { target, .. } => target,
                 Inst::Return => {
                     pending.push(at + 1);
                     continue;
@@ -306,7 +306,7 @@ impl Folds {
             }
             self.kept[at] = false;
             pending.push(at + 1);
-            if let Inst::Jump { target, .. } | Inst::Call { target } = code.insts()[at]
+            if let Inst::Jump { target, .. } | Inst::Call { target, .. } = code.insts()[at]
                 && let Some(to) = code.position(target)
             {
                 self.incoming[to] -= 1;
@@ -592,7 +592,7 @@ const fn quiet_write(inst: Inst) -> Quiet {
 fn landed_on(code: &Code<Inst>) -> Vec<u8> {
     let mut labelled = vec![0; code.insts().len() + 1];
     for inst in code.insts() {
-        if let Inst::Jump { target, .. } | Inst::Call { target } = *inst
+        if let Inst::Jump { target, .. } | Inst::Call { target, .. } = *inst
             && let Some(position) = code.position(target)
         {
             labelled[position] = 1;
@@ -607,6 +607,11 @@ mod tests {
 
     fn jump(condition: Option<Condition>, target: Label) -> Inst {
         Inst::Jump { condition, target }
+    }
+
+    fn call(target: Label) -> Inst {
+        let at = faun_machine::ir::Line::default();
+        Inst::Call { target, at }
     }
 
     #[test]
@@ -673,7 +678,7 @@ mod tests {
     fn incoming_counts_calls_and_jumps_to_the_same_position() {
         let mut code = Code::default();
         let (callee, alias) = (code.label(), code.label());
-        code.push(Inst::Call { target: callee });
+        code.push(call(callee));
         code.push(jump(Some(Condition::Equal), alias));
         code.push(Inst::Return);
         code.bind(callee);
@@ -688,7 +693,7 @@ mod tests {
         let mut code = Code::default();
         let callee = code.label();
         for _ in 0..257 {
-            code.push(Inst::Call { target: callee });
+            code.push(call(callee));
         }
         code.bind(callee);
         code.push(Inst::Return);
@@ -731,7 +736,7 @@ mod tests {
     fn a_call_prevents_inversion_across_a_gap() {
         let mut code = Code::default();
         let (called, over, away) = (code.label(), code.label(), code.label());
-        code.push(Inst::Call { target: called });
+        code.push(call(called));
         code.push(jump(Some(Condition::Equal), over));
         code.bind(called);
         code.push(jump(None, away));
@@ -757,7 +762,7 @@ mod tests {
         for _ in 0..256 {
             let next = code.label();
             code.bind(next);
-            code.push(Inst::Call { target: previous });
+            code.push(call(previous));
             code.push(Inst::Return);
             previous = next;
         }
@@ -773,18 +778,15 @@ mod tests {
     fn losing_one_call_preserves_another_call_through_an_alias() {
         let mut code = Code::default();
         let (callee, alias) = (code.label(), code.label());
-        code.push(Inst::Call { target: callee });
+        code.push(call(callee));
         code.push(Inst::Return);
         code.bind(callee);
         code.bind(alias);
         code.push(Inst::Return);
-        code.push(Inst::Call { target: alias });
+        code.push(call(alias));
         let (incoming, _) = simplify(&mut code);
         assert_eq!(incoming[2], 1);
-        assert_eq!(
-            code.insts(),
-            [Inst::Call { target: callee }, Inst::Return, Inst::Return]
-        );
+        assert_eq!(code.insts(), [call(callee), Inst::Return, Inst::Return]);
     }
 
     #[test]

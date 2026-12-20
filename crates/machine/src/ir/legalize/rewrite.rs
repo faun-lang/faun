@@ -1412,7 +1412,7 @@ impl Pass<'_> {
                 self.keep_block(b, (region, at), value, shape, &[]);
                 continue;
             }
-            let fresh = self.op(b, *op, results);
+            let fresh = b.in_place_of(*op, |b| self.op(b, *op, results));
             for (&old, new) in results.iter().zip(fresh) {
                 self.mapped(old, new);
             }
@@ -2619,6 +2619,7 @@ impl Pass<'_> {
             Op::Call {
                 function,
                 args: operands,
+                ..
             } => {
                 if let [result] = results
                     && self.byte_borrows.contains(*result)

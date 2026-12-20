@@ -1512,7 +1512,7 @@ impl rewrite::Pass for Split {
                 self.loop_(rebuild, b, initial, body, results);
                 return true;
             }
-            Op::Call { function, args }
+            Op::Call { function, args, .. }
                 if self.splits_call(rebuild, CallSite { function, args }, results) =>
             {
                 self.call(rebuild, b, CallSite { function, args }, results);
