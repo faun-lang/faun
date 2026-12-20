@@ -1,16 +1,16 @@
 //! Writes DWARF 4 that says where source defines each function and wrote
-//! each call, so a debugger shows a file and a line for a frame and sets a
-//! breakpoint by either.
+//! what each instruction is for, so a debugger shows a file and a line for a
+//! frame and sets a breakpoint by either.
 //!
 //! One unit describes the whole image. A function has a sequence of its own
 //! in the line table, so code that has no site, such as the routines for
 //! naturals, has no line. Its instructions are at the line that defines it,
-//! but for each call instruction, which is at the line that wrote the call:
-//! a caller's frame is at that line, and a breakpoint on it stops before the
-//! call. A call that source wrote in a function it does not define is a
-//! sequence of its own. A breakpoint on a function stops at its first
-//! instruction. The image is linked, so every address is final and nothing
-//! here is relocated.
+//! but for each run of instructions that source wrote at a line of their own:
+//! a caller's frame is at the line of its call, and a breakpoint on a line
+//! stops at the first instruction written for it. A run in a function that
+//! source does not define is a sequence of its own. A breakpoint on a
+//! function stops at its first instruction. The image is linked, so every
+//! address is final and nothing here is relocated.
 //!
 //! A file is written as its directory and its name, as the frontend read
 //! them, so a debugger opens the file wherever it runs. The unit names no
@@ -35,9 +35,10 @@ pub(crate) struct Defined<'a> {
     pub to: u64,
 }
 
-/// A call instruction's addresses, and where source wrote the call.
+/// The addresses of instructions one after another, and the line where
+/// source wrote what they are for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Called<'a> {
+pub(crate) struct Run<'a> {
     /// The file's path.
     pub file: &'a str,
     pub line: u32,
@@ -75,11 +76,11 @@ const FUNCTION: u32 = 2;
 
 /// Each is sorted by address, with no two functions sharing code. Nothing
 /// is written for a program in which source defines no function that has
-/// code and wrote no call.
-pub(crate) fn describe(functions: &[Defined<'_>], calls: &[Called<'_>]) -> Option<Dwarf> {
+/// code and wrote no instruction at a line.
+pub(crate) fn describe(functions: &[Defined<'_>], runs: &[Run<'_>]) -> Option<Dwarf> {
     let mut files: Vec<&str> = Vec::new();
     let named = functions.iter().map(|function| function.file);
-    for file in named.chain(calls.iter().map(|call| call.file)) {
+    for file in named.chain(runs.iter().map(|run| run.file)) {
         if !files.contains(&file) {
             files.push(file);
         }
@@ -87,8 +88,8 @@ pub(crate) fn describe(functions: &[Defined<'_>], calls: &[Called<'_>]) -> Optio
     files.first()?;
     Some(Dwarf {
         abbreviations: abbreviations(),
-        information: information(functions, calls, &files),
-        lines: lines(functions, calls, &files),
+        information: information(functions, runs, &files),
+        lines: lines(functions, runs, &files),
     })
 }
 
@@ -132,7 +133,7 @@ fn abbreviations() -> Vec<u8> {
     out.finish()
 }
 
-fn information(functions: &[Defined<'_>], calls: &[Called<'_>], files: &[&str]) -> Vec<u8> {
+fn information(functions: &[Defined<'_>], runs: &[Run<'_>], files: &[&str]) -> Vec<u8> {
     let mut unit = Bytes::default();
     unit.le16(VERSION);
     unit.le32(0); // The unit's abbreviations start their section.
@@ -142,12 +143,9 @@ fn information(functions: &[Defined<'_>], calls: &[Called<'_>], files: &[&str]) 
     let ends = functions.last().map(|function| function.to);
     let from = starts
         .into_iter()
-        .chain(calls.first().map(|call| call.from))
+        .chain(runs.first().map(|run| run.from))
         .min();
-    let to = ends
-        .into_iter()
-        .chain(calls.last().map(|call| call.to))
-        .max();
+    let to = ends.into_iter().chain(runs.last().map(|run| run.to)).max();
     let (from, to) = (from.unwrap_or(0), to.unwrap_or(0));
     unit.uleb(UNIT);
     string(&mut unit, "faun");
@@ -179,30 +177,30 @@ const LNS_SET_PROLOGUE_END: u8 = 10;
 const LNE_END_SEQUENCE: u8 = 1;
 const LNE_SET_ADDRESS: u8 = 2;
 
-fn lines(functions: &[Defined<'_>], calls: &[Called<'_>], files: &[&str]) -> Vec<u8> {
+fn lines(functions: &[Defined<'_>], runs: &[Run<'_>], files: &[&str]) -> Vec<u8> {
     let header = line_header(files);
     let mut unit = Bytes::default();
     unit.le16(VERSION);
     unit.le32(len32(header.len()));
     unit.bytes(&header);
-    let mut calls = calls.iter().peekable();
+    let mut runs = runs.iter().peekable();
     for function in functions {
-        while let Some(call) = calls.next_if(|call| call.from < function.from) {
-            alone(&mut unit, files, call);
+        while let Some(run) = runs.next_if(|run| run.from < function.from) {
+            alone(&mut unit, files, run);
         }
         let defined = (file_number(files, function.file), function.line);
         let mut sequence = Sequence::start(&mut unit, function.from, defined);
-        while let Some(call) = calls.next_if(|call| call.from < function.to) {
-            sequence.row(call.from, (file_number(files, call.file), call.line), true);
-            let next = calls.peek().map_or(function.to, |next| next.from);
-            if call.to < function.to.min(next) {
-                sequence.row(call.to, defined, false);
+        while let Some(run) = runs.next_if(|run| run.from < function.to) {
+            sequence.row(run.from, (file_number(files, run.file), run.line), true);
+            let next = runs.peek().map_or(function.to, |next| next.from);
+            if run.to < function.to.min(next) {
+                sequence.row(run.to, defined, false);
             }
         }
         sequence.end(function.to);
     }
-    for call in calls {
-        alone(&mut unit, files, call);
+    for run in runs {
+        alone(&mut unit, files, run);
     }
     with_length(unit)
 }
@@ -233,10 +231,10 @@ fn line_header(files: &[&str]) -> Vec<u8> {
     header.finish()
 }
 
-/// A sequence for a call in code that has no line of its own.
-fn alone(unit: &mut Bytes, files: &[&str], call: &Called<'_>) {
-    let written = (file_number(files, call.file), call.line);
-    Sequence::start(unit, call.from, written).end(call.to);
+/// A sequence for a run in code that has no line of its own.
+fn alone(unit: &mut Bytes, files: &[&str], run: &Run<'_>) {
+    let written = (file_number(files, run.file), run.line);
+    Sequence::start(unit, run.from, written).end(run.to);
 }
 
 /// Rows at rising addresses, which a debugger reads as one run of code.
@@ -258,7 +256,7 @@ impl<'a> Sequence<'a> {
         unit.uleb(file);
         // Without the mark a debugger takes the next row for the end of
         // the prologue, and stops a breakpoint on a function at its first
-        // call.
+        // run.
         unit.byte(LNS_SET_PROLOGUE_END);
         // A sequence starts at line 1, where a breakpoint stops.
         let mut sequence = Self {
@@ -325,7 +323,7 @@ fn file_number(files: &[&str], file: &str) -> u32 {
     let at = files
         .iter()
         .position(|&known| known == file)
-        .expect("a file of a function or a call");
+        .expect("a file of a function or a run");
     len32(at + 1)
 }
 
@@ -434,14 +432,14 @@ mod tests {
     }
 
     #[test]
-    fn a_call_instruction_is_at_the_line_that_wrote_the_call() {
-        let call = Called {
+    fn a_run_of_instructions_is_at_its_line() {
+        let run = Run {
             file: "std/list.fn",
             line: 31,
             from: 0x210,
             to: 0x215,
         };
-        let dwarf = describe(&[DERIVE], &[call]).unwrap();
+        let dwarf = describe(&[DERIVE], &[run]).unwrap();
         let mut expected = vec![LNS_SET_FILE, 1, LNS_SET_PROLOGUE_END];
         expected.extend([LNS_ADVANCE_LINE, 28, LNS_COPY]);
         expected.extend([LNS_ADVANCE_PC, 0x10, LNS_SET_FILE, 2]);
@@ -455,20 +453,20 @@ mod tests {
     }
 
     #[test]
-    fn calls_one_after_another_have_no_row_between_them() {
-        let first = Called {
+    fn runs_one_after_another_have_no_row_between_them() {
+        let first = Run {
             file: "/work/regex.fn",
             line: 30,
             from: 0x250,
             to: 0x255,
         };
-        let second = Called {
+        let second = Run {
             line: 31,
             from: 0x255,
             to: 0x25A,
             ..first
         };
-        let last = Called {
+        let last = Run {
             line: 32,
             from: 0x25B,
             to: 0x260,
@@ -488,14 +486,14 @@ mod tests {
     }
 
     #[test]
-    fn a_call_in_a_function_source_does_not_define_is_a_sequence_of_its_own() {
-        let before = Called {
+    fn a_run_in_a_function_source_does_not_define_is_a_sequence_of_its_own() {
+        let before = Run {
             file: "std/list.fn",
             line: 94,
             from: 0x100,
             to: 0x105,
         };
-        let after = Called {
+        let after = Run {
             from: 0x400,
             to: 0x405,
             ..before
@@ -508,7 +506,7 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!((rows[0], rows[2]), (&alone[..], &alone[..]));
 
-        // The unit spans the calls too, so a debugger looks in it for them.
+        // The unit spans the runs too, so a debugger looks in it for them.
         let entry = &dwarf.information[11..];
         let mut expected = vec![1];
         expected.extend(b"faun\0/work/regex.fn\0");

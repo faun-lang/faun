@@ -2,11 +2,17 @@
 
 use barb::index::index;
 
+use crate::ir::Line;
+
 index!(pub Label);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Code<I> {
     insts: Vec<I>,
+    /// Where source wrote each instruction.
+    lines: Vec<Line>,
+    /// The line of each instruction pushed meanwhile.
+    writing: Line,
     labels: Vec<Option<usize>>,
     /// Labels are bound at the end in instruction order.
     last_bound: Option<usize>,
@@ -16,6 +22,8 @@ impl<I> Default for Code<I> {
     fn default() -> Self {
         Self {
             insts: Vec::new(),
+            lines: Vec::new(),
+            writing: Line::default(),
             labels: Vec::new(),
             last_bound: None,
         }
@@ -42,6 +50,19 @@ impl<I> Code<I> {
 
     pub fn push(&mut self, inst: I) {
         self.insts.push(inst);
+        self.lines.push(self.writing);
+    }
+
+    /// Push what follows for what source wrote at `line`.
+    pub const fn write_at(&mut self, line: Line) {
+        self.writing = line;
+    }
+
+    /// Where source wrote each instruction. An instruction that replaces
+    /// another is at its line.
+    #[must_use]
+    pub fn lines(&self) -> &[Line] {
+        &self.lines
     }
 
     #[must_use]
@@ -83,6 +104,7 @@ impl<I> Code<I> {
     /// If there is no instruction at `at`.
     pub fn remove(&mut self, at: usize) -> I {
         let inst = self.insts.remove(at);
+        self.lines.remove(at);
         // A peephole removal cannot leave labels after the last bound label.
         if self.last_bound.is_none_or(|last| last <= at) {
             return inst;
@@ -117,6 +139,8 @@ impl<I> Code<I> {
                 *position = *position + added - 1;
             }
         }
+        let line = self.lines[at];
+        self.lines.splice(at..=at, std::iter::repeat_n(line, added));
         self.insts.splice(at..=at, with);
     }
 
@@ -142,13 +166,16 @@ impl<I> Code<I> {
         let old = std::mem::take(&mut self.insts);
         let mut runs = runs.into_iter().peekable();
         let mut insts = Vec::with_capacity(old.len() + grown);
+        let mut lines = Vec::with_capacity(old.len() + grown);
         for (at, inst) in old.into_iter().enumerate() {
             match runs.next_if(|&(replaced, _)| replaced == at) {
                 Some((_, run)) => insts.extend(run),
                 None => insts.push(inst),
             }
+            lines.resize(insts.len(), self.lines[at]);
         }
         self.insts = insts;
+        self.lines = lines;
     }
 
     /// Replacement positions must be sorted.
@@ -185,19 +212,24 @@ impl<I> Code<I> {
         let size =
             self.insts.len() - runs.len() + runs.iter().map(|(_, run)| run.len()).sum::<usize>();
         let mut result = Vec::with_capacity(size);
+        let mut lines = Vec::with_capacity(size);
         let mut moved = Vec::with_capacity(self.insts.len() + 1);
         let mut start = 0;
         for &(at, ref run) in runs {
             let unchanged = &self.insts[start..at];
             moved.extend(result.len()..=result.len() + unchanged.len());
             result.extend_from_slice(unchanged);
+            lines.extend_from_slice(&self.lines[start..at]);
             result.extend_from_slice(&self.insts[run.clone()]);
+            lines.extend_from_slice(&self.lines[run.clone()]);
             start = at + 1;
         }
         moved.extend(result.len()..=size);
         result.extend_from_slice(&self.insts[start..]);
+        lines.extend_from_slice(&self.lines[start..]);
         self.move_labels(&moved);
         self.insts = result;
+        self.lines = lines;
     }
 
     /// Lay out runs of the code in a new order. A label at a run's start
@@ -211,16 +243,19 @@ impl<I> Code<I> {
     {
         let count = self.insts.len();
         let mut result = Vec::with_capacity(count);
+        let mut lines = Vec::with_capacity(count);
         let mut moved = vec![usize::MAX; count + 1];
         for at in runs.iter().cloned().flatten() {
             assert_eq!(moved[at], usize::MAX, "each instruction in one run");
             moved[at] = result.len();
             result.push(self.insts[at]);
+            lines.push(self.lines[at]);
         }
         moved[count] = count;
         assert_eq!(result.len(), count, "runs that cover the code");
         self.move_labels(&moved);
         self.insts = result;
+        self.lines = lines;
     }
 
     fn move_labels(&mut self, moved: &[usize]) {
@@ -267,6 +302,9 @@ impl<I> Code<I> {
         });
         let mut remaining = kept.iter();
         self.insts
+            .retain(|_| *remaining.next().expect("a keep for every instruction"));
+        let mut remaining = kept.iter();
+        self.lines
             .retain(|_| *remaining.next().expect("a keep for every instruction"));
     }
 }
@@ -392,6 +430,64 @@ mod tests {
         assert_eq!(code.position(middle), Some(0));
         assert_eq!(code.position(end), Some(1));
         assert!(code.labelled_from(1) && !code.labelled_from(2));
+    }
+
+    /// The instructions `a` to `e`, each at the line of its place from 1.
+    fn lined() -> Code<char> {
+        let (mut program, main) = crate::ir::Program::new("main");
+        let mut code = Code::default();
+        for (line, inst) in (1..).zip('a'..='e') {
+            program.note_site(main, "main.fn", line);
+            code.write_at(crate::ir::Line::at(program.function(main).site));
+            code.push(inst);
+        }
+        code
+    }
+
+    fn lines(code: &Code<char>) -> Vec<u32> {
+        let line = |line: &crate::ir::Line| line.site().map_or(0, |site| site.line);
+        code.lines().iter().map(line).collect()
+    }
+
+    #[test]
+    fn an_instruction_keeps_its_line_and_a_replacement_is_at_the_line_replaced() {
+        let mut code = lined();
+        code.write_at(crate::ir::Line::default());
+        code.push('f');
+        assert_eq!(lines(&code), [1, 2, 3, 4, 5, 0]);
+
+        code.remove(1);
+        assert_eq!(
+            (code.insts(), lines(&code)),
+            (&['a', 'c', 'd', 'e', 'f'][..], vec![1, 3, 4, 5, 0])
+        );
+        code.replace(1, vec!['x', 'y']);
+        assert_eq!(lines(&code), [1, 3, 3, 4, 5, 0]);
+        code.replace_all(vec![(0, vec![]), (3, vec!['p', 'q'])]);
+        assert_eq!(
+            (code.insts(), lines(&code)),
+            (&['x', 'y', 'p', 'q', 'e', 'f'][..], vec![3, 3, 4, 4, 5, 0])
+        );
+        code.keep(&[true, false, true, false, true, true]);
+        assert_eq!(
+            (code.insts(), lines(&code)),
+            (&['x', 'p', 'e', 'f'][..], vec![3, 4, 5, 0])
+        );
+    }
+
+    #[test]
+    fn moved_and_copied_instructions_are_at_their_own_lines() {
+        let mut code = lined();
+        code.reorder(&[3..5, 0..3]);
+        assert_eq!(
+            (code.insts(), lines(&code)),
+            (&['d', 'e', 'a', 'b', 'c'][..], vec![4, 5, 1, 2, 3])
+        );
+        code.copy_runs(&[(2, 0..2)]);
+        assert_eq!(
+            (code.insts(), lines(&code)),
+            (&['d', 'e', 'd', 'e', 'b', 'c'][..], vec![4, 5, 4, 5, 2, 3])
+        );
     }
 
     #[test]

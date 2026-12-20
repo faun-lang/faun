@@ -107,6 +107,7 @@ fn apply(source: &Program, output: &mut Program, id: FunctionId, pass: Option<im
 fn reset(program: &mut Program, id: FunctionId) {
     program.classes.clear();
     program.convertible.clear();
+    program.lines.clear();
     program.fitted.clear();
     program.regions.clear();
     program.ops.clear();

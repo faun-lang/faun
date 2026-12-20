@@ -136,8 +136,6 @@ pub struct Callee {
     /// arguments and the room any function it becomes takes, then its
     /// stack results.
     pub area: u32,
-    /// Where source wrote the call.
-    pub at: Line,
 }
 
 /// What of its caller's frame a call passes.
@@ -153,12 +151,11 @@ impl Callee {
     /// A call of `function` that lends nothing and passes and returns all
     /// it does in registers.
     #[must_use]
-    pub fn new(function: FunctionId) -> Self {
+    pub const fn new(function: FunctionId) -> Self {
         Self {
             function,
             lends: Lends::Nothing,
             area: 0,
-            at: Line::default(),
         }
     }
 }
@@ -169,6 +166,8 @@ pub struct Inst<X> {
     pub result: Option<VReg>,
     pub operands: Range,
     pub immediate: Immediate,
+    /// Where source wrote what the instruction is for.
+    pub at: Line,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +199,25 @@ pub struct Draft<X, R: 'static> {
     pub instructions: Pool<InstId, Inst<X>>,
     pub blocks: Pool<BlockId, BlockDraft<R>>,
     pub functions: Vec<Function>,
+    /// Where source wrote what is being selected: the line of each
+    /// instruction emitted meanwhile.
+    pub writing: Line,
+}
+
+impl<X, R> Draft<X, R> {
+    /// A program that has nothing selected, for virtual registers of these
+    /// widths.
+    #[must_use]
+    pub fn new(widths: Vec<u16>) -> Self {
+        Self {
+            widths,
+            operands: Vec::new(),
+            instructions: Pool::default(),
+            blocks: Pool::default(),
+            functions: Vec::new(),
+            writing: Line::default(),
+        }
+    }
 }
 
 pub fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {

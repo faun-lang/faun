@@ -684,6 +684,36 @@ mod tests {
     }
 
     #[test]
+    fn an_instruction_written_for_no_line_is_at_the_line_before_it() {
+        use crate::machine::Inst;
+        let (mut program, main) = Program::new("main");
+        let put = program.declare("put", &[Class::Address, Class::Word], &[]);
+        program.note_site(put, "put.fn", 7);
+        let line = program.function(put).site;
+        program.define(put, |b, params| {
+            b.store(Width::Word, params[0], Offset::Bytes(0), params[1]);
+            let sum = b.in_place_of(line, |b| b.binary(Binary::Add, params[1], params[1]));
+            b.store(Width::Word, params[0], Offset::Bytes(8), sum);
+            b.ret(&[]);
+        });
+        program.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+
+        let allocated = select_and_allocate(&program).unwrap();
+        let stores: Vec<_> = allocated
+            .instructions()
+            .iter()
+            .zip(allocated.lines())
+            .filter(|(inst, _)| matches!(inst, Inst::Store { .. } | Inst::StoreIndexed { .. }))
+            .map(|(_, line)| line.site().map(|site| site.line))
+            .collect();
+        // The store before the sum follows nothing that has a line.
+        assert_eq!(stores, [None, Some(7)]);
+    }
+
+    #[test]
     fn call_spills_before_and_reloads_after() {
         let (mut program, main) = Program::new("main");
         let helper = program.declare("helper", &[], &[Class::Word]);
@@ -772,6 +802,7 @@ mod tests {
             result: Some(VReg::at(1)),
             operands: Range::EMPTY,
             immediate,
+            at: faun_machine::ir::Line::default(),
         };
         for immediate in [Immediate::None, Immediate::Bits(64)] {
             assert_eq!(convert(immediate).allowed(Role::Def, 0), SCALARS);
@@ -1091,6 +1122,7 @@ mod tests {
             result: Some(VReg::at(2)),
             operands: Range::of(0, 2),
             immediate: Immediate::Function(Callee::new(FunctionId::at(0))),
+            at: faun_machine::ir::Line::default(),
         };
         assert_eq!(
             inst.operand_spec(0).unwrap().constraint,
@@ -1131,6 +1163,7 @@ mod tests {
             result: Some(VReg::at(2)),
             operands: Range::of(0, 2),
             immediate: Immediate::Bits(64),
+            at: faun_machine::ir::Line::default(),
         };
         assert_eq!(inst.operand_spec(0).unwrap().constraint, Constraint::Any);
         assert_eq!(

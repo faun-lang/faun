@@ -200,6 +200,7 @@ pub(super) fn empty(
         convertible: Pool::with_capacity(values),
         fitted: rustc_hash::FxHashSet::default(),
         writing: None,
+        lines: Vec::new(),
     }
 }
 
@@ -305,7 +306,7 @@ impl<'a> Rebuild<'a> {
             self.stands_for(was, now);
         }
         for (op, results) in self.source.walk(region) {
-            b.in_place_of(*op, |b| {
+            b.in_place_of(self.source.written_at(*op, results), |b| {
                 if !pass.op(self, b, *op, results) {
                     self.copy(b, *op, results, pass);
                 }
@@ -321,7 +322,9 @@ impl<'a> Rebuild<'a> {
     /// Write one instruction as it stands, with its operands renamed and any
     /// region it holds walked through `pass`.
     pub(super) fn copy<P: Pass>(&self, b: &mut Builder, op: Op, results: &[ValueId], pass: &mut P) {
-        b.in_place_of(op, |b| self.copied(b, op, results, pass));
+        b.in_place_of(self.source.written_at(op, results), |b| {
+            self.copied(b, op, results, pass);
+        });
     }
 
     fn copied<P: Pass>(&self, b: &mut Builder, op: Op, results: &[ValueId], pass: &mut P) {
@@ -377,7 +380,9 @@ impl<'a> Rebuild<'a> {
     /// If passed one that does hold a region, which [`Self::copy`] takes
     /// first because a region is walked rather than named.
     pub(super) fn plain(&self, b: &mut Builder, op: Op, results: &[ValueId]) {
-        b.in_place_of(op, |b| self.plainly(b, op, results));
+        b.in_place_of(self.source.written_at(op, results), |b| {
+            self.plainly(b, op, results);
+        });
     }
 
     #[expect(

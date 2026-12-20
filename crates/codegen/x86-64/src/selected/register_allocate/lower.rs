@@ -16,7 +16,7 @@ use crate::selected::{
 use crate::system::{FMA, Raw, System};
 use crate::{Options, ProgramUses};
 use faun_machine::ir::byte_lanes::{Chunk, Step};
-use faun_machine::ir::{Direction, Offset, Width};
+use faun_machine::ir::{Direction, Line, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::{Lends, Machine as _};
@@ -209,6 +209,7 @@ impl<'a> Lowering<'a> {
             let layout = &self.liveness.blocks[id.index()];
             let block = self.selected.blocks[layout.block];
             let next = self.order.get(at + 1).copied();
+            self.out.asm.write_at(Line::default());
             self.out.asm.bind(self.block_labels[layout.block.index()]);
             self.out.forget_all();
             self.pending_condition = None;
@@ -225,6 +226,12 @@ impl<'a> Lowering<'a> {
             }
             self.emit_stores(layout.entry);
             for points in &layout.instructions {
+                // An instruction a later step wrote, such as a constant
+                // loaded again, is at the line of the one before it.
+                let line = self.selected.instructions[points.instruction].at;
+                if line.site().is_some() {
+                    self.out.asm.write_at(line);
+                }
                 self.emit_plan(&self.code.setup_moves(points)?, points.early);
                 self.emit_plan(&self.code.late_moves(points, Side::Before)?, points.late);
                 self.emit_instruction(points)?;
@@ -235,6 +242,7 @@ impl<'a> Lowering<'a> {
             self.emit_terminator(layout, block.terminator, next, entry)?;
         }
         if let Some(epilogue) = self.exit_epilogue {
+            self.out.asm.write_at(Line::default());
             self.out.asm.bind(epilogue);
             self.out.forget_all();
             self.system.exit(&mut self.out);
@@ -988,7 +996,7 @@ impl<'a> Lowering<'a> {
                     .get(callee.function.index())
                     .and_then(|label| *label)
                     .ok_or_else(|| format!("x86 call has no body for {callee:?}"))?;
-                self.out.asm.call_at(target, callee.at);
+                self.out.asm.call(target);
                 self.lends_frame = callee.lends == Lends::Frame;
                 self.out.forget_all();
             }
