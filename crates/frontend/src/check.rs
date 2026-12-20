@@ -204,7 +204,7 @@ pub fn written_scheme(scheme: &InferredScheme, symbols: &Symbols) -> String {
     if bounds.is_empty() {
         shown
     } else {
-        format!("{shown} where {}", bounds.join(", "))
+        format!("{shown} where {}", bounds.join(" & "))
     }
 }
 
