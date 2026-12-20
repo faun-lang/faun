@@ -695,22 +695,46 @@ enumerate_from : (List(a), Nat) -> List((Nat, a))
 enumerate_from([], _) -> []
 enumerate_from([head, *tail], at) -> [(at, head), *enumerate_from(tail, at + 1)]
 
-# Both recursive halves are shorter once there are at least two elements.
+# Bottom-up merge sort between two lists of one length. Each pass merges
+# neighbouring sorted runs of `width` out of one list into the other, and the
+# two change places. No element is read from the list it is written to: a list
+# of short strings keeps them in its own buffer, and a write to it while one
+# of them is held copies the list. Sorting runs of 8 by insertion first ran 9%
+# to 13% fewer instructions on numbers, and copied such a list at every move.
 merge_sort : (List(a), a -> k) -> List(a) where Ordered(k)
-merge_sort([], _) -> []
-merge_sort(one is [_], _) -> one
-merge_sort(values, key) -> (
-  (front, back) = List.split_at(values, List.len(values) / 2)
-  merge_into(merge_sort(front, key), merge_sort(back, key), key, [])
+merge_sort(values, key) -> merge_runs(values, values, key, 1)
+
+merge_runs : (List(a), List(a), a -> k, Nat) -> List(a) where Ordered(k)
+merge_runs(values, _, _, width) if width >= values.len() then values
+merge_runs(values, spare, key, width) -> merge_runs(merge_pass(values, spare, key, width, 0), values, key, 2 * width)
+
+merge_pass : (List(a), List(a), a -> k, Nat, Nat) -> List(a) where Ordered(k)
+merge_pass(from, into, _, _, start) if start >= from.len() then into
+merge_pass(from, into, key, width, start) -> (
+  middle = (start + width).min(from.len())
+  end = (middle + width).min(from.len())
+  merge_pass(from, merge_pair(from, into, key, start, middle, middle, end), key, width, end)
 )
 
-# Taking the left element on a tie keeps the sort stable.
-merge_into : (List(a), List(a), a -> k, List(a)) -> List(a) where Ordered(k)
-merge_into([], right, _, built) -> reverse_into(built, right)
-merge_into(left, [], _, built) -> reverse_into(built, left)
-merge_into([x, *left], right is [y, *_], key, built) if key(x) <= key(y) then
-  merge_into(left, right, key, [x, *built])
-merge_into(left, [y, *right], key, built) -> merge_into(left, right, key, [y, *built])
+# Merges the runs from `left` to `middle` and from `right` to `end`. An
+# element goes to `left + right - middle`: a position counted beside them is a
+# number that nothing bounds. Taking the left element on a tie keeps the sort
+# stable.
+merge_pair : (List(a), List(a), a -> k, Nat, Nat, Nat, Nat) -> List(a) where Ordered(k)
+merge_pair(from, into, key, left, middle, right, end) -> (
+  from.get(left) is Ok(lower) & left < middle else return copy_run(from, into, right, end, 0)
+  from.get(right) is Ok(upper) & right < end else return copy_run(from, into, left, middle, end - middle)
+  if key(lower) <= key(upper) then merge_pair(from, into.set(left + right - middle, lower), key, left + 1, middle, right, end)
+  else merge_pair(from, into.set(left + right - middle, upper), key, left, middle, right + 1, end)
+)
+
+# Copies the elements from `next` to `end`, each to the place `ahead` of its
+# own.
+copy_run : (List(a), List(a), Nat, Nat, Nat) -> List(a)
+copy_run(from, into, next, end, ahead) -> (
+  from.get(next) is Ok(value) & next < end else return into
+  copy_run(from, into.set(next + ahead, value), next + 1, end, ahead)
+)
 
 repeat_onto : (a, Nat, List(a)) -> List(a)
 repeat_onto(_, 0, built) -> built

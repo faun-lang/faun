@@ -18,7 +18,7 @@ fixed/board-rows.fn	List<List<U8>> elements	Fixed	eligible	-
 fixed/board-rows-reverse.fn	List<List<U8>> elements	Fixed	eligible	-
 fixed/board-rows-literal.fn	List<List<U8>> elements	Fixed	eligible	-
 bounded/neighbours.fn	List<List<U8>> elements	Bounded	eligible	-
-bounded/neighbours-sort.fn	List<List<U8>> elements	Bounded	gap	no upper bound on stored length
+bounded/neighbours-sort.fn	List<List<U8>> elements	Bounded	eligible	-
 bounded/neighbours-length.fn	List<List<U8>> elements	Bounded	eligible	-
 bounded/short-names.fn	}.name	Bounded	gap	no upper bound on stored length
 bounded/short-names-record-helper.fn	}.name	Bounded	gap	no upper bound on stored length
