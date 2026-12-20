@@ -32,33 +32,6 @@
         ];
       # Unicorn is the processor the armv6m-mkr1010 tests run images on.
       testPython = pkgs: pkgs.python3.withPackages (python: [ python.unicorn ]);
-      # The libraries the programs the tests build depend on by URL, in
-      # examples/: the sandbox the package's tests
-      # run in has no network, so each bundle is fetched here and unpacked
-      # where the compiler's cache keeps it, named by the hash its URL ends
-      # in. A program that moves to another release needs its bundle here.
-      bundles = [
-        {
-          url = "https://github.com/faun-lang/json/releases/download/v0.3.2/6YsdqStXaqFxj5uiuFD8rsyqiHpxRoqUCmQxypat7xyP.tar.zst";
-          hash = "sha256-SJJOraIIv9I+z15DZX1Ga4JuwumB9a14n3oSxuMbF4k=";
-        }
-        {
-          url = "https://github.com/faun-lang/md5/releases/download/v0.1.5/ESxu7QHNNs77pshuwF8Ca3EJBLKV1DNo1PjzMiYCC2wE.tar.zst";
-          hash = "sha256-3QDsGi9pPJTP61OrLIP9VynhoonodnPyQ298fJ2Majc=";
-        }
-      ];
-      unpackBundles =
-        pkgs:
-        nixpkgs.lib.concatMapStrings (
-          bundle:
-          let
-            directory = "$FAUN_CACHE/packages/${nixpkgs.lib.removeSuffix ".tar.zst" (baseNameOf bundle.url)}";
-          in
-          ''
-            mkdir -p "${directory}"
-            tar --zstd -xf ${pkgs.fetchurl bundle} -C "${directory}"
-          ''
-        ) bundles;
     in
     {
       packages = forAllSystems (
@@ -85,17 +58,13 @@
               "--workspace"
               "--no-fail-fast"
             ];
-            nativeCheckInputs = testTools pkgs ++ [
-              (testPython pkgs)
-              pkgs.zstd
-            ];
+            nativeCheckInputs = testTools pkgs ++ [ (testPython pkgs) ];
             # wasmtime keeps a cache under the home, which the sandbox has
             # none of.
             preCheck = ''
               export HOME=$(mktemp -d)
               export FAUN_CACHE=$(mktemp -d)
-            ''
-            + unpackBundles pkgs;
+            '';
             postCheck =
               let
                 flags = "--offline --profile release --target ${pkgs.stdenv.hostPlatform.rust.rustcTargetSpec}";
