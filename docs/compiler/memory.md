@@ -135,11 +135,15 @@ chosen:
   target that counts claims by calls gives up a long chain of cells
   recursively, so there the walk owns them and gives each up as it leaves
   it.
-- An element a list gives up where it is replaced may be a value laid out
-  before the program runs, such as the `Bottom` a `replace` leaves. Its count,
-  the greatest a word holds, is left as it is without a call. Other
-  releases still call out for it, since checking at each grows every
-  image.
+- A value laid out before the program runs, such as the `Bottom` a
+  `replace` leaves or the empty list a record starts with, holds the
+  greatest count a word holds in data nothing writes. Where a target counts
+  claims with inline code, a claim to one taken or given up reads that
+  count and leaves it, without a call. Taking a claim adds one and tests
+  the sum: it wraps to zero for such a value and is one for a freed block,
+  which fails. Giving one up tests for the last claim first, which goes to
+  the routine that frees the block, and then for this count. A target that
+  counts claims by calls calls for each.
 - A value laid out before the program runs, such as the empty buffer, counts
   no claims. A constructor of a tagged union fills the slots it does not use with such
   values. So a match that knows the tag, as `?` does on a `Result` a call

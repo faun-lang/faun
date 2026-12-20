@@ -102,6 +102,16 @@ it gained, and `just eval::standings` writes where Faun stands beside C today.
   counter landed in another register. Block layout and allocation read
   the code around a loop. Until they do not, a claim given up is counted
   in place. Taking a claim by a call was accepted.
+- **Testing for a value laid out before the program runs behind the
+  count's own test, where a claim is given up.** It saved the call, and
+  every program executed fewer machine IR operations, but on x86-64
+  interpreter ran 4.2% more instructions, expression-problem 2.8% and json
+  2.1%: the join after the two tests got its values in callee-saved
+  registers, with moves on the path every claim takes. Testing for the
+  last claim first, with the call on that arm, and for the greatest count
+  second kept richards' 13% and cost interpreter 0.2%. A join takes its
+  places from the first block before it that calls nothing, so the shape
+  of code this common is chosen by measuring it.
 - **Lifting every closed call into a constant.** It took numerals,
   `List.range(256)` and md5's table: mandelbrot's image grew 50% and its
   compile 30%. Lift only a chain that returns a structure, not a number,

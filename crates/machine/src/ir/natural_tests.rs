@@ -1,7 +1,7 @@
 use num_bigint::BigUint;
 
 use super::evaluate::{self, Evaluation, Host, HostResult, Memory};
-use super::natural::{self, Config, Helper, Library, Needs};
+use super::natural::{self, Config, Counted, Helper, Library, Needs};
 use super::test_support::heap_blocks;
 use super::{Binary, Builder, Class, DataId, FunctionId, Program, Relation, ValueId};
 
@@ -788,9 +788,33 @@ enum Count {
     Release,
 }
 
+/// Whether a claim is counted by the routine or where it is.
+#[derive(Clone, Copy, Debug)]
+enum By {
+    Routine,
+    Inline,
+}
+
+impl By {
+    fn count(self, b: &mut Builder<'_>, lib: &Library, step: Count, object: ValueId) {
+        match (self, step) {
+            (Self::Routine, Count::Retain) => {
+                b.call(lib.retain, &[object]);
+            }
+            (Self::Routine, Count::Release) => {
+                b.call(lib.release, &[object]);
+            }
+            (Self::Inline, Count::Retain) => lib.retain_object(b, Counted::block(object)),
+            (Self::Inline, Count::Release) => {
+                lib.release_object(b, Counted::block(object), lib.release);
+            }
+        }
+    }
+}
+
 /// The count of an object after `steps`, having begun `below` under the
 /// greatest a word holds.
-fn count_after(bits: u16, below: u64, steps: &[Count]) -> u64 {
+fn count_after(bits: u16, below: u64, steps: &[Count], by: By) -> u64 {
     let conf = config(bits);
     let RuntimeFixture {
         program: mut p,
@@ -806,12 +830,8 @@ fn count_after(bits: u16, below: u64, steps: &[Count]) -> u64 {
         // No test can hold this many claims, so the count is written.
         let count = b.constant(WORD, max - below);
         b.store(super::Width::Word, object, super::Offset::Words(1), count);
-        for step in steps {
-            let routine = match step {
-                Count::Retain => lib.retain,
-                Count::Release => lib.release,
-            };
-            b.call(routine, &[object]);
+        for &step in steps {
+            by.count(b, &lib, step, object);
         }
         b.ret(&[one]);
     });
@@ -823,7 +843,8 @@ fn count_after(bits: u16, below: u64, steps: &[Count]) -> u64 {
 
 /// A count that reaches the greatest a word holds stays there, through
 /// every later retain and release, so its object is never freed. Below
-/// that a count goes up and down by one.
+/// that a count goes up and down by one. Counting where the claim is
+/// agrees with the routines.
 #[test]
 fn count_at_the_ceiling_stays_there() {
     use Count::{Release, Retain};
@@ -836,9 +857,51 @@ fn count_at_the_ceiling_stays_there() {
         (2, &[Retain, Release, Release], 3),
     ];
     for bits in [16, 32, 64] {
-        for (below, steps, expected) in cases {
-            assert_eq!(count_after(bits, below, steps), expected, "{bits} {below}");
+        for by in [By::Routine, By::Inline] {
+            for (below, steps, expected) in cases {
+                assert_eq!(
+                    count_after(bits, below, steps, by),
+                    expected,
+                    "{bits} {below} {by:?}"
+                );
+            }
         }
+    }
+}
+
+/// An object laid out before the program runs holds the greatest count in
+/// data nothing may write. A claim to it taken or given up where it is
+/// reads the count and does no more: a store would fault, and no routine
+/// is called. An object the program built still passes its last claim to
+/// the routine.
+#[test]
+fn laid_out_object_is_counted_without_a_call() {
+    for bits in [16, 32, 64] {
+        let conf = config(bits);
+        let RuntimeFixture {
+            program: mut p,
+            library: lib,
+            entry,
+        } = program(conf, Needs::from([Helper::FromWord]));
+        let laid_out = natural::constant(&mut p, conf, &(BigUint::from(1u8) << 100usize)).unwrap();
+        let last = observer(&mut p);
+        p.define(entry, |b, _| {
+            let fixed = b.address_of(laid_out);
+            let fixed = Counted::block(fixed);
+            lib.retain_object(b, fixed);
+            lib.release_object(b, fixed, last);
+            lib.release_object(b, fixed, last);
+            let built = object(b, &lib, 1);
+            let built = Counted::block(address(b, built));
+            lib.retain_object(b, built);
+            lib.release_object(b, built, last);
+            lib.release_object(b, built, last);
+            let zero = b.constant(WORD, 0);
+            b.ret(&[zero]);
+        });
+        let ObservedRun { evaluation, seen } = run(&p, entry, &[], bits);
+        assert!(evaluation.returned().is_some(), "{bits}: {evaluation:?}");
+        assert_eq!(seen.len(), 1, "{bits}");
     }
 }
 
@@ -995,7 +1058,12 @@ fn includes_dependencies_for_isolated_helpers() {
 fn rejects_retain_and_release_of_dead_objects() {
     for bits in [16, 32, 64] {
         let conf = config(bits);
-        for retaining in [false, true] {
+        for (step, by) in [
+            (Count::Retain, By::Routine),
+            (Count::Release, By::Routine),
+            (Count::Retain, By::Inline),
+            (Count::Release, By::Inline),
+        ] {
             let RuntimeFixture {
                 program: mut p,
                 library: lib,
@@ -1006,8 +1074,7 @@ fn rejects_retain_and_release_of_dead_objects() {
                 let object = address(b, object);
                 let zero = b.constant(WORD, 0);
                 b.store(super::Width::Word, object, super::Offset::Words(1), zero);
-                let function = if retaining { lib.retain } else { lib.release };
-                b.call(function, &[object]);
+                by.count(b, &lib, step, object);
                 b.ret(&[zero]);
             });
             let ObservedRun { evaluation, seen } = run(&p, entry, &[], bits);
