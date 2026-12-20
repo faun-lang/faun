@@ -415,13 +415,17 @@ const fn spelled(faun: &'static str, barb: &'static str) -> Spelling {
 
 /// These cover every float operation the standard has, at both formats.
 const FLOATS: [Spelling; 2] = [spelled("F64", "Binary64"), spelled("F32", "Binary32")];
-const OPERATIONS: [Spelling; 6] = [
+const OPERATIONS: [Spelling; 10] = [
     spelled("add", "Add"),
     spelled("sub", "Sub"),
     spelled("mul", "Mul"),
     spelled("div", "Div"),
     spelled("sqrt", "Sqrt"),
     spelled("fma", "Fma"),
+    spelled("round_even", "Integral(Even)"),
+    spelled("floor", "Integral(Down)"),
+    spelled("ceil", "Integral(Up)"),
+    spelled("trunc", "Integral(Toward)"),
 ];
 /// What only `F64` has, as `sin` and `cos` need it.
 const WIDE_OPERATIONS: [Spelling; 1] = [spelled("product_error", "ProductError")];
@@ -459,7 +463,9 @@ fn every_float_operation() -> Package {
           narrow = F32.round_of_nat(n)
           host.print!((wide + wide - wide * wide / wide).sqrt().fma(wide, wide).inspect())
           host.print!(wide.product_error(wide).inspect())
+          host.print!(wide.round_even().floor().ceil().trunc().inspect())
           host.print!((narrow + narrow - narrow * narrow / narrow).sqrt().fma(narrow, narrow).inspect())
+          host.print!(narrow.round_even().floor().ceil().trunc().inspect())
           host.print!(wide.integer_part().ok_or(0).inspect())
           host.print!(narrow.integer_part().ok_or(0).inspect())
           host.exit!(0)
@@ -538,7 +544,7 @@ fn reference_table() -> String {
          //! from the standard's float operations, as the code of each comes to after\n\
          //! canonicalizing. Do not edit by hand.\n\n\
          use super::Known;\n\
-         use crate::float::{Float, Format, Operation};\n\n\
+         use crate::float::{Float, Format, Operation, Rounding};\n\n\
          pub(super) const KNOWN: &[(u128, Known)] = &[\n",
     );
     for (print, Recognized { operation, format }) in reference_fingerprints() {
@@ -549,6 +555,7 @@ fn reference_table() -> String {
             .map(|chunk| std::str::from_utf8(chunk).unwrap())
             .collect::<Vec<_>>()
             .join("_");
+        let operation = operation.map(|operation| operation.replace('(', "(Rounding::"));
         match operation {
             Some(operation) => writeln!(
                 table,
@@ -585,8 +592,8 @@ const STALE: &str = "Barb's table of the standard's float code (crates/barb/src/
      barb_recognition::float_table_matches_standard) and read the diff";
 
 fn program_calling(float: &str, method: &str) -> Package {
-    let expression = if method == "sqrt" {
-        "x.sqrt()".to_owned()
+    let expression = if matches!(method, "sqrt" | "round_even" | "floor" | "ceil" | "trunc") {
+        format!("x.{method}()")
     } else if method == "fma" {
         "x.fma(x, x)".to_owned()
     } else if method == "product_error" {

@@ -1307,7 +1307,8 @@ fn a_rectangular_product_preserves_only_the_rows_it_builds() {
           host.exit!(U8.wrap(total))
         )
     ";
-    for (height, checks) in [("h + 2", 0), ("h + 1", 1)] {
+    // The fold over two grids is written out, so each read has its check.
+    for (height, checks) in [("h + 2", 0), ("h + 1", 2)] {
         let program = Emitted::of(Stage::Target, &source.replace("h + 2", height));
         assert_eq!(program.count(Pattern::Yield(246)), checks, "{height}");
     }

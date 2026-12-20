@@ -10,6 +10,8 @@ enum Replacement {
     InterveningStore,
     /// At the least of the length and the index, as an update clamps it.
     Clamped,
+    /// At the same number written again, as a byte.
+    IndexWrittenAgain,
     /// Carried round a loop as a list in `Ok(l)` is: its start and length
     /// before its buffer, and the index after it.
     CarriedAfterItsStart,
@@ -20,6 +22,7 @@ enum Replacement {
 fn replaced_at(b: &mut Builder, case: Replacement, [zero, one, two]: [ValueId; 3]) -> ValueId {
     match case {
         Replacement::DifferentIndex => zero,
+        Replacement::IndexWrittenAgain => b.constant(Class::fixed(8), 1),
         Replacement::Clamped => {
             let past = b.compare(Relation::Less, two, one);
             b.if_(
@@ -132,13 +135,15 @@ fn keeps_fields_only_in_the_unmodified_destination() {
 
 /// A replacement's leaves read from its element with nothing written since
 /// are kept whether or not the buffer is shared, the index clamped to the
-/// length or not, but not one read at another index or written since.
+/// length or not, and whether or not elements of the shape hold claims,
+/// but not one read at another index or written since.
 #[test]
 fn keeps_fields_read_from_the_element_replaced() {
     for (case, expected) in [
         (Replacement::SameElement, Some([0].as_slice())),
         (Replacement::Shared, Some([0].as_slice())),
         (Replacement::Clamped, Some([0].as_slice())),
+        (Replacement::IndexWrittenAgain, Some([0].as_slice())),
         (Replacement::DifferentIndex, None),
         (Replacement::InterveningStore, None),
     ] {
@@ -149,12 +154,14 @@ fn keeps_fields_read_from_the_element_replaced() {
             .walk_within(body)
             .find_map(|(op, results)| matches!(op, Op::BufferReplace { .. }).then(|| results[0]))
             .unwrap();
-        let unique = unique(&program, &ownership::owned_parameters(&program), &|_| true);
-        assert_eq!(
-            unique.kept.get(&result).map(Vec::as_slice),
-            expected,
-            "{case:?}"
-        );
+        for plain in [true, false] {
+            let unique = unique(&program, &ownership::owned_parameters(&program), &|_| plain);
+            assert_eq!(
+                unique.kept.get(&result).map(Vec::as_slice),
+                expected,
+                "{case:?}"
+            );
+        }
     }
 }
 
@@ -203,5 +210,81 @@ fn skipping_a_write_preserves_only_an_exclusive_transfer() {
         let found = unique(&p, &ownership::owned_parameters(&p), &|_| true);
         assert_eq!(found.appended.len(), usize::from(!alias));
         assert!(found.owned.is_empty());
+    }
+}
+
+/// How the natural an element is written back with is claimed first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Claimed {
+    /// Once, for the replacement.
+    Once,
+    /// Twice, and compared once it is written back.
+    TwiceAndReadAfter,
+    /// Once, and given up before the replacement.
+    GivenUp,
+}
+
+/// An element of a large natural and a byte, written back with the
+/// natural as read and another byte.
+fn written_back(case: Claimed) -> Program {
+    let (mut program, main) = test_support::program("main");
+    program.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let shape = b.shape(&[Class::Natural, byte]);
+        let [zero, one] = [0, 1].map(|value| b.constant(Class::Word, value));
+        let large = b.constant(Class::Natural, u64::MAX);
+        let [three, four] = [3, 4].map(|value| b.constant(byte, value));
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let pushed = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[large, three]);
+        let [buffer, start] = pushed;
+        let held = b.buffer_field(Class::Natural, shape, BufferPosition::new(buffer, start), 0);
+        b.claim(held);
+        match case {
+            Claimed::Once => {}
+            Claimed::TwiceAndReadAfter => b.claim(held),
+            Claimed::GivenUp => b.release(held),
+        }
+        let sequence = BufferSlice::new(buffer, start, one);
+        let [written, front] = b.buffer_replace(sequence, zero, shape, &[held, four]);
+        let read = b.buffer_field(byte, shape, BufferPosition::new(written, front), 1);
+        let read = b.convert(Class::Word, read);
+        if case == Claimed::TwiceAndReadAfter {
+            let same = b.compare(Relation::Equal, held, large);
+            let both = b.binary(Binary::Add, read, same);
+            b.ret(&[both]);
+            return;
+        }
+        b.ret(&[read]);
+    });
+    program
+}
+
+/// The claim a replacement keeps is the last one taken before it, where
+/// it is still held there: reading the value afterwards takes a claim of
+/// its own, and a claim given up before the replacement is not one for it.
+#[test]
+fn keeps_the_claim_taken_for_a_replacement() {
+    for (case, kept) in [
+        (Claimed::Once, true),
+        (Claimed::TwiceAndReadAfter, true),
+        (Claimed::GivenUp, false),
+    ] {
+        let program = written_back(case);
+        let body = program.function(program.entry()).body().unwrap();
+        let ops: Vec<_> = program.walk(body).collect();
+        let place = |wanted: fn(&Op) -> bool| {
+            let found = ops.iter().rposition(|(op, _)| wanted(op));
+            found.expect("an instruction of the kind")
+        };
+        let result = ops[place(|op| matches!(op, Op::BufferReplace { .. }))].1[0];
+        let unique = unique(&program, &ownership::owned_parameters(&program), &|_| false);
+        // Taking and giving up a claim writes no buffer.
+        assert_eq!(unique.kept.get(&result).map(Vec::as_slice), Some(&[0][..]));
+        let claims = unique
+            .kept_claims
+            .get(&result)
+            .map(|kept| kept.claims.clone());
+        let last = (body, place(|op| matches!(op, Op::Claim { .. })));
+        assert_eq!(claims, kept.then(|| vec![last]), "{case:?}");
     }
 }

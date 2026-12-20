@@ -1222,10 +1222,13 @@ def x86_profiles(cells, workloads, mode):
         if target != X86:
             continue
         workload = workloads[name]
+        # A cell measured again holds those memories beside its sides.
         eligible = {
             label: side
             for label, side in sides.items()
-            if side["status"] == "ok" and (label != "c" or workload.probe)
+            if label != "again"
+            and side["status"] == "ok"
+            and (label != "c" or workload.probe)
         }
         include_cycles = mode == "all" or (mode == "suite" and not workload.probe)
         for side in eligible.values():

@@ -120,6 +120,42 @@ pub enum Operation {
     /// `a * b - c`, rounded once. Machine lowering writes it for a
     /// [`Self::ProductError`]; no definition computes it.
     MulSub,
+    /// The nearest integer value under a rule: the standard's
+    /// roundToIntegral operations, which keep the sign of a zero.
+    Integral(Rounding),
+}
+
+/// Which integer value a fractional one becomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Rounding {
+    /// The nearest, a tie to the even one.
+    Even,
+    /// The greatest not above.
+    Down,
+    /// The least not below.
+    Up,
+    /// The nearest toward zero.
+    Toward,
+}
+
+impl Rounding {
+    const fn wide(self, value: f64) -> f64 {
+        match self {
+            Self::Even => value.round_ties_even(),
+            Self::Down => value.floor(),
+            Self::Up => value.ceil(),
+            Self::Toward => value.trunc(),
+        }
+    }
+
+    const fn narrow(self, value: f32) -> f32 {
+        match self {
+            Self::Even => value.round_ties_even(),
+            Self::Down => value.floor(),
+            Self::Up => value.ceil(),
+            Self::Toward => value.trunc(),
+        }
+    }
 }
 
 impl Operation {
@@ -127,7 +163,7 @@ impl Operation {
     #[must_use]
     pub const fn arity(self) -> usize {
         match self {
-            Self::Sqrt => 1,
+            Self::Sqrt | Self::Integral(_) => 1,
             Self::Add | Self::Sub | Self::Mul | Self::Div | Self::ProductError => 2,
             Self::Fma | Self::MulSub => 3,
         }
@@ -137,6 +173,13 @@ impl Operation {
     #[must_use]
     pub const fn is_fused(self) -> bool {
         matches!(self, Self::Fma | Self::ProductError | Self::MulSub)
+    }
+
+    /// Whether it rounds to an integer value, which not every processor
+    /// with floats has an instruction for.
+    #[must_use]
+    pub const fn is_integral(self) -> bool {
+        matches!(self, Self::Integral(_))
     }
 }
 
@@ -152,7 +195,7 @@ impl Float {
     /// Rounding preserves order. Subtraction and division reverse the
     /// second operand, and neither may cross the edge of this domain.
     pub(crate) fn nonnegative(self, args: &[crate::Bounds]) -> Option<crate::Bounds> {
-        use Operation::{Add, Div, Mul, Sqrt, Sub};
+        use Operation::{Add, Div, Integral, Mul, Sqrt, Sub};
         let infinity = match self.format {
             Format::Binary32 => u64::from(f32::INFINITY.to_bits()),
             Format::Binary64 => f64::INFINITY.to_bits(),
@@ -176,7 +219,7 @@ impl Float {
                 self.calculate(&[a.low, b.high?]),
                 self.calculate(&[a.high?, b.low]),
             ),
-            (Sqrt, [a]) => (self.calculate(&[a.low]), self.calculate(&[a.high?])),
+            (Sqrt | Integral(_), [a]) => (self.calculate(&[a.low]), self.calculate(&[a.high?])),
             _ => return None,
         };
         (high < infinity).then_some(crate::Bounds {
@@ -195,44 +238,51 @@ impl Float {
     pub fn calculate(self, patterns: &[u64]) -> u64 {
         assert_eq!(patterns.len(), self.operation.arity(), "a float's operands");
         match self.format {
-            Format::Binary64 => {
-                let a = f64::from_bits(patterns[0]);
-                let b = patterns.get(1).copied().map_or(0.0, f64::from_bits);
-                let c = patterns.get(2).copied().map_or(0.0, f64::from_bits);
-                match self.operation {
-                    Operation::Add => a + b,
-                    Operation::Sub => a - b,
-                    Operation::Mul => a * b,
-                    Operation::Div => a / b,
-                    Operation::Sqrt => a.sqrt(),
-                    Operation::Fma => a.mul_add(b, c),
-                    Operation::ProductError => a.mul_add(b, -(a * b)),
-                    Operation::MulSub => a.mul_add(b, -c),
-                }
-                .to_bits()
-            }
-            Format::Binary32 => {
-                let narrow = |pattern: u64| {
-                    f32::from_bits(u32::try_from(pattern & 0xFFFF_FFFF).expect("32 bits"))
-                };
-                let a = narrow(patterns[0]);
-                let b = patterns.get(1).copied().map_or(0.0, narrow);
-                let c = patterns.get(2).copied().map_or(0.0, narrow);
-                u64::from(
-                    match self.operation {
-                        Operation::Add => a + b,
-                        Operation::Sub => a - b,
-                        Operation::Mul => a * b,
-                        Operation::Div => a / b,
-                        Operation::Sqrt => a.sqrt(),
-                        Operation::Fma => a.mul_add(b, c),
-                        Operation::ProductError => a.mul_add(b, -(a * b)),
-                        Operation::MulSub => a.mul_add(b, -c),
-                    }
-                    .to_bits(),
-                )
-            }
+            Format::Binary64 => self.operation.wide(patterns),
+            Format::Binary32 => self.operation.narrow(patterns),
         }
+    }
+}
+
+impl Operation {
+    fn wide(self, patterns: &[u64]) -> u64 {
+        let a = f64::from_bits(patterns[0]);
+        let b = patterns.get(1).copied().map_or(0.0, f64::from_bits);
+        let c = patterns.get(2).copied().map_or(0.0, f64::from_bits);
+        match self {
+            Self::Add => a + b,
+            Self::Sub => a - b,
+            Self::Mul => a * b,
+            Self::Div => a / b,
+            Self::Sqrt => a.sqrt(),
+            Self::Fma => a.mul_add(b, c),
+            Self::ProductError => a.mul_add(b, -(a * b)),
+            Self::MulSub => a.mul_add(b, -c),
+            Self::Integral(rounding) => rounding.wide(a),
+        }
+        .to_bits()
+    }
+
+    fn narrow(self, patterns: &[u64]) -> u64 {
+        let narrow =
+            |pattern: u64| f32::from_bits(u32::try_from(pattern & 0xFFFF_FFFF).expect("32 bits"));
+        let a = narrow(patterns[0]);
+        let b = patterns.get(1).copied().map_or(0.0, narrow);
+        let c = patterns.get(2).copied().map_or(0.0, narrow);
+        u64::from(
+            match self {
+                Self::Add => a + b,
+                Self::Sub => a - b,
+                Self::Mul => a * b,
+                Self::Div => a / b,
+                Self::Sqrt => a.sqrt(),
+                Self::Fma => a.mul_add(b, c),
+                Self::ProductError => a.mul_add(b, -(a * b)),
+                Self::MulSub => a.mul_add(b, -c),
+                Self::Integral(rounding) => rounding.narrow(a),
+            }
+            .to_bits(),
+        )
     }
 }
 
@@ -257,6 +307,10 @@ impl std::fmt::Display for Float {
             Operation::Fma => "fma",
             Operation::ProductError => "product_error",
             Operation::MulSub => "mul_sub",
+            Operation::Integral(Rounding::Even) => "round_even",
+            Operation::Integral(Rounding::Down) => "floor",
+            Operation::Integral(Rounding::Up) => "ceil",
+            Operation::Integral(Rounding::Toward) => "trunc",
         };
         write!(f, "{format} {operation}")
     }
