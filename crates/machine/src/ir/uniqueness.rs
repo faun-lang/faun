@@ -573,7 +573,7 @@ impl<'a> Walk<'a> {
                 continue;
             };
             let buffer = self.source.values(operands)[0];
-            if plain(shape) && matches!(op, Op::BufferReplace { .. }) {
+            if matches!(op, Op::BufferReplace { .. }) {
                 let kept = self.unchanged_fields(at, operands, shape);
                 if !kept.is_empty() {
                     found.kept.insert(results[0], kept);
@@ -605,10 +605,7 @@ impl<'a> Walk<'a> {
         let &[buffer, start, len, index, ref fields @ ..] = self.source.values(operands) else {
             unreachable!("a replacement names a sequence and index");
         };
-        let first = self.ops[..at]
-            .iter()
-            .rposition(|instruction| is_buffer_read_barrier(instruction.op))
-            .map_or(0, |previous| previous + 1);
+        let first = self.unwritten_from(at);
         let element = (buffer, start, self.clamped(index, len), shape);
         fields
             .iter()
@@ -616,27 +613,37 @@ impl<'a> Walk<'a> {
             .enumerate()
             .filter_map(|(leaf, (&value, &class))| {
                 let read = self.element_read(value, leaf, element)?;
-                (read >= first && read < at && self.source.class(value) == class).then_some(leaf)
+                let held = self.source.class(value);
+                // A list is held alike whatever its elements are.
+                let alike = held == class
+                    || (ownership::managed(class)
+                        && std::mem::discriminant(&held) == std::mem::discriminant(&class));
+                (read >= first && read < at && alike).then_some(leaf)
             })
             .collect()
     }
 
-    /// The leaves of the replacement `at` holding claims whose value is
-    /// read from the element replaced, with nothing written to the buffer
-    /// since, as [`Self::unchanged_fields`] finds, and read by nothing but
-    /// the replacement, once, and one claim taken between. Taking and
-    /// giving up a claim writes no buffer, so neither ends the search.
-    fn kept_claims(&self, at: usize, operands: Range, shape: ShapeId) -> Vec<(usize, ValueId)> {
-        let &[buffer, start, len, index, ref fields @ ..] = self.source.values(operands) else {
-            unreachable!("a replacement names a sequence and index");
-        };
-        let first = self.ops[..at]
+    /// The first instruction with no write to any buffer between it and
+    /// the one `at`. Taking and giving up a claim writes no buffer.
+    fn unwritten_from(&self, at: usize) -> usize {
+        self.ops[..at]
             .iter()
             .rposition(|instruction| {
                 is_buffer_read_barrier(instruction.op)
                     && !matches!(instruction.op, Op::Claim { .. } | Op::Release { .. })
             })
-            .map_or(0, |previous| previous + 1);
+            .map_or(0, |previous| previous + 1)
+    }
+
+    /// The leaves of the replacement `at` holding claims whose value is
+    /// read from the element replaced, with nothing written to the buffer
+    /// since, as [`Self::unchanged_fields`] finds, and read by nothing but
+    /// the replacement, once, and one claim taken between.
+    fn kept_claims(&self, at: usize, operands: Range, shape: ShapeId) -> Vec<(usize, ValueId)> {
+        let &[buffer, start, len, index, ref fields @ ..] = self.source.values(operands) else {
+            unreachable!("a replacement names a sequence and index");
+        };
+        let first = self.unwritten_from(at);
         let element = (buffer, start, self.clamped(index, len), shape);
         fields
             .iter()
@@ -719,12 +726,21 @@ impl<'a> Walk<'a> {
 
     fn is_element_position(&self, position: ValueId, start: ValueId, index: ValueId) -> bool {
         let is_zero = |value| self.definition(value) == Some(Op::Constant { value: 0 });
+        // A constant index is written afresh wherever it is read.
+        let same = |a: ValueId, b: ValueId| {
+            a == b
+                || matches!(
+                    (self.definition(a), self.definition(b)),
+                    (Some(Op::Constant { value: a }), Some(Op::Constant { value: b })) if a == b
+                )
+        };
         (position == start && is_zero(index))
             || (position == index && is_zero(start))
             || (self.source.class(position) == Class::Word
                 && matches!(self.definition(position),
                     Some(Op::Binary { op: Binary::Add, left, right })
-                    if [left, right] == [start, index] || [right, left] == [start, index]))
+                    if (same(left, start) && same(right, index))
+                        || (same(right, start) && same(left, index))))
     }
 
     fn candidates(
@@ -859,6 +875,7 @@ const fn is_buffer_read_barrier(op: Op) -> bool {
             | Op::NaturalConstant(_)
             | Op::AddressOf(_)
             | Op::Known(_)
+            | Op::BufferEmpty { .. }
             | Op::CellTag { .. }
             | Op::CellField { .. }
             | Op::BufferAt { .. }
