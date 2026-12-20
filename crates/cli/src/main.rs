@@ -33,7 +33,7 @@ use args::{Command, Invocation, Reports};
 use diagnostics::{report_diagnostic, report_tests, report_warnings};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::{DependencyScope, Packages};
-use faun_frontend::platform::DebugMode;
+use faun_frontend::platform::{DebugMode, Platform};
 use faun_frontend::{Package, Reporting};
 use faun_machine::targets::{SymbolTable, Target};
 use fetch::Fetcher;
@@ -146,18 +146,16 @@ fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagn
 
 fn check_package(
     source: &Path,
-    target: &dyn Target,
-    debug: DebugMode,
+    platform: &Platform,
     reports: Reports,
 ) -> Result<Package, Diagnostic> {
-    let platform = faun_driver::platform(target).with_debug(debug);
     let packages = resolve_packages(source)?;
-    let checked = faun_frontend::check_package_using(source, &platform, packages)?;
+    let checked = faun_frontend::check_package_using(source, platform, packages)?;
     report_warnings(checked, reports)
 }
 
 fn check(source: &Path, target: &dyn Target, reports: Reports) -> Result<(), Diagnostic> {
-    check_package(source, target, DebugMode::Disabled, reports)?;
+    check_package(source, &faun_driver::platform(target), reports)?;
     println!("checked {}", source.display());
     Ok(())
 }
@@ -170,7 +168,14 @@ fn build(
     symbols: SymbolTable,
     reports: Reports,
 ) -> Result<(), Diagnostic> {
-    let package = check_package(source, target, debug, reports)?;
+    let platform = faun_driver::platform(target).with_debug(debug);
+    // The debug information a target writes with symbols says where source
+    // defines each function.
+    let platform = match symbols {
+        SymbolTable::Written => platform.with_source_locations(),
+        SymbolTable::Omitted => platform,
+    };
+    let package = check_package(source, &platform, reports)?;
     let Package::Application(barb) = package else {
         println!(
             "checked {}, a library with no `main!` to build",
