@@ -179,9 +179,19 @@ pub struct Code {
     pub relocs: Vec<Reloc>,
     /// Each function and where it starts, in order.
     pub functions: Vec<(FunctionId, usize)>,
+    /// Each call that source wrote somewhere, in order.
+    pub calls: Vec<Call>,
     /// What the program's data must start on, for the constants the code
     /// loads from it.
     pub data_alignment: usize,
+}
+
+/// The bytes of a call instruction, and where source wrote the call.
+#[derive(Clone, Copy, Debug)]
+pub struct Call {
+    pub from: usize,
+    pub to: usize,
+    pub site: faun_machine::ir::Site,
 }
 
 /// Four bytes to fill with the distance from their end to some data.
