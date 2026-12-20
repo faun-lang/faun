@@ -298,7 +298,7 @@ impl rewrite::Pass for Simplify<'_> {
                 width,
                 address,
                 offset,
-            } => self.displaced(rebuild, b, address, offset).is_some_and(
+            } => self.effective(rebuild, b, address, offset).is_some_and(
                 |arithmetic::EffectiveAddress { address, offset }| {
                     let class = rebuild.source().class(results[0]);
                     rebuild.stands_for(results[0], b.load_as(width, address, offset, class));
@@ -310,7 +310,7 @@ impl rewrite::Pass for Simplify<'_> {
                 address,
                 offset,
                 value,
-            } => self.displaced(rebuild, b, address, offset).is_some_and(
+            } => self.effective(rebuild, b, address, offset).is_some_and(
                 |arithmetic::EffectiveAddress { address, offset }| {
                     b.store(width, address, offset, rebuild.value(value));
                     true

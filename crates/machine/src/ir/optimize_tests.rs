@@ -1638,6 +1638,73 @@ fn folds_an_offset_beside_a_bounded_index_at_a_word() {
     );
 }
 
+/// The offsets a program reads at, from the element `past` an index of a
+/// list of four-byte elements that start 24 bytes on. Where the program
+/// reads `again`, it adds up the places beside their elements.
+fn element_offsets(past: &[i64], again: bool) -> (Vec<super::Offset>, usize) {
+    let (mut p, main) =
+        test_support::program_with_params("main", &[("list", Class::Word), ("start", Class::Word)]);
+    p.bind_layout(super::Layout { word_bits: 64 })
+        .expect("a layout the program allows");
+    p.define(main, |b, args| {
+        let mut sum = b.constant(Class::Word, 0);
+        for &past in past {
+            let by = b.constant(Class::Word, past.unsigned_abs());
+            let step = if past < 0 { Binary::Sub } else { Binary::Add };
+            let index = b.binary_at(Class::Word, step, args[1], by);
+            let size = b.constant(Class::Word, 4);
+            let bytes = b.binary_at(Class::Word, Binary::Mul, index, size);
+            let header = b.constant(Class::Word, 24);
+            let within = b.binary(Binary::Add, header, bytes);
+            let place = b.binary(Binary::Add, args[0], within);
+            let address = b.convert(Class::Address, place);
+            let element = b.load(super::Width::Bits32, address, super::Offset::Bytes(0));
+            sum = b.binary_at(Class::Word, Binary::Add, sum, element);
+            if again {
+                sum = b.binary_at(Class::Word, Binary::Add, sum, index);
+            }
+        }
+        b.ret(&[sum]);
+    });
+    validate(&p).unwrap();
+    let held = optimize(&p);
+    validate(&held).unwrap();
+    let body = held.function(held.entry()).body().unwrap();
+    let offsets = held
+        .every(body)
+        .filter_map(|op| match *op {
+            Op::Load { offset, .. } => Some(offset),
+            _ => None,
+        })
+        .collect();
+    let addresses = count(&held, |op| matches!(op, Op::Convert { .. }));
+    (offsets, addresses)
+}
+
+/// The elements a number past an index are read from the index's own
+/// address, which they share.
+#[test]
+fn folds_a_number_past_an_index_into_the_offset_of_its_element() {
+    let (offsets, addresses) = element_offsets(&[3, 5, -2], false);
+    let bytes = |at| super::Offset::Bytes(at);
+    assert_eq!(offsets, [bytes(36), bytes(44), bytes(16)]);
+    assert_eq!(addresses, 1);
+}
+
+#[test]
+fn keeps_an_index_whose_element_is_before_the_address() {
+    let (offsets, _) = element_offsets(&[-7], false);
+    assert_eq!(offsets, [super::Offset::Bytes(24)]);
+}
+
+/// A place the program reads as a number is worked out all the same, so
+/// its element is read from it.
+#[test]
+fn keeps_an_index_the_program_reads_again() {
+    let (offsets, _) = element_offsets(&[3], true);
+    assert_eq!(offsets, [super::Offset::Bytes(24)]);
+}
+
 #[test]
 fn shifts_word_for_proven_power_of_two_divisor() {
     let (mut p, main) = test_support::program_with_params("main", &[("x", Class::Word)]);
