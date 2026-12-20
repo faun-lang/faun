@@ -97,6 +97,9 @@ unneeded_field_pattern = "warn"
 # what `unreachable_pub` refuses -- rightly, since nothing outside can reach
 # it. Of the two, the one naming what a thing is visible to is the true one.
 redundant_pub_crate = "allow"
+# `assert!(found.is_empty())` says what a test expects more plainly than
+# `assert_eq!(found, [] as [Pair; 0])`, which is what this asks for.
+assert_is_empty = "allow"
 
 # The tests run programs on the reference interpreter, which at opt-level 0
 # is about ten times slower; dependencies such as num-bigint never change,
