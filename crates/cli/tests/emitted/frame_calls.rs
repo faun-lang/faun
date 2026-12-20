@@ -136,6 +136,22 @@ fn a_loop_keeps_in_the_block_what_a_turn_passes_on() {
     assert_eq!(block_reads_in_the_fold(&kept), 1);
 }
 
+/// The fold steps the words only where the key is odd, and passes them on
+/// as they were where it is even.
+fn skipping(source: &str) -> String {
+    source.replace(
+        "|words, (k, w)| step(words, k, w)",
+        "|words, (k, w)| if k % 2 == 0 then words else step(words, k, w)",
+    )
+}
+
+#[test]
+fn a_loop_keeps_in_the_block_what_a_branch_passes_on() {
+    // Where the key is even, every word comes back as it went, so all stay
+    // in the block and that arm writes none of them.
+    assert!(block_reads_in_the_fold(&skipping(ROUNDS)) > 0);
+}
+
 #[test]
 fn turned_words_print_alike_on_every_target() {
     let package = Package::new("rounds", ROUNDS);
