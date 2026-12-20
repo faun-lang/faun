@@ -21,7 +21,9 @@ fn advent_2015_day_one_examples() {
         ("()())", "Ok({part1: -1, part2: 5})\n"),
         ("))(((((", "Ok({part1: 3, part2: 1})\n"),
     ];
-    let program = support::Executable::load(&example("aoc/201501.fn"));
+    let day =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../machine/tests/support/aoc/201501.fn");
+    let program = support::Executable::load(&day);
     for (input, expected) in cases {
         let Exited { status, written } = program.run(input.as_bytes());
         assert_eq!((status, written.as_str()), (0, *expected), "{input}");
