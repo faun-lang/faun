@@ -1580,6 +1580,39 @@ fn folds_constant_address_offset() {
 }
 
 #[test]
+fn folds_an_offset_beside_a_bounded_index_at_a_word() {
+    let index = Class::Bounded(Bounds {
+        low: 0,
+        high: Some(286),
+    });
+    let (mut p, main) =
+        test_support::program_with_params("main", &[("start", Class::Word), ("index", index)]);
+    p.bind_layout(super::Layout { word_bits: 64 })
+        .expect("a layout the program allows");
+    p.define(main, |b, args| {
+        let header = b.constant(Class::Word, 352);
+        let table = b.binary(Binary::Add, args[0], header);
+        let sum = b.binary_at(Class::Word, Binary::Add, args[1], table);
+        let address = b.convert(Class::Address, sum);
+        let byte = b.load(super::Width::Byte, address, super::Offset::Bytes(24));
+        b.ret(&[byte]);
+    });
+    validate(&p).unwrap();
+    let held = optimize(&p);
+    validate(&held).expect("a sum of a word's class");
+    assert_eq!(
+        count(&held, |op| matches!(
+            op,
+            Op::Load {
+                offset: super::Offset::Bytes(376),
+                ..
+            }
+        )),
+        1
+    );
+}
+
+#[test]
 fn shifts_word_for_proven_power_of_two_divisor() {
     let (mut p, main) = test_support::program_with_params("main", &[("x", Class::Word)]);
     p.bind_layout(super::Layout { word_bits: 64 })

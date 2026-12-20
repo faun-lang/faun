@@ -767,7 +767,13 @@ impl Simplify<'_> {
         let at = at.checked_add(i32::try_from(by).ok()?)?;
         let index = rebuild.value(index);
         let base = rest.map_or(index, |rest| {
-            b.binary(Binary::Add, rebuild.value(rest), index)
+            let rest = rebuild.value(rest);
+            // The sum wraps as the word it was, whatever bounds `rest` has.
+            let class = match b.class(rest) {
+                Class::Address => Class::Address,
+                _ => Class::Word,
+            };
+            b.binary_at(class, Binary::Add, rest, index)
         });
         let base = if b.class(base) == Class::Address {
             base
