@@ -45,7 +45,7 @@ package {faun: "0.1", uses: {md5: "../md5"}, test_uses: {}}
 A signature with constraints
 ========================================
 
-f : (List(a), a -> b) -> {x: a, *} where Show(a), Eq(a), a.show : a -> Str
+f : (List(a), a -> b) -> {x: a, *} where Show(a) & Eq(a) & a.show : a -> Str
 
 ---
 

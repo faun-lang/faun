@@ -23,7 +23,8 @@ records and their patterns, type arguments, function, tuple and record
 types, tag rows, and the names of `import`, `export` and `package`.
 
 - A sequence may end with a comma, a rest's included: `[h, *t,]`. A
-  `where` list is the exception: its last constraint takes none.
+  `where` list's bounds are joined by `&`, not parted by commas
+  ([types](../types.md#why-are-bounds-joined-by-)).
 - A function type's parameters are parenthesized, as a clause head's are:
   `add : (Nat, Nat) -> Nat`. One parameter may go bare, `fib : Nat -> Nat`,
   and a tuple-typed parameter keeps its own parentheses,
@@ -161,8 +162,7 @@ Allowing it everywhere is one rule. A formatter writes one exactly when the
 closing bracket is on its own line.
 
 The cost is spellings nobody writes, such as `|a, b,|`, and two spellings
-of every one-line sequence until a formatter picks one. A `where` list's
-last constraint takes none.
+of every one-line sequence until a formatter picks one.
 
 ### Why does a signature parenthesize its parameters?
 
@@ -170,8 +170,7 @@ last constraint takes none.
 as the function types of Rust and TypeScript do, and means the same in a
 signature as in a parameter. The other spelling, `add : Nat, Nat -> Nat`,
 makes a function-typed parameter `(a, b -> c)`, which looks like a tuple of
-`a` and `b -> c`. Closing the parameter list also lets a `where` bound take
-comma-separated constraints without ambiguity.
+`a` and `b -> c`.
 
 The cost is two characters in a multi-parameter signature, and doubled
 parentheses for a tuple-typed parameter, `((Nat, Nat)) -> Nat`, as in Rust.
@@ -258,6 +257,8 @@ else return 0`.
 - **2026-12-17:** only an infix operator at a line's end carries the line
   on. Before, a line beginning with one also continued the line above, and
   a line beginning `- x` continued it where one beginning `-x` did not.
+- **2026-12-20:** a `where` list's bounds came to be joined by `&`, so
+  every comma sequence may end with a comma.
 - **2026-12-20:** a line came to go on with the next unless that begins
   with `(`, and no token marks a line's end. Before, a line beginning with
   an operator was rejected, and a line break ended a line between a token

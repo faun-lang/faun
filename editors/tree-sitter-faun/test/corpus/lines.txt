@@ -148,11 +148,11 @@ f(x)
       (identifier))))
 
 ========================================
-A where list's constraints are parted by commas, a line apiece
+A where list's constraints are joined by `&`, a line apiece
 ========================================
 
 sum : List(a) -> a where
-  a.zero : a,
+  a.zero : a &
   a.add : (a, a) -> a
 
 ---

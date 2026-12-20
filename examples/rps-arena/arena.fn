@@ -12,8 +12,8 @@ export {Player, Tally, Score, play, pairs, tournament}
 import throw {Throw}
 
 Player(b) = where
-  b.name : b -> Str,
-  b.open : b -> (Throw, b),
+  b.name : b -> Str &
+  b.open : b -> (Throw, b) &
   b.answer : (b, Throw) -> (Throw, b)
 
 # Who took a round, seen from the left side of the table.
@@ -67,7 +67,7 @@ round(table) -> (
 
 # One match of `rounds` rounds: both players open, that round is scored, and
 # the table is played `rounds - 1` more times.
-play : (p, q, Nat) -> Tally where Player(p), Player(q)
+play : (p, q, Nat) -> Tally where Player(p) & Player(q)
 play(_, _, 0) -> empty
 play(a, b, rounds) -> (
   opening = score({left: seat(a), right: seat(b), tally: empty})

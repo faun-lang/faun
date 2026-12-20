@@ -11,8 +11,8 @@ export {dijkstra, Paths, Weight}
 # What a weight must answer: zero, the cost of the path that goes
 # nowhere; adding, for continuing; and comparing, for the heap.
 Weight(e) = where
-  e.zero : e,
-  e.add : (e, e) -> e,
+  e.zero : e &
+  e.add : (e, e) -> e &
   Ordered(e)
 
 # How a settled node was reached: at what cost, and from which node. The
@@ -24,7 +24,7 @@ Settled(e) = List(Result(Step(e), [Unreachable]))
 
 # The cheapest paths from `source` to every node. The weights must not be
 # negative.
-dijkstra : (g, Nat) -> Paths(e) where Walkable(g, e), Weight(e)
+dijkstra : (g, Nat) -> Paths(e) where Walkable(g, e) & Weight(e)
 dijkstra(graph, source) -> (
   unsettled = List.repeat(Err(Unreachable), graph.node_count())
   queue = Heap.empty.push(e.zero, {node: source, from: source})
@@ -39,7 +39,7 @@ Queue(e) = Heap(e, {node: Nat, from: Nat})
 # first entry settles it and pushes an entry for each edge leaving it; any
 # later one finds it settled, more cheaply. A node the graph does not have
 # counts as settled, so an edge to one leads nowhere.
-settling : (g, Queue(e), Settled(e)) -> Settled(e) where Walkable(g, e), Weight(e)
+settling : (g, Queue(e), Settled(e)) -> Settled(e) where Walkable(g, e) & Weight(e)
 settling(graph, queue, settled) -> (
   queue.pop() is Ok({key: cost, value: {node, from}, rest}) else return settled
   if settled.get(node).ok_or(Ok({cost, from})) is Ok(_) return settling(graph, rest, settled)

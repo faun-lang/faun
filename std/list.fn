@@ -109,7 +109,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # An empty list gives the type's `empty`. Strings and lists are joined alike,
   # by their `concat`.
   join : (List(a), a) -> a where
-    a.empty : a,
+    a.empty : a &
     a.concat : (a, a) -> a
   join(pieces, separator) -> join_into(pieces, a.empty, separator, False)
   expect ["a", "b", "c"].join(", ") == "a, b, c"
@@ -223,7 +223,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # Feeding the length first keeps two lists from hashing alike with their
   # concatenation.
   hash_into : (List(a), h) -> h where
-    Hasher(h),
+    Hasher(h) &
     a.hash_into : (a, h) -> h
   hash_into(xs, hasher) ->
     fold(xs, hasher.write_u64(U64.wrap(len(xs))), |fed, item| item.hash_into(fed))
@@ -251,7 +251,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   #
   # An empty list gives the type's `zero`.
   sum : List(a) -> a where
-    a.zero : a,
+    a.zero : a &
     a.add : (a, a) -> a
   sum(values) -> values.fold(a.zero, |total, value| total + value)
   expect [1, 2, 3].sum() == 6

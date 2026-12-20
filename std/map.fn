@@ -19,7 +19,7 @@ export {Map}
 Slot(k, v) : [Filled(k, v), Removed].(
   # One constructor, with equal fields.
   equals : (Slot(k, v), Slot(k, v)) -> Bool where
-    Equatable(k),
+    Equatable(k) &
     Equatable(v)
 )
 
@@ -160,7 +160,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # Returns the `Map.of_list` call that builds the map, with its entries in
   # insertion order.
   inspect : Map(k, v) -> Str where
-    Printable(k),
+    Printable(k) &
     Printable(v)
   inspect(map) -> "Map.of_list(${to_list(map)})"
   expect Map.of_list([("b", [1]), ("a", [])]).inspect() == "Map.of_list([(\"b\", [1]), (\"a\", [])])"
@@ -232,7 +232,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   #
   # Insertion order does not matter.
   equals : (Map(k, v), Map(k, v)) -> Bool where
-    Hashable(k),
+    Hashable(k) &
     Equatable(v)
   equals(map, other) ->
     len(map) == len(other) & to_list(map).all(|(key, value)| get(other, key) == Ok(value))

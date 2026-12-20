@@ -190,7 +190,7 @@ fn builder_calls_any_function_its_calls_fit() {
            both(Right(x), Right(y), f) -> Right(f(x, y))
            both(Left(error), _, _) -> Left(error)
            both(_, Left(error), _) -> Left(error)
-           equals : (Either(e, a), Either(e, a)) -> Bool where Equatable(e), Equatable(a)
+           equals : (Either(e, a), Either(e, a)) -> Bool where Equatable(e) & Equatable(a)
          )
 
          either : Either(Str, {a: Nat, b: Bool})
