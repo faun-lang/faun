@@ -27,6 +27,7 @@ mod debug;
 pub mod declarations;
 mod derive;
 pub mod diagnostic;
+pub mod examples;
 mod exhaustive;
 mod expectations;
 mod first_order;

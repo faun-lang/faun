@@ -418,7 +418,7 @@ name, and an example's own call already says what it shows.
   module.
 - **2026-12-20:** an `expect` in a method block with no method directly
   above it stopped being an error, so that a blank line changes no
-  program.
+  program, and the parser stopped deciding which `expect`s are examples.
 
 ## Related
 

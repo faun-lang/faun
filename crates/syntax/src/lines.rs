@@ -11,9 +11,9 @@
 
 use super::ast::{
     AliasDecl, BinaryOp, Bound, Clause, Constraint, ConstraintAliasDecl, DataDecl,
-    DataRepresentation, Example, Expect, ExportsDecl, Expr, ExprId, ExprKind, HeaderDecl,
-    ImportDecl, Item, MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Results,
-    Run, SignatureDecl, Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp, WrittenArrow,
+    DataRepresentation, ExportsDecl, Expr, ExprId, ExprKind, HeaderDecl, ImportDecl, Item,
+    MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Results, Run, SignatureDecl,
+    Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp, WrittenArrow,
 };
 use super::error::{Advised, LateCheck, SyntaxError};
 
@@ -118,7 +118,7 @@ pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<
         }
     };
     let result = items.iter().try_for_each(|item| match item {
-        Item::Clause(clause) | Item::Expect(Expect { clause, .. }) => checked(clause),
+        Item::Clause(clause) | Item::Expect(clause) => checked(clause),
         // Errors in a type's examples are reported after those in its methods.
         Item::Data(data) => {
             tree[data.methods]
@@ -132,7 +132,7 @@ pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<
             tree[data.methods]
                 .iter()
                 .try_for_each(|method| match method {
-                    MethodItem::Expect(Expect { clause, .. }) => checked(clause),
+                    MethodItem::Expect(clause) => checked(clause),
                     MethodItem::Signature(_) | MethodItem::Clause(_) | MethodItem::Error(_) => {
                         Ok(())
                     }
@@ -148,8 +148,6 @@ pub(crate) struct Grouping<'s> {
     source: &'s str,
     owner: Option<Name>,
     items: Vec<Item>,
-    /// The definition that an `expect` directly below would be an example of.
-    above: Option<Above>,
     first_error: Option<SyntaxError>,
 }
 
@@ -168,19 +166,12 @@ struct TypeHead {
     params: Option<Vec<Name>>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Above {
-    name: Name,
-    end: u32,
-}
-
 impl<'s> Grouping<'s> {
     pub(crate) const fn new(source: &'s str, owner: Option<Name>) -> Self {
         Self {
             source,
             owner,
             items: Vec::new(),
-            above: None,
             first_error: None,
         }
     }
@@ -238,17 +229,13 @@ impl<'s> Grouping<'s> {
     }
 
     fn expect(&mut self, tree: &Tree, keyword: Span, value: ExprId) -> Result<(), SyntaxError> {
-        let example_of = self.example_of(keyword);
         self.item(
             keyword,
-            Item::Expect(Expect {
-                clause: Clause {
-                    span: keyword.through(tree[value].span),
-                    name: Name(keyword),
-                    patterns: Run::empty(),
-                    results: Results::unguarded(value),
-                },
-                example_of,
+            Item::Expect(Clause {
+                span: keyword.through(tree[value].span),
+                name: Name(keyword),
+                patterns: Run::empty(),
+                results: Results::unguarded(value),
             }),
         )
     }
@@ -373,50 +360,8 @@ impl<'s> Grouping<'s> {
             )
             .help("move it out of the block"));
         }
-        self.above = match &item {
-            Item::Clause(clause) => Some(Above {
-                name: clause.name,
-                end: clause.span.end,
-            }),
-            Item::Data(data) => Some(Above {
-                name: data.name,
-                end: data.span.end,
-            }),
-            Item::Expect(Expect {
-                clause,
-                example_of: Some(example),
-            }) => Some(Above {
-                name: example.name,
-                end: clause.span.end,
-            }),
-            _ => None,
-        };
         self.items.push(item);
         Ok(())
-    }
-
-    /// An `expect` is an example of the definition directly above it only if
-    /// no blank line separates them.
-    ///
-    /// A comment between them, or the end of a block, does not separate them.
-    fn example_of(&self, keyword: Span) -> Option<Example> {
-        let Above { name, end } = self.above?;
-        let between = Span {
-            start: end,
-            end: keyword.start,
-        }
-        .text(self.source);
-        let lines: Vec<&str> = between.split('\n').collect();
-        // The first piece ends the line above, and the last starts the line
-        // of the `expect`.
-        let inner = lines.get(1..lines.len() - 1)?;
-        inner
-            .iter()
-            .all(|line| !line.trim().is_empty())
-            .then_some(Example {
-                owner: self.owner,
-                name,
-            })
     }
 
     fn clause_head(&self, tree: &Tree, head: ExprId) -> Result<ClauseHead, SyntaxError> {
@@ -600,7 +545,6 @@ impl<'s> Grouping<'s> {
 
     fn error_item(&mut self, span: Span) {
         self.items.push(Item::Error(span));
-        self.above = None;
     }
 }
 
