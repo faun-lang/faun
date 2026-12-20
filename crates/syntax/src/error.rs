@@ -53,7 +53,7 @@ listed! {
         /// pattern.
         LineAsMember,
         /// An `is` tested again or compared, or a comparison compared.
-        TestOfTest,
+        Unordered,
         /// `(a,)`, as a value or a type.
         OneMemberTuple,
         /// A block's line whose value nothing reads.
