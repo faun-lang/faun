@@ -76,6 +76,11 @@ pub(crate) fn optimize_lowering(
     let simplified = steady_words(simplified, word, &mut *watch);
     let shared = common::common(simplified);
     watch("common", &shared);
+    // A remainder a step past another is stepped from it.
+    let shared = word
+        .and_then(|word_bits| super::stepped::stepped(&shared, word_bits))
+        .unwrap_or(shared);
+    watch("stepped", &shared);
     let shared = super::counters::prefix::remove(&shared).unwrap_or(shared);
     // What a call hands back unchanged is read from what was passed.
     let shared = super::echoes::forward_echoes(&shared).unwrap_or(shared);
