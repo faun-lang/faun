@@ -221,6 +221,25 @@ pub fn encode_at(program: &Allocated, base: usize) -> Code {
                 let rip = asm.rip_operand(prefix, 0x2E, left);
                 data_references.push((rip, program.constants().data(constant)));
             }
+            Inst::FloatLoad {
+                float,
+                dst,
+                left,
+                address,
+                displacement,
+            } => asm.float_load(float, dst, left, address, displacement),
+            Inst::FloatCompareLoad {
+                left,
+                address,
+                displacement,
+                bits,
+            } => {
+                asm.step();
+                if bits == 64 {
+                    asm.emit(&[0x66]);
+                }
+                asm.emit_at(&[0x0F, 0x2E], left, address, displacement);
+            }
             Inst::Divide(width) => asm.divide(width),
             Inst::MultiplyWide => asm.multiply_wide(),
             Inst::Increment { dst } => {
@@ -1165,6 +1184,52 @@ impl RawEncoder {
         self.vex_float(dst, left, None, None, if wide { 3 } else { 2 });
         self.emit(&[opcode, (dst.low() << 3) | 5]);
         self.displacement(start)
+    }
+
+    /// A legacy instruction at 32-bit width whose last operand is at
+    /// `address`.
+    fn emit_at(&mut self, opcode: &[u8], reg: Reg, address: Address, disp: i32) {
+        let Address { base, index, scale } = address;
+        match index {
+            Some(index) => {
+                let address = IndexedAddress { base, index, scale };
+                self.emit_indexed(opcode, RegisterWidth::Low32, reg, address, disp);
+            }
+            None => self.emit_memory_narrow(opcode, reg, base, disp),
+        }
+    }
+
+    /// The legacy form computes into its left operand, and any other result
+    /// takes the VEX form.
+    fn float_load(
+        &mut self,
+        float: barb::float::Float,
+        dst: Reg,
+        left: Reg,
+        address: Address,
+        disp: i32,
+    ) {
+        use barb::float::{Format, Operation};
+        self.step();
+        let wide = float.format == Format::Binary64;
+        let opcode = float_opcode(float.operation);
+        if dst == left {
+            if !wide && float.operation == Operation::Sqrt {
+                self.clear(dst);
+            }
+            self.emit(&[if wide { 0xF2 } else { 0xF3 }]);
+            self.emit_at(&[0x0F, opcode], dst, address, disp);
+            return;
+        }
+        let Address { base, index, scale } = address;
+        self.vex_float(dst, left, index, Some(base), if wide { 3 } else { 2 });
+        match index {
+            Some(index) => {
+                self.emit(&[opcode]);
+                self.indexed_operand(dst, IndexedAddress { base, index, scale }, disp);
+            }
+            None => self.emit_address(&[opcode], dst, base, disp),
+        }
     }
 
     /// `pxor` of a register with itself. `sqrtss` and `roundss` do not
@@ -2164,6 +2229,81 @@ mod tests {
                 0x66, 0x45, 0x0F, 0xEF, 0xC0, // pxor xmm8, xmm8
                 0xF3, 0x45, 0x0F, 0x51, 0xC1, // sqrtss xmm8, xmm9
             ]
+        );
+    }
+
+    fn double(operation: barb::float::Operation) -> barb::float::Float {
+        barb::float::Float {
+            format: barb::float::Format::Binary64,
+            operation,
+        }
+    }
+
+    fn single(operation: barb::float::Operation) -> barb::float::Float {
+        barb::float::Float {
+            format: barb::float::Format::Binary32,
+            operation,
+        }
+    }
+
+    const fn at(base: Reg, index: Option<Reg>, scale: u8) -> Address {
+        Address { base, index, scale }
+    }
+
+    #[test]
+    fn scalar_operations_on_memory_compute_into_their_left_operand() {
+        use barb::float::Operation;
+        let cell = at(Reg::Rdi, Some(Reg::R9), 3);
+        assert_eq!(
+            encoded(|a| a.float_load(double(Operation::Add), Reg::Xmm1, Reg::Xmm1, cell, 24)),
+            [0xF2, 0x42, 0x0F, 0x58, 0x4C, 0xCF, 0x18] // addsd 24(%rdi,%r9,8), %xmm1
+        );
+        let high = at(Reg::R13, None, 0);
+        assert_eq!(
+            encoded(|a| a.float_load(double(Operation::Div), Reg::Xmm8, Reg::Xmm8, high, 0)),
+            [0xF2, 0x45, 0x0F, 0x5E, 0x45, 0x00] // divsd 0(%r13), %xmm8
+        );
+        let frame = at(Reg::Rbp, None, 0);
+        assert_eq!(
+            encoded(|a| a.float_load(single(Operation::Sqrt), Reg::Xmm3, Reg::Xmm3, frame, 8)),
+            [
+                0x66, 0x0F, 0xEF, 0xDB, // pxor %xmm3, %xmm3
+                0xF3, 0x0F, 0x51, 0x5D, 0x08, // sqrtss 8(%rbp), %xmm3
+            ]
+        );
+    }
+
+    #[test]
+    fn scalar_operations_on_memory_take_any_result_under_vex() {
+        use barb::float::Operation;
+        let low = at(Reg::Rax, Some(Reg::Rcx), 3);
+        assert_eq!(
+            encoded(|a| a.float_load(double(Operation::Mul), Reg::Xmm2, Reg::Xmm0, low, 24)),
+            [0xC5, 0xFB, 0x59, 0x54, 0xC8, 0x18] // vmulsd 24(%rax,%rcx,8), %xmm0, %xmm2
+        );
+        let cell = at(Reg::Rdi, Some(Reg::R9), 3);
+        assert_eq!(
+            encoded(|a| a.float_load(double(Operation::Add), Reg::Xmm1, Reg::Xmm2, cell, 24)),
+            [0xC4, 0xA1, 0x6B, 0x58, 0x4C, 0xCF, 0x18] // vaddsd 24(%rdi,%r9,8), %xmm2, %xmm1
+        );
+        let high = at(Reg::R12, None, 0);
+        assert_eq!(
+            encoded(|a| a.float_load(single(Operation::Sub), Reg::Xmm10, Reg::Xmm9, high, 0)),
+            [0xC4, 0x41, 0x32, 0x5C, 0x14, 0x24] // vsubss (%r12), %xmm9, %xmm10
+        );
+    }
+
+    #[test]
+    fn scalar_comparisons_read_memory() {
+        let field = at(Reg::Rsi, None, 0);
+        assert_eq!(
+            encoded(|a| a.float_compare_load(Reg::Xmm4, field, 16, 64)),
+            [0x66, 0x0F, 0x2E, 0x66, 0x10] // ucomisd 16(%rsi), %xmm4
+        );
+        let cell = at(Reg::Rax, Some(Reg::R10), 2);
+        assert_eq!(
+            encoded(|a| a.float_compare_load(Reg::Xmm12, cell, 0, 32)),
+            [0x46, 0x0F, 0x2E, 0x24, 0x90] // ucomiss (%rax,%r10,4), %xmm12
         );
     }
 

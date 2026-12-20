@@ -54,6 +54,17 @@ a division. Barb names an operation only by the definition that computes
 it, so the rule is machine IR's, the first tier where a float operation is
 an operation.
 
+x86-64 reads an operand of a sum, difference, product, quotient, square
+root or comparison from memory where a load wrote it for that operation
+alone: `mulsd 24(%rax,%rcx,8), %xmm0` in place of a load and a multiply.
+The rule is the target's, applied as the instruction is written, when the
+registers are known. Between the load and the operation nothing may write
+memory, since the operation then reads later than the load did, and a
+register of the address may only have had a constant added, which the
+displacement takes back. A sum or a product may read either operand so.
+The left one takes the VEX form, from x86-64-v3, since the result is
+otherwise the left operand's register.
+
 `fma` has an instruction on fewer machines. AArch64 emits `fmadd`. An
 x86-64 program is built for x86-64-v3 unless `--level` names another, so it
 assumes FMA3 and each call is one `vfmadd231sd`. FMA3 is not in x86-64's
