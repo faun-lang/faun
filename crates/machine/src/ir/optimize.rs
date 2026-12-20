@@ -76,6 +76,12 @@ pub(crate) fn optimize_lowering(
     let simplified = steady_words(simplified, word, &mut *watch);
     let shared = common::common(simplified);
     watch("common", &shared);
+    // What a loop's rounds work out alike is worked out before it.
+    let shared = word
+        .filter(|&word_bits| word_bits >= UNROLLING_WORD)
+        .and_then(|_| super::hoist::hoist(&shared))
+        .map_or(shared, |hoisted| common::common(prune(&hoisted)));
+    watch("hoist", &shared);
     // A remainder a step past another is stepped from it.
     let shared = word
         .and_then(|word_bits| super::stepped::stepped(&shared, word_bits))
