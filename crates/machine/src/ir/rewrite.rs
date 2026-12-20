@@ -174,6 +174,7 @@ pub(super) fn empty(
         chunks: vec![],
         layout: source.layout,
         word: source.word,
+        compared_floats: source.compared_floats,
         runtime_cells: source.runtime_cells,
         runtime_naturals: source.runtime_naturals,
         walks_borrow: source.walks_borrow,
