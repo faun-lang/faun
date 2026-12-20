@@ -222,7 +222,9 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("a flag", [205, 90, 124]),
     ("a carried total", [147, 75, 152]),
     ("a step first", [201, 79, 165]),
-    ("a long arm", [265, 559, 237]),
+    // On x86-64 each of the forty additions of one carries its byte rather
+    // than reading a register that already holds the number.
+    ("a long arm", [301, 559, 237]),
     // The examples.
     ("exit", [128, 17, 96]),
     ("two-and-two", [128, 17, 96]),
@@ -236,8 +238,8 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("hello", [230, 201, 311]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
-    ("runtime Mul", [164, 209, 142]),
-    ("runtime Div", [178, 247, 150]),
+    ("runtime Mul", [167, 209, 142]),
+    ("runtime Div", [181, 247, 150]),
     ("runtime Mod", [176, 245, 148]),
 ];
 

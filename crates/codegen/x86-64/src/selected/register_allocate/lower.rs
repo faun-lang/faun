@@ -413,37 +413,10 @@ impl<'a> Lowering<'a> {
         self.constant(value) == Some(0) && self.code.uses.operand_reads(value) == 1
     }
 
-    /// Folding a constant pays only where few other readers in its block need
-    /// the same number, since otherwise a register holding it costs less.
+    /// A constant read once can be folded into its reader: the register is
+    /// written for that reader alone.
     fn is_unique_constant(&self, value: VReg) -> bool {
-        let (Some(integer), Some(definition)) =
-            (self.constant(value), self.code.uses.definition(value))
-        else {
-            return false;
-        };
-        if self.code.uses.operand_reads(value) != 1 {
-            return false;
-        }
-        let Some(block) = self.code.uses.block_of(definition) else {
-            return false;
-        };
-        let block = self.selected.blocks[block];
-        let same_constants = self.selected.order[block.instructions.range()]
-            .iter()
-            .filter(|&&instruction| {
-                let instruction = self.selected.instructions[instruction];
-                instruction.opcode == Opcode::Constant
-                    && instruction.immediate == Immediate::Integer(integer)
-            })
-            .count();
-        // An immediate byte costs one byte more than a register operand, and
-        // writing the register costs three, so three readers or fewer fold it.
-        let most = if i8::try_from(integer.cast_signed()).is_ok() {
-            3
-        } else {
-            1
-        };
-        same_constants <= most
+        self.constant(value).is_some() && self.code.uses.operand_reads(value) == 1
     }
 
     /// Whether `left` is below `right` as the flags say, written already or

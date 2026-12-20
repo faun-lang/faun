@@ -1242,4 +1242,19 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_constant_read_once_is_an_immediate_however_many_share_its_number() {
+        for shared in [false, true] {
+            let allocated = select_and_allocate(&with_constants(Binary::Add, shared)).unwrap();
+            let written = allocated
+                .instructions()
+                .iter()
+                .filter(|inst| matches!(inst, crate::machine::Inst::PushImmediate(1)))
+                .count();
+            // A constant read by four instructions is written once, to a
+            // register they all read.
+            assert_eq!(written, usize::from(shared));
+        }
+    }
 }
