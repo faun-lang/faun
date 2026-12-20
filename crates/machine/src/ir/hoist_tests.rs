@@ -11,6 +11,9 @@ enum Round {
     Answering,
     /// The arm that is done breaks.
     Breaking,
+    /// The round returns what its test answers: the loop is the last of
+    /// its function.
+    Returning,
     /// The arm that is done is the second.
     DoneSecond,
     /// It answers a second test, of whether the count is past a cap, in
@@ -87,8 +90,17 @@ fn round(b: &mut Builder, state: &[ValueId], outside: Outside, round: Round) {
                     }
                 },
             );
-            b.break_(&answered);
+            leave(b, &answered, round);
         }
+    }
+}
+
+/// Leave the loop with what its test `answered`.
+fn leave(b: &mut Builder, answered: &[ValueId], round: Round) {
+    if round == Round::Returning {
+        b.ret(answered);
+    } else {
+        b.break_(answered);
     }
 }
 
@@ -144,10 +156,17 @@ fn adding_to(rounds: u64, cap: u64, like: Round) -> Program {
         };
         let by = b.call_one(asked[2], &[]);
         let zero = b.constant(Class::Word, 0);
-        let sum = b.loop_(&[zero, zero, by], &[Class::Word], |b, state| {
+        let answers: &[Class] = if like == Round::Returning {
+            &[]
+        } else {
+            &[Class::Word]
+        };
+        let sum = b.loop_(&[zero, zero, by], answers, |b, state| {
             round(b, state, outside, like);
         });
-        b.ret(&sum);
+        if like != Round::Returning {
+            b.ret(&sum);
+        }
     });
     validate(&p).unwrap();
     p
@@ -191,7 +210,12 @@ fn each_round(p: &Program, count: fn(&Op) -> bool) -> usize {
 
 #[test]
 fn hoists_a_quotient_of_steady_numbers_under_the_loops_test() {
-    for like in [Round::Answering, Round::Breaking, Round::DoneSecond] {
+    for like in [
+        Round::Answering,
+        Round::Breaking,
+        Round::DoneSecond,
+        Round::Returning,
+    ] {
         for rounds in [0, 1, 3] {
             let p = adding(rounds, like);
             assert_eq!(divided_each_round(&p), 1);

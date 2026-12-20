@@ -59,9 +59,10 @@ pub(super) fn hoist(source: &Program, word_bits: u16) -> Option<Program> {
         word_bits,
     };
     let mut plans = HashMap::default();
-    for op in &source.ops {
+    for (op, results) in source.ops.iter().zip(&source.results) {
         if let Op::Loop { body, .. } = *op
             && let Some(plan) = Plan::find(&written, body)
+            && (plan.comes_back || source.values(*results).is_empty())
         {
             plans.insert(body, plan);
         }
@@ -187,6 +188,8 @@ struct Plan {
     tests: Vec<Test>,
     hoisted: Vec<(Op, Vec<ValueId>)>,
     carried: Vec<Carried>,
+    /// Whether a round may break, so that what follows the loop is reached.
+    comes_back: bool,
 }
 
 impl Plan {
@@ -222,12 +225,35 @@ impl Plan {
         };
         let hoisted = alike.worth_hoisting(written, &carried);
         let worth: usize = hoisted.iter().map(|(op, _)| worth(written, op)).sum();
-        (worth + carried.len() * DIVISION >= WORTH).then_some(Self {
+        (worth + carried.len() * DIVISION >= WORTH).then(|| Self {
             tests,
             hoisted,
             carried,
+            comes_back: breaks(source, body),
         })
     }
+}
+
+/// Whether a round of the loop of `body` may break: one of its arms does,
+/// outside any loop within it.
+fn breaks(source: &Program, body: RegionId) -> bool {
+    let mut regions = vec![body];
+    while let Some(region) = regions.pop() {
+        if source.region(region).terminator.map(|end| end.exit) == Some(Exit::Break) {
+            return true;
+        }
+        for (op, _) in source.walk(region) {
+            if let Op::If {
+                then_region,
+                else_region,
+                ..
+            } = *op
+            {
+                regions.extend([then_region, else_region]);
+            }
+        }
+    }
+    false
 }
 
 /// A quotient, which the pass that carries a count's quotient and
@@ -469,7 +495,7 @@ fn test(source: &Program, region: RegionId, outermost: bool) -> Option<Test> {
     // An arm that answers the branch leaves where the region hands that
     // on at once: out of the loop, or to a test around it that does.
     let handed_on = match source.region(region).terminator.map(|end| end.exit) {
-        Some(Exit::Break) => true,
+        Some(Exit::Break | Exit::Return) => true,
         Some(Exit::Yield) => !outermost,
         _ => false,
     };
@@ -492,11 +518,11 @@ fn test(source: &Program, region: RegionId, outermost: bool) -> Option<Test> {
     })
 }
 
-/// Whether `arm` writes nothing and then breaks, or answers a branch
-/// whose answer is `handed_on` out of the loop.
+/// Whether `arm` writes nothing and then breaks or returns, or answers a
+/// branch whose answer is `handed_on` out of the loop.
 fn leaves_at_once(source: &Program, arm: RegionId, handed_on: bool) -> bool {
     let leaves = match source.region(arm).terminator.map(|end| end.exit) {
-        Some(Exit::Break) => true,
+        Some(Exit::Break | Exit::Return) => true,
         Some(Exit::Yield) => handed_on,
         _ => false,
     };
@@ -595,15 +621,14 @@ impl Hoist {
         b.if_(
             leaves,
             &classes,
-            |b| {
-                let left = left(rebuild, b, plan, level, results);
-                b.yield_(&left);
-            },
+            |b| leave(rebuild, b, plan, level, results),
             |b| {
                 let answered = this
                     .borrow_mut()
                     .under(rebuild, b, plan, level + 1, (op, results));
-                b.yield_(&answered);
+                if plan.comes_back {
+                    b.yield_(&answered);
+                }
             },
         )
     }
@@ -651,16 +676,10 @@ impl Hoist {
     }
 }
 
-/// What the loop answers where the test at `level` of `plan` leaves it
-/// before its first round: what the arm that leaves hands on, through each
-/// region around it.
-fn left(
-    rebuild: &Rebuild<'_>,
-    b: &mut Builder,
-    plan: &Plan,
-    level: usize,
-    results: &[ValueId],
-) -> Vec<ValueId> {
+/// Leave as the loop does where the test at `level` of `plan` is done
+/// before its first round: answer what the arm that leaves hands on,
+/// through each region around it, or return it where the round does.
+fn leave(rebuild: &Rebuild<'_>, b: &mut Builder, plan: &Plan, level: usize, results: &[ValueId]) {
     let source = rebuild.source();
     let test = &plan.tests[level];
     for (op, results) in source.walk(test.leaving) {
@@ -669,15 +688,21 @@ fn left(
     let mut end = source.region(test.leaving).terminator;
     for test in plan.tests[..=level].iter().rev() {
         let handed = end.expect("an arm that leaves hands something on");
-        if handed.exit == Exit::Break {
+        if handed.exit != Exit::Yield {
             break;
         }
         let values = fitted(rebuild, b, rebuild.args(handed.values), &test.results);
         rebuild.stand(&test.results, &values);
         end = source.region(test.region).terminator;
     }
-    let broken = end.expect("a round that breaks with what its tests hand on");
-    fitted(rebuild, b, rebuild.args(broken.values), results)
+    let last = end.expect("a round that leaves with what its tests hand on");
+    let values = rebuild.args(last.values);
+    if last.exit == Exit::Return {
+        b.leave(Exit::Return, &values);
+    } else {
+        let values = fitted(rebuild, b, values, results);
+        b.yield_(&values);
+    }
 }
 
 /// `values`, each at the class of the old value in `as_old` it becomes.
