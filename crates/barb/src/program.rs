@@ -75,20 +75,30 @@ pub struct Program {
 
 #[derive(Clone, Debug, Default)]
 struct SourceSites {
+    /// Each file's path, as the frontend read it.
     files: Vec<Box<str>>,
     definitions: HashMap<Symbol, Line>,
     expressions: HashMap<(Symbol, SourceTerm), Option<Line>>,
 }
 
 impl SourceSites {
-    fn file(&mut self, name: &str) -> usize {
-        if let Some(at) = self.files.iter().position(|file| &**file == name) {
+    fn file(&mut self, path: &str) -> usize {
+        if let Some(at) = self.files.iter().position(|file| &**file == path) {
             at
         } else {
             let at = self.files.len();
-            self.files.push(name.into());
+            self.files.push(path.into());
             at
         }
+    }
+
+    /// A report names a file without its directory.
+    fn file_name(&self, file: usize) -> &str {
+        let path = &*self.files[file];
+        std::path::Path::new(path)
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or(path)
     }
 }
 
@@ -255,7 +265,7 @@ impl Program {
         let term = self.source_term(expr)?;
         let find = |name| source.expressions.get(&(name, term)).copied().flatten();
         let found = find(function.name).or_else(|| find(function.variant.as_ref()?.original))?;
-        Some((&source.files[found.file], found.number))
+        Some((source.file_name(found.file), found.number))
     }
 
     /// A call or use location, including source inlined from the host entry.
@@ -271,7 +281,7 @@ impl Program {
             let name = self.source_entry_name(id)?;
             let term = self.source_term(expr)?;
             let line = source.expressions.get(&(name, term)).copied().flatten()?;
-            Some((&*source.files[line.file], line.number))
+            Some((source.file_name(line.file), line.number))
         })
     }
 
@@ -295,11 +305,10 @@ impl Program {
             return None;
         }
         let name = self.name(self.function(id).name).strip_prefix("start ")?;
-        let (file, _) = self.source_location(id)?;
+        let entry = self.definition(id)?;
         let source = &self.source_sites.0;
         let mut names = source.definitions.iter().filter_map(|(&definition, line)| {
-            (&*source.files[line.file] == file && self.name(definition) == name)
-                .then_some(definition)
+            (line.file == entry.file && self.name(definition) == name).then_some(definition)
         });
         let only = names.next()?;
         names.next().is_none().then_some(only)
@@ -308,12 +317,25 @@ impl Program {
     /// A function's definition site where source locations were requested.
     #[must_use]
     pub fn source_location(&self, id: FnId) -> Option<(&str, usize)> {
+        let found = self.definition(id)?;
+        Some((self.source_sites.0.file_name(found.file), found.number))
+    }
+
+    /// [`Self::source_location`], with the file's whole path, for a debugger
+    /// to find the file by.
+    #[must_use]
+    pub fn definition_path(&self, id: FnId) -> Option<(&str, usize)> {
+        let found = self.definition(id)?;
+        Some((&*self.source_sites.0.files[found.file], found.number))
+    }
+
+    fn definition(&self, id: FnId) -> Option<Line> {
         let function = self.function(id);
         let definitions = &self.source_sites.0.definitions;
-        let found = definitions
+        definitions
             .get(&function.name)
-            .or_else(|| definitions.get(&function.variant.as_ref()?.original))?;
-        Some((&*self.source_sites.0.files[found.file], found.number))
+            .or_else(|| definitions.get(&function.variant.as_ref()?.original))
+            .copied()
     }
 
     #[must_use]

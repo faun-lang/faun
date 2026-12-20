@@ -141,7 +141,8 @@ mod tests {
         let line = sites
             .iter()
             .find_map(|(name, file, line)| {
-                (name == "Regex.derive" && file == "regex.fn").then_some(*line)
+                (name == "Regex.derive" && Path::new(file) == regex().canonicalize().unwrap())
+                    .then_some(*line)
             })
             .unwrap_or_else(|| panic!("no site for Regex.derive in {sites:?}"));
         let source = std::fs::read_to_string(regex()).unwrap();

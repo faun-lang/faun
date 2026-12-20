@@ -132,7 +132,7 @@ fn attach_contracts(
         let Some(id) = callee.lowered_body() else {
             continue;
         };
-        if let Some((file, line)) = program.source_location(source) {
+        if let Some((file, line)) = program.definition_path(source) {
             let line = u32::try_from(line).expect("a line number in 32 bits");
             machine.note_site(id, file, line);
         }
