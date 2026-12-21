@@ -601,13 +601,13 @@ impl Rank {
         // differs from the numeric one only at the two zeros, and +0 is
         // the only threshold with a number numerically equal and below it,
         // -0. Reversing the comparison excludes both signs of NaN, which
-        // rank after every number.
+        // rank after every number. Below +0 is one interval of patterns,
+        // the negative numbers, and a float comparison would take the
+        // adder a loop of sums is waiting for.
         if matches!(encoding, Encoding::Native)
+            && rank != p.sign
             && (p.sign - p.infinity..=p.sign + p.infinity).contains(&rank)
         {
-            if rank == p.sign {
-                return p.native_below_zero(b, value);
-            }
             let limit = b.constant(p.class(), p.pattern(rank));
             let at_least_or_nan = b.float_not_above(p.format, limit, value);
             return invert(b, at_least_or_nan);
@@ -704,41 +704,6 @@ impl Patterns {
             |b| {
                 let result = self.less(b, left, right);
                 b.yield_(&[result]);
-            },
-        )[0]
-    }
-
-    /// Whether `value` ranks below +0: it is a negative number, -0
-    /// included. A positive value is decided by one comparison.
-    fn native_below_zero(self, b: &mut Builder, value: ValueId) -> ValueId {
-        let class = self.class();
-        let zero = b.constant(class, 0);
-        let at_most_or_nan = b.float_not_above(self.format, value, zero);
-        b.if_(
-            at_most_or_nan,
-            &[Class::Word],
-            |b| {
-                let zero = b.constant(class, 0);
-                let at_least_or_nan = b.float_not_above(self.format, zero, value);
-                let result = b.if_(
-                    at_least_or_nan,
-                    &[Class::Word],
-                    |b| {
-                        // A zero or NaN: only -0 ranks below +0.
-                        let negative_zero = b.constant(class, self.sign);
-                        let result = b.compare(Relation::Equal, value, negative_zero);
-                        b.yield_(&[result]);
-                    },
-                    |b| {
-                        let yes = b.constant(Class::Word, 1);
-                        b.yield_(&[yes]);
-                    },
-                )[0];
-                b.yield_(&[result]);
-            },
-            |b| {
-                let no = b.constant(Class::Word, 0);
-                b.yield_(&[no]);
             },
         )[0]
     }
