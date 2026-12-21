@@ -17,7 +17,7 @@ use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
 use super::facts::Recognised;
 use super::inline::{Fusion, InlineLimits, Inlining};
-use super::rules::{self, Rule, Step::Again, Step::Done};
+use super::rules::{self, Step::Again, Step::Done};
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, Range, SequenceOperation,
 };
@@ -364,30 +364,38 @@ fn order(
     }
 }
 
-type CallRule<'a> = Rule<Rewrite<'a>, Scope, Called, Atom>;
-fn call_rules<'a>() -> [CallRule<'a>; 11] {
-    const fn always(_: &Rewrite<'_>) -> bool {
-        true
+// Keep the ordered rules as direct calls. Each group shares its guard,
+// and the driver retries from the first rule whenever a site changes.
+impl Rewrite<'_> {
+    fn call_rule(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
+        if let Some(step) = self
+            .evaluated_call(scope, site)
+            .or_else(|| self.counted(scope, site))
+        {
+            return Some(step);
+        }
+        if self.rules.identities()
+            && let Some(step) = self
+                .float_double(site)
+                .or_else(|| self.one_less(site))
+                .or_else(|| self.identity(scope, site))
+        {
+            return Some(step);
+        }
+        if let Some(step) = self
+            .inlined(scope, site)
+            .or_else(|| self.shared_call(scope, site))
+        {
+            return Some(step);
+        }
+        if !self.rules.simplifies() {
+            return None;
+        }
+        self.chained(scope, site)
+            .or_else(|| self.offset(scope, site))
+            .or_else(|| self.associated(scope, site))
+            .or_else(|| self.reduced(scope, site))
     }
-    const fn identities(rewrite: &Rewrite<'_>) -> bool {
-        rewrite.rules.identities()
-    }
-    const fn algebra(rewrite: &Rewrite<'_>) -> bool {
-        rewrite.rules.simplifies()
-    }
-    [
-        Rule::new(always, Rewrite::evaluated_call),
-        Rule::new(always, Rewrite::counted),
-        Rule::new(identities, Rewrite::float_double),
-        Rule::new(identities, Rewrite::one_less),
-        Rule::new(identities, Rewrite::identity),
-        Rule::new(always, Rewrite::inlined),
-        Rule::new(always, Rewrite::shared_call),
-        Rule::new(algebra, Rewrite::chained),
-        Rule::new(algebra, Rewrite::offset),
-        Rule::new(algebra, Rewrite::associated),
-        Rule::new(algebra, Rewrite::reduced),
-    ]
 }
 
 struct Rewrite<'a> {
@@ -765,7 +773,7 @@ impl Rewrite<'_> {
         self.shaped(self.program.expr(body.tail), base, shape)
     }
 
-    fn shared_call(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
+    fn shared_call(&self, scope: &Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
         self.shared(&self.sharing(called, args)?, scope).map(Done)
     }
@@ -788,7 +796,7 @@ impl Rewrite<'_> {
     }
 
     fn call(&mut self, site: Called, scope: &mut Scope) -> Atom {
-        let Called(called, args) = match rules::rewrite(self, scope, &call_rules(), site) {
+        let Called(called, args) = match rules::rewrite(site, |s| self.call_rule(scope, s)) {
             Ok(result) => return result,
             Err(site) => site,
         };
@@ -1036,7 +1044,7 @@ impl Rewrite<'_> {
         }
     }
 
-    fn one_less(&mut self, _: &mut Scope, site: &Called) -> Option<Step> {
+    fn one_less(&self, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
         let (Monus, &[atom, by]) = (self.op(called)?, args) else {
             return None;
