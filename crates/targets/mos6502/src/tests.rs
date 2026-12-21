@@ -8,16 +8,13 @@ use faun_machine::ir::{
 };
 use faun_machine::targets::Target;
 
-use crate::{Mos6502Sim65, T0, T1};
+use crate::{Mos6502, T0, T1};
 use shared::{narrow, wide};
-
-#[path = "../../../machine/tests/support/faun.rs"]
-mod faun;
 
 #[path = "../../../machine/tests/support/backend.rs"]
 mod shared;
 
-const TARGET: Mos6502Sim65 = Mos6502Sim65;
+const TARGET: Mos6502 = Mos6502::Sim65;
 const RUNNER: Option<&str> = Some("sim65");
 
 fn code(program: &Program) -> Vec<u8> {

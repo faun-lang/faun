@@ -26,11 +26,7 @@ impl Display for Report {
 impl Report {
     fn write_functions(&self, out: &mut Formatter<'_>) -> fmt::Result {
         writeln!(out, "Functions")?;
-        for function in self
-            .functions
-            .iter()
-            .filter(|function| self.show_runtime || !function.runtime)
-        {
+        for function in self.functions.iter().filter(|function| !function.runtime) {
             function.fmt(out)?;
         }
         self.write_expanded_pieces(out)
@@ -105,14 +101,14 @@ impl Report {
             if let Some(object) = object {
                 described.insert(object.id);
             }
-            write_value(out, value, object, self.show_runtime)?;
+            write_value(out, value, object)?;
         }
         for object in self
             .objects
             .iter()
             .filter(|object| !described.contains(&object.id))
         {
-            write_object(out, object, self.show_runtime)?;
+            write_object(out, object)?;
         }
         Ok(())
     }
@@ -122,7 +118,6 @@ fn write_value(
     out: &mut Formatter<'_>,
     value: &ValueLayout,
     object: Option<&ObjectLayout>,
-    details: bool,
 ) -> fmt::Result {
     write!(out, "{}: {}", value.name, value.form)?;
     if let Some(bytes) = value.bytes {
@@ -140,13 +135,13 @@ fn write_value(
     if let Some(rejected) = &value.rejected {
         rejected.fmt(out)?;
     }
-    if details && !value.leaves.is_empty() {
+    if !value.leaves.is_empty() {
         writeln!(out, "  Value fields: {}", value.leaves.join(", "))?;
     }
-    write_shapes(out, shapes, details)
+    write_shapes(out, shapes)
 }
 
-fn write_object(out: &mut Formatter<'_>, object: &ObjectLayout, details: bool) -> fmt::Result {
+fn write_object(out: &mut Formatter<'_>, object: &ObjectLayout) -> fmt::Result {
     writeln!(
         out,
         "{}: {}, {} bytes",
@@ -159,18 +154,14 @@ fn write_object(out: &mut Formatter<'_>, object: &ObjectLayout, details: bool) -
             object.members.join(", ")
         )?;
     }
-    write_shapes(out, &object.shapes, details)
+    write_shapes(out, &object.shapes)
 }
 
-fn write_shapes(
-    out: &mut Formatter<'_>,
-    shapes: &[super::ObjectShape],
-    details: bool,
-) -> fmt::Result {
+fn write_shapes(out: &mut Formatter<'_>, shapes: &[super::ObjectShape]) -> fmt::Result {
     for shape in shapes {
         writeln!(out, "  {shape}")?;
         writeln!(out, "    Why: {}", shape.reason)?;
-        if details && !shape.fields.is_empty() {
+        if !shape.fields.is_empty() {
             writeln!(out, "    Fields: {}", shape.fields.join(", "))?;
         }
         for rejected in &shape.rejected {

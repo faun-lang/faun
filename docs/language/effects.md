@@ -1,0 +1,101 @@
+# Effects and resources
+
+## Effects
+
+- **A name ending in `!` is an effect,** and its type has `=>`:
+  `greet! : Host => {}`. A definition that calls one is one.
+- **Pure code cannot call an effect.** So `map(words, shout!)` is rejected,
+  since `map` may call its function in any order or not at all.
+- **Whatever comes from outside the program comes through an effect,** the
+  arguments and the clock included.
+- **An effect may take an effectful callback,** `each!(words, |word|
+  host.println!(word))`. Its parameter's type has `=>` and its name a `!`.
+
+**Steps run left to right, inner first.** A step is a call with `!` or a `?`,
+and may stand anywhere in an expression except where it might be skipped: to
+the right of `&` or `|`, and in a guard. An effect alone on a line discards
+its result, and discarding a `Result` is a warning. `_ = call!()` says it was
+meant.
+
+## Host and capabilities
+
+`main!` is passed the program's `Host`, and returns `[]`, so every path ends
+in `exit!` or in a runner such as `run!`:
+
+```ruby ignore
+main!(host) -> (
+  host.println!("${host.args!().len()} arguments")
+  host.exit!(0)
+)
+```
+
+- **`main!` needs no signature.** Import `Host` only to pass it on.
+- **What a program is handed is a field; what it does is a `!` method.**
+  `host.stdout` and `host.files` are capabilities, and `host.args!()` reads
+  the arguments.
+- **A program can touch only what it was passed.** A capability's
+  constructor is private to the target, and importing grants nothing. A
+  library passed `Stdout` cannot open a file.
+- **Pass the narrowest value:** `copy!(host.files, host.stdout)`. The cost is
+  passing it down each call on the way.
+
+**A target omits what it cannot do,** and a program that needs it is rejected
+when compiled. [Targets](../targets.md) says how a host is supplied, and
+[the host API](host.md) why each contract has its shape.
+
+## Resources
+
+A `File` is a resource. Whoever opens one must consume it exactly once on
+every path, by closing it or returning it. The checker rejects a dropped
+file, a use after closing, and a `?` that would leave one open.
+
+- **Nothing is written about borrowing.** The compiler reads each function's
+  body: one that only reads or writes a file borrows it, and one that closes
+  or returns it on every path takes it.
+- **Close before applying `?`:**
+
+  ```ruby ignore
+  counted = size!(source)
+  closing = source.close!()
+  n = counted?
+  closing?
+  ```
+
+- **A value that contains a resource is one,** such as a `List(File)`.
+- **A type is a resource because the target's `close!` consumes it.**
+  Capabilities are not, and are copied freely.
+
+## `dbg`
+
+`dbg(value)` returns `value`, and pure code may call it anywhere. Under
+`--debug` it also writes its position, the expression and the value to
+standard error. It promises nothing: the compiler may skip or merge pure
+work, and the writing with it. One left in is a warning. `--debug` changes
+nothing else, and there is no debug build.
+
+## Why?
+
+- **Why `!` and `=>`?** The `!` shows an effect where it is called. A
+  callback's type has no name to mark, so the arrow shows it there.
+- **Why one mark, and not a set of effects in each type?** A callee's new
+  effect would change every caller's signature. The capabilities passed say
+  what can be reached.
+- **Why no handlers, monad or `async`?** Each needs functions stored as
+  values ([functions](functions.md#why-are-functions-never-stored)).
+- **Why no destructors?** Closing can fail and can be done more than one way,
+  and a hidden call has nowhere to put its error. Memory is freed implicitly
+  because that cannot fail and runs no code.
+- **Why does `?` close nothing?** An early return would then hide effects.
+- **Why does a failed `println!` end the program?** It returns `{}`, and
+  exits with status 1 where its output cannot be written. A `Result` would
+  cost every program, hello world first. Use `host.stdout.write_all!` to see
+  the failure.
+
+## Open questions
+
+- **Calling C.** A binding would be trusted code in a target, generated from
+  a small annotation beside a header. Faun source would see no pointer.
+- **Concurrency.** Only a value, or a resource passed whole, would cross
+  between pieces running at once, so there is nothing shared to lock.
+  Waiting for many sockets at once is built, as the
+  [poller](../../examples/libraries/poller/README.md).

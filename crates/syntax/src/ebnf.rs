@@ -565,7 +565,7 @@ fn grammar_matches_parser_on_repository_programs() {
 /// Programs both accept, one probing each rule.
 const ACCEPTED: &[&str] = &[
     "f(x) -> x .y ? . z\nf(a, b) -> [a ==b, *a *b, - a, ! b]\nf(xs) -> xs.map(. a) == xs.map (.a)\n",
-    "import std.host {Host, List.*, x: y}\nexport {f, Host.*}\npackage {faun: \"0.1\", uses: {md5: \"../md5\"}, test_uses: {}}\n",
+    "import std.host {Host, List.*, x: y}\nexport {f, Host.*}\npackage {faun: \"0.1\", uses: {md5: \"../md5\"}}\n",
     "f : (List(a), a -> b) -> {x: a, *} where Show(a) & Eq(a) & a.show : a -> Str\n",
     "sum : List(a) -> a where\n  a.zero : a &\n  a.add : (a, a) -> a\n",
     "f : a -> a where a.zero : a & Show(a) & a.add : (a, a) -> a\n",

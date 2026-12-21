@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use faun_frontend::check::written_scheme;
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 
 use crate::support::{self, Package};
 
@@ -31,7 +31,7 @@ fn inferred(entry: &Path) -> Result<BTreeMap<usize, (String, String)>, String> {
         }
         let written = written_scheme(&function.scheme, symbols);
         // A result row a caller may extend is written `_`, by design
-        // (docs/language/values/records.md), so it is not checked here.
+        // (docs/language/data.md), so it is not checked here.
         if result(&written).contains('*') {
             continue;
         }

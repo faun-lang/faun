@@ -24,7 +24,7 @@ use super::ast::{
     HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
-use super::packages::{self, DependencyScope, DependencySpec, PackageError, PackageUrl, Packages};
+use super::packages::{self, DependencySpec, PackageError, PackageUrl, Packages};
 use super::spelling::closest;
 use super::{Source, SourceId, Sources, Symbol, Symbols};
 use errors::{LoadError, ModuleFileError, NotExportedCause, OtherName};
@@ -174,14 +174,6 @@ pub struct LoadedProgram {
     /// Compilation trusts the host's package alone to declare what the target
     /// provides.
     pub target: Vec<ModuleId>,
-    /// Each dependency identifies its package's root module.
-    pub dependencies: Vec<LoadedDependency>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct LoadedDependency {
-    pub module: ModuleId,
-    pub scope: DependencyScope,
 }
 
 impl LoadedProgram {
@@ -255,26 +247,14 @@ pub fn load_program_using(
     host: &Path,
     packages: Packages,
 ) -> Result<LoadedProgram, Diagnostic> {
-    Loader::standard(prelude)?.load_package(entry, host, packages, &mut crate::parse::parse_module)
+    Loader::standard(prelude)?.load_package(entry, host, packages)
 }
 
 #[derive(Clone, Debug)]
 struct Root {
     directory: PathBuf,
-    dependencies: HashMap<String, DependencyRoot>,
+    dependencies: HashMap<String, PathBuf>,
     package: usize,
-}
-
-#[derive(Clone, Debug)]
-struct DependencyRoot {
-    path: PathBuf,
-    scope: DependencyScope,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct ImportedDependency {
-    package: usize,
-    dependency: LoadedDependency,
 }
 
 enum Loading<'a> {
@@ -357,8 +337,6 @@ impl<'a> ImportItem<'a> {
     }
 }
 
-pub(crate) type Parser<'a> = dyn FnMut(&Source) -> Result<Module, Diagnostic> + 'a;
-
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Loader {
     pub(crate) sources: Sources,
@@ -377,7 +355,6 @@ pub(crate) struct Loader {
     #[serde(skip)]
     fetched: Packages,
     standard: Option<StandardModule>,
-    imported: Vec<ImportedDependency>,
 }
 
 pub(crate) struct LoadedSources<'a> {
@@ -392,17 +369,9 @@ impl Loader {
     pub(crate) fn standard(root_path: &Path) -> Result<Self, Diagnostic> {
         let mut loader = Self::default();
         let root = loader.package_at(root_path);
-        let module = loader.load_module(
-            root_path,
-            Loading::Standard(root.clone()),
-            &mut crate::parse::parse_module,
-        )?;
+        let module = loader.load_module(root_path, Loading::Standard(root.clone()))?;
         let prelude_path = root_path.with_file_name("prelude.fn");
-        let prelude = loader.load_module(
-            &prelude_path,
-            Loading::Within(&root),
-            &mut crate::parse::parse_module,
-        )?;
+        let prelude = loader.load_module(&prelude_path, Loading::Within(&root))?;
         loader.prelude = Some(loader.pending[prelude.index()].public.clone());
         loader.standard = Some(StandardModule {
             module,
@@ -458,15 +427,14 @@ impl Loader {
         entry: &Path,
         host: &Path,
         packages: Packages,
-        parse: &mut Parser<'_>,
     ) -> Result<LoadedProgram, Diagnostic> {
         self.fetched = packages;
         let prelude = self.prelude();
         let root = self.package_at(host);
-        let host_id = self.load_module(host, Loading::Package(root), parse)?;
+        let host_id = self.load_module(host, Loading::Package(root))?;
         self.host = Some(host_id);
         let root = self.package_at(entry);
-        let entry_id = self.load_module(entry, Loading::Package(root), parse)?;
+        let entry_id = self.load_module(entry, Loading::Package(root))?;
         Ok(self.into_loaded_program(entry_id, prelude, host_id))
     }
 
@@ -488,15 +456,6 @@ impl Loader {
         prelude: ModuleId,
         host: ModuleId,
     ) -> LoadedProgram {
-        let own = self.packages_of[entry.index()];
-        let mut dependencies: Vec<_> = self
-            .imported
-            .iter()
-            .filter(|import| import.package == own)
-            .map(|import| import.dependency)
-            .collect();
-        dependencies.sort_unstable();
-        dependencies.dedup();
         let modules_beside = |module: ModuleId| {
             let package = self.packages_of[module.index()];
             let modules = self.pending.iter().zip(&self.packages_of);
@@ -516,7 +475,6 @@ impl Loader {
             prelude,
             host,
             target,
-            dependencies,
         }
     }
 
@@ -539,9 +497,7 @@ impl Loader {
             }
             (Loading::Package(mut root) | Loading::Standard(mut root), Some(header)) => {
                 let directory = path.parent().unwrap_or_else(|| Path::new("."));
-                for HeaderDependency { dependency, scope } in
-                    header_fields(header, &syntax.tree, text)?
-                {
+                for dependency in header_fields(header, &syntax.tree, text)? {
                     let name = dependency.name.text(text.text()).to_owned();
                     let written = decoded(&syntax.tree[dependency.path], text);
                     let reject = |error: LoadError| error.at(text, dependency.span);
@@ -567,17 +523,7 @@ impl Loader {
                                 })
                             })?
                     };
-                    if root
-                        .dependencies
-                        .insert(
-                            name.clone(),
-                            DependencyRoot {
-                                path: module,
-                                scope,
-                            },
-                        )
-                        .is_some()
-                    {
+                    if root.dependencies.insert(name.clone(), module).is_some() {
                         return Err(reject(LoadError::RepeatedDependency { name }));
                     }
                 }
@@ -683,17 +629,12 @@ fn language_version() -> LanguageVersion {
     }
 }
 
-pub(crate) struct HeaderDependency<'a> {
-    pub(crate) dependency: &'a Dependency,
-    pub(crate) scope: DependencyScope,
-}
-
 /// A header may request the installed language version or an older one.
 pub(crate) fn header_fields<'a>(
     header: &HeaderDecl,
     tree: &'a Tree,
     file: &Source,
-) -> Result<Vec<HeaderDependency<'a>>, Diagnostic> {
+) -> Result<Vec<&'a Dependency>, Diagnostic> {
     let text = file.text();
     let mut seen = Vec::new();
     let mut dependencies = Vec::new();
@@ -736,22 +677,13 @@ pub(crate) fn header_fields<'a>(
                     }));
                 }
             }
-            ("uses" | "test_uses", HeaderValue::Packages(packages)) => {
-                let scope = if name == "test_uses" {
-                    DependencyScope::Tests
-                } else {
-                    DependencyScope::Build
-                };
-                dependencies.extend(
-                    tree[*packages]
-                        .iter()
-                        .map(|dependency| HeaderDependency { dependency, scope }),
-                );
+            ("uses", HeaderValue::Packages(packages)) => {
+                dependencies.extend(&tree[*packages]);
             }
             ("faun", HeaderValue::Packages(_)) => {
                 return Err(reject(LoadError::VersionAsPackages));
             }
-            ("uses" | "test_uses", HeaderValue::Text(_)) => {
+            ("uses", HeaderValue::Text(_)) => {
                 return Err(reject(LoadError::PackagesAsText {
                     field: name.to_owned(),
                 }));
@@ -759,7 +691,7 @@ pub(crate) fn header_fields<'a>(
             _ => {
                 return Err(LoadError::UnknownHeaderField {
                     field: name.to_owned(),
-                    similar: closest(name, ["faun", "uses", "test_uses"]),
+                    similar: closest(name, ["faun", "uses"]),
                 }
                 .at(file, field.name.0));
             }
@@ -1548,19 +1480,12 @@ mod tests {
         let loaded =
             load_program_using(&entry, &fixture.empty_prelude(), &fixture.host(), packages)
                 .unwrap();
-        assert_eq!(loaded.dependencies.len(), 1);
-        for id in [loaded.entry, loaded.dependencies[0].module] {
-            let module = loaded.module(id);
+        let answering = loaded.modules.iter().filter(|module| {
             assert_eq!(module.syntax.source, module.source);
-            assert!(
-                loaded
-                    .sources
-                    .get(module.source)
-                    .unwrap()
-                    .text()
-                    .contains("answer")
-            );
-        }
+            let source = loaded.sources.get(module.source).unwrap();
+            source.text().contains("answer")
+        });
+        assert_eq!(answering.count(), 2);
     }
 
     #[test]

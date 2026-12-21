@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use faun_machine::ir::evaluate::{self, Error, Host, HostResult, Memory};
 use faun_machine::targets::Target;
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 use num_bigint::BigUint;
 
 pub(crate) mod emitted;
@@ -58,7 +58,7 @@ pub(crate) fn lower_to_barb(
 }
 
 pub(crate) fn storage_report(entry: &std::path::Path) -> faun_machine::ir::Report {
-    faun_standard::load();
+    faun_driver::load_standard();
     let barb = lower_to_barb(entry, &X86_64_LINUX).unwrap();
     let mut report = faun_machine::ir::Report::default();
     faun_driver::report(barb, &X86_64_LINUX, &mut report).unwrap();
@@ -168,11 +168,11 @@ pub(crate) fn library(name: &str) -> PathBuf {
 }
 
 /// A program of the Computer Language Benchmarks Game, copied from
-/// faun-lang/benchmarks into `tests/benchmarks-game` under the license
+/// faun-lang/benchmarks into `eval/workloads` under the license
 /// beside it, for the tests that need a real program's floats or strings.
 pub(crate) fn game_program(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/benchmarks-game")
+        .join("../../eval/workloads")
         .join(format!("{name}.fn"))
 }
 
@@ -298,6 +298,22 @@ pub(crate) fn crc32(bytes: &[u8]) -> u32 {
 pub(crate) struct Exited {
     pub(crate) status: u32,
     pub(crate) written: String,
+}
+
+/// Each of `eval/probes` prints on `target` what the reference interpreter
+/// prints. Without an argument a probe takes a small size.
+pub(crate) fn assert_probes_match_the_interpreter(target: &str) {
+    let probes = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/probes");
+    let mut count = 0;
+    for entry in fs::read_dir(probes).unwrap() {
+        let probe = entry.unwrap().path();
+        let ran = faun(&["run", "--target", target], &probe, &[], b"");
+        assert_eq!(ran.status, Some(0), "{}: {}", probe.display(), ran.stderr);
+        let expected = run_file(&probe, b"");
+        assert_eq!(ran.stdout, expected.written, "{}", probe.display());
+        count += 1;
+    }
+    assert!(count >= 40, "{count} probes");
 }
 
 /// The program at `entry` is run with its name alone.
@@ -615,7 +631,7 @@ pub(crate) struct Executable {
 
 impl Executable {
     pub(crate) fn load(entry: &std::path::Path) -> Self {
-        faun_standard::load();
+        faun_driver::load_standard();
         let barb =
             lower_to_barb(entry, &X86_64_LINUX).unwrap_or_else(|error| panic!("{}", error.message));
         Self::prepare(barb)

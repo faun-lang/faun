@@ -1,4 +1,4 @@
-//! Every kernel the ratchet measures, the benchmarks game's float programs,
+//! Every workload of `eval`, the benchmarks game's float programs,
 //! and each example that computes with floats, writes the same with its
 //! float routines walked as recognized.
 //!
@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use faun_machine::targets::{SymbolTable, Target};
-use faun_wasm32_wasi::Wasm32Wasi;
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_wasm32::Wasm32Wasi;
+use faun_x86_64::X86_64_LINUX;
 
 fn repository() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -49,41 +49,34 @@ fn collect_programs() -> Vec<Program> {
         ("queens", Input::Argument("6")),
         ("sieve", Input::Argument("1000")),
         ("sort", Input::Argument("24")),
+        ("mandelbrot", Input::Argument("16")),
+        ("spectral-norm", Input::Argument("6")),
     ]
     .into_iter()
     .map(|(name, input)| Program {
-        source: kernels.join(name).join("main.fn"),
+        source: kernels.join(format!("{name}.fn")),
         input,
     })
     .collect();
-    for (name, size) in [("mandelbrot", "16"), ("spectral-norm", "6")] {
-        programs.push(Program {
-            source: crate::support::game_program(name),
-            input: Input::Argument(size),
-        });
-    }
     let mut probes: Vec<_> = std::fs::read_dir(repository().join("eval/probes"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.join("sizes").exists())
         .collect();
     probes.sort();
-    for probe in probes {
-        for file in ["main.fn", "twin.fn"] {
-            programs.push(Program {
-                source: probe.join(file),
-                input: Input::Argument("8"),
-            });
-        }
-    }
-    programs.push(Program {
-        source: examples.join("newton.fn"),
-        input: Input::Nothing,
-    });
-    programs.push(Program {
-        source: examples.join("nbody-untyped/main.fn"),
-        input: Input::Argument("50"),
-    });
+    programs.extend(probes.into_iter().map(|source| Program {
+        source,
+        input: Input::Argument("8"),
+    }));
+    programs.extend(
+        [
+            ("newton.fn", Input::Nothing),
+            ("nbody-untyped/main.fn", Input::Argument("50")),
+        ]
+        .map(|(name, input)| Program {
+            source: examples.join(name),
+            input,
+        }),
+    );
     programs
 }
 

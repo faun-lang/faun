@@ -198,7 +198,7 @@ impl From<LoadError> for Unplaced {
                 let error = Self::from(format!("unknown header field `{field}`"));
                 match similar {
                     Some(_) => error.did_you_mean(similar),
-                    None => error.note("the fields are `faun`, `uses` and `test_uses`"),
+                    None => error.note("the fields are `faun` and `uses`"),
                 }
             }
             E::RepeatedHeaderField { field } => {

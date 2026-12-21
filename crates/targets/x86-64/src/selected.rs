@@ -1,0 +1,1263 @@
+//! What x86-64 tells the shared selector, [`faun_regalloc::selection`]:
+//! its opcodes, and where each instruction's operands must or may be.
+
+mod floats;
+mod invariants;
+mod register_allocate;
+
+use super::machine::Reg;
+use crate::system::{Builder, Raw, Routines, System};
+use crate::{Options, WORD_BITS};
+use faun_machine::ir::block::BlockKind;
+use faun_machine::ir::{Program, ValueId};
+
+use faun_regalloc::RegSet;
+use faun_regalloc::registers;
+pub(crate) use faun_regalloc::registers::{BlockId, Role, Timing, VReg};
+use faun_regalloc::selection::{self, Bitwise, Draft, Immediate, Machine, Selector, owner_of};
+
+/// A digit run overwrites its argument registers, its result register and
+/// its three scratch registers.
+const DIGIT_CLOBBERS: [Reg; 8] = [
+    Reg::Rax,
+    Reg::Rcx,
+    Reg::Rdx,
+    Reg::Rsi,
+    Reg::Rdi,
+    Reg::R8,
+    Reg::R9,
+    Reg::R10,
+];
+
+/// A copy or a fill overwrites the registers of its string instruction and
+/// its four scratch registers.
+const BLOCK_CLOBBERS: [Reg; 8] = [
+    Reg::Rax,
+    Reg::Rcx,
+    Reg::Rsi,
+    Reg::Rdi,
+    Reg::R8,
+    Reg::R9,
+    Reg::R10,
+    Reg::R11,
+];
+
+/// Where a copy or a fill takes each operand, as `rep movsb` and `rep
+/// stosb` read them, and where a search takes its own.
+fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
+    let Immediate::Block(block) = immediate else {
+        return None;
+    };
+    let registers = match block.kind {
+        BlockKind::Copy(_) => [Reg::Rsi, Reg::Rdi, Reg::Rcx],
+        BlockKind::Fill => [Reg::Rdi, Reg::Rcx, Reg::Rax],
+        BlockKind::Find(_) => [Reg::Rdi, Reg::Rsi, Reg::Rdx],
+        BlockKind::Difference | BlockKind::Equal => return None,
+    };
+    registers.get(use_at).copied()
+}
+
+/// A search leaves its operands as they were and writes only its result
+/// and [`crate::blocks::FIND_SCRATCH`].
+const fn is_search(immediate: Immediate) -> bool {
+    matches!(immediate, Immediate::Block(block) if matches!(block.kind, BlockKind::Find(_)))
+}
+
+const VECTORS: [Reg; 10] = [
+    Reg::Xmm0,
+    Reg::Xmm1,
+    Reg::Xmm2,
+    Reg::Xmm3,
+    Reg::Xmm4,
+    Reg::Xmm5,
+    Reg::Xmm6,
+    Reg::Xmm7,
+    Reg::Xmm8,
+    Reg::Xmm9,
+];
+
+/// Operations selected only on x86-64.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Extra {
+    /// What only a system routine is built with.
+    Raw(Raw),
+    /// A constant in a vector register, for float instructions to read.
+    FloatConstant,
+    /// A constant in a general register, written once before a loop whose
+    /// instructions cannot take it as an immediate.
+    KeptConstant,
+    /// A bitwise operation of a float's pattern in a vector register with a
+    /// constant, such as a negation's exclusive or with the sign bit.
+    FloatBits(Bitwise),
+    VexBits(Bitwise),
+    ScaledAdd,
+    ByteMap(usize),
+    RotateImmediate,
+    FloatBinary,
+    /// BMI2's `mulx`: the high word of the product of `rdx` and any
+    /// register, written to any register, leaving the operands as they were.
+    HighProduct,
+}
+
+pub(crate) type Opcode = selection::Opcode<Extra>;
+pub(crate) type Selected = selection::Selected<Extra, Reg>;
+
+/// x86-64 as the shared selector reads it, under the System V calling
+/// convention.
+pub(crate) struct X86 {
+    /// The target's table of system routines.
+    routines: Routines,
+}
+
+impl Machine for X86 {
+    type Reg = Reg;
+    type Extra = Extra;
+
+    const NAME: &'static str = "x86";
+    const WORD_BITS: u16 = WORD_BITS;
+    const ARG_REGISTERS: &'static [Reg] =
+        &[Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];
+    const RESULT_REGISTERS: &'static [Reg] = &RESULT_REGISTERS;
+    const EXIT_REGISTER: &'static [Reg] = &EXIT_REGISTER;
+    const GPRS: RegSet = GPRS;
+    const SCALARS: RegSet = SCALARS;
+    const INDEX_DISPLACEMENT: bool = true;
+    const SCALED_ADD: Option<Extra> = Some(Extra::ScaledAdd);
+
+    fn byte_map(s: &mut Selector<'_, Self>, block: BlockId, id: usize) -> bool {
+        use faun_machine::ir::byte_lanes::Step;
+        let chunk = &s.source.byte_chunks()[id];
+        if chunk.paired
+            && !matches!(chunk.offset, faun_machine::ir::Offset::Bytes(d) if d <= i32::MAX - 28)
+        {
+            return false;
+        }
+        let mut args = vec![chunk.index, chunk.dest];
+        // Expand the batch as one instruction so 128- and 256-bit temporaries
+        // cannot be spilled into word slots. Fall back to scalar operations if
+        // an intermediate would be overwritten before its last read.
+        let mut seen = vec![false; chunk.steps.len()];
+        seen[chunk.stored] = true;
+        for &step in &chunk.steps {
+            let mut repeated = |i: usize| std::mem::replace(&mut seen[i], true);
+            match step {
+                Step::Expand(v, _) | Step::Load(v) | Step::Broadcast(v) => args.push(v),
+                Step::Add(a, b) | Step::Float(_, a, b)
+                    if repeated(a) || (a != b && repeated(b)) =>
+                {
+                    return false;
+                }
+                Step::Positive(a) | Step::Shift(_, a, _) if repeated(a) => return false,
+                _ => {}
+            }
+        }
+        // Each load or broadcast gets one vector. The arithmetic consumes its inputs.
+        if args.len() > VECTORS.len() + 2 || seen.contains(&false) {
+            return false;
+        }
+        s.emit(
+            block,
+            Opcode::Target(Extra::ByteMap(id)),
+            None,
+            &args,
+            Immediate::None,
+        );
+        true
+    }
+
+    fn drafted(selector: &mut Selector<'_, Self>) {
+        selector
+            .draft
+            .share_byte_bases(selector.source, &selector.preheaders);
+        selector
+            .draft
+            .schedule_byte_sums(Extra::ScaledAdd, &selector.preheaders);
+        floats::select_bits(&mut selector.draft);
+        invariants::hoist(selector);
+    }
+
+    fn rematerialized(draft: &mut Draft<Extra, Reg>) {
+        floats::load_constants(draft);
+    }
+
+    fn external(
+        selector: &mut Selector<'_, Self>,
+        block: BlockId,
+        name: &str,
+        result: Option<ValueId>,
+        args: &[ValueId],
+    ) -> Result<BlockId, String> {
+        let routine = faun_machine::targets::find_routine(selector.machine.routines, name)
+            .ok_or_else(|| format!("x86 has no selected call for `{name}`"))?;
+        let args: Vec<_> = args.iter().map(|&arg| selector.vreg(arg)).collect();
+        let mut builder = Builder::new(selector, block);
+        let computed = routine(&mut builder, &args);
+        let block = builder.block();
+        if let Some(result) = result {
+            selector.define_as(result, computed);
+        }
+        Ok(block)
+    }
+}
+
+pub(crate) type Constraint = registers::Constraint<Reg>;
+pub(crate) type OperandSpec = registers::OperandSpec<Reg>;
+
+/// What x86-64 says of an opcode.
+pub(crate) trait Described: Copy {
+    fn is_in_place(self) -> bool;
+
+    fn arithmetic_operand(self, use_at: usize) -> Option<Reg>;
+
+    fn result_constraint(self) -> Constraint;
+
+    /// The registers it overwrites besides its result.
+    fn clobbers(self) -> RegSet;
+
+    /// The registers its expansion writes while it still reads its operands.
+    fn scratch(self) -> RegSet;
+}
+
+impl Described for Opcode {
+    fn is_in_place(self) -> bool {
+        matches!(
+            self,
+            Self::Add
+                | Self::Multiply
+                | Self::Subtract
+                | Self::And
+                | Self::Or
+                | Self::Xor
+                | Self::ShiftUp
+                | Self::ShiftDown
+                | Self::RotateLeft
+                | Self::Monus
+                | Self::Convert
+                | Self::Shift
+                | Self::Target(Extra::FloatBits(_))
+        )
+    }
+
+    fn arithmetic_operand(self, use_at: usize) -> Option<Reg> {
+        match (self, use_at) {
+            (Self::Divide | Self::Modulo | Self::MultiplyHigh, 0) => Some(Reg::Rax),
+            (Self::Target(Extra::HighProduct), 0) => Some(Reg::Rdx),
+            (Self::ShiftUp | Self::ShiftDown | Self::RotateLeft | Self::MultiplyHigh, 1) => {
+                Some(Reg::Rcx)
+            }
+            _ => None,
+        }
+    }
+
+    fn result_constraint(self) -> Constraint {
+        match self {
+            Self::Divide | Self::Call | Self::Digits => Constraint::Fixed(Reg::Rax),
+            Self::Modulo | Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
+            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Import { .. } | Raw::Call)) => {
+                Constraint::Fixed(Reg::Rax)
+            }
+            _ => Constraint::Any,
+        }
+    }
+
+    /// The registers it overwrites besides its result.
+    fn clobbers(self) -> RegSet {
+        match self {
+            Self::Divide => RegSet::of(&[Reg::Rdx]),
+            Self::Modulo | Self::MultiplyHigh => RegSet::of(&[Reg::Rax]),
+            Self::Target(Extra::ByteMap(_)) => XMMS,
+            Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
+            Self::Block => RegSet::of(&BLOCK_CLOBBERS),
+            Self::Call | Self::Target(Extra::Raw(Raw::Call)) => RegSet::of(&CALL_CLOBBERS),
+            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Exit)) => {
+                RegSet::of(&KERNEL_CLOBBERS)
+            }
+            Self::Target(Extra::Raw(Raw::Import { .. })) => RegSet::of(&WINDOWS_CLOBBERS),
+            _ => RegSet::EMPTY,
+        }
+    }
+
+    /// The registers its expansion writes while it still reads its operands.
+    fn scratch(self) -> RegSet {
+        match self {
+            // `rdx` is cleared before the divisor is read.
+            Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
+            // Each writes `rax` before it reads its last operand: the number
+            // of the system call, or the address of the function.
+            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Import { .. } | Raw::Exit)) => {
+                RegSet::of(&[Reg::Rax])
+            }
+            Self::Target(Extra::ByteMap(_)) => XMMS,
+            Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
+            Self::Block => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10, Reg::R11]),
+            _ => RegSet::EMPTY,
+        }
+    }
+}
+
+/// What a call following the C calling convention may overwrite.
+pub(crate) const CALL_CLOBBERS: [Reg; 25] = [
+    Reg::Rax,
+    Reg::Rcx,
+    Reg::Rdx,
+    Reg::Rsi,
+    Reg::Rdi,
+    Reg::R8,
+    Reg::R9,
+    Reg::R10,
+    Reg::R11,
+    Reg::Xmm0,
+    Reg::Xmm1,
+    Reg::Xmm2,
+    Reg::Xmm3,
+    Reg::Xmm4,
+    Reg::Xmm5,
+    Reg::Xmm6,
+    Reg::Xmm7,
+    Reg::Xmm8,
+    Reg::Xmm9,
+    Reg::Xmm10,
+    Reg::Xmm11,
+    Reg::Xmm12,
+    Reg::Xmm13,
+    Reg::Xmm14,
+    Reg::Xmm15,
+];
+
+/// What Linux's `syscall` overwrites: `rax` with its result, and `rcx` and
+/// `r11`.
+const KERNEL_CLOBBERS: [Reg; 3] = [Reg::Rax, Reg::Rcx, Reg::R11];
+
+/// What a function of Windows may overwrite.
+const WINDOWS_CLOBBERS: [Reg; 13] = [
+    Reg::Rax,
+    Reg::Rcx,
+    Reg::Rdx,
+    Reg::R8,
+    Reg::R9,
+    Reg::R10,
+    Reg::R11,
+    Reg::Xmm0,
+    Reg::Xmm1,
+    Reg::Xmm2,
+    Reg::Xmm3,
+    Reg::Xmm4,
+    Reg::Xmm5,
+];
+
+/// Where Linux's `syscall` reads its operands.
+const KERNEL_ARGUMENTS: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9];
+
+/// Where a function of Windows reads its first operands. The rest are on the
+/// stack.
+const WINDOWS_ARGUMENTS: [Reg; 4] = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
+
+/// Where a raw instruction reads its operand at `use_at`, if it must be in
+/// one register.
+fn raw_operand(raw: Raw, use_at: usize) -> Option<Reg> {
+    match raw {
+        Raw::SystemCall(_) => KERNEL_ARGUMENTS.get(use_at).copied(),
+        Raw::Import { .. } => WINDOWS_ARGUMENTS.get(use_at).copied(),
+        Raw::Call => match use_at {
+            0 => Some(Reg::Rax),
+            _ => abi_register(use_at - 1),
+        },
+        Raw::Exit => Some(Reg::Rdi),
+        Raw::Kept(_) | Raw::ArgumentCount | Raw::ArgumentArray => None,
+    }
+}
+
+pub(crate) const GPRS: RegSet = RegSet(0xFFFF);
+const XMMS: RegSet = RegSet(0xFFFF_0000);
+const SCALARS: RegSet = RegSet(0xFFFF_FFFF);
+
+/// Where the registers may place an instruction's operands.
+trait Placed {
+    fn can_place_result_anywhere(self) -> bool;
+    /// The registers it overwrites besides its result.
+    fn clobbers(self) -> RegSet;
+    /// The registers its expansion writes while it still reads its operands.
+    fn scratch(self) -> RegSet;
+    fn operand_spec(self, at: usize) -> Option<OperandSpec>;
+    fn allowed(self, role: Role, use_at: usize) -> RegSet;
+    /// Whether its result, tied to its first operand, could as well be
+    /// written over its second.
+    fn commutes(self) -> bool;
+}
+
+impl Placed for Inst {
+    /// A sum computed across the whole register can be emitted as an address
+    /// computation, which reads both operands where they are; every sum wider
+    /// than 32 bits is one, whatever bound its class gives it.
+    fn can_place_result_anywhere(self) -> bool {
+        self.opcode == Opcode::Add && matches!(self.immediate, Immediate::Bits(bits) if bits > 32)
+    }
+
+    fn clobbers(self) -> RegSet {
+        if self.opcode == Opcode::Block && is_search(self.immediate) {
+            RegSet::of(&crate::blocks::FIND_SCRATCH)
+        } else {
+            self.opcode.clobbers()
+        }
+    }
+
+    fn scratch(self) -> RegSet {
+        if self.opcode == Opcode::Block && is_search(self.immediate) {
+            RegSet::of(&crate::blocks::FIND_SCRATCH)
+        } else {
+            self.opcode.scratch()
+        }
+    }
+
+    fn operand_spec(self, at: usize) -> Option<OperandSpec> {
+        let def = usize::from(self.result.is_some());
+        if at < def {
+            let constraint = match (self.opcode, self.immediate) {
+                (Opcode::CallResult, Immediate::Integer(place)) => {
+                    Constraint::Fixed(*RESULT_REGISTERS.get(usize::try_from(place).ok()?)?)
+                }
+                (Opcode::Block, immediate) if is_search(immediate) => Constraint::Fixed(Reg::Rax),
+                _ => self.opcode.result_constraint(),
+            };
+            return Some(OperandSpec {
+                role: Role::Def,
+                timing: Timing::Late,
+                constraint,
+                allowed: self.allowed(Role::Def, 0),
+            });
+        }
+        let use_at = at.checked_sub(def)?;
+        let constraint = match self.opcode {
+            Opcode::Float if matches!(self.immediate, Immediate::Float(float) if overwritten(float) == Some(use_at)) => {
+                Constraint::Tied(0)
+            }
+            op if op.is_in_place() && use_at == 0 && !self.can_place_result_anywhere() => {
+                Constraint::Tied(0)
+            }
+            op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
+            Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
+            Opcode::Block => Constraint::Fixed(block_operand(self.immediate, use_at)?),
+            Opcode::Target(Extra::Raw(raw)) => {
+                raw_operand(raw, use_at).map_or(Constraint::Any, Constraint::Fixed)
+            }
+            _ => Constraint::Any,
+        };
+        Some(OperandSpec {
+            role: Role::Use,
+            timing: Timing::Early,
+            constraint,
+            allowed: self.allowed(Role::Use, use_at),
+        })
+    }
+
+    fn commutes(self) -> bool {
+        matches!(
+            self.opcode,
+            Opcode::Add | Opcode::Multiply | Opcode::And | Opcode::Or | Opcode::Xor
+        ) && !self.can_place_result_anywhere()
+            && self.operands.len() == 2
+    }
+
+    fn allowed(self, role: Role, use_at: usize) -> RegSet {
+        match self.opcode {
+            Opcode::FloatNotAbove | Opcode::Truncate if role == Role::Use => XMMS,
+            Opcode::Float
+            | Opcode::Target(
+                Extra::FloatConstant | Extra::FloatBits(_) | Extra::VexBits(_) | Extra::FloatBinary,
+            ) => XMMS,
+            // Every scalar already fits a word, and a conversion that keeps
+            // every bit gives no width, so neither emits an instruction, and
+            // neither must force an otherwise floating chain through the
+            // integer bank.
+            Opcode::Convert if matches!(self.immediate, Immediate::Bits(64) | Immediate::None) => {
+                SCALARS
+            }
+            Opcode::Load if role == Role::Def && self.immediate.fits_either_bank() => SCALARS,
+            Opcode::Store
+                if role == Role::Use && use_at == 1 && self.immediate.fits_either_bank() =>
+            {
+                SCALARS
+            }
+            Opcode::LoadIncoming
+            | Opcode::LoadOutgoing
+            | Opcode::StoreIncoming
+            | Opcode::StoreOutgoing => SCALARS,
+            _ => GPRS,
+        }
+    }
+}
+
+/// The operand a float instruction writes its result over: the left of a
+/// binary one, and the addend of `vfmadd231`.
+const fn overwritten(float: barb::float::Float) -> Option<usize> {
+    match float.operation.arity() {
+        2 => Some(0),
+        3 => Some(2),
+        _ => None,
+    }
+}
+
+const fn abi_register(at: usize) -> Option<Reg> {
+    match at {
+        0 => Some(Reg::Rdi),
+        1 => Some(Reg::Rsi),
+        2 => Some(Reg::Rdx),
+        3 => Some(Reg::Rcx),
+        4 => Some(Reg::R8),
+        5 => Some(Reg::R9),
+        _ => None,
+    }
+}
+
+type Terminator = registers::Terminator<Reg>;
+type Inst = selection::Inst<Extra>;
+
+/// Results after the first are returned in registers a call overwrites
+/// anyway, so the caller reads them without a trip through memory; any
+/// results past these are returned on the stack.
+const RESULT_REGISTERS: [Reg; 6] = [Reg::Rax, Reg::Rdx, Reg::Rcx, Reg::Rsi, Reg::Rdi, Reg::R8];
+
+pub(crate) const CALL_ABI: faun_machine::targets::CallAbi =
+    faun_machine::targets::CallAbi::Registers {
+        arguments: X86::ARG_REGISTERS.len(),
+        results: RESULT_REGISTERS.len(),
+    };
+
+/// The program's entry returns its exit status here.
+const EXIT_REGISTER: [Reg; 1] = [Reg::Rdi];
+
+/// Selects `source`, building each system routine it calls from `routines`.
+pub(crate) fn select(
+    source: &Program,
+    options: Options,
+    routines: Routines,
+) -> Result<crate::system::Selection, String> {
+    let mut selected = selection::select(source, X86 { routines })?.selected;
+    if options.level >= crate::features::Level::V3 {
+        for inst in &mut selected.instructions {
+            // Untie the result only after shared selection has seen the
+            // ordinary opcodes. The encoder can still use the legacy form
+            // if allocation gives the result the left operand's register.
+            inst.opcode = match (inst.opcode, inst.immediate) {
+                (
+                    Opcode::RotateLeft,
+                    Immediate::Rotate {
+                        bits: 32 | 64,
+                        by: Some(_),
+                    },
+                ) => Opcode::Target(Extra::RotateImmediate),
+                (Opcode::Float, Immediate::Float(float))
+                    if float.operation.arity() == 2 && !float.operation.is_fused() =>
+                {
+                    Opcode::Target(Extra::FloatBinary)
+                }
+                (Opcode::Target(Extra::FloatBits(op)), _) => Opcode::Target(Extra::VexBits(op)),
+                (Opcode::MultiplyHigh, _) => Opcode::Target(Extra::HighProduct),
+                (opcode, _) => opcode,
+            };
+        }
+    }
+    Ok(crate::system::Selection {
+        selected,
+        entry: owner_of(source.entry()),
+    })
+}
+
+pub(crate) fn allocate(
+    selection: &crate::system::Selection,
+    source: &Program,
+    options: Options,
+    system: &mut dyn System,
+) -> Result<crate::machine::Allocated, String> {
+    register_allocate::allocate(
+        &selection.selected,
+        source,
+        selection.entry,
+        options,
+        system,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn select_plain(source: &Program) -> Result<Selected, String> {
+    Ok(selection::select(source, X86 { routines: &[] })?.selected)
+}
+
+#[cfg(test)]
+pub(crate) fn select_and_allocate(source: &Program) -> Result<crate::machine::Allocated, String> {
+    let options = Options {
+        level: crate::features::Level::DEFAULT,
+        frame_pointers: FramePointers::Omitted,
+    };
+    let selection = select(source, options, &[])?;
+    allocate(&selection, source, options, &mut NoSystem)
+}
+
+/// For programs that ask an operating system for nothing.
+#[cfg(test)]
+struct NoSystem;
+
+#[cfg(test)]
+impl System for NoSystem {
+    fn start(&mut self, _: crate::system::ProgramUses, _: &mut crate::emitter::Emitter) {}
+
+    fn exit(&mut self, out: &mut crate::emitter::Emitter) {
+        out.asm.halt();
+    }
+
+    fn kept(&self, id: u8) -> faun_machine::ir::DataId {
+        unreachable!("a program that asks for nothing keeps nothing, not {id}")
+    }
+}
+
+/// Whether each function except the entry keeps a frame pointer in `rbp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FramePointers {
+    Kept,
+    Omitted,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use barb::index::Range;
+    use faun_machine::ir::{Binary, Class, FunctionId, Offset, Width, validate};
+    use faun_regalloc::selection::{Callee, vreg};
+
+    #[test]
+    fn allocated_code_encodes() {
+        let program = faun_machine::programs::carries_a_total_into_an_arm(3);
+        let allocated = select_and_allocate(&program).unwrap();
+        let code = crate::encode::encode(&allocated, 0);
+        assert!(!code.bytes.is_empty());
+    }
+
+    fn indexed_slot(field: i32) -> crate::machine::Allocated {
+        let (mut program, main) = Program::new("main");
+        let slot = program.declare("slot", &[Class::Address, Class::Word, Class::Word], &[]);
+        program.define(slot, |b, params| {
+            let [buffer, index, value] = params[..] else {
+                unreachable!("a slot has a buffer, an index and a value");
+            };
+            let stride = b.constant(Class::Word, 24);
+            let skipped = b.binary(Binary::Mul, index, stride);
+            let header = b.constant(Class::Word, 48);
+            let offset = b.binary(Binary::Add, header, skipped);
+            let base = b.convert(Class::Word, buffer);
+            let at = b.binary(Binary::Add, base, offset);
+            let at = b.convert(Class::Address, at);
+            for field in [0, 8, field] {
+                b.store(Width::Word, at, Offset::Bytes(field), value);
+            }
+            b.ret(&[]);
+        });
+        program.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+        select_and_allocate(&program).unwrap()
+    }
+
+    #[test]
+    fn three_slot_stores_use_one_multiply_and_displacements() {
+        use crate::machine::Inst;
+        let code = indexed_slot(16);
+        assert!(code.instructions().windows(4).any(|window| matches!(
+            window,
+            [
+                Inst::MultiplyImmediate { immediate: 24, .. },
+                Inst::StoreIndexed {
+                    displacement: 48,
+                    ..
+                },
+                Inst::StoreIndexed {
+                    displacement: 56,
+                    ..
+                },
+                Inst::StoreIndexed {
+                    displacement: 64,
+                    ..
+                },
+            ]
+        )));
+    }
+
+    #[test]
+    fn keeps_slot_base_add_when_displacement_would_widen() {
+        use crate::machine::Inst;
+        let code = indexed_slot(96);
+        let displacements: Vec<i32> = code
+            .instructions()
+            .iter()
+            .filter_map(|inst| match *inst {
+                Inst::StoreIndexed { displacement, .. } => Some(displacement),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(displacements, [0, 8, 96]);
+    }
+
+    #[test]
+    fn an_instruction_written_for_no_line_is_at_the_line_before_it() {
+        use crate::machine::Inst;
+        let (mut program, main) = Program::new("main");
+        let put = program.declare("put", &[Class::Address, Class::Word], &[]);
+        program.note_site(put, "put.fn", 7);
+        let line = program.function(put).site;
+        program.define(put, |b, params| {
+            b.store(Width::Word, params[0], Offset::Bytes(0), params[1]);
+            let sum = b.in_place_of(line, |b| b.binary(Binary::Add, params[1], params[1]));
+            b.store(Width::Word, params[0], Offset::Bytes(8), sum);
+            b.ret(&[]);
+        });
+        program.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+
+        let allocated = select_and_allocate(&program).unwrap();
+        let stores: Vec<_> = allocated
+            .instructions()
+            .iter()
+            .zip(allocated.lines())
+            .filter(|(inst, _)| matches!(inst, Inst::Store { .. } | Inst::StoreIndexed { .. }))
+            .map(|(_, line)| line.site().map(|site| site.line))
+            .collect();
+        // The store before the sum follows nothing that has a line.
+        assert_eq!(stores, [None, Some(7)]);
+    }
+
+    #[test]
+    fn call_spills_before_and_reloads_after() {
+        let (mut program, main) = Program::new("main");
+        let helper = program.declare("helper", &[], &[Class::Word]);
+        program.define(helper, |builder, _| {
+            let result = builder.constant(Class::Word, 3);
+            builder.ret(&[result]);
+        });
+        // More values are live across the call than a call leaves registers
+        // for, so some wait in memory.
+        program.define(main, |builder, _| {
+            let one = builder.constant(Class::Word, 1);
+            let across: Vec<_> = (0..8)
+                .map(|at| {
+                    let other = builder.constant(Class::Word, at);
+                    builder.binary(Binary::Add, one, other)
+                })
+                .collect();
+            let mut sum = builder.call_one(helper, &[]);
+            for value in across {
+                sum = builder.binary(Binary::Add, sum, value);
+            }
+            builder.ret(&[sum]);
+        });
+
+        let allocated = select_and_allocate(&program).unwrap();
+        let instructions = allocated.instructions();
+        let call = instructions
+            .iter()
+            .position(|inst| matches!(inst, crate::machine::Inst::Call { .. }))
+            .unwrap();
+        assert!(
+            instructions[..call]
+                .iter()
+                .any(|inst| matches!(inst, crate::machine::Inst::StoreFrame { .. }))
+        );
+        assert!(
+            instructions[call + 1..]
+                .iter()
+                .any(|inst| matches!(inst, crate::machine::Inst::LoadFrame { .. }))
+        );
+    }
+
+    /// Converting a byte to a word changes no bit and selects no conversion,
+    /// but converting a word to a byte keeps the conversion that clears the
+    /// high bits.
+    #[test]
+    fn widening_conversion_selects_nothing() {
+        let (mut program, main) = Program::new("main");
+        let put = program.declare("put", &[Class::Address, Class::fixed(8), Class::Word], &[]);
+        program.define(put, |b, params| {
+            let word = b.convert(Class::Word, params[1]);
+            b.store(Width::Word, params[0], Offset::Bytes(0), word);
+            let byte = b.convert(Class::fixed(8), params[2]);
+            b.store(Width::Word, params[0], Offset::Bytes(8), byte);
+            b.ret(&[]);
+        });
+        program.define(main, |b, _| {
+            let address = b.constant(Class::Address, 0);
+            let byte = b.constant(Class::fixed(8), 7);
+            let word = b.constant(Class::Word, 0x1234);
+            b.call(put, &[address, byte, word]);
+            b.ret(&[]);
+        });
+        let selected = select_plain(&program).unwrap();
+        let converts = selected
+            .order
+            .iter()
+            .filter(|&&id| selected.instructions[id].opcode == Opcode::Convert)
+            .count();
+        assert_eq!(converts, 1);
+        let byte = program.values(program.region(program.function(put).body().unwrap()).params)[1];
+        assert!(selected.order.iter().any(|&id| {
+            let inst = selected.instructions[id];
+            inst.opcode == Opcode::Store
+                && selected.operands[inst.operands.range()][1] == vreg(byte)
+        }));
+    }
+
+    /// A conversion that emits nothing leaves its value in either bank, so
+    /// a pattern loaded for float arithmetic need not pass through an
+    /// integer register; one that narrows needs an integer instruction.
+    #[test]
+    fn only_a_conversion_that_narrows_needs_the_integer_bank() {
+        let convert = |immediate| Inst {
+            opcode: Opcode::Convert,
+            result: Some(VReg::at(1)),
+            operands: Range::EMPTY,
+            immediate,
+            at: faun_machine::ir::Line::default(),
+        };
+        for immediate in [Immediate::None, Immediate::Bits(64)] {
+            assert_eq!(convert(immediate).allowed(Role::Def, 0), SCALARS);
+            assert_eq!(convert(immediate).allowed(Role::Use, 0), SCALARS);
+        }
+        assert_eq!(convert(Immediate::Bits(30)).allowed(Role::Use, 0), GPRS);
+    }
+
+    #[test]
+    fn a_step_follows_the_last_read_only_across_independent_arithmetic() {
+        for (reader, first) in [
+            (Opcode::Multiply, Opcode::Multiply),
+            (Opcode::Subtract, Opcode::Add),
+            (Opcode::Call, Opcode::Add),
+        ] {
+            let (mut program, main) = Program::new("main");
+            let helper = program.declare("read", &[Class::Word], &[Class::Word]);
+            program.define(helper, |b, params| b.ret(&[params[0]]));
+            let data = program.intern(&[7, 5]);
+            program.define(main, |b, _| {
+                let address = b.address_of(data);
+                let old = b.load(Width::Byte, address, Offset::Bytes(0));
+                let other = b.load(Width::Byte, address, Offset::Bytes(1));
+                let one = b.constant(Class::Word, 1);
+                let next = b.binary(Binary::Add, old, one);
+                let value = match reader {
+                    Opcode::Multiply => b.binary(Binary::Mul, old, other),
+                    Opcode::Subtract => b.binary(Binary::Sub, next, old),
+                    _ => b.call_one(helper, &[old]),
+                };
+                let result = b.binary(Binary::Add, value, next);
+                b.ret(&[result]);
+            });
+            let selected = select_plain(&program).unwrap();
+            let mut order = selected
+                .order
+                .iter()
+                .map(|&id| selected.instructions[id].opcode);
+            assert_eq!(
+                order.find(|&op| op == reader || op == Opcode::Add),
+                Some(first)
+            );
+        }
+    }
+
+    #[test]
+    fn a_scaled_add_absorbs_only_a_shift_with_one_use() {
+        for shared in [false, true] {
+            let (mut program, main) = Program::new("main");
+            let data = program.intern(&[7, 5]);
+            program.define(main, |b, _| {
+                let address = b.address_of(data);
+                let base = b.load_as(Width::Byte, address, Offset::Bytes(0), Class::fixed(8));
+                let index = b.load_as(Width::Byte, address, Offset::Bytes(1), Class::fixed(8));
+                let small = Class::fixed(16);
+                let scaled = b.shift(small, faun_machine::ir::Direction::Up, index, 2);
+                let sum = b.binary_at(small, Binary::Add, base, scaled);
+                let sum = if shared {
+                    b.binary_at(small, Binary::Add, sum, scaled)
+                } else {
+                    sum
+                };
+                let answer = b.convert(Class::Word, sum);
+                b.ret(&[answer]);
+            });
+            let allocated = select_and_allocate(&program).unwrap();
+            let code = allocated.instructions();
+            assert_eq!(
+                code.iter()
+                    .filter(|inst| matches!(inst, crate::machine::Inst::ScaledAdd { scale: 2, .. }))
+                    .count(),
+                usize::from(!shared)
+            );
+            assert_eq!(
+                code.iter()
+                    .filter(|inst| matches!(inst, crate::machine::Inst::Shift { .. }))
+                    .count(),
+                usize::from(shared)
+            );
+        }
+    }
+
+    #[test]
+    fn a_sum_releases_two_bytes_before_later_loads() {
+        for shared in [false, true] {
+            let program = narrow_sums_in_loop(shared);
+            let selected = select_plain(&program).unwrap();
+            let block = selected
+                .blocks
+                .iter()
+                .find(|block| {
+                    selected.order[block.instructions.range()]
+                        .iter()
+                        .filter(|&&id| selected.instructions[id].opcode == Opcode::Load)
+                        .count()
+                        == 4
+                })
+                .unwrap();
+            let operations = &selected.order[block.instructions.range()];
+            let first_sum = operations
+                .iter()
+                .position(|&id| {
+                    let inst = selected.instructions[id];
+                    inst.opcode == Opcode::Add && inst.immediate == Immediate::Bits(10)
+                })
+                .unwrap();
+            let third_load = operations
+                .iter()
+                .enumerate()
+                .filter(|&(_, &id)| selected.instructions[id].opcode == Opcode::Load)
+                .nth(2)
+                .unwrap()
+                .0;
+            assert_eq!(first_sum < third_load, !shared);
+        }
+    }
+
+    fn narrow_sums_in_loop(shared: bool) -> Program {
+        let (mut program, main) = Program::new("main");
+        let data = program.intern(&[1, 2, 3, 4]);
+        program.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            let one = b.constant(Class::Word, 1);
+            let bound = b.constant(Class::Word, 100);
+            let address = b.address_of(data);
+            let result = b.loop_(&[zero, zero], &[Class::Word; 2], |b, args| {
+                let again = b.compare(faun_machine::ir::Relation::Less, args[0], bound);
+                let sum = b.if_(
+                    again,
+                    &[Class::Word],
+                    |b| {
+                        let sum = read_byte_sum(b, address, shared);
+                        b.yield_(&[sum]);
+                    },
+                    |b| b.break_(args),
+                )[0];
+                let next = b.binary(Binary::Add, args[0], one);
+                b.continue_(&[next, sum]);
+            });
+            b.ret(&[result[1]]);
+        });
+        program
+    }
+
+    fn read_byte_sum(b: &mut faun_machine::ir::Builder, address: ValueId, shared: bool) -> ValueId {
+        let bytes = [0, 1, 2, 3].map(|at| b.load(Width::Byte, address, Offset::Bytes(at)));
+        let pair = Class::fixed(10);
+        let first = b.binary_at(pair, Binary::Add, bytes[0], bytes[1]);
+        let last = b.binary_at(pair, Binary::Add, bytes[2], bytes[3]);
+        let class = Class::fixed(12);
+        let sum = b.binary_at(class, Binary::Add, first, last);
+        let sum = if shared {
+            b.binary_at(class, Binary::Add, sum, bytes[0])
+        } else {
+            sum
+        };
+        b.convert(Class::Word, sum)
+    }
+
+    #[test]
+    fn indexed_bytes_share_their_base_when_both_inputs_stop_being_live() {
+        for keep_buffer in [false, true] {
+            let program = indexed_bytes(keep_buffer);
+            let selected = select_plain(&program).unwrap();
+            let adds = selected
+                .instructions
+                .iter()
+                .filter(|inst| inst.opcode == Opcode::Add && inst.immediate == Immediate::Bits(64))
+                .count();
+            assert_eq!(adds, if keep_buffer { 10 } else { 3 });
+            let nearby = selected
+                .instructions
+                .iter()
+                .filter(|inst| {
+                    inst.opcode == Opcode::Load
+                        && matches!(
+                            inst.immediate,
+                            Immediate::Memory {
+                                offset: Offset::Bytes(1),
+                                ..
+                            }
+                        )
+                })
+                .count();
+            assert_eq!(nearby, if keep_buffer { 0 } else { 3 });
+            assert!(selected.instructions.iter().any(|inst| {
+                inst.opcode == Opcode::Add && inst.immediate == Immediate::Bits(8)
+            }));
+        }
+    }
+
+    fn indexed_bytes(keep_buffer: bool) -> Program {
+        let (mut program, main) = Program::new("main");
+        program.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+        let scan = program.declare("scan", &[Class::Address, Class::Word, Class::Word], &[]);
+        program.define(scan, |b, params| {
+            let [buffer, start, end] = [params[0], params[1], params[2]];
+            let zero = b.constant(Class::Word, 0);
+            let base = b.convert(Class::Word, buffer);
+            b.loop_(&[zero], &[], |b, state| {
+                let at = state[0];
+                let done = b.compare(faun_machine::ir::Relation::Equal, at, end);
+                b.exit_if(done, |b| b.break_(&[]));
+                let one = b.constant(Class::Word, 1);
+                for (mask, displacement) in [(1, 0), (2, 0), (3, 0), (4, 127), (5, 0)] {
+                    let bits = b.constant(Class::Word, mask);
+                    let index = b.binary(Binary::Xor, at, bits);
+                    let index = if mask == 5 {
+                        let index = b.convert(Class::fixed(8), index);
+                        b.binary_at(Class::fixed(8), Binary::Add, index, one)
+                    } else {
+                        b.binary(Binary::Add, index, one)
+                    };
+                    let offset = b.binary(Binary::Add, start, index);
+                    let address = b.binary(Binary::Add, base, offset);
+                    let address = b.convert(Class::Address, address);
+                    b.load(Width::Byte, address, Offset::Bytes(displacement));
+                }
+                let next = b.binary(Binary::Add, at, one);
+                b.continue_(&[next]);
+            });
+            if keep_buffer {
+                b.store(Width::Byte, buffer, Offset::Bytes(0), zero);
+            }
+            b.ret(&[]);
+        });
+        program
+    }
+
+    #[test]
+    fn regions_become_blocks_with_edge_arguments() {
+        let program = faun_machine::programs::carries_a_total_into_an_arm(3);
+        validate(&program).unwrap();
+        let selected = select_plain(&program).unwrap();
+        assert!(selected.blocks.len() > program.functions().len());
+        assert!(selected.blocks.iter().any(|block| {
+            matches!(block.terminator, Terminator::Jump { args, .. } if !args.is_empty())
+        }));
+    }
+
+    #[test]
+    fn selection_branches_only_on_a_runtime_condition() {
+        for (number, reachable) in [(Some(0), vec![7]), (Some(1), vec![9]), (None, vec![7, 9])] {
+            let program = conditional_return(number);
+            validate(&program).unwrap();
+            let selected = select_plain(&program).unwrap();
+            let branches = selected
+                .blocks
+                .iter()
+                .filter(|block| matches!(block.terminator, Terminator::Branch { .. }))
+                .count();
+            assert_eq!(branches, usize::from(number.is_none()));
+            let mut constants: Vec<_> = selected
+                .order
+                .iter()
+                .filter_map(|&id| {
+                    let inst = selected.instructions[id];
+                    match (inst.opcode, inst.immediate) {
+                        (Opcode::Constant, Immediate::Integer(value)) => Some(value),
+                        _ => None,
+                    }
+                })
+                .collect();
+            constants.sort_unstable();
+            assert_eq!(constants, reachable);
+        }
+    }
+
+    fn conditional_return(number: Option<u64>) -> Program {
+        let (mut program, main) = Program::new("main");
+        let data = program.intern(&[1]);
+        program.define(main, |b, _| {
+            let condition = if let Some(number) = number {
+                b.constant(Class::fixed(1), number)
+            } else {
+                let address = b.address_of(data);
+                b.load(Width::Byte, address, Offset::Bytes(0))
+            };
+            b.if_(
+                condition,
+                &[],
+                |b| {
+                    let then = b.constant(Class::Word, 9);
+                    b.ret(&[then]);
+                },
+                |b| {
+                    let otherwise = b.constant(Class::Word, 7);
+                    b.ret(&[otherwise]);
+                },
+            );
+        });
+        program
+    }
+
+    #[test]
+    fn functions_use_system_v_registers() {
+        let program = faun_machine::programs::abi::function(2, 1);
+        let selected = select_plain(&program).unwrap();
+        let function = selected
+            .functions
+            .iter()
+            .find(|function| selected.blocks[function.entry].params.len() == 2)
+            .unwrap();
+        let entry = selected.blocks[function.entry];
+        let specs = &selected.block_param_specs[entry.params.range()];
+        assert_eq!(specs[0].constraint, Constraint::Fixed(Reg::Rdi));
+        assert_eq!(specs[1].constraint, Constraint::Fixed(Reg::Rsi));
+    }
+
+    #[test]
+    fn calls_use_system_v_argument_registers() {
+        let inst = Inst {
+            opcode: Opcode::Call,
+            result: Some(VReg::at(2)),
+            operands: Range::of(0, 2),
+            immediate: Immediate::Function(Callee::new(FunctionId::at(0))),
+            at: faun_machine::ir::Line::default(),
+        };
+        assert_eq!(
+            inst.operand_spec(0).unwrap().constraint,
+            Constraint::Fixed(Reg::Rax)
+        );
+        assert_eq!(
+            inst.operand_spec(1).unwrap().constraint,
+            Constraint::Fixed(Reg::Rdi)
+        );
+        assert_eq!(
+            inst.operand_spec(2).unwrap().constraint,
+            Constraint::Fixed(Reg::Rsi)
+        );
+    }
+
+    #[test]
+    fn calls_and_system_calls_declare_clobbers() {
+        assert!(Opcode::Call.clobbers().contains(Reg::R11));
+        let system_call = Opcode::Target(Extra::Raw(Raw::SystemCall(1)));
+        assert_eq!(system_call.clobbers(), RegSet::of(&KERNEL_CLOBBERS));
+        assert_eq!(system_call.scratch(), RegSet::of(&[Reg::Rax]));
+        assert_eq!(system_call.result_constraint(), Constraint::Fixed(Reg::Rax));
+        let import = Opcode::Target(Extra::Raw(Raw::Import { slot: 0 }));
+        assert!(import.clobbers().contains(Reg::Xmm5));
+        assert!(!import.clobbers().contains(Reg::Rsi));
+    }
+
+    #[test]
+    fn division_declares_scratch() {
+        assert!(Opcode::Divide.scratch().contains(Reg::Rdx));
+        assert!(Opcode::Divide.clobbers().contains(Reg::Rdx));
+    }
+
+    #[test]
+    fn multiply_needs_no_fixed_registers_or_scratch() {
+        let inst = Inst {
+            opcode: Opcode::Multiply,
+            result: Some(VReg::at(2)),
+            operands: Range::of(0, 2),
+            immediate: Immediate::Bits(64),
+            at: faun_machine::ir::Line::default(),
+        };
+        assert_eq!(inst.operand_spec(0).unwrap().constraint, Constraint::Any);
+        assert_eq!(
+            inst.operand_spec(1).unwrap().constraint,
+            Constraint::Tied(0)
+        );
+        assert_eq!(inst.operand_spec(2).unwrap().constraint, Constraint::Any);
+        assert_eq!(inst.opcode.scratch(), RegSet::EMPTY);
+        assert_eq!(inst.opcode.clobbers(), RegSet::EMPTY);
+    }
+
+    /// A function of four words returning `op` of a constant and each, the
+    /// constant on the left, written once for all four where `shared`.
+    fn with_constants(op: Binary, shared: bool) -> Program {
+        let (mut program, main) = Program::new("main");
+        let word = Class::Word;
+        let mix = program.declare("mix", &[word, word, word, word], &[word]);
+        program.define(mix, |b, params| {
+            let one = b.constant(word, 1);
+            let results: Vec<_> = params
+                .iter()
+                .map(|&param| {
+                    let constant = if shared { one } else { b.constant(word, 1) };
+                    b.binary(op, constant, param)
+                })
+                .collect();
+            let total = results
+                .into_iter()
+                .reduce(|total, value| b.binary(Binary::Xor, total, value))
+                .unwrap();
+            b.ret(&[total]);
+        });
+        program.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+        program
+    }
+
+    #[test]
+    fn a_commutative_instruction_reads_its_constant_on_the_right() {
+        for (op, opcode, constant_at) in [
+            (Binary::Add, Opcode::Add, 1),
+            (Binary::Mul, Opcode::Multiply, 1),
+            (Binary::Sub, Opcode::Subtract, 0),
+        ] {
+            let selected = select_plain(&with_constants(op, false)).unwrap();
+            let constants: Vec<_> = selected
+                .instructions
+                .iter()
+                .filter(|inst| inst.opcode == Opcode::Constant)
+                .filter_map(|inst| inst.result)
+                .collect();
+            let reading: Vec<_> = selected
+                .instructions
+                .iter()
+                .filter(|inst| inst.opcode == opcode)
+                .map(|inst| &selected.operands[inst.operands.range()])
+                .collect();
+            assert_eq!(reading.len(), 4);
+            assert!(
+                reading
+                    .iter()
+                    .all(|operands| constants.contains(&operands[constant_at]))
+            );
+        }
+    }
+
+    #[test]
+    fn a_constant_read_once_is_an_immediate_however_many_share_its_number() {
+        for shared in [false, true] {
+            let allocated = select_and_allocate(&with_constants(Binary::Add, shared)).unwrap();
+            let written = allocated
+                .instructions()
+                .iter()
+                .filter(|inst| matches!(inst, crate::machine::Inst::PushImmediate(1)))
+                .count();
+            // A constant read by four instructions is written once, to a
+            // register they all read.
+            assert_eq!(written, usize::from(shared));
+        }
+    }
+}

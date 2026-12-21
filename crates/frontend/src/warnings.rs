@@ -2,8 +2,7 @@
 //!
 //! A stage adds a [`Warning`] with its facts to the [`Warnings`] of the
 //! [`Context`](crate::context::Context) and goes on. Only this file writes
-//! sentences, by `docs/compiler/diagnostics.md`. `docs/compiler/lints.md` says what deserves
-//! a warning.
+//! sentences, by `docs/diagnostics.md`, which also says what deserves a warning.
 
 use faun_syntax::ERRORS_SHOWN;
 use rustc_hash::FxHashSet as HashSet;

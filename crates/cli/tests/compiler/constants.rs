@@ -4,7 +4,7 @@
 //! read, to be fused with what reads it.
 
 use crate::support::{Counted, Package, crc32, run_counting_fuel};
-use faun_x86_64_linux::X86_64_LINUX;
+use faun_x86_64::X86_64_LINUX;
 
 /// CRC-32 a byte at a time, through a table named inside the walk.
 ///

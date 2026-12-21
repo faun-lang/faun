@@ -1,0 +1,21 @@
+# A list of `i * i % 1000` for each `i` below `n`, its length and sum
+# printed: each element put before what was built, the list reversed at
+# the end.
+#
+# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
+
+package {}
+
+built : (Nat, Nat, List(Nat)) -> List(Nat)
+built(i, n, out) -> (
+  if i >= n return out.reverse()
+  built(i + 1, n, [i * i % 1000, *out])
+)
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  out = built(0, n, [])
+  host.println!("${out.len()} ${out.sum()}")
+  host.exit!(0)
+)

@@ -12,12 +12,9 @@
 
 use std::collections::HashMap;
 
-use faun_machine::ir::natural::Heap;
-use faun_machine::ir::{Budget, Program};
-use faun_machine::targets::{CodeSpace, ImageFile, Target, Tuning};
+use faun_machine::ir::Program;
 
-use super::machine::Machine;
-use super::{Code, T0, T1, WORD_BITS, budget, check_limits, lower, tuning};
+use super::{Code, T0, T1};
 
 const PRG: u16 = 0x8000;
 const PRG_SIZE: usize = 0x8000;
@@ -76,66 +73,7 @@ const PAD_PORT_TWO: u16 = 0x4017;
 /// the second table of pictures, leaving the first to the background.
 const CONTROL_AT_START: u8 = 0x88;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Mos6502Nes;
-
-impl Target for Mos6502Nes {
-    fn call_abi(&self) -> faun_machine::targets::CallAbi {
-        faun_machine::targets::CallAbi::ZeroPage
-    }
-
-    fn name(&self) -> &'static str {
-        Machine::Nes.name()
-    }
-
-    fn word(&self) -> u16 {
-        WORD_BITS
-    }
-
-    fn provides(&self, routine: &str) -> bool {
-        super::system::find(Machine::Nes.routines(), routine).is_some()
-    }
-
-    fn heap(&self) -> Heap {
-        Heap::Owned
-    }
-
-    fn code_space(&self) -> CodeSpace {
-        CodeSpace::Scarce
-    }
-
-    fn budget(&self) -> Budget {
-        budget()
-    }
-
-    fn tuning(&self) -> Tuning {
-        tuning()
-    }
-
-    fn limits(&self, program: &Program) -> Result<(), String> {
-        // A console starts a program with no arguments.
-        if let Some(name) = program.parameter_names(program.entry()).next() {
-            return Err(format!(
-                "{} cannot supply entry parameter 0 `{name}`",
-                self.name()
-            ));
-        }
-        check_limits(program, Machine::Nes)
-    }
-
-    fn emit(&self, program: &Program) -> Vec<u8> {
-        let code = lower::lower(program, Machine::Nes)
-            .expect("an accepted program fits the machine")
-            .code();
-        image(&code, program)
-    }
-
-    fn image_file(&self) -> ImageFile {
-        ImageFile::Data(".nes")
-    }
-}
-
-fn image(code: &Code, program: &Program) -> Vec<u8> {
+pub(crate) fn image(code: &Code, program: &Program) -> Vec<u8> {
     let data = usize::from(DATA - PRG);
     let globals = data + program.data().len();
     let begins = usize::from(code.origin - PRG);

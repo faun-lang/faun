@@ -3,13 +3,6 @@ use super::*;
 use crate::programs::selects;
 use num_bigint::BigUint;
 
-fn every() -> Vec<(&'static str, Program, u8)> {
-    let mut every = selects::narrow().to_vec();
-    every.push(("chooses wide numbers", selects::chooses_wide_numbers(), 2));
-    every.push(("chooses frame slots", selects::chooses_frame_slots(), 21));
-    every
-}
-
 fn returned(p: &Program) -> Vec<BigUint> {
     let evaluation = evaluate(p, p.entry(), &[], Config::default(), &mut RejectHost)
         .unwrap_or_else(|error| panic!("{error}"));
@@ -43,7 +36,7 @@ fn accepts_choices_of_values_a_register_holds() {
     ] {
         checked(condition, class).unwrap_or_else(|error| panic!("{class:?}: {error}"));
     }
-    for (name, p, _) in every() {
+    for (name, p, _) in selects::all() {
         validate(&p).unwrap_or_else(|error| panic!("{name}: {error}"));
     }
 }
@@ -77,7 +70,7 @@ fn rejects_choices_of_objects_and_wide_conditions() {
 /// Interpreted, and interpreted again once each select is a branch.
 #[test]
 fn interprets_choices_and_their_branches_alike() {
-    for (name, p, status) in every() {
+    for (name, p, status) in selects::all() {
         let expected = vec![BigUint::from(status)];
         assert_eq!(returned(&p), expected, "{name}");
         let branched = expand_selects(&p);

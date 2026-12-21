@@ -10,11 +10,10 @@ splice contains no string, brace or comment. Lines stay
 flat, as in the EBNF, so a clause's body is the lines after it rather than a
 node under it.
 
-`just editor::test`, part of `just test`, generates the parser, runs the corpus
+`just test` generates the parser, runs the corpus
 in `test/corpus`, and reads every `.fn` file in the repository, failing on
 any error. A change to `grammar.ebnf` goes here too. The generated parser in
-`src/` is committed, so editors build it without the tree-sitter CLI or Node;
-`just editor::check` fails if it is stale.
+`src/` is committed, so editors build it without the tree-sitter CLI or Node; CI fails if it is stale.
 
 ## Helix
 
@@ -31,9 +30,16 @@ declares it when editing inside the repository.
 Then install the parser and queries one of three ways, and check with
 `hx --health faun`, which should tick the parser and all three queries.
 
-**From a clone, with Nix.** `just editor::helix` builds the grammar and links it and
-its queries into the runtime, where garbage collection leaves them. Rerun it
-after the grammar or a query changes.
+**From a clone, with Nix.** Build the grammar and link it and its queries into
+the runtime. Build again after either changes.
+
+```sh
+runtime=~/.config/helix/runtime
+mkdir -p $runtime/grammars $runtime/queries
+nix build .#tree-sitter-faun --out-link $runtime/tree-sitter-faun
+ln -sfn ../tree-sitter-faun/parser $runtime/grammars/faun.so
+ln -sfn ../tree-sitter-faun/queries $runtime/queries/faun
+```
 
 **Without a clone, with Nix.** The flake's `tree-sitter-faun` package contains
 `parser` and `queries/`; link them into the runtime by hand, or with

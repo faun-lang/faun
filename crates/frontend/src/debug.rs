@@ -7,7 +7,7 @@
 //! `dbg_hidden`, which does not, so that a build without `--debug` checks
 //! every `dbg` as one with it would and then has nothing of them left.
 //! Both take where the `dbg` is written first, which [`locate`] hands each
-//! call once names are resolved. See `docs/language/forms/debugging.md`.
+//! call once names are resolved. See `docs/language/effects.md`.
 
 use crate::context::Context;
 use crate::diagnostic::ModuleSite;

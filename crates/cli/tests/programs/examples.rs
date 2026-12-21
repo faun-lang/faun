@@ -729,6 +729,12 @@ fn stdin_runner_passes_input() {
     );
 }
 
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn probes_match_the_interpreter() {
+    support::assert_probes_match_the_interpreter("x86_64-linux");
+}
+
 #[test]
 fn ported_programs_pass() {
     let mut files = Vec::new();

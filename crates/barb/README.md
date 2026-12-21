@@ -1,160 +1,100 @@
-# barb
+# Barb
 
-Barb is Faun's main IR: a small backend language with value semantics,
-where the compiler selects every representation.
-
-It sits where GHC's Core does, between the frontend and machine lowering,
-but it is smaller: first-order, monomorphic and in A-normal form, with no
-lambdas, type abstraction or laziness. There are five expression kinds.
-Barb keeps the high-level shape of a program: types are still
-constructors, loops are still recursion, a list is still a list. Because
-the program says so little, there are few concepts to learn, and the
-patterns worth optimizing are easy to find.
-
-## Goals
-
-- Competitive with LLVM with a fraction of the code
-- Better code generation on tricky targets, such as the 6502
-- Easy to add new backends
-
-## Where Barb sits
-
-The frontend supplies fully monomorphized, defunctionalized definitions.
-Barb validates their structure, recognizes what they compute, derives facts
-about them, and rewrites them while preserving value and effect semantics.
-Its output is still Barb, which machine lowering consumes along with the
-facts.
-
-A proof or a rewrite goes in the earliest tier that can express it
-correctly. Barb owns list identities and fusion, recognized arithmetic,
-known values, sequence lengths and value ranges. Profitability that
-depends on the target, and where a value is stored, stay below Barb.
-
-## The IR
+Barb is Faun's main IR, where GHC's Core would be: first-order, monomorphic,
+in A-normal form, with values and no memory. Types are still constructors,
+iteration is still recursion, and a list is still a list, so the patterns
+worth optimizing are easy to find.
 
 ```
-body ::= (x = expr)* expr         bindings, then the term that answers
+body ::= (x = expr)* expr         bindings, then the result
 
-expr ::= x                        a local, read back
+expr ::= x                        a local
        | Ctor(x*)                 a saturated construction
-       | value                    known outright, held encoded
-       | name(x*)                 a saturated call to a top-level name
-       | match x { arm* }         an arm per constructor, in tag order
+       | value                    a literal
+       | name(x*)                 a saturated call of a definition
+       | match x { arm* }         an arm per constructor, in order
 
 arm  ::= Ctor(x*) -> body         fields bound as the next locals
-
-x    ::= a parameter, a binding, or a field an arm bound
 ```
 
-## Semantics
+## The rules every pass keeps
 
-What a Barb program means, and so what every pass keeps. A frontend may
-rely on these; a pass that breaks one is wrong.
+- **Values only.** There is no identity, address or layout. A value may be
+  copied, shared or rebuilt, and a program cannot observe which.
+- **A definition without a body is computed by the target.** If its name
+  ends in `!`, the call is observable: its order, its count and its paths
+  are kept as written. A function that reaches one is observable too. There
+  is no world value.
+- **Everything else is pure.** Pure work may be moved, or left out where
+  nothing reads it, even if it would never have returned. Nothing is ever
+  concluded from a call having returned.
+- **A pass does no more work on any path than its input did.** This is an
+  aim under budgets, not a promise to the frontend.
+- **A call of an uninhabited type fits an arm of any type.**
+- **One entry.** What it does not reach is dropped, and only its parameters
+  and the results of routines come from outside. A library has no entry, so
+  it never becomes Barb.
 
-- **Values only.** A value is what it holds, never where: there is no
-  identity, so a value may be copied, shared or rebuilt freely.
-- **Representation is compiler-selected.** A frontend says what each type
-  holds structurally. Barb classifies its shape and derives facts about its
-  values. Machine lowering chooses its representation using those facts and
-  the target's capabilities, and a program cannot observe which it chose.
-- **Bodyless calls are observable** where the name ends in `!`. Their order among themselves, how often
-  each is made and on which paths are kept as written. A function whose
-  calls reach one is observable too. There is no world value threaded
-  through them: this rule is what orders them.
-- **Pure work is only work.** A function reaching no observable call is pure.
-  So is a bodyless one whose name has no `!`, such as one that ends the
-  program because it has no answer.
-  Its calls, and constructions, matches and recognized operations, may be
-  left out where nothing reads them, moved to either side of an observable
-  call, and moved onto only the paths that read them, even where they would
-  not have come back: a hang that moves past an effect lets that effect
-  happen first.
-- **Optimization does less work, never more.** Each pass aims to do no more
-  work on any path than its input did; inlining copies code, not
-  evaluations. So an operand a function reads on only some paths tends to
-  be worked out only on those once the function is inlined, which is how a
-  frontend's lazily-read operators come out lazy without a rule of their
-  own. That is the optimizer's doing, under its budgets, and not a promise:
-  a frontend wanting it guaranteed emits the match itself.
-- **What never comes back answers any type.** A call of a definition whose
-  result type is uninhabited never answers, so it may answer an arm of any
-  type: an arm the frontend knows no value takes. Machine lowering reads
-  such a definition as one that never returns, and the joins after the arm
-  take their width from the other arms alone.
+The frontend must pass a complete program, with no function values, no type
+variables, and every match exhaustive. Validation checks structure, not
+types.
 
-## Input program requirements
+## Recognized, not blessed
 
-Barb has value semantics. A bodyless call is a value the target computes.
+Barb has no built-in numbers, lists or strings. It works out what a
+definition computes from its code, never its name, and records it as a fact:
+arithmetic on naturals, walks of a sequence, rotations and bit counts, tree
+builders and readers. A program's own counting type runs as `Nat` does.
 
-- **Fully defunctionalized and monomorphized.**
-- **Well-typed and exhaustive.** Validation checks structure, not types.
-- **Functions with bodies need not stop.** A call whose answer is needed
-  and never comes back hangs the program there. Pure work whose answer is
-  not needed may be left out, so whether it would have stopped is not
-  observable. Nothing is concluded from a call having answered.
-- **Bodyless functions are implemented by the target**, and represent
-  effects among other things. One whose name ends in `!` is observable,
-  and any other is pure, as under Semantics.
-- **No identity or layout.** Because representation is selected for you,
-  there is no pointer equality, reference identity or identity hashing; no
-  sizeof, alignment, layout-dependent serialization or casts between
-  representations; and no weak references or finalizers.
-- **The whole program is available.** Dynamic linking of libraries may come
-  later.
-- **Exactly one entry.** Every program has one function a target enters,
-  and validation refuses a program without it. Everything is rooted there:
-  sweep keeps what the entry reaches, range analysis takes only the entry's
-  parameters as coming from outside, and specialization never binds them.
-  A library has no entry, so it never reaches Barb; the frontend's checks
-  are all a library needs. Every defined function is still validated, so
-  what is checked is everything written and what is kept is what runs.
-- **Nothing to declare about floats or text.** A frontend that wants
-  hardware floats uses the standard's float routines, which Barb knows by
-  their code. Text and byte lists need no marking: a backend holds any
-  sequence of byte-wide elements as bytes.
+- **The definition keeps its body,** which is its meaning. The fact lets a
+  pass fold the call and a target use an instruction. A miss costs speed.
+- **Recognition reads no target,** so every target is told the same.
+- **Float routines are matched by a hash of their code**
+  ([floats](../../docs/ranges.md#floats)).
 
-## Nothing is blessed, only recognized
+`Facts` and `TypeShape` list what is recognized. `optimize` is the one way
+in, and returns the program with its facts.
 
-Barb has no built-in integers, lists or strings. A number is recursion over
-constructors, and `Bool` is a two-constructor type like any other. Barb
-works out what a definition computes from its code, never from its name,
-and records it as a fact.
+## The schedule
 
-A recognized definition keeps its body. The body is the meaning; the fact
-lets passes fold a call and lets a target use one instruction for it. A
-target without the instruction walks the body. A definition written some
-other way is not recognized and runs as written: a miss costs speed, never
-meaning.
+One fixed list of passes, run once, with no switches: `faun emit
+--list-passes`. They shape the program, remove list work, fold what is known
+and tidy up. [Ranges](../../docs/ranges.md) are read at the end.
 
-Barb recognizes arithmetic on naturals from induction equations, sequence
-operations from the clauses that walk a sequence, left rotations, counts
-of a word's bits, and recursive tree builders and readers. It classifies
-every type by its constructors, and a type shaped as a sequence also by
-whether the program extends values of it that are still in use: names and
-constructor order play no part, and nothing marks a byte list or text. `Facts` and `TypeShape` in
-`src` list what is recognized.
+What a program gains:
 
-No equation shows that a routine walking bits rounds as IEEE 754 does, so
-Barb knows the standard's own float routines by fingerprint: a hash of a
-definition's code and everything it calls, after canonicalizing, with no
-name or ID in it. `just bless` writes the table from the standard. The
-standard's float expectations run both with the instructions and by
-evaluating every body, which keeps the table honest.
+- **A list built by one walk and read once by another is never built.** Nor
+  is a list reversed and read once, one read only by position and length, or
+  a literal that is only compared.
+- **A fold stops** when its result can no longer change, in three shapes:
+  the step matches the state first and returns it unchanged; a chain of `&`
+  or `|` starts with the state; or a test that ignores the state returns the
+  state or one constant.
+- **A value one match builds and the next destructures is never built,**
+  such as a `Result` a call returned.
+- **A constant is evaluated once,** at compile time within a budget, or
+  before what reads it.
+- **A function that adds to its own result,** `x + summed(xs)`, carries a
+  running total, where all the operations are sums, products, or one bitwise
+  operation.
 
-Recognition depends on a definition's code and nothing else, so every
-target is told of the same operations. Whether one becomes an instruction
-or a call of its body is the machine tier's choice.
+## Why
 
-`optimize` is the one way in. It returns the program and its facts
-together, since rewriting a program renumbers what its facts are indexed
-by. [The Barb note](../../docs/compiler/barb.md) has the reasons for this
-shape.
-
-## Why this over LLVM
-
-- LLVM makes a frontend choose a representation before it knows the
-  target. Barb picks one per target, from facts about the values.
-- Barb has no pointers, so it never needs alias analysis. Purity is a walk
-  of the call graph, not a proof about memory.
-- Barb has no undefined behavior. Every operation answers, hangs, or is an
-  effect the target defines.
+- **Why is a type shaped as a list sometimes made a chain first?** Every
+  list operation is recognized by that shape and stored as a buffer, so a
+  program that extends a value it still uses would copy it at each step.
+  Only a type nothing reads as a list qualifies ([memory](../../docs/memory.md)).
+- **Why does a loop look at its helpers again after simplifying?** A helper
+  is priced early by code that folds away later. Only innermost loops do
+  this: elsewhere it grew programs and made nothing faster.
+- **Why derive facts again in each pass?** A rewrite can make them false.
+  Only recognition is cached, since a rewrite keeps what a body means.
+- **Why evaluate an element where it is read only sometimes?** It must not
+  run more often than building the list ran it. So the reader must count up
+  through positions, once each, and be the list's only reader.
+- **Why copy a recursive definition for a known argument?** Inlining stops
+  at recursion, and most readers of lists recurse. A copy is kept only where
+  it decides a match and stays small.
+- **Why not LLVM's design?** LLVM makes a frontend choose a layout before
+  the target is known, needs alias analysis for its pointers, and has
+  undefined behavior. Barb has none of the three.

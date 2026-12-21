@@ -12,14 +12,6 @@ use faun_machine::targets::{SymbolTable, Target};
 use crate::targets;
 
 #[derive(Clone, Debug)]
-pub(crate) struct ReportCommand {
-    pub target: &'static dyn Target,
-    pub source: PathBuf,
-    pub runtime: bool,
-    pub only: Option<String>,
-}
-
-#[derive(Clone, Debug)]
 pub(crate) struct EmitCommand {
     pub target: &'static dyn Target,
     pub stage: Stage,
@@ -27,14 +19,6 @@ pub(crate) struct EmitCommand {
     pub only: Option<String>,
     pub after: Option<String>,
     pub facts: bool,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct DiffCommand {
-    pub target: &'static dyn Target,
-    pub source: PathBuf,
-    pub pass: String,
-    pub only: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -72,14 +56,8 @@ pub(crate) enum Command {
         source: PathBuf,
         debug: DebugMode,
     },
-    Diff(DiffCommand),
-    Time {
-        target: &'static dyn Target,
-        source: PathBuf,
-    },
     ListPasses,
     Emit(EmitCommand),
-    Report(ReportCommand),
     Bundle {
         target: &'static dyn Target,
         source: PathBuf,
@@ -87,9 +65,6 @@ pub(crate) enum Command {
     },
     Docs(DocsCommand),
     Fetch {
-        source: PathBuf,
-    },
-    Uses {
         source: PathBuf,
     },
 }
@@ -129,6 +104,8 @@ pub(crate) enum Stage {
     Claims,
     /// The target's own rendering of what it encodes.
     Target,
+    /// Data layouts, function contracts and memory decisions.
+    Storage,
 }
 
 /// Parses this process's arguments, exiting on help, the version or an error.
@@ -193,13 +170,9 @@ fn parser() -> OptionParser<Invocation> {
         census().boxed(),
         test().boxed(),
         emit().boxed(),
-        diff().boxed(),
-        time().boxed(),
-        report().boxed(),
         bundle().boxed(),
         docs().boxed(),
         fetch().boxed(),
-        uses().boxed(),
     ])
     .to_options()
     .descr("The Faun compiler")
@@ -288,11 +261,9 @@ fn describe_missing_argument(
 
 fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
-        ("check" | "build" | "run" | "test" | "emit" | "diff" | "time" | "report", "PATH") => {
-            Some("a source file")
-        }
-        ("bundle" | "fetch" | "uses", "PATH") => Some("a package's root module"),
-        ("emit", "STAGE") => Some("a stage to print: barb, machine, claims or target"),
+        ("check" | "build" | "run" | "test" | "emit" | "census", "PATH") => Some("a source file"),
+        ("bundle" | "fetch" | "docs", "PATH") => Some("a package's root module"),
+        ("emit", "STAGE") => Some("a stage to print: barb, machine, claims, target or storage"),
         _ => None,
     }
 }
@@ -383,16 +354,20 @@ fn test() -> impl Parser<Invocation> {
 fn emit() -> impl Parser<Invocation> {
     let target = target();
     let stage = positional::<String>("STAGE")
-        .help("The stage to print: barb, machine, claims or target")
+        .help("The stage to print: barb, machine, claims, target or storage, which is each value's layout and where each function allocates")
         .parse(|stage| match stage.as_str() {
             "barb" => Ok(Stage::Barb),
             "machine" => Ok(Stage::Machine),
             "claims" => Ok(Stage::Claims),
             "target" => Ok(Stage::Target),
-            _ => Err("expected barb, machine, claims or target"),
+            "storage" => Ok(Stage::Storage),
+            _ => Err("expected barb, machine, claims, target or storage"),
         });
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
-    let only = definition();
+    let only = long("only")
+        .help("Print one definition, by name, in place of the whole program")
+        .argument::<String>("NAME")
+        .optional();
     let after = long("after")
         .help("Show the result of a named pass in this stage")
         .argument::<String>("PASS")
@@ -414,69 +389,8 @@ fn emit() -> impl Parser<Invocation> {
     .map(Command::Emit);
     with_color(construct!([print, list]))
         .to_options()
-        .descr("Print an intermediate stage of a program")
+        .descr("Print a stage of a program's compilation")
         .command("emit")
-}
-
-fn definition() -> impl Parser<Option<String>> {
-    long("only")
-        .help("Print one definition, by name, in place of the whole program")
-        .argument::<String>("NAME")
-        .optional()
-}
-
-fn diff() -> impl Parser<Invocation> {
-    let target = target();
-    let source = positional::<PathBuf>("PATH").help("The source file to compile");
-    let pass = long("pass")
-        .help("The pass to compare, qualified by stage when ambiguous (machine:simplify)")
-        .argument::<String>("PASS");
-    let only = definition();
-    with_color(
-        construct!(DiffCommand {
-            target,
-            pass,
-            only,
-            source
-        })
-        .map(Command::Diff),
-    )
-    .to_options()
-    .descr("Show what one compiler pass changed")
-    .command("diff")
-}
-
-fn time() -> impl Parser<Invocation> {
-    let target = target();
-    let source = positional::<PathBuf>("PATH").help("The source file to compile");
-    with_reports(construct!(Command::Time { target, source }))
-        .to_options()
-        .descr("Time one compilation without writing or running the image")
-        .command("time")
-}
-
-fn report() -> impl Parser<Invocation> {
-    let target = target();
-    let runtime = long("runtime")
-        .help("Include compiler and host routines and machine field offsets")
-        .switch();
-    let only = long("only")
-        .help("Select a type or function by name")
-        .argument::<String>("NAME")
-        .optional();
-    let source = positional::<PathBuf>("PATH").help("The source file to compile");
-    with_color(
-        construct!(ReportCommand {
-            target,
-            runtime,
-            only,
-            source
-        })
-        .map(Command::Report),
-    )
-    .to_options()
-    .descr("Show data layouts, function contracts and memory decisions")
-    .command("report")
 }
 
 fn bundle() -> impl Parser<Invocation> {
@@ -534,16 +448,8 @@ fn fetch() -> impl Parser<Invocation> {
     let source = positional::<PathBuf>("PATH").help("The root module of the package");
     with_color(construct!(Command::Fetch { source }))
         .to_options()
-        .descr("Download a package's URL dependencies for offline builds")
+        .descr("Download a package's URL dependencies and print the tree of packages it uses")
         .command("fetch")
-}
-
-fn uses() -> impl Parser<Invocation> {
-    let source = positional::<PathBuf>("PATH").help("The root module of the package");
-    with_color(construct!(Command::Uses { source }))
-        .to_options()
-        .descr("Print the tree of packages a package uses")
-        .command("uses")
 }
 
 fn debug() -> impl Parser<DebugMode> {

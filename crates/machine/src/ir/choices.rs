@@ -3,7 +3,7 @@
 //! branch. Enter through [`choose`].
 //!
 //! Choosing runs both arms, so it moves work onto a path that would not have
-//! run it, which `docs/language/totality.md` allows only for work that cannot fail to
+//! run it, which `docs/language/computation.md` allows only for work that cannot fail to
 //! finish. So an arm is chosen only where it computes nothing but a few
 //! cheap operations that are total: no load, call, store, division or loop.
 //! A number the arm computes may have been narrowed by the test it would now
