@@ -6,7 +6,7 @@
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
 use crate::emitter::{Emitter, Known, materialize};
 use crate::machine::{
-    Address, Allocated, Alu, Condition, FrameSlot, IndexedAddress, Label, MemoryWidth, Reg,
+    Address, Allocated, Alu, Condition, FrameSlot, IndexedAddress, Label, MemoryWidth, Packed, Reg,
     RegisterWidth, ScanDirection, ShiftDirection,
 };
 use crate::parallel_copy::{CopySource, Move as CopyMove, MovePlan, Place};
@@ -1186,7 +1186,6 @@ impl<'a> Lowering<'a> {
     }
 
     fn byte_map(&mut self, chunk: &Chunk, args: &[Reg]) -> Result<(), String> {
-        use crate::machine::Packed;
         self.out.forget_all();
         let asm = &mut self.out.asm;
         let zero = Reg::Xmm10;
@@ -1219,12 +1218,16 @@ impl<'a> Lowering<'a> {
     fn load_lanes(
         asm: &mut crate::Assembler,
         chunk: &Chunk,
+        step: Step,
         r: Reg,
         addr: IndexedAddress,
         disp: i32,
     ) {
-        use crate::machine::Packed;
-        if let Some(format) = chunk.format {
+        if let Step::Expand(_, pattern) = step {
+            let mut at = addr;
+            at.scale -= 1;
+            asm.packed(Packed::Expand(pattern, at, disp), r, r);
+        } else if let Some(format) = chunk.format {
             asm.packed(Packed::LoadFloats(addr, disp), r, r);
             if chunk.paired {
                 // Overlap the loads by one element so the high load
@@ -1248,17 +1251,17 @@ impl<'a> Lowering<'a> {
         disp: i32,
         addr: impl Fn(Reg) -> IndexedAddress,
     ) -> Reg {
-        use crate::machine::Packed;
         let mut regs = Vec::with_capacity(chunk.steps.len());
         let mut inputs = crate::selected::VECTORS.into_iter().zip(&args[2..]);
         let mut steps = chunk.steps.iter().copied().peekable();
         while let Some(step) = steps.next() {
             let (op, left, right) = match step {
-                Step::Load(_) => {
+                Step::Expand(..) | Step::Load(_) => {
                     let (r, &base) = inputs.next().expect("one register per load");
                     // Selection proved each input is consumed just once.
                     // Never commute the operands to fold a left-hand load.
                     if let Some(&Step::Float(float, left, right)) = steps.peek()
+                        && matches!(step, Step::Load(_))
                         && !chunk.paired
                         && right == regs.len()
                         && left != right
@@ -1267,7 +1270,7 @@ impl<'a> Lowering<'a> {
                         regs.push(r); // Keep indices aligned past the consumed load.
                         (Packed::FloatMemory(float, addr(base), disp), left, left)
                     } else {
-                        Self::load_lanes(asm, chunk, r, addr(base), disp);
+                        Self::load_lanes(asm, chunk, step, r, addr(base), disp);
                         regs.push(r);
                         continue;
                     }

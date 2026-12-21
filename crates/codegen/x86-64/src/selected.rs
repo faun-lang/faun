@@ -141,7 +141,7 @@ impl Machine for X86 {
         for &step in &chunk.steps {
             let mut repeated = |i: usize| std::mem::replace(&mut seen[i], true);
             match step {
-                Step::Load(v) | Step::Broadcast(v) => args.push(v),
+                Step::Expand(v, _) | Step::Load(v) | Step::Broadcast(v) => args.push(v),
                 Step::Add(a, b) | Step::Float(_, a, b)
                     if repeated(a) || (a != b && repeated(b)) =>
                 {

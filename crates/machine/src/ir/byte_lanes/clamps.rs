@@ -2,12 +2,14 @@
 //! Check the lower edge at entry and shorten the run at the upper edge.
 //! Coordinates invariant across a row can keep their scalar choices.
 use super::{
-    Binary, Builder, Class, Direction, HashMap, Kind, Lane, Map, Op, Program, Rebuild, RegionId,
-    Relation, ValueId, W,
+    Binary, Builder, Class, Direction, HashMap, Kind, Lane, Map, Op, Pairing, Program, Rebuild,
+    RegionId, Relation, ValueId, W,
 };
 
 pub(super) enum Limit {
     Lower(ValueId, ValueId),
+    Even(ValueId),
+    Half(ValueId, ValueId),
     Upper(ValueId, ValueId),
 }
 
@@ -65,6 +67,22 @@ impl Map {
 
     fn stencil_value(&mut self, p: &Program, k: &mut Kinds, op: Op, out: ValueId) -> Option<()> {
         let result = match op {
+            Op::Shift {
+                direction: Direction::Down,
+                by: 1,
+                value,
+            } if matches!(kind(k, value), Kind::Index)
+                && self.walk.format == Some(super::Format::Binary64) =>
+            {
+                self.clamps.push(Limit::Even(value));
+                self.addresses.push((op, out));
+                Kind::Half(Pairing::Centers)
+            }
+            Op::Convert { value }
+                if matches!(kind(k, value), Kind::Index) && p.class(out) == Class::fixed(1) =>
+            {
+                Kind::Parity(value)
+            }
             Op::Binary {
                 op: Binary::Xor,
                 left,
@@ -136,10 +154,91 @@ impl Map {
                 self.bounds.push((left, right));
                 return self.checked_load(p, k, then_region, out);
             }
+            _ => return self.interpolate(p, k, condition, [then_region, else_region], out),
+        };
+        k.insert(out, result);
+        Some(())
+    }
+
+    fn interpolate(
+        &mut self,
+        p: &Program,
+        k: &mut Kinds,
+        test: ValueId,
+        arms: [RegionId; 2],
+        out: ValueId,
+    ) -> Option<()> {
+        let Kind::Test(rel, left, right) = kind(k, test) else {
+            return None;
+        };
+        let [yes, no] = arms;
+        let result = match (kind(k, left), kind(k, right), rel) {
+            (Kind::Scalar, stride @ Kind::Half(_), Relation::Less)
+                if capped(p, yes, left) && identity(p, no, right) =>
+            {
+                self.clamps.push(Limit::Half(right, left));
+                self.addresses.push((Op::Convert { value: right }, out));
+                stride
+            }
+            (Kind::Half(_), Kind::Scalar, Relation::Less) => {
+                self.clamps.push(Limit::Half(left, right));
+                return self.checked_load(p, k, yes, out);
+            }
+            (Kind::Parity(index), Kind::Scalar, Relation::Equal)
+                if p.constant_value(right) == Some(1) =>
+            {
+                let (base, _) = self.neighbor(p, k, yes, Binary::Add)?;
+                let (other, minus) = self.neighbor(p, k, no, Binary::Monus)?;
+                if base != other {
+                    return None;
+                }
+                self.clamps.push(Limit::Even(index));
+                self.addresses.push((Op::Convert { value: minus }, out));
+                Kind::Half(Pairing::Neighbors)
+            }
             _ => return None,
         };
         k.insert(out, result);
         Some(())
+    }
+
+    fn neighbor(
+        &mut self,
+        p: &Program,
+        k: &mut Kinds,
+        arm: RegionId,
+        expected: Binary,
+    ) -> Option<(ValueId, ValueId)> {
+        let &[v] = p.yielded(arm)? else { return None };
+        let (op, outs) = p.walk(arm).next_back()?;
+        let Op::Binary {
+            op: actual,
+            left,
+            right,
+        } = *op
+        else {
+            return None;
+        };
+        if outs != [v]
+            || actual != expected
+            || p.constant_value(right) != Some(1)
+            || !matches!(kind(k, left), Kind::Half(Pairing::Centers))
+        {
+            return None;
+        }
+        for (&op, results) in p.walk(arm).take(p.ops(arm).len() - 1) {
+            let &[id] = results else { return None };
+            if !matches!(op, Op::Constant { .. }) {
+                return None;
+            }
+            self.addresses.push((op, id));
+        }
+        if actual == Binary::Monus {
+            self.clamps.push(Limit::Lower(left, right));
+        }
+        self.addresses.push((*op, v));
+        k.insert(v, Kind::Half(Pairing::Centers));
+        Some((left, v))
     }
 
     // Flipping the sign maps -0 through -infinity to [0, infinity].
@@ -221,6 +320,17 @@ impl Map {
         self.record(p, k, *load, out, false)
     }
 
+    fn check_span(&self, b: &mut Builder, mut bad: ValueId, n: ValueId) -> ValueId {
+        if self.paired || self.expands {
+            // Both the input counter and the byte span must fit one word.
+            let bits = super::floats::scale(self.walk.format.unwrap()) + 1;
+            let max = b.constant(W, u64::MAX >> bits);
+            let overflow = b.compare(Relation::Less, max, n);
+            bad = b.binary(Binary::Or, bad, overflow);
+        }
+        bad
+    }
+
     pub(super) fn limit_run(
         &self,
         r: &Rebuild<'_>,
@@ -228,13 +338,7 @@ impl Map {
         mut bad: ValueId,
         mut n: ValueId,
     ) -> (ValueId, ValueId) {
-        if self.paired {
-            // Both the input counter and the byte span must fit one word.
-            let bits = super::floats::scale(self.walk.format.unwrap()) + 1;
-            let max = b.constant(W, u64::MAX >> bits);
-            let overflow = b.compare(Relation::Less, max, n);
-            bad = b.binary(Binary::Or, bad, overflow);
-        }
+        bad = self.check_span(b, bad, n);
         if self.clamps.is_empty() {
             return (bad, n);
         }
@@ -244,12 +348,22 @@ impl Map {
                     let below = b.compare(Relation::Less, r.value(at), r.value(min));
                     bad = b.binary(Binary::Or, bad, below);
                 }
-                Limit::Upper(at, max) => {
+                Limit::Even(at) => {
+                    let low = b.convert(Class::fixed(1), r.value(at));
+                    let low = b.convert(W, low);
+                    bad = b.binary(Binary::Or, bad, low);
+                }
+                Limit::Half(at, max) | Limit::Upper(at, max) => {
                     let room = b.binary_at(W, Binary::Monus, r.value(max), r.value(at));
-                    let room = if self.paired {
-                        b.shift(W, Direction::Down, room, 1)
-                    } else {
-                        room
+                    let room = match limit {
+                        // Reserve one neighbor on either side before doubling.
+                        Limit::Half(..) => {
+                            let two = b.constant(W, 2);
+                            let inside = b.binary(Binary::Monus, room, two);
+                            b.shift(W, Direction::Up, inside, 1)
+                        }
+                        _ if self.paired => b.shift(W, Direction::Down, room, 1),
+                        _ => room,
                     };
                     let shorter = b.compare(Relation::Less, room, n);
                     let shorter = b.convert(Class::fixed(1), shorter);
@@ -273,4 +387,12 @@ fn yields_zero(p: &Program, arm: RegionId) -> bool {
         && p.ops(arm)
             .iter()
             .all(|op| matches!(op, Op::Constant { .. }))
+}
+
+fn capped(p: &Program, arm: RegionId, cap: ValueId) -> bool {
+    identity(p, arm, cap)
+        || (matches!(p.ops(arm),[Op::Convert{value}] if *value==cap)
+            && p.walk(arm)
+                .next()
+                .is_some_and(|(_, outs)| p.yielded(arm) == Some(outs)))
 }

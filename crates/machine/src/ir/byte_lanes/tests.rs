@@ -550,6 +550,8 @@ enum Stencil {
     Positive(usize),
     WrongSign,
     Pairs,
+    Expand,
+    WrongNeighbor,
     Mixed,
     WrongArm,
     ExtraStore,
@@ -595,6 +597,8 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                     };
                     let at = if matches!(kind, Stencil::Pairs | Stencil::Mixed) {
                         b.shift(W, Direction::Up, column, 1)
+                    } else if matches!(kind, Stencil::Expand | Stencil::WrongNeighbor) {
+                        b.shift(W, Direction::Down, column, 1)
                     } else {
                         index
                     };
@@ -638,7 +642,27 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                             },
                         )[0]
                     } else {
-                        let other = if matches!(kind, Stencil::Pairs) {
+                        let other = if matches!(kind, Stencil::Expand | Stencil::WrongNeighbor) {
+                            let low = b.convert(Class::fixed(1), column);
+                            let odd = b.compare(Relation::Equal, low, one);
+                            b.if_(
+                                odd,
+                                &[W],
+                                |b| {
+                                    let amount = if matches!(kind, Stencil::WrongNeighbor) {
+                                        b.constant(W, 2)
+                                    } else {
+                                        one
+                                    };
+                                    let hi = b.binary(Binary::Add, at, amount);
+                                    b.yield_(&[hi]);
+                                },
+                                |b| {
+                                    let lo = b.binary(Binary::Monus, at, one);
+                                    b.yield_(&[lo]);
+                                },
+                            )[0]
+                        } else if matches!(kind, Stencil::Pairs) {
                             b.binary(Binary::Add, at, one)
                         } else {
                             next
@@ -844,6 +868,28 @@ fn alternating_reads_require_a_common_stride_and_check_later_batches() {
             assert_eq!(run(&wide).globals, expected.globals);
         }
         let p = stencil(format, 15, 15, 128, Stencil::Mixed);
+        assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
+    }
+}
+
+#[test]
+fn expanding_pairs_keep_alternating_neighbors_and_decline_a_wider_gap() {
+    for width in [6, 7, 10, 15] {
+        for dest in [0, 8, 128] {
+            let p = stencil(Format::Binary64, width, 15, dest, Stencil::Expand);
+            let expected = run(&p);
+            let wide = widen(p, Batch::Sixteen);
+            let steps = &wide.byte_chunks()[0].steps;
+            assert!(matches!(steps[0], Step::Expand(_, Pairing::Centers)));
+            assert!(matches!(steps[1], Step::Expand(_, Pairing::Neighbors)));
+            assert_eq!(run(&wide).globals, expected.globals);
+        }
+    }
+    for (f, kind) in [
+        (Format::Binary64, Stencil::WrongNeighbor),
+        (Format::Binary32, Stencil::Expand),
+    ] {
+        let p = stencil(f, 15, 15, 128, kind);
         assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
     }
 }
