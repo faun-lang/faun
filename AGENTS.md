@@ -9,8 +9,8 @@ such as the standard library, or writing about it. Follow the guide where older 
   allocation into liveness and assignment". Reasons go in the body.
 - One kind of change to a commit. A rename, a restructuring and a
   behaviour change are three commits.
-- A refactor must not change what the compiler produces. `just eval::compare`
-  should report every program identical.
+- A refactor must not change what the compiler produces. `just compare`
+  should report every image identical.
 - Leave a file you touch better than you found it: rename
   what uses old vocabulary, replace tuple parameters with named types,
   delete comments that restate the code, and make private what nothing
@@ -43,15 +43,10 @@ When tooling duplicates something, delete one rather than keep both.
 Deleting something that turns out to be needed is cheap to undo;
 accumulating bespoke tooling is not.
 
-Follow [the benchmarking note](eval/RATCHET.md#choosing-an-optimisation)
-when choosing a pass and comparing compiler revisions. The ratchet measures the
-compiler here. Comparisons with other languages belong in
-[faun-lang/benchmarks](https://github.com/faun-lang/benchmarks), and
-performance work compares against its results there. Faun does not depend
-on that repository: no flake input pins it, and no test or pull-request
-check reads it, so a change to the standard library or the syntax needs no
-change there first. The tests keep the few benchmarks game programs they
-need in [crates/cli/tests/benchmarks-game](crates/cli/tests/benchmarks-game),
-copied under that game's license. The ratchet, the [site](site) and the
-[history](history) read a checkout of it, named in `FAUN_BENCHMARKS` or
-beside this one at `../benchmarks`, when run by hand or to publish.
+Follow [the note on comparing compilers](eval/README.md#choosing-an-optimization)
+when choosing an optimization. `just compare` measures this compiler against
+another revision of itself. Comparisons with other languages belong in
+[faun-lang/benchmarks](https://github.com/faun-lang/benchmarks), which this
+repository's tests and checks never read. Only the [site](site) does, for its
+examples and history, from a checkout named in `FAUN_BENCHMARKS` or at
+`../benchmarks`.
