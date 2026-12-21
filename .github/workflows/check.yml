@@ -74,7 +74,7 @@ jobs:
 
   # What the macOS target builds, run on an Apple Silicon Mac: the target's
   # conformance cases, which run what it builds in place there, and the
-  # CLI's programs. Elsewhere `mac/run` runs them on a Mac over ssh.
+  # CLI's programs.
   macos:
     runs-on: macos-15
     steps:
