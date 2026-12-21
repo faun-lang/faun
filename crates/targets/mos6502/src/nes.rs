@@ -93,7 +93,7 @@ impl Target for Mos6502Nes {
     }
 
     fn provides(&self, routine: &str) -> bool {
-        super::system::find(Machine::Nes.routines(), routine).is_some()
+        faun_machine::targets::find_routine(Machine::Nes.routines(), routine).is_some()
     }
 
     fn heap(&self) -> Heap {

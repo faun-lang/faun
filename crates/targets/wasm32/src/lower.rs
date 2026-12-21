@@ -21,6 +21,7 @@ use faun_machine::ir::{
 };
 use faun_machine::platform::WideFloat;
 use faun_machine::targets::bytes::{Bytes, len32};
+use faun_machine::targets::find_routine;
 
 /// The first directory the runner passes, which is where the program runs.
 const PREOPENED: i32 = 3;
@@ -630,7 +631,8 @@ impl Plan {
     /// What `routine` needs before any body is lowered: the imports it
     /// calls, and a vector of its own where it writes one.
     fn plan_call(&mut self, routine: &str) {
-        let routine = system::find(routine).expect("acceptance rejects any other routine");
+        let routine =
+            find_routine(system::ROUTINES, routine).expect("acceptance rejects any other routine");
         if routine.iovec {
             self.iovec_count += 1;
         }
@@ -829,7 +831,9 @@ impl Lowering<'_> {
                     self.program
                         .function(function)
                         .external()
-                        .and_then(|symbol| system::find(self.program.name(symbol)))
+                        .and_then(|symbol| {
+                            find_routine(system::ROUTINES, self.program.name(symbol))
+                        })
                         .is_some_and(|routine| routine.ends)
                         && !(role == FunctionRole::Entry && self.is_zero_status(args))
                 }
@@ -1492,7 +1496,8 @@ impl Lowering<'_> {
         results: &[ValueId],
         position: Position,
     ) {
-        let routine = system::find(name).expect("acceptance rejects any other routine");
+        let routine =
+            find_routine(system::ROUTINES, name).expect("acceptance rejects any other routine");
         (routine.body)(&mut Site {
             lowering: self,
             operands: args,

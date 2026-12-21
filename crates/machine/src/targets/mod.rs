@@ -528,6 +528,15 @@ fn accepts_class(name: &str, widest: u16, class: Class) -> Result<(), String> {
     Ok(())
 }
 
+/// What performs the routine `name` in a target's table of them.
+#[must_use]
+pub fn find_routine<T: Copy>(table: &[(&'static str, T)], name: &str) -> Option<T> {
+    table
+        .iter()
+        .find(|&&(routine, _)| routine == name)
+        .map(|&(_, performs)| performs)
+}
+
 /// Symbols enable profiling and let supporting targets chain frame pointers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SymbolTable {
