@@ -13,7 +13,9 @@ use crate::machine::{
 };
 use crate::machine::{IndexScale, SelectOp, ZeroTest};
 use crate::select::Counter;
-use crate::select::{Arm64, BlockId, Extra, Immediate, Opcode, Selected, Sign, Terminator, VReg};
+use crate::select::{
+    Arm64, BlockId, Extra, Immediate, Opcode, Selected, Sign, Terminator, VReg, is_call,
+};
 use crate::system::{SYS_EXIT, SYS_SIGACTION, SYS_WRITE, SYS_WRITEV};
 use barb::float::Format;
 use faun_machine::ir::{Direction, Offset, Width};
@@ -31,6 +33,8 @@ const SIGPIPE: u64 = 13;
 const SIGSEGV: u64 = 11;
 const SIGBUS: u64 = 10;
 const SIG_IGN: u64 = 1;
+/// `blr x16`.
+const BLR_X16: u32 = 0xD63F_0200;
 const STACK_OVERFLOW_MESSAGE: &[u8] = b"stack overflow\n";
 const STACK_OVERFLOW_STATUS: u64 = 3;
 const SIGNAL_STACK_BYTES: u64 = 32 * 1024;
@@ -505,7 +509,7 @@ impl<'a> Lowering<'a> {
             let order = &self.selected.order[block.instructions.range()];
             let mut count = order
                 .iter()
-                .filter(|&&inst| self.selected.instructions[inst].opcode == Opcode::Call)
+                .filter(|&&inst| is_call(self.selected.instructions[inst].opcode))
                 .count();
             if self.tail_calls[id.index()] {
                 count -= 1;
@@ -669,7 +673,7 @@ impl<'a> Lowering<'a> {
         let block = self.selected.blocks[layout.block];
         let calls = self.selected.order[block.instructions.range()]
             .iter()
-            .filter(|&&id| self.selected.instructions[id].opcode == Opcode::Call)
+            .filter(|&&id| is_call(self.selected.instructions[id].opcode))
             .count();
         self.frame_bytes(block.owner) == 0
             || calls > usize::from(self.tail_calls[layout.block.index()])
@@ -1213,6 +1217,28 @@ impl<'a> Lowering<'a> {
                     .arguments
                     .ok_or("aarch64 keeps no arguments for the program")?;
                 self.asm.data_address(result()?, slot);
+            }
+            (Opcode::Target(Extra::ForeignCall(foreign)), _) => {
+                let table = self
+                    .selected
+                    .import_table
+                    .ok_or("aarch64 has no table of imports")?;
+                let slot = self
+                    .selected
+                    .imports()
+                    .slot(foreign.import)
+                    .ok_or("aarch64 call of a function not imported")?;
+                self.asm.data_address(COPY, table);
+                self.asm
+                    .load(MemWidth::B64, COPY, COPY, i64::try_from(slot).expect("small"));
+                self.asm.push(Inst::Raw(BLR_X16));
+                if foreign.float_results > 0 {
+                    let at = reg(usize::from(foreign.integers + foreign.floats))?;
+                    for n in 0..foreign.float_results {
+                        self.asm
+                            .store(MemWidth::B64, Reg::v(n), at, i64::from(n) * 8);
+                    }
+                }
             }
             (Opcode::Digits, Immediate::Run(run)) => crate::runs::emit(&mut self.asm, run),
             (opcode, immediate) => {

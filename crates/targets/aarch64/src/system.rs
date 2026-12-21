@@ -10,8 +10,9 @@
 //! ignores `SIGPIPE` where one writes, and keeps the arguments where one
 //! reads them.
 
+use crate::import::Import;
 use crate::machine::Reg;
-use crate::select::{Arm64, Counter, Extra, Opcode};
+use crate::select::{Arm64, Counter, Extra, Foreign, Opcode};
 use faun_machine::ir::{Offset, Width};
 use faun_regalloc::registers::{BlockId, Terminator, VReg};
 use faun_regalloc::selection::{Immediate, Selector};
@@ -250,6 +251,37 @@ impl<'s, 'a> Builder<'s, 'a> {
             } => Some(number),
             _ => None,
         }
+    }
+
+    /// Calls `import` under the C convention with `integers` in x0 up and
+    /// the patterns of `floats` in d0 up, answering in x0.
+    fn foreign(&mut self, import: Import, integers: &[VReg], floats: &[VReg]) -> VReg {
+        self.foreign_storing(import, integers, floats, None)
+    }
+
+    /// Calls `import` as [`Self::foreign`] does, and where `results` is the
+    /// count and an address, stores that many floats from d0 up there.
+    fn foreign_storing(
+        &mut self,
+        import: Import,
+        integers: &[VReg],
+        floats: &[VReg],
+        results: Option<(u8, VReg)>,
+    ) -> VReg {
+        let count = |values: &[VReg]| u8::try_from(values.len()).expect("below eight");
+        let foreign = Foreign {
+            import,
+            integers: count(integers),
+            floats: count(floats),
+            float_results: results.map_or(0, |(count, _)| count),
+        };
+        let mut operands = [integers, floats].concat();
+        operands.extend(results.map(|(_, at)| at));
+        self.emit(
+            Opcode::Target(Extra::ForeignCall(foreign)),
+            &operands,
+            Immediate::None,
+        )
     }
 
     fn counter(&mut self, counter: Counter) -> VReg {

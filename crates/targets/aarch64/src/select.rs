@@ -15,6 +15,7 @@
 mod allocate;
 mod combine;
 
+use crate::import::{Import, Imports};
 use crate::machine::{ProductOp, Reg};
 use crate::system;
 use crate::{ARG_COUNT, WORD_BITS};
@@ -64,6 +65,51 @@ pub(crate) enum Extra {
     /// The address of the two words where the start keeps the argument
     /// count and vector.
     Arguments,
+    /// `blr` of a function of a library, through the table dyld fills.
+    ForeignCall(Foreign),
+}
+
+/// A call under the C convention. Its operands are its integers, in x0 up,
+/// then its floats' patterns, in d0 up, then, where it returns floats, the
+/// address it stores d0 up at once the call returns, in a register the
+/// callee preserves. It answers in x0 and overwrites what a call may.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Foreign {
+    pub(crate) import: Import,
+    pub(crate) integers: u8,
+    pub(crate) floats: u8,
+    pub(crate) float_results: u8,
+}
+
+impl Foreign {
+    /// Where a call is passed `at`, its operand.
+    fn operand(self, at: usize) -> Option<Constraint> {
+        let integers = usize::from(self.integers);
+        let floats = usize::from(self.floats);
+        let register = |n: usize| u8::try_from(n).expect("below eight");
+        if at < integers {
+            abi_register(at).map(Constraint::Fixed)
+        } else if at < integers + floats {
+            let n = at - integers;
+            (n < ARG_COUNT).then(|| Constraint::Fixed(Reg::v(register(n))))
+        } else {
+            (at == integers + floats && self.float_results > 0).then_some(Constraint::Any)
+        }
+    }
+
+    /// Where `at`, its operand, may be: a float's pattern moves to its
+    /// vector register from either kind, and the address floats are stored
+    /// at must survive the call.
+    fn allowed(self, at: usize) -> faun_regalloc::RegSet {
+        let integers = usize::from(self.integers);
+        if at < integers {
+            GPRS
+        } else if at < integers + usize::from(self.floats) {
+            SCALARS
+        } else {
+            PRESERVED
+        }
+    }
 }
 
 /// A system counter register a program may read.
@@ -84,6 +130,9 @@ pub(crate) const FLOAT_CONSTANT: Opcode = Opcode::Target(Extra::FloatConstant);
 pub(crate) struct Selected {
     code: selection::Selected<Extra, Reg>,
     pub(crate) arguments: Option<DataId>,
+    /// The table of the addresses of [`Selected::imports`], present only if
+    /// the program calls a function of a library.
+    pub(crate) import_table: Option<DataId>,
     entry: faun_regalloc::FunctionId,
 }
 
@@ -94,6 +143,22 @@ impl Selected {
             .iter()
             .any(|inst| inst.opcode == Opcode::Target(Extra::Arguments))
     }
+
+    /// The functions of libraries it calls.
+    pub(crate) fn imports(&self) -> Imports {
+        Imports::of(self.instructions.iter().filter_map(|inst| match inst.opcode {
+            Opcode::Target(Extra::ForeignCall(foreign)) => Some(foreign.import),
+            _ => None,
+        }))
+    }
+}
+
+/// Whether `opcode` calls a function, which returns to the link register.
+pub(crate) const fn is_call(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::Call | Opcode::Target(Extra::ForeignCall(_))
+    )
 }
 
 impl core::ops::Deref for Selected {
@@ -186,7 +251,9 @@ pub(crate) type OperandSpec = registers::OperandSpec<Reg>;
 /// The register an opcode's result must be in, if any.
 const fn result_constraint(opcode: Opcode) -> Constraint {
     match opcode {
-        Opcode::Call | Opcode::Digits | Opcode::Target(Extra::SystemCall | Extra::Errno) => {
+        Opcode::Call
+        | Opcode::Digits
+        | Opcode::Target(Extra::SystemCall | Extra::Errno | Extra::ForeignCall(_)) => {
             Constraint::Fixed(Reg::x(0))
         }
         _ => Constraint::Any,
@@ -196,6 +263,8 @@ const fn result_constraint(opcode: Opcode) -> Constraint {
 pub(crate) const GPRS: faun_regalloc::RegSet = faun_regalloc::RegSet(0x7FFF_FFFF);
 const VECTORS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF_FFFF_0000_0000);
 const SCALARS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF_FFFF_7FFF_FFFF);
+/// x19 to x28, which a call preserves for its caller.
+const PRESERVED: faun_regalloc::RegSet = faun_regalloc::RegSet(0x1FF8_0000);
 
 /// Every register the allocator assigns except those a function preserves
 /// for its caller.
@@ -235,6 +304,7 @@ impl Placed for Inst {
         let constraint = match self.opcode {
             Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
             Opcode::Target(Extra::SystemCall) => Constraint::Fixed(system::argument(use_at)),
+            Opcode::Target(Extra::ForeignCall(foreign)) => foreign.operand(use_at)?,
             _ => Constraint::Any,
         };
         // Every use is early because a result written before every operand
@@ -249,6 +319,9 @@ impl Placed for Inst {
 
     fn allowed(self, role: Role, use_at: usize) -> faun_regalloc::RegSet {
         match self.opcode {
+            Opcode::Target(Extra::ForeignCall(foreign)) if role == Role::Use => {
+                foreign.allowed(use_at)
+            }
             Opcode::FloatNotAbove if role == Role::Use => VECTORS,
             Opcode::Float | FLOAT_CONSTANT | Opcode::Target(Extra::FloatSign(_)) => VECTORS,
             Opcode::Convert if self.immediate == Immediate::Bits(64) => SCALARS,
@@ -269,7 +342,7 @@ impl Placed for Inst {
 
     fn clobbers(self) -> faun_regalloc::RegSet {
         match self.opcode {
-            Opcode::Call => call_clobbers(),
+            Opcode::Call | Opcode::Target(Extra::ForeignCall(_)) => call_clobbers(),
             Opcode::Digits => faun_regalloc::RegSet::of(&(0..8).map(Reg::x).collect::<Vec<_>>()),
             Opcode::Target(Extra::SystemCall) => faun_regalloc::RegSet::of(&system::KERNEL),
             _ => faun_regalloc::RegSet::EMPTY,
@@ -317,6 +390,7 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
     Ok(Selected {
         code: selection::select(source, Arm64::default())?.selected,
         arguments: None,
+        import_table: None,
         entry: owner_of(source.entry()),
     })
 }
