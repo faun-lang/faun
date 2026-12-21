@@ -22,6 +22,8 @@ use super::{Binary, Class, Exit, Op, Program, Range, RegionId, ShapeId, ValueId}
 
 #[derive(Default)]
 pub(super) struct Unique {
+    /// Nested lists whose duplicate references can be removed at loop entry.
+    pub(super) detached: HashMap<RegionId, Vec<Detached>>,
     /// A slot cleared only to take its contents, then filled before
     /// the buffer is observed. Give up its claims but omit the stores.
     pub(super) cleared: HashSet<ValueId>,
@@ -42,6 +44,19 @@ pub(super) struct Unique {
     pub(super) kept_claims: HashMap<ValueId, KeptClaims>,
     /// Each loop's buffers made ones nothing else holds on entry.
     pub(super) owned: HashMap<RegionId, Vec<Owned>>,
+}
+
+/// A field of a private table also carried separately by a loop.
+/// The table's copy is dead on entry and would force the nested
+/// list to copy every time the loop writes to it.
+pub(super) struct Detached {
+    pub buffer: ValueId,
+    pub start: ValueId,
+    pub index: ValueId,
+    pub shape: ShapeId,
+    pub field: usize,
+    pub inner: ShapeId,
+    pub value: ValueId,
 }
 
 pub(super) fn unique(
@@ -576,7 +591,149 @@ impl<'a> Walk<'a> {
                 .or_default()
                 .push(Owned { at, shape, by });
         }
+        for (&body, &at) in &self.loops {
+            let Op::Loop { initial, .. } = self.ops[at].op else {
+                unreachable!()
+            };
+            let args = self.source.values(initial);
+            for (slot, &buffer) in args.iter().enumerate() {
+                if !matches!(self.source.class(buffer), Class::Buffer(_)) {
+                    continue;
+                }
+                if let Some(fields) = self.detach(body, at, args, slot, buffer)
+                    && !fields.is_empty()
+                {
+                    found.detached.entry(body).or_default().extend(fields);
+                }
+            }
+        }
         self.written_in_place(plain, &carried, &mut known, found);
+    }
+
+    // The outer replacement produced a private buffer. Require a move
+    // into this loop and a separate owned loop input for the same list
+    // that was written into the table. Only do the work for lists the
+    // loop actually grows.
+    fn detach(
+        &self,
+        body: RegionId,
+        at: usize,
+        args: &[ValueId],
+        slot: usize,
+        buffer: ValueId,
+    ) -> Option<Vec<Detached>> {
+        let Def::Result(write, 0) = *self.defs.get(&buffer)? else {
+            return None;
+        };
+        let Op::BufferReplace { operands, shape } = self.ops[write].op else {
+            return None;
+        };
+        if !self.moved(buffer, self.ops[at].site) || self.borrows.of_loop(body).nth(slot)? {
+            return None;
+        }
+        if self.uses.get(&buffer)?.iter().any(|u| {
+            u.site != self.ops[at].site && !self.exclusive(u.site.path, self.ops[at].site.path)
+        }) {
+            return None;
+        }
+        let start = self.ops[write].results[1];
+        let fields = self.source.values(operands);
+        let index = fields[3];
+        let pos = |v| args.iter().position(|&x| x == v);
+        let (front, key) = (pos(start)?, pos(index)?);
+        let params = self.source.values(self.source.region(body).params);
+        let table = params[slot];
+        let mut candidates = vec![];
+        for (field, &value) in fields[4..].iter().enumerate() {
+            if !matches!(self.source.class(value), Class::Buffer(_)) {
+                continue;
+            }
+            let Some(child) = pos(value) else { continue };
+            if self.borrows.of_loop(body).nth(child)? {
+                continue;
+            }
+            let nested = params[child];
+            let Some(inner) = self.uses.get(&nested)?.iter().find_map(|usage| {
+                let op = self.operation(usage.site)?;
+                match op {
+                    Op::BufferAppend { operands, shape } | Op::BufferPush { operands, shape }
+                        if self.source.values(operands)[0] == nested =>
+                    {
+                        Some(shape)
+                    }
+                    _ => None,
+                }
+            }) else {
+                continue;
+            };
+            candidates.push(Detached {
+                buffer,
+                start,
+                index,
+                shape,
+                field,
+                inner,
+                value,
+            });
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        // Every use must read other fields, overwrite the same slot, or
+        // carry the table and its position unchanged to the next round.
+        for usage in self.uses.get(&table)? {
+            if usage.site.inside != Some(body) {
+                return None;
+            }
+            match self.operation(usage.site) {
+                Some(Op::BufferField {
+                    buffer,
+                    index,
+                    shape: read,
+                    ..
+                }) if buffer == table && read == shape => {
+                    candidates.retain(|f| usize::try_from(index) != Ok(f.field));
+                }
+                Some(Op::BufferReplace {
+                    operands,
+                    shape: written,
+                }) if written == shape => {
+                    let values = self.source.values(operands);
+                    if values[0] != table
+                        || values[1] != params[front]
+                        || values[3] != params[key]
+                        || values[4..].contains(&table)
+                    {
+                        return None;
+                    }
+                }
+                None => {
+                    let round = self
+                        .continues
+                        .get(&body)?
+                        .iter()
+                        .find(|t| t.site == usage.site)?;
+                    if [slot, front, key]
+                        .iter()
+                        .any(|&i| round.values[i] != params[i])
+                        || round.values.iter().filter(|&&v| v == table).count() != 1
+                    {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(candidates)
+    }
+
+    /// Terminators have positions in the walk but no instruction.
+    fn operation(&self, site: Site) -> Option<Op> {
+        let at = self
+            .ops
+            .binary_search_by_key(&site.position, |op| op.site.position)
+            .ok()?;
+        Some(self.ops[at].op)
     }
 
     /// The buffers of `carried` whose uniqueness a write in place relies
