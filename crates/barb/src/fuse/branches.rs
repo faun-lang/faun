@@ -6,7 +6,6 @@ mod carry;
 mod countdown;
 mod forests;
 mod private;
-pub(crate) mod transforms;
 
 use super::together::projection;
 use super::{Atom, Body, Expr, ExprId, FnId, HashMap, Local, Program, Recognised, copy, walk};

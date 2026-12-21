@@ -179,7 +179,6 @@ const RECOGNITION: &[Pass] = &[
     ("swap", super::swap::swaps),
     ("vacate", super::vacate::vacated),
     ("interchange", super::interchange::interchange),
-    ("transforms", super::fuse::branches::transforms::fuse),
     ("forward", super::forward::forward),
     ("descent", super::descent::descend),
 ];
