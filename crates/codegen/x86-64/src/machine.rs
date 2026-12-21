@@ -2046,6 +2046,9 @@ impl Assembler {
             {
                 Some(Condition::NotEqual)
             }
+            Inst::Shift { by, bits, .. } if shift_sets_zero(by, bits, 64) => {
+                Some(Condition::NotEqual)
+            }
             _ => None,
         }
     }
@@ -2102,6 +2105,9 @@ impl Assembler {
                     | Inst::AluImmediate {
                         op, bits: wrote, ..
                     } => can_skip_zero_test(op, wrote, bits),
+                    Inst::Shift {
+                        by, bits: wrote, ..
+                    } => shift_sets_zero(by, wrote, bits),
                     _ => false,
                 });
         if redundant {
@@ -2133,6 +2139,7 @@ impl Assembler {
                 | Inst::Narrow { dst, .. }
                 | Inst::Alu { dst, .. }
                 | Inst::AluImmediate { dst, .. }
+                | Inst::Shift { dst, .. }
                     if dst == reg =>
                 {
                     return Some(at);
@@ -2271,6 +2278,13 @@ fn register_written_only(inst: &Inst, kept: Reg) -> Option<Reg> {
         _ => return None,
     };
     (dst != kept && !read.contains(&Some(kept))).then_some(dst)
+}
+
+/// A shift by a constant other than zero sets the zero flag by what it
+/// wrote, as an operation of [`can_skip_zero_test`] does; a shift by zero
+/// leaves the flags as they were.
+const fn shift_sets_zero(by: u8, wrote: u16, tested: u16) -> bool {
+    by != 0 && (wrote <= 32 || tested > 32)
 }
 
 struct WrittenConstant {
@@ -2511,6 +2525,24 @@ mod tests {
         assert_eq!(program.instructions().len(), 6);
         assert_eq!(program.instructions()[3], test(Reg::Rdx, 32));
         assert_eq!(program.instructions()[5], test(Reg::Rsi, 64));
+    }
+
+    /// A shift by a constant has set the flags a test would, as long as the
+    /// test reads no more than it wrote.
+    #[test]
+    fn drops_test_after_shift() {
+        let mut builder = Assembler::default();
+        builder.shift(ShiftDirection::Right, Reg::Rax, 1, 64);
+        assert_eq!(
+            builder.nonzero_by_flags(Reg::Rax),
+            Some(Condition::NotEqual)
+        );
+        builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+        assert!(builder.drop_zero_test(Reg::Rax, 64));
+        builder.shift(ShiftDirection::Right, Reg::Rcx, 3, 64);
+        builder.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 32);
+        assert!(!builder.drop_zero_test(Reg::Rcx, 32));
+        assert_eq!(builder.finish().unwrap().instructions().len(), 3);
     }
 
     /// A zero extension to 8 or 16 bits and a move of the low 32 leave the
