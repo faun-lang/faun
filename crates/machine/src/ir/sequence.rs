@@ -1219,8 +1219,7 @@ impl Library {
         let after = self.routines[&(Growth::Extend, key(element))];
         let one = number(b, 1);
         let [room, front] = if element.claims().next().is_some() {
-            let room = b.call_one(after, &[sequence.buffer, sequence.start, sequence.len, one]);
-            [room, kept_start(b, sequence.buffer, room, sequence.start)]
+            extended_start(b, after, sequence, one)
         } else {
             // The inline path requires scalar elements and an unshared buffer
             // with spare space.
@@ -1368,8 +1367,12 @@ impl Library {
         }: BufferSlice,
     ) -> [ValueId; 2] {
         let after = self.routines[&(Growth::Extend, key(element))];
-        let room = b.call_one(after, &[first, first_start, first_len, then_len]);
-        let start = kept_start(b, first, room, first_start);
+        let [room, start] = extended_start(
+            b,
+            after,
+            BufferSlice::new(first, first_start, first_len),
+            then_len,
+        );
         let end = b.binary(Binary::Add, start, first_len);
         let into = element.address(b, room, end, self.word_bits);
         let from = element.address(b, then, then_start, self.word_bits);
@@ -1415,8 +1418,12 @@ impl Library {
             ClaimRelease::WhenTrue,
             (element.held.buffer, then),
         );
-        let room = b.call_one(after, &[first, first_start, first_len, then_len]);
-        let start = kept_start(b, first, room, first_start);
+        let [room, start] = extended_start(
+            b,
+            after,
+            BufferSlice::new(first, first_start, first_len),
+            then_len,
+        );
         let end = b.binary(Binary::Add, start, first_len);
         let into = element.address(b, room, end, self.word_bits);
         let source = b.if_(
@@ -1711,6 +1718,23 @@ fn in_place_or_after(
         },
     );
     [result[0], result[1]]
+}
+
+// Managed elements can slide to the front of their own buffer.
+// Scalar extensions keep the original start whenever the buffer stays.
+fn extended_start(
+    b: &mut Builder,
+    after: FunctionId,
+    slice: BufferSlice,
+    count: ValueId,
+) -> [ValueId; 2] {
+    let result = b.call(after, &[slice.buffer, slice.start, slice.len, count]);
+    let room = result[0];
+    let start = result
+        .get(1)
+        .copied()
+        .unwrap_or_else(|| kept_start(b, slice.buffer, room, slice.start));
+    [room, start]
 }
 
 fn kept_start(b: &mut Builder<'_>, buffer: ValueId, room: ValueId, start: ValueId) -> ValueId {
@@ -2047,7 +2071,12 @@ fn define_growth(
             id
         }
         (ListForm::Slice, Growth::Extend) => {
-            let id = program.declare(&format!("seq.after.{n}"), &[A, W, W, W], &[A]);
+            let results: &[Class] = if layout.walkers.is_some() {
+                &[A, W]
+            } else {
+                &[A]
+            };
+            let id = program.declare(&format!("seq.after.{n}"), &[A, W, W, W], results);
             define_after(program, id, layout, runtime, grow);
             id
         }
