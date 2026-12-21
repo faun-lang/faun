@@ -1064,6 +1064,7 @@ impl Pass<'_> {
     /// replacement keeps.
     fn claim_uncounted(&self, place: (RegionId, usize), op: Op) -> bool {
         self.checked_words.is_immediate_claim(place.0, op)
+            || self.unique.cancelled.contains(&place)
             || (matches!(op, Op::Claim { .. }) && self.claim_kept(place))
     }
 
@@ -1458,6 +1459,11 @@ impl Pass<'_> {
         let old = self.source.region(region);
         for (&old, &new) in self.source.values(old.params).iter().zip(params) {
             self.mapped(old, new);
+        }
+        if let Some(values) = self.unique.delayed.get(&region) {
+            for &value in values {
+                self.retained(b, self.source.class(value), value);
+            }
         }
         self.free_unused(b, region);
         let ops: Vec<_> = self.source.walk(region).collect();

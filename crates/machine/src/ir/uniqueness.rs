@@ -21,7 +21,15 @@ use super::ownership;
 use super::{Binary, Class, Exit, Op, Program, Range, RegionId, ShapeId, ValueId};
 
 #[derive(Default)]
+struct Delay {
+    releases: Vec<Place>,
+    retain: Vec<RegionId>,
+}
+
+#[derive(Default)]
 pub(super) struct Unique {
+    pub(super) cancelled: HashSet<Place>,
+    pub(super) delayed: HashMap<RegionId, Vec<ValueId>>,
     /// Nested lists whose duplicate references can be removed at loop entry.
     pub(super) detached: HashMap<RegionId, Vec<Detached>>,
     /// A slot cleared only to take its contents, then filled before
@@ -824,6 +832,13 @@ impl<'a> Walk<'a> {
                 let (leaves, claims): (Vec<_>, Vec<_>) =
                     self.kept_claims(at, operands, shape).into_iter().unzip();
                 if !leaves.is_empty() {
+                    for &(field, value) in &leaves {
+                        if matches!(self.source.class(value), Class::Buffer(_))
+                            && self.source.values(operands)[4 + field] == value
+                        {
+                            self.delay_claim(at, value, results[0], found);
+                        }
+                    }
                     let kept = KeptClaims {
                         buffer,
                         shape,
@@ -842,6 +857,70 @@ impl<'a> Walk<'a> {
                 }
             }
         }
+    }
+
+    // A field written back unchanged keeps the child alive. When it was
+    // claimed twice, delay the extra claim until a branch actually needs
+    // its own copy. Stop at the first operation that could change ownership.
+    fn delay_claim(&self, at: usize, value: ValueId, result: ValueId, found: &mut Unique) {
+        let Some(&Def::Result(read, 0)) = self.defs.get(&value) else {
+            return;
+        };
+        let Some(last) = self.ops[read + 1..at]
+            .iter()
+            .rposition(|i| matches!(i.op, Op::Claim {value:v} if v == value))
+        else {
+            return;
+        };
+        let Some(extra) = self.claim_for(value, read, read + 1 + last) else {
+            return;
+        };
+        let (region, pos) = self.ops[at].place;
+        let mut plan = Delay::default();
+        self.follow_claim(region, pos + 1, value, result, &mut plan);
+        if plan.releases.is_empty() || plan.retain.len() > 2 || plan.retain.contains(&region) {
+            return;
+        }
+        found.cancelled.insert(extra);
+        found.cancelled.extend(plan.releases);
+        for arm in plan.retain {
+            found.delayed.entry(arm).or_default().push(value);
+        }
+    }
+
+    fn follow_claim(
+        &self,
+        region: RegionId,
+        start: usize,
+        value: ValueId,
+        table: ValueId,
+        plan: &mut Delay,
+    ) {
+        for (pos, (op, _)) in self.source.walk(region).enumerate().skip(start) {
+            match *op {
+                Op::Release { value: v } if v == value => {
+                    plan.releases.push((region, pos));
+                    return;
+                }
+                Op::Release { value: v } if v != table => {}
+                Op::Binary { .. }
+                | Op::Compare { .. }
+                | Op::Convert { .. }
+                | Op::Constant { .. } => {}
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    for arm in [then_region, else_region] {
+                        self.follow_claim(arm, 0, value, table, plan);
+                    }
+                    return;
+                }
+                _ => break,
+            }
+        }
+        plan.retain.push(region);
     }
 
     /// Updating a nested list takes the element out, appends to a

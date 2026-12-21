@@ -536,3 +536,50 @@ fn ignores_only_writes_on_the_opposite_arm() {
         assert_eq!(found.kept.len(), usize::from(opposite));
     }
 }
+
+#[test]
+fn delays_an_extra_claim_only_while_the_table_holds_it() {
+    for release_table in [false, true] {
+        let (mut program, main) = test_support::program("main");
+        program.define(main, |b, _| {
+            let word = Class::Word;
+            let buffer = Class::Buffer(BUFFERS);
+            let inner = b.shape(&[word]);
+            let outer = b.shape(&[buffer]);
+            let [zero, one] = [0, 1].map(|n| b.constant(word, n));
+            let list = b.buffer_empty(BUFFERS, inner);
+            let rows = b.buffer_empty(BUFFERS, outer);
+            let [rows, start] = b.buffer_push(BufferSlice::new(rows, zero, zero), outer, &[list]);
+            let child = b.buffer_field(buffer, outer, BufferPosition::new(rows, start), 0);
+            b.claim(child);
+            b.claim(child);
+            let [new, _] =
+                b.buffer_replace(BufferSlice::new(rows, start, one), zero, outer, &[child]);
+            if release_table {
+                b.release(new);
+            }
+            let result = b.if_(
+                one,
+                &[word],
+                |b| {
+                    b.release(child);
+                    b.yield_(&[one]);
+                },
+                |b| {
+                    let [next, _] =
+                        b.buffer_append(BufferSlice::new(child, zero, zero), inner, &[one]);
+                    b.release(next);
+                    b.yield_(&[zero]);
+                },
+            );
+            if !release_table {
+                b.release(new);
+            }
+            b.ret(&result);
+        });
+        validate(&program).unwrap();
+        let found = unique(&program, &ownership::owned_parameters(&program), &|_| false);
+        assert_eq!(found.delayed.len(), usize::from(!release_table));
+        assert_eq!(found.cancelled.len(), 2 * usize::from(!release_table));
+    }
+}
