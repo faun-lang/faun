@@ -3,7 +3,7 @@
 //! `selected` turns machine-IR regions into a verified SSA CFG, building each
 //! system routine a program calls from the table its operating system has,
 //! and allocates registers. `encode` alone lays the result out as bytes, in
-//! which data addresses remain [`Reloc`]s. `linux` and `windows` hold what is
+//! which data addresses remain relocations. `linux` and `windows` hold what is
 //! each system's own: its routines, how a program starts and ends, and the
 //! image, where they fill those addresses in.
 
