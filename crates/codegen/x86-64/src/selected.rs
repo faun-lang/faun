@@ -569,7 +569,7 @@ pub(crate) fn allocate(
 ) -> Result<crate::machine::Allocated, String> {
     register_allocate::allocate(
         &selection.selected,
-        source.byte_chunks(),
+        source,
         selection.entry,
         options,
         system,
