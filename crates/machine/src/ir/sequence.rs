@@ -1938,7 +1938,7 @@ pub(super) fn append(
         small: (config.heap.is_requested() && word_bits == 64)
             .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
         moving: Mover::of(program, config),
-        reuse_front: config.inline_small,
+        inline_small: config.inline_small,
         word_bits,
     };
     let held = objects.held_elements();

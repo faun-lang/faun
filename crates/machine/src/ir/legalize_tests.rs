@@ -2923,7 +2923,7 @@ fn reuses_a_discarded_prefix_for_a_private_queue() {
 }
 
 #[test]
-fn grows_a_plain_list_without_copying_an_empty_slice() {
+fn skips_empty_list_copies_when_code_space_permits() {
     let (mut source, main) = test_support::program("main");
     source.define(main, |b, _| {
         let word = Class::Word;
@@ -2937,16 +2937,21 @@ fn grows_a_plain_list_without_copying_an_empty_slice() {
         let both = b.binary(Binary::Add, kept, copied);
         b.ret(&[both]);
     });
-    let config = Config {
-        inline_small: false,
-        ..fixed_heap(64, 4096)
-    };
-    let program = legalize(&source, config).unwrap();
-    let evaluation = run(&program, main, &[], 64);
-    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(2u8)]);
-    no_live_objects(&program, &evaluation, config);
-    assert_eq!(calls_to(&program, &evaluation, "seq.grow"), 2);
-    assert_eq!(calls_to(&program, &evaluation, "seq.move"), 1);
+    for inline_small in [true, false] {
+        let config = Config {
+            inline_small,
+            ..fixed_heap(64, 4096)
+        };
+        let program = legalize(&source, config).unwrap();
+        let evaluation = run(&program, main, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(2u8)]);
+        no_live_objects(&program, &evaluation, config);
+        assert_eq!(calls_to(&program, &evaluation, "seq.grow"), 2);
+        assert_eq!(
+            calls_to(&program, &evaluation, "seq.move"),
+            if inline_small { 1 } else { 2 }
+        );
+    }
 }
 
 #[test]
