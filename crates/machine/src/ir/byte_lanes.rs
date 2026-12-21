@@ -370,23 +370,23 @@ impl Map {
                 map.record(p, &mut kind, op, out, !indices.is_empty())?;
             }
         }
+        let arithmetic = |(op, _): &(Op, ValueId)| matches!(op, Op::Float { .. });
         if kind.contains_key(&map.walk.end)
             || map.reads.is_empty()
             || !map.walk.accepts(&kind)
-            || map.walk.format.is_some()
-                && !map
-                    .lanes
-                    .iter()
-                    .any(|(op, _)| matches!(op, Op::Float { .. }))
+            || map.walk.format.is_some() && !map.lanes.iter().any(arithmetic)
         {
             return None;
         }
-        for &(op, out) in &map.addresses {
-            if word_limit(p.class(out)) < u64::MAX
-                && !matches!(op, Op::Constant { .. })
-                && (map.walk.format.is_none() || matches!(kind.get(&out), Some(Kind::Index)))
-            {
-                map.narrow.push(out);
+        if !map.clamps.is_empty() {
+            // Only advancing coordinates can wrap. Wait for the clamp
+            // limits before testing them against the shortened run.
+            for &(_, out) in &map.addresses {
+                if matches!(kind.get(&out), Some(Kind::Index))
+                    && word_limit(p.class(out)) < u64::MAX
+                {
+                    map.narrow.push(out);
+                }
             }
         }
         Some(map)
@@ -504,7 +504,19 @@ impl Map {
         });
     }
 
-    fn replay(&self, r: &Rebuild<'_>, b: &mut Builder) {
+    fn replay(
+        &self,
+        r: &Rebuild<'_>,
+        b: &mut Builder,
+        mut bad: ValueId,
+        last: ValueId,
+    ) -> (ValueId, ValueId) {
+        let check = |b: &mut Builder, bad, out, last| {
+            let max = b.constant(W, word_limit(r.source().class(out)));
+            let space = b.binary(Binary::Sub, max, r.value(out));
+            let wrap = b.compare(Relation::Less, space, last);
+            b.binary(Binary::Or, bad, wrap)
+        };
         for &(op, out) in &self.addresses {
             if let Op::Select {
                 condition,
@@ -521,7 +533,20 @@ impl Map {
                 continue;
             }
             r.plain(b, op, &[out]);
+            // Keep checks beside their definitions when the run length
+            // is known up front, so their inputs die immediately.
+            if self.clamps.is_empty()
+                && word_limit(r.source().class(out)) < u64::MAX
+                && !matches!(op, Op::Constant { .. })
+            {
+                bad = check(b, bad, out, last);
+            }
         }
+        let (mut bad, last) = self.limit_run(r, b, bad, last);
+        for &out in &self.narrow {
+            bad = check(b, bad, out, last);
+        }
+        (bad, last)
     }
 
     // The address of each access must advance without a narrow wrap.
@@ -535,14 +560,7 @@ impl Map {
         last: ValueId,
         one: ValueId,
     ) -> (ValueId, ValueId, ValueId) {
-        self.replay(r, b);
-        let (mut bad, last) = self.limit_run(r, b, bad, last);
-        for &out in &self.narrow {
-            let max = b.constant(W, word_limit(r.source().class(out)));
-            let space = b.binary(Binary::Sub, max, r.value(out));
-            let wrap = b.compare(Relation::Less, space, last);
-            bad = b.binary(Binary::Or, bad, wrap);
-        }
+        let (mut bad, last) = self.replay(r, b, bad, last);
         for &(at, end) in &self.bounds {
             let at = r.value(at);
             let end = r.value(end);
