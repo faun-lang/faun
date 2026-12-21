@@ -114,7 +114,7 @@ impl Row {
     }
 }
 
-fn plus_one(defs: &Definitions<'_>, value: ValueId, base: ValueId) -> bool {
+pub(super) fn plus_one(defs: &Definitions<'_>, value: ValueId, base: ValueId) -> bool {
     matches!(defs.op(value), Some(Op::Binary { op: Binary::Add, left, right })
         if left == base && matches!(defs.op(right), Some(Op::Constant { value: 1 })))
 }

@@ -322,7 +322,7 @@ impl Map {
         if batch != Batch::Sixteen {
             return None;
         }
-        Self::cursor(p, defs, body)
+        Self::cursor(p, defs, body).or_else(|| Self::pretested(p, defs, body))
     }
 
     fn scan<'a>(
@@ -434,6 +434,12 @@ impl Map {
         let mut bad = b.compare(Relation::Less, end, start);
         let empty = b.compare(Relation::Equal, end, start);
         bad = b.binary(Binary::Or, bad, empty);
+        // A pre-tested zip may compare a narrow index to a word length.
+        if !b.class(end).fits(class, r.source().word()) {
+            let cap = b.constant(W, word_limit(class));
+            let wraps = b.compare(Relation::Less, cap, end);
+            bad = b.binary(Binary::Or, bad, wraps);
+        }
         let (bad, dest) = self.guard(r, b, bad, last, one);
         let fail = b.convert(Class::fixed(1), bad);
         let n = b.select(fail, zero, len);

@@ -657,3 +657,62 @@ fn floating_rows_keep_borders_tails_and_forward_dependencies() {
         assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
     }
 }
+
+fn pretested_map(count: u64, stride: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let data = p.global(&patterns(Format::Binary64));
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let base = b.convert(W, address);
+        let zero = b.constant(W, 0);
+        let end = b.constant(W, count);
+        let step = b.constant(W, stride);
+        let first = b.constant(W, 1);
+        let result = b.loop_(&[zero], &[W], |b, args| {
+            let i = args[0];
+            let at = b.binary(Binary::Add, first, i);
+            let more = b.compare(Relation::Less, i, end);
+            let values = b.if_(
+                more,
+                &[W],
+                |b| {
+                    let delta = b.shift(W, Direction::Up, at, 3);
+                    let ptr = b.binary(Binary::Add, base, delta);
+                    let ptr = b.convert(Class::Address, ptr);
+                    let value = b.load_as(Width::Word, ptr, Offset::Bytes(0), Class::fixed(64));
+                    let next = b.binary(Binary::Add, i, step);
+                    let plus = Float {
+                        format: Format::Binary64,
+                        operation: barb::float::Operation::Add,
+                    };
+                    let doubled = b.float(plus, &[value, value]);
+                    b.store(Width::Word, ptr, Offset::Bytes(0), doubled);
+                    b.continue_(&[next]);
+                },
+                |b| b.yield_(&[i]),
+            );
+            b.break_(&values);
+        });
+        b.ret(&result);
+    });
+    p
+}
+
+#[test]
+fn pretested_float_maps_preserve_the_exit_value_and_require_unit_stride() {
+    for count in 0..=13 {
+        let p = pretested_map(count, 1);
+        let expected = run(&p);
+        let wide = widen(p, Batch::Sixteen);
+        assert_eq!(wide.byte_chunks().len(), 1);
+        let actual = run(&wide);
+        assert_eq!(actual.globals, expected.globals);
+        assert_eq!(actual.returned(), expected.returned());
+    }
+    assert!(
+        widen(pretested_map(12, 2), Batch::Sixteen)
+            .byte_chunks()
+            .is_empty()
+    );
+}
