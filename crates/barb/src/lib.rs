@@ -58,7 +58,6 @@ pub mod list_flow;
 mod model;
 mod normalize;
 mod numeric;
-mod observed;
 mod octagon;
 mod once;
 mod optimize;
