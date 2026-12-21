@@ -282,6 +282,51 @@ fn runs_past_misses(program: &Executable, miss: &str) {
     }
 }
 
+/// A search for a byte a parameter holds skips to it as a search for a
+/// literal does, where every miss passes the parameter on unchanged. One
+/// that passes another byte on is a plain loop.
+#[test]
+fn a_parameter_passed_on_unchanged_can_be_the_byte_searched_for() {
+    let source = r#"
+        index : (List(U8), U8, Nat) -> Nat
+        index([], _, at) -> at
+        index([byte, *_], key, at) if byte == key then at
+        index([byte, *rest], key, at) -> index(rest, KEY, at + 1)
+        main!(host) -> (
+          text = host.stdin.read_to_end!().ok_or([])
+          text is [key, *rest] else return host.exit!(1)
+          host.println!("${index(rest, key, 7)}")
+          host.exit!(0)
+        )
+    "#;
+    for (key, searches) in [("key", 1), ("byte", 0)] {
+        let source = source.replace("KEY", key);
+        assert_eq!(
+            Emitted::of(Stage::Claims, &source).count(Pattern::Find(Match::Equal)),
+            searches,
+            "{key}"
+        );
+        let program = Package::new("search", &source).compile();
+        for n in [0, 1, 7, 8, 9, 15, 16, 17, 33] {
+            let mut data = vec![b'!'];
+            data.extend((0..n).map(|at| b'a' + u8::try_from(at % 2).unwrap()));
+            assert_eq!(
+                program.run(&data).written,
+                format!("{}\n", 7 + n),
+                "{key} {n}"
+            );
+            data.extend_from_slice(b"!!x");
+            // Passing each byte on stops at the first byte equal to the one before.
+            let stops = if key == "key" || n == 0 { 7 + n } else { 8 + n };
+            assert_eq!(
+                program.run(&data).written,
+                format!("{stops}\n"),
+                "{key} {n}"
+            );
+        }
+    }
+}
+
 /// A search that prints each miss stays a loop of single bytes.
 #[test]
 fn misses_with_effects_do_not_skip() {
