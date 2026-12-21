@@ -546,6 +546,7 @@ enum Stencil {
     Plain,
     Guarded,
     Clamped(u64),
+    Narrow(u64),
     Pretested,
     Positive(usize),
     WrongSign,
@@ -601,6 +602,17 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                         b.shift(W, Direction::Down, column, 1)
                     } else {
                         index
+                    };
+                    let at = if let Stencil::Narrow(high) = kind {
+                        b.convert(
+                            Class::Bounded(barb::Bounds {
+                                low: 0,
+                                high: Some(high),
+                            }),
+                            at,
+                        )
+                    } else {
+                        at
                     };
                     let left = load(b, at);
                     let right = if matches!(
@@ -891,5 +903,25 @@ fn expanding_pairs_keep_alternating_neighbors_and_decline_a_wider_gap() {
     ] {
         let p = stencil(f, 15, 15, 128, kind);
         assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
+    }
+}
+
+#[test]
+fn row_limit_discharges_only_proven_wrap_checks() {
+    // A five-bit coordinate bounded by 16 has room for a whole row.
+    // The three-bit coordinate actually wraps in the second batch.
+    for (high, guarded) in [(16, false), (7, true)] {
+        let p = stencil(Format::Binary64, 15, 15, 128, Stencil::Narrow(high));
+        let expected = run(&p);
+        let wide = widen(p, Batch::Sixteen);
+        assert_eq!(wide.byte_chunks().len(), 1);
+        let mask = if high == 16 { 31 } else { 7 };
+        assert_eq!(
+            wide.ops.iter().any(|op| matches!(op,
+                Op::Binary {op: Binary::Sub, left, ..} if wide.constant_value(*left) == Some(mask)
+            )),
+            guarded
+        );
+        assert_eq!(run(&wide).globals, expected.globals);
     }
 }
