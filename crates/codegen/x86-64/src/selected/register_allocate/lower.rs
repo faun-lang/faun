@@ -1243,38 +1243,41 @@ impl<'a> Lowering<'a> {
         use crate::machine::Packed;
         let mut regs = Vec::with_capacity(chunk.steps.len());
         let mut inputs = crate::selected::VECTORS.into_iter().zip(&args[2..]);
-        for &step in &chunk.steps {
-            let dst = match step {
+        let mut steps = chunk.steps.iter().copied().peekable();
+        while let Some(step) = steps.next() {
+            let (op, left, right) = match step {
                 Step::Load(_) => {
                     let (r, &base) = inputs.next().expect("one register per load");
-                    Self::load_lanes(asm, chunk, r, addr(base), disp);
-                    r
+                    // Selection proved each input is consumed just once.
+                    // Never commute the operands to fold a left-hand load.
+                    if let Some(&Step::Float(float, left, right)) = steps.peek()
+                        && right == regs.len()
+                        && left != right
+                    {
+                        steps.next();
+                        regs.push(r); // Keep indices aligned past the consumed load.
+                        (Packed::FloatMemory(float, addr(base), disp), left, left)
+                    } else {
+                        Self::load_lanes(asm, chunk, r, addr(base), disp);
+                        regs.push(r);
+                        continue;
+                    }
                 }
                 Step::Broadcast(_) => {
                     let (r, &value) = inputs.next().expect("one register per input");
                     asm.packed(Packed::Broadcast(chunk.format.unwrap()), r, value);
-                    r
+                    regs.push(r);
+                    continue;
                 }
-                Step::Float(float, a, b) => {
-                    asm.packed(Packed::Float(float), regs[a], regs[b]);
-                    regs[a]
+                Step::Float(float, a, b) => (Packed::Float(float), a, b),
+                Step::Add(a, b) => (if wide { Packed::AddWide } else { Packed::Add }, a, b),
+                Step::Shift(dir, a, by) if wide => {
+                    (Packed::ShiftWide(dir, u8::try_from(by).unwrap()), a, a)
                 }
-                Step::Add(a, b) => {
-                    let op = if wide { Packed::AddWide } else { Packed::Add };
-                    asm.packed(op, regs[a], regs[b]);
-                    regs[a]
-                }
-                Step::Shift(dir, a, by) => {
-                    let shift = if wide {
-                        Packed::ShiftWide
-                    } else {
-                        Packed::Shift
-                    };
-                    asm.packed(shift(dir, u8::try_from(by).unwrap()), regs[a], regs[a]);
-                    regs[a]
-                }
+                Step::Shift(dir, a, by) => (Packed::Shift(dir, u8::try_from(by).unwrap()), a, a),
             };
-            regs.push(dst);
+            asm.packed(op, regs[left], regs[right]);
+            regs.push(regs[left]);
         }
         regs[chunk.stored]
     }
