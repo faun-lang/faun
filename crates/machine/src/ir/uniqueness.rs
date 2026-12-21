@@ -22,6 +22,9 @@ use super::{Binary, Class, Exit, Op, Program, Range, RegionId, ShapeId, ValueId}
 
 #[derive(Default)]
 pub(super) struct Unique {
+    /// A slot cleared only to take its contents, then filled before
+    /// the buffer is observed. Give up its claims but omit the stores.
+    pub(super) cleared: HashSet<ValueId>,
     /// Each in-place replacement's unchanged leaves, in shape order.
     pub(super) replaced: HashMap<ValueId, Vec<usize>>,
     /// Each replacement's leaves read from the element it replaces, with
@@ -649,6 +652,10 @@ impl<'a> Walk<'a> {
                 }
             }
             if !plain(shape) && matches!(op, Op::BufferReplace { .. }) {
+                if let Some(clear) = self.cleared(at, operands, shape) {
+                    found.cleared.insert(clear);
+                    found.replaced.insert(results[0], vec![]);
+                }
                 let (leaves, claims): (Vec<_>, Vec<_>) =
                     self.kept_claims(at, operands, shape).into_iter().unzip();
                 if !leaves.is_empty() {
@@ -670,6 +677,54 @@ impl<'a> Walk<'a> {
                 }
             }
         }
+    }
+
+    /// Updating a nested list takes the element out, appends to a
+    /// field and puts the element back. The first replacement returns
+    /// an exclusive buffer. Its only use must refill the same slot,
+    /// and every managed field between the writes must be immortal.
+    fn cleared(&self, at: usize, operands: Range, shape: ShapeId) -> Option<ValueId> {
+        let args = self.source.values(operands);
+        let buffer = args[0];
+        let Def::Result(first, 0) = *self.defs.get(&buffer)? else {
+            return None;
+        };
+        let clear = &self.ops[first];
+        let Op::BufferReplace {
+            operands,
+            shape: old,
+        } = clear.op
+        else {
+            return None;
+        };
+        let previous = self.source.values(operands);
+        if old != shape
+            || clear.place.0 != self.ops[at].place.0
+            || clear.results[1] != args[1]
+            || previous[3] != args[3]
+            || self.uses.get(&buffer)?.len() != 1
+            || !self.ops[first + 1..at].iter().all(|i| {
+                matches!(
+                    i.op,
+                    Op::BufferAppend { .. }
+                        | Op::Constant { .. }
+                        | Op::Binary {
+                            op: Binary::Add,
+                            ..
+                        }
+                )
+            })
+        {
+            return None;
+        }
+        previous[4..]
+            .iter()
+            .zip(self.source.shaped(shape))
+            .all(|(&v, &class)| {
+                !ownership::managed(class)
+                    || matches!(self.definition(v), Some(Op::BufferEmpty { .. }))
+            })
+            .then_some(buffer)
     }
 
     /// The buffer of `instruction`, where that is a replacement or an
@@ -747,6 +802,22 @@ impl<'a> Walk<'a> {
             .enumerate()
             .filter(|&(_, (_, &class))| ownership::managed(class))
             .filter_map(|(leaf, (&value, &class))| {
+                // Clearing a field transfers its old claim to the value
+                // read out of it. On the shared path replace_keeping
+                // reclaims that value after copying the buffer.
+                if matches!(self.definition(value), Some(Op::BufferEmpty { .. })) {
+                    return (first..at).rev().find_map(|read| {
+                        let &[held] = self.ops[read].results.as_slice() else {
+                            return None;
+                        };
+                        self.element_read(held, leaf, element)?;
+                        if !matches!(self.source.class(held), Class::Buffer(_)) {
+                            return None;
+                        }
+                        let claim = self.claim_for(held, read, at)?;
+                        Some(((leaf, held), claim))
+                    });
+                }
                 let read = self.element_read(value, leaf, element)?;
                 let passed = fields.iter().filter(|&&field| field == value).count();
                 let alike = std::mem::discriminant(&self.source.class(value))
