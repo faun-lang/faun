@@ -656,8 +656,7 @@ impl Lowering<'_> {
             let index = met(b, count, Class::Word);
             b.buffer_replace(sequence, index, shape, &fields).to_vec()
         } else {
-            let index = Self::skipped(b, count, len, None);
-            Self::checked_replace(b, sequence, index, shape, &fields)
+            Self::checked_replace(b, sequence, count, shape, &fields)
         };
         LoweredValue::list(
             leaves,
@@ -673,12 +672,15 @@ impl Lowering<'_> {
         shape: super::ShapeId,
         fields: &[ValueId],
     ) -> Vec<ValueId> {
-        let within = b.compare(Relation::Less, index, sequence.len);
+        // Compare before narrowing. Clamping the index to the length
+        // would leave this test unchanged, and a successful index fits.
+        let within = b.word().compare(b, Relation::Less, index, sequence.len);
         let classes = [b.class(sequence.buffer), Class::Word];
         b.if_(
             within,
             &classes,
             |b| {
+                let index = met(b, index, Class::Word);
                 let written = b.buffer_replace(sequence, index, shape, fields);
                 b.yield_(&written);
             },
@@ -1383,4 +1385,53 @@ fn truncation(
             b.yield_(&[whole]);
         },
     )[0]
+}
+
+#[test]
+fn checks_a_replacement_once_before_narrowing_the_index() {
+    use crate::ir::test_support::{self, BUFFERS};
+    use crate::ir::{BufferPosition, Op, validate};
+    use num_bigint::BigUint;
+
+    for index in [None, Some(0usize), Some(1), Some(64)] {
+        let (mut program, main) = test_support::program("main");
+        program.define(main, |b, _| {
+            let shape = b.shape(&[Class::Word]);
+            let [zero, one] = [0, 1].map(|n| b.constant(Class::Word, n));
+            let empty = b.buffer_empty(BUFFERS, shape);
+            let [buffer, start] =
+                b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[zero]);
+            let at = match index {
+                None => zero,
+                Some(bits) => b.natural(&(BigUint::from(1u8) << bits)),
+            };
+            let written = Lowering::checked_replace(
+                b,
+                BufferSlice::new(buffer, start, one),
+                at,
+                shape,
+                &[one],
+            );
+            let value = b.buffer_field(
+                Class::Word,
+                shape,
+                BufferPosition::new(written[0], written[1]),
+                0,
+            );
+            b.ret(&[value]);
+        });
+        validate(&program).unwrap();
+        let body = program.function(main).body().unwrap();
+        assert_eq!(
+            program
+                .every(body)
+                .filter(|op| matches!(op, Op::If { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            test_support::returned(&program, main),
+            [BigUint::from(u8::from(index.is_none()))]
+        );
+    }
 }
