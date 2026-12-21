@@ -969,6 +969,9 @@ impl Pass<'_> {
             self.record(Storage::Replace);
             sequences.replace(b, typed, sequence, index)
         };
+        if self.unique.cleared.contains(&result) {
+            return [owned, front];
+        }
         let payload = Payload::new(element, 0);
         if packed.has_stored() || kept.is_empty() {
             Self::store_leaves(b, payload, packed, &claimed);

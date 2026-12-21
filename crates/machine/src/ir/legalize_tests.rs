@@ -2772,3 +2772,80 @@ fn gives_up_three_claims_in_line_beside_one_kept() {
     assert_eq!(gives_up_beside_a_kept_claim(3), 0);
     assert_eq!(gives_up_beside_a_kept_claim(4), 1);
 }
+
+/// Taking the inner list, appending and putting it back must preserve
+/// a shared outer list. An intervening read must see the temporary slot.
+#[test]
+fn refills_a_cleared_slot_only_when_unobserved() {
+    for shared in [false, true] {
+        for observed in [false, true] {
+            let (mut source, main) = test_support::program("main");
+            source.define(main, |b, _| {
+                let word = Class::Word;
+                let buffer = Class::Buffer(BUFFERS);
+                let inner = b.shape(&[word]);
+                let outer = b.shape(&[buffer, word, word, buffer, buffer]);
+                let zero = b.constant(word, 0);
+                let one = b.constant(word, 1);
+                let two = b.constant(word, 2);
+                let empty = b.buffer_empty(BUFFERS, inner);
+                let [a, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), inner, &[one]);
+                let rows = b.buffer_empty(BUFFERS, outer);
+                let [rows, front] = b.buffer_push(
+                    BufferSlice::new(rows, zero, zero),
+                    outer,
+                    &[a, start, one, empty, empty],
+                );
+                let at = BufferPosition::new(rows, front);
+                let held = b.buffer_field(buffer, outer, at, 0);
+                let first = b.buffer_field(word, outer, at, 1);
+                let [hole, offset] = b.buffer_replace(
+                    BufferSlice::new(rows, front, one),
+                    zero,
+                    outer,
+                    &[empty, zero, zero, empty, empty],
+                );
+                let seen = if observed {
+                    b.buffer_field(word, outer, BufferPosition::new(hole, offset), 2)
+                } else {
+                    zero
+                };
+                let [longer, from] =
+                    b.buffer_append(BufferSlice::new(held, first, one), inner, &[two]);
+                let [filled, pos] = b.buffer_replace(
+                    BufferSlice::new(hole, offset, one),
+                    zero,
+                    outer,
+                    &[longer, from, two, empty, empty],
+                );
+                let old = if shared {
+                    b.buffer_field(word, outer, at, 2)
+                } else {
+                    one
+                };
+                let at = BufferPosition::new(filled, pos);
+                let updated = b.buffer_field(buffer, outer, at, 0);
+                let first = b.buffer_field(word, outer, at, 1);
+                let second = b.binary(Binary::Add, first, one);
+                let value = b.buffer_field(word, inner, BufferPosition::new(updated, second), 0);
+                let sum = b.binary(Binary::Add, value, old);
+                let answer = b.binary(Binary::Add, sum, seen);
+                b.ret(&[answer]);
+            });
+            let config = Config {
+                reference_counts: ReferenceCounts::Inline,
+                ..fixed_heap(64, 4096)
+            };
+            let program = legalize(&source, config).unwrap();
+            let evaluation = run(&program, main, &[], 64);
+            assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
+            no_live_objects(&program, &evaluation, config);
+            if !shared {
+                assert_eq!(
+                    calls_to(&program, &evaluation, "seq.own"),
+                    u64::from(observed)
+                );
+            }
+        }
+    }
+}
