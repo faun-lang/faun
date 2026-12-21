@@ -35,12 +35,12 @@ bytes. A file without the line is not measured.
 Lower is better in each. All but the marked ones are exact, so a busy machine
 is fine.
 
-| Metric  | x86-64 Linux              | wasm32 WASI          | 6502 sim65    |
-| ------- | ------------------------- | -------------------- | ------------- |
-| speed   | instructions (within 1e-5) | fuel                 | cycles        |
-| memory  | peak resident KiB         | bytes touched        | bytes written |
-| size    | image bytes               | module bytes         | image bytes   |
-| compile | compiler's instructions (within 2%) | the same   | the same      |
+| Metric  | x86-64 Linux                        | wasm32 WASI   | 6502 sim65    |
+| ------- | ----------------------------------- | ------------- | ------------- |
+| speed   | instructions (within 1e-5)          | fuel          | cycles        |
+| memory  | peak resident KiB                   | bytes touched | bytes written |
+| size    | image bytes                         | module bytes  | image bytes   |
+| compile | compiler's instructions (within 2%) | the same      | the same      |
 
 Changes within the noise, and memory within 16 KiB (128 bytes on the 6502),
 count as none. A 6502 image too large for the machine counts by where it would
