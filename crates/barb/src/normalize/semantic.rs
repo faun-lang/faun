@@ -110,7 +110,7 @@ impl Rewrite<'_> {
 
     /// Under Faun's IEEE semantics, doubling has the same rounded result
     /// through addition, including infinities and the sign of zero.
-    pub(super) fn float_double(&mut self, _: &mut Scope, site: &Called) -> Option<Step> {
+    pub(super) fn float_double(&self, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
         let float = self.recognised.floats[called.index()]?;
         if float.operation != Operation::Mul {
