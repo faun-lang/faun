@@ -23,6 +23,7 @@
 //! Only `less than` holding says the value is small; failing, it says the
 //! value is at least the bound, which may be an object.
 
+mod caps;
 mod truncate;
 use rustc_hash::FxHashMap as HashMap;
 
@@ -61,8 +62,17 @@ pub(super) fn guarded_naturals(source: &Program, word_bits: u16) -> Option<Progr
             guards.insert(then_region, guard);
         }
     }
-    (!guards.is_empty() || !shortcuts.is_empty())
-        .then(|| rewrite::rebuild(source, &mut Narrow { shortcuts, guards }))
+    let sums = caps::find(source, &definitions, &mut shortcuts);
+    (!guards.is_empty() || !shortcuts.is_empty()).then(|| {
+        rewrite::rebuild(
+            source,
+            &mut Narrow {
+                sums,
+                shortcuts,
+                guards,
+            },
+        )
+    })
 }
 
 /// A natural an arm finds below a number, and the class of what it can be
@@ -126,6 +136,7 @@ fn reads(source: &Program, region: RegionId, value: ValueId) -> bool {
 }
 
 struct Narrow {
+    sums: rustc_hash::FxHashSet<ValueId>,
     shortcuts: HashMap<RegionId, truncate::Shortcut>,
     /// The natural each arm finds small, by the arm.
     guards: HashMap<RegionId, Guard>,
@@ -135,6 +146,14 @@ impl Pass for Narrow {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         match op {
             Op::If { then_region, .. } => self.narrow_if(rebuild, b, op, then_region, results),
+            Op::Binary { op, left, right } if self.sums.contains(&results[0]) => {
+                let a = b.convert(Class::Word, rebuild.value(left));
+                let d = b.convert(Class::Word, rebuild.value(right));
+                let sum = b.binary_at(Class::Word, op, a, d);
+                let natural = b.convert(Class::Natural, sum);
+                rebuild.stands_for(results[0], natural);
+                true
+            }
             Op::Convert { value } => {
                 let class = rebuild.source().class(results[0]);
                 let Some(number) = bounded(b, rebuild.value(value))
